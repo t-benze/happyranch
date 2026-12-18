@@ -2791,11 +2791,8 @@ measure.
 ## Manager Decision Contract
 
 Each attachment storage_key can be claimed by one task only, including within
-the same tree. Each direct, child or then-leg list allows at most five refs;
-keys must be unique across the entire initial decision, including siblings and
-nested legs. Carrier top-level refs belong to the carrier; its first leg reads
-through ancestry without a second claim. Initial fanout preserves both child
-and nested attachment fields; later chain advancement keeps its existing rules.
+the same tree. Each delegate or fanout child accepts at most five references.
+Keys must be unique across the whole decision, including across siblings.
 
 Recognized initial pre-child errors include too_many_attachments,
 duplicate_attachment, task_attachment_not_found, attachment_already_claimed,
@@ -4146,7 +4143,7 @@ original ordinary call shape through the optional `ordinary_enqueue` callable
 dispatcher forwarding and `task_done` accounting are unchanged.
 `runtime.daemon.runner.enqueue_task` is that boundary, and the direct producers
 converge through it: the `run_step` successor/self-correction/delegate/feedback/
-chain/parent-wake/job-unblock/fanout sites, the `authority` v1 ordinary
+parent-wake/job-unblock/fanout sites, the `authority` v1 ordinary
 continuation producer, the `tasks` route successor/continue sites and the
 `__main__` startup sweep ordinary/parked enqueues. The raw `TaskQueue.put_nowait`
 remains the transport (including the authenticated publisher's own call and the
@@ -4354,13 +4351,11 @@ delegate any shared-file work serially after the join.
 
 - **Hard failure.** Dispatch fails the task for an invalid width, a missing
   or mismatched acknowledgement, or unavailable reviewer configuration.
-  Each child and `then` leg needs an agent and an existing workspace.
-  An empty `then` leg prompt also fails the task.
+  Each child needs an agent and an existing workspace.
 - **Feedback.** The owner gets another decision step if a child is out of
   scope, a required retry link is missing or invalid, or a model, effort or
-  attribute selection is invalid. The same applies when a configured reviewer
-  omits `expect_verdict` on the first or any later leg of a pipeline with
-  `then`. No children spawn. Initial attachment errors follow the
+  attribute selection is invalid. Retired chain fields on any child reject
+  the whole fanout before allocation. Initial attachment errors follow the
   [bounded feedback rules](#manager-decision-contract).
 - **Retries (THR-078).** If this parent has a failed child assigned to the
   target agent, even the first retry requires `revisit_of_task_id`. Link to
@@ -4369,9 +4364,6 @@ delegate any shared-file work serially after the join.
 
 Plain worker children (`task_type=subtask`) are read-only result contributors.
 Plain team-manager children (`task_type=task`) can make decisions and delegate.
-A nonempty `then` or a non-null `expect_verdict` makes the child a passive
-pipeline carrier. Its legs run the [inline chain](#inline-delegation-chains)
-and the carrier contributes one outcome. Carriers retire with `then` (THR-437).
 
 The orchestrator creates all children atomically and parks the parent in
 `in_progress(delegated)` with `active_fanout` set to the `spawned` state.
@@ -4381,91 +4373,38 @@ the `fanout_join` audit row for the owner’s prompt and clears `active_fanout`.
 
 ## Inline Delegation Chains
 
-Per-target optional attributes, carrier/implicit-first values, trusted provenance
+Per-target optional attributes, trusted provenance
 and current-definition refusal follow the [manager task attribute handoff contract](contracts/task-orchestration.md#manager-task-attribute-handoffs-thr-390-pr4).
 
 Ordinary manager handoffs accept optional `model` and `reasoning_effort` on
-`delegate`, each `then` leg, and each `fanout`/`parallel` child, including
-pipeline-carrier nested legs. PR1's resolver validates the whole decision
+`delegate` and each `fanout`/`parallel` child. The resolver validates the whole decision
 against each target's current executor before creating children. An invalid
-choice returns the existing authoring feedback result/step, naming the child/leg, reason and
+choice returns the existing authoring feedback result/step, naming the child, reason and
 valid model shapes/escape hatch or effort options; the owner becomes PENDING and is re-enqueued once.
 Selected rows have source `manager`; unset handoffs use target defaults, never
 the manager's task overrides. Linked retries carry omitted fields and source;
 explicit values replace, explicit null clears independently, and any explicit
 edit adopts manager provenance for the remaining tuple (both clear => NULL).
-Then settings persist as optional additive JSON keys; omitted keys, legacy
-state and unset audits stay unchanged. Auto-advance stores the saved setting;
-the unchanged PR1 pre-launch check refuses invalidated choices with
+The pre-launch check refuses invalidated choices with
 `saved model no longer valid for this agent` before executor construction.
 See [THR-356](../specs/2026-11-13-task-model-reasoning-overrides.md).
 
-A manager can declare a multi-leg workflow in one `delegate` decision using `NextStep.then` and optional per-leg `expect_verdict` gates. The orchestrator auto-advances to the next leg when a child terminates completed with a matching verdict. Since THR-211, auto-advance may also fire from a child whose completion report has durably landed while its task row still reads `in_progress` (the completion-status-lag window) — the recognition is session-safe and at-most-once, and the chain gate consumes the exact authenticated `(task_id, assigned_agent, current_session_id)` report so a newer unrelated row can never advance or clear the chain.
+THR-437 seq29 retired inline delegation. A nonempty `then` or a non-null
+`expect_verdict` on a delegate or any fanout/parallel child returns `then_retired`
+through decision feedback before allocating any child. The owner returns to
+PENDING for correction. Use a Coding workflow run for code changes or issue
+a new delegate or fanout decision on wake.
 
-Landed `delegate`, `fanout` and `parallel` reports open more work and are not
-dispatch-terminal. A manager in a `then` leg therefore does not advance the
-enclosing chain on delegation; its real terminal transition rechecks the chain.
-A later authenticated final `done` retains the completion-status-lag fast path.
-The same shared rule holds fanout joins, delegated Pause eligibility and
-child-wait reads behind a manager branch that is still working.
+No migration or backfill runs. Terminal `tasks.active_chain` JSON and historical
+`chain_auto_advance` audit records retain their original shapes and remain
+readable. No new advance events are emitted. A completing child clears its
+own legacy state on transition. Its waiting parent clears the matching live
+chain at the ordinary child barrier and wakes for a decision. No next leg runs.
+A passive legacy carrier cannot decide or certify unfinished work. It fails
+closed and feeds the existing outer fanout join. Cancellation and terminal
+history win over late callbacks.
 
-A parked chain owner is never admitted for its own session mid-chain, including
-when the current leg's report has landed but its session has not finalized.
-Rediscovery and final session admission share this exclusion. A dequeued owner
-leaves a landed-but-live leg to finalization; a terminal newest child uses the
-existing chain progression, carrier completion/failure, or manager final-leg /
-mismatch wake path. Older-leg callbacks cannot wake an owner with an active
-chain. Pipeline carriers never run their own sessions in any admission path:
-after their children finish they complete or fail passively and feed the outer
-fan-out barrier once. Plain fan-out workers still run their initial session.
-Already-terminal owners with stranded chain metadata remain inert.
-
-Next-leg admission atomically requires the parent to remain `in_progress`
-with `block_kind=delegated`, no `cancelled_at`, and the exact chain JSON read
-by the worker. Losing that race rolls back without a child, attachment claim,
-audit or enqueue, and does not clear, wake, fail or complete the parent.
-Chain clearing at this boundary uses the same parent-state comparison.
-Attachment validation or child-insertion failure clears the current chain:
-a manager parent wakes normally, while a pipeline carrier becomes `FAILED`
-through its existing failure path and feeds that failure to the fan-out barrier.
-Admission failure never counts as successful carrier completion; actual final-leg
-completion retains the existing success path.
-
-A NULL `active_chain` alone never authorizes carrier success: it can also mean
-an abort, mismatch or failed admission. Only the newest child's matched final-leg
-report, read through the existing exact authenticated report rules (with the
-fingerprint-absence legacy fallback), selects completion. The chain-clear CAS
-winner retains that selected outcome through carrier terminalization. A concurrent
-callback or dequeue that sees the cleared chain leaves the carrier passive;
-it cannot infer success or replace the winner's failure. Terminal tails run only
-for the actual transition winner, which alone feeds the outer fan-out barrier.
-
-A configured reviewer leg (the classified v2 org setting `reviewer_agents`) MUST declare `expect_verdict: "APPROVE"`; omission is a HARD REJECT — the whole delegation is denied before any child spawns, the owner receives a feedback task result and feedback orchestration step naming the required `expect_verdict: "APPROVE"`, and the root stays PENDING and is re-enqueued for a corrected decision (never a root failure). Missing agent / missing workspace delegates keep hard terminal failure. Same semantics apply to pipeline-carrier legs in fan-out decisions.
-
-Reviewer resolution distinguishes `none`, `configured`, `missing` and `invalid`.
-Only v2-marked `[]` is none; startup first pins unmarked legacy `[]` to
-`["code_reviewer"]`. Stale/invalid policy refuses delegate/fanout allocation
-and both saved-chain advancement seams, preserving parent wake/carrier fan-in.
-None retains explicit expectation matching and task/team review rules. The
-global dataclass and omitted YAML default is empty; it is never a reader
-fallback or a substitute for the isolated legacy compatibility pin.
-Historical chain payloads and the explicit APPROVE guard remain unchanged.
-
-Implementation: `runtime/orchestrator/chain.py` and `runtime/orchestrator/run_step.py`. Spec: `docs/specs/2026-05-30-inline-delegation-chain-design.md`.
-
-Example:
-
-```json
-{
-  "action": "delegate",
-  "agent": "dev_agent",
-  "prompt": "Build the feature...",
-  "then": [
-    {"agent": "senior_dev", "prompt": "Code-review the PR.", "expect_verdict": "APPROVE"},
-    {"agent": "qa_engineer", "prompt": "QA the PR.", "expect_verdict": "PASS"}
-  ]
-}
-```
+See the [retired design](../specs/2026-05-30-inline-delegation-chain-design.md).
 
 ## PR CI Wait / Guarded Merge
 
@@ -4552,17 +4491,12 @@ Mechanical contract (THR-028/THR-078; not a rule to select linked retries):
    existing THR-181 hook and its configured outcome; committed escalations
    remain human-resolved.
 
-4. **Chain-leg failure.** A failed workflow chain leg clears the active chain
-   and returns its decision owner to bounded wake. A passive fan-out pipeline
-   carrier instead fails closed and preserves its causal leaf for the outer
-   fan-out barrier and never runs its own session; a fanout-dispatched `task`
-   manager remains its local owner and cannot run mid-chain.
-   A cancelled or superseded newest leg also clears the current chain and uses
-   carrier failure or manager wake after sibling evaluation. The clear winner
-   owns this failure; a concurrent NULL-chain dequeue cannot complete the carrier.
+4. **Legacy owners.** Completion releases a live legacy chain through the
+   ordinary sibling barrier. A passive carrier fails closed and feeds its
+   outer fanout join. The manager decides any remaining work.
 
 5. **Happy path unchanged.** All subtasks COMPLETED → parent enqueued for
-   next decision step. REVISE-verdict auto-advance in chains is unchanged.
+   next decision step.
 
 6. **Reviewer/QA verdict discipline.** A review/QA leg completes with an
    APPROVE/REVISE/PASS/FAIL verdict and never self-blocks. A `status=blocked`
@@ -4579,17 +4513,8 @@ Traps:
   for a FAILED child under this parent even if the proposed brief differs. Report
   that constraint without treating it as a universal linked-retry instruction;
   the daemon creates neither retry nor successor loops.
-- Chain-advance in `_enqueue_parent_if_waiting` handles FAILED subtasks:
-  failed chain legs clear the chain and fall through to bounded-wake.
 - Self-block (`status=blocked` + empty `waiting_on_job_ids`) is a malformed
   report that fails the review/QA leg. Never self-block in a review/QA role.
-
-Inline traps:
-
-- Auto-advances do not consume orchestration steps. Declaring a chain costs one step; the final-leg wake costs one.
-- A final-leg match still wakes the manager. Chains never auto-`done`.
-- Cross-team validation runs on every leg at parse time. An off-team agent on any leg rejects the whole decision.
-- Do not pre-embed upstream context in a leg prompt; `build_prior_leg_context` appends it automatically.
 
 ## Daemon-Restart Sweep (THR-064)
 
@@ -4724,7 +4649,7 @@ that claim and retry lineage. A changed session, step, owner, state or callback
 binding yields `LostClaim` with no feedback or enqueue. With ownership intact,
 invalid provenance yields `InvalidLineage`; `Committed` alone permits child
 queues. Ordinary worker-of-record revision accounting commits in the same
-transaction as the child, attachment links/audits, chain and parent transition.
+transaction as the child, attachment links/audits and parent transition.
 Fanout adds no revision. Actual write errors roll back and propagate; existing
 callback results and decision history survive all refusals and rollbacks.
 
@@ -4737,8 +4662,7 @@ rolls back its reservation. Cancellation committed before B means zero insertion
 if B wins, cancellation may commit after insertion and the queued item cannot
 claim a cancelled task. Queue failure preserves A's pending feedback and releases
 the reservation. Queue insertion is not a task claim or an exactly-once crash
-boundary; startup may enqueue PENDING again. Other feedback paths, general chain
-advancement and restart policy are unchanged.
+boundary. Startup may enqueue PENDING again. Other feedback and restart rules stay unchanged.
 
 The shared host-session owner (task/thread/dream/wake/schedule) finishes,
 reconciles/publishes and invokes the producer terminal hook before lease release.

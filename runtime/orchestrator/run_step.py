@@ -3102,18 +3102,15 @@ def _consume_completion_report_body(
         # same report row but historically did not both propagate
         # ``recovery_reentry``; never append a second decision audit for the
         # already-recorded step.
-        if db.has_orchestration_step_audit(
+        if not db.has_orchestration_step_audit(
             task_id=task_id, step_number=next_count,
         ):
-            _step_audit_id = None
-        else:
-            _step_audit_id = orch._audit.log_orchestration_step(
+            orch._audit.log_orchestration_step(
                 task_id, next_count, decision.model_dump(exclude_none=True),
             )
     else:
         from runtime.models import NextStep
         decision = NextStep(action="done", summary=report.output_summary)
-        _step_audit_id = None
 
     # The envelope is a single-use lifecycle/causality receipt. It does not
     # whitelist an exact manager action: after normal parsing, the continued
@@ -3174,7 +3171,7 @@ def _consume_completion_report_body(
             # THR-033 Change A defensive guard: a non-root task never escalates
             # directly to the founder — it fails and hands back to its parent
             # (bounded failure-recovery carries it up). Manager-owned fan-out
-            # and chained children make this a live shipping guard.
+            # children make this a live shipping guard.
             _fail(
                 orch, task_id,
                 note=f"non-root escalation requested ({reason}); routed to parent",
@@ -3494,36 +3491,27 @@ def _consume_completion_report_body(
     if decision.action == "fanout":
         _handle_fanout_decision(
             orch, task, task_id, agent, decision, next_count,
-            step_audit_id=_step_audit_id, expected_claim=expected_claim,
+            expected_claim=expected_claim,
             reclaim_terminal_worktree=reclaim_terminal_worktree,
         )
         return
 
     if decision.action == "delegate":
-        # Classify delegate validation errors. A configured reviewer leg that
-        # omits expect_verdict (THR-175 HARD REJECT) is a recoverable authoring
-        # error — feedback task result + feedback orchestration step, root back
-        # to PENDING, one self re-enqueue so the owner corrects the decision
-        # (never a root failure). Missing agent name / missing workspace are
-        # unrecoverable for this step and keep hard terminal failure.
+        if decision.then or decision.expect_verdict is not None:
+            _feedback_and_reenqueue(orch, expected_claim, THEN_RETIRED)
+            return
         err = _validate_delegate(orch, decision)
         if err is not None:
-            if _is_reviewer_omission_error(err):
-                _reject_reviewer_omission(
-                    orch, task_id, agent, next_count, err,
-                    expected_claim=expected_claim,
-                )
-            else:
-                note = f"invalid delegate: {err}"
-                _fail(
-                    orch, task_id, note=note,
-                    **reclaim_kwargs,
-                )
-                _enqueue_parent_if_waiting(orch, task_id)
-                _maybe_post_thread_followup(
-                    orch, task_id,
-                    status=TaskStatus.FAILED, auto_revisit_spawned=False,
-                )
+            note = f"invalid delegate: {err}"
+            _fail(
+                orch, task_id, note=note,
+                **reclaim_kwargs,
+            )
+            _enqueue_parent_if_waiting(orch, task_id)
+            _maybe_post_thread_followup(
+                orch, task_id,
+                status=TaskStatus.FAILED, auto_revisit_spawned=False,
+            )
             return
         # Target-scope guard. Managers: own-team agents or self. Non-manager
         # owners: self only. Violations feed a feedback step back (not a hard
@@ -3651,12 +3639,8 @@ def _consume_completion_report_body(
                 **selections[0],
             )
         # THR-109: validate and prepare decision attachments.
-        # Run validation when ANY leg (direct or chain) declares attachments.
         delegate_attachment_params: list[dict] | None = None
-        has_any_decision_att = bool(decision.attachments) or any(
-            getattr(leg, 'attachments', None) for leg in (decision.then or [])
-        )
-        if has_any_decision_att:
+        if decision.attachments:
             try:
                 prevalidated = _validate_decision_attachments(orch, decision)
                 if prevalidated:
@@ -3689,33 +3673,13 @@ def _consume_completion_report_body(
         # If False: cancel landed between Guard B's re-fetch and here. No child
         # was inserted, no parent overwrite, no enqueue. The founder's terminal
         # state wins. Drop silently — the founder cancelled deliberately.
-        #
-        # THR-109: active_chain is written inside try_delegate in the SAME
-        # transaction as child insert + parent update + attachment links/audit.
-        # A crash or write failure rolls back everything atomically — no
-        # orphan chain state, no orphan child, no broken parent state.
-        chain_json: str | None = None
-        if decision.then or decision.expect_verdict is not None:
-            from runtime.orchestrator.chain import ChainState
-            chain = ChainState(
-                step_index=0,
-                first_leg_expect_verdict=decision.expect_verdict,
-                legs=list(decision.then),
-                step_audit_id=_step_audit_id,
-                attributes_actor_id=agent,
-            )
-            chain_json = chain.serialize()
         attribute_targets = [("attributes", decision.attributes
                               if "attributes" in decision.model_fields_set else _ATTRIBUTES_ABSENT)]
-        attribute_targets.extend((f"then[{i}].attributes", leg.attributes
-                                  if "attributes" in leg.model_fields_set else _ATTRIBUTES_ABSENT)
-                                 for i, leg in enumerate(decision.then))
         try:
             outcome = db.try_delegate(
                 task_id, build_child,
                 parent_note=lambda child: f"Delegated to {decision.agent} (child={child.id})",
                 attachments=delegate_attachment_params,
-                active_chain_json=chain_json,
                 uploaded_by=agent,
                 expected_claim=expected_claim,
                 revision_delta=revision_delta, revision_cap=cap,
@@ -3765,23 +3729,16 @@ def _reviewer_agents_for(orch: "Orchestrator") -> frozenset[str]:
     ))
 
 
-def _reviewer_omitted_expectation_error(agent: str) -> str:
-    """HARD-REJECT message for a configured reviewer leg that omits
-    ``expect_verdict``.  Remediation: set ``expect_verdict: "APPROVE"`` on
-    every configured reviewer leg."""
-    return (
-        f"reviewer leg {agent!r} omits expect_verdict — HARD REJECT. "
-        f"A configured reviewer leg ({agent!r}) must declare "
-        f'expect_verdict: "APPROVE" so downstream QA/work only auto-advances '
-        f"on an explicit approval."
-    )
+THEN_RETIRED = (
+    "then_retired: `then` chains are retired (THR-437); use a Coding workflow run for code changes, "
+    "or a plain delegate/fanout and send the next step when you wake."
+)
 
 
 def _validate_one_leg(orch: "Orchestrator", *, agent: str | None, where: str) -> str | None:
     """Validate a single delegation leg (agent present + workspace exists).
     Returns None on success, a human-readable error string on failure.
-    ``where`` is used only for chain-leg messages; the first-leg messages
-    preserve the original wording for backward compatibility.
+    Keep the existing workspace errors for plain delegates and fanout.
     """
     if not agent:
         return "missing agent name"
@@ -3995,100 +3952,21 @@ def _validate_decision_attachments(
     orch: "Orchestrator",
     decision,
 ) -> list[dict] | None:
-    """Validate all attachment refs across a delegate decision (direct +
-    chain legs). Returns prevalidated attachment params for the direct
-    delegate leg, or None if no attachments in any leg.
-
-    Chain leg attachments are validated for early detection but their
-    params are not returned here — they're re-validated when the leg spawns.
-    The direct leg's prevalidated params ARE returned for immediate use.
-
-    Always validates all legs — even when the direct leg has zero attachments
-    but a later chain leg declares refs. This ensures whole-decision prevalidation:
-    an invalid later-leg ref rejects the decision before any child is spawned,
-    any parent parks, any active_chain is written, or any queue entry is created.
-
-    Duplicate detection is DECISION-WIDE: a storage_key used in both
-    ``decision.attachments`` and ``decision.then[i].attachments``, or in two
-    different chain legs, is rejected before any child/spawn/park/chain state.
-    One shared key ledger covers every declared ref in the decision.
-
-    Raises ValueError (JSON-encoded error) on validation failure. Initial
-    dispatch recognizes only the six closed attachment-error shapes for owned
-    feedback; later chain advancement retains its existing failure semantics.
-    """
+    """Prevalidate direct delegate attachments before allocation."""
     from runtime.infrastructure.task_attachment_store import (
         TaskAttachmentStore,
         validate_task_attachment_refs,
     )
     store = TaskAttachmentStore(orch._paths.task_attachments_dir)
-    db = orch._db
-
-    has_direct = bool(decision.attachments)
-    has_chain = any(
-        getattr(leg, 'attachments', None) for leg in (decision.then or [])
-    )
-    if not has_direct and not has_chain:
-        return None
-
-    # One decision-wide key ledger for duplicate detection across all legs.
-    seen_keys: set[str] = set()
-
-    # Validate direct delegate attachments.
-    direct_refs = list(decision.attachments) if decision.attachments else []
-    prevalidated = None
-    if direct_refs:
-        prevalidated = validate_task_attachment_refs(
-            store=store, db=db, refs=direct_refs,
-            external_seen_keys=seen_keys,
-        )
-        for pva in prevalidated:
-            seen_keys.add(pva["storage_key"])
-
-    # Validate chain leg attachments (early detection — always run, even
-    # when direct attachments are absent). Each leg's keys are checked
-    # against the accumulating decision-wide seen_keys for duplicates.
-    if decision.then:
-        for i, leg in enumerate(decision.then):
-            leg_refs = list(leg.attachments) if leg.attachments else []
-            if leg_refs:
-                leg_pv = validate_task_attachment_refs(
-                    store=store, db=db, refs=leg_refs,
-                    external_seen_keys=seen_keys,
-                )
-                for pva in leg_pv:
-                    seen_keys.add(pva["storage_key"])
-
-    return prevalidated
+    return validate_task_attachment_refs(store=store, db=orch._db, refs=list(decision.attachments))
 
 
 def _validate_delegate(orch: "Orchestrator", decision) -> str | None:
-    """Return a human-readable error string if the delegate decision is
-    unusable, or None if it's good to spawn. Validates the first leg and
-    every entry in ``decision.then`` (chain legs), returning on the first
-    failure encountered.
-
-    THR-175: any configured reviewer leg (first leg or a ``then`` leg) that
-    omits ``expect_verdict`` is a HARD REJECT before any child is spawned."""
     try:
-        reviewer_agents = _reviewer_agents_for(orch)
+        _reviewer_agents_for(orch)
     except (OrgConfigError, sqlite3.Error, OSError) as exc:
         return f"reviewer configuration unavailable: {exc}"
-    err = _validate_one_leg(orch, agent=decision.agent, where="first leg")
-    if err is not None:
-        return err
-    # A reviewer FIRST leg only matters when it gates a downstream chain
-    # (``then`` non-empty). A bare single-leg reviewer delegate (no ``then``,
-    # no ``expect_verdict``) is not a chain and is not rejected.
-    if decision.then and decision.agent in reviewer_agents and decision.expect_verdict is None:
-        return _reviewer_omitted_expectation_error(decision.agent)
-    for i, leg in enumerate(decision.then or []):
-        err = _validate_one_leg(orch, agent=leg.agent, where=str(i + 2))
-        if err is not None:
-            return err
-        if leg.agent in reviewer_agents and leg.expect_verdict is None:
-            return _reviewer_omitted_expectation_error(leg.agent)
-    return None
+    return _validate_one_leg(orch, agent=decision.agent, where="first leg")
 
 
 def _check_retry_link_required(
@@ -4140,38 +4018,6 @@ def _feedback_and_reenqueue(
     _enqueue_task_generation_aware(orch, task_id)
 
 
-def _is_reviewer_omission_error(err: str) -> bool:
-    """True when a delegate/fanout validation error is the recoverable THR-175
-    reviewer ``expect_verdict`` omission (HARD REJECT with remediation) rather
-    than an unrecoverable structural error (missing agent name / missing
-    workspace). Only ``_reviewer_omitted_expectation_error`` emits this text,
-    so no structural error can be misclassified as recoverable."""
-    return "omits expect_verdict" in err
-
-
-def _reject_reviewer_omission(
-    orch: "Orchestrator",
-    task_id: str,
-    agent: str,
-    next_count: int,
-    err: str,
-    *,
-    expected_claim: RetryClaim,
-    action_label: str = "delegation",
-) -> None:
-    """HARD REJECT a configured reviewer leg that omits ``expect_verdict`` as a
-    recoverable authoring error: feedback task result + feedback orchestration
-    audit step, root back to PENDING, one self re-enqueue — never a root
-    failure (TASK-5921). ``err`` already carries the HARD REJECT message and
-    the expect_verdict: "APPROVE" remediation."""
-    feedback = (
-        f"Invalid {action_label}: {err} "
-        f"Correct the decision and re-submit with "
-        f'expect_verdict: "APPROVE" on the reviewer leg.'
-    )
-    _feedback_and_reenqueue(orch, expected_claim, feedback)
-
-
 def _reject_retry_link_decision(
     orch: "Orchestrator",
     task_id: str,
@@ -4200,8 +4046,7 @@ def _legs_out_of_scope(orch: "Orchestrator", owner: str, decision) -> list[tuple
 
     Empty list = all legs in scope.
     """
-    targets = [decision.agent] + [leg.agent for leg in (decision.then or [])]
-    return _targets_out_of_scope(orch, owner, targets)
+    return _targets_out_of_scope(orch, owner, [decision.agent])
 
 
 def _targets_out_of_scope(
@@ -5122,293 +4967,16 @@ def _log_verdict_if_delegated(
 from runtime.orchestrator.task_terminal_readers import _verdict_for_delegated
 
 
-@command_scope()
-def _advance_chain_for_completed_child(
-    *,
-    orch: "Orchestrator",
-    parent_task_id: str,
-    child_task_id: str,
-    expected_active_chain_json: str,
-    report=None,
-) -> str:
-    """Inspect the parent's active_chain against the just-completed subtask's
-    report, distinguishing a normal wake from failed next-leg admission.
-
-    Returns "advance", "complete", "wake", "admission_failed", "carrier_refused"
-    or "lost_race". "carrier_refused" already committed carrier failure.
-    Only a matched final-leg report can select "complete". A failed leg or
-    next-leg admission clears the current chain and must fail a carrier.
-    A lost race leaves the parent untouched and must not wake or terminate it.
-    When "advance" is returned, the parent is NOT re-enqueued and
-    orchestration_step_count is NOT bumped.
-
-    Only called when child.status == COMPLETED — FAILED subtasks are handled
-    by the bounded-wake logic in _enqueue_parent_if_waiting (TASK-573).
-
-    THR-211: ``report`` carries the exact authenticated CompletionReport for
-    the child's current session (``_child_landed_terminal_report``). When it
-    is provided it is authoritative — a newer unrelated row can never advance
-    or clear the chain. When it is ``None`` (a genuinely legacy child with no
-    agent/session fingerprint, or a direct caller that does not scope), the
-    most-recent-row read is kept for compatibility. When it is the
-    ``_NO_AUTHENTICATED_REPORT`` sentinel (a modern child whose exact report
-    is missing or unacceptable — exact-row miss, wrong agent/session,
-    malformed/unknown/blocked/nonterminal) the chain FAILS CLOSED: it is
-    cleared and the parent wakes, and task-wide evidence is never consulted.
-    """
-    from runtime.models import TaskRecord
-    from runtime.orchestrator.chain import (
-        ChainState,
-        build_prior_leg_context,
-        compute_advance_action,
-    )
-
-    parent = orch._db.get_task(parent_task_id)
-    if (
-        parent is None
-        or parent.status != TaskStatus.IN_PROGRESS
-        or parent.block_kind != BlockKind.DELEGATED
-        or parent.cancelled_at is not None
-        or parent.active_chain != expected_active_chain_json
-    ):
-        return "lost_race"
-
-    def clear_chain(outcome: str) -> str:
-        if orch._db.try_clear_chain(parent_task_id, expected_active_chain_json):
-            return outcome
-        return "lost_race"
-
-    chain = ChainState.deserialize(parent.active_chain)
-    if report is _NO_AUTHENTICATED_REPORT:
-        # TASK-5818: a modern fingerprint exists but the exact authenticated
-        # report is missing/unacceptable — fail closed.  Never consult the
-        # task-wide newest-row read: a wrong-agent/wrong-session (or any
-        # unrelated) row must not gate chain advancement.
-        return clear_chain("wake")
-    if report is None:
-        report = orch._db.get_latest_completion_report(child_task_id)
-    if report is None:
-        return clear_chain("wake")
-
-    try:
-        reviewer_agents = _reviewer_agents_for(orch)
-    except (OrgConfigError, sqlite3.Error, OSError) as exc:
-        logger.warning("chain %s reviewer configuration unavailable: %s", parent_task_id, exc)
-        return clear_chain("admission_failed")
-    completed_child = orch._db.get_task(child_task_id)
-    completed_agent = completed_child.assigned_agent if completed_child is not None else None
-    action = compute_advance_action(
-        chain=chain,
-        report=report,
-        completed_agent=completed_agent,
-        reviewer_agents=reviewer_agents,
-    )
-    if action.kind == "wake":
-        return clear_chain("complete" if action.reason == "chain_complete" else "wake")
-
-    # THR-109: validate attachments FIRST, before any state change.
-    # If validation fails the chain is cleared and admission fails — no
-    # child, no link/audit, no queue entry, no advanced active_chain.
-    prior_context = build_prior_leg_context(
-        child_task_id=child_task_id, report=report,
-    )
-    full_brief = action.next_leg.prompt + prior_context
-
-    from runtime.org_secrets.names import SecretError
-    try:
-        admit(orch._paths.root, action.next_leg.prompt, full_brief, action.next_leg.attributes)
-        decision_attachments(orch._paths.root, orch._db, action.next_leg.model_dump(mode='json'))
-    except SecretError:
-        return clear_chain("admission_failed")
-    chain_att_params: list[dict] | None = None
-    if action.next_leg.attachments:
-        from runtime.infrastructure.task_attachment_store import (
-            TaskAttachmentStore,
-            validate_task_attachment_refs,
-        )
-        store = TaskAttachmentStore(orch._paths.task_attachments_dir)
-        try:
-            prevalidated = validate_task_attachment_refs(
-                store=store, db=orch._db, refs=list(action.next_leg.attachments),
-            )
-            if prevalidated:
-                chain_att_params = _prepare_attachment_params(orch, prevalidated)
-        except ValueError:
-            # Attachment validation failed — do NOT spawn the leg.
-            # A carrier must fail; a manager wakes to handle the failure.
-            return clear_chain("admission_failed")
-
-    # Atomic chain advance: update parent active_chain + insert next child +
-    # attachment links/audit in a single transaction. A crash or write failure
-    # rolls back everything — no orphan chain state, no orphan child, no
-    # orphan link/audit/claim, no queue side effect.
-    chain.step_index = action.next_step_index
-    chain_json = chain.serialize()
-
-    next_child: TaskRecord | None = None
-
-    def build_next_child() -> TaskRecord:
-        nonlocal next_child
-        next_child = TaskRecord(
-            id=orch._db.next_task_id(),
-            team=parent.team,
-            brief=full_brief,
-            parent_task_id=parent_task_id,
-            assigned_agent=action.next_leg.agent,
-            status=TaskStatus.PENDING,
-            session_timeout_seconds=parent.session_timeout_seconds,
-            task_type="subtask",
-            model_override=action.next_leg.model,
-            reasoning_effort_override=action.next_leg.reasoning_effort,
-            # Admission validated the saved selection. PR1 rechecks it against
-            # CURRENT options immediately before executor construction at start.
-            override_source=("manager" if action.next_leg.model is not None
-                             or action.next_leg.reasoning_effort is not None else None),
-        )
-        return next_child
-
-    outer = orch._db.get_task(parent.parent_task_id) if _is_carrier(orch, parent) else None
-    prefix = ""
-    if outer is not None:
-        from runtime.orchestrator.fanout import FanoutState
-        prefix = f"children[{FanoutState.child_ids(outer.active_fanout).index(parent.id)}]."
-    path = f"{prefix}then[{action.next_step_index - 1}].attributes"
-    # Old unmarked/no-map chains create the next child with empty system
-    # admission. Explicit material without trusted provenance must fail closed.
-    supports_attributes = chain.attributes_actor_id is not None or any(
-        "attributes" in leg.model_fields_set for leg in chain.legs)
-    attribute_targets = ([(path, action.next_leg.attributes
-                          if "attributes" in action.next_leg.model_fields_set else _ATTRIBUTES_ABSENT)]
-                         if supports_attributes else None)
-    try:
-        advanced = orch._db.try_advance_chain(
-            parent_id=parent_task_id,
-            active_chain_json=chain_json,
-            next_child=build_next_child,
-            expected_active_chain_json=expected_active_chain_json,
-            attachments=chain_att_params,
-            uploaded_by="orchestrator",
-            attribute_targets=attribute_targets,
-            attributes_actor_id=chain.attributes_actor_id,
-        )
-    except AttributeValidationError as exc:
-        reason = f"Invalid task attributes: {exc}; no next leg created"
-        cleared = orch._db.try_clear_chain(parent_task_id, expected_active_chain_json,
-            attributes_refusal=reason, expected_owner=parent, expected_outer_owner=outer)
-        if not cleared:
-            return "lost_race"
-        if outer is not None:
-            _fail_terminal_tail(orch, parent_task_id, expected_note=reason)
-            _enqueue_parent_if_waiting(orch, parent_task_id)
-            return "carrier_refused"
-        return "wake"
-    if advanced is None:
-        return "lost_race"
-    if not advanced:
-        # Chain advance + child insert failed — transaction rolled back.
-        # Clear only the same chain; a concurrent cancellation/change wins.
-        return clear_chain("admission_failed")
-
-    next_child_id = next_child.id
-    orch._audit.log_chain_auto_advance(
-        parent_task_id=parent_task_id,
-        leg_index=action.next_step_index,
-        spawned_child_id=next_child_id,
-        triggering_child_id=child_task_id,
-        triggering_verdict=report.verdict,
-        chain_origin_step_audit_id=chain.step_audit_id,
-    )
-    _enqueue_task_generation_aware(orch, next_child_id)
-    return "advance"
-
-
 from runtime.orchestrator.task_terminal_readers import (
     _is_carrier, _passive_parent_wake_handled, _progress_passive_chain_owner,
 )
-
-
-def _carrier_fail_on_chain_abort(
-    orch: "Orchestrator", parent: "TaskRecord",
-    child_task_id: str, chain_snapshot: str | None, report=None,
-) -> bool:
-    """Fail a carrier after the chain-clear winner selected an abort ("wake").
-
-    A matched final leg has a separate "complete" outcome. Every other wake,
-    including a missing legacy report or blocked leg, fails closed. Returns
-    True for a handled carrier, False for non-carriers.
-
-    THR-211: ``report`` carries the exact authenticated CompletionReport for
-    the child's current session when one exists; it is authoritative over the
-    most-recent-row read, which remains the fallback when no fingerprint
-    exists (compatibility with pre-THR-211 behavior).  The
-    ``_NO_AUTHENTICATED_REPORT`` sentinel (modern fingerprint, no acceptable
-    exact report) fails the carrier closed — an unverifiable leg outcome must
-    never complete or advance a carrier on task-wide evidence.
-    """
-    if chain_snapshot is None:
-        return False
-    if not _is_carrier(orch, parent):
-        return False
-    from runtime.orchestrator.chain import ChainState, compute_advance_action
-    chain = ChainState.deserialize(chain_snapshot)
-    try:
-        reviewer_agents = _reviewer_agents_for(orch)
-    except (OrgConfigError, sqlite3.Error, OSError) as exc:
-        return _carrier_fail_immediate(
-            orch, parent, child_task_id,
-            note=f"carrier reviewer configuration unavailable: {exc}",
-        )
-    if report is _NO_AUTHENTICATED_REPORT:
-        # TASK-5818: the child has a modern fingerprint but no acceptable
-        # exact authenticated report — the leg's outcome cannot be verified.
-        # Fail the carrier closed rather than complete or advance it on
-        # task-wide evidence.
-        expected = chain.current_expect_verdict()
-        note = (
-            f"carrier leg {child_task_id} outcome unverifiable: "
-            "no exact authenticated report"
-        )
-        if expected is not None:
-            note += f" (expected {expected!r})"
-        return _carrier_fail_immediate(orch, parent, child_task_id, note=note)
-    if report is None:
-        report = orch._db.get_latest_completion_report(child_task_id)
-    if report is None:
-        # No report cannot establish matched final-leg success, even for a
-        # legacy child without an explicit verdict expectation.
-        expected = chain.current_expect_verdict()
-        return _carrier_fail_immediate(
-            orch, parent, child_task_id,
-            note=(f"carrier leg {child_task_id} outcome unverifiable: "
-                  f"no completion report (expected {expected!r})"),
-        )
-    completed_child = orch._db.get_task(child_task_id)
-    completed_agent = completed_child.assigned_agent if completed_child is not None else None
-    action = compute_advance_action(
-        chain=chain,
-        report=report,
-        completed_agent=completed_agent,
-        reviewer_agents=reviewer_agents,
-    )
-    # A verdict mismatch OR a THR-175 reviewer non-approve (omitted-expectation
-    # reviewer leg) must fail the whole carrier — never chain-complete it as a
-    # false success.
-    if action.kind == "wake" and action.reason in ("verdict_mismatch", "reviewer_non_approve"):
-        note = f"carrier verdict mismatch: expected {action.expected!r}, got {action.actual!r}"
-    else:
-        # The clear winner already selected failure. A later configuration
-        # observation cannot turn it into success or leave the carrier parked.
-        note = f"carrier chain aborted after {child_task_id}"
-    return _carrier_fail_immediate(orch, parent, child_task_id, note=note)
 
 
 def _carrier_fail_immediate(
     orch: "Orchestrator", parent: "TaskRecord",
     child_task_id: str, *, note: str | None = None,
 ) -> bool:
-    """A carrier's chain leg or next-leg admission failed: fail it immediately
-    (fail-closed at carrier).  Returns True if the carrier was failed,
-    False for non-carriers."""
+    """Fail a legacy passive carrier and feed the enclosing fanout barrier."""
     if not _is_carrier(orch, parent):
         return False
     child = orch._db.get_task(child_task_id)
@@ -5437,26 +5005,6 @@ def _carrier_fail_immediate(
         _enqueue_parent_if_waiting(orch, parent.id)
     return True
 
-
-def _carrier_complete_on_chain_complete(
-    orch: "Orchestrator", parent: "TaskRecord",
-) -> bool:
-    """After a carrier's chain completed successfully (all legs done,
-    final leg verdict matched), complete the carrier DIRECTLY — NO
-    orch._run_agent session, NO manager-wake.  Then feed the carrier's
-    completion into the fan-out parent's barrier EXACTLY ONCE.
-
-    Returns True if the carrier was completed, False for non-carriers.
-    """
-    if not _is_carrier(orch, parent):
-        return False
-    # Complete the carrier directly — it has no session of its own.
-    with orch._db._lock:
-        completed = _complete(orch, parent.id, note="carrier chain complete")
-    # Feed carrier completion into the fan-out parent's barrier.
-    if completed:
-        _enqueue_parent_if_waiting(orch, parent.id)
-    return True
 
 
 # Historical THR-078 lineage utility retained for old records and diagnostic
@@ -5589,32 +5137,6 @@ def _format_slice_retry_exhausted_reason(
     )
 
 
-# THR-211 (TASK-5818 fix-forward): ``_child_landed_terminal_report`` returns
-# None for BOTH a genuinely legacy child (no agent/session fingerprint) and a
-# modern child whose exact authenticated report is missing or unacceptable
-# (exact-row miss, or an exact row whose status is not ``completed`` — blocked,
-# unknown, nonterminal).  Chain advancement may fall back to the task-wide
-# newest-row read ONLY for the former; for the latter it must fail closed and
-# never consult task-wide evidence (a wrong-agent/wrong-session row must never
-# gate the chain).  This sentinel marks the modern-but-unverifiable case.
-class _NoAuthenticatedReport:
-    """Sentinel: the child carries a modern ``(assigned_agent,
-    current_session_id)`` fingerprint but has no acceptable exact authenticated
-    completion report.  Chain advancement MUST fail closed on this value — it
-    must never fall back to the task-wide newest-row read."""
-
-    __slots__ = ()
-
-    def __repr__(self) -> str:  # debugging aid
-        return "_NO_AUTHENTICATED_REPORT"
-
-
-_NO_AUTHENTICATED_REPORT = _NoAuthenticatedReport()
-
-
-from runtime.orchestrator.task_terminal_readers import _child_has_modern_fingerprint
-
-
 from runtime.orchestrator.task_terminal_readers import _child_landed_terminal_report
 
 
@@ -5658,10 +5180,7 @@ def _enqueue_parent_if_waiting(
     root has been auto-revisited. See the retired spec
     2026-05-25-session-timeout-auto-route-design.md §6 for historical context.
 
-    Chain handling: a FAILED chain leg clears the active chain and falls
-    through to the bounded-wake logic below. A COMPLETED chain leg tries
-    to auto-advance as before; on mismatch it clears the chain and wakes
-    the parent.
+    Retired chains use the same sibling barrier. Never allocate another leg.
     """
     if current_owner is not None and not current_owner():
         return
@@ -5721,96 +5240,6 @@ def _enqueue_parent_if_waiting(
         # without reaching into either queue implementation's private storage.
         _enqueue_task_generation_aware(orch, parent.id, queue=queue)
 
-    # Chain-advance branch: if the parent has an active chain and the just-
-    # terminated subtask completed cleanly, try to auto-advance to the next
-    # leg instead of waking the parent. FAILED subtasks clear the chain and
-    # fall through to the bounded-wake logic below.
-    #
-    # Phase 2 carrier fail-closed: when the parent is a carrier (its own
-    # parent has active_fanout), a verdict-mismatch or a failed leg fails
-    # the whole carrier immediately — no partial-chain completion.
-    child = orch._db.get_task(task_id)
-    if child is not None and parent.active_chain is not None:
-        # THR-211: a child whose current session has durably landed a
-        # structured terminal report is dispatch-terminal even while its row
-        # reads in_progress (status transition deferred to session
-        # finalization).  The newest-child guard keeps the recognition
-        # at-most-once: after the chain advances, the next leg child is the
-        # parent's newest child, so a late re-trigger from the already-
-        # recognized child (e.g. its delayed session-finalization
-        # consumption) can neither re-enter the advance path nor prematurely
-        # clear the chain.
-        is_chain_trigger = (
-            child.status == TaskStatus.COMPLETED
-            or (
-                child.status not in TERMINAL_STATES
-                and _child_has_landed_terminal_result(orch, child)
-            )
-        )
-        if is_chain_trigger:
-            from runtime.orchestrator.workflow_continuation import ordinary_children
-            ordinary = ordinary_children(orch, parent)
-            if ordinary is None:
-                return
-            children_ids = [record.id for record in ordinary if record is not None]
-            if children_ids and child.id == children_ids[-1]:
-                # THR-211: carry the EXACT authenticated report (the
-                # (task_id, assigned_agent, current_session_id) fingerprint
-                # scoped row) through the chain gate so a newer unrelated
-                # row can never advance or clear the chain.
-                authenticated_report = _child_landed_terminal_report(orch, child)
-                # TASK-5818: None is ambiguous.  A GENUINELY legacy child
-                # (no agent/session fingerprint) may still use the unscoped
-                # newest-row fallback inside _advance_chain_for_completed_child;
-                # a MODERN child whose exact report is missing or unacceptable
-                # (exact-row miss, wrong agent/session, malformed/unknown/
-                # blocked/nonterminal) must fail closed and must NEVER consult
-                # task-wide evidence for chain advancement.
-                if (
-                    authenticated_report is None
-                    and _child_has_modern_fingerprint(child)
-                ):
-                    authenticated_report = _NO_AUTHENTICATED_REPORT
-                # Snapshot the chain BEFORE advance (which may clear it).
-                chain_snapshot = parent.active_chain
-                outcome = _advance_chain_for_completed_child(
-                    orch=orch, parent_task_id=parent.id, child_task_id=task_id,
-                    expected_active_chain_json=chain_snapshot,
-                    report=authenticated_report,
-                )
-                if outcome in ("advance", "lost_race", "carrier_refused"):
-                    return  # spawned next leg, or parent ownership/state changed
-                if outcome == "complete":
-                    # Only the matched final-leg chain-clear winner can
-                    # complete a carrier. NULL alone carries no outcome.
-                    if _carrier_complete_on_chain_complete(orch, parent):
-                        return
-                elif outcome == "admission_failed":
-                    if _carrier_fail_immediate(
-                        orch, parent, task_id,
-                        note=(f"carrier next-leg admission failed after {task_id}; "
-                              "no next leg created"),
-                    ):
-                        return  # failure feeds the fan-out barrier once
-                    # Manager parent: chain cleared; normal wake below.
-                elif _carrier_fail_on_chain_abort(
-                    orch, parent, task_id, chain_snapshot,
-                    report=authenticated_report,
-                ):
-                    return  # carrier failed; outer _enqueue_parent_if_waiting skipped
-            # Stale re-trigger for a leg the chain already advanced past, or a
-            # non-newest child: fall through to sibling-check + parent-wake.
-        else:
-            # FAILED chain leg: do NOT clear active_chain here. A recovery or
-            # startup-style caller may invoke this on a historical FAILED
-            # ancestor whose retry lineage was later retired by a COMPLETED or
-            # SUPERSEDED descendant. Clearing the chain before the retired-
-            # lineage check would mutate parent state for no reason. The chain
-            # is cleared only after the sibling evaluation below proves there
-            # is a genuine unresolved failure (or a carrier fail-closed case).
-            # Carrier fail-closed is applied at that point, not here.
-            pass
-
     from runtime.orchestrator.workflow_continuation import ordinary_children
     siblings = ordinary_children(orch, parent)
     if siblings is None:
@@ -5866,8 +5295,8 @@ def _enqueue_parent_if_waiting(
 
         # All failures are retired (lineage has a later COMPLETED/SUPERSEDED
         # descendant). Treat this as a normal bounded parent wake: queue the
-        # parent once, leaving active_chain, active_fanout, status, block_kind,
-        # and note completely untouched. No escalation, no audit side effect.
+        # parent once, preserving fanout join context and releasing any
+        # legacy chain at the ordinary sibling barrier.
         enqueue_parent_once()
         return
 
@@ -6320,11 +5749,7 @@ def _session_failed_note(result, report) -> str:
 
 
 def _validate_handoff_selections(orch: "Orchestrator", decision) -> list[dict]:
-    """Validate the whole decision before allocation; return direct-child pairs.
-
-    Saved then legs retain request fields and are rechecked at task start by
-    PR1. Retry-link admission/transaction checks still own lineage validation.
-    """
+    """Validate every direct handoff before allocation."""
     from runtime.orchestrator.task_selection import TaskSelectionError, resolve_handoff_selection
 
     children = decision.children if decision.action == "fanout" else [decision]
@@ -6335,31 +5760,25 @@ def _validate_handoff_selections(orch: "Orchestrator", decision) -> list[dict]:
         predecessor = orch._db.get_task(predecessor_id) if predecessor_id else None
         if predecessor is not None and predecessor.assigned_agent != child.agent:
             predecessor = None
-        for location, handoff, prior in [
-            (where, child, predecessor),
-            *((f"{where} then leg {j + 1}", leg, None) for j, leg in enumerate(child.then)),
-        ]:
-            changes = handoff.model_dump(include={"model", "reasoning_effort"}, exclude_unset=True)
-            if not changes and prior is None:
-                # Unset ordinary handoffs keep their existing admission
-                # ordering, including deferred agent-definition checks.
-                if handoff is child:
-                    selections.append({"model_override": None, "reasoning_effort_override": None,
-                                       "override_source": None})
-                continue
-            try:
-                selection = resolve_handoff_selection(
-                    orch._resolve_agent_def(handoff.agent), changes, prior,
-                )
-            except TaskSelectionError as exc:
-                detail = exc.detail
-                reason = (
-                    f"Invalid model/effort on {location} ({handoff.agent}): {exc}. "
-                    f"Valid options for executor {detail['executor']}: "
-                    f"{', '.join(detail['valid_options']) or '(none)'}. "
-                    "Correct the selection or clear it with null."
-                )
-                raise TaskSelectionError(detail["executor"], reason, tuple(detail["valid_options"])) from exc
-            if handoff is child:
-                selections.append(selection)
+        changes = child.model_dump(include={"model", "reasoning_effort"}, exclude_unset=True)
+        if not changes and predecessor is None:
+            # Unset ordinary handoffs keep their existing admission
+            # ordering, including deferred agent-definition checks.
+            selections.append({"model_override": None, "reasoning_effort_override": None,
+                               "override_source": None})
+            continue
+        try:
+            selection = resolve_handoff_selection(
+                orch._resolve_agent_def(child.agent), changes, predecessor,
+            )
+        except TaskSelectionError as exc:
+            detail = exc.detail
+            reason = (
+                f"Invalid model/effort on {where} ({child.agent}): {exc}. "
+                f"Valid options for executor {detail['executor']}: "
+                f"{', '.join(detail['valid_options']) or '(none)'}. "
+                "Correct the selection or clear it with null."
+            )
+            raise TaskSelectionError(detail["executor"], reason, tuple(detail["valid_options"])) from exc
+        selections.append(selection)
     return selections

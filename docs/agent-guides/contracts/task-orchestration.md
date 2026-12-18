@@ -61,42 +61,41 @@ The helper retains ownership checks and wakes a delegated parent only when all
 its children are terminal; cancelled descendants are never individually notified.
 This does not add stale-parent detection or restart/replacement tooling.
 
+## Retired inline delegation
+
+THR-437 seq29 retired inline delegation. A nonempty `then` or a non-null
+`expect_verdict` on a delegate or any fanout/parallel child returns `then_retired`
+through decision feedback before allocating any child. The owner returns to
+PENDING for correction. Use a Coding workflow run for code changes or issue
+a new delegate or fanout decision on wake.
+
+No migration or backfill runs. Terminal `tasks.active_chain` JSON and historical
+`chain_auto_advance` audit records retain their original shapes and remain
+readable. No new advance events are emitted. A completing child clears its
+own legacy state on transition. Its waiting parent clears the matching live
+chain at the ordinary child barrier and wakes for a decision. No next leg runs.
+A passive legacy carrier cannot decide or certify unfinished work. It fails
+closed and feeds the existing outer fanout join. Cancellation and terminal
+history win over late callbacks.
+
 ## Manager task attribute handoffs (THR-390 PR4)
 
-`delegate`, each `fanout`/`parallel` child and each direct/nested `then` leg
+`delegate` and each `fanout`/`parallel` child
 accept an optional native JSON object `attributes`. Discover definitions first.
 Every created task gets its own values with initial actor = the trusted permanent
 ID of the deciding task owner, kind `agent`. Omission/{} records positive empty
 admission; explicit null/non-objects refuse. Nothing is inherited from parent,
-sibling, carrier or retry predecessor. Linked retries must re-supply values.
+sibling or retry predecessor. Linked retries must re-supply values.
 Model/effort carry and attachment ancestry remain separate contracts.
 
 Raw JSON material and key presence survive decision parse/serialization, so an
 authentic authoring error reaches existing owned feedback after unchanged result
-binding/dispatch gates. All direct and saved future maps, plus each carrier's
-separate implicit-first empty map, validate inside the writer before any task ID
+binding/dispatch gates. All child maps validate inside the writer before any task ID
 allocation. One invalid map rejects the entire decision with original path/key/
 reason. Child/task ownership, initial history/current values/events/set audits,
 attachment links and parent state commit together through the shared PR3 adapter.
-No future task admission or definition freeze occurs at decision admission.
 
-`children[i].attributes` belongs to the direct task, including a pipeline carrier;
-its implicit first executable task has empty attributes. Each later leg uses its
-own saved map and the original deciding actor. Creation validates against current
-definitions. Invalid/archive/key/type/constraint drift creates no leg and wakes
-the owner with a durable reason. The normal owner's chain clear and feedback
-commit together; applicable feedback remains in the next prompt after note is
-cleared and is suppressed after the next decision. A carrier's chain clear,
-feedback/reason and FAILED terminal row commit in one guarded transaction;
-postcommit effects feed the outer barrier only after all siblings drain. No
-cleared-but-live carrier refusal state or synthetic carrier session/result exists.
-PR1880's manager-branch barrier and terminal readers remain in force.
-
-Old chains without the runtime `attributes_actor_id` marker and without explicit
-maps record empty `daemon` / `system` admission only for a newly allocated next
-leg, inside the chain transaction. Parent/predecessor admission and history are
-unchanged. Explicit saved maps without trusted provenance refuse. Generic/internal
-insertion and workflow-engine
+`children[i].attributes` belongs to that direct child. Generic insertion and workflow-engine
 sequential nodes do not use this manager-supplied-map contract. Supported system
 producers, including sequential carriers/visits, instead record empty system
 admission in their creation transaction; see the
@@ -105,21 +104,18 @@ admission in their creation transaction; see the
 ## Manager model and effort handoffs (THR-356)
 
 Ordinary manager handoffs accept optional `model` and `reasoning_effort` on
-`delegate`, each `then` leg, and each `fanout`/`parallel` child, including
-pipeline-carrier nested legs. PR1's resolver validates the whole decision
+`delegate` and each `fanout`/`parallel` child. The resolver validates the whole decision
 against each target's current executor before creating children. An invalid
-choice returns the existing authoring feedback result/step, naming the child/leg, reason and
+choice returns the existing authoring feedback result/step, naming the child, reason and
 valid model shapes/escape hatch or effort options; the owner becomes PENDING and is re-enqueued once.
 Selected rows have source `manager`; unset handoffs use target defaults, never
 the manager's task overrides. Linked retries carry omitted fields and source;
 explicit values replace, explicit null clears independently, and any explicit
 edit adopts manager provenance for the remaining tuple (both clear => NULL).
-Then settings persist as optional additive JSON keys; omitted keys, legacy
-state and unset audits stay unchanged. Explicit null selection fields survive
-decision audit serialization, including nested legs/children, so attachment
-correction retains its exact accepted-result/audit binding. Historical omitted
-keys still match without normalization. Auto-advance stores the saved setting;
-the unchanged PR1 pre-launch check refuses invalidated choices with
+Explicit null selection fields survive decision audit serialization, including
+fanout children, so attachment correction retains its exact accepted-result/audit
+binding. Historical omitted keys still match without normalization. The
+pre-launch check refuses invalidated choices with
 `saved model no longer valid for this agent` before executor construction.
 See [THR-356](../../specs/2026-11-13-task-model-reasoning-overrides.md).
 
@@ -189,11 +185,8 @@ post-deployment verification. Family Coding stays Disabled; no workflow start,
 live initialization, deployment or host lifecycle action follows from source.
 
 Each attachment storage_key can be claimed by one task only, including within
-the same tree. Each direct, child or then-leg list allows at most five refs;
-keys must be unique across the entire initial decision, including siblings and
-nested legs. Carrier top-level refs belong to the carrier; its first leg reads
-through ancestry without a second claim. Initial fanout preserves both child
-and nested attachment fields; later chain advancement keeps its existing rules.
+the same tree. Each delegate or fanout child accepts at most five references.
+Keys must be unique across the whole decision, including across siblings.
 
 Recognized initial pre-child errors include too_many_attachments,
 duplicate_attachment, task_attachment_not_found, attachment_already_claimed,
@@ -1183,17 +1176,9 @@ original limits and native closure. See [S6b](reusable-workflows.md#s6b-source-c
 for event, ownership, replay and private-verification boundaries.
 
 
-PR2 chain joins (D14): `ChainState.current_child_id` is an optional native
-JSON member, omitted when absent. Child creation and this pointer commit in
-one transaction, including fan-out carrier chains and auto-advance; existing
-CAS predicates compare the actual stored text. Every ordinary task insertion
-under an active chain maintains main's newest ordinary child (created_at,
-then rowid), and the explicit chain setter reconciles it too. Sequential
-carriers do not replace that pointer. Pause/resume, cancellation, lineage and
-verdict behavior remain unchanged. On the eligible pending layout a reader
-proves the pointer by primary key, parent and non-carrier identity on every
-use; damaged IDs refuse `initiator_dependency_missing`, without fallback.
-Pre-version chains lacking the key retain main's historical query and its
-history cost until rewritten or completed. Every classic-layout chain uses
-that query. The previous version ignores the new key and drops it on its
-next chain write; a subsequent new reader therefore uses the legacy fallback.
+Historical joins (D14) can carry an optional `current_child_id` in `active_chain`.
+Ordinary insertions under a live legacy owner maintain the newest ordinary child
+by creation time and row ID. Sequential carriers cannot replace that pointer.
+On eligible layouts the reader checks the ID, parent and non-carrier identity.
+Damaged IDs refuse `initiator_dependency_missing`. Pre-pointer and classic
+layouts retain their historical query.

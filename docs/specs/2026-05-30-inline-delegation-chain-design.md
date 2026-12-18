@@ -1,5 +1,24 @@
 # Inline Delegation Chain — Design
 
+**RETIRED by THR-437 seq29.**
+
+THR-437 seq29 retired inline delegation. A nonempty `then` or a non-null
+`expect_verdict` on a delegate or any fanout/parallel child returns `then_retired`
+through decision feedback before allocating any child. The owner returns to
+PENDING for correction. Use a Coding workflow run for code changes or issue
+a new delegate or fanout decision on wake.
+
+No migration or backfill runs. Terminal `tasks.active_chain` JSON and historical
+`chain_auto_advance` audit records retain their original shapes and remain
+readable. No new advance events are emitted. A completing child clears its
+own legacy state on transition. Its waiting parent clears the matching live
+chain at the ordinary child barrier and wakes for a decision. No next leg runs.
+A passive legacy carrier cannot decide or certify unfinished work. It fails
+closed and feeds the existing outer fanout join. Cancellation and terminal
+history win over late callbacks.
+
+## Historical design
+
 > Pause boundary superseded by [2026-10-10-root-task-pause-resume.md](2026-10-10-root-task-pause-resume.md). Existing lifecycle, waiting and lineage meanings remain. A separate actual-root hold gates future commitment; committed sessions/results drain, deferred retries retain their owner, and unknown execution is not proof of quiescence. Cancel/stop/reject remain available. This annotation preserves the historical design below.
 
 > Test-policy amendment (THR-291 seq40): Python unit source and gates cited below
@@ -7,7 +26,6 @@
 > replacement E2E coverage is PENDING. See [the coverage gap record](../operations/python-test-reset.md).
 
 **Date:** 2026-05-30
-**Status:** Design ratified; ready for implementation plan
 **Origin:** TASK-577 (engineering_head V1 web-app feature-complete driver) hit the 50-step orchestration cap with ~30 wakes of remaining work because every routine `dev_agent → senior_dev → qa_engineer → merge` gate transition consumed a manager wake. The founder ruled out raising the cap; the chosen lever is to let a manager declare a multi-leg workflow inline at delegation time, so the orchestrator auto-advances routine happy-path legs without a manager wake.
 
 ## Goal

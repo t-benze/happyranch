@@ -926,10 +926,7 @@ def put_org_settings(slug: str, org: OrgDep, patch: OrgSettingsPatch) -> Setting
                 if wh_errors:
                     raise HTTPException(status_code=422, detail={"errors": wh_errors})
 
-            # THR-175: validate reviewer_agents against the live roster. A malformed
-            # or unusable list (non-string, unknown agent) is a HARD REJECT —
-            # the setting gates reviewer-leg auto-advance, so a stale identity would
-            # silently disable the QA/downstream gate.
+            # Validate reviewer_agents against the live roster.
             if "reviewer_agents" in patch_raw:
                 known_agents = _resolve_agent_names(paths)
                 ra = patch_raw["reviewer_agents"]
@@ -945,11 +942,7 @@ def put_org_settings(slug: str, org: OrgDep, patch: OrgSettingsPatch) -> Setting
                 if ra_errors:
                     detail = {
                         "errors": ra_errors,
-                        "remediation": (
-                            "HARD REJECT: set expect_verdict: \"APPROVE\" on every "
-                            "configured reviewer leg; reviewer_agents must name "
-                            "known agents."
-                        ),
+                        "remediation": "reviewer_agents must name known agents.",
                     }
                     raise HTTPException(status_code=422, detail=detail)
 

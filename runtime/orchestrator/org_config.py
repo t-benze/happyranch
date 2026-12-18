@@ -216,9 +216,7 @@ class OrgConfig:
     # of genuine revise cycles (worker-of-record re-delegations) before a
     # deliberate stop-with-best. 0 = disabled (today's behavior unchanged).
     max_revise_rounds: int = 0
-    # THR-175: configured reviewer identities. A chain leg whose ``agent`` is
-    # in this list is a *reviewer leg* — its verdict gates downstream
-    # auto-advance and it MUST declare ``expect_verdict: "APPROVE"``.
+    # THR-175: configured reviewer identities remain valid after chain retirement.
     reviewer_agents: tuple[str, ...] = DEFAULT_REVIEWER_AGENTS
 
     @classmethod

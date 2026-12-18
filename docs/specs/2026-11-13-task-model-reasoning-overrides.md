@@ -117,8 +117,7 @@ is evidence of what actually ran historically. No history is backfilled.
 
 ## Manager handoffs (PR2 shipped)
 
-Ordinary `delegate`, every `then` leg, and every `fanout`/`parallel` child
-(including a carrier's first executable leg and nested `then` legs) accept
+Ordinary `delegate` and every `fanout`/`parallel` child accept
 optional `model` and `reasoning_effort`, using the PR1 request names.
 Each target's CURRENT executor validates through `resolve_task_selection`
 before any child/task row is allocated. Unsupported custom fields and invalid
@@ -136,16 +135,14 @@ clears it to the current default. Any explicit edit adopts manager provenance
 for the resulting tuple; both cleared fields leave source NULL. Existing
 lineage validation and retry ceilings remain authoritative.
 
-Then settings persist as additive optional request keys in chain JSON and in
-fanout carrier details. Omitted new keys stay absent, so legacy state loads and
+Fanout details preserve the request. Omitted keys stay absent, so legacy state loads and
 unset child rows, state JSON, audit payloads and spawn argv retain their shapes
 and bytes. Explicit null survives state round trips and orchestration decision
 audits, including `exclude_none` serialization, at every nested handoff level.
 This preserves the exact accepted-result/audit binding used by attachment
 correction; omitted selection keys in historical decisions/audits stay absent
-and continue to match without reader normalization. Later auto-advance copies
-the saved choice to the new task row; PR1's unchanged start-time recheck runs
-before executor construction. If executor/options changed, the leg fails with
+and continue to match without reader normalization. The start-time recheck runs
+before executor construction. If executor/options changed, the child fails with
 `saved model no longer valid for this agent`, then follows ordinary failure,
 parent wake and thread followup ordering without starting an unchosen model.
 Existing task-created selection audits remain conditional on a selected field.

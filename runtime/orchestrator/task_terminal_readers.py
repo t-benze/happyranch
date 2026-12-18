@@ -54,12 +54,7 @@ def _is_carrier(orch: "Orchestrator", parent: "TaskRecord") -> bool:
 
 
 def _owns_passive_chain(orch: "Orchestrator", task: "TaskRecord") -> bool:
-    """An unfinished chain or passive fan-out parent cannot run a session.
-
-    `_is_carrier` is a parent predicate: a plain fan-out worker also has the
-    same type/ancestry, but has no children and must run its first session.
-    Pipeline allocation atomically inserts the carrier and its first child.
-    """
+    """Keep legacy chain owners passive until their existing children settle."""
     from runtime.orchestrator.workflow_continuation import ready
     if task.task_type == 'task' and ready(orch, task):
         return False
@@ -71,9 +66,8 @@ def _owns_passive_chain(orch: "Orchestrator", task: "TaskRecord") -> bool:
 def _progress_passive_chain_owner(orch: "Orchestrator", task: "TaskRecord") -> bool:
     """Handle a passive owner's dequeue without claiming an agent session.
 
-    Landed-but-live legs keep their finalization owner. Terminal newest legs
-    use the existing authenticated, at-most-once progression path. Historical
-    terminal/cancelled owners are never repaired or resurrected here.
+    Landed-but-live children keep their finalization owner. Terminal children
+    use the ordinary sibling barrier. Existing terminal owners stay inert.
     """
     if not _owns_passive_chain(orch, task):
         return False
@@ -91,15 +85,9 @@ def _progress_passive_chain_owner(orch: "Orchestrator", task: "TaskRecord") -> b
 
 
 def _passive_parent_wake_handled(orch: "Orchestrator", parent: "TaskRecord") -> bool:
-    """After sibling evaluation, retain passive owners or handle terminal aborts.
-
-    Re-read after chain progression: its snapshot may still contain the chain
-    that just cleared. A stale older-leg callback cannot wake an active owner.
-    """
+    """Release a legacy chain at the ordinary sibling barrier, without running another leg."""
     from runtime.models import BlockKind, TaskStatus
-    from runtime.orchestrator.run_step import (
-        TERMINAL_STATES, _carrier_fail_immediate,
-    )
+    from runtime.orchestrator.run_step import _carrier_fail_immediate
 
     current = orch._db.get_task(parent.id)
     if (current is None or current.cancelled_at is not None
@@ -107,33 +95,20 @@ def _passive_parent_wake_handled(orch: "Orchestrator", parent: "TaskRecord") -> 
             or current.block_kind != BlockKind.DELEGATED):
         return True
     if current.active_chain is not None:
-        from runtime.orchestrator.workflow_continuation import ordinary_children
-        children = ordinary_children(orch, current)
-        newest = children[-1] if children else None
-        if (newest is None or newest.status not in TERMINAL_STATES
-                or newest.status == TaskStatus.COMPLETED):
+        if current.active_chain != parent.active_chain:
             return True
-        # Sibling evaluation has finished. A cancelled/superseded newest leg
-        # cannot finish successfully, but must still release its owner through
-        # the existing chain-clear and carrier-failure / manager-wake paths.
         if not orch._db.try_clear_chain(current.id, current.active_chain):
             return True
-        return _carrier_fail_immediate(orch, current, newest.id)
-    # NULL does not distinguish a matched final leg from an abort. The caller
-    # that won the chain-clear CAS owns that outcome through terminal commit;
-    # a concurrent dequeue must neither infer success nor run a carrier session.
-    return _is_carrier(orch, current)
-
-
-def _child_has_modern_fingerprint(child: "TaskRecord") -> bool:
-    """True when ``child`` carries the modern ``(assigned_agent,
-    current_session_id)`` fingerprint the historical completion contract
-    requires.  Legacy rows (pre-THR-211) may lack either field."""
-    return (
-        child is not None
-        and bool(child.assigned_agent)
-        and bool(child.current_session_id)
-    )
+    # A legacy carrier has no decision session. Fail closed rather than
+    # imply its remaining work or approvals ran. Also handle recovery after
+    # the clear committed but before the carrier reached its terminal state.
+    if _is_carrier(orch, current):
+        children = orch._db.get_children(current.id)
+        if children:
+            _carrier_fail_immediate(orch, current, children[-1],
+                note=f"Inline delegation retired (THR-437) after {children[-1]}. Review remaining work.")
+        return True
+    return False
 
 
 def workflow_dependency_state(db: "Database", task_id: str) -> str:
@@ -171,16 +146,7 @@ def _child_landed_terminal_report_in_view(orch: "Orchestrator", child: "TaskReco
     blocked reports (the blocked_on_job park is a live state owned by the
     resume flow), or any other status.  Never infers terminality from prose.
 
-    The returned report is the one the chain/gate consumers must use: a newer
-    unrelated (wrong-agent/wrong-session) row can never substitute for it.
-
-    NOTE (TASK-5818): a None return is ambiguous — it covers both a genuinely
-    legacy child with no ``(assigned_agent, current_session_id)`` fingerprint
-    and a modern child whose exact report is missing/unacceptable.  Callers
-    that decide between the legacy newest-row fallback and fail-closed
-    behavior MUST distinguish via ``_child_has_modern_fingerprint``; only a
-    genuine fingerprint absence may ever consult task-wide evidence for chain
-    advancement.
+    Only the exact authenticated result can satisfy a live sibling barrier.
     """
     if child is None or not child.assigned_agent or not child.current_session_id:
         return None

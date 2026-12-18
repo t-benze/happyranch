@@ -77,7 +77,6 @@ _common_analysis_kwargs = dict(
         'runtime.daemon.disk_sweeper',
         'runtime.orchestrator.run_step',
         'runtime.orchestrator.fanout',
-        'runtime.orchestrator.chain',
         'runtime.orchestrator.capabilities',
         'runtime.orchestrator.prompt_loader',
         'runtime.orchestrator.agent_def',

@@ -10,6 +10,18 @@ or merge gate is added.
 
 New risky lifecycle changes must update a model per the [coding practice rules](../../../agent-guides/contracts/coding-practice-rules.md).
 
+## Retired inline delegation (THR-437 seq29)
+
+`RetiredDelegation.tla` models direct and passive legacy owners, ordinary sibling
+drain, cancellation, historical terminal rows and feedback for refused decisions.
+`Clear` corresponds to `try_clear_chain`, `SettleCarrier` to the passive failure
+tail, and `Publish` to the existing owner queue. With fair processing of enabled
+cleanup and publication, a settled dependency releases its owner or cancellation
+wins. The model abstracts queue deduplication as one pending bit and assumes
+authenticated terminal observations. SQLite, wake transport, and fresh child
+allocation are checked separately. Use the pinned recipe with `RetiredDelegation`
+and `retired-delegation.cfg`.
+
 ## Terminal-source targeted layout selection (TASK-20503)
 
 `TerminalSourceLayout.tla` models a terminal source with a Held run, a fixed

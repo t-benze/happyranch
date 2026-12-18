@@ -674,8 +674,8 @@ C09 separately uses a task-owned disposable runtime job and real CLI processes,
 with isolated daemon home and ephemeral loopback port; retain its transcript,
 exact source identity, port/process custody and teardown receipt.
 PR4 extends the same command with real manager decision consumption, delegate/
-attachment and whole-fanout admission, carrier empty-first maps, saved-leg current
-revalidation, original actor, raw material preservation, durable refusal context,
+attachment and whole-fanout admission, legacy chain release without allocation,
+original actor, raw material preservation, durable refusal context,
 transaction faults and outer sibling barrier cases. The accepted design's case
 25 is a separate independent disposable CLI/API transcript; in-process or static
 checks do not substitute for it. No new lane or trigger is added.
@@ -6100,7 +6100,7 @@ and the same command with `3.14`, or `--s6a=CASE`. Cases are
 serializer, retain the unfinished-sibling barrier, publish one parent wake,
 and refuse malformed/oversize metadata without an empty join fallback.
 The manager case covers structured and legacy-summary
-delegate/fanout/parallel callbacks behind two-manager fanout and manager then-leg
+delegate/fanout/parallel callbacks behind two-manager fanout and legacy chain
 barriers, followed by genuine final done and once-only continuation publication.
 The correction cases observe native blocked/job and ordinary passthrough without
 event acknowledgement, readiness/final done with 262 retained settled
@@ -6953,8 +6953,8 @@ Focused PR2 chain persistence uses the existing standalone and private schema
 venues, with Python3.14: `uv run --frozen --python 3.14 python -B -m unittest
 scripts.test_task_attributes.DecisionCreationTests.test_current_chain_child_native_writers -v`
 and `WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --pr2-run=chain-ids`.
-The latter checks real chain/batch equality, pointer damage, query-only carrier
-scaling and unchanged-main rollback when PR2_OLD_READER_ROOT names its exact archive.
+The latter checks historical chain/batch equality, pointer damage, query-only
+carrier scaling and the pre-pointer fallback without advancing a chain.
 
 
 PR2 pending shape includes `workflow_seq_live_children`, the partial native

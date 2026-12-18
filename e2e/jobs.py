@@ -810,7 +810,7 @@ def exercise(c: Controller) -> None:
         final = anchor(c, "final-drain-B", 17, previous)
         require(len(c.starts) == 29 and len(c.results) == 48 and sum(len(r["jobs"]) for r in records) == 7
                 and sum("peer" in j for r in records for j in r["jobs"]) == 7, "exact E04 prefix workload")
-        for org, tasks, results in (("alpha", 19, 28), ("beta", 1, 1)):
+        for org, tasks, results in (("alpha", 18, 28), ("beta", 1, 1)):
             snap = c.stores[org].snapshot()
             require(len(snap["tasks"]) == tasks and len(snap["results"]) == results and all(r["status"] == "completed" for r in snap["tasks"]), "literal final org closure")
             c.durable.append(dict(jobs_final_org=org, snapshot=snap))

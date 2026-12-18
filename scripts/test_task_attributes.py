@@ -3282,7 +3282,10 @@ class DecisionCreationTests(unittest.IsolatedAsyncioTestCase):
                         payload["then"] = [{"agent": "sibling", "prompt": "Future", "attributes": value}]
                     before = self.inventory()
                     owner = self.consume(payload)
-                    self.feedback(owner, ("then[0]." if location == "then" else "") + "attributes", reason)
+                    if location == "then":
+                        self.feedback(owner, "then_retired")
+                    else:
+                        self.feedback(owner, "attributes", reason)
                     after = self.inventory()
                     for table in TABLES + ["workflow_task_ownership", "task_attachments"]:
                         # Only the newly seeded owner has an ownership row.
@@ -3293,7 +3296,7 @@ class DecisionCreationTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_d05_d06_attachments_admit_and_refuse_jointly(self):
         await self.create()
-        ref, later = await self.attachment(), await self.attachment()
+        ref = await self.attachment()
         owner = self.owner()
         self.consume({"action": "delegate", "agent": "worker", "prompt": "Attachment",
                       "attachments": [ref], "attributes": {"missing": 1}}, owner)
@@ -3303,57 +3306,45 @@ class DecisionCreationTests(unittest.IsolatedAsyncioTestCase):
         self.org.db.update_task(owner, status=TaskStatus.IN_PROGRESS,
             current_session_id=owner + "-correction", orchestration_step_count=2)
         self.consume({"action": "delegate", "agent": "worker", "prompt": "Attachment",
-            "attachments": [ref], "attributes": {"effort": 4}, "then": [
-                {"agent": "sibling", "prompt": "Then", "attachments": [later], "attributes": {"effort": 2}}]}, owner)
+            "attachments": [ref], "attributes": {"effort": 4}}, owner)
         first = self.org.db.get_children(owner)[0]
         self.manifest(first, {"effort": 4})
         self.assertEqual(self.org.db.get_task_attachment_by_storage_key(ref["storage_key"]).task_id, first)
-        self.assertIsNone(self.org.db.get_task_attachment_by_storage_key(later["storage_key"]))
-        self.queue()
+        self.assertEqual(self.queue(), [first])
         self.finish(first)
-        last = self.org.db.get_children(owner)[-1]
-        self.assertNotEqual(first, last)
-        self.manifest(last, {"effort": 2})
-        self.assertEqual(self.org.db.get_task_attachment_by_storage_key(later["storage_key"]).task_id, last)
-        self.assertEqual(self.queue(), [last])
+        self.assertEqual(self.org.db.get_children(owner), [first])
+        self.assertEqual(self.queue(), [owner])
 
-    async def test_d07_d09_d15_parallel_carriers_and_empty_first_legs(self):
+    async def test_d07_d09_d15_parallel_direct_children_and_join(self):
         d = await self.create()
         owner = self.owner()
         self.org.db.set_task_attribute(owner, d["definition_id"], 9, expected_revision=0, expected_version=1, actor_id="manager", actor_kind="agent")
+        ref = await self.attachment()
         self.consume({"action": "parallel", "width_cap_ack": 3, "children": [
-            {"agent": "worker", "prompt": "Carrier A", "attributes": {"effort": 5}, "then": [
-                {"agent": "sibling", "prompt": "Later A", "attributes": {"effort": 2}}]},
-            {"agent": "sibling", "prompt": "Carrier B", "attributes": {"effort": 7}, "then": [
-                {"agent": "worker", "prompt": "Later B"}]},
+            {"agent": "worker", "prompt": "A", "attributes": {"effort": 5}, "attachments": [ref]},
+            {"agent": "manager", "prompt": "B", "attributes": {"effort": 7}},
             {"agent": "worker", "prompt": "Plain"}]}, owner)
         children = self.org.db.get_children(owner)
         self.assertEqual(len(children), 3)
         for child, expected in zip(children, ({"effort": 5}, {"effort": 7}, {})):
             self.manifest(child, expected)
-        firsts = [self.org.db.get_children(c)[0] for c in children[:2]]
-        self.assertCountEqual(self.queue(), firsts + children[2:])
-        for child, first, expected in zip(children[:2], firsts, ({"effort": 2}, {})):
-            self.manifest(first, {})
-            self.finish(first)
-            last = self.org.db.get_children(child)[-1]
-            self.assertNotEqual(first, last)
-            self.manifest(last, expected)
-            self.assertEqual(self.queue(), [last])
+            self.assertEqual(self.org.db.get_children(child), [])
+        self.assertEqual(self.org.db.get_task_attachment_by_storage_key(ref["storage_key"]).task_id, children[0])
+        self.assertEqual([self.org.db.get_task(c).task_type for c in children], ["subtask", "task", "subtask"])
+        self.assertCountEqual(self.queue(), children)
+        for child in children[:-1]:
+            self.finish(child)
+            self.assertEqual(self.queue(), [])
+        self.finish(children[-1])
+        self.assertEqual(self.queue(), [owner])
 
     async def test_d08_d09_all_fanout_targets_before_allocation(self):
         await self.create()
         import runtime.infrastructure.db.tasks as task_writers
-        for location in ("direct", "nested", "both"):
-            with self.subTest(location=location):
-                children = [{"agent": "worker", "prompt": "Good", "attributes": {"effort": 4},
-                    "then": [{"agent": "sibling", "prompt": "Good future"}]},
-                    {"agent": "sibling", "prompt": "Bad last", "attributes": {},
-                     "then": [{"agent": "worker", "prompt": "Last future"}]}]
-                if location in ("direct", "both"):
-                    children[1]["attributes"] = {"missing": 1}
-                if location in ("nested", "both"):
-                    children[1]["then"][0]["attributes"] = None
+        for invalid, reason in (({"missing": 1}, "unknown_key"), (None, "expected_object")):
+            with self.subTest(invalid=invalid):
+                children = [{"agent": "worker", "prompt": "Good", "attributes": {"effort": 4}},
+                            {"agent": "sibling", "prompt": "Bad last", "attributes": invalid}]
                 seen = []
                 native_validate = task_writers.validate_initial_attributes
                 def validate(db, raw):
@@ -3362,43 +3353,15 @@ class DecisionCreationTests(unittest.IsolatedAsyncioTestCase):
                 with patch.object(self.org.db, "next_task_id", wraps=self.org.db.next_task_id) as allocate, patch.object(task_writers, "validate_initial_attributes", side_effect=validate):
                     owner = self.consume({"action": "fanout", "width_cap_ack": 2, "children": children})
                 allocate.assert_not_called()
-                self.feedback(owner, "children[1]", "unknown_key" if location == "direct" else "expected_object")
-                # Both carriers' implicit empty task maps are in the preallocation inventory.
-                self.assertEqual(len(seen), 5 if location in ("nested", "both") else 6)
-                self.assertEqual(seen[-1], {})
+                self.feedback(owner, "children[1]", reason)
+                self.assertEqual(seen, [{"effort": 4}] + ([] if invalid is None else [invalid]))
 
     async def test_current_chain_child_native_writers(self):
         from runtime.infrastructure.db.tasks import RetryClaim, Committed
-        from runtime.orchestrator.chain import ChainState
         db = self.org.db
-        for fanout in (False, True):
-            with self.subTest(fanout=fanout):
-                decision = {"action": "delegate", "agent": "worker", "prompt": "First",
-                    "then": [{"agent": "sibling", "prompt": "Second"}]}
-                if fanout:
-                    decision = {"action": "fanout", "width_cap_ack": 2, "children": [
-                        {"agent": "worker", "prompt": "First", "then": decision["then"]},
-                        {"agent": "sibling", "prompt": "Independent"}]}
-                outer = self.consume(decision)
-                owner = db.get_children(outer)[0] if fanout else outer
-                first = db.get_children(owner)[0]
-                raw = db.get_task(owner).active_chain
-                self.assertEqual(json.loads(raw).get("current_child_id"), first)
-                self.assertEqual(ChainState.deserialize(raw).serialize(), raw)
-                self.queue()
-                self.finish(first)
-                last = db.get_children(owner)[-1]
-                self.assertNotEqual(first, last)
-                self.assertEqual(json.loads(db.get_task(owner).active_chain).get("current_child_id"), last)
-                self.queue()
-                self.finish(last)
-                self.assertIsNone(db.get_task(owner).active_chain)
-        owner = self.consume({"action": "delegate", "agent": "worker", "prompt": "First",
-            "then": [{"agent": "sibling", "prompt": "Second"}]})
+        owner = self.consume({"action": "delegate", "agent": "worker", "prompt": "First"})
         first = db.get_children(owner)[0]
-        raw = db.get_task(owner).active_chain
-        legacy = json.loads(raw)
-        legacy.pop("current_child_id")
+        legacy = {"step_index": 0, "legs": [{"agent": "sibling", "prompt": "Second"}], "step_audit_id": 1}
         # A setter on an active chain, and a plain delegate on an event wake,
         # must keep main's newest ordinary dependency, in the same writer.
         db.update_task_active_chain(owner, json.dumps(legacy))
@@ -3418,80 +3381,52 @@ class DecisionCreationTests(unittest.IsolatedAsyncioTestCase):
         db.insert_task(later)
         self.assertEqual(json.loads(db.get_task(owner).active_chain).get("current_child_id"), later.id)
 
-    async def test_d11_saved_legs_revalidate_current_version(self):
-        d = await self.create()
-        owner = self.consume({"action": "delegate", "agent": "worker", "prompt": "First", "then": [
-            {"agent": "sibling", "prompt": "Future", "attributes": {"effort": 4}}]})
-        first = self.org.db.get_children(owner)[0]
-        self.queue()
-        raw = self.org.db.get_task(owner).active_chain
-        from runtime.orchestrator.chain import ChainState
-        self.assertEqual(ChainState.deserialize(raw).serialize(), raw)
-        self.assertEqual(json.loads(raw)["attributes_actor_id"], "manager")
-        self.assertIsNone(self.org.db.get_task_attribute_definition(d["definition_id"])["first_used_at"])
-        self.org.db.update_task_attribute_definition(d["definition_id"], expected_version=1, constraints={"max": 10})
-        self.finish(first)
-        last = self.org.db.get_children(owner)[-1]
-        field = self.org.db.get_task_attribute(last, d["definition_id"])
-        self.assertEqual(field["current"]["value"], 4)
-        self.assertEqual(field["initial"]["definition_version"], 2)
-        self.assertEqual(self.queue(), [last])
-
-    async def test_d12_d13_current_definition_refusal_wake_and_prompt(self):
-        from runtime.orchestrator.task_prompt_headers import _build_prior_steps_from_db
-        from runtime.orchestrator.capabilities import build_capabilities_prompt
-        for change, expected in (("archive", "archived_key"), ("type", "expected_string"),
-                                  ("bounds", "above_max"), ("key", "unknown_key")):
-            with self.subTest(change=change):
-                d = await self.create("future_" + change)
-                key = d["key"]
-                owner = self.consume({"action": "delegate", "agent": "worker", "prompt": "First", "then": [
-                    {"agent": "sibling", "prompt": "Refused future", "attributes": {key: 4}}]})
-                first = self.org.db.get_children(owner)[0]
-                self.queue()
-                if change == "archive":
-                    self.org.db.archive_task_attribute_definition(d["definition_id"], expected_version=1)
-                else:
-                    changes = {"type": {"type": "string"}, "bounds": {"constraints": {"max": 2}}, "key": {"key": key + "_new"}}[change]
-                    self.org.db.update_task_attribute_definition(d["definition_id"], expected_version=1, **changes)
-                self.finish(first)
-                self.assertEqual(self.org.db.get_children(owner), [first])
-                self.assertIsNone(self.org.db.get_task(owner).active_chain)
+    async def test_retired_chain_releases_only_live_owner(self):
+        db = self.org.db
+        legacy = json.dumps({"step_index": 0, "step_audit_id": 1, "legs": [
+            {"agent": "sibling", "prompt": "Never"}]})
+        for target in ("owner", "child"):
+            with self.subTest(target=target):
+                owner = self.consume({"action": "delegate", "agent": "worker", "prompt": "First"})
+                child, = db.get_children(owner)
+                self.assertEqual(self.queue(), [child])
+                db.update_task_active_chain(owner if target == "owner" else child, legacy)
+                self.finish(child)
+                self.assertEqual(db.get_children(owner), [child])
+                self.assertIsNone(db.get_task(owner).active_chain)
+                self.assertIsNone(db.get_task(child).active_chain)
                 self.assertEqual(self.queue(), [owner])
-                # Claim clears note; the actual prompt builder must still expose the durable reason.
-                self.org.db.update_task(owner, note=None)
-                prompt = build_capabilities_prompt([], 2, _build_prior_steps_from_db(self.org.orchestrator, owner))
-                for part in (f"then[0].attributes.{key}", expected, "no next leg created"):
-                    self.assertIn(part, prompt)
-                self.org.orchestrator._audit.log_orchestration_step(owner, 2, {"action": "done"})
-                self.assertFalse(any(s.action == "feedback" for s in _build_prior_steps_from_db(self.org.orchestrator, owner)))
+                self.assertFalse(any(a["action"] == "chain_auto_advance" for a in db.get_audit_logs(owner)))
+                # A later replay may never rewrite historical terminal evidence.
+                db.update_task_active_chain(child, legacy)
+                from runtime.orchestrator.run_step import _enqueue_parent_if_waiting
+                _enqueue_parent_if_waiting(self.org.orchestrator, child)
+                self.assertEqual(db.get_task(child).active_chain, legacy)
+                self.queue()
 
-    async def test_d14_d23_atomic_carrier_refusal_and_outer_barrier(self):
-        from runtime.orchestrator.run_step import _enqueue_parent_if_waiting, _prepare_fanout_join_payload
-        d = await self.create()
+    async def test_retired_carrier_releases_outer_join_after_sibling(self):
+        from runtime.models import BlockKind
+        db = self.org.db
         owner = self.consume({"action": "fanout", "width_cap_ack": 2, "children": [
-            {"agent": "worker", "prompt": "Carrier", "then": [{"agent": "sibling", "prompt": "Future", "attributes": {"effort": 4}}]},
-            {"agent": "sibling", "prompt": "Live sibling"}]})
-        carrier, sibling = self.org.db.get_children(owner)
-        first = self.org.db.get_children(carrier)[0]
-        self.queue()
-        self.org.db.archive_task_attribute_definition(d["definition_id"], expected_version=1)
-        self.finish(first)
-        current = self.org.db.get_task(carrier)
-        self.assertEqual((current.status, current.block_kind, current.active_chain), (TaskStatus.FAILED, None, None))
-        self.assertIsNotNone(current.completed_at)
-        self.assertIn("children[0].then[0].attributes.effort", current.note)
-        self.assertIn("archived_key", current.note)
-        self.assertEqual(self.queue(), [])
-        before = self.inventory()
-        _enqueue_parent_if_waiting(self.org.orchestrator, first)
-        self.assertEqual(self.inventory(), before)
+            {"agent": "worker", "prompt": "Legacy branch"},
+            {"agent": "sibling", "prompt": "Ordinary branch"}]})
+        carrier, sibling = db.get_children(owner)
+        self.assertCountEqual(self.queue(), [carrier, sibling])
+        db.update_task(carrier, status=TaskStatus.IN_PROGRESS, block_kind=BlockKind.DELEGATED)
+        leaf = TaskRecord(id="TASK-saved-leaf", assigned_agent="worker", team="retiring",
+            parent_task_id=carrier, task_type="subtask", brief="Saved first child")
+        db.insert_task(leaf)
+        db.update_task_active_chain(carrier, json.dumps({"step_index": 0, "step_audit_id": 1,
+            "legs": [{"agent": "sibling", "prompt": "Never"}]}))
+        self.finish(leaf.id, "APPROVE")
+        self.assertEqual(db.get_children(carrier), [leaf.id])
+        self.assertIsNone(db.get_task(carrier).active_chain)
+        self.assertEqual(db.get_task(carrier).status, TaskStatus.FAILED)
+        self.assertIn("THR-437", db.get_task(carrier).note)
         self.assertEqual(self.queue(), [])
         self.finish(sibling)
         self.assertEqual(self.queue(), [owner])
-        payload = _prepare_fanout_join_payload(self.org.orchestrator, owner, self.org.db.get_task(owner).active_fanout)
-        self.assertIn("archived_key", str(payload))
-        self.assertIn("no next leg created", str(payload))
+        self.assertFalse(any(a["action"] == "chain_auto_advance" for a in db.get_audit_logs(carrier)))
 
     async def test_d18_delegate_attachment_fault_rollback(self):
         await self.create()
@@ -3530,62 +3465,8 @@ class DecisionCreationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.inventory(), before)
         self.assertEqual(self.queue(), [])
 
-    async def test_d21_legacy_and_missing_provenance(self):
-        from runtime.orchestrator.chain import ChainState
-        d = await self.create()
-        db = self.org.db
-        for explicit, admission_fault in ((False, False), (True, False), (False, True)):
-            with self.subTest(explicit=explicit, admission_fault=admission_fault):
-                owner = self.consume({"action": "delegate", "agent": "worker", "prompt": "First", "then": [
-                    {"agent": "sibling", "prompt": "Later", **({"attributes": {"effort": 4}} if explicit else {})}]})
-                first = db.get_children(owner)[0]
-                raw = json.loads(db.get_task(owner).active_chain)
-                raw.pop("attributes_actor_id")
-                saved = json.dumps(raw)
-                db.update_task_active_chain(owner, saved)
-                existing = {tid: db.get_task_attribute(tid, d["definition_id"]) for tid in (owner, first)}
-                self.queue()
-                if admission_fault:
-                    before = self.inventory()
-                    chain = ChainState.deserialize(saved)
-                    chain.step_index = 1
-                    db.execute("CREATE TEMP TRIGGER refuse_legacy_admission BEFORE INSERT ON task_attribute_admissions BEGIN SELECT RAISE(ABORT, 'synthetic admission failure'); END")
-                    try:
-                        advanced = db.try_advance_chain(owner, chain.serialize(),
-                            lambda: TaskRecord(id=db.next_task_id(), parent_task_id=owner,
-                                assigned_agent="sibling", team="retiring", brief="Later", task_type="subtask"),
-                            expected_active_chain_json=saved)
-                    finally:
-                        db.execute("DROP TRIGGER refuse_legacy_admission")
-                    self.assertFalse(advanced)
-                    self.assertFalse(db._conn.in_transaction)
-                    self.assertEqual(self.inventory(), before)
-                    self.assertEqual(self.queue(), [])
-                    continue
-                self.finish(first)
-                children = db.get_children(owner)
-                if explicit:
-                    self.assertEqual(children, [first])
-                    self.assertIn("missing_provenance", db.get_task(owner).note)
-                else:
-                    self.assertEqual(len(children), 2)
-                    child = children[-1]
-                    admission = db.execute("SELECT actor_id,actor_kind FROM task_attribute_admissions WHERE task_id=?", (child,)).fetchone()
-                    self.assertIsNotNone(admission)
-                    self.assertEqual(tuple(admission), ("daemon", "system"))
-                    field = db.get_task_attribute(child, d["definition_id"])
-                    self.assertEqual((field["admission"]["state"], field["provenance"], field["initial"]["state"]),
-                                     ("recorded", "not_supplied_before_dispatch", "unset"))
-                    self.assertFalse(field["current"]["present"])
-                    self.assertEqual(field["history"]["events"], [])
-                    self.assertFalse(any(a["action"] == "task_attribute_set" for a in db.get_audit_logs(child)))
-                    self.assertEqual(self.queue(), [child])
-                self.assertEqual({tid: db.get_task_attribute(tid, d["definition_id"]) for tid in existing}, existing)
-                self.queue()
-
-    async def test_d22_model_presence_native_material_and_saved_roundtrip(self):
+    async def test_d22_model_presence_native_material(self):
         from runtime.models import ChainLeg, FanoutChild, NextStep
-        from runtime.orchestrator.chain import ChainState
         for cls, base in ((ChainLeg, {"agent": "worker", "prompt": "Leg"}),
                           (FanoutChild, {"agent": "worker", "prompt": "Child"}),
                           (NextStep, {"action": "delegate", "agent": "worker", "prompt": "Decision"})):
@@ -3599,9 +3480,6 @@ class DecisionCreationTests(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(json.dumps(dumped["attributes"]), json.dumps(raw))
                         self.assertNotIn("attributes", cls(**base, attributes=raw).model_dump(include={"model", "reasoning_effort"}, exclude_unset=True))
                         self.assertNotIn("attributes", cls(**base, attributes=raw).model_dump(exclude={"attributes"}))
-        chain = ChainState(0, None, [ChainLeg(agent="worker", prompt="Explicit", attributes=None)], 1)
-        self.assertEqual(json.loads(chain.serialize())["legs"][0]["attributes"], None)
-        self.assertNotIn("attributes_actor_id", json.loads(chain.serialize()))
 
     async def test_d16_linked_retry_never_carries_attributes(self):
         await self.create()
@@ -3645,8 +3523,7 @@ class DecisionCreationTests(unittest.IsolatedAsyncioTestCase):
             pending = asyncio.create_task(asyncio.to_thread(lambda: _spawn_fanout_children(
                 self.org.orchestrator, db.get_task(owner), owner, 1, expected_claim=claim,
                 children=[{"agent": "worker", "prompt": "One", "attributes": {"effort": 4}},
-                          {"agent": "sibling", "prompt": "Last", "then": [
-                              {"agent": "worker", "prompt": "Future", "attributes": {"effort": 2}}]}],
+                          {"agent": "sibling", "prompt": "Last", "attributes": {"effort": 2}}],
                 width=2, manager_agent="manager", selections=[{}, {}])))
             self.assertTrue(await asyncio.to_thread(gate.arrived.wait, 5))
             observer.archive_task_attribute_definition(d["definition_id"], expected_version=1)
@@ -3655,7 +3532,7 @@ class DecisionCreationTests(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaises(AttributeValidationError) as refused:
                     await asyncio.wait_for(pending, 10)
                 allocate.assert_not_called()
-            self.assertIn("children[1].then[0].attributes.effort", refused.exception.errors)
+            self.assertIn("children[1].attributes.effort", refused.exception.errors)
             self.assertEqual(db.get_children(owner), [])
             self.assertTrue(observer.get_task_attribute_definition(d["definition_id"])["archived_at"])
             self.assertEqual(self.queue(), [])
@@ -3663,90 +3540,6 @@ class DecisionCreationTests(unittest.IsolatedAsyncioTestCase):
             gate.release.set()
             db._conn = connection
             observer.close()
-
-    async def test_d23_refusal_rollback_and_postcommit_restart(self):
-        from runtime.models import BlockKind
-        from runtime.orchestrator.orchestrator import Orchestrator
-        from runtime.orchestrator.task_terminal_readers import _progress_passive_chain_owner
-        from runtime.orchestrator.run_step import _enqueue_parent_if_waiting, _prepare_fanout_join_payload
-        from runtime.daemon.queue import TaskQueue
-        from runtime.daemon.__main__ import _sweep_on_startup
-        for point in ("after_clear", "precommit", "postcommit"):
-            with self.subTest(point=point):
-                d = await self.create("future_" + point)
-                key = d["key"]
-                owner = self.consume({"action": "fanout", "width_cap_ack": 2, "children": [
-                    {"agent": "worker", "prompt": "Carrier", "then": [{"agent": "sibling", "prompt": "Later", "attributes": {key: 4}}]},
-                    {"agent": "sibling", "prompt": "Still live"}]})
-                carrier, sibling = self.org.db.get_children(owner)
-                first = self.org.db.get_children(carrier)[0]
-                self.queue()
-                self.org.db.archive_task_attribute_definition(d["definition_id"], expected_version=1)
-                snapshot = self.org.db.get_task(carrier).active_chain
-                connection = self.org.db._conn
-                db_path = connection.execute("PRAGMA database_list").fetchone()[2]
-                class RefusalFault:
-                    def __getattr__(self, name):
-                        return getattr(connection, name)
-                    def execute(fault, sql, params=()):
-                        cursor = connection.execute(sql, params)
-                        if point == "after_clear" and "UPDATE tasks SET active_chain = NULL" in sql:
-                            with closing(sqlite3.connect(db_path)) as observer:
-                                self.assertEqual(observer.execute("SELECT active_chain,status FROM tasks WHERE id=?", (carrier,)).fetchone(), (snapshot, "in_progress"))
-                            raise sqlite3.OperationalError("synthetic refusal after clear")
-                        return cursor
-                    def commit(fault):
-                        if point == "precommit" and connection.execute("SELECT status FROM tasks WHERE id=?", (carrier,)).fetchone()[0] == "failed":
-                            raise sqlite3.OperationalError("synthetic refusal precommit")
-                        return connection.commit()
-                if point == "postcommit":
-                    with patch("runtime.orchestrator.run_step._fail_terminal_tail", side_effect=RuntimeError("synthetic postcommit interruption")):
-                        with self.assertRaisesRegex(RuntimeError, "synthetic postcommit"):
-                            self.finish(first)
-                else:
-                    self.org.db._conn = RefusalFault()
-                    try:
-                        with self.assertRaisesRegex(sqlite3.OperationalError, "synthetic refusal"):
-                            self.finish(first)
-                    finally:
-                        self.org.db._conn = connection
-                    with closing(sqlite3.connect(db_path)) as observer:
-                        self.assertEqual(observer.execute("SELECT active_chain,status FROM tasks WHERE id=?", (carrier,)).fetchone(), (snapshot, "in_progress"))
-                        self.assertEqual(observer.execute("SELECT COUNT(*) FROM audit_log WHERE task_id=? AND action='orchestration_step'", (carrier,)).fetchone()[0], 0)
-                    self.assertTrue(_progress_passive_chain_owner(self.org.orchestrator, self.org.db.get_task(carrier)))
-                self.assertEqual(self.org.db.get_task(carrier).status, TaskStatus.FAILED)
-                self.assertEqual(self.org.db.get_children(carrier), [first])
-                self.assertEqual(self.queue(), [])
-                reopened = Database(Path(db_path))
-                from runtime.infrastructure.workflow_task_ownership import install_task_ownership
-                install_task_ownership(reopened, org_slug="alpha")
-                try:
-                    orch = Orchestrator(reopened, self.org.orchestrator._settings,
-                        self.org.orchestrator._paths, "alpha", self.org.teams)
-                    queue = TaskQueue()
-                    orch._queue = queue
-                    self.assertIsNone(reopened.get_task(carrier).active_chain)
-                    self.assertIn(f"children[0].then[0].attributes.{key}", reopened.get_task(carrier).note)
-                    self.org.db.update_task(sibling, status=TaskStatus.COMPLETED,
-                        completed_at=datetime.now(timezone.utc).isoformat())
-                    # Complete unrelated synthetic fixture callers before startup;
-                    # the scoped parent/carry state stays as persisted above.
-                    for row in reopened.execute("SELECT id FROM tasks WHERE status='in_progress' AND block_kind IS NULL").fetchall():
-                        reopened.update_task(row[0], status=TaskStatus.COMPLETED)
-                    before = len(reopened.get_audit_logs(carrier))
-                    _sweep_on_startup(reopened, queue, "alpha", orch)
-                    _sweep_on_startup(reopened, queue, "alpha", orch)
-                    _enqueue_parent_if_waiting(orch, first)
-                    queued = []
-                    while not queue._queue.empty():
-                        queued.append(queue._queue.get_nowait()[1])
-                    self.assertEqual(queued.count(owner), 1)
-                    self.assertEqual(len(reopened.get_audit_logs(carrier)), before)
-                    payload = _prepare_fanout_join_payload(orch, owner, reopened.get_task(owner).active_fanout)
-                    self.assertIn("archived_key", str(payload))
-                    self.assertIn("no next leg created", str(payload))
-                finally:
-                    reopened.close()
 
     async def test_d24_served_completion_schema_and_prompt_contract(self):
         from runtime.orchestrator.capabilities import build_capabilities_prompt
@@ -3757,7 +3550,9 @@ class DecisionCreationTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("NextStep", str(completion))
         for self_only in (False, True):
             prompt = build_capabilities_prompt([], 1, manager_name="manager", self_only=self_only)
-            for part in ("attributes", "implicit first", "empty", "original deciding agent", "linked-retry", "current definitions"):
+            for word in ("expect_verdict", '"then"', "pipeline carrier", "auto-advance"):
+                self.assertNotIn(word, prompt)
+            for part in ("attributes", "empty", "original deciding agent", "linked-retry", "current definitions"):
                 self.assertIn(part, prompt)
 
     def v2_bind(self, owner, session):
@@ -3862,8 +3657,8 @@ class DecisionCreationTests(unittest.IsolatedAsyncioTestCase):
                             self.v2_bind(owner, owner + "-later")
                         decision = ({"action": "delegate", "agent": "worker", "prompt": "Raw", "attributes": raw}
                             if shape == "delegate" else {"action": "parallel", "width_cap_ack": 2, "children": [
-                                {"agent": "worker", "prompt": "First"}, {"agent": "sibling", "prompt": "Pipeline", "then": [
-                                    {"agent": "worker", "prompt": "Raw nested", "attributes": raw}]}]})
+                                {"agent": "worker", "prompt": "First"},
+                                {"agent": "worker", "prompt": "Raw", "attributes": raw}]})
                         row = self.v2_admit(owner, decision)
                         expected_kind = "later" if mode == "later" else "reserved"
                         self.assertEqual(db.authority_policy_v2_completion_dispatch_context(root_task_id=owner, result_row_id=row["id"]).kind, expected_kind)
@@ -3887,7 +3682,7 @@ class DecisionCreationTests(unittest.IsolatedAsyncioTestCase):
                                 changed.output_summary = replacement
                             else:
                                 material = changed.decision.model_dump()
-                                target = material if shape == "delegate" else material["children"][1]["then"][0]
+                                target = material if shape == "delegate" else material["children"][1]
                                 if field == "omitted":
                                     target.pop("attributes")
                                 else:
@@ -3921,7 +3716,7 @@ class DecisionCreationTests(unittest.IsolatedAsyncioTestCase):
                         feedback = db.execute("SELECT output_summary FROM task_results WHERE task_id=? AND confidence_score=0", (owner,)).fetchall()
                         self.assertEqual(len(feedback), 1)
                         self.assertIn("expected_object", feedback[0][0])
-                        self.assertIn("children[1].then[0].attributes" if shape == "fanout" else "attributes", feedback[0][0])
+                        self.assertIn("children[1].attributes" if shape == "fanout" else "attributes", feedback[0][0])
                         self.assertEqual(db.get_task(owner).status, TaskStatus.PENDING)
                         self.assertEqual(self.queue(), [owner])
                         self.assertEqual(db.execute("SELECT decision_json FROM task_results WHERE id=?", (row["id"],)).fetchone()[0], row["decision_json"])
@@ -3931,7 +3726,7 @@ class DecisionCreationTests(unittest.IsolatedAsyncioTestCase):
                             self.assertEqual(self.inventory(), before)
                             self.assertEqual(self.queue(), [])
 
-    async def test_d18_fanout_and_advance_fault_rollback(self):
+    async def test_d18_fanout_fault_rollback(self):
         await self.create()
         db = self.org.db
         for table in ("task_attribute_admissions", "task_attribute_value_events", "audit_log"):
@@ -3939,45 +3734,22 @@ class DecisionCreationTests(unittest.IsolatedAsyncioTestCase):
                 owner = self.owner()
                 before = self.inventory()
                 base_num = int(db.next_task_id().split("-")[-1])
-                # Fail the implicit first-leg admission or the SECOND child's
-                # event/audit after the earlier child already wrote everything.
-                fault_id = f"TASK-{base_num + (2 if table == 'task_attribute_admissions' else 1):03d}"
+                # Fail the second child's write after the first child wrote everything.
+                fault_id = f"TASK-{base_num + 1:03d}"
                 when = f" WHEN NEW.task_id='{fault_id}'" + (" AND NEW.action='task_attribute_set'" if table == "audit_log" else "")
                 db.execute(f"CREATE TEMP TRIGGER pr4_batch_fault BEFORE INSERT ON {table}{when} BEGIN SELECT RAISE(ABORT, 'synthetic batch fault'); END")
                 try:
                     with self.assertRaisesRegex(sqlite3.IntegrityError, "synthetic batch fault"):
                         self.consume({"action": "fanout", "width_cap_ack": 2, "children": [
                             {"agent": "worker", "prompt": "Valid earlier", "attributes": {"effort": 4}},
-                            {"agent": "sibling", "prompt": "Carrier", "attributes": {"effort": 6}, "then": [
-                                {"agent": "worker", "prompt": "Later", "attributes": {"effort": 2}}]}]}, owner)
+                            {"agent": "sibling", "prompt": "Second", "attributes": {"effort": 6}}]}, owner)
                 finally:
                     db.execute("DROP TRIGGER pr4_batch_fault")
                 after = self.inventory()
                 for name in TABLES + ["tasks", "workflow_task_ownership", "task_attachments"]:
                     self.assertEqual(after[name], before[name], name)
                 self.assertEqual(self.queue(), [])
-        for table in ("task_attribute_admissions", "task_attribute_value_events", "audit_log"):
-            with self.subTest(producer="advance", table=table):
-                owner = self.consume({"action": "delegate", "agent": "worker", "prompt": "First", "then": [
-                    {"agent": "sibling", "prompt": "Later", "attributes": {"effort": 4}}]})
-                first = db.get_children(owner)[0]
-                self.queue()
-                before = self.inventory()
-                when = " WHEN NEW.action='task_attribute_set'" if table == "audit_log" else ""
-                db.execute(f"CREATE TEMP TRIGGER pr4_leg_fault BEFORE INSERT ON {table}{when} BEGIN SELECT RAISE(ABORT, 'synthetic leg fault'); END")
-                try:
-                    self.finish(first)
-                finally:
-                    db.execute("DROP TRIGGER pr4_leg_fault")
-                after = self.inventory()
-                for name in TABLES + ["workflow_task_ownership", "task_attachments"]:
-                    self.assertEqual(after[name], before[name], name)
-                self.assertEqual(db.get_children(owner), [first])
-                self.assertIsNone(db.get_task(owner).active_chain)
-                self.assertFalse(any(a["action"] == "chain_auto_advance" for a in db.get_audit_logs(owner)))
-                self.assertEqual(self.queue(), [owner])
-
-    async def test_d20_stale_batch_advance_and_refusal_are_inert(self):
+    async def test_d20_stale_batch_is_inert(self):
         from runtime.infrastructure.database import RetryClaim, LostClaim
         db = self.org.db
         owner = self.owner()
@@ -3988,21 +3760,8 @@ class DecisionCreationTests(unittest.IsolatedAsyncioTestCase):
             outcome = db.try_delegate_many(owner, lambda: {"children": []}, expected_claim=claim,
                 attribute_targets=[("children[0].attributes", None)])
             self.assertIsInstance(outcome, LostClaim)
-            self.assertIsNone(db.try_advance_chain(owner, "changed", lambda: TaskRecord(id=db.next_task_id(), brief="Never"),
-                expected_active_chain_json="stale", attribute_targets=[("then[0].attributes", None)], attributes_actor_id="manager"))
             allocate.assert_not_called()
         self.assertEqual(self.inventory(), before)
-        owner = self.consume({"action": "delegate", "agent": "worker", "prompt": "First", "then": [
-            {"agent": "sibling", "prompt": "Later"}]})
-        snapshot = db.get_task(owner)
-        self.queue()
-        db.update_task(owner, note="Winning newer owner state")
-        before = self.inventory()
-        self.assertFalse(db.try_clear_chain(owner, snapshot.active_chain, attributes_refusal="Invalid task attributes: old",
-            expected_owner=snapshot))
-        self.assertEqual(self.inventory(), before)
-        self.assertEqual(self.queue(), [])
-
 
 class ThreadAttributeTests(unittest.IsolatedAsyncioTestCase):
     """THR-390 thread admission and identity at real ASGI/SQLite/CLI boundaries."""

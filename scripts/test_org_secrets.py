@@ -2524,39 +2524,35 @@ raise SystemExit(0 if ok else 1)
             self.assertFalse(response.json()['authority']['ready'])
             self.assertFalse(value in response.text)
 
-    async def test_content_saved_chain_rechecks_before_child_and_settles_failure(self) -> None:
+    async def test_content_saved_chain_never_copies_retired_prompt(self) -> None:
         from scripts.test_agent_retirement import fixture, rows
-        from runtime.models import BlockKind, ChainLeg, CompletionReport, TaskRecord, TaskStatus
-        from runtime.orchestrator.chain import ChainState
+        from runtime.models import BlockKind, TaskRecord, TaskStatus
         from runtime.orchestrator import run_step
         async with fixture(self.root / 'content-chain-retained') as (org, client):
             value = 'Synthetic saved chain prompt'
-            chain = ChainState(0, None, [ChainLeg(agent='worker', prompt=value)], 1).serialize()
+            chain = json.dumps(dict(step_index=0, step_audit_id=1, legs=[dict(agent='worker', prompt=value)]))
             org.db.insert_task(TaskRecord(id='TASK-content-parent', assigned_agent='manager', team='retiring',
                 brief='Synthetic parent brief', status=TaskStatus.IN_PROGRESS, block_kind=BlockKind.DELEGATED,
                 active_chain=chain))
             org.db.update_task_active_chain('TASK-content-parent', chain)
             org.db.insert_task(TaskRecord(id='TASK-content-child', parent_task_id='TASK-content-parent',
                 assigned_agent='worker', team='retiring', brief='Synthetic earlier brief', status=TaskStatus.COMPLETED,
-                task_type='subtask'))
-            report = CompletionReport(task_id='TASK-content-child', agent='worker', status='completed', confidence=80,
-                output_summary='Synthetic prior completion')
+                current_session_id='synthetic-landed', task_type='subtask'))
+            org.db.insert_task_result('TASK-content-child', 'worker', 'synthetic-landed',
+                                      'Synthetic completed work', 90)
             store = store_for(org.root)
             store.mutate('create', 'SYNTH_NAME', value, operation())
             before_count = len(rows(org, 'tasks'))
-            outcome = run_step._advance_chain_for_completed_child(orch=org.orchestrator, parent_task_id='TASK-content-parent',
-                child_task_id='TASK-content-child', expected_active_chain_json=chain, report=report)
-            self.assertEqual(outcome, 'admission_failed')
+            run_step._enqueue_parent_if_waiting(org.orchestrator, 'TASK-content-child')
             self.assertEqual(len(rows(org, 'tasks')), before_count)
             self.assertIsNone(org.db.get_task('TASK-content-parent').active_chain)
             self.assertFalse(value in json.dumps(rows(org, 'audit_log')))
             store.mutate('delete', 'SYNTH_NAME', None, operation())
             org.db.update_task_active_chain('TASK-content-parent', chain)
-            with patch.object(run_step, '_enqueue_task_generation_aware'):
-                outcome = run_step._advance_chain_for_completed_child(orch=org.orchestrator, parent_task_id='TASK-content-parent',
-                    child_task_id='TASK-content-child', expected_active_chain_json=chain, report=report)
-            self.assertEqual(outcome, 'advance')
-            self.assertEqual(len(rows(org, 'tasks')), before_count + 1)
+            run_step._enqueue_parent_if_waiting(org.orchestrator, 'TASK-content-child')
+            self.assertEqual(len(rows(org, 'tasks')), before_count)
+            self.assertIsNone(org.db.get_task('TASK-content-parent').active_chain)
+            self.assertFalse(value in json.dumps(rows(org, 'audit_log')))
 
     async def test_content_task_attachment_reread_and_completion(self) -> None:
         from scripts.test_agent_retirement import fixture, files, rows

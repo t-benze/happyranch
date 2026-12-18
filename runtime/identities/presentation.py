@@ -30,6 +30,6 @@ def prompt_name_context(metadata, agent_id: str, roster_ids=()) -> str:
                  "Former names do not forward; use the reported current name or ID. "
                  "Current names supersede remembered labels on resumed turns. "
                  "Automation is ID-only: callback actor/composer/speaker, task/session/invocation proofs, "
-                 "delegate/then/fanout targets and configuration identities must remain permanent IDs. "
+                 "delegate/fanout targets and configuration identities must remain permanent IDs. "
                  "Names confer no actor authority or permission.")
     return "\n".join(lines) + "\n\n"

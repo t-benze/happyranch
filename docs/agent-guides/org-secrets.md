@@ -393,8 +393,10 @@ filenames of projected compaction copies for later slug checks.
 Memory previews/writes share one command clock and the
 same compaction configuration; preview uses the native eligibility/protection
 rules without evicting or auditing. KB submissions publish immediately across the org. Before even staging private owner proposals, a dream checks all input fields including rationale, allocated names, exact stamped YAML and body bytes and each intermediate and final KB index against the same command snapshot. KB maintenance takes one fresh admission snapshot per command after authority checks. Preview checks plan fields, evidence, selected files, parsed fields and the projected index. Import also checks candidate fields, allocated names and serialized files. Apply checks the confirmation reference, proposed audits and intermediate indexes. Before any archive write, cleanup checks the exact bytes, manifest and each same-operator restore payload, including its keys and canonical JSON. Cleanup also checks the index that each individual restore would produce after the batch. A known match rejects the whole batch without moving a file, changing the index or writing an audit row. Recheck on every apply or restore, even after a clean preview. Refusals expose no matching material. Direct adds and updates also check serialized entries and projected indexes. A match returns 409 `org_secret_content_refused`. A refused dream leaves KB files, memory, threads, audits and dream state
-unchanged; a clean retry creates one founder thread. Saved Todo briefs, then legs
-and workflow inputs are checked again before a new copy is materialized. Native owner failure
+unchanged. A clean retry creates one founder thread. The scanner still checks
+submitted `then` content, including extra fields, before ordinary retirement
+feedback. Stored legs never spawn new copies. Saved Todo briefs and workflow
+inputs are checked again before a new copy is materialized. Native owner failure
 and settlement paths retain their existing disposition; no replay is added.
 Conformance errors use fixed categories; invalid attribute fields use the fixed
 `body` error path, and KB duplicate errors omit retained titles/candidates. KB search warnings and
@@ -411,7 +413,7 @@ keys named `proof` or ending in `_id`, `_digest`, `_sha256` or `_base64`. Origin
 reference/proof bytes are never rewritten. An accepted callback is historical:
 normal consumption and recovery do not rescan its text against newer values.
 This also applies to fanout decisions/join context, sequential result acceptance
-and Distill result reconciliation. New retained-definition or future-chain copies
+and Distill result reconciliation. New retained-definition copies
 keep their own admission checks. Saved diagnostic projections are independently
 masked without changing accepted result or proof bytes.
 

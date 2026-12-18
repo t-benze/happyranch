@@ -29,9 +29,9 @@ reads, Web, wake notices and step task text display the same readable run ID.
 
 Use a bundled sequential workflow for a well-scoped, repeatable process whose
 declared roles, inputs, outcomes and correction edges fit the authorized request.
-Keep ordinary `delegate`/`then` chains and disjoint `fanout` for open-ended work.
-Use a manager-led root when scope, design or dependencies need ongoing judgment.
-These mechanisms remain supported. Do not create a parallel chain for steps
+Use plain `delegate` or disjoint `fanout` for open-ended work. Send the next
+decision when you wake. Use a manager-led root when scope, design or dependencies
+need ongoing judgment. Do not duplicate steps
 already owned by a workflow run. This guidance grants no adoption, setup or live
 run authorization beyond your actual brief.
 
@@ -540,24 +540,16 @@ For formal invariants and historical binding details consult the
 [reusable workflow contract](../../../../docs/agent-guides/contracts/reusable-workflows.md)
 and [Coding contract](../../../../docs/agent-guides/contracts/coding-workflow.md).
 Keep generic task lifecycle and final callback ordering in [start-task](../start-task/SKILL.md).
-`then` retirement, setup/Allow changes, deployment, restart and live pilots
+Setup/Allow changes, deployment, restart and live pilots
 remain separately authorized operations; PR1252 stays held.
 
 
-PR2 chain joins (D14): `ChainState.current_child_id` is an optional native
-JSON member, omitted when absent. Child creation and this pointer commit in
-one transaction, including fan-out carrier chains and auto-advance; existing
-CAS predicates compare the actual stored text. Every ordinary task insertion
-under an active chain maintains main's newest ordinary child (created_at,
-then rowid), and the explicit chain setter reconciles it too. Sequential
-carriers do not replace that pointer. Pause/resume, cancellation, lineage and
-verdict behavior remain unchanged. On the eligible pending layout a reader
-proves the pointer by primary key, parent and non-carrier identity on every
-use; damaged IDs refuse `initiator_dependency_missing`, without fallback.
-Pre-version chains lacking the key retain main's historical query and its
-history cost until rewritten or completed. Every classic-layout chain uses
-that query. The previous version ignores the new key and drops it on its
-next chain write; a subsequent new reader therefore uses the legacy fallback.
+Historical joins (D14) can carry an optional `current_child_id` in `active_chain`.
+Ordinary insertions under a live legacy owner maintain the newest ordinary child
+by creation time and row ID. Sequential carriers cannot replace that pointer.
+On eligible layouts the reader checks the ID, parent and non-carrier identity.
+Damaged IDs refuse `initiator_dependency_missing`. Pre-pointer and classic
+layouts retain their historical query.
 
 
 PR2 pending shape includes `workflow_seq_live_children`, the partial native
