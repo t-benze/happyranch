@@ -6126,7 +6126,21 @@ defines the disclosure and delivery rules.
   another Host never sees or resolves it. A definitive refusal (a 4xx other
   than 408 or 499, or a coded 503) clears only that record, keeps the text and
   shows the reason. `preview_changed` and `already_linked` require a fresh
-  preview. A preview that shows an existing link, or a direct `already_linked`
+  preview. The refused, unsent text is also kept **per tab**
+  (`refusedDraft.ts`): synchronously after the commit response, at most one
+  draft per target, org and selected step is written to `sessionStorage`
+  (never `localStorage`, no locks, listeners or cross-tab coordination; a
+  duplicated tab gets its own copy). It holds only the active destination's
+  reviewed fields (new thread: subject, agents and question; existing thread:
+  thread ID and question), never the preview digest, request key or command.
+  `org_secret_content_refused` and `reserved_content`, from the commit or a
+  preview, keep nothing and remove the tab's copy for that step, as do a
+  successful send and **Discard**. Reopening **Discuss task** for the step in
+  the same tab (for example after a reload) restores it into the composer with
+  a localized notice and **Discard**; sending still needs a fresh preview and
+  the explicit click. Nothing is restored when the tree is already linked or a
+  stored draft is being edited. Cancel and close store nothing. A preview
+  that shows an existing link, or a direct `already_linked`
   refusal, refreshes the task and thread views through the provider's
   `settled` invalidation (once per winner per tab) and hides **Discuss task**
   in the header and Tasks-list cell for the selected step and root it names.

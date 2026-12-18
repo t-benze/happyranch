@@ -15,6 +15,10 @@
  *     explicit click; a refusal keeps the text and shows the reason.
  *   - A preview showing an existing link, or a direct already_linked refusal,
  *     refreshes the task views and hides Discuss task for the steps it names.
+ *   - A definitively refused question is kept for THIS tab only
+ *     (refusedDraft.ts, sessionStorage), written after the commit response, and
+ *     restored with a notice and Discard when Discuss task reopens for the
+ *     step after a reload. Sensitive refusals keep nothing.
  */
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
@@ -59,6 +63,7 @@ import {
   type PendingDiscussionSend,
 } from './discussionStore';
 import { noteDiscussionWinner } from './discussionWinners';
+import { isSensitiveRefusal, readRefusedDraft, removeRefusedDraft, saveRefusedDraft, type RefusedDraft } from './refusedDraft';
 
 interface Props {
   /** The selected task (any step of the tree). */
@@ -202,6 +207,15 @@ function emptyForm(task: TaskRecord, agents: AgentSummary[], subject: string): D
   return { mode: 'new', subject, agents: owner, threadId: null, question: '' };
 }
 
+/** A restored draft over the step's defaults (only its own destination's fields). */
+function restoredForm(base: DiscussionFormDraft, draft: RefusedDraft): DiscussionFormDraft {
+  return draft.mode === 'new'
+    ? { ...base, mode: 'new', subject: draft.subject, agents: draft.agents, question: draft.question }
+    : { ...base, mode: 'existing', threadId: draft.threadId, question: draft.question };
+}
+
+const isLinked = (task: TaskRecord) => task.discussion?.kind === 'native' || task.discussion?.kind === 'manual';
+
 export function DiscussTaskDialog({ task, onClose, onCommitted, editing, unavailable = false }: Props): JSX.Element {
   const { t, render } = useTranslation();
   const slug = useOrgSlug() ?? '';
@@ -222,6 +236,11 @@ export function DiscussTaskDialog({ task, onClose, onCommitted, editing, unavail
   // An earlier command for this step is still unresolved: no second send until its receipt is known.
   const blocked = records.some((r) => !r.undelivered);
 
+  // This tab's refused, unsent question for the step (read once at open; never
+  // over an edited stored draft or on an already linked tree).
+  const [restored, setRestored] = useState<RefusedDraft | null>(() => (
+    !editing && target && !isLinked(task) ? readRefusedDraft({ target, slug, taskId }) : null
+  ));
   const [form, setForm] = useState<DiscussionFormDraft | null>(editing?.form ?? null);
   const [phase, setPhase] = useState<Phase>('edit');
   const [notice, setNotice] = useState<Notice | null>(null);
@@ -248,9 +267,22 @@ export function DiscussTaskDialog({ task, onClose, onCommitted, editing, unavail
   const defaultSubject = t('tasks.discuss.defaultSubject', { task: taskId });
   // Preselect the assignee once the roster is known (never over a restored draft).
   useEffect(() => {
-    if (form === null && !agentsQuery.isLoading) setForm(emptyForm(task, agents, defaultSubject));
-  }, [form, agentsQuery.isLoading, task, agents, defaultSubject]);
-  const current = form ?? emptyForm(task, agents, defaultSubject);
+    if (form !== null || agentsQuery.isLoading) return;
+    const base = emptyForm(task, agents, defaultSubject);
+    setForm(restored ? restoredForm(base, restored) : base);
+  }, [form, agentsQuery.isLoading, task, agents, defaultSubject, restored]);
+  const current = form ?? (restored ? restoredForm(emptyForm(task, agents, defaultSubject), restored) : emptyForm(task, agents, defaultSubject));
+  const showRestored = restored !== null && !isLinked(task);
+  const dropRestored = () => {
+    if (target) removeRefusedDraft({ target, slug, taskId });
+    setRestored(null);
+  };
+  const discardRestored = () => {
+    if (locked) return;
+    dropRestored();
+    setNotice(null);
+    setForm(emptyForm(task, agents, defaultSubject));
+  };
   const update = (patch: Partial<DiscussionFormDraft>) => {
     setNotice(null);
     setForm({ ...current, ...patch });
@@ -297,6 +329,8 @@ export function DiscussTaskDialog({ task, onClose, onCommitted, editing, unavail
         },
         (err: unknown) => {
           if (controller.signal.aborted) return;
+          // Sensitive text is never kept, even in this tab.
+          if (isSensitiveRefusal(errorCode(err))) dropRestored();
           setPreview(null);
           setPreviewError(handleError(err));
           setPreviewLoading(false);
@@ -390,6 +424,8 @@ export function DiscussTaskDialog({ task, onClose, onCommitted, editing, unavail
     const onTarget = () => currentTargetIdentity() === target;
     try {
       const receipt = await actions.commit(sent.command);
+      // Delivered: this tab's refused copy for the step is no longer needed.
+      removeRefusedDraft(scope);
       // Fence: a completion after a target switch belongs to the original target's record.
       if (!onTarget()) return;
       clearPendingDiscussion(scope, key);
@@ -400,6 +436,11 @@ export function DiscussTaskDialog({ task, onClose, onCommitted, editing, unavail
       if (!onTarget()) return;
       if (isDefinitiveRefusal(err)) {
         clearPendingDiscussion(scope, key);
+        // Keep the refused, unsent text for this tab (synchronously, after the
+        // response); sensitive content is never kept.
+        if (isSensitiveRefusal(errorCode(err))) removeRefusedDraft(scope);
+        else saveRefusedDraft(scope, sent.form);
+        if (aliveRef.current) setRestored(null);
         if (errorCode(err) === 'already_linked') {
           const detail = errorDetail(err);
           knowWinner(text(detail.thread_id), text(detail.root_id));
@@ -465,6 +506,12 @@ export function DiscussTaskDialog({ task, onClose, onCommitted, editing, unavail
                 setSource(restored);
               }}
             />
+          )}
+          {showRestored && (
+            <div role="status" className="border-border-default bg-surface-raised flex min-w-0 flex-wrap items-center gap-2 rounded-md border p-2.5">
+              <p className="text-text-secondary min-w-0 flex-1 text-xs break-words">{t('tasks.discuss.restored.notice')}</p>
+              <Button type="button" size="sm" variant="outline" onClick={discardRestored} disabled={locked}>{t('tasks.discuss.restored.discard')}</Button>
+            </div>
           )}
           {blocked && <p className="text-text-secondary text-xs">{t('tasks.discuss.recovery.blocksSend')}</p>}
           {/* The page's own Retry sits behind this modal: re-read the task and chain here, keeping the draft. */}

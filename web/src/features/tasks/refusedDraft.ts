@@ -1,0 +1,92 @@
+/**
+ * THR-441 ui-gaps finding 1: a refused, unsent discussion question survives a
+ * reload of THIS tab.
+ *
+ * At most one draft per (target, org, selected step) lives in
+ * `window.sessionStorage`, so it is never shared with another tab (a
+ * duplicated tab gets its own copy). It holds only the active destination's
+ * reviewed fields — never a preview digest, request key or command — and is
+ * not a send: restoring it still needs a fresh preview and an explicit click.
+ * There are no locks, listeners or cross-tab coordination. Every operation is
+ * synchronous and best-effort: a refused or unavailable storage simply keeps
+ * nothing. This is separate from the pending-command store
+ * (`discussionStore.ts`).
+ */
+import type { DiscussionFormDraft, DiscussionScope } from './discussionStore';
+
+export type RefusedDraft =
+  | { mode: 'new'; subject: string; agents: string; question: string }
+  | { mode: 'existing'; threadId: string; question: string };
+
+const PREFIX = 'happyranch.taskDiscussionRefused.v1';
+const enc = encodeURIComponent;
+const keyFor = (s: DiscussionScope) => `${PREFIX}:${enc(s.target)}:${enc(s.slug)}:${enc(s.taskId)}`;
+
+/** Refusals whose text must never be kept, even in this tab. */
+const SENSITIVE_CODES = new Set(['org_secret_content_refused', 'reserved_content']);
+export const isSensitiveRefusal = (code: string | null): boolean => code !== null && SENSITIVE_CODES.has(code);
+
+function storage(): Storage | null {
+  try {
+    return typeof window === 'undefined' ? null : window.sessionStorage;
+  } catch {
+    return null;
+  }
+}
+
+/** Only the fields the Founder reviewed for the active destination. */
+function fromForm(form: DiscussionFormDraft): RefusedDraft | null {
+  if (!form.question.trim()) return null;
+  if (form.mode === 'new') return { mode: 'new', subject: form.subject, agents: form.agents, question: form.question };
+  return form.threadId ? { mode: 'existing', threadId: form.threadId, question: form.question } : null;
+}
+
+const str = (v: unknown): v is string => typeof v === 'string';
+
+function parse(raw: string | null): RefusedDraft | null {
+  if (!raw) return null;
+  try {
+    const v = JSON.parse(raw) as Record<string, unknown> | null;
+    if (!v || !str(v.question) || !v.question.trim()) return null;
+    if (v.mode === 'new' && str(v.subject) && str(v.agents)) {
+      return { mode: 'new', subject: v.subject, agents: v.agents, question: v.question };
+    }
+    if (v.mode === 'existing' && str(v.threadId) && v.threadId) {
+      return { mode: 'existing', threadId: v.threadId, question: v.question };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function readRefusedDraft(scope: DiscussionScope): RefusedDraft | null {
+  const store = storage();
+  if (!store) return null;
+  try {
+    return parse(store.getItem(keyFor(scope)));
+  } catch {
+    return null;
+  }
+}
+
+/** Replaces this tab's draft for the step with the refused form (best-effort). */
+export function saveRefusedDraft(scope: DiscussionScope, form: DiscussionFormDraft): void {
+  const draft = fromForm(form);
+  const store = storage();
+  if (!store) return;
+  try {
+    if (draft) store.setItem(keyFor(scope), JSON.stringify(draft));
+    else store.removeItem(keyFor(scope));
+  } catch {
+    // Storage refused: nothing is kept; the text stays in the open composer only.
+  }
+}
+
+export function removeRefusedDraft(scope: DiscussionScope): void {
+  try {
+    storage()?.removeItem(keyFor(scope));
+  } catch {
+    // Storage unavailable: there is nothing this tab could have kept.
+  }
+}
