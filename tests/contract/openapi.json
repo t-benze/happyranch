@@ -2719,6 +2719,7 @@
         ],
         "responses": [
           "200",
+          "410",
           "422"
         ]
       },
@@ -2739,6 +2740,31 @@
         ],
         "responses": [
           "200",
+          "409",
+          "422",
+          "503"
+        ]
+      }
+    },
+    "/api/v1/orgs/{slug}/kb/~maintenance/cleanup-apply": {
+      "POST": {
+        "params": [
+          [
+            "authorization",
+            "header"
+          ],
+          [
+            "session_id",
+            "query"
+          ],
+          [
+            "slug",
+            "path"
+          ]
+        ],
+        "responses": [
+          "200",
+          "403",
           "409",
           "422",
           "503"
@@ -2796,6 +2822,31 @@
       }
     },
     "/api/v1/orgs/{slug}/kb/~maintenance/import-plan": {
+      "POST": {
+        "params": [
+          [
+            "authorization",
+            "header"
+          ],
+          [
+            "session_id",
+            "query"
+          ],
+          [
+            "slug",
+            "path"
+          ]
+        ],
+        "responses": [
+          "200",
+          "403",
+          "409",
+          "422",
+          "503"
+        ]
+      }
+    },
+    "/api/v1/orgs/{slug}/kb/~maintenance/restore": {
       "POST": {
         "params": [
           [

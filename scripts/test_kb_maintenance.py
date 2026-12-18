@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+from collections.abc import Iterator
 from contextlib import redirect_stdout, redirect_stderr
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
@@ -16,6 +17,7 @@ from unittest.mock import patch
 
 from cli.commands import kb
 from runtime.daemon import dream_inputs
+from runtime.infrastructure.kb_store import KBStore
 from runtime.org_secrets.names import SecretError
 from runtime.infrastructure.learnings_store import MemoryItem, MemoryStore
 from runtime.models import DreamKbCandidate, DreamRecord, DreamStatus, TaskRecord, TaskStatus
@@ -92,7 +94,7 @@ class KBMaintenance(unittest.IsolatedAsyncioTestCase):
         return r.json()
 
     async def apply(self, plan: dict, status: int = 200, **extra: object) -> dict:
-        return await self.call("import-apply", status, plan=plan, expect_digest=digest(plan), **extra)
+        return await self.call(plan["kind"] + "-apply", status, plan=plan, expect_digest=digest(plan), **extra)
 
     async def test_b01_actor_and_org(self) -> None:
         self.pairs()
@@ -101,7 +103,7 @@ class KBMaintenance(unittest.IsolatedAsyncioTestCase):
         self.db.insert_task(TaskRecord(id="TASK-recovery", assigned_agent="manager", team="retiring",
             brief="Recovery", status=TaskStatus.IN_PROGRESS, current_session_id="recovery"))
         self.assertTrue(self.org.sessions.mark_recovery_session("TASK-recovery", "manager", "recovery"))
-        for op in ("cleanup-plan", "import-plan", "import-apply"):
+        for op in ("cleanup-plan", "cleanup-apply", "import-plan", "import-apply", "restore"):
             r = await self.client.post(self.prefix + op, headers={"Authorization": ""}, json={})
             self.assertEqual(r.status_code, 401)
             for proof in ({"session_id": "synthetic-worker"}, {"session_id": "stale"}, {"agent": "manager"},
@@ -115,20 +117,23 @@ class KBMaintenance(unittest.IsolatedAsyncioTestCase):
         await self.apply(dict(p, org="beta"), 409)
         await self.apply(p, params={})
         self.assertEqual(self.db.get_audit_logs("kb:oak")[0]["agent"], "founder")
+        p = (await self.call("cleanup-plan", params={}))["plan"]
+        p["org"] = "beta"
+        await self.apply(p, 409)
+        p = (await self.call("cleanup-plan"))["plan"]
+        await self.apply(p, params={})
+        self.assertEqual(self.db.get_audit_logs("kb:copy")[0]["agent"], "founder")
         for slug in ("cleanup", "restore", "import-legacy"):
             self.seed(slug, slug)
             self.assertEqual((await self.client.get(self.base + "/kb/" + slug)).json()["body"], slug)
 
-    async def test_preview_only(self) -> None:
+    async def test_preview_cannot_apply_via_import(self) -> None:
         self.pairs()
         plan = (await self.call("cleanup-plan"))["plan"]
         self.assertEqual([a["slug"] for a in plan["actions"]], ["copy"])
         before = self.snapshot()
-        for op in ("cleanup-apply", "restore"):
-            with self.subTest(op=op):
-                response = await self.client.post(self.prefix + op, params=self.manager,
-                    json=dict(plan=plan, expect_digest=digest(plan)))
-                self.assertEqual(response.status_code, 404)
+        await self.call("restore", 422, plan=plan, expect_digest=digest(plan))
+        await self.call("cleanup-apply", 422, plan=plan)
         await self.call("import-apply", 409, plan=plan, expect_digest=digest(plan))
         self.assertEqual(self.snapshot(), before)
 
@@ -161,6 +166,7 @@ class KBMaintenance(unittest.IsolatedAsyncioTestCase):
         with self.subTest(check="manual"):
             p["actions"] = [edge("warning", "canon", "duplicate")]
             self.assertEqual((await self.call("cleanup-plan", 422, plan=p))["code"], "kb_plan_invalid")
+            self.assertEqual((await self.apply(p, 422))["code"], "kb_plan_invalid")
 
     async def test_b03_reference_forms(self) -> None:
         self.pairs()
@@ -169,6 +175,12 @@ class KBMaintenance(unittest.IsolatedAsyncioTestCase):
         p = (await self.call("cleanup-plan"))["plan"]
         with self.subTest(check="preview"):
             self.assertEqual(p["protected"], ["copy", "wrong"])
+        p["actions"] = [edge("copy", "canon", "duplicate"), edge("wrong", "right")]
+        receipt = await self.apply(p)
+        self.assertEqual((receipt["counts"]["skipped"], receipt["counts"]["retired"]), (2, 0))
+        self.assertFalse(self.db.get_audit_logs_by_action("kb_retired"))
+        for slug in ("copy", "wrong"):
+            self.assertTrue((self.root / f"{slug}.md").is_file())
 
     async def test_b03_nested_and_encoded_links(self) -> None:
         self.pairs()
@@ -176,6 +188,12 @@ class KBMaintenance(unittest.IsolatedAsyncioTestCase):
         p = (await self.call("cleanup-plan"))["plan"]
         with self.subTest(check="preview"):
             self.assertEqual(p["protected"], ["copy", "wrong"])
+        p["actions"] = [edge("copy", "canon", "duplicate"), edge("wrong", "right")]
+        result = await self.apply(p)
+        self.assertEqual((result["counts"]["skipped"], result["counts"]["retired"]), (2, 0))
+        self.assertFalse(self.db.get_audit_logs_by_action("kb_retired"))
+        for slug in ("copy", "wrong"):
+            self.assertEqual((await self.client.get(self.base + "/kb/" + slug)).status_code, 200)
 
     async def test_b03_rendered_links(self) -> None:
         self.pairs()
@@ -188,6 +206,14 @@ class KBMaintenance(unittest.IsolatedAsyncioTestCase):
         p = (await self.call("cleanup-plan"))["plan"]
         with self.subTest(check="preview"):
             self.assertEqual(p["protected"], ["copy", "old", "wrong"])
+        p["actions"] = [edge("copy", "canon", "duplicate"), edge("wrong", "right"), edge("old", "new", "superseded")]
+        counts = (await self.apply(p))["counts"]
+        with self.subTest(check="apply"):
+            self.assertEqual((counts["skipped"], counts["retired"]), (3, 0))
+        for slug in ("copy", "old", "wrong"):
+            with self.subTest(slug=slug):
+                self.assertEqual((await self.client.get(url + "/" + slug)).status_code, 200)
+        self.assertFalse(self.db.get_audit_logs_by_action("kb_retired"))
 
     async def test_b03_link_variants(self) -> None:
         self.pairs()
@@ -207,6 +233,8 @@ class KBMaintenance(unittest.IsolatedAsyncioTestCase):
                 self.seed("reader", body)
                 p = (await self.call("cleanup-plan"))["plan"]
                 self.assertEqual(p["protected"], ["copy"])
+                self.assertEqual((await self.apply(p))["counts"]["skipped"], 1)
+        self.assertFalse(self.db.get_audit_logs_by_action("kb_retired"))
 
     async def test_b03_slug_tokens(self) -> None:
         self.seed("canon", "Recipe")
@@ -225,6 +253,10 @@ class KBMaintenance(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual([a["slug"] for a in p["actions"]], ["copy"])
                 self.assertEqual(p["protected"], ["copy"])
                 self.assertEqual(p["protection_reasons"]["copy"], "slug_token")
+                counts = (await self.apply(p))["counts"]
+                self.assertEqual((counts["skipped"], counts["retired"]), (1, 0))
+                self.assertEqual((await self.client.get(self.base + "/kb/%63opy")).status_code, 200)
+                self.assertFalse(self.db.get_audit_logs_by_action("kb_retired"))
 
     async def test_b02_legacy_pointer(self) -> None:
         self.seed("oak", "ordinary")
@@ -286,6 +318,12 @@ class KBMaintenance(unittest.IsolatedAsyncioTestCase):
             with self.subTest(source=source):
                 bad = dict((await self.call("cleanup-plan"))["plan"], actions=[edge(source, target)])
                 self.assertEqual((await self.call("cleanup-plan", 422, plan=bad))["code"], "kb_plan_invalid")
+                self.assertEqual((await self.apply(bad, 422))["code"], "kb_plan_invalid")
+        await self.apply(dict(p, actions=[edge("spare", "canon")]))
+        retired = await self.client.get(url + "/spare")
+        self.assertEqual(retired.status_code, 410)
+        target = retired.json()["detail"]["survivor_slug"]
+        self.assertEqual((await self.client.get(url + "/" + target)).json()["slug"], "canon")
 
     async def test_b03_protection(self) -> None:
         self.pairs()
@@ -311,35 +349,89 @@ class KBMaintenance(unittest.IsolatedAsyncioTestCase):
         reviewed = (await self.call("cleanup-plan", plan=p))["plan"]
         self.assertEqual(reviewed["protected"], p["protected"])
         self.assertEqual(reviewed["actions"], p["actions"])
+        receipt = await self.apply(p)
+        self.assertEqual(receipt["counts"]["skipped"], 12)
+        self.assertEqual([e["task_id"] for e in self.db.get_audit_logs_by_action("kb_retired")], ["kb:copy"])
+        for slug in p["protected"]:
+            self.assertTrue((self.root / (slug + ".md")).exists())
+        current = (await self.call("cleanup-plan"))["plan"]
         (mem.root / "MEM-002-bad.md").write_text("broken")
+        await self.apply(current, 409)
         await self.call("cleanup-plan", 409)
 
     async def test_b04_locked_drift(self) -> None:
         self.pairs()
         self.pending(1)
-        p = (await self.call("import-plan"))["plan"]
-        async with self.org.kb_lock:
-            task = asyncio.create_task(self.client.post(self.prefix + "import-apply", params=self.manager, json=dict(plan=p, expect_digest=digest(p))))
-            await asyncio.sleep(.02)
-            self.assertFalse(task.done())
-            path = self.root / "canon.md"
-            path.write_bytes(path.read_bytes() + b" ")
-        after = self.snapshot()
-        self.assertEqual((await task).json()["detail"]["code"], "kb_plan_stale")
-        self.assertEqual(after, self.snapshot())
-        await self.apply(p, 409)
+        for kind in ("import", "cleanup"):
+            p = (await self.call(kind + "-plan"))["plan"]
+            async with self.org.kb_lock:
+                task = asyncio.create_task(self.client.post(self.prefix + kind + "-apply", params=self.manager,
+                                                            json=dict(plan=p, expect_digest=digest(p))))
+                await asyncio.sleep(.02)
+                self.assertFalse(task.done())
+                path = self.root / "canon.md"
+                path.write_bytes(path.read_bytes() + b" ")
+            after = self.snapshot()
+            self.assertEqual((await task).json()["detail"]["code"], "kb_plan_stale")
+            self.assertEqual(after, self.snapshot())
+            await self.apply(p, 409)
+
+        # Queue retirement ahead of promotion while both wait for the DB gate.
+        p = (await self.call("cleanup-plan"))["plan"]
+        mem = MemoryStore(self.org.root / "workspaces/worker/memory")
+        mem.write_entry(MemoryItem("MEM-001", "race", "Race", "ops", "Advice"), "worker")
+        async with self.org.db_lock:
+            retire = asyncio.create_task(self.apply(p))
+            for _ in range(100):
+                if self.org.teams_lock.locked():
+                    break
+                await asyncio.sleep(.01)
+            self.assertTrue(self.org.teams_lock.locked())
+            promote = asyncio.create_task(self.client.post(self.base + "/agents/worker/memory/entries/MEM-001/promote",
+                                                         json={"kb_slug": "copy"}))
+            await asyncio.sleep(.04)
+        await retire
+        self.assertEqual((await promote).status_code, 404)
+        self.assertIsNone(mem.read_entry("MEM-001").promoted_to)
 
     async def test_b04_promotion_refusal(self) -> None:
+        self.pairs()
+        await self.apply((await self.call("cleanup-plan"))["plan"])
         workspace = self.org.root / "workspaces/worker"
         legacy = workspace / "learnings"
         (workspace / "memory").rename(legacy)
         before = {p.name: p.read_bytes() for p in legacy.iterdir()}
-        r = await self.client.post(self.base + "/agents/worker/memory/entries/MEM-001/promote",
-                                   json={"kb_slug": "missing"})
-        self.assertEqual((r.status_code, r.json()["detail"]["error"]), (404, "kb_slug_not_found"))
-        self.assertFalse((workspace / "memory").exists())
-        self.assertEqual({p.name: p.read_bytes() for p in legacy.iterdir()}, before)
+        for target in ("copy", "missing"):
+            r = await self.client.post(self.base + "/agents/worker/memory/entries/MEM-001/promote",
+                                       json={"kb_slug": target})
+            self.assertEqual((r.status_code, r.json()["detail"]["error"]), (404, "kb_slug_not_found"))
+            self.assertFalse((workspace / "memory").exists())
+            self.assertEqual({p.name: p.read_bytes() for p in legacy.iterdir()}, before)
         self.assertFalse(self.db.get_audit_logs_by_action("memory_promoted"))
+
+    async def test_b07_supersedes_edit(self) -> None:
+        self.seed("old", "Original")
+        self.seed("other", "Unrelated")
+        url = self.base + "/kb"
+        body = dict(agent="worker", slug="new", title="New", topic="ops", type="note",
+                    body="Replacement", supersedes="old")
+        self.assertEqual((await self.client.post(url, json=body)).status_code, 200)
+        before = (self.root / "new.md").read_bytes()
+        p = (await self.call("cleanup-plan"))["plan"]
+        self.assertEqual([a["slug"] for a in p["actions"]], ["old"])
+        await self.apply(p)
+        for path, change in (("/other", {"slug": "other"}), ("/new", {"supersedes": "missing"}),
+                             ("", {"slug": "extra", "force_new_sibling": True})):
+            r = await self.client.post(url + path, json=body | change)
+            self.assertEqual((r.status_code, r.json()["detail"]["code"]), (400, "invalid_supersedes"))
+        r = await self.client.post(url + "/new", json=body | {"body": "Revised"})
+        self.assertEqual(r.status_code, 200, r.text)
+        saved = (await self.client.get(url + "/new")).json()
+        self.assertEqual((saved["supersedes"], saved["body"].strip()), ("old", "Revised"))
+        audit, = self.db.get_audit_logs_by_action("kb_updated")
+        self.assertEqual(audit["task_id"], "kb:new")
+        self.assertEqual(audit["payload"]["before_sha256"], sha256(before).hexdigest())
+        self.assertEqual(audit["payload"]["revision_sha256"], sha256((self.root / "new.md").read_bytes()).hexdigest())
 
     async def test_b05_invalid_graph(self) -> None:
         self.pairs()
@@ -350,8 +442,102 @@ class KBMaintenance(unittest.IsolatedAsyncioTestCase):
                       [edge("old", "new", "stale")], [edge("old", "new") | {"evidence": ""}]):
             refusal = await self.call("cleanup-plan", 422, plan=dict(p, actions=p["actions"] + edges))
             self.assertEqual(refusal["code"], "kb_plan_invalid")
+            refusal = await self.apply(dict(p, actions=p["actions"] + edges), 422)
+            self.assertEqual(refusal["code"], "kb_plan_invalid")
 
-    async def test_b09_bare_cr_preview(self) -> None:
+    async def test_b06_cap(self) -> None:
+        for n in range(31):
+            for label in ("a", "b"):
+                self.seed(f"{label}-{n}", str(n))
+        p = (await self.call("cleanup-plan"))["plan"]
+        self.assertEqual((await self.apply(p, 422))["code"], "kb_plan_over_cap")
+        p["actions"].pop()
+        result = await self.apply(p)
+        self.assertEqual((result["counts"]["retired"], result["counts"]["remaining"]), (30, 1))
+        self.assertEqual(len(list(self.root.glob(".retired/*/*.md"))), 30)
+        p = (await self.call("cleanup-plan"))["plan"]
+        self.assertEqual((await self.apply(p))["counts"]["retired"], 1)
+
+    async def retire(self) -> dict:
+        self.pairs()
+        p = (await self.call("cleanup-plan"))["plan"]
+        p["actions"] += [edge("old", "new", "superseded"), edge("wrong", "right")]
+        return await self.apply(p, confirmation_ref="Synthetic review")
+
+    async def test_b07_archives(self) -> None:
+        result = await self.retire()
+        self.assertEqual(result["counts"]["retired"], 3)
+        self.assertEqual({p.stem for p in self.root.glob("*.md")}, {"_index", "canon", "new", "right"})
+        events = self.db.get_audit_logs_by_action("kb_retired")
+        self.assertEqual(len(events), 3)
+        for row in events:
+            data = row["payload"]
+            self.assertEqual(set(data), set("v actor_id slug reason survivor_slug archive_id run_id before_sha256".split()))
+            self.assertEqual((row["task_id"], row["agent"], data["run_id"]),
+                             ("kb:" + data["slug"], "manager", result["run_id"]))
+            folder = self.root / ".retired" / data["archive_id"]
+            self.assertEqual(json.loads((folder / "manifest.json").read_text())["slug"], data["slug"])
+            self.assertEqual(sha256((folder / (data["slug"] + ".md")).read_bytes()).hexdigest(), data["before_sha256"])
+        self.assertEqual(self.db.get_audit_logs("kb:~cleanup")[0]["payload"]["confirmation_ref"], "Synthetic review")
+
+    async def test_b08_visibility(self) -> None:
+        self.pairs()
+        self.seed("wrong", "Vanished77", extra=f"authored_at: '{datetime.now(timezone.utc).isoformat()}'\n")
+        url = self.base + "/kb"
+        async def visibility(expected: int) -> None:
+            self.assertTrue(await self.org.dashboard_projection.warm(self.db, KBStore(self.root), self.org.teams))
+            projection = (await self.client.get(self.base + "/dashboard/summary")).json()
+            self.assertEqual(projection["narrative_counts"]["kb_added_today"], expected)
+            self.assertEqual(sum(x["meta"] == "wrong" for x in projection["updates_this_week"]), expected)
+            self.assertEqual(sum(e["slug"] == "wrong" for e in (await self.client.get(url)).json()["entries"]), expected)
+            for query, count in (("Vanished77", expected), ("right", 1)):
+                search = await self.client.post(self.base + "/agents/worker/memory/entries/search",
+                                               json={"query": query, "include_kb": True})
+                self.assertEqual(len(search.json()["hits"]), count)
+                self.assertEqual(len((await self.client.get(url + "/search?q=" + query)).json()["hits"]), count)
+        await visibility(1)
+        p = (await self.call("cleanup-plan"))["plan"]
+        p["actions"].append(edge("wrong", "right"))
+        await self.apply(p)
+        self.assertEqual((await self.client.post(url + "/reindex")).status_code, 200)
+        await visibility(0)
+        r = await self.client.get(url + "/wrong", headers={"X-HappyRanch-Surface": "cli"})
+        self.assertEqual(r.status_code, 410)
+        self.assertEqual(set(r.json()["detail"]), {"code", "survivor_slug", "archive_id"})
+        self.assertEqual(r.json()["detail"]["survivor_slug"], "right")
+        self.assertEqual((await self.client.get(url + "/missing")).status_code, 404)
+        self.assertFalse(self.db.kb_view_stats())
+        self.assertEqual((await self.client.get(url + "/search?q=wrong")).json()["hits"], [])
+        self.assertNotIn("wrong", (self.root / "_index.md").read_text())
+        body = dict(agent="worker", slug="wrong", title="Again", type="note", topic="ops", body="X", force_new_sibling=True)
+        self.assertEqual((await self.client.post(url, json=body)).status_code, 409)
+        self.assertEqual((await self.client.post(url + "/wrong", json=body)).status_code, 404)
+        self.seed("wrong-2", "other")
+        self.pending(1, "wrong")
+        self.assertEqual((await self.call("import-plan"))["plan"]["allocations"][0]["slug"], "wrong-3")
+
+    async def test_b09_restore(self) -> None:
+        await self.retire()
+        event = self.db.get_audit_logs("kb:wrong")[0]
+        aid = event["payload"]["archive_id"]
+        raw = (self.root / ".retired" / aid / "wrong.md").read_bytes()
+        path = self.root / "wrong.md"
+        path.write_bytes(raw)
+        self.assertEqual((await self.call("restore", 409, archive_id=aid))["code"], "kb_restore_slug_occupied")
+        path.unlink()
+        receipt = await self.call("restore", archive_id=aid)
+        state = self.snapshot()
+        self.assertEqual(await self.call("restore", archive_id=aid), receipt)
+        self.assertEqual(state, self.snapshot())
+        self.assertEqual(path.read_bytes(), raw)
+        self.assertTrue(raw.endswith("界\r\ntrailing spaces  ".encode()))
+        self.assertEqual(self.db.get_audit_logs("kb:wrong")[-1]["payload"]["reverses_audit_id"], event["id"])
+        p = (await self.call("cleanup-plan"))["plan"]
+        p["actions"] = [edge("wrong", "right")]
+        await self.apply(p)
+        self.assertNotEqual(self.db.get_audit_logs("kb:wrong")[-1]["payload"]["archive_id"], aid)
+
+    async def test_b09_bare_cr_archive(self) -> None:
         self.seed("canon", "one\ntwo")
         path = self.seed("copy", "one\ntwo")
         raw = path.read_bytes().replace(b"\n", b"\r")
@@ -359,14 +545,144 @@ class KBMaintenance(unittest.IsolatedAsyncioTestCase):
         plan = (await self.call("cleanup-plan"))["plan"]
         self.assertEqual(plan["active"]["copy"], sha256(raw).hexdigest())
         self.assertEqual([a["slug"] for a in plan["actions"]], ["copy"])
+        result = await self.apply(plan)
+        self.assertEqual(result["counts"]["retired"], 1)
+        url = self.base + "/kb/copy"
+        retired = await self.client.get(url)
+        self.assertEqual(retired.status_code, 410)
+        aid = retired.json()["detail"]["archive_id"]
+        self.assertEqual((self.root / ".retired" / aid / path.name).read_bytes(), raw)
+        receipt = await self.call("restore", archive_id=aid)
+        self.assertEqual(path.read_bytes(), raw)
+        self.assertEqual((await self.client.get(url)).status_code, 200)
+        before = self.snapshot()
+        self.assertEqual(await self.call("restore", archive_id=aid), receipt)
+        self.assertEqual(self.snapshot(), before)
+        move, reversal = self.db.get_audit_logs("kb:copy")
+        self.assertEqual((move["action"], reversal["action"]), ("kb_retired", "kb_restored"))
+        self.assertEqual(reversal["payload"]["reverses_audit_id"], move["id"])
 
     async def test_b09_parsed_title_admission(self) -> None:
         self.seed("canon", "Recipe")
-        # The stored spelling passes a raw-only check.
+        # The stored spelling passes a raw-only check, but the parsed title
+        # would fail admission when restoring into the original index.
         self.seed("copy", "Recipe", title=r'"Synthetic\x20marker"')
         store_for(self.org.root).mutate("create", "SYNTH_NAME", "Synthetic marker", operation())
         refusal = await self.call("cleanup-plan", 409)
         self.assertEqual(refusal["code"], "org_secret_content_refused")
+
+    async def interrupted_projection(self) -> tuple[str, Path]:
+        self.pairs()
+        p = (await self.call("cleanup-plan"))["plan"]
+        aid, = (await self.apply(p))["archives"]
+        archived = self.root / ".retired" / aid / "copy.md"
+        unlink = Path.unlink
+
+        def fail_archive(path: Path, *args: object, **kwargs: object) -> None:
+            if path == archived:
+                raise OSError("synthetic unlink failure")
+            unlink(path, *args, **kwargs)
+
+        with patch.object(Path, "unlink", fail_archive):
+            failure = await self.call("restore", 500, archive_id=aid)
+        self.assertEqual((failure["stage"], failure["committed"]), ("restore_projection", 1))
+        self.assertTrue(archived.samefile(self.root / "copy.md"))
+        return aid, archived
+
+    async def test_b09_projection_retry(self) -> None:
+        aid, archived = await self.interrupted_projection()
+        receipt = await self.call("restore", archive_id=aid)
+        with self.subTest(check="unlink"):
+            self.assertFalse(archived.exists())
+        with self.subTest(check="index"):
+            self.assertIn("`copy`", (self.root / "_index.md").read_text())
+        self.assertEqual(await self.call("restore", archive_id=aid), receipt)
+        self.assertEqual([e["payload"] for e in self.db.get_audit_logs_by_action("kb_restored")], [receipt])
+
+    async def test_b09_current_generation(self) -> None:
+        _, leftover = await self.interrupted_projection()
+        url = self.base + "/kb/copy"
+        edit = dict(agent="worker", slug="copy", title="Copy", topic="ops", type="note", body="Edited")
+        self.assertEqual((await self.client.post(url, json=edit)).status_code, 200)
+        revised = (self.root / "copy.md").read_bytes()
+        p = (await self.call("cleanup-plan"))["plan"]
+        p["actions"] = [edge("copy", "right")]
+        self.db.execute("CREATE TEMP TRIGGER stop_move BEFORE INSERT ON audit_log WHEN NEW.action='kb_retired' "
+                        "BEGIN SELECT RAISE(ABORT,'synthetic'); END")
+        self.assertEqual((await self.apply(p, 500))["stage"], "retirement_audit")
+        self.db.execute("DROP TRIGGER stop_move")
+        current, = [path for path in self.root.glob(".retired/*/copy.md") if path != leftover]
+        glob = Path.glob
+
+        def old_first(path: Path, pattern: str) -> Iterator[Path]:
+            return iter(sorted(glob(path, pattern), key=lambda item: item != leftover))
+
+        with patch.object(Path, "glob", old_first):
+            for phase in ("unaudited", "audited"):
+                if phase == "audited":
+                    self.assertEqual((await self.apply(p))["archives"], [current.parent.name])
+                response = await self.client.get(url)
+                self.assertEqual(response.status_code, 410)
+                link = response.json()["detail"]
+                with self.subTest(phase=phase):
+                    self.assertEqual((link["archive_id"], link["survivor_slug"]), (current.parent.name, "right"))
+        await self.call("restore", archive_id=link["archive_id"])
+        self.assertEqual((await self.client.get(url)).status_code, 200)
+        self.assertEqual((self.root / "copy.md").read_bytes(), revised)
+        self.assertEqual(len(self.db.get_audit_logs_by_action("kb_restored")), 2)
+
+    async def test_b10_reversal_key(self) -> None:
+        # TASK-22483: only the reversal field name matches, even with a bare-CR file.
+        self.seed("canon", "one\ntwo")
+        path = self.seed("copy", "one\ntwo")
+        raw = path.read_bytes().replace(b"\n", b"\r")
+        path.write_bytes(raw)
+        KBStore(self.root).regenerate_index()
+        store = store_for(self.org.root)
+        store.mutate("create", "SYNTH_NAME", "verses_aud", operation())
+        preview = await self.call("cleanup-plan")
+        self.assertEqual([a["slug"] for a in preview["plan"]["actions"]], ["copy"])
+        refusal = await self.call("cleanup-apply", 409, plan=preview["plan"], expect_digest=preview["digest"])
+        self.assertEqual(refusal["code"], "org_secret_content_refused")
+        self.assertNotIn("verses_aud", str(refusal))
+        store.mutate("replace", "SYNTH_NAME", "unrelated marker", operation())
+        aid, = (await self.apply(preview["plan"]))["archives"]
+        await self.call("restore", archive_id=aid)
+        self.assertEqual(path.read_bytes(), raw)
+
+    async def test_b10_reversal_json(self) -> None:
+        self.pairs()
+        plan = (await self.call("cleanup-plan"))["plan"]
+        plan["actions"].append(edge("wrong", "right"))
+        # Match only canonical JSON on the second reversal, including its real audit ID.
+        last = self.db.execute("SELECT COALESCE(MAX(id), 0) FROM audit_log").fetchone()[0]
+        marker = f'"reverses_audit_id":{last + 2},"revision_sha256":"{plan["active"]["wrong"]}"'
+        store = store_for(self.org.root)
+        store.mutate("create", "SYNTH_NAME", marker, operation())
+        self.assertEqual((await self.apply(plan, 409))["code"], "org_secret_content_refused")
+        store.mutate("replace", "SYNTH_NAME", "unrelated marker", operation())
+        _, aid = (await self.apply(plan))["archives"]
+        receipt = await self.call("restore", archive_id=aid)
+        self.assertIn(marker, json.dumps(receipt, sort_keys=True, separators=(",", ":")))
+
+    async def test_b10_single_restore_index(self) -> None:
+        for slug in ("alpha", "bravo", "charlie", "delta"):
+            self.seed(slug, "Shared rule")
+        KBStore(self.root).regenerate_index()
+        plan = (await self.call("cleanup-plan"))["plan"]
+        plan["actions"] = [edge("bravo", "alpha"), edge("charlie", "alpha")]
+        # Only restoring bravo alone puts its title directly above delta.
+        marker = "bravo\n- `delta`"
+        store = store_for(self.org.root)
+        store.mutate("create", "SYNTH_NAME", marker, operation())
+        preview = await self.call("cleanup-plan", plan=plan)
+        refusal = await self.apply(preview["plan"], 409)
+        self.assertEqual(refusal["code"], "org_secret_content_refused")
+        self.assertNotIn(marker, refusal["message"])
+        store.mutate("replace", "SYNTH_NAME", "unrelated marker", operation())
+        bravo, _ = (await self.apply(preview["plan"]))["archives"]
+        await self.call("restore", archive_id=bravo)
+        self.assertIn(marker, (self.root / "_index.md").read_text())
 
     async def test_b10_admission(self) -> None:
         self.pairs()
@@ -378,12 +694,21 @@ class KBMaintenance(unittest.IsolatedAsyncioTestCase):
         store = store_for(self.org.root)
         with patch.object(store, "_read", side_effect=SecretError("store_unavailable", 503)):
             self.assertEqual((await self.call("cleanup-plan", 503, plan=clean))["code"], "store_unavailable")
+            self.assertEqual((await self.apply(clean, 503))["code"], "store_unavailable")
         for n, (p, value) in enumerate(((clean, "wrong 界"), (clean, "Reviewed E3"), (clean, "`canon` — canon"),
                                        (imp, "Rationale 2"), (imp, "oak-2"), (imp, "requested_slug: oak"),
                                        (imp, "`oak-2` — Entry 2"))):
             store.mutate("replace" if n else "create", "SYNTH_NAME", value, operation())
-            refusal = await self.call("cleanup-plan", 409, plan=p) if p is clean else await self.apply(p, 409)
-            self.assertEqual(refusal["code"], "org_secret_content_refused")
+            if p is clean:
+                refusal = await self.call("cleanup-plan", 409, plan=p)
+                self.assertEqual(refusal["code"], "org_secret_content_refused")
+            self.assertEqual((await self.apply(p, 409))["code"], "org_secret_content_refused")
+        store.mutate("replace", "SYNTH_NAME", "unrelated marker", operation())
+        await self.apply(clean)
+        aid = self.db.get_audit_logs("kb:wrong")[0]["payload"]["archive_id"]
+        for value in ("wrong 界", "`wrong` — wrong"):
+            store.mutate("replace", "SYNTH_NAME", value, operation())
+            self.assertEqual((await self.call("restore", 409, archive_id=aid))["code"], "org_secret_content_refused")
 
     async def test_b11_inventory(self) -> None:
         for n in range(201):
@@ -486,33 +811,132 @@ class KBMaintenance(unittest.IsolatedAsyncioTestCase):
         self.assertFalse([c for c in self.db.list_dream_kb_candidates() if c.status == "pending"])
         await self.apply(p, 409)
 
+    async def test_b14_manifest_creation(self) -> None:
+        self.pairs()
+        p = (await self.call("cleanup-plan"))["plan"]
+        p["actions"].append(edge("wrong", "right"))
+        mkstemp = tempfile.mkstemp
+        allowed = set()
+
+        def fail_manifest(*args, **kwargs):
+            if kwargs.get("prefix") == "manifest." and Path(kwargs["dir"]) not in allowed:
+                raise OSError("synthetic manifest creation failure")
+            return mkstemp(*args, **kwargs)
+
+        for committed in (0, 1):
+            with patch.object(tempfile, "mkstemp", fail_manifest):
+                failure = await self.apply(p, 500)
+            self.assertEqual((failure["stage"], failure["committed"]), ("archive", committed))
+            self.assertEqual(len(self.db.get_audit_logs_by_action("kb_retired")), committed)
+            self.assertFalse(self.db.get_audit_logs("kb:~cleanup"))
+            empty, = [d for d in (self.root / ".retired").iterdir() if not any(d.iterdir())]
+            unknown = empty / "unknown"
+            unknown.write_text("preserve")
+            self.assertEqual((await self.apply(p, 409))["code"], "kb_plan_stale")
+            unknown.unlink()
+            if not committed:
+                self.assertEqual((await self.call("cleanup-plan", plan=p))["digest"], digest(p))
+            allowed.add(empty)
+
+        receipt = await self.apply(p)
+        self.assertEqual(len(set(receipt["archives"])), 2)
+        self.assertEqual(len(list(self.root.glob(".retired/*/*.md"))), 2)
+        self.assertEqual(len(self.db.get_audit_logs_by_action("kb_retired")), 2)
+        self.assertEqual(len(self.db.get_audit_logs("kb:~cleanup")), 1)
+
+    async def test_b14_drifted_write(self) -> None:
+        await self.drifted_restore(rollover=False)
+
+    async def test_b14_drifted_age(self) -> None:
+        await self.drifted_restore(rollover=True)
+
+    async def drifted_restore(self, *, rollover: bool) -> None:
+        self.pairs()
+        now = datetime.now(timezone.utc)
+        self.seed("other", "Unrelated", extra=f"updated_at: '{now.date() - timedelta(days=90)}'\n")
+        original = (self.root / "wrong.md").read_bytes()
+        p = (await self.call("cleanup-plan"))["plan"]
+        p["actions"] = [edge("wrong", "right"), edge("old", "new")]
+        self.db.execute("CREATE TEMP TRIGGER stop_kb BEFORE INSERT ON audit_log WHEN NEW.action='kb_retired' "
+                        "BEGIN SELECT RAISE(ABORT,'synthetic'); END")
+        failure = await self.apply(p, 500)
+        self.assertEqual((failure["stage"], failure["committed"]), ("retirement_audit", 0))
+        self.db.execute("DROP TRIGGER stop_kb")
+        r = await self.client.get(self.base + "/kb/wrong")
+        self.assertEqual(r.status_code, 410)
+        aid = r.json()["detail"]["archive_id"]
+        self.assertFalse(self.db.get_audit_logs("kb:wrong"))
+        if rollover:
+            self.enterContext(patch("runtime.daemon.kb_maintenance.command_time", return_value=now + timedelta(days=1)))
+            self.assertIn("other", (await self.call("cleanup-plan"))["plan"]["flags"]["stale"])
+        else:
+            r = await self.client.post(self.base + "/kb", json=dict(agent="worker", slug="fresh", title="Fresh",
+                                        type="note", topic="ops", body="More", force_new_sibling=True))
+            self.assertEqual(r.status_code, 200)
+        self.assertEqual((await self.apply(p, 409))["code"], "kb_plan_stale")
+        archived = self.root / ".retired" / aid / "wrong.md"
+        archived.write_bytes(original + b"!")
+        self.assertEqual((await self.call("restore", 409, archive_id=aid))["code"], "kb_plan_stale")
+        archived.write_bytes(original)
+        store = store_for(self.org.root)
+        store.mutate("create", "SYNTH_NAME", "wrong 界", operation())
+        with self.subTest(check="admission"):
+            self.assertEqual((await self.call("restore", 409, archive_id=aid))["code"], "org_secret_content_refused")
+        store.mutate("replace", "SYNTH_NAME", "unrelated marker", operation())
+        receipt = await self.call("restore", archive_id=aid, params={})
+        self.assertEqual(await self.call("restore", archive_id=aid), receipt)
+        self.assertEqual((self.root / "wrong.md").read_bytes(), original)
+        retired, restored = self.db.get_audit_logs("kb:wrong")
+        self.assertEqual((retired["action"], retired["agent"], retired["payload"]["run_id"]),
+                         ("kb_retired", "manager", digest(p)))
+        self.assertEqual((restored["action"], restored["agent"], restored["payload"]["reverses_audit_id"]),
+                         ("kb_restored", "founder", retired["id"]))
+        self.assertTrue((self.root / "old.md").is_file())
+        self.assertFalse(self.db.get_audit_logs("kb:old"))
+        self.assertFalse(self.db.get_audit_logs("kb:~cleanup"))
+
     async def test_b14_failure_receipts(self) -> None:
         self.pairs()
         self.pending(1)
         self.pending(2)
-        p = (await self.call("import-plan"))["plan"]
-        self.db.execute("CREATE TEMP TRIGGER stop_kb BEFORE INSERT ON audit_log WHEN NEW.action='kb_published' "
-                        "AND NEW.task_id='kb:oak-2' BEGIN SELECT RAISE(ABORT,'synthetic'); END")
-        self.assertEqual((await self.apply(p, 500))["committed"], 1)
-        self.assertFalse(self.db.get_audit_logs("kb:~import"))
-        orphan = self.root / "oak-2.md"
-        original = orphan.read_bytes()
-        orphan.write_bytes(original.replace(b"type: precedent", b"type: ruling"))
-        await self.apply(p, 409)
-        orphan.write_bytes(original.replace(b"type: precedent", b"type: reference"))
-        await self.apply(p, 409)
-        orphan.write_bytes(original)
-        residual = (await self.call("import-plan"))["plan"]["allocations"]
-        self.assertEqual([a["slug"] for a in residual], ["oak-2"])
-        self.db.execute("DROP TRIGGER stop_kb")
-        self.db.execute("CREATE TEMP TRIGGER stop_summary BEFORE INSERT ON audit_log "
-                        "WHEN NEW.action='kb_import_completed' BEGIN SELECT RAISE(ABORT,'synthetic'); END")
-        self.assertEqual((await self.apply(p, 500))["committed"], 2)
-        self.assertFalse(self.db.get_audit_logs("kb:~import"))
-        self.db.execute("DROP TRIGGER stop_summary")
-        await self.apply(p)
-        self.assertEqual(len(self.db.get_audit_logs_by_action("kb_published")), 2)
+        for kind, action, target in (("cleanup", "kb_retired", "wrong"), ("import", "kb_published", "oak-2")):
+            p = (await self.call(kind + "-plan"))["plan"]
+            if kind == "cleanup":
+                p["actions"].append(edge("wrong", "right"))
+            self.db.execute(f"CREATE TEMP TRIGGER stop_kb BEFORE INSERT ON audit_log WHEN NEW.action='{action}' "
+                            f"AND NEW.task_id='kb:{target}' BEGIN SELECT RAISE(ABORT,'synthetic'); END")
+            self.assertEqual((await self.apply(p, 500))["committed"], 1)
+            self.assertFalse(self.db.get_audit_logs("kb:~" + kind))
+            if kind == "cleanup":
+                self.assertEqual((await self.client.get(self.base + "/kb/wrong")).status_code, 410)
+            else:
+                orphan = self.root / "oak-2.md"
+                original = orphan.read_bytes()
+                orphan.write_bytes(original.replace(b"type: precedent", b"type: ruling"))
+                await self.apply(p, 409)
+                orphan.write_bytes(original.replace(b"type: precedent", b"type: reference"))
+                await self.apply(p, 409)
+                orphan.write_bytes(original)
+                residual = (await self.call("import-plan"))["plan"]["allocations"]
+                self.assertEqual([a["slug"] for a in residual], ["oak-2"])
+            self.db.execute("DROP TRIGGER stop_kb")
+            self.db.execute(f"CREATE TEMP TRIGGER stop_summary BEFORE INSERT ON audit_log "
+                            f"WHEN NEW.action='kb_{kind}_completed' BEGIN SELECT RAISE(ABORT,'synthetic'); END")
+            self.assertEqual((await self.apply(p, 500))["committed"], 2)
+            self.assertFalse(self.db.get_audit_logs("kb:~" + kind))
+            self.db.execute("DROP TRIGGER stop_summary")
+            await self.apply(p)
+            self.assertEqual(len(self.db.get_audit_logs_by_action(action)), 2)
+        self.assertEqual(len(list(self.root.glob(".retired/*/*.md"))), 2)
         self.assertFalse((self.root / "oak-3.md").exists())
+        aid = self.db.get_audit_logs("kb:wrong")[0]["payload"]["archive_id"]
+        self.db.execute("CREATE TEMP TRIGGER stop_restore BEFORE INSERT ON audit_log "
+                        "WHEN NEW.action='kb_restored' BEGIN SELECT RAISE(ABORT,'synthetic'); END")
+        before = self.snapshot()
+        self.assertEqual((await self.call("restore", 500, archive_id=aid))["stage"], "restore_audit")
+        self.assertEqual(self.snapshot(), before)
+        self.db.execute("DROP TRIGGER stop_restore")
+        await self.call("restore", archive_id=aid)
 
     async def test_b15_cli(self) -> None:
         self.pairs()
@@ -537,13 +961,13 @@ class KBMaintenance(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(json.loads(Path(plan).read_text()), result["plan"])
         reviewed = await asyncio.to_thread(invoke, "cleanup", "--from-file", plan)
         self.assertEqual(reviewed, result)
-        for args in (("cleanup", "--apply"), ("restore", "archive")):
-            with self.subTest(args=args), redirect_stderr(io.StringIO()):
-                with self.assertRaises(SystemExit) as error:
-                    parser.parse_args(["kb", *args, "--org", "alpha"])
-                self.assertEqual(error.exception.code, 2)
+        for args in (("cleanup", "--apply"), ("restore",)):
+            with self.subTest(args=args), self.assertRaises(SystemExit):
+                await asyncio.to_thread(invoke, *args)
+        await asyncio.to_thread(invoke, "cleanup", "--from-file", plan, "--apply", "--expect-digest", result["digest"])
+        await asyncio.to_thread(invoke, "restore", self.db.get_audit_logs("kb:copy")[0]["payload"]["archive_id"])
         self.pending(1)
         imp = await asyncio.to_thread(invoke, "import-legacy", "--dry-run", "--out", plan)
         await asyncio.to_thread(invoke, "import-legacy", "--apply", "--from-file", plan, "--expect-digest", imp["digest"])
         self.assertEqual(paths, [self.prefix + op for op in
-            ("cleanup-plan", "cleanup-plan", "import-plan", "import-apply")])
+            ("cleanup-plan", "cleanup-plan", "cleanup-apply", "restore", "import-plan", "import-apply")])

@@ -31,6 +31,8 @@ _GUARDED_OPERATIONS = frozenset({
     'add_kb',
     'kb_import_apply',
     'kb_import_plan',
+    'kb_restore',
+    'kb_cleanup_apply',
     'kb_cleanup_plan',
     'add_learning',
     'add_version',

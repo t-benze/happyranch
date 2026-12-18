@@ -8,13 +8,13 @@ import {
 import { IdBadge } from '@/design-system/patterns/IdBadge';
 import { Markdown } from '@/design-system/patterns/Markdown';
 import { Button } from '@/design-system/primitives/Button';
-import { useKBEntry, useKbRoutes } from '@/hooks/kb';
+import { retiredSuccessor, useKBEntry, useKbRoutes } from '@/hooks/kb';
 import { useTasksRoutes } from '@/hooks/tasks';
 import { useTranslation } from '@/hooks/i18n';
 import { relativeKbAge } from './strings';
 
 export interface KbEntryDetailPaneProps {
-  /** Slug of a live KB entry. */
+  /** Requested slug, including historical links. */
   entrySlug: string;
   /** Called when the drawer closes. */
   onClose: () => void;
@@ -31,7 +31,8 @@ export function KbEntryDetailPane({
   const tasksRoutes = useTasksRoutes();
 
   const entryQuery = useKBEntry(entrySlug);
-  const entry = entryQuery.data;
+  const successor = retiredSuccessor(entryQuery.error);
+  const entry = successor ? undefined : entryQuery.data;
 
   return (
     <Drawer open onOpenChange={(o) => !o && onClose()}>
@@ -63,7 +64,7 @@ export function KbEntryDetailPane({
                 {entrySlug}
               </div>
               <DrawerTitle className="font-display text-text-primary mt-1 text-lg font-medium">
-                {t('kb.drawerLoading')}
+                {successor ? t('kb.retired') : t('kb.drawerLoading')}
               </DrawerTitle>
             </>
           )}
@@ -77,6 +78,13 @@ export function KbEntryDetailPane({
               <div className="bg-surface-raised h-4 w-1/2 rounded-sm" />
               <div className="bg-surface-raised h-32 rounded-sm" />
             </div>
+          ) : successor ? (
+            <Link
+              className="text-accent-default break-words hover:underline"
+              to={kbRoutes.detail(successor)}
+            >
+              {t('kb.survivor', { slug: successor })}
+            </Link>
           ) : entryQuery.isError ? (
             <div className="text-center space-y-3 p-4">
               <p className="text-feedback-danger text-sm">

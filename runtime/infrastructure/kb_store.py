@@ -128,7 +128,7 @@ class KBStore:
         if not SLUG_RE.fullmatch(slug):
             raise InvalidSlug(f"invalid_slug: {slug!r}")
 
-    def _validate_entry_structure(self, entry: KBEntry) -> None:
+    def _validate_entry_structure(self, entry: KBEntry, *, existing: KBEntry | None = None) -> None:
         for required in ("title", "type", "topic"):
             val = getattr(entry, required, None)
             if not val or not isinstance(val, str):
@@ -136,16 +136,24 @@ class KBStore:
         if len(entry.body.encode("utf-8")) > MAX_BODY_BYTES:
             raise InvalidEntry("entry_too_large", f"body exceeds {MAX_BODY_BYTES}B")
         if entry.supersedes is not None:
-            if not SLUG_RE.fullmatch(entry.supersedes) or not self.path_for(entry.supersedes).exists():
+            target = entry.supersedes
+            retained = existing and existing.slug == entry.slug and existing.supersedes == target
+            if not SLUG_RE.fullmatch(target) or not (
+                self.path_for(target).exists() or (retained and self.reserved(target))
+            ):
                 raise InvalidEntry("invalid_supersedes", f"unknown slug {entry.supersedes!r}")
+
+    def reserved(self, slug: str) -> bool:
+        self.validate_slug(slug)
+        return any((self.root / ".retired").glob(f"*/{slug}.md"))
 
     def prepare(self, entry: KBEntry, agent: str, *, update: bool = False) -> KBWrite:
         admit(self._root.parent, entry.slug, entry.title, entry.type, entry.topic, entry.tags,
               entry.body, entry.supersedes, entry.source_task)
         self.validate_slug(entry.slug)
-        self._validate_entry_structure(entry)
         target = self.path_for(entry.slug)
         previous = None
+        existing = None
         now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         stamped = replace(entry, authored_by=agent, authored_at=now, updated_by=agent, updated_at=now)
         if update:
@@ -157,7 +165,10 @@ class KBStore:
             stamped.authored_at = existing.authored_at
             if existing.source_task == entry.source_task:
                 stamped.requested_slug = existing.requested_slug
-        elif target.exists() or target.is_symlink():
+        self._validate_entry_structure(entry, existing=existing)
+        if not update and self.reserved(entry.slug):
+            raise SlugExists(entry.slug, "")
+        if not update and (target.exists() or target.is_symlink()):
             raise SlugExists(entry.slug, self.read_entry(entry.slug).title)
         rendered = self._serialize(stamped)
         admit(self._root.parent, rendered)
@@ -191,9 +202,9 @@ class KBStore:
                 reusable.setdefault((summary.source_task, summary.requested_slug), []).append(summary.slug)
         for entry, agent, dream_id in submissions:
             self.validate_slug(entry.slug)
-            self._validate_entry_structure(entry)
             write = None
             if dream_id:
+                self._validate_entry_structure(entry)
                 requested = entry.slug
                 for target in reusable.get((dream_id, requested), []):
                     self.validate_slug(target)
@@ -237,6 +248,9 @@ class KBStore:
         except Exception:
             self.undo(installed)
             raise
+        self.install_index(index)
+
+    def install_index(self, index: str) -> None:
         try:
             self._atomic_write(self.root / "_index.md", index)
         except Exception:  # the admitted index is a repairable projection
