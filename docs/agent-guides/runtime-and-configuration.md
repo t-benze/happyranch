@@ -3203,9 +3203,9 @@ constant, independent of the empty new-org default. Readers never use defaults
 to mask stale or invalid rows.
 Settings returns configured syntactically valid IDs (including missing IDs) and
 `reviewer_configuration={state, missing_agents}`; the list alone does not prove
-validity. None invents no reviewer leg; explicit saved verdict expectations and
-team/task review obligations still apply. Configured reviewer omission remains
-a HARD REJECT and only explicit APPROVE advances downstream.
+validity. Team and task review obligations still apply. THR-437 retired
+inline verdict gates. A reviewer reports the outcome to the owner, who
+decides the next step on wake.
 
 ## Bounded Failure-Recovery (TASK-573)
 
