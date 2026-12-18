@@ -3131,9 +3131,13 @@ For `dreaming` only, a partial write with no DB row starts from
 `DreamingConfig()`, matching GET and the scheduler even when stale YAML
 contains an opt-in. Thus `{"dreaming":{"daily_cap":2}}` cannot enable
 dreaming. Existing rows merge recursively, preserving omitted values and
-explicit zeros. The retired `agents` key is ignored in YAML and stored JSON,
-omitted on seed and dropped after merging the next dreaming write. YAML still supplies the genuine first
-seed. Other section writers retain their existing fallback behavior.
+explicit zeros. The first seed (THR-095) copies dreaming settings from YAML
+without the retired `agents` key and strips the section from the file.
+With the seed sentinel present, the runtime ignores any legacy filter in
+YAML without rewriting the file. It also ignores the key in stored JSON
+and drops it after merging the next dreaming write. Removing the key counts
+as a change in the audit even when its stored value was null.
+Other section writers retain their existing fallback behavior.
 
 `PUT /api/v1/orgs/{slug}/settings/org` writes each patched section to the `org_settings`
 table, with its `config:<section>` audit row **in a single SQLite transaction**

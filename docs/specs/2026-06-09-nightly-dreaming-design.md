@@ -46,7 +46,10 @@ dreaming:
 **Superseded selection rules (THR-438 message 62, 2026-12-18).**
 The former `dreaming.agents` filter is ignored. When enabled, every enrolled
 agent with a workspace is a candidate. The scheduler decides which agents
-run using activity, ranking and the daily cap. Legacy YAML stays untouched.
+run using activity, ranking and the daily cap. The first settings seed
+(THR-095) copies the supported values to the database without the filter
+and removes the dreaming section from YAML. Once seeded, the runtime
+ignores any legacy filter in YAML and leaves the file untouched.
 The settings API omits the filter on read, accepts and ignores it from old
 clients, and drops it from storage on the next write to this section.
 

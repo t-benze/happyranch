@@ -790,8 +790,15 @@ class DreamSchedulingTests(unittest.IsolatedAsyncioTestCase):
         paths.org_config_path.write_text(yaml.safe_dump(dict(dreaming=dict(self.raw, agents="junk"))))
         self.assertIn("dreaming", seed_org_settings_from_config(paths, self.db))
         await self.settings((1, 0, 2))
-        paths.org_config_path.write_text(yaml.safe_dump(dict(dreaming=dict(self.raw, **dict.fromkeys(KEYS, 9)))))
+        self.assertNotIn("dreaming", yaml.safe_load(paths.org_config_path.read_text()))
+        self.assertTrue((paths.root / ".org_settings_seeded").exists())
+        seeded = self.db.get_org_setting("dreaming")
+        legacy = dict(self.raw, agents=dict(mode="whitelist", include=["unknown"]), **dict.fromkeys(KEYS, 9))
+        paths.org_config_path.write_text(yaml.safe_dump(dict(dreaming=legacy)))
+        original = paths.org_config_path.read_bytes()
         self.assertEqual(seed_org_settings_from_config(paths, self.db), {})
+        self.assertEqual(paths.org_config_path.read_bytes(), original)
+        self.assertEqual(self.db.get_org_setting("dreaming"), seeded)
         await self.settings((1, 0, 2))
         self.work("a", 1)
         await self.tick([("a", Q, 1, 0)], policy=(1, 0, 2))
@@ -819,18 +826,22 @@ class DreamSchedulingTests(unittest.IsolatedAsyncioTestCase):
     async def test_18_legacy_row(self) -> None:
         await self.fresh("ab")
         for legacy in (dict(mode="whitelist", include=["a", "unknown"]), None, 3):
-            with self.subTest(legacy=legacy):
-                self.configure("ab", enabled=False, agents=legacy, daily_cap=2)
-                original = self.stored()
-                cfg = resolve_org_setting_dreaming(self.db, code_default=DreamingConfig())
-                self.assertFalse(cfg.enabled)
-                view = (await self.client.get(PREFIX + "/settings")).json()["org"]["dreaming"]
-                self.assertEqual(self.stored(), original)
-                response = await self.client.put(PREFIX + "/settings/org", json={"dreaming": {"enabled": True}})
-                self.assertEqual(response.status_code, 200, response.text)
-                self.assertEqual(self.stored(), dict(enabled=True, schedule=original["schedule"], daily_cap=2))
-                self.assertNotIn("agents", view)
-                self.assertEqual(self.setting_events()[-1]["before"], original)
+            for enabled in (False, True):
+                with self.subTest(legacy=legacy, enabled=enabled):
+                    self.configure("ab", enabled=enabled, agents=legacy, daily_cap=2)
+                    original = self.stored()
+                    cfg = resolve_org_setting_dreaming(self.db, code_default=DreamingConfig())
+                    self.assertEqual(cfg.enabled, enabled)
+                    view = (await self.client.get(PREFIX + "/settings")).json()["org"]["dreaming"]
+                    self.assertEqual(self.stored(), original)
+                    response = await self.client.put(PREFIX + "/settings/org", json={"dreaming": {"enabled": True}})
+                    self.assertEqual(response.status_code, 200, response.text)
+                    self.assertEqual(self.stored(), dict(enabled=True, schedule=original["schedule"], daily_cap=2))
+                    self.assertNotIn("agents", view)
+                    event = self.setting_events()[-1]
+                    self.assertEqual(event["before"], original)
+                    self.assertEqual(event["after"], self.stored())
+                    self.assertEqual(event["tiers"], ["agents"] if enabled else ["agents", "enabled"])
 
     async def test_18_stale_client(self) -> None:
         await self.fresh("ab", **dict(zip(KEYS, DEFAULTS)))

@@ -69,6 +69,8 @@ class KnowledgeMixin:
             _tiers = sorted(
                 k for k in set(before) | set(after)
                 if before.get(k) != after.get(k)
+                # Removing the retired filter is a change even when its value was null.
+                or (section == "dreaming" and k == "agents" and k in before and k not in after)
             )
         elif before is not None:
             _tiers = list(before) if isinstance(before, dict) else [section]
