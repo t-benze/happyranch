@@ -49,6 +49,14 @@ class MemoryDigestTests(unittest.TestCase):
         self.assertEqual(self.store.render_memory_digest('memory', budget=5000).digest_ids,
                          ('MEM-002', 'MEM-005', 'MEM-001', 'MEM-003', 'MEM-004'))
 
+        for n, stamp in ((1, '2026-11-14T10:00:00+08:00'), (2, '2026-11-14T03:00:00Z'),
+                         (5, '2026-11-14T02:30:00')):
+            path = self.store.path_for(f'MEM-{n:03}', f'note-{n}')
+            path.write_text(path.read_text().replace(f"'{stamp}'", stamp))
+            self.assertIn(f'updated_at: {stamp}\n', path.read_text())
+        self.assertEqual(self.store.render_memory_digest('memory', budget=5000).digest_ids,
+                         ('MEM-002', 'MEM-005', 'MEM-001', 'MEM-003', 'MEM-004'))
+
     def test_search_scoring_and_short_query_are_preserved(self) -> None:
         self.entry(1, 'memory search')
         self.entry(2, 'memory', topic='search', tags=['memory'],

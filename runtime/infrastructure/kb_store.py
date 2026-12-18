@@ -10,6 +10,7 @@ import logging
 import os
 import re
 import tempfile
+from collections.abc import Iterator
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from difflib import SequenceMatcher
@@ -17,6 +18,8 @@ from pathlib import Path
 from typing import Optional
 
 import yaml
+
+from runtime.infrastructure.note_yaml import NoteLoader
 
 from runtime.org_secrets.content import admit, command_scope
 
@@ -163,13 +166,15 @@ class KBStore:
         """Caller holds the org writer interval through install. No staging on disk."""
         if not entries:
             return [], ""
-        active = self.list_entries()
+        active = self._summaries_by_path()
         occupied = {p.stem for p in self.root.glob("*.md")} | {"search", "stats", "reindex"}
         reusable: dict[str, list[str]] = {}
         if dream_id:
             occupied.update(p.stem for p in (self.root / ".retired").glob("*/*.md"))
-            for summary in active:
-                if summary.source_task == dream_id and isinstance(summary.requested_slug, str):
+            for path, summary in active.items():
+                # A claimed slug alone cannot identify a prior installation.
+                if (summary.source_task == dream_id and isinstance(summary.requested_slug, str)
+                        and SLUG_RE.fullmatch(summary.slug) and path == self.path_for(summary.slug)):
                     reusable.setdefault(summary.requested_slug, []).append(summary.slug)
         writes = []
         index = ""
@@ -201,9 +206,11 @@ class KBStore:
             writes.append(write)
             item = write.entry
             occupied.add(item.slug)
-            active = [s for s in active if s.slug != item.slug]
-            active.append(KBSummary(item.slug, item.title, item.type, item.topic, item.tags, item.updated_at))
-            index = self._index_content(active)
+            # Retain historical files even when their header claims this slug.
+            active[self.path_for(item.slug)] = KBSummary(
+                item.slug, item.title, item.type, item.topic, item.tags, item.updated_at,
+                item.source_task, item.requested_slug)
+            index = self._index_content([active[p] for p in sorted(active)])
             admit(self._root.parent, index)
         return writes, index
 
@@ -262,7 +269,11 @@ class KBStore:
     def list_entries(
         self, topic: Optional[str] = None, type: Optional[str] = None  # noqa: A002
     ) -> list[KBSummary]:
-        out: list[KBSummary] = []
+        return [item for item in self._summaries_by_path().values()
+                if (topic is None or item.topic == topic) and (type is None or item.type == type)]
+
+    def _scan_entries(self) -> Iterator[tuple[Path, KBEntry]]:
+        """Only project usable rows. Direct reads and edits still parse the target."""
         for path in sorted(self._root.glob("*.md")):
             if path.name == "_index.md":
                 continue
@@ -270,11 +281,13 @@ class KBStore:
                 entry = self._parse(path.read_text())
             except InvalidEntry:
                 continue
-            if topic is not None and entry.topic != topic:
-                continue
-            if type is not None and entry.type != type:
-                continue
-            out.append(KBSummary(
+            if all(isinstance(value, str) for value in (entry.slug, entry.title, entry.type, entry.topic)):
+                yield path, entry
+
+    def _summaries_by_path(self) -> dict[Path, KBSummary]:
+        out = {}
+        for path, entry in self._scan_entries():
+            out[path] = KBSummary(
                 slug=entry.slug,
                 title=entry.title,
                 type=entry.type,
@@ -283,22 +296,19 @@ class KBStore:
                 updated_at=entry.updated_at,
                 source_task=entry.source_task,
                 requested_slug=entry.requested_slug,
-            ))
+            )
         return out
 
     def _parse_authored_at(self, raw: Optional[str]) -> Optional[datetime]:
-        """Best-effort parse of the canonical ``%Y-%m-%dT%H:%M:%SZ`` string.
-
-        Returns None for missing or unparseable values so that the dashboard
-        helpers can silently skip pre-stamp legacy entries instead of crashing.
-        """
-        if not raw:
+        """Compare instants in UTC, treating dates and naive times as UTC."""
+        if not isinstance(raw, str):
             return None
         try:
-            # ``fromisoformat`` accepts "+00:00" but not the "Z" suffix on
-            # older Pythons; canonicalize to the offset form before parsing.
-            return datetime.fromisoformat(raw.replace("Z", "+00:00"))
-        except ValueError:
+            stamp = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+            if stamp.tzinfo is None:
+                stamp = stamp.replace(tzinfo=timezone.utc)
+            return stamp.astimezone(timezone.utc)
+        except (ValueError, OverflowError):
             return None
 
     def count_entries_created_since(self, since: datetime) -> int:
@@ -309,13 +319,7 @@ class KBStore:
         missing or unparseable ``authored_at`` are skipped.
         """
         n = 0
-        for path in sorted(self._root.glob("*.md")):
-            if path.name == "_index.md":
-                continue
-            try:
-                entry = self._parse(path.read_text())
-            except InvalidEntry:
-                continue
+        for _, entry in self._scan_entries():
             authored = self._parse_authored_at(entry.authored_at)
             if authored is not None and authored >= since:
                 n += 1
@@ -330,25 +334,19 @@ class KBStore:
         expectations without altering the underlying schema). Entries with a
         missing or unparseable ``authored_at`` are skipped.
         """
-        out: list[dict] = []
-        for path in sorted(self._root.glob("*.md")):
-            if path.name == "_index.md":
-                continue
-            try:
-                entry = self._parse(path.read_text())
-            except InvalidEntry:
-                continue
+        out: list[tuple[datetime, dict]] = []
+        for _, entry in self._scan_entries():
             authored = self._parse_authored_at(entry.authored_at)
             if authored is None or authored < since:
                 continue
-            out.append({
+            out.append((authored, {
                 "slug": entry.slug,
                 "title": entry.title,
                 "type": entry.type,
                 "created_at": entry.authored_at,
-            })
-        out.sort(key=lambda row: row["created_at"], reverse=True)
-        return out
+            }))
+        out.sort(key=lambda pair: pair[0], reverse=True)
+        return [row for _, row in out]
 
     def find_near_duplicates(
         self, title: str, tags: list[str], threshold: float = 0.7, min_tag_overlap: int = 2
@@ -384,13 +382,7 @@ class KBStore:
         if not q:
             return []
         hits: list[KBSearchHit] = []
-        for path in sorted(self._root.glob("*.md")):
-            if path.name == "_index.md":
-                continue
-            try:
-                entry = self._parse(path.read_text())
-            except InvalidEntry:
-                continue
+        for _, entry in self._scan_entries():
             score = 0
             snippet = ""
             if q in entry.title.lower():
@@ -444,12 +436,15 @@ class KBStore:
         Run before an entry write/delete too: discovering a secret in a retained
         index title after that first mutation would leave a partial command.
         """
-        omitted = {remove, entry.slug if entry is not None else None}
-        summaries = [item for item in self.list_entries() if item.slug not in omitted]
+        # Historical frontmatter slugs need not match their filenames.
+        summaries = self._summaries_by_path()
+        if remove is not None:
+            summaries.pop(self.path_for(remove), None)
         if entry is not None:
             admit(self._root.parent, entry.slug, entry.title, entry.type, entry.topic, entry.tags, entry.body)
-            summaries.append(KBSummary(entry.slug, entry.title, entry.type, entry.topic, entry.tags, entry.updated_at))
-        admit(self._root.parent, self._index_content(summaries))
+            summaries[self.path_for(entry.slug)] = KBSummary(
+                entry.slug, entry.title, entry.type, entry.topic, entry.tags, entry.updated_at)
+        admit(self._root.parent, self._index_content([summaries[p] for p in sorted(summaries)]))
 
     def _serialize(self, entry: KBEntry) -> str:
         fm: dict = {
@@ -483,7 +478,13 @@ class KBStore:
         parts = re.split(r"(?m)^---[ \t]*\r?$", text, maxsplit=2)
         if len(parts) < 3:
             raise InvalidEntry("missing_frontmatter", "malformed frontmatter")
-        fm = yaml.safe_load(parts[1]) or {}
+        try:
+            fm = yaml.load(parts[1], Loader=NoteLoader) or {}
+        except Exception as exc:
+            # SafeLoader constructors can also raise e.g. ValueError for an impossible date.
+            raise InvalidEntry("missing_frontmatter", "malformed KB header") from exc
+        if not isinstance(fm, dict):
+            raise InvalidEntry("missing_frontmatter", "expected a KB mapping")
         body = parts[2].lstrip("\n")
         raw_tags = fm.get("tags")
         # The writer and API contract produce a list of strings. Some older

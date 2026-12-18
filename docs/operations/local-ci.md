@@ -1562,6 +1562,37 @@ python -B -m unittest scripts.test_memory_compaction scripts.test_memory_payload
 
 These standalone checks drive real memory write/lifecycle/compaction route
 functions, file-backed storage and SQLite audit rows in temporary synthetic orgs.
+The payload cases also exercise anchored and folded timestamps, inline KB
+dashes, migration filename ties, historical ID renames, retained KB paths,
+dashboard refresh and federated search limits with mixed UTC offsets.
+In case 14, `test_yaml_date_kb_admission` and `test_yaml_date_kb_path_admission`
+check both direct KB writes and publication at dream completion. A retained
+ISO heading or a different filename with the same date slug must trigger
+admission before effects. After a clean retry, verify the index, promoted row,
+source task, requested slug and publication audit. The retired accept route
+returns HTTP 410 without changing state.
+The path case checks that dream retries reuse only a matching installed file.
+`DreamReviewTests.test_historical_header_matrix` runs bootstrap, memory writes,
+both compaction modes, memory and KB searches, KB reindex, add and update,
+and dream publication with historical headers. It checks file bytes and
+eviction audits across null and numeric IDs, map keys, YAML sets, ordered maps,
+pairs, a boolean KB topic and a mismatched KB slug and path. A commented KB
+opening with an escaped surrogate must leave every installed index usable.
+`test_commented_memory_fence_is_skipped` checks that manual and automatic
+compaction skip commented openings even with unusable metadata, null salience
+or an impossible date, while evicting only the eligible peer.
+The retained collection cases check bootstrap, unrelated writes, reference
+protection and strict target and migration refusals for scalar collections,
+empty and text-keyed maps, incomplete attribution and unusable index rows.
+The link map alone must protect its peer during compaction. Strict dream
+reads reject malformed collections and attribution. Direct GET and PUT check HTTP responses
+with server exceptions disabled in the test client. Search and digest must
+keep directives with historical links visible. The lifecycle tables check
+standalone fences with a date, null, unknown or absent lifecycle against
+dry-run candidates, manual and automatic writes, explicit supersession on
+add and update, and SQLite audits. Restoration and promotion with a stored
+`supersedes` link must leave predecessor bytes unchanged and audit only the
+restored or promoted note.
 They cover writer salience/clamping, creation-age eviction after a metadata edit,
 both supersession paths and grace, protections, caps, dry-run and restoration.
 The timestamp table includes YAML datetime/date/integer values, UTC boundaries
@@ -1576,7 +1607,28 @@ persisted eviction audits plus the surviving add and its audit. The dream
 cancellation case interrupts the first of two reflections, cancels again at the
 second, and checks the final notes/index, candidate, transcript, status and
 completion audit under the lock, plus the terminal retry response.
-The 300-entry cost check allows 300 parses for selection and 625 for apply.
+The 300-entry cost check requires exactly 300 parses for selection and 625 for apply.
+Manual admission checks the projected post-eviction index before any writes.
+The payload script compares full file and SQLite snapshots and observes atomic
+writes during refused requests and retries. It covers duplicate IDs, migration,
+dream revisions, imported timestamps, KB views, dashboard order and federation.
+The duplicate-ID cases cover physical destination ownership in both directory
+orders, audit provenance, and the migration index before the first reflection.
+Dream cases check slug conflicts with projected compaction copies and owner
+corrections with unquoted import and source dates. Workspace checks cover
+null lists and overridden YAML defaults during bootstrap and lazy migration.
+The native Node check renders KB ages in English and Chinese from a non-UTC zone.
+The digest and workspace scripts replay unquoted timestamps with mixed topics,
+historical IDs and unchanged exposure and 4096-byte bootstrap limits.
+
+```sh
+node --test web/scripts/kb-age.test.mjs
+uv run --frozen python -B -m unittest scripts.test_memory_payload.DreamReviewTests -k test_duplicate_id_ -v
+uv run --frozen python -B -m unittest scripts.test_memory_payload -k yaml_date -v
+uv run python scripts/verify_knowledge_distill.py happy
+uv run --frozen python scripts/verify_knowledge_instill.py preservation_provenance
+```
+
 Pre-write admission reuses selection parses for unchanged files. Apply rereads
 25 candidates, then index regeneration parses the persisted files afresh.
 Publication rereads the UTF-8 text and reuses the index admission parse only
@@ -5659,7 +5711,12 @@ Product E2E are not invoked. Dialog screenshots remain independent scoped QA.
 
 Run `uv run --frozen python -B -m unittest scripts.test_memory_payload -v`.
 This script exercises the production memory/learning add/update parsers and
-handlers with a captured HTTP client; it makes no live memory writes. It covers
+handlers with captured requests and authenticated TestClient writes. It also
+checks KB add/update Markdown headers, BOMs, indented dates, nested comments,
+lossy timestamps, exact JSON values, unchanged refusal snapshots and quoted
+round trips in temporary orgs. Run `MemoryPayloadTests`, `MemoryGetTests.test_yaml_date_cli_roundtrip`
+and `KBPayloadTests.test_yaml_date_cli` individually with the same runner.
+The script uses synthetic data and it makes no live memory writes. It covers
 rejection of comment-truncated unquoted YAML strings (including intentional
 trailing comments), intact quoted/multiline YAML, comment-free plain strings
 ending in U+00A0/U+3000, and JSON payload files.

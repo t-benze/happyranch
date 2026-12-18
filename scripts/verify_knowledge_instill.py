@@ -619,6 +619,57 @@ def held_reconciliation() -> None:
 
 
 def preservation_provenance() -> None:
+    from scripts.test_agent_retirement import rows
+    from scripts.test_org_secrets import MemoryKeyring, OSKeyring, SecretError, operation, store_for
+    backend = MemoryKeyring()
+    with (patch.object(OSKeyring, 'read', lambda k: backend.read(k)),
+          patch.object(OSKeyring, 'create', lambda k: backend.create(k)), fixture() as f):
+        (f.org.root / 'org/config.yaml').write_text('memory_compaction:\n  enabled: true\n  auto_trigger_entry_count: 1\n')
+        old = f.memory.root / 'MEM-001-old.md'
+        raw = (b'---\nid: MEM-001\nslug: old\ntitle: Old\ntopic: 2026-01-02T03:04:05Z\n'
+               b'authored_at: 2020-01-01\nsalience: 0\n---\nOld\n')
+        old.write_bytes(raw)
+        f.memory.regenerate_index()
+        secrets = store_for(f.org.root)
+        marker = '## 2026-01-02T03:04:05+00:00 (1)'
+        secrets.mutate('create', 'SYNTH_NAME', marker, operation())
+
+        def state():
+            return snapshot(f), [rows(f.org, t) for t in ('knowledge_import_operations', 'knowledge_import_items', 'audit_log')]
+
+        before = state()
+        with (patch.object(MemoryStore, '_atomic_write', autospec=True, side_effect=MemoryStore._atomic_write) as writes,
+              patch.object(MemoryStore, 'compact', autospec=True, side_effect=MemoryStore.compact) as sweep):
+            for _ in range(2):
+                try:
+                    submit(f)
+                except SecretError as error:
+                    require((error.code, error.status) == ('org_secret_content_refused', 409), 'wrong refusal')
+                else:
+                    raise AssertionError('import missed retained ISO heading')
+                writes.assert_not_called()
+                require(state() == before, 'refusal changed files or rows')
+            secrets.mutate('replace', 'SYNTH_NAME', 'unused-synthetic', operation())
+            first = submit(f)
+            check_operation(first, imported=2)
+            ids = [r.memory_id for r in first.results]
+            require(writes.called and len(set(ids)) == 2 and marker in (f.memory.root / '_index.md').read_text(),
+                    'missing distinct writes or retained heading')
+            for mid, expected in zip(ids, ('2020-01-01T00:00:00+00:00', None)):
+                row, = f.db.execute('SELECT expected_content FROM knowledge_import_items WHERE memory_id=?', (mid,)).fetchall()
+                path, = f.memory.root.glob(mid + '-*.md')
+                require(path.read_bytes() == row[0].encode(), 'reserved bytes changed')
+                require(f.memory.read_entry(mid).inherited_from['source_dates'][0]['authored_at'] == expected,
+                        'source date lost')
+            after = state()
+            require(submit(f) == first and state() == after, 'confirmation replay changed import')
+            repeat = submit(f, 'repeat')
+            check_operation(repeat, skipped=2)
+            require([r.memory_id for r in repeat.results] == ids and old.read_bytes() == raw, 'identity changed')
+            additions = [r['payload']['id'] for r in f.db.get_audit_logs('AGENT-recipient') if r['action'] == 'memory_added']
+            require(additions == ids, 'missing or duplicate audit')
+            sweep.assert_not_called()
+
     with fixture() as f:
         for index, lifecycle in enumerate(('valid', 'superseded', 'evicted')):
             entry = MemoryItem(id=f'MEM-{index+1:03d}', slug=f'existing-{index}', title='Old synthetic note', topic='old',

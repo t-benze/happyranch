@@ -126,6 +126,13 @@ The old top-level `learnings.md` is renamed to `learnings.legacy.md` during migr
 
 ### 3.3 Entry shape
 
+Ordinary memory and KB readers project unquoted YAML dates and datetimes
+as ISO strings at any depth. `2026-01-02` stays that string and
+`2026-01-02T03:04:05Z` becomes `2026-01-02T03:04:05+00:00`.
+Offsets and fractional seconds survive. Quotes preserve spelling. Reads leave
+the source bytes alone. Time comparisons use UTC for naive times and date-only
+midnight.
+
 YAML frontmatter + markdown body, ≤32 KiB body (same cap as KB):
 
 ```markdown
@@ -164,7 +171,8 @@ promoted_to: null                        # optional KB slug if this learning was
 
 **`last_verified` (optional):** an ISO-8601 timestamp set by the verification workflow. Omitted from the frontmatter when unset (the key is suppressed in serialization — byte-identical round-trip when `None`). On normal `PUT` update the field is *preserved* (read-modify-write) so a content update never silently clears verification state.
 
-When verified, the frontmatter carries the timestamp:
+Preserve fractional seconds and offsets in `last_verified` through updates,
+lifecycle changes and promotion. When verified, the frontmatter carries the timestamp:
 ```yaml
 last_verified: 2026-07-13T08:00:00Z       # ISO-8601 timestamp of last human verification
 ```
@@ -179,13 +187,31 @@ and dates first. A missing lifecycle remains valid for compatibility consumers
 but yields `status: unknown`. Superseded and evicted notes carry a historical
 warning. A promoted pointer directs readers to the named KB entry.
 
-All memory store readers and writers use the first two standalone `---` lines
-to delimit frontmatter. Inline dashes in titles, slugs and other YAML values
+Memory frontmatter starts and ends with exact `---` lines. After YAML
+merges and overrides, missing or null `tags` and `related_to` mean empty lists.
+Edits and migration require lists before timestamp conversion. Native GET,
+index and reference scans keep legacy non-date scalars as a single tag or
+link, or no items for empty text or an empty map. Historical maps, sets,
+`!!omap` and `!!pairs` contribute scalar keys as read-only tags or links. Timestamp keys use ISO
+text and other keys retain their scalar spelling. Search and digest still
+require list-shaped tags and can surface directives with a scalar link.
+Index preview and publication skip rows with non-text topics or tag elements
+or incomplete inherited attribution for the index. Their
+files and references remain protected. GET rejects scalar timestamps in
+collection fields and PUT rejects these historical shapes with HTTP 400.
+On add or update, an explicit `supersedes` rejects a null or unknown
+predecessor lifecycle before writes and audits. Only a valid predecessor
+(including an omitted lifecycle) can transition to superseded.
+Lifecycle changes and promotion check the content of an already linked
+predecessor without validating it for rewrite, modifying it or auditing it.
+Inline dashes in titles, slugs and other YAML values
 are data. Later separator lines stay in the body. Edits, retirement,
 restoration, promotion and compaction rewrite a matching file in place
 under either ID prefix unless an edit explicitly changes the slug. If a
-stored slug already disagrees with its filename, compaction still writes to
-the stored slug's path and retains the original file's reference protection.
+stored slug disagrees with its filename, compaction may create one evicted copy
+at the unused stored slug's path. The original retains its reference protection.
+A mismatched ID, wrong source file or occupied copy destination prevents
+that write and its audit. Audits use the prior lifecycle of the rechecked file.
 
 Follow incoming `supersedes` links within the same store, unifying MEM/LRN
 aliases. Each ID on the path, including the requested note's frontmatter ID,
@@ -263,7 +289,9 @@ opc learning reindex --org <slug> --agent <name>
 
 ### 4.1 `add` — payload (file-based, multi-line via --from-file)
 
-Quote YAML values containing ' #' or use a JSON payload.
+Quote timestamps and values containing ` #` throughout YAML, including lists.
+Use `title: "Fix #123"`. The CLI rejects `title: Fix #123` and plain timestamps
+that change spelling, such as `2026-01-02T03:04:05Z`. Plain `2026-01-02` stays text. JSON is also accepted.
 
 ```yaml
 slug: cross-team-dispatch-forbidden
@@ -283,7 +311,9 @@ Daemon allocates `LRN-NNN`, stamps `authored_*`/`updated_*`, validates, writes `
 
 ### 4.2 `update` — payload
 
-Quote YAML values containing ' #' or use a JSON payload.
+Quote timestamps and values containing ` #` throughout YAML, including lists.
+Use `title: "Fix #123"`. The CLI rejects `title: Fix #123` and plain timestamps
+that change spelling, such as `2026-01-02T03:04:05Z`. Plain `2026-01-02` stays text. JSON is also accepted.
 
 ```yaml
 slug: cross-team-dispatch-forbidden
@@ -572,7 +602,13 @@ from evicted notes do not. A restored valid target is again protected by its
 replacement's `supersedes` link.
 
 All compaction paths protect promoted, directive, team/org-scoped, referenced
-and already-evicted notes, and apply at most `max_evictions_per_run`. Dry-run
+and already-evicted notes, and apply at most `max_evictions_per_run`. They
+retain read-only historical projections, non-text IDs and explicit null or
+unrecognized lifecycles without eviction audits. Their outgoing references
+still count. A non-scalar key in a historical collection can hide links.
+Omit that row from index scans and suppress eviction in that case.
+Edits and migration remain strict.
+An omitted lifecycle still defaults to valid. Dry-run
 writes nothing; apply rechecks eligibility and soft-evicts only, retains the
 entry file and regenerates the index. `memory lifecycle ... --set evicted`
 explicitly retires a note immediately; `--set valid` restores either superseded
@@ -583,13 +619,16 @@ THR-366 PR-C bounds entry parsing to one selection pass, fresh candidate reads
 on apply and the existing fresh index-regeneration pass. One run-local reference
 index covers related links, supersedes links and body tokens from non-evicted
 sources, with permanent MEM/LRN aliases and the same word boundaries. Historical
-non-ID strings retain literal body matching over parsed entries. No policy,
-candidate ordering, cap, skip reason or audit payload changes.
+non-ID strings retain literal body matching over parsed entries. Equal numbers
+use MEM before LRN and then filename order for deterministic preview and apply.
+The policy, cap and audit payload shape stay unchanged.
 
 Callers must serialize the whole run with the existing write boundary. Apply
 rereads each candidate and refreshes its own reference contributions before
-rechecking protections and eligibility; successful evictions remove that source's
-contributions. Other entries use the run's reference snapshot, justified by that
+rechecking protections and eligibility. Project each removal in order, keyed by
+filename so retained aliases still contribute. Check the final rendered index
+before persisting any eviction. The 300-entry fixture still requires exactly
+300 parses for dry run and 625 for apply, including the fresh publication pass. Other entries use the run's reference snapshot, justified by that
 serialization; uncoordinated filesystem writers are outside this contract.
 There is no persistent cache. The manual route offloads compaction with
 `asyncio.to_thread`; the add route likewise offloads `write_entry`, including

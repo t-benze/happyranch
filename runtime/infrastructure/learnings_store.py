@@ -22,6 +22,8 @@ from typing import Callable, Optional
 
 import yaml
 
+from runtime.infrastructure.note_yaml import NoteLoader
+
 
 @dataclass(frozen=True)
 class MemoryDigestRender:
@@ -70,6 +72,14 @@ def _check_record_utf8(record: dict) -> None:
             pending.extend(value)
             if isinstance(value, dict):
                 pending.extend(value.values())
+
+
+def _normalize_time_fields(record: dict, *keys: str) -> None:
+    """Project only permitted dream timestamps, preserving quoted text and nulls."""
+    for key in keys:
+        value = record.get(key)
+        if isinstance(value, date):
+            record[key] = value.isoformat()
 
 
 def _compaction_timestamp(value: object) -> datetime | None:
@@ -121,6 +131,10 @@ class InvalidLearningEntry(ValueError):
 
 class _MissingFrontmatter(InvalidLearningEntry):
     """Legacy non-records may be skipped even by strict reference scans."""
+
+
+class _UnreadableHistory(InvalidLearningEntry):
+    """A historical collection has keys that cannot safely be projected as links."""
 
 
 class LearningIdExists(ValueError):
@@ -203,6 +217,8 @@ class MemoryCompactionResult:
     evicted: list[str] = field(default_factory=list)
     skipped: list[dict] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
+    # Only persisted rechecks supply audit provenance. Selection can contain duplicate IDs.
+    evicted_from: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -272,6 +288,16 @@ class MemoryItem:
         return result
 
 
+class _RetainedMemoryItem(MemoryItem):
+    """Read-only historical projection. Keep its references, never rewrite it."""
+
+
+def _indexable(topic: object, tags: Collection[object], origin: object) -> bool:
+    return (isinstance(topic, str) and all(isinstance(tag, str) for tag in tags)
+            and (origin is None or (isinstance(origin, dict) and _INDEX_ORIGIN_KEYS.issubset(origin))))
+
+
+_INDEX_ORIGIN_KEYS = {"source_id", "archive_id", "archive_version", "archive_item_id"}
 _IndexReads = dict[Path, tuple[str, MemoryItem]]
 
 
@@ -369,11 +395,15 @@ class MemoryStore:
             if p.name != "_index.md"
         ]
 
-        def _num(p: "Path") -> int:
-            m = self._ID_FILE_RE.match(p.name)
-            return int(m.group(1)) if m else 0
+        return sorted(paths, key=self._path_order)
 
-        return sorted(paths, key=_num)
+    def _path_order(self, path: Path) -> tuple[int, bool, str]:
+        # Keep MEM before LRN for equal numbers, then break ties by filename.
+        return self._path_number(path), path.name.startswith("LRN-"), path.name
+
+    def _path_number(self, path: Path) -> int:
+        match = self._ID_FILE_RE.match(path.name)
+        return int(match.group(1)) if match else 0
 
     def _validate_entry_structure(self, entry: MemoryItem) -> None:
         # Required fields (excluding id, which is server-allocated on add)
@@ -476,16 +506,27 @@ class MemoryStore:
     def path_for(self, id: str, slug: str) -> Path:
         return self._root / f"{id}-{slug}.md"
 
-    def _find_by_id(self, id: str) -> Optional[Path]:
+    def _find_by_id(self, id: str, *, destinations: Collection[Path] | None = None) -> Optional[Path]:
         # Permanent shim: try the id as given, then its prefix-swapped alias,
         # so `read LRN-061` resolves a migrated MEM-061 file forever (§7.2(b)).
         for variant in _id_variants(id):
-            for path in self._root.glob(f"{variant}-*.md"):
-                return path
+            paths = (self._root.glob(f"{variant}-*.md") if destinations is None else
+                     (p for p in destinations if p.name.startswith(variant + "-")))
+            first = min(paths, key=self._path_order, default=None)
+            if first is not None:
+                return first
         return None
 
+    def _replacement_path(self, path: Path, existing: MemoryItem, slug: str) -> Path:
+        if slug == existing.slug:
+            return path
+        # A historical frontmatter ID can be a date or belong to a sibling.
+        # Preserve the filename ID (including an actual legacy prefix).
+        prefix, number, _ = path.name.split("-", 2)
+        return self.path_for(f"{prefix}-{number}", slug)
+
     def _find_by_slug(
-        self, slug: str, *, exact: bool = False, destinations: list[Path] | None = None,
+        self, slug: str, *, exact: bool = False, destinations: Collection[Path] | None = None,
     ) -> Optional[Path]:
         for prefix in _ID_PREFIXES:
             pattern = f"{prefix}-*-{slug}.md"
@@ -514,10 +555,15 @@ class MemoryStore:
                 raise InvalidLearningEntry(
                     "self_reference", f"supersedes cannot reference self: {entry.supersedes!r}",
                 )
-            if not ID_RE.match(entry.supersedes) or self._find_by_id(entry.supersedes) is None:
+            path = self._find_by_id(entry.supersedes) if ID_RE.match(entry.supersedes) else None
+            if path is None:
                 raise InvalidLearningEntry(
                     "unknown_supersedes", f"supersedes references unknown id: {entry.supersedes!r}",
                 )
+            # Only explicit add/update supersession rewrites the predecessor.
+            predecessor = self._parse_target(path.read_text())
+            if not isinstance(predecessor.lifecycle, str) or predecessor.lifecycle not in LIFECYCLE_VALUES:
+                raise InvalidLearningEntry("invalid_lifecycle", "Invalid predecessor lifecycle")
 
     @command_scope()
     def write_entry(self, entry: MemoryItem, agent: str) -> MemoryItem:
@@ -584,7 +630,7 @@ class MemoryStore:
         existing_path = self._find_by_id(id)
         if existing_path is None:
             raise LearningNotFound(id)
-        existing = self._parse(existing_path.read_text())
+        existing = self._parse_target(existing_path.read_text())
         if existing.promoted_to is not None:
             raise PromotedLocked(id, existing.promoted_to)
         # Canonicalize the WRITE id to the resolved item's own on-disk id.
@@ -605,7 +651,7 @@ class MemoryStore:
         entry.imported_at = existing.imported_at
         if entry.source_task is None and "source_task" not in explicit_fields:
             entry.source_task = existing.source_task
-        self.check_proposed(entry)
+        self.check_proposed(entry, replacing=existing_path)
         self._validate_entry_structure(entry)
         self._validate_cross_refs(entry)
         # Reject slug collision with a DIFFERENT entry
@@ -624,7 +670,7 @@ class MemoryStore:
         stamped.updated_at = now
         stamped.content_updated_at = now
         stamped.lifecycle_recorded = True
-        target = existing_path if stamped.slug == existing.slug else self.path_for(stamped.id, stamped.slug)
+        target = self._replacement_path(existing_path, existing, stamped.slug)
         self._atomic_write(target, self._serialize(stamped))
         # Remove the old file if slug changed
         if existing_path != target and existing_path.exists():
@@ -651,7 +697,7 @@ class MemoryStore:
     def parse_revision(self, raw: bytes) -> tuple[MemoryItem, str]:
         """Parse and hash one snapshot, preserving line endings in the hash."""
         import hashlib
-        return self._parse(raw.decode("utf-8").replace("\r\n", "\n")), hashlib.sha256(raw).hexdigest()
+        return self._parse_target(raw.decode("utf-8").replace("\r\n", "\n")), hashlib.sha256(raw).hexdigest()
 
     def read_entry(self, id_or_slug: str) -> MemoryItem:
         return self._parse(self._entry_path(id_or_slug).read_text())
@@ -750,6 +796,12 @@ class MemoryStore:
         body = entry.body if entry.body.endswith("\n") else entry.body + "\n"
         return f"---\n{fm_text}\n---\n\n{body}"
 
+    def _parse_target(self, text: str) -> MemoryItem:
+        item = self._parse(text)
+        if isinstance(item, _RetainedMemoryItem):
+            raise InvalidLearningEntry("invalid_metadata", "Cannot rewrite malformed memory metadata")
+        return item
+
     def _parse(self, text: str, *, for_retrieval: bool = False) -> MemoryItem:
         # SafeLoader constructors (including explicit scalar tags) can raise
         # arbitrary exceptions. Limit this boundary to in-memory decoding.
@@ -769,19 +821,64 @@ class MemoryStore:
         parts = re.split(r"(?m)^---$", text, maxsplit=2)
         if len(parts) < 3 or parts[0]:
             raise _MissingFrontmatter("missing_frontmatter", "malformed frontmatter")
-        fm = yaml.safe_load(parts[1]) or {}
         body = parts[2].lstrip("\n")
-        # YAML safe_load parses ISO-8601 timestamps as datetime objects.
-        # Coerce back to string so age_summary / round-trip stay type-safe.
-        from datetime import datetime as _dt
-        lv = fm.get("last_verified")
-        lv_str = lv.replace(microsecond=0).isoformat() if isinstance(lv, _dt) else lv
-        item = MemoryItem(
+        # Validate the two memory collections before timestamp construction.
+        # Strict dream metadata must still see native timestamps in text fields.
+        legacy = {}
+        native = not self._for_dream and self._root.name == "memory"
+        loader = (yaml.SafeLoader if self._for_dream else NoteLoader)(parts[1])
+        try:
+            root = loader.get_single_node()
+            if isinstance(root, yaml.MappingNode):
+                loader.flatten_mapping(root)
+                # SafeLoader puts merged defaults first. Only the last value
+                # for each key survives construction. Legacy null means [].
+                collections = {key.value: value for key, value in root.value
+                               if key.value in ("tags", "related_to")}
+                for name, node in collections.items():
+                    if node.tag in ("tag:yaml.org,2002:seq", "tag:yaml.org,2002:null"):
+                        continue
+                    # Search and digest require list-shaped tags, but a legacy
+                    # link must not hide an otherwise readable directive.
+                    if not native or (for_retrieval and name == "tags"):
+                        raise InvalidLearningEntry("invalid_metadata", f"{name} must be a list")
+                    if isinstance(node, yaml.ScalarNode) and node.tag != "tag:yaml.org,2002:timestamp":
+                        # Keep one complete label or link, even for YAML spellings like off.
+                        legacy[name] = [node.value] if node.value else []
+                        continue
+                    if isinstance(node, yaml.MappingNode):
+                        loader.flatten_mapping(node)
+                        pairs = node.value
+                    elif isinstance(node, yaml.SequenceNode):
+                        # SafeLoader constructs !!omap and !!pairs from a sequence
+                        # of one-key mappings. Keep the keys as read-only links.
+                        pairs = [pair for mapping in node.value for pair in mapping.value]
+                    else:
+                        raise InvalidLearningEntry("invalid_metadata", f"{name} must be a list")
+                    keys = []
+                    for key, _ in pairs:
+                        if not isinstance(key, yaml.ScalarNode):
+                            raise _UnreadableHistory("invalid_metadata", f"Non-scalar key in {name}")
+                        # Preserve spellings like off and normalize timestamp keys.
+                        keys.append(loader.construct_object(key) if key.tag == "tag:yaml.org,2002:timestamp"
+                                    else key.value)
+                    legacy[name] = list(dict.fromkeys(keys))
+            fm = (loader.construct_document(root) or {}) if root is not None else {}
+        finally:
+            loader.dispose()
+        if legacy:
+            fm.update(legacy)
+        tags = list(fm.get("tags") or [])
+        retained = bool(legacy) or (native and (
+            not isinstance(fm.get("id", ""), str)
+            or not _indexable(fm.get("topic", ""), tags, fm.get("inherited_from"))))
+        item_type = _RetainedMemoryItem if retained else MemoryItem
+        item = item_type(
             id=fm.get("id", ""),
             slug=fm.get("slug", ""),
             title=fm.get("title", ""),
             topic=fm.get("topic", ""),
-            tags=list(fm.get("tags") or []),
+            tags=tags,
             source_task=fm.get("source_task"),
             related_to=list(fm.get("related_to") or []),
             supersedes=fm.get("supersedes"),
@@ -798,15 +895,13 @@ class MemoryStore:
             lifecycle=fm.get("lifecycle", "valid"),
             lifecycle_recorded="lifecycle" in fm,
             salience=_clamp_salience(fm.get("salience", 50)),
-            last_verified=lv_str,
+            last_verified=fm.get("last_verified"),
             body=body,
         )
         if for_retrieval:
-            # Validate before scoring or sorting across records. list() above
-            # can turn a scalar string or mapping into plausible-looking tags.
+            # Validate element types before scoring or sorting across records.
             fields = (item.title, item.topic, item.provenance, item.lifecycle, item.scope, *item.tags)
             if (not all(isinstance(value, str) for value in fields)
-                    or (fm.get("tags") is not None and not isinstance(fm["tags"], list))
                     or (item.updated_at is not None and not isinstance(item.updated_at, (str, date)))):
                 raise InvalidLearningEntry("invalid_metadata", "Unusable memory retrieval metadata")
         if self._for_dream:
@@ -816,9 +911,15 @@ class MemoryStore:
                 raise InvalidLearningEntry("invalid_metadata", "Malformed memory metadata")
             origin = item.inherited_from
             if origin is not None:
-                required = {"source_id", "archive_id", "archive_version", "archive_item_id"}
-                if not isinstance(origin, dict) or not required.issubset(origin):
+                if not isinstance(origin, dict) or not _INDEX_ORIGIN_KEYS.issubset(origin):
                     raise InvalidLearningEntry("invalid_inherited_from", "Incomplete index attribution")
+                sources = origin.get("source_dates")
+                if isinstance(sources, list):
+                    for source in sources:
+                        if isinstance(source, dict):
+                            _normalize_time_fields(source, "authored_at", "observed_at")
+            _normalize_time_fields(vars(item), "authored_at", "updated_at", "content_updated_at",
+                                   "imported_at", "last_verified")
         return item
 
     def _read_index_entry(
@@ -837,7 +938,7 @@ class MemoryStore:
             item = self._parse(text)
             reads[path] = (text, item)
             return item
-        except _MissingFrontmatter:
+        except (_MissingFrontmatter, _UnreadableHistory):
             if self._for_dream and self._root.name == "learnings":
                 raise  # Migration must rewrite every source.
         except (FileNotFoundError, ValueError):
@@ -937,7 +1038,7 @@ class MemoryStore:
         existing_path = self._find_by_id(id)
         if existing_path is None:
             raise LearningNotFound(id)
-        existing = self._parse(existing_path.read_text())
+        existing = self._parse_target(existing_path.read_text())
         if existing.promoted_to is not None and existing.promoted_to != kb_slug:
             raise PromotedLocked(id, existing.promoted_to)
         if existing.promoted_to == kb_slug:
@@ -952,23 +1053,36 @@ class MemoryStore:
         stamped.body = stub_body
         stamped.updated_by = agent
         stamped.updated_at = now
-        self.check_proposed(stamped)
+        self.check_proposed(stamped, replacing=existing_path)
         self._atomic_write(existing_path, self._serialize(stamped))
         return stamped
 
     def _content(self, *content: object) -> None:
         admit(self._root.parents[2], *content)
 
-    def check_proposed(self, entry: MemoryItem | None = None) -> None:
-        self.check_batch([] if entry is None else [entry], sequential_writes=False)
+    def check_proposed(self, entry: MemoryItem | None = None, *, replacing: Path | None = None) -> None:
+        self.check_batch([] if entry is None else [entry], sequential_writes=False, replacing=replacing)
+
+    def _check_index(self, entries: dict[Path, MemoryItem]) -> None:
+        # A rename or a fresh recheck can change insertion order. Match the
+        # persisted listing even for rows with identical frontmatter IDs.
+        items = (entries[path] for path in sorted(entries, key=self._path_order))
+        summaries = [LearningSummary(**{key: getattr(item, key)
+                     for key in LearningSummary.__dataclass_fields__})
+                     for item in items if item.lifecycle != "evicted"]
+        rendered = self._index_content(summaries)
+        rendered.encode("utf-8")
+        self._content(rendered)
 
     @command_scope()
     def check_batch(
         self, entries: list[MemoryItem], *, sequential_writes: bool = True,
-        agent: str | None = None, _index_reads: _IndexReads | None = None,
+        agent: str | None = None, _index_reads: _IndexReads | None = None, replacing: Path | None = None,
     ) -> bool:
         """Admit sequential writes and indexes. Return whether all reference sources were read."""
-        current: dict[str, MemoryItem] = {}
+        # Index rows belong to files. A retained LRN alias can have the same
+        # frontmatter ID as its MEM sibling without being the edited file.
+        current: dict[Path, MemoryItem] = {}
         paths = self._entry_paths()
         complete = True
         for path in paths:
@@ -978,68 +1092,75 @@ class MemoryStore:
                 continue
             if sequential_writes and self._root.name == 'learnings':
                 from runtime.infrastructure.memory_migration import _rewrite_entry_file
-                item = self._parse(_rewrite_entry_file(self, path.read_text())[0])
-            current[item.id] = item
-        count = len(paths)
+                rewritten, name = _rewrite_entry_file(self, path.read_text())
+                path = self._root / name
+                item = self._parse(rewritten)
+            current[path] = item
+        if sequential_writes and self._root.name == "learnings":
+            current = dict(sorted(current.items(), key=lambda pair: self._path_order(pair[0])))
+            # Reflection IDs are allocated after migration in the write path.
+            first = max((self._path_number(p) for p in current), default=0) + 1
+            entries = [MemoryItem(**{**item.__dict__, "id": f"MEM-{first + offset:03d}"})
+                       for offset, item in enumerate(entries)]
         now = command_time()
         stamp = now.strftime("%Y-%m-%dT%H:%M:%SZ")
-
-        def check_index() -> None:
-            summaries = [LearningSummary(**{key: getattr(item, key)
-                for key in LearningSummary.__dataclass_fields__})
-                for item in current.values() if item.lifecycle != 'evicted']
-            rendered = self._index_content(summaries)
-            # Admission need not consume any bytes when no secrets are set.
-            # Exercise the writer's encoding before publishing any side effects.
-            rendered.encode("utf-8")
-            self._content(rendered)
 
         def check_compaction() -> None:
             if self._for_dream and not complete:
                 return  # Omitted history can hide references protecting other notes.
             cfg = self._compaction_config
             if not (sequential_writes and cfg is not None and cfg.enabled
-                    and cfg.auto_trigger_entry_count > 0 and count >= cfg.auto_trigger_entry_count):
+                    and cfg.auto_trigger_entry_count > 0 and len(current) >= cfg.auto_trigger_entry_count):
                 return
             policy = MemoryCompactionPolicy(salience_floor=cfg.salience_floor, stale_days=cfg.stale_days,
                 superseded_grace_days=cfg.superseded_grace_days, max_evictions_per_run=cfg.max_evictions_per_run)
             refs = _CompactionReferences()
-            for item in current.values():
-                refs.replace(self.path_for(item.id, item.slug), item)
-            # Use the same native protection/eligibility decisions and initial
-            # candidate cap as compact(), then the same per-candidate recheck.
-            selected = [item for item in current.values()
-                if self._compact_candidate(item, policy, now, references=refs) is not None][:policy.max_evictions_per_run]
-            self._content([item.__dict__ for item in selected])
-            for item in selected:
-                if self._compact_candidate(item, policy, now, references=refs) is not None:
-                    item.lifecycle = 'evicted'
-                    item.updated_by, item.updated_at = 'compaction', stamp
-                    refs.replace(self.path_for(item.id, item.slug), item)
-            check_index()
+            for path, item in current.items():
+                refs.replace(path, item)
+            selected = []
+            for path, item in current.items():
+                candidate = self._compact_candidate(item, policy, now, references=refs)
+                if candidate is not None:
+                    selected.append((candidate, path))
+            selected = selected[:policy.max_evictions_per_run]
+            self._content([current[path].__dict__ for _, path in selected])
+            self._plan_evictions(selected, refs, policy, now, [], [], preview=True)
+            current.update(refs.entries)
+            self._check_index(current)
 
         if not entries:
-            check_index()
-        for entry in entries:
+            self._check_index(current)
+        for offset, entry in enumerate(entries):
+            # An earlier sweep can create an evicted copy at a new filename.
+            # That path still reserves its suffix for the next writer.
+            if (offset and sequential_writes and self._for_dream and SLUG_RE.match(entry.slug)
+                    and self._find_by_slug(entry.slug, destinations=current)):
+                raise LearningSlugExists(entry.slug)
             self._content({key: value for key, value in entry.__dict__.items()
                            if key not in {'id', 'source_task', 'related_to', 'supersedes'}})
             if entry.supersedes is not None:
                 try:
+                    # Admit predecessor content even for a carried link on restore or promotion.
                     predecessor = self.read_entry(entry.supersedes)
                 except LearningNotFound as exc:
                     raise InvalidLearningEntry(
                         "unknown_supersedes", f"supersedes references unknown id: {entry.supersedes!r}",
                     ) from exc
                 self._content(predecessor.__dict__)
-            count += int(entry.id not in current)
             item = deepcopy(entry)
-            current[item.id] = item
-            check_index()
+            target = self.path_for(item.id, item.slug)
+            if replacing is not None and replacing in current:
+                target = self._replacement_path(replacing, current[replacing], item.slug)
+                if target != replacing:
+                    del current[replacing]
+            current[target] = item
+            self._check_index(current)
             # write_entry stamps before compaction; simulate those metadata
             # fields without writing files, changing candidates or auditing.
             item.authored_by = item.updated_by = agent if agent is not None else entry.authored_by
             item.authored_at = item.updated_at = stamp
-            check_compaction()
+            if item.provenance != "inherited":  # write_inherited_entry never triggers a sweep.
+                check_compaction()
         return complete
 
     @command_scope()
@@ -1055,6 +1176,12 @@ class MemoryStore:
     def _index_content(self, summaries: list[LearningSummary]) -> str:
         groups: dict[str, list[LearningSummary]] = {}
         for s in summaries:
+            # Filter only the rendered row. Both admission and publication
+            # still need this file in the compaction reference graph.
+            if not _indexable(s.topic, s.tags, s.inherited_from):
+                if self._root.name == "learnings":
+                    raise InvalidLearningEntry("invalid_metadata", "Cannot migrate unusable index fields")
+                continue
             groups.setdefault(s.topic, []).append(s)
         for topic in groups:
             groups[topic].sort(key=_lrn_numeric_suffix, reverse=True)  # newest first
@@ -1387,7 +1514,7 @@ class MemoryStore:
         existing_path = self._find_by_id(id)
         if existing_path is None:
             raise LearningNotFound(id)
-        existing = self._parse(existing_path.read_text())
+        existing = self._parse_target(existing_path.read_text())
         if existing.promoted_to is not None:
             raise PromotedLocked(id, existing.promoted_to)
         prior = existing.lifecycle
@@ -1409,7 +1536,7 @@ class MemoryStore:
         stamped.updated_by = agent
         stamped.updated_at = now
         # Write to the canonical on-disk id file (never resurrect LRN)
-        self.check_proposed(stamped)
+        self.check_proposed(stamped, replacing=existing_path)
         self._atomic_write(existing_path, self._serialize(stamped))
         return stamped, prior
 
@@ -1428,9 +1555,9 @@ class MemoryStore:
         existing_path = self._find_by_id(target_id)
         if existing_path is None:
             return None
-        existing = self._parse(existing_path.read_text())
-        if existing.lifecycle in ("evicted", "superseded"):
-            return None  # already transitioned
+        existing = self._parse_target(existing_path.read_text())
+        if existing.lifecycle != "valid":
+            return None  # Only a still-valid predecessor can transition.
         if existing.promoted_to is not None:
             return None  # promoted items are locked
         prior = existing.lifecycle
@@ -1459,6 +1586,8 @@ class MemoryStore:
         for path in self._entry_paths():
             try:
                 entry = self._parse(path.read_text())
+            except _UnreadableHistory:
+                return True
             except _MissingFrontmatter:
                 continue
             if entry.lifecycle in exclude_lifecycles:
@@ -1485,6 +1614,12 @@ class MemoryStore:
             return "directive"
         if entry.lifecycle == "evicted":
             return "already_evicted"
+        if isinstance(entry, _RetainedMemoryItem):
+            return "invalid_metadata"
+        # A missing field already defaults to valid. Never invent a prior
+        # state for an explicit null, timestamp or unknown lifecycle.
+        if entry.lifecycle not in ("valid", "superseded"):
+            return "invalid_lifecycle"
         if entry.scope in ("team", "org"):
             return f"scope:{entry.scope}"
         is_referenced = self._is_referenced_by if references is None else references.is_referenced
@@ -1579,6 +1714,10 @@ class MemoryStore:
             try:
                 text = path.read_text(encoding="utf-8")
                 entry = self._parse(text)
+            except _UnreadableHistory:
+                # Even a seemingly unrelated stale peer might be referenced.
+                return MemoryCompactionResult(dry_run=dry_run, skipped=[
+                    {"id": path.name, "reason": "parse_error"}])
             except _MissingFrontmatter:
                 entries.append((path, None))
                 continue
@@ -1623,19 +1762,68 @@ class MemoryStore:
         selected_paths = set(candidate_paths)
         self._content([entry.__dict__ for path, entry in entries
                        if path in selected_paths and entry is not None])
-        # Phase 2: apply — recompute under same conditions and evict
-        evicted: list[str] = []
+        # Resolve and recheck all candidates before publishing any eviction.
+        # A rejected final heading must not strand an unaudited transition.
+        evicted_from: dict[str, str] = {}
         errors: list[str] = []
+        planned = self._plan_evictions(list(zip(candidates, candidate_paths)), references,
+                                       policy, now, skipped, errors, preview=False)
+        self._check_index(references.entries)
+        for cand, recheck, target, stamped in planned:
+            self._atomic_write(target, self._serialize(stamped))
+            evicted_from[cand.id] = recheck.current_lifecycle
+            # Automatic callers audit each persisted eviction before another
+            # candidate or the final index can fail. Manual callers still audit
+            # the full result only after compact returns.
+            if on_eviction is not None:
+                try:
+                    on_eviction(MemoryCompactionResult(
+                        dry_run=False, candidates=[recheck], evicted=[cand.id],
+                        evicted_from={cand.id: recheck.current_lifecycle}))
+                except Exception:
+                    logging.getLogger(__name__).warning(
+                        "Automatic memory compaction audit failed after eviction")
 
-        for cand, candidate_path in zip(candidates, candidate_paths):
-            existing_path = self._find_by_id(cand.id)
+        # A failed recheck alone must leave even the index untouched.
+        if planned or not errors:
+            self.regenerate_index()
+
+        return MemoryCompactionResult(
+            dry_run=False,
+            candidates=candidates,
+            evicted=list(evicted_from),
+            evicted_from=evicted_from,
+            skipped=skipped,
+            errors=errors,
+        )
+
+    def _plan_evictions(
+        self, selected: list[tuple[MemoryCompactionCandidate, Path]], references: _CompactionReferences,
+        policy: MemoryCompactionPolicy, now: datetime, skipped: list[dict], errors: list[str], *, preview: bool,
+    ) -> list[tuple[MemoryCompactionCandidate, MemoryCompactionCandidate, Path, MemoryItem]]:
+        """Project native lookup, candidate rechecks and reference changes in order."""
+        planned = []
+        staged = set()
+        for cand, candidate_path in selected:
+            if not ID_RE.fullmatch(cand.id):
+                existing_path = None
+            elif preview:
+                existing_path = self._find_by_id(cand.id, destinations=references.entries)
+            else:
+                existing_path = self._find_by_id(cand.id)
             if existing_path is None:
-                references.discard(candidate_path)
+                # A historical frontmatter ID need not identify its own file.
+                # Keep that row in the projection unless it really disappeared.
+                if not preview and not candidate_path.is_file():
+                    references.discard(candidate_path)
                 errors.append(f"{cand.id}: not_found_on_apply")
                 skipped.append({"id": cand.id, "reason": "not_found_on_apply"})
                 continue
             try:
-                existing = self._parse(existing_path.read_text())
+                if preview or existing_path in staged:
+                    existing = references.entries[existing_path]
+                else:
+                    existing = self._parse(existing_path.read_text())
             except _MissingFrontmatter:
                 references.discard(existing_path)
                 errors.append(f"{cand.id}: parse_error_on_apply")
@@ -1643,6 +1831,10 @@ class MemoryStore:
                 continue
             # Re-check protection and eligibility under write boundary
             references.replace(existing_path, existing)
+            if existing.id != cand.id or existing_path != candidate_path:
+                errors.append(f"{cand.id}: identity_mismatch_on_apply")
+                skipped.append({"id": cand.id, "reason": "identity_mismatch_on_apply"})
+                continue
             if self._compact_protected(existing, references) is not None:
                 skipped.append({"id": cand.id, "reason": "became_protected"})
                 continue
@@ -1658,35 +1850,21 @@ class MemoryStore:
             stamped.lifecycle = "evicted"
             stamped.updated_by = "compaction"
             stamped.updated_at = now_str
-            # Keep either on-disk prefix. A pre-existing filename/slug
-            # mismatch leaves the original reference source active.
+            # Preserve MEM/LRN aliases. A legacy filename mismatch can create
+            # one evicted copy, never replace a sibling or repeat that transition.
             target = existing_path
-            if not any(existing_path == self.path_for(mid, existing.slug) for mid in _id_variants(existing.id)):
-                target = self.path_for(existing.id, existing.slug)
-            self._atomic_write(target, self._serialize(stamped))
-            evicted.append(cand.id)
-            # Automatic callers audit each persisted eviction before another
-            # candidate or the final index can fail. Manual callers still audit
-            # the full result only after compact returns.
-            if on_eviction is not None:
-                try:
-                    on_eviction(MemoryCompactionResult(
-                        dry_run=False, candidates=[recheck], evicted=[cand.id]))
-                except Exception:
-                    logging.getLogger(__name__).warning(
-                        "Automatic memory compaction audit failed after eviction")
+            if not any(existing_path == self.path_for(mid, existing.slug) for mid in _id_variants(cand.id)):
+                target = self.path_for(cand.id, existing.slug)
+                if (not isinstance(existing.slug, str) or not SLUG_RE.fullmatch(existing.slug)
+                        or target in references.entries or target.exists() or target.is_symlink()):
+                    errors.append(f"{cand.id}: invalid_destination_on_apply")
+                    skipped.append({"id": cand.id, "reason": "invalid_destination_on_apply"})
+                    continue
+            self._content(existing.__dict__)
             references.replace(target, stamped)
-
-        # Regenerate index after all writes
-        self.regenerate_index()
-
-        return MemoryCompactionResult(
-            dry_run=False,
-            candidates=candidates,
-            evicted=evicted,
-            skipped=skipped,
-            errors=errors,
-        )
+            staged.add(target)
+            planned.append((cand, recheck, target, stamped))
+        return planned
 
     # ── THR-032 P4a: improved memory search ranking ──
 
@@ -1758,7 +1936,7 @@ class MemoryStore:
 
         terms = self._search_terms(q)
 
-        hits: list[tuple[int, LearningSearchHit]] = []
+        hits: list[LearningSearchHit] = []
 
         for path in self._entry_paths():
             entry = self._read_index_entry(path, for_listing=True)
@@ -1798,7 +1976,7 @@ class MemoryStore:
             # Snippet: prefer matching portion of body, else title
             snippet = self._snippet(entry.body, q)
 
-            hits.append((score, LearningSearchHit(
+            hits.append(LearningSearchHit(
                 id=entry.id,
                 slug=entry.slug,
                 title=entry.title,
@@ -1811,23 +1989,18 @@ class MemoryStore:
                 updated_at=entry.updated_at.isoformat() if isinstance(entry.updated_at, date) else entry.updated_at,
                 inherited_from=entry.inherited_from,
                 imported_at=entry.imported_at,
-            )))
+            ))
 
-        # Deterministic sort: score desc, salience desc, updated_at desc,
-        # title asc, id asc. Multi-pass stable sort with least-significant
-        # key first so most-significant key wins on ties.
-        hits.sort(key=lambda item: str(item[1].id))                     # id asc
-        hits.sort(key=lambda item: item[1].title)                   # title asc
-        # updated_at desc: None/empty → last; ISO 8601 lexicographic = chronological
-        hits.sort(
-            key=lambda item: (1 if (item[1].updated_at or "") else 0,
-                              item[1].updated_at or ""),
-            reverse=True,
-        )
-        hits.sort(key=lambda item: (item[1].salience or 0,), reverse=True)   # salience desc
-        hits.sort(key=lambda item: (item[0],), reverse=True)                  # score desc
+        self.sort_search_hits(hits)
+        return hits[:limit]
 
-        return [h[1] for h in hits[:limit]]
+    @staticmethod
+    def sort_search_hits(hits: list[LearningSearchHit]) -> None:
+        """Use the same stable ranking before truncation and after KB federation."""
+        oldest = datetime.min.replace(tzinfo=timezone.utc)
+        hits.sort(key=lambda hit: (hit.title, str(hit.id)))
+        hits.sort(key=lambda hit: _compaction_timestamp(hit.updated_at) or oldest, reverse=True)
+        hits.sort(key=lambda hit: (hit.score, hit.salience or 0), reverse=True)
 
 
 # Back-compat aliases (THR-032 Phase 1). The class + dataclass are renamed to
