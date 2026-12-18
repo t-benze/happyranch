@@ -6117,35 +6117,49 @@ defines the disclosure and delivery rules.
   thread and send** and **Link and send**. Cancel sends nothing.
 - **Recovery.** Before sending, the exact command is stored in `localStorage`
   under its stable target identity (`browser` or desktop `kind:id`), org,
-  selected step and request key, so tabs never overwrite each other and
-  another Host never sees or resolves it. Stored records and drafts keep only
+  selected step and its own new request key, so another Host never sees or
+  resolves it. Every write, removal and resolution of a stored record or
+  draft goes through one conditional step in `discussionStore.ts`: it
+  re-reads the key at that moment and acts only while the stored value still
+  has the identity and version/body the tab expects; otherwise it leaves the
+  key as it is. So a tab acting on an older in-memory copy keeps another
+  tab's newer record, and a late result (such as a delayed `absent` receipt)
+  only marks a still-present record and never recreates one removed in any
+  tab. This holds between tabs running this build; a tab still running an
+  earlier build until it reloads uses its own unconditional writes. Stored
+  records and drafts keep only
   the active destination's fields (subject and agents for a new thread, the
   thread ID for an existing one); text typed for the other destination is
-  never persisted. Records written by an earlier build that still hold the
-  other destination's text are rewritten in place with only the active fields
-  whenever the current target and org's records are read (same key, command
-  and state; a removed record is never written back). A definitive refusal (a 4xx other
+  never persisted. Records that still hold the other destination's text
+  (written by an earlier build, including one still open in another tab) are
+  rewritten in place with only the active fields when the current target and
+  org's records are first read and whenever another tab writes one (the
+  `storage` event); the key, command, `savedAt` and undelivered state are
+  kept, and a removed record is never written back. A definitive refusal (a 4xx other
   than 408 or 499, or a coded 503) clears only that record, keeps the text and
   shows the reason. `preview_changed` and `already_linked` require a fresh
   preview. A 403, or a 409 after a valid preview (including `already_linked`),
   also keeps the unsent form as a separate refused-send draft
   (`happyranch.taskDiscussionDraft.v2`, keyed by target, org, step and a
-  random local draft ID). Each composer owns one draft ID (the restored
-  draft's, else a new one): its refusal writes, and its send or **Discard**
-  removes, only that draft, so another tab's draft for the same step is never
-  overwritten or deleted. It holds no preview digest, request key or command,
+  random local draft ID). Each refused send writes a new draft ID, never an
+  existing or earlier-removed key. A composer's send or **Discard** removes
+  only its own draft, and only while the stored copy is still the version
+  that composer knows; a different version saved by another tab is kept. It holds no preview digest, request key or command,
   so it is never replayed or resolved. An `org_secret_content_refused`
   refusal is never stored, and a preview-only refusal creates no draft. The
   composer has one recovery source at a time: the restored draft, the draft
   its own refused send just wrote, or a proven-undelivered record opened with
   its **Edit and send**. Opening another record that way releases the previous
-  source without deleting it, gives the new one its own draft ID and discards
+  source without deleting it and discards
   any preview, so a fresh preview and an explicit click are needed even for an
   identical question. If any preview of exactly the source's saved content
   (compared by the previewed body, however it was reached) is refused as
   `org_secret_content_refused` or `reserved_content`, that one saved copy is
-  removed and the text stays only in the open dialog. Older `v1` drafts (one per step) are migrated on first read: each
-  gets its own draft ID and only its active destination's fields. After a
+  removed, only while its stored copy still has that previewed identity and
+  body (a newer, different version saved meanwhile is kept), and the text
+  stays only in the open dialog. Older `v1` drafts (one per step) are migrated
+  on first read, and any written later by another tab on arrival: each gets
+  its own draft ID and only its active destination's fields. After a
   reload, task detail lists every draft with **Edit and send** (only while
   the current task read shows the tree unlinked), **Copy text** and
   **Discard**, and the Tasks page counts each one with the saved drafts.

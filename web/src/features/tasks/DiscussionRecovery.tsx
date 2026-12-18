@@ -141,7 +141,7 @@ function RefusedDraftItem({ draft, onEdit, latest }: {
         >
           {copied ? t('tasks.discuss.recovery.copied') : t('tasks.discuss.recovery.copy')}
         </Button>
-        <Button type="button" size="sm" variant="ghost" onClick={() => clearRefusedDiscussionDraft(draft.scope, draft.id)}>{t('tasks.discuss.recovery.discard')}</Button>
+        <Button type="button" size="sm" variant="ghost" onClick={() => clearRefusedDiscussionDraft(draft)}>{t('tasks.discuss.recovery.discard')}</Button>
       </div>
     </div>
   );
@@ -196,7 +196,7 @@ function RecoveryItem({ record, onEdit, latest }: {
     const editable = state === 'undelivered' && !winner && discussion?.kind === 'none'
       && latest !== null && latest?.discussion?.kind !== 'unavailable';
     const unknown = state === 'undelivered' && !winner && !editable;
-    const discard = () => clearPendingDiscussion(record.scope, key);
+    const discard = () => clearPendingDiscussion(record);
     return (
       <div role="status" className={box}>
         <p className="text-text-primary font-medium">{t('tasks.discuss.recovery.undelivered')}</p>

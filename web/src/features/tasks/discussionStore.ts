@@ -97,14 +97,72 @@ export function listPendingDiscussions(target: string, slug: string, taskId?: st
   return out.sort((a, b) => a.savedAt - b.savedAt);
 }
 
+// ---------------------------------------------------------------------------
+// The one way a discussion key is changed (THR-441 round 4)
+//
+// Several tabs (and older builds of this page) share these keys. A tab's
+// in-memory copy of a record can be stale by the time it writes or removes
+// it, so every write, removal and resolution of a discussion key goes through
+// mutateDiscussionKey: it re-reads the key at mutation time and lets the
+// caller decide from the CURRENT durable value. Callers only act when that
+// value still has the identity and version/body they expect; otherwise the
+// key is left exactly as it is (a newer record is kept, a removed key stays
+// removed). Read, decision and write run in one synchronous step.
+// ---------------------------------------------------------------------------
+
+type KeyMutation = { kind: 'keep' } | { kind: 'set'; value: string } | { kind: 'remove' };
+const KEEP: KeyMutation = { kind: 'keep' };
+
+/**
+ * Re-reads `key`, asks `decide` what to do with the current value (null when
+ * absent) and applies it. Returns what was applied. Throws when storage is
+ * unavailable or refuses the write (callers that may not lose a write rely on
+ * that). Never called for keys outside this module's prefixes.
+ */
+function mutateDiscussionKey(key: string, decide: (current: string | null) => KeyMutation): KeyMutation['kind'] {
+  const store = storage();
+  if (!store) throw new Error('discussion_storage_unavailable');
+  const next = decide(store.getItem(key));
+  if (next.kind === 'set') store.setItem(key, next.value);
+  else if (next.kind === 'remove') store.removeItem(key);
+  if (next.kind !== 'keep') notify();
+  return next.kind;
+}
+
+/** Best effort: false when storage is unavailable or refused. */
+function tryMutate(key: string, decide: (current: string | null) => KeyMutation): KeyMutation['kind'] | null {
+  try {
+    return mutateDiscussionKey(key, decide);
+  } catch {
+    return null;
+  }
+}
+
+const createOnly = (value: string) => (current: string | null): KeyMutation => (current === null ? { kind: 'set', value } : KEEP);
+
+/** The stored record under this key still is this exact command (identity, body and digest). */
+function isSameCommand(current: string | null, expected: PendingDiscussionSend): boolean {
+  const value = parse(current, expected.scope.target, expected.scope.slug);
+  return !!value && value.scope.taskId === expected.scope.taskId && JSON.stringify(value.command) === JSON.stringify(expected.command);
+}
+
 /**
  * Records written before stored forms were limited to the active destination
- * can still hold the other destination's text (for example a subject the
- * preview refused before the Founder switched to an existing thread). Rewrites
- * each such record of this target + org in place with only its active
+ * (including by an older build still open in another tab) can hold the other
+ * destination's text. Rewrites one such record in place with only its active
  * fields. The key, exact command, `savedAt` and `undelivered` state are kept
- * byte for byte, and a record that no longer exists is never written back.
+ * byte for byte; a key that no longer exists is never written back.
  */
+function sanitizePendingKey(key: string, target: string, slug: string): void {
+  tryMutate(key, (current) => {
+    if (current === null || !parse(current, target, slug)) return KEEP;
+    const value = JSON.parse(current) as Record<string, unknown> & { form: DiscussionFormDraft };
+    const form = activeForm(value.form);
+    if (JSON.stringify(form) === JSON.stringify(value.form)) return KEEP;
+    return { kind: 'set', value: JSON.stringify({ ...value, form }) };
+  });
+}
+
 function sanitizePendingDiscussions(target: string, slug: string): void {
   const store = storage();
   if (!store) return;
@@ -114,18 +172,7 @@ function sanitizePendingDiscussions(target: string, slug: string): void {
     const key = store.key(i);
     if (key?.startsWith(prefix)) keys.push(key);
   }
-  for (const key of keys) {
-    try {
-      const raw = store.getItem(key);
-      if (raw === null || !parse(raw, target, slug)) continue;
-      const value = JSON.parse(raw) as Record<string, unknown> & { form: DiscussionFormDraft };
-      const form = activeForm(value.form);
-      if (JSON.stringify(form) === JSON.stringify(value.form)) continue;
-      store.setItem(key, JSON.stringify({ ...value, form }));
-    } catch {
-      // Left as is; it is still read with active fields only.
-    }
-  }
+  for (const key of keys) sanitizePendingKey(key, target, slug);
 }
 
 const listeners = new Set<() => void>();
@@ -144,18 +191,45 @@ function subscribe(listener: () => void): () => void {
   };
 }
 
-/** Throws when the browser refuses the write: never send without a recoverable key. */
+/**
+ * Stores a new command under its own (new, random) request key. Throws when
+ * the browser refuses the write or the key already exists: never send without
+ * a recoverable record of exactly this command.
+ */
 export function writePendingDiscussion(pending: PendingDiscussionSend): void {
-  const store = storage();
-  if (!store) throw new Error('discussion_storage_unavailable');
-  store.setItem(keyFor(pending.scope, pending.command.request_key), JSON.stringify({ ...pending, form: activeForm(pending.form) }));
-  notify();
+  const applied = mutateDiscussionKey(
+    keyFor(pending.scope, pending.command.request_key),
+    createOnly(JSON.stringify({ ...pending, form: activeForm(pending.form) })),
+  );
+  if (applied !== 'set') throw new Error('discussion_key_exists');
 }
 
-/** Removes exactly this command's record; other tabs' and targets' records are untouched. */
-export function clearPendingDiscussion(scope: DiscussionScope, requestKey: string): void {
-  storage()?.removeItem(keyFor(scope, requestKey));
-  notify();
+/**
+ * Removes this command's record only while the stored record is still this
+ * exact command; other tabs', targets' and commands' records are untouched.
+ */
+export function clearPendingDiscussion(expected: PendingDiscussionSend): void {
+  tryMutate(keyFor(expected.scope, expected.command.request_key), (current) => (isSameCommand(current, expected) ? { kind: 'remove' } : KEEP));
+}
+
+/**
+ * A receipt proved this command absent after its expiry: marks the STILL
+ * PRESENT record undelivered (keeping its current stored fields). A record
+ * already removed (discarded, sent again, refused as sensitive in any tab) is
+ * never recreated. True when the record is still present.
+ */
+function markPendingUndelivered(expected: PendingDiscussionSend): boolean {
+  const applied = tryMutate(keyFor(expected.scope, expected.command.request_key), (current) => {
+    if (!isSameCommand(current, expected)) return KEEP;
+    const value = JSON.parse(current as string) as Record<string, unknown> & { form: DiscussionFormDraft; undelivered?: boolean };
+    const form = activeForm(value.form);
+    if (value.undelivered === true && JSON.stringify(form) === JSON.stringify(value.form)) return KEEP;
+    return { kind: 'set', value: JSON.stringify({ ...value, form, undelivered: true }) };
+  });
+  if (applied === 'set') return true;
+  // Kept (already undelivered, vanished or replaced) or refused by storage:
+  // present only while the stored record is still this command.
+  return isSameCommand(storage()?.getItem(keyFor(expected.scope, expected.command.request_key)) ?? null, expected);
 }
 
 // ---------------------------------------------------------------------------
@@ -210,29 +284,39 @@ function parseDraft(raw: string | null, target: string, slug: string): RefusedDi
   }
 }
 
-/** Moves this target + org's v1 drafts to their own identities (active fields only). */
-function migrateLegacyDrafts(target: string, slug: string): boolean {
+/**
+ * Moves one v1 draft to its own identity (active fields only), only while the
+ * v1 entry is still exactly the value read: a v1 entry another tab already
+ * moved or discarded is never moved again.
+ */
+function migrateLegacyDraftKey(key: string, target: string, slug: string): void {
   const store = storage();
-  if (!store) return false;
-  const legacy = `${LEGACY_DRAFT_PREFIX}:${enc(target)}:${enc(slug)}:`;
+  if (!store) return;
+  const raw = store.getItem(key);
+  if (raw === null) return;
+  const value = parseDraft(raw, target, slug);
+  const id = newDraftId();
+  const moved = value ? JSON.stringify({ ...value, id }) : null;
+  if (value && moved && tryMutate(draftKey(value.scope, id), createOnly(moved)) !== 'set') return;
+  if (tryMutate(key, (current) => (current === raw ? { kind: 'remove' } : KEEP)) !== 'remove' && value && moved) {
+    // The v1 entry changed meanwhile: withdraw exactly the copy written above.
+    tryMutate(draftKey(value.scope, id), (current) => (current === moved ? { kind: 'remove' } : KEEP));
+  }
+}
+
+const legacyDraftOrgPrefix = (target: string, slug: string) => `${LEGACY_DRAFT_PREFIX}:${enc(target)}:${enc(slug)}:`;
+
+/** Moves this target + org's v1 drafts to their own identities (active fields only). */
+function migrateLegacyDrafts(target: string, slug: string): void {
+  const store = storage();
+  if (!store) return;
+  const legacy = legacyDraftOrgPrefix(target, slug);
   const keys: string[] = [];
   for (let i = 0; i < store.length; i += 1) {
     const key = store.key(i);
     if (key?.startsWith(legacy)) keys.push(key);
   }
-  for (const key of keys) {
-    const value = parseDraft(store.getItem(key), target, slug);
-    try {
-      if (value) {
-        const id = newDraftId();
-        store.setItem(draftKey(value.scope, id), JSON.stringify({ ...value, id }));
-      }
-      store.removeItem(key);
-    } catch {
-      // Left in place; it is still read (active fields only) below.
-    }
-  }
-  return keys.length > 0;
+  for (const key of keys) migrateLegacyDraftKey(key, target, slug);
 }
 
 /** Every refused draft of one target + org (optionally one step), oldest first. */
@@ -240,7 +324,7 @@ export function listRefusedDiscussionDrafts(target: string, slug: string, taskId
   const store = storage();
   if (!store) return [];
   const prefix = draftOrgPrefix(target, slug);
-  const legacy = `${LEGACY_DRAFT_PREFIX}:${enc(target)}:${enc(slug)}:`;
+  const legacy = legacyDraftOrgPrefix(target, slug);
   const out: RefusedDiscussionDraft[] = [];
   for (let i = 0; i < store.length; i += 1) {
     const key = store.key(i);
@@ -260,20 +344,28 @@ export function readRefusedDiscussionDraft(scope: DiscussionScope, id: string): 
 
 const storageKeyOf = (scope: DiscussionScope, id: string) => (id.startsWith('legacy:') ? id.slice('legacy:'.length) : draftKey(scope, id));
 
-/** Writes (or replaces) exactly this draft. Best effort: the open dialog still shows the text. */
-export function writeRefusedDiscussionDraft(draft: RefusedDiscussionDraft): void {
-  try {
-    storage()?.setItem(storageKeyOf(draft.scope, draft.id), JSON.stringify({ ...draft, form: activeForm(draft.form) }));
-  } catch {
-    // Nothing else to do: the dialog still shows the text.
-  }
-  notify();
+/**
+ * Stores a new draft under its own new identity. Never replaces or recreates
+ * an existing key: a refused send always gets a fresh draft ID. False when
+ * nothing was stored (the open dialog still shows the text).
+ */
+export function writeRefusedDiscussionDraft(draft: RefusedDiscussionDraft): boolean {
+  return tryMutate(storageKeyOf(draft.scope, draft.id), createOnly(JSON.stringify({ ...draft, form: activeForm(draft.form) }))) === 'set';
 }
 
-/** Removes exactly this draft; every other draft (other tabs, same step) is untouched. */
-export function clearRefusedDiscussionDraft(scope: DiscussionScope, id: string): void {
-  storage()?.removeItem(storageKeyOf(scope, id));
-  notify();
+/** The stored draft under this key still has exactly this active form. */
+function isSameDraft(current: string | null, expected: Pick<RefusedDiscussionDraft, 'scope' | 'form'>): boolean {
+  const value = parseDraft(current, expected.scope.target, expected.scope.slug);
+  return !!value && value.scope.taskId === expected.scope.taskId && JSON.stringify(value.form) === JSON.stringify(activeForm(expected.form));
+}
+
+/**
+ * Removes this draft only while its stored copy still has the identity and
+ * active form the caller knows; a newer, different version (another tab's
+ * edit) is kept, and every other draft is untouched.
+ */
+export function clearRefusedDiscussionDraft(expected: Pick<RefusedDiscussionDraft, 'scope' | 'id' | 'form'>): void {
+  tryMutate(storageKeyOf(expected.scope, expected.id), (current) => (isSameDraft(current, expected) ? { kind: 'remove' } : KEEP));
 }
 
 const migrated = new Set<string>();
@@ -286,9 +378,17 @@ export function useRefusedDiscussionDrafts(target: string | null, slug: string, 
   useEffect(() => {
     if (!target) return;
     const key = `${enc(target)}:${enc(slug)}`;
-    if (migrated.has(key)) return;
-    migrated.add(key);
-    if (migrateLegacyDrafts(target, slug)) notify();
+    if (!migrated.has(key)) {
+      migrated.add(key);
+      migrateLegacyDrafts(target, slug);
+    }
+    // A v1 draft written later by an older build in another tab is moved on arrival.
+    const legacy = legacyDraftOrgPrefix(target, slug);
+    const onStorage = (event: StorageEvent) => {
+      if (event.key?.startsWith(legacy) && event.newValue !== null) migrateLegacyDraftKey(event.key, target, slug);
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
   }, [target, slug]);
   const snapshot = useSyncExternalStore(
     subscribe,
@@ -364,9 +464,17 @@ export function isInFlight(requestKey: string): boolean {
  * with no current Host) yields nothing: no draft is shown or resolved there.
  */
 export function usePendingDiscussions(target: string | null, slug: string, taskId?: string): PendingDiscussionSend[] {
-  // Older records keep inactive fields in durable storage: rewrite them now.
+  // Older records keep inactive fields in durable storage: rewrite them now,
+  // and rewrite any such record another tab (an older build) writes later.
   useEffect(() => {
-    if (target) sanitizePendingDiscussions(target, slug);
+    if (!target) return;
+    sanitizePendingDiscussions(target, slug);
+    const prefix = orgPrefix(target, slug);
+    const onStorage = (event: StorageEvent) => {
+      if (event.key?.startsWith(prefix) && event.newValue !== null) sanitizePendingKey(event.key, target, slug);
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
   }, [target, slug]);
   const snapshot = useSyncExternalStore(
     subscribe,
@@ -508,7 +616,7 @@ export function resolveDiscussion(
       if (result?.state === 'committed' && currentTargetIdentity() === record.scope.target) {
         delivered.set(id, { id, scope: record.scope, question: record.form.question, threadId: result.thread_id });
         setResolution(id, null);
-        clearPendingDiscussion(record.scope, key);
+        clearPendingDiscussion(record);
         await actions.settled(result.thread_id).catch(() => undefined);
         return;
       }
@@ -519,10 +627,11 @@ export function resolveDiscussion(
       // This run already reads the destination: the stored-state change it
       // writes must not start a second automatic read in this tab.
       autoStarted.add(`${id}:draft`);
-      try {
-        writePendingDiscussion({ ...record, undelivered: true });
-      } catch {
-        // The draft stays visible in this tab even if the browser refuses the write.
+      // Only a still-present record of this command is marked; one removed
+      // meanwhile (in any tab) stays removed and has nothing left to show.
+      if (!markPendingUndelivered(record)) {
+        setResolution(id, null);
+        return;
       }
     }
     // Absent: the tree may have been linked by another send meanwhile. Read
