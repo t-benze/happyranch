@@ -871,6 +871,9 @@ elif args[:2] == ['cleanup', 'owner-idle']:
     count = pathlib.Path(env['COUNT'])
     n = int(count.read_text()) + 1 if count.exists() else 1
     count.write_text(str(n))
+    if scenario == 'publication' and n == 4:
+        scratch, = pathlib.Path(env['WC_ATTEMPT']).glob('gates.*')
+        (scratch / '.owner-delete.native.json.pending').mkdir()
     busy = (scenario, n) in [('late', 3), ('restore', 4)]
     result = dict(**auth, agent='witness', idle=not busy, sessions=[],
         jobs=['JOB-77'] if busy else [], reasons=['owner_nonterminal_job'] if busy else [])
@@ -907,24 +910,46 @@ print(json.dumps(result))
     for number, (scenario, reason) in enumerate((
         ('idle', None), ('hit', 'gate:current-use-scan'), ('late', 'owner_nonterminal_job'),
         ('partial', 'owner_idle_unknown'), ('timeout', None), ('restore', 'owner_nonterminal_job'),
-        ('cache', None),
+        ('cache', None), ('publication', None),
     ), 700):
         tree = Path(w.candidate(f'TASK-{number}')['candidate'])
-        cache = scenario in ('restore', 'cache')
+        cache = scenario in ('restore', 'cache', 'publication')
         target = tree / 'node_modules' if cache else tree
+        targets = [target]
+        if scenario == 'publication':
+            targets.append(Path(w.candidate('TASK-799')['candidate']) / 'node_modules')
         if cache:
-            (tree / '.gitignore').write_text('node_modules/\n')
-            (tree / 'package-lock.json').write_text('{}')
-            target.mkdir()
-            (target / 'keep').write_text('restore')
-        manifest = w.write(w.root / f'{scenario}.json', [dict(candidate=str(target), containing=str(tree),
-            kind='cache' if cache else 'worktree', allocated_bytes=0)])
+            for path in targets:
+                (path.parent / '.gitignore').write_text('node_modules/\n')
+                (path.parent / 'package-lock.json').write_text('{}')
+                path.mkdir()
+                (path / 'keep').write_text('restore')
+        manifest = w.write(w.root / f'{scenario}.json', [
+            dict(candidate=str(path), containing=str(path.parent if cache else path),
+                 kind='cache' if cache else 'worktree', allocated_bytes=0) for path in targets])
         output = w.workspace / 'output/TASK-actor' / scenario
         count = w.root / f'{scenario}.count'
         result = w.run([sys.executable, str(w.scripts / 'run_cleanup_batch.py'), '--manifest', str(manifest),
             '--history-exclusions', str(w.history), '--journal', str(output / 'journal.jsonl'),
             '--evidence-dir', str(output), '--deadline-seconds', '35', '--candidate-timeout-seconds', '30'],
             env=dict(w.env, SCENARIO=scenario, COUNT=str(count)))
+        if scenario == 'publication':
+            rows = [json.loads(line) for line in (output / 'journal.jsonl').read_text().splitlines()]
+            scratch, = (output / 'attempts/1').glob('gates.*')
+            w.check((scratch / '.owner-delete.native.json.pending').is_dir()
+                    and not (scratch / 'owner-delete.native.json').exists()
+                    and (scratch / 'restored-index.json').is_file()
+                    and (target / 'keep').read_text() == 'restore'
+                    and not list(tree.glob('.workspace-cleanup-isolate.*')), 'B10_publication_restored')
+            w.check(result['exit_code'] == 3 and rows[0]['exit_code'] == 3
+                    and rows[0]['receipt']['decision'] == 'evidence_failure'
+                    and rows[0]['error'] == 'native_capture_or_publication_uncertain',
+                    f"B10_publication_failure: {rows[0]['receipt']} {result['stdout']}")
+            w.check(json.loads(result['stdout']) == dict(invoked=1, remaining=1, stop_reason=rows[0]['error'])
+                    and len(rows) == 1 and count.read_text() == '4'
+                    and not (output / 'attempts/2').exists()
+                    and (targets[1] / 'keep').read_text() == 'restore', 'B10_publication_stopped')
+            continue
         journal = json.loads((output / 'journal.jsonl').read_text())
         receipt = journal['receipt']
         w.check(result['exit_code'] == 0 and (output / 'attempts/1/ack.json').is_file()

@@ -323,6 +323,126 @@ class CleanupOwnerTests(unittest.IsolatedAsyncioTestCase):
         self.org.db.update_task('TASK-002', executor_pid=os.getpid())
         await self.receipt('owner_idle_unknown')
 
+    def reaped_pid(self) -> int:
+        with subprocess.Popen([sys.executable, '-c', 'pass']) as child:
+            self.assertEqual(child.wait(timeout=5), 0)
+            return child.pid
+
+    async def test_delegation_retains_reaped_executor(self) -> None:
+        from runtime.infrastructure.db.tasks import Committed, RetryClaim
+
+        db = self.org.db
+        seed(self.org, 'TASK-002', status=TaskStatus.IN_PROGRESS)
+        pid = self.reaped_pid()
+        db.update_task('TASK-002', current_session_id='sess-parent', executor_pid=pid)
+        db.insert_task_result('TASK-002', 'worker', 'sess-parent', 'Delegate', 90)
+        result = db.get_latest_task_result('TASK-002', 'worker', 'sess-parent')
+        claim = RetryClaim.from_task(db.get_task('TASK-002'), result_row_id=result['id'])
+        child = TaskRecord(id='TASK-003', assigned_agent='manager', team='retiring',
+                           parent_task_id='TASK-002', task_type='subtask', brief='Delegated work')
+        self.assertIsInstance(db.try_delegate('TASK-002', child, parent_note='Waiting',
+                                            expected_claim=claim), Committed)
+        parked = db.get_task('TASK-002')
+        self.assertEqual((parked.block_kind, parked.executor_pid), (BlockKind.DELEGATED, pid))
+        await self.receipt()
+        db.update_task('TASK-002', executor_pid=os.getpid())
+        await self.receipt('owner_idle_unknown')
+        db.update_task('TASK-002', executor_pid=pid, current_session_id='sess-mismatch')
+        await self.receipt('owner_idle_unknown')
+
+    def historical_attempt(self, status: TaskStatus, *, settled: bool, steps: int = 1) -> None:
+        from runtime.orchestrator.task_pause import fingerprint
+
+        db = self.org.db
+        seed(self.org, 'TASK-002', status=TaskStatus.PENDING)
+        store = db._task_pause_store
+        with store.writer('TASK-002'):
+            row = store.ensure_uncommitted('TASK-002')
+            row['journal']['entries'].append(dict(
+                id='prior', org=self.org.slug, root_task_id='TASK-002', task_id='TASK-002',
+                agent='worker', session_id='sess-prior', owner='ordinary', owner_identity={},
+                fingerprint=fingerprint(db.get_task('TASK-002')), generation=0, phase='unknown',
+                retry={}, context=dict(execution_unknown=True, producer_settled=True) if settled else {},
+                started_at=None, captured_generation=None))
+            store.save_journal_uncommitted(row)
+        db.update_task('TASK-002', status=status, orchestration_step_count=steps,
+                       current_session_id='sess-prior' if steps else None,
+                       executor_pid=self.reaped_pid() if steps else None)
+
+    async def test_closed_result_with_retained_uncertainty(self) -> None:
+        self.historical_attempt(TaskStatus.COMPLETED, settled=True)
+        db = self.org.db
+        db.insert_task_result('TASK-002', 'worker', 'sess-other', 'Wrong session', 90)
+        await self.receipt('owner_idle_unknown')
+        db.insert_task_result('TASK-002', 'worker', 'sess-prior', 'Finished', 90)
+        await self.receipt()
+        db.update_task('TASK-002', executor_pid=os.getpid())
+        await self.receipt('owner_idle_unknown')
+
+    async def test_unmarked_completed_attempt(self) -> None:
+        self.historical_attempt(TaskStatus.COMPLETED, settled=False)
+        db = self.org.db
+        db.insert_task_result('TASK-002', 'worker', 'sess-prior', 'Finished', 90)
+        await self.receipt()
+        self.org.sessions.set_active('TASK-002', 'worker', 'sess-prior', org_slug='alpha')
+        await self.receipt('owner_live_session')
+
+    async def test_retained_preparation_after_release(self) -> None:
+        self.historical_attempt(TaskStatus.COMPLETED, settled=True)
+        db, moves = self.org.db, self.org.orchestrator._team_moves
+        db.insert_task_result('TASK-002', 'worker', 'sess-prior', 'Finished', 90)
+        invocation = SimpleNamespace(task=db.get_task('TASK-002'), agent='worker',
+                                     session_id='sess-prior', identity='prior', unsettled=False)
+        with db._lock:
+            invocation.move_reservation = moves.reserve_task_uncommitted(invocation)
+            invocation.move_reservation.possible_launch = True
+        moves.release_task(invocation)
+        self.assertIs(moves.blockers()[0]['owner_live'], False)
+        await self.receipt()
+        moves.release_task(invocation, failed=True)
+        await self.receipt('owner_idle_unknown')
+
+    def returned(self) -> None:
+        self.org.db.insert_audit_log('TASK-002', 'worker', 'memory_runtime_terminal', dict(
+            org=self.org.slug, task_id='TASK-002', agent='worker', session_id='sess-prior',
+            outcome='returned', binding_known=True, launched_callbacks=1, returncode=1))
+
+    async def test_superseded_attempt_needs_own_return(self) -> None:
+        self.historical_attempt(TaskStatus.COMPLETED, settled=True, steps=2)
+        db = self.org.db
+        db.insert_task_result('TASK-002', 'worker', 'sess-prior', 'Waiting', 90, status='blocked')
+        db.update_task('TASK-002', current_session_id='sess-next')
+        db.insert_task_result('TASK-002', 'worker', 'sess-next', 'Finished', 90)
+        await self.receipt('owner_idle_unknown')
+        self.returned()
+        await self.receipt()
+
+    async def test_settled_failed_executor(self) -> None:
+        self.historical_attempt(TaskStatus.FAILED, settled=True)
+        await self.receipt('owner_idle_unknown')
+        self.returned()
+        await self.receipt()
+
+    async def test_failed_before_binding(self) -> None:
+        self.historical_attempt(TaskStatus.FAILED, settled=True, steps=0)
+        await self.receipt('owner_idle_unknown')
+        self.org.db.insert_audit_log('TASK-002', 'worker', 'task_native_launch_boundary', dict(
+            kind='refused', invocation_id='prior', session_id='sess-prior', count=1,
+            disposition='unclosed_preparation'))
+        await self.receipt()
+
+    async def test_unmarked_zombie_cancellation(self) -> None:
+        self.historical_attempt(TaskStatus.CANCELLED, settled=False)
+        db = self.org.db
+        db.update_task('TASK-002', cancelled_at=STAMP, zombie_flagged_at=STAMP)
+        db.insert_audit_log('TASK-002', 'worker', 'task_native_launch_boundary', dict(
+            kind='started', invocation_id='prior', session_id='sess-prior', count=0))
+        await self.receipt('owner_idle_unknown')
+        db.insert_audit_log('TASK-002', 'worker', 'zombie_cancelled', dict(reason='Expired'))
+        await self.receipt()
+        db.update_task('TASK-002', executor_pid=os.getpid())
+        await self.receipt('owner_idle_unknown')
+
     async def test_unresolved_visit_binding(self) -> None:
         from scripts.workflow_storage_fixture import populate_sequential
 

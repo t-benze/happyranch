@@ -261,12 +261,28 @@ failures as batch halts. Never reuse a receipt.
 
 The daemon also checks persisted tasks, workflow visits and unclosed task
 preparations after restart. Another unblocked `in_progress` task counts as
-live even without a tracked session or PID. Delegated and job-blocked rows
-without an executor can be idle. Unresolved ownership refuses cleanup.
+live even without a tracked session or PID. Delegated, job-blocked or escalated
+rows can be idle without a PID. A retained PID requires a unique result for
+the current task, agent and session plus a fresh positive PID absence check.
+An occupied, invalid or indeterminate PID refuses cleanup.
+
+An ordinary terminal task may retain unknown Pause history after producer
+exit. The daemon matches ownership and step, checks for live or conflicting
+owners and requires an exact result and absent PID for the last session.
+An earlier session additionally needs settlement, its own executor return
+and an ordered later result. Without a result, only a settled failed return
+with absent PID, a settled exact pre-binding launch refusal or an exact
+launch followed by zombie cancellation and fresh PID absence can qualify.
+See the [owner activity contract](../../../../docs/agent-guides/contracts/jobs-and-cleanup.md#workspace-cleanup-owner-activity).
+Unresolved launches still refuse. Never alter Pause records or infer
+descendant cleanup from producer exit.
 
 After isolation, repeat the read with descriptors held after both tree walks,
-just before deletion. On refusal restore the cache and verify restoration.
-Unproven restoration is an anomaly and stops the batch. A new session can start
+just before deletion. Restore the cache and verify restoration first. A
+captured busy or unknown response then refuses the row. Capture or publication
+failure emits `evidence_failure` and stops the batch with exit 3 even if no
+receipt file exists. Unproven restoration is an anomaly and stops the batch.
+A new session can start
 between a read and an action. New tasks create their own worktrees and never
 reuse old terminal-task worktrees, limiting this race. An unobserved external
 opener can still lose access or data. The read reserves no paths.

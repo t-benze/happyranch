@@ -537,7 +537,14 @@ try:
         raise RuntimeError("action_boundary_changed")
 
     # Both descriptor walks can be expensive. Check again with the FDs held.
-    idle_rc = owner_idle(Path(started).with_name("owner-delete.native.json"))
+    try:
+        idle_rc = owner_idle(Path(started).with_name("owner-delete.native.json"))
+    except Exception as exc:
+        # The capture itself may be absent. Carry the failure across restoration
+        # without setting evidence-failed yet (that would prevent the move back).
+        print(json.dumps({"kind": "owner_delete_evidence_failure", "error": type(exc).__name__,
+                          "errno": getattr(exc, "errno", None), "cause": str(exc)}), file=sys.stderr)
+        raise SystemExit(23)
     if idle_rc:
         raise SystemExit(idle_rc)
     if (os.path.lexists(candidate)
@@ -1302,6 +1309,7 @@ PY_TARGET
           fi
           case "$delete_rc" in
             20|21|22) _wc_owner_reason "$delete_rc"; _wc_refuse "$WC_GATE_REASON"; return 2 ;;
+            23) _wc_evidence_failure "native_capture_or_publication_uncertain"; return 3 ;;
           esac
         fi
         _wc_action_failure "action_failed" "$bytes_before"; return $?

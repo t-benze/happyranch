@@ -695,7 +695,7 @@ TASK11742/JOB4898 recovery and root11948/PR1128 remain separate. Read the [curre
 and runtime guide before changing it; independent review/scoped disposable QA and
 normal hooks/static checks remain mandatory. Python units stay retired.
 
-**Current THR-259 workspace-cleanup safety contract.** The shared cleanup procedure accepts only a closed-schema, non-truncated host-job receipt binding the current task/session to the actual job, agent, stored command, interpreter, resolved cwd, timestamps, terminal result, complete output totals, and exact scanner coverage; it has no direct fallback. PR evidence is completely paginated and repeated, and open, closed-unmerged, duplicate, changing, conflicting, or malformed rows refuse. A removable containing worktree must be registered at its owning primary checkout's exact `.claude/worktrees/<TASK>` path on `task/<TASK>`. A cache must be positively Git-ignored, untracked, and absent from status before isolation. Before action and again at the action boundary, the literal candidate is completely walked without following symlinks; nested mounts, cross-device or foreign-owned entries, protected descendants, unreadable/capped/changing evidence, and identity drift refuse. The only external-link exception is a recorded `python`/`python3`/`python3.N` link directly under an owned literal `.venv/bin`, resolving to its configured uv store or `pyvenv.cfg` home outside every protected/workspace/candidate root; deletion unlinks and never follows it. Measurement includes the root inode, and success requires literal absence plus unchanged protected-path identities. Failed restoration after isolation is measured `isolation_anomaly`; failure after deletion starts is measured `removed_with_anomaly`. Both are exit-3 batch halts, never refusals, and account for original, isolated, and isolation-directory residuals without false zeroes. Batch resume accepts only a unique closed-schema terminal row exactly bound to the current manifest and argv; timeout, signal, malformed/mismatched output, unreceipted nonzero exit, runner exception, exit 3, or any unclassifiable outcome halts after journaling and before another candidate. Preparation compares explicit aware terminal instants with exact inclusive604800/86400-second floors and both action-time rechecks; naive/missing/malformed/changed times refuse. The packaged preparation helper freezes cap40/historical overlap exclusions without refill and distinguishes useful, honest complete empty/no-repo, and incomplete evidence. The packaged outer observer validates one supported request with omitted/relative cwd and actual remaining budget, never submits or retries a job, requires readable self host-init/unstacked-proc and protected metadata including workspace .codex/.aws without content reads, and adds no root-PID1 namespace-equality veto. Baseline failure admits no default packaged batch; batch and postcheck failures/drift retain both native causes and stay nonzero/incomplete. Empty leaves preserve native receipts without fabricated host baselines. Failed/unpublished authoritative lifecycle overrides local success/results; the genuine bound callback is the final session action. Known-excluded nonempty inventory requires verified same-bound preparation, original/copied inventory and manifest/history hashes, owner/native receipts and consistent excluded rows for no-action completion; state labels alone never suffice. Admitted result/pending facts do not bypass missing/failed inventory, baseline, postcheck or write evidence. Native batch argv/cwd/exit/raw is retained before fallible postwrites; after/sequence write failure stays unknown/nonzero with source/binding and both causes, using bounded captured cleanup_sequence_fallback JSON when sequence persistence fails. JSON writers flush/fsync/close one exclusive .NAME.pending sibling before no-clobber hard-link publication; pending siblings remain evidence and are never canonical inputs, with no unlink dependency or added directory-fsync/crash guarantee. Report --sequence accepts the exact captured failure fallback, retains native causes/source/binding/pending facts and blocks; missing canonical sequence also yields blocked intent. THR259seq506 repair grants no new cleanup allocation.
+**Current THR-259 workspace-cleanup safety contract.** The shared cleanup procedure accepts only a closed-schema, non-truncated host-job receipt binding the current task/session to the actual job, agent, stored command, interpreter, resolved cwd, timestamps, terminal result, complete output totals, and exact scanner coverage except for the [verified timeout and no-hit unknown cases](#workspace-cleanup-owner-activity) with fresh owner proof. There is no direct fallback. PR evidence is completely paginated and repeated, and open, closed-unmerged, duplicate, changing, conflicting, or malformed rows refuse. A removable containing worktree must be registered at its owning primary checkout's exact `.claude/worktrees/<TASK>` path on `task/<TASK>`. A cache must be positively Git-ignored, untracked, and absent from status before isolation. Before action and again at the action boundary, the literal candidate is completely walked without following symlinks; nested mounts, cross-device or foreign-owned entries, protected descendants, unreadable/capped/changing evidence, and identity drift refuse. The only external-link exception is a recorded `python`/`python3`/`python3.N` link directly under an owned literal `.venv/bin`, resolving to its configured uv store or `pyvenv.cfg` home outside every protected/workspace/candidate root; deletion unlinks and never follows it. Measurement includes the root inode, and success requires literal absence plus unchanged protected-path identities. Failed restoration after isolation is measured `isolation_anomaly`; failure after deletion starts is measured `removed_with_anomaly`. Both are exit-3 batch halts, never refusals, and account for original, isolated, and isolation-directory residuals without false zeroes. Batch resume accepts only a unique closed-schema terminal row exactly bound to the current manifest and argv; timeout, signal, malformed/mismatched output, unreceipted nonzero exit, runner exception, exit 3, or any unclassifiable outcome halts after journaling and before another candidate. Preparation compares explicit aware terminal instants with exact inclusive604800/86400-second floors and both action-time rechecks; naive/missing/malformed/changed times refuse. The packaged preparation helper freezes cap40/historical overlap exclusions without refill and distinguishes useful, honest complete empty/no-repo, and incomplete evidence. The packaged outer observer validates one supported request with omitted/relative cwd and actual remaining budget, never submits or retries a job, requires readable self host-init/unstacked-proc and protected metadata including workspace .codex/.aws without content reads, and adds no root-PID1 namespace-equality veto. Baseline failure admits no default packaged batch; batch and postcheck failures/drift retain both native causes and stay nonzero/incomplete. Empty leaves preserve native receipts without fabricated host baselines. Failed/unpublished authoritative lifecycle overrides local success/results; the genuine bound callback is the final session action. Known-excluded nonempty inventory requires verified same-bound preparation, original/copied inventory and manifest/history hashes, owner/native receipts and consistent excluded rows for no-action completion; state labels alone never suffice. Admitted result/pending facts do not bypass missing/failed inventory, baseline, postcheck or write evidence. Native batch argv/cwd/exit/raw is retained before fallible postwrites; after/sequence write failure stays unknown/nonzero with source/binding and both causes, using bounded captured cleanup_sequence_fallback JSON when sequence persistence fails. JSON writers flush/fsync/close one exclusive .NAME.pending sibling before no-clobber hard-link publication; pending siblings remain evidence and are never canonical inputs, with no unlink dependency or added directory-fsync/crash guarantee. Report --sequence accepts the exact captured failure fallback, retains native causes/source/binding/pending facts and blocks; missing canonical sequence also yields blocked intent. THR259seq506 repair grants no new cleanup allocation.
 
 The nightly THR-407 open-root rule applies independently of the THR-195
 workspace-cleanup hook below. It grants no additional hook or agent authority.
@@ -799,15 +799,47 @@ nothing. Require the matching receipt, Boolean true and three empty lists.
 The same snapshot checks persisted tasks because startup can retain a live
 executor without rebuilding its tracker entry. Every other owner task in
 `in_progress` with no block counts as live, even before PID publication.
-A delegated or job-blocked task without an executor can be idle. Pending
-and escalated tasks without an executor and terminal history alone do not
-block. A retained session ID alone does not prove activity. An unexpected
-PID on a parked row, an unknown state or an unresolved launch in the
-admission journal makes idleness unknown.
+Pending tasks without a PID and terminal history alone do not block. Delegated,
+job-blocked and escalated tasks can retain the last session ID and executor
+PID. A saved ID alone does not prove activity. A retained PID on these parked
+rows requires a unique completed or blocked result for the exact task, agent
+and current session plus a fresh signal-zero probe returning process absent.
+Invalid, occupied (including possible reuse) or indeterminate PIDs refuse,
+as does any PID on a pending task.
+
+Pause can retain `unknown` after an ordinary session ends. Only the following
+terminal histories can establish producer closure. Match the journal org,
+root, task, agent, parent and step fingerprint. Require ordinary ownership
+(including ordinary job wakes), no later retry ordinal, no running capture
+and no live Pause owner. Live trackers and reservations still veto. A released
+reservation with no cleanup failure must match the closed invocation, task
+and session exactly. No entry is changed. These checks establish no descendant
+quiescence, Pause release or permission to retry.
+
+- For the last session, require one step advanced, the same session ID, a
+  unique exact result and fresh PID absence. The result binds the producer,
+  while PID absence rules out a still-running executor after its callback.
+  This covers histories with or without `producer_settled`.
+- For a superseded session also require `producer_settled`, at least two steps
+  advanced, ordered exact results for that session and the later current one,
+  and the earlier session's own bound `memory_runtime_terminal` return with a
+  single launch and integer return code. The current PID belongs to the later
+  session and must also be absent.
+- A failed last session without a result needs the same exact return,
+  settlement and PID absence. A failure before first binding needs settlement,
+  zero steps, no session binding, PID or result, and a sole matching native
+  launch refusal for that invocation and session with `unclosed_preparation`.
+- A cancellation without a result needs a sole matching native start for
+  the first and current session, a zombie flag, cancellation timestamp,
+  later `zombie_cancelled` audit and fresh PID absence. Ordinary cancellation
+  alone cannot establish exit.
+
+Terminal status or settlement alone never suffices. Other unresolved
+preparations, unknown states and failed reads refuse cleanup.
 
 Sequential visits must agree with the native task's owner and session.
 Queued visits without a session can wait on a pending task. A running visit
-requires an executing task or an engine-2 job wait parked without a PID.
+requires an executing task or an engine-2 job wait meeting the parked PID rule.
 Waiting or inconsistent visits refuse cleanup until resolved. Held and
 terminal visits do not independently establish activity. The native task,
 preparation and job checks still apply.
@@ -820,8 +852,11 @@ matching `unknown` JSON and no hits, regardless of exit code. Each needs
 the same owner proof as a clear scan. Reject missing or
 mismatched receipts. Check owner activity on each pass and again immediately
 before Git removal or cache isolation. Check once more with cache descriptors
-held before recursive deletion. Restore and verify on refusal, halting on any
-restoration anomaly. The snapshot cannot exclude later openers. New task
+held before recursive deletion. On a late denial or evidence failure, restore
+and verify the cache first. Unproven restoration halts as an isolation anomaly.
+A captured busy or unknown response then refuses the row. Failed capture or
+publication emits `evidence_failure` and halts with exit 3 before another
+admission, even without a capture file. The snapshot cannot exclude later openers. New task
 sessions create their own worktrees and never reuse terminal-task ones.
 External processes remain a residual risk. Root-terminal and nightly cleanup
 retain their separate rules.

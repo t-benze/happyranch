@@ -1,8 +1,10 @@
 """Read-only owner snapshot for a live cleanup task. No admission reservation."""
 from __future__ import annotations
 
+import json
 from typing import TYPE_CHECKING
 
+from runtime.daemon.zombie_reaper import _pid_is_dead
 from runtime.infrastructure.session_deadline import SessionDeadlineUnavailable, read_session_deadline
 from runtime.infrastructure.task_pause_controls import decode_journal
 from runtime.models import (
@@ -19,12 +21,116 @@ def _identifier(value: object) -> str:
     return value
 
 
-def _persisted_task_sessions(org: OrgState, task_id: str, agent: str, session_id: str) -> set[tuple[str, str]]:
+def _exited(pid: object) -> bool:
+    # No durable birth identity here. An occupied (even recycled) PID, EPERM
+    # or any other inconclusive probe must refuse. Signal 0 only checks existence.
+    return type(pid) is int and pid > 0 and _pid_is_dead(pid)
+
+
+def _result_id(org: OrgState, tid: str, agent: str, sid: str) -> int | None:
+    rows = org.db.execute(
+        "SELECT id, status FROM task_results WHERE task_id=? AND agent=? AND session_id=? LIMIT 2",
+        (tid, agent, _identifier(sid)),
+    ).fetchall()
+    if not rows:
+        return None
+    if len(rows) != 1 or rows[0]["status"] not in ("completed", "blocked"):
+        raise ValueError("ambiguous producer result")
+    return rows[0]["id"]
+
+
+def _returned(org: OrgState, entry: dict) -> bool:
+    # The orchestrator records returned only after _run_agent_impl returns.
+    # A newer SID's PID cannot establish exit of this earlier executor.
+    matches = []
+    for row in org.db.execute(
+        "SELECT agent, payload FROM audit_log WHERE task_id=? AND action='memory_runtime_terminal'",
+        (entry["task_id"],),
+    ).fetchall():
+        record = json.loads(row["payload"])
+        if record["session_id"] == entry["session_id"]:
+            matches.append(row["agent"] == entry["agent"]
+                           and all(record[k] == entry[k] for k in ("org", "task_id", "agent"))
+                           and record["binding_known"] is True and record["outcome"] == "returned"
+                           and type(record["launched_callbacks"]) is int and record["launched_callbacks"] == 1
+                           and type(record["returncode"]) is int)
+    return matches == [True]
+
+
+def _launch_boundary(org: OrgState, entry: dict, kind: str) -> bool:
+    rows = org.db.execute(
+        "SELECT id, agent, payload FROM audit_log WHERE task_id=? AND action='task_native_launch_boundary' "
+        "LIMIT 2", (entry["task_id"],),
+    ).fetchall()
+    if len(rows) != 1 or rows[0]["agent"] != entry["agent"]:
+        return False
+    boundary = json.loads(rows[0]["payload"])
+    if (boundary["invocation_id"] != entry["id"] or boundary["session_id"] != entry["session_id"]
+            or boundary["kind"] != kind or type(boundary["count"]) is not int):
+        return False
+    if kind == "refused":
+        return boundary["disposition"] == "unclosed_preparation" and boundary["count"] == 1
+    return boundary["count"] == 0 and org.db.execute(
+        "SELECT 1 FROM audit_log WHERE task_id=? AND agent=? AND action='zombie_cancelled' AND id>? LIMIT 1",
+        (entry["task_id"], entry["agent"], rows[0]["id"]),
+    ).fetchone() is not None
+
+
+def _closed_producer(org: OrgState, entry: dict) -> bool:
+    """Prove ordinary producer exit only. Never settle Pause or infer tree cleanup."""
+    if (entry["owner"] != "ordinary" or entry["phase"] != "unknown"
+            or entry["started_at"] is not None or entry["captured_generation"] is not None
+            or entry["retry"].get("ordinal", 0) != 0):
+        return False
+    identity = entry["owner_identity"]
+    if identity and not (set(identity) == {"trigger", "triggering_job_id"} and (
+            (identity["trigger"] == "block_submit" and identity["triggering_job_id"] is None)
+            or (identity["trigger"] == "job_terminal" and identity["triggering_job_id"]))):
+        return False
+    tid, agent, sid = entry["task_id"], entry["agent"], entry["session_id"]
+    prior = entry["fingerprint"]
+    task = org.db.execute(
+        "SELECT status, current_session_id, executor_pid, orchestration_step_count, "
+        "zombie_flagged_at, cancelled_at FROM tasks WHERE id=? AND assigned_agent=? "
+        "AND parent_task_id IS ? AND block_kind IS NULL AND status IN ('completed','failed','cancelled','superseded')",
+        (tid, agent, prior["parent"]),
+    ).fetchone()
+    if (task is None or prior["agent"] != agent or type(task["orchestration_step_count"]) is not int
+            or prior["status"] not in (TaskStatus.PENDING, TaskStatus.IN_PROGRESS)):
+        return False
+    current, pid = task["current_session_id"], task["executor_pid"]
+    steps = task["orchestration_step_count"] - prior["count"]
+    settled = entry["context"].get("producer_settled") is True
+    result = _result_id(org, tid, agent, sid)
+    if current is None:
+        # Native admission refused before binding. No missing-PID inference.
+        return (settled and task["status"] == TaskStatus.FAILED and prior["status"] == TaskStatus.PENDING
+                and prior["session_id"] is None and pid is None and result is None and steps == prior["count"] == 0
+                and _launch_boundary(org, entry, "refused"))
+    if not _exited(pid):
+        return False
+    if current != sid:
+        later = _result_id(org, tid, agent, current)
+        return (settled and steps >= 2 and result is not None and later is not None
+                and result < later and _returned(org, entry))
+    if steps != 1:
+        return False
+    if result is not None:
+        return True
+    if task["status"] == TaskStatus.FAILED:
+        return settled and _returned(org, entry)
+    return (task["status"] == TaskStatus.CANCELLED and prior["count"] == 0 and task["zombie_flagged_at"] is not None
+            and task["cancelled_at"] is not None and _launch_boundary(org, entry, "started"))
+
+
+def _persisted_task_sessions(org: OrgState, task_id: str, agent: str, session_id: str) -> tuple[
+        set[tuple[str, str]], set[tuple[str, str, str]]]:
     """Reconcile durable owners in the caller's snapshot, even after registry loss."""
     db = org.db
     sessions: set[tuple[str, str]] = set()
+    closed: set[tuple[str, str, str]] = set()
     for row in db.execute(
-        "SELECT id, status, block_kind, executor_pid FROM tasks WHERE assigned_agent=? AND id IS NOT ? "
+        "SELECT id, status, block_kind, executor_pid, current_session_id FROM tasks WHERE assigned_agent=? AND id IS NOT ? "
         "AND (status IS NULL OR status NOT IN ('completed','failed','cancelled','superseded'))",
         (agent, task_id),
     ).fetchall():
@@ -35,13 +141,15 @@ def _persisted_task_sessions(org: OrgState, task_id: str, agent: str, session_id
             # A missing PID (including before publication) cannot prove closure.
             sessions.add(("task", tid))
             continue
-        if row["executor_pid"] is not None:
-            raise ValueError("unexpected executor on inactive task")
         if status == TaskStatus.IN_PROGRESS:
             if block not in (BlockKind.DELEGATED, BlockKind.BLOCKED_ON_JOB):
                 raise ValueError("unknown task block")
         elif status not in (TaskStatus.PENDING, TaskStatus.ESCALATED) or block is not None:
             raise ValueError("inconsistent parked task")
+        if row["executor_pid"] is not None and (
+                status == TaskStatus.PENDING or not _exited(row["executor_pid"])
+                or _result_id(org, tid, agent, row["current_session_id"]) is None):
+            raise ValueError("unresolved parked executor")
 
     # A running visit normally has an executing native task. Engine 2 keeps
     # the visit running across a closed native job wait (sequential_jobs.outer_wait).
@@ -76,15 +184,21 @@ def _persisted_task_sessions(org: OrgState, task_id: str, agent: str, session_id
             if (entry["task_id"], entry["session_id"]) == (task_id, session_id):
                 continue
             if entry["phase"] == "unknown" or entry["context"].get("execution_unknown"):
-                raise ValueError("unresolved task preparation")
+                if not _closed_producer(org, entry):
+                    raise ValueError("unresolved task preparation")
+                closed.add((entry["id"], entry["task_id"], entry["session_id"]))
+                continue
             sessions.add(("task", entry["task_id"]))
-    return sessions
+    return sessions, closed
 
 
 def _blockers(org: OrgState, task_id: str, agent: str, session_id: str) -> tuple[list[dict], list[str]]:
     """Caller holds the binding lease and coherent DB read (including the org RLock)."""
     db, tracker = org.db, org.sessions
-    sessions = _persisted_task_sessions(org, task_id, agent, session_id)
+    sessions, closed = _persisted_task_sessions(org, task_id, agent, session_id)
+    for owner_id, tid, _ in closed:
+        if owner_id in db._task_pause_store._live or db._task_pause_store.live_for_task(tid):
+            raise ValueError("preparation still owned")
     jobs: set[str] = set()
     caller = (task_id, agent, session_id)
     active = tracker.iter_active()
@@ -104,6 +218,10 @@ def _blockers(org: OrgState, task_id: str, agent: str, session_id: str) -> tuple
         if _identifier(row["agent_id"]) != agent:
             continue
         identity = (_identifier(row["task_id"]), _identifier(row["session_id"]))
+        # release_task can retain descendant uncertainty after actual return.
+        if (row["owner_live"] is False and row["cleanup_failed"] is False
+                and (row["owner_id"], *identity) in closed):
+            continue
         if row["owner_live"] is not True or row["cleanup_failed"] is not False:
             raise ValueError("unsettled task preparation")
         if identity != (task_id, session_id):
