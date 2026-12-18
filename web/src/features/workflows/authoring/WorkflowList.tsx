@@ -78,7 +78,9 @@ function Row({ w, slug, pending, retiring, shownClaim }: { w: AuthorSummary; slu
   // While a Delete from this browser is unconfirmed the editor can't open, so Edit is not offered.
   const editable = w.actions.includes('edit') && !unconfirmed;
   // The whole row opens the workflow: the title link is stretched over the row (no row onClick, so
-  // clicks in the portaled dialog never navigate) and the real inner controls sit above it.
+  // clicks in the portaled dialog never navigate) and the real inner controls sit above it. Only the
+  // controls are raised, so the gap between them still opens the row; Delete gets its own raised box
+  // because a disabled button ignores pointer events and must not fall through to the row link.
   return <li className="border-border-default bg-surface-raised hover:border-border-strong hover:bg-surface-hover has-[[data-row-link]:focus-visible]:ring-ring relative flex items-center gap-3.5 rounded-lg border px-4 py-3.5 transition-colors has-[[data-row-link]:focus-visible]:ring-2">
     <div className="flex min-w-0 flex-1 flex-col gap-y-0.5">
       <div className="flex flex-wrap items-center gap-x-2.5"><h2 className="font-display m-0 min-w-0 text-lg font-medium wrap-anywhere"><Link data-row-link className="text-text-primary outline-none after:absolute after:inset-0 after:rounded-lg hover:underline" to={detailPath(slug, w.definition_id)}>{name}</Link></h2>
@@ -88,15 +90,15 @@ function Row({ w, slug, pending, retiring, shownClaim }: { w: AuthorSummary; slu
       <div className="text-text-secondary text-caption">
         {t('wfa.nodeCount', { count: w.node_count })} · {t(summaryOf(w.node_count, w.path_count) === 'several' ? 'wfa.severalPaths' : 'wfa.onePath')}
       </div>
-      <CreatedBy w={w} slug={slug} />
+      <CreatedBy w={w} slug={slug} nameTo={detailPath(slug, w.definition_id)} />
       <div className="text-text-primary truncate text-body-sm"><span className="sr-only">{t('wfa.nodesSr')} </span>
         {shown.map((n, i) => <span key={i}>{i > 0 && <span aria-hidden="true" className="text-text-muted mx-1.5">·</span>}{n}</span>)}
         {names.length > 4 && <span className="text-text-secondary font-semibold"> {t('wfa.more', { count: names.length - 4 })}</span>}
       </div>
     </div>
-    {(editable || retirable) && <div className="relative z-10 flex gap-0.5">
-      {editable && <Button asChild variant="ghost" size="icon"><Link to={`${detailPath(slug, w.definition_id)}/edit`} aria-label={t('wfa.editNamed', { name })}><Pencil aria-hidden="true" /></Link></Button>}
-      {retirable && <RetireButton flow={retire} preset={w.origin === 'release'} name={name} icon claim={shownClaim} />}
+    {(editable || retirable) && <div className="flex gap-0.5">
+      {editable && <Button asChild variant="ghost" size="icon" className="relative z-10"><Link to={`${detailPath(slug, w.definition_id)}/edit`} aria-label={t('wfa.editNamed', { name })}><Pencil aria-hidden="true" /></Link></Button>}
+      {retirable && <span className="relative z-10 flex"><RetireButton flow={retire} preset={w.origin === 'release'} name={name} icon claim={shownClaim} /></span>}
     </div>}
     {retirable && <RetireDialog flow={retire} preset={w.origin === 'release'} name={name} slug={slug} />}
   </li>;
