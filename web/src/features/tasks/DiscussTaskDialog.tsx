@@ -56,13 +56,12 @@ import {
   clearRefusedDiscussionDraft,
   activeForm,
   markInFlight,
-  newDraftId,
   newRequestKey,
   noteDiscussionWinner,
   readRefusedDiscussionDraft,
   usePendingDiscussions,
   writePendingDiscussion,
-  writeRefusedDiscussionDraft,
+  convertRefusedDiscussion,
   type DiscussionFormDraft,
   type DiscussionScope,
   type PendingDiscussionSend,
@@ -492,16 +491,19 @@ export function DiscussTaskDialog({ task, onClose, onCommitted, editing, draft, 
     } catch (err) {
       if (!onTarget()) return;
       if (isDefinitiveRefusal(err)) {
-        clearPendingDiscussion(sent);
-        // The unsent form survives reload as a draft (never as a command),
-        // under a new draft ID: no existing or earlier-cleared key is reused.
         if (keepsRefusedDraft(err)) {
-          const keptId = newDraftId();
-          if (writeRefusedDiscussionDraft({ id: keptId, scope, form: sent.form, savedAt: Date.now(), code: errorCode(err) }) && aliveRef.current) {
+          // The unsent form survives reload as a draft (never as a command)
+          // only by consuming this send's still-present, unresolved command.
+          // If another tab already removed or resolved it, nothing durable is
+          // written: this open composer keeps the text in memory only.
+          const { draft } = convertRefusedDiscussion(sent, errorCode(err));
+          if (draft && aliveRef.current) {
             // That draft is now this composer's draft and source: if the fresh
             // preview below rejects the same body as sensitive, it is removed again.
-            setSource({ kind: 'draft', id: keptId, form: sent.form });
+            setSource({ kind: 'draft', id: draft.id, form: draft.form });
           }
+        } else {
+          clearPendingDiscussion(sent);
         }
         if (errorCode(err) === 'already_linked') {
           const detail = errorDetail(err);

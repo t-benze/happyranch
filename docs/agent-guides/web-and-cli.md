@@ -6123,26 +6123,38 @@ defines the disclosure and delivery rules.
   re-reads the key at that moment and acts only while the stored value still
   has the identity and version/body the tab expects; otherwise it leaves the
   key as it is. So a tab acting on an older in-memory copy keeps another
-  tab's newer record, and a late result (such as a delayed `absent` receipt)
-  only marks a still-present record and never recreates one removed in any
-  tab. This holds between tabs running this build; a tab still running an
-  earlier build until it reloads uses its own unconditional writes. Stored
+  tab's newer record. A late result acts only on a still-present record: a
+  delayed `absent` receipt only marks it undelivered, and a delayed refusal
+  turns it into a draft only by consuming it (below); neither recreates a
+  record removed in any tab. A new key is created only by an explicit action
+  in an open composer (a send) or by a transition that consumes a matching
+  stored record (refusal to draft, `v1` draft migration). This holds only
+  between tabs running this build: a tab still running an earlier build until
+  it reloads uses its own unconditional writes, which this build cannot
+  detect or undo. Stored
   records and drafts keep only
   the active destination's fields (subject and agents for a new thread, the
   thread ID for an existing one); text typed for the other destination is
   never persisted. Records that still hold the other destination's text
   (written by an earlier build, including one still open in another tab) are
-  rewritten in place with only the active fields when the current target and
-  org's records are first read and whenever another tab writes one (the
-  `storage` event); the key, command, `savedAt` and undelivered state are
+  rewritten in place with only the active fields each time a view listing
+  the current target and org's records mounts and, while such a view stays
+  mounted, whenever another tab writes one (the `storage` event); the key, command, `savedAt` and undelivered state are
   kept, and a removed record is never written back. A definitive refusal (a 4xx other
-  than 408 or 499, or a coded 503) clears only that record, keeps the text and
-  shows the reason. `preview_changed` and `already_linked` require a fresh
+  than 408 or 499, or a coded 503) removes only that record, only while it is
+  still this exact command, and shows the reason; an open composer keeps the
+  text. `preview_changed` and `already_linked` require a fresh
   preview. A 403, or a 409 after a valid preview (including `already_linked`),
   also keeps the unsent form as a separate refused-send draft
   (`happyranch.taskDiscussionDraft.v2`, keyed by target, org, step and a
-  random local draft ID). Each refused send writes a new draft ID, never an
-  existing or earlier-removed key. A composer's send or **Discard** removes
+  random local draft ID). That draft is written only by consuming this
+  send's stored command while it is still present, unchanged and not yet
+  marked undelivered: the command is removed and its active form stored under
+  a new draft ID in one step, never an existing or earlier-removed key. If
+  another tab already removed the command (**Discard**, sensitive removal)
+  nothing durable is written; if another tab already marked it undelivered,
+  that record is kept as it is. Either way the text stays only in the
+  composer, if it is still open. A composer's send or **Discard** removes
   only its own draft, and only while the stored copy is still the version
   that composer knows; a different version saved by another tab is kept. It holds no preview digest, request key or command,
   so it is never replayed or resolved. An `org_secret_content_refused`
@@ -6158,8 +6170,13 @@ defines the disclosure and delivery rules.
   removed, only while its stored copy still has that previewed identity and
   body (a newer, different version saved meanwhile is kept), and the text
   stays only in the open dialog. Older `v1` drafts (one per step) are migrated
-  on first read, and any written later by another tab on arrival: each gets
-  its own draft ID and only its active destination's fields. After a
+  each time a view listing the current target and org's drafts mounts
+  (including re-entering the Tasks pages) and, while such a view is mounted, when
+  another tab writes one. A `v1` draft written while no such view is mounted
+  stays as written until the next mount (it is listed with its active fields
+  only). Migration first consumes the still-present `v1` entry, and only that
+  consumed value becomes a new draft with its own ID and only its active
+  destination's fields. After a
   reload, task detail lists every draft with **Edit and send** (only while
   the current task read shows the tree unlinked), **Copy text** and
   **Discard**, and the Tasks page counts each one with the saved drafts.

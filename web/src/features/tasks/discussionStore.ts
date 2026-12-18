@@ -236,8 +236,9 @@ function markPendingUndelivered(expected: PendingDiscussionSend): boolean {
 // Refused-send drafts (PRD acceptance: "Failure retains text" after reload)
 //
 // When the daemon definitively refuses a send after a valid preview (403, or
-// 409 such as already_linked or preview_changed), its command record is
-// removed as before, and the unsent form is kept here. Every draft has its own
+// 409 such as already_linked or preview_changed), its still-present command
+// record is consumed and its unsent form kept here (convertRefusedDiscussion).
+// Every draft has its own
 // local identity (target + org + step + random draft ID), so tabs and
 // composers never overwrite or delete each other's drafts: a composer only
 // replaces or discards the one draft it restored or wrote. A draft is never
@@ -263,14 +264,15 @@ const DRAFT_PREFIX = 'happyranch.taskDiscussionDraft.v2';
 /**
  * Before drafts had their own identity, one draft per step was kept under
  * `v1:<target>:<org>:<step>` with the whole form. Such entries are migrated
- * once per target + org: each gets a new draft ID and keeps only its active
- * destination's fields, and the v1 entry is removed.
+ * on every mount of the drafts view (and on arrival while it is mounted): each
+ * v1 entry is consumed and becomes a draft with a new draft ID and only its
+ * active destination's fields.
  */
 const LEGACY_DRAFT_PREFIX = 'happyranch.taskDiscussionDraft.v1';
 const draftOrgPrefix = (target: string, slug: string) => `${DRAFT_PREFIX}:${enc(target)}:${enc(slug)}:`;
 const draftKey = (s: DiscussionScope, id: string) => `${draftOrgPrefix(s.target, s.slug)}${enc(s.taskId)}:${enc(id)}`;
 
-export const newDraftId = (): string => crypto.randomUUID();
+const newDraftId = (): string => crypto.randomUUID();
 
 function parseDraft(raw: string | null, target: string, slug: string): RefusedDiscussionDraft | null {
   if (!raw) return null;
@@ -285,23 +287,26 @@ function parseDraft(raw: string | null, target: string, slug: string): RefusedDi
 }
 
 /**
- * Moves one v1 draft to its own identity (active fields only), only while the
- * v1 entry is still exactly the value read: a v1 entry another tab already
- * moved or discarded is never moved again.
+ * Moves one v1 draft to its own identity (active fields only) as a
+ * conditional transition: the v1 entry is consumed first (only while it is
+ * still present), and only the consumed value yields the new draft. A v1 entry
+ * another tab already moved or discarded is never moved again, and nothing is
+ * created for it. If storage refuses the new copy, exactly the consumed v1
+ * entry is put back (only while its key is still absent), so nothing is lost.
  */
 function migrateLegacyDraftKey(key: string, target: string, slug: string): void {
-  const store = storage();
-  if (!store) return;
-  const raw = store.getItem(key);
-  if (raw === null) return;
-  const value = parseDraft(raw, target, slug);
+  let raw: string | null = null;
+  const applied = tryMutate(key, (current) => {
+    if (current === null) return KEEP;
+    raw = current;
+    return { kind: 'remove' };
+  });
+  const consumed = raw as string | null;
+  if (applied !== 'remove' || consumed === null) return;
+  const value = parseDraft(consumed, target, slug);
+  if (!value) return;
   const id = newDraftId();
-  const moved = value ? JSON.stringify({ ...value, id }) : null;
-  if (value && moved && tryMutate(draftKey(value.scope, id), createOnly(moved)) !== 'set') return;
-  if (tryMutate(key, (current) => (current === raw ? { kind: 'remove' } : KEEP)) !== 'remove' && value && moved) {
-    // The v1 entry changed meanwhile: withdraw exactly the copy written above.
-    tryMutate(draftKey(value.scope, id), (current) => (current === moved ? { kind: 'remove' } : KEEP));
-  }
+  if (tryMutate(draftKey(value.scope, id), createOnly(JSON.stringify({ ...value, id }))) !== 'set') tryMutate(key, createOnly(consumed));
 }
 
 const legacyDraftOrgPrefix = (target: string, slug: string) => `${LEGACY_DRAFT_PREFIX}:${enc(target)}:${enc(slug)}:`;
@@ -345,12 +350,31 @@ export function readRefusedDiscussionDraft(scope: DiscussionScope, id: string): 
 const storageKeyOf = (scope: DiscussionScope, id: string) => (id.startsWith('legacy:') ? id.slice('legacy:'.length) : draftKey(scope, id));
 
 /**
- * Stores a new draft under its own new identity. Never replaces or recreates
- * an existing key: a refused send always gets a fresh draft ID. False when
- * nothing was stored (the open dialog still shows the text).
+ * A definitive refusal of this send turns its stored command into a refused
+ * draft, as one conditional transition (THR-441 round 5). The command is
+ * consumed only while its stored record is still this exact command and still
+ * unresolved: not removed (Discard, sensitive removal, an earlier resolution),
+ * not replaced, and not already marked undelivered by another tab's receipt
+ * lookup (that tab's recovery state is kept as it is). Only a consumed record
+ * yields a draft: its own stored active form, under a new draft ID (create-only).
+ * Otherwise nothing durable is written; an open composer keeps the text in
+ * memory only. `draft` is null when nothing was consumed or storage refused
+ * the draft.
  */
-export function writeRefusedDiscussionDraft(draft: RefusedDiscussionDraft): boolean {
-  return tryMutate(storageKeyOf(draft.scope, draft.id), createOnly(JSON.stringify({ ...draft, form: activeForm(draft.form) }))) === 'set';
+export function convertRefusedDiscussion(expected: PendingDiscussionSend, code: string | null): { consumed: boolean; draft: RefusedDiscussionDraft | null } {
+  let consumed: PendingDiscussionSend | null = null;
+  const applied = tryMutate(keyFor(expected.scope, expected.command.request_key), (current) => {
+    if (!isSameCommand(current, expected)) return KEEP;
+    const value = parse(current, expected.scope.target, expected.scope.slug);
+    if (!value || value.undelivered === true) return KEEP;
+    consumed = value;
+    return { kind: 'remove' };
+  });
+  const record = consumed as PendingDiscussionSend | null;
+  if (applied !== 'remove' || !record) return { consumed: false, draft: null };
+  const draft: RefusedDiscussionDraft = { id: newDraftId(), scope: record.scope, form: activeForm(record.form), savedAt: Date.now(), code };
+  const stored = tryMutate(draftKey(draft.scope, draft.id), createOnly(JSON.stringify(draft))) === 'set';
+  return { consumed: true, draft: stored ? draft : null };
 }
 
 /** The stored draft under this key still has exactly this active form. */
@@ -368,20 +392,17 @@ export function clearRefusedDiscussionDraft(expected: Pick<RefusedDiscussionDraf
   tryMutate(storageKeyOf(expected.scope, expected.id), (current) => (isSameDraft(current, expected) ? { kind: 'remove' } : KEEP));
 }
 
-const migrated = new Set<string>();
-
 /**
  * Live refused drafts for a target + org (+ optional step); none without a
- * target. The first use per target + org migrates any v1 drafts.
+ * target. Every mount (and every re-entry after the hook was unmounted)
+ * rescans and migrates any v1 drafts: a v1 entry an older build wrote while
+ * no listener was mounted is moved on the next mount. Migration is
+ * conditional per key, so repeated or concurrent scans never move one twice.
  */
 export function useRefusedDiscussionDrafts(target: string | null, slug: string, taskId?: string): RefusedDiscussionDraft[] {
   useEffect(() => {
     if (!target) return;
-    const key = `${enc(target)}:${enc(slug)}`;
-    if (!migrated.has(key)) {
-      migrated.add(key);
-      migrateLegacyDrafts(target, slug);
-    }
+    migrateLegacyDrafts(target, slug);
     // A v1 draft written later by an older build in another tab is moved on arrival.
     const legacy = legacyDraftOrgPrefix(target, slug);
     const onStorage = (event: StorageEvent) => {
