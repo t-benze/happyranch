@@ -417,8 +417,19 @@ const kbAudit = ['kb_published', 'kb_updated'].map((action, i) => ({
   payload: { v: 1, source: 'agent', actor_id: 'worker', slug: 'oak', revision_sha256: 'a'.repeat(64),
     ...(i ? { before_sha256: 'b'.repeat(64) } : { author_id: 'worker', requested_slug: 'oak', dream_id: null, candidate_id: null }) },
 }));
+const archiveId = 'c'.repeat(64);
+const cleanupRun = 'd'.repeat(64);
 const importRun = 'e'.repeat(64);
 kbAudit.unshift(
+  { id: 10, task_id: 'kb:oak', agent: 'manager', action: 'kb_restored', timestamp: iso(10000),
+    payload: { v: 1, actor_id: 'manager', slug: 'oak', archive_id: archiveId, reverses_audit_id: 8,
+      revision_sha256: 'a'.repeat(64) } },
+  { id: 9, task_id: 'kb:~cleanup', agent: 'manager', action: 'kb_cleanup_completed', timestamp: iso(20000),
+    payload: { v: 1, actor_id: 'manager', run_id: cleanupRun, plan_digest: cleanupRun, confirmation_ref: null,
+      counts: { scanned: 2, protected: 0, flagged: 0, retired: 1, skipped: 0, remaining: 0 } } },
+  { id: 8, task_id: 'kb:oak', agent: 'manager', action: 'kb_retired', timestamp: iso(30000),
+    payload: { v: 1, actor_id: 'manager', slug: 'oak', archive_id: archiveId, run_id: cleanupRun,
+      before_sha256: 'a'.repeat(64), reason: 'duplicate', survivor_slug: 'oak-2' } },
   { id: 7, task_id: 'kb:~import', agent: 'manager', action: 'kb_import_completed', timestamp: iso(40000),
     payload: { v: 1, actor_id: 'manager', run_id: importRun, plan_digest: importRun, confirmation_ref: null,
       counts: { scanned: 2, protected: 0, flagged: 0, publish: 1, blocked: 0, collisions: 1 } } },
@@ -642,7 +653,15 @@ function startServer(root) {
             response.end(JSON.stringify({ detail: 'Raw diagnostic' })); return;
           }
           if (p.includes('/usage/') && mode === 'stale') USAGE_REFRESH_FAILED.add(p + url.search + ref.search);
+          if (p === `/api/v1/orgs/${ORG}/kb/old-rule`) {
+            response.writeHead(410, { 'content-type': 'application/json' });
+            response.end(JSON.stringify({ detail: { code: 'kb_entry_retired', survivor_slug: 'oak-2', archive_id: 'archive-1' } }));
+            return;
+          }
           let payload = api(p, url.search);
+          if (ref.searchParams.has('retiredHistory') && p === `/api/v1/orgs/${ORG}/dreams/DREAM-0011`) {
+            payload = { ...DREAM_DETAIL, kb_candidates: [{ ...DREAM_DETAIL.kb_candidates[1], promoted_kb_slug: 'old-rule' }] };
+          }
           if (ref.searchParams.has('legacyHistory') && p === `/api/v1/orgs/${ORG}/dreams/DREAM-0011`) {
             payload = { ...DREAM_DETAIL, kb_candidates: ['oak\n', 'search', 'stats'].map((slug, i) => ({
               ...DREAM_DETAIL.kb_candidates[1], id: 20 + i, slug, promoted_kb_slug: slug, title: `Legacy ${slug}`,
@@ -796,6 +815,24 @@ const VIEW_ROUTES = [
     ],
   },
   {
+    id: 'retiredKnowledgeLink', route: 'retired KB', path: `/orgs/${ORG}/kb/old-rule`,
+    ready: locale => `${bodyHas(tr(locale, 'kb.retired'))} || ${bodyHas(tr(locale, 'kb.entryError'))}`,
+    keys: ['kb.retired', ['kb.survivor', { slug: 'oak-2' }]], verbatim: ['old-rule'],
+    checks: () => [['survivor link', `document.querySelector('[role="dialog"] a')?.pathname`, `/orgs/${ORG}/kb/oak-2`]],
+  },
+  {
+    id: 'retiredKnowledgeLink-dream', route: 'Dreams → retired KB', path: `/orgs/${ORG}/dreams?retiredHistory=1`,
+    ready: () => bodyHas('DREAM-0011'),
+    prep: async (page, h) => {
+      await h.clickSrc(page, DREAM_CARD('DREAM-0011'));
+      const link = `document.querySelector('[role="dialog"] a[href$="/kb/old-rule"]')`;
+      await h.waitTrue(page, `Boolean(${link})`, 'retired history link');
+      await h.clickSrc(page, link);
+      await h.waitTrue(page, `Boolean(document.querySelector('[role="dialog"] a[href$="/kb/oak-2"]') || document.querySelector('[role="dialog"] .text-feedback-danger'))`, 'retired detail');
+    },
+    keys: ['kb.retired', ['kb.survivor', { slug: 'oak-2' }]], verbatim: ['old-rule'],
+  },
+  {
     id: 'kb-detail', route: 'kb detail', path: `/orgs/${ORG}/kb/raw-knowledge`, ready: () => bodyHas(W4D_KB.body),
     keys: ['kb.pageTitle', 'kb.sourceTaskLabel', ['kb.authoredBy', { agent: 'Raw_Agent' }]],
     verbatim: [W4D_KB.title, W4D_KB.body, 'Raw_Agent', 'TASK-0042'],
@@ -828,19 +865,19 @@ const VIEW_ROUTES = [
     id: single ? 'kbScopeFilters-action' : 'kbScopeFilters', route: 'audit',
     path: `/orgs/${ORG}/audit?task_id=kb%3Aoak${single ? '&action=kb_published' : ''}`,
     ready: () => bodyHas('worker'), verbatim: ['kb:oak'],
-    keys: ['kb_published', ...(single ? [] : ['kb_updated'])].map(action =>
-      [`audit.n.${action}`, { agent: 'worker', target: 'kb:oak' }]),
+    keys: ['kb_published', ...(single ? [] : ['kb_updated', 'kb_retired', 'kb_restored'])].map(action =>
+      [`audit.n.${action}`, { agent: action.startsWith('kb_re') ? 'manager' : 'worker', target: 'kb:oak' }]),
     checks: () => [
-      ['one row per action', `document.body.textContent.split('kb:oak').length - 1`, single ? 1 : 2],
+      ['one row per action', `document.body.textContent.split('kb:oak').length - 1`, single ? 1 : 4],
       ['no task or thread links', `![...document.querySelectorAll('a')].some(a => a.textContent.includes('kb:oak'))`, true],
     ],
   })),
-  {
-    id: 'kbScopeFilters-import', route: 'audit',
-    path: `/orgs/${ORG}/audit?task_id=kb%3A~import`,
+  ...['cleanup', 'import'].map(kind => ({
+    id: `kbScopeFilters-${kind}`, route: 'audit',
+    path: `/orgs/${ORG}/audit?task_id=kb%3A~${kind}`,
     ready: () => bodyHas('manager'), verbatim: [],
-    keys: [['audit.n.kb_import_completed', { agent: 'manager' }]],
-  },
+    keys: [[`audit.n.kb_${kind}_completed`, { agent: 'manager' }]],
+  })),
   {
     id: 'health', route: 'health', path: `/orgs/${ORG}/health`,
     // THR-376 r2 H1 renders the HTTP method as a badge beside the verbatim route template.
@@ -1116,6 +1153,14 @@ const SWITCH_ROUTES = [
     shot: 'zh-usage-cohort-compare-switch-1440',
   },
   {
+    id: 'kb-retired-link', path: `/orgs/${ORG}/kb/old-rule`,
+    open: async (page, h) => h.waitTrue(page, bodyHas(tr('en', 'kb.retired')), 'retired KB entry'),
+    control: `document.querySelector('[role="dialog"] a[href$="/kb/oak-2"]')`,
+    container: `CONTROL.closest('[role="dialog"]')`,
+    copy: locale => [tr(locale, 'kb.retired'), tr(locale, 'kb.survivor', { slug: 'oak-2' })],
+    shot: 'zh-kb-retired-switch-1440',
+  },
+  {
     id: 'dream-published-link', path: `/orgs/${ORG}/dreams`,
     open: async (page, h) => {
       await h.waitTrue(page, bodyHas('DREAM-0011'), 'feed');
@@ -1279,9 +1324,9 @@ const EMPTY_ZONE_SWITCH = {
   shot: 'zh-usage-empty-zone-switch-1440',
 };
 const ACTIVE_VIEWS = selectedSlice === 'kb-publication'
-  ? VIEW_ROUTES.filter(r => /^(knowledgeWithoutQueue|dreamHistoryPublishedLinks|kbScopeFilters|kb-|dreams)/.test(r.id)) : ['work-hours-reachability', 'locale-activation', 'header-language', 'assistant-retirement', 'feature-flags', 'workflow-setup', 'task-attr-list', 'task-attr-definitions', 'agents-create', 'host-cleanup', 'health-trends'].includes(selectedSlice) ? [] : selectedSlice === 'usage-fallback' ? [EMPTY_ZONE_VIEW] : selectedSlice === 'skill-references' ? VIEW_ROUTES.filter(row => row.id === 'skills-custom-detail') : selectedSlice === 'all' ? VIEW_ROUTES : VIEW_ROUTES.filter(row => selectedSlice === 'usage' ? row.id.startsWith('usage-') : row.id.startsWith('kb-') || row.id === 'knowledgeWithoutQueue');
+  ? VIEW_ROUTES.filter(r => /^(retiredKnowledgeLink|knowledgeWithoutQueue|dreamHistoryPublishedLinks|kbScopeFilters|kb-|dreams)/.test(r.id)) : ['work-hours-reachability', 'locale-activation', 'header-language', 'assistant-retirement', 'feature-flags', 'workflow-setup', 'task-attr-list', 'task-attr-definitions', 'agents-create', 'host-cleanup', 'health-trends'].includes(selectedSlice) ? [] : selectedSlice === 'usage-fallback' ? [EMPTY_ZONE_VIEW] : selectedSlice === 'skill-references' ? VIEW_ROUTES.filter(row => row.id === 'skills-custom-detail') : selectedSlice === 'all' ? VIEW_ROUTES : VIEW_ROUTES.filter(row => selectedSlice === 'usage' ? row.id.startsWith('usage-') : row.id.startsWith('kb-') || row.id === 'knowledgeWithoutQueue');
 const ACTIVE_SWITCHES = selectedSlice === 'kb-publication'
-  ? SWITCH_ROUTES.filter(r => /^(dream-published-link|kb-compose-draft)/.test(r.id)) : ['work-hours-reachability', 'locale-activation', 'header-language', 'assistant-retirement', 'feature-flags', 'workflow-setup', 'task-attr-list', 'task-attr-definitions', 'agents-create', 'host-cleanup', 'health-trends'].includes(selectedSlice) ? [] : selectedSlice === 'usage-fallback' ? [EMPTY_ZONE_SWITCH] : selectedSlice === 'skill-references' ? SWITCH_ROUTES.filter(row => row.id.startsWith('skills-reference-draft-')) : selectedSlice === 'all' ? SWITCH_ROUTES : SWITCH_ROUTES.filter(row => selectedSlice === 'usage' && row.id.startsWith('usage-'));
+  ? SWITCH_ROUTES.filter(r => /^(kb-retired-link|dream-published-link|kb-compose-draft)/.test(r.id)) : ['work-hours-reachability', 'locale-activation', 'header-language', 'assistant-retirement', 'feature-flags', 'workflow-setup', 'task-attr-list', 'task-attr-definitions', 'agents-create', 'host-cleanup', 'health-trends'].includes(selectedSlice) ? [] : selectedSlice === 'usage-fallback' ? [EMPTY_ZONE_SWITCH] : selectedSlice === 'skill-references' ? SWITCH_ROUTES.filter(row => row.id.startsWith('skills-reference-draft-')) : selectedSlice === 'all' ? SWITCH_ROUTES : SWITCH_ROUTES.filter(row => selectedSlice === 'usage' && row.id.startsWith('usage-'));
 
 /** Resolve a VIEW_ROUTES key spec; a param value '@key' is itself translated. */
 function expected(locale, spec) {
@@ -1851,6 +1896,14 @@ async function main() {
             check(`V ${row.id} ${locale} ${w} ${label}`, await evaluate(page, expression), result);
           }
           await capture(page, `${short}-${row.id}-${w}`, { viewport: `${w}x${ht}`, locale, route: row.route });
+          if (row.id.startsWith('retiredKnowledgeLink')) {
+            const survivor = `document.querySelector('[role="dialog"] a[href$="/kb/oak-2"]')`;
+            check('retired history has no review actions', LEDGER.slice(start).filter(r => r.method !== 'GET'), []);
+            if (await evaluate(page, `Boolean(${survivor})`)) {
+              await h.clickSrc(page, survivor);
+              await waitTrue(page, bodyHas('OakBody'), 'survivor body');
+            }
+          }
           if (row.id.startsWith('dreamHistoryPublishedLinks')) {
             check('drawer ready without errors', browserObservations.exceptions.filter(e => e.sessionId === page.sessionId), []);
             const legacy = row.id.endsWith('-legacy');
@@ -1883,7 +1936,7 @@ async function main() {
           if (row.id.startsWith('kbScopeFilters')) check('audit scope reaches API',
             LEDGER.slice(start).some(r => r.path.endsWith('/audit') && new URLSearchParams(r.search).get('task_id')
               === new URL(row.path, base).searchParams.get('task_id')), true);
-          if (/^(knowledgeWithoutQueue|dreamHistoryPublishedLinks|kbScopeFilters)/.test(row.id)) {
+          if (/^(retiredKnowledgeLink|knowledgeWithoutQueue|dreamHistoryPublishedLinks|kbScopeFilters)/.test(row.id)) {
             check('no untranslated keys', await evaluate(page, `!/(?:kb|dreams|audit)\\.[a-z]+\\.[a-z]+/.test(document.body.innerText)`), true);
             check('no browser exceptions', browserObservations.exceptions.filter(e => e.sessionId === page.sessionId), []);
             check('no console errors', browserObservations.console.filter(e => e.sessionId === page.sessionId && e.type === 'error'), []);
@@ -1921,7 +1974,7 @@ async function main() {
         const from = LEDGER.length;
         // Keep the tested tab foregrounded. Returning from a foreground helper tab
         // independently refetches global metrics, even with no locale change.
-        const publicationSwitch = row.id === 'dream-published-link' || row.id.startsWith('kb-compose-draft');
+        const publicationSwitch = row.id === 'kb-retired-link' || row.id === 'dream-published-link' || row.id.startsWith('kb-compose-draft');
         await crossTabSwitch(page, locale, { background: publicationSwitch });
         const s = await evaluate(page, state);
         check(`S ${row.id} -> ${locale} same container node`, s.sameContainer, true);
