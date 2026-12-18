@@ -1772,15 +1772,16 @@ permission to retry. Possible mutation remains partial/unknown without reuse.
 A genuine bound completion callback is the final session action. This repair grants no cleanup allocation.
 
 Its bundled read-only helper `runtime/skills/bundled/workspace-cleanup/scripts/check_path_use.py`
-implements the founder-approved THR-259 seq171/seq185 observation: an
-authoritative recorded terminal status plus a fresh complete same-user process
-scan replaces separate live-session/task-to-process identity, and a fixed
+implements the founder-approved THR-259 seq185 scanner rules. Daily and manual cleanup require fresh
+[owner-idle proof](contracts/jobs-and-cleanup.md#workspace-cleanup-owner-activity)
+even for clear scans. THR-407 seq107 allows inconclusive scans only with that
+proof. Positive use vetoes. A fixed
 login/session daemon qualifies only by an exact readable process name AND its
 exact bounded cgroup role (`sshd-session`, `systemd --user`, `(sd-pam)`,
 `ssh-agent`, `gpg-agent`, `gcr-ssh-agent`/`ssh-agent` alias in
 `gcr-ssh-agent.service`). A qualifying exception is deliberately uninspected —
 unreadable `exe`/namespace is not a veto and is not executable-identity
-authentication; every other unreadable same-user process is `unknown` and skips,
+authentication; every other unreadable same-user process is `unknown`,
 root is outside the scan, and positive non-exempt use blocks. For a
 `node_modules`/`.venv` cache candidate the helper additionally resolves and
 identity-binds its containing registered worktree, so use anywhere in that

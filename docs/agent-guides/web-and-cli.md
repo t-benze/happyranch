@@ -2885,7 +2885,12 @@ dispatch requires the exact first line `HAPPYRANCH SYSTEM WORKSPACE CLEANUP RUN
 read-only `scripts/check_path_use.py` returns only `clear_observation`,
 `blocked`, or `unknown`, using the approved THR-259 seq171/seq185 rule (exact
 process name AND bounded cgroup role for fixed daemons; any other unreadable
-same-user process is `unknown`).
+same-user process is `unknown`). Daily and manual cleanup check
+`happyranch cleanup owner-idle --org ORG --agent AGENT --task-id TASK --session-id SID --json`
+via the CLI-only `GET /tasks/{task_id}/jobs/owner-idle/receipt`. Require a fresh
+affirmative result even for a clear scan. Positive use vetoes. See
+[owner activity](contracts/jobs-and-cleanup.md#workspace-cleanup-owner-activity)
+for unknown scans, timeouts and cache restoration.
 
 Cleanup history reads use the backward-compatible `tasks --agent --all-pages
 --json` and `audit --all-pages --json` surfaces to exhaust candidate-specific

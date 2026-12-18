@@ -616,16 +616,54 @@ def validate_coverage(context: dict[str, Any], manifest: list[dict[str, Any]],
     return rows
 
 
+def capture_evidence(argv: list[str], output: Path) -> dict[str, Any]:
+    from observe_cleanup_batch import capture_command
+    # Inherit the candidate's cancellation group. Only outer observers own
+    # a separate group; native action children must not escape that lifetime.
+    value = capture_command(argv, Path.cwd(), timeout=45, own_group=False)
+    value['interpreter'] = sys.executable
+    value['python_version'] = sys.version
+    write_json(output, value)
+    return value
+
+
+def owner_idle(output: Path) -> int:
+    """Fresh native evidence for one gate. Codes 20–22 mean ordinary refusal."""
+    task, agent, session = (os.environ[key] for key in ('ACTING_TASK', 'AGENT', 'SESSION_ID'))
+    argv = ['happyranch', 'cleanup', 'owner-idle', '--org', os.environ['ORG'], '--agent', agent,
+            '--task-id', task, '--session-id', session, '--json']
+    value = capture_evidence(argv, output)
+    if capture_failure(value) or canonical_record(output) != value:
+        raise ValueError('owner_idle_capture_uncertain')
+    if value['exit_code'] or value['stderr']:
+        return 22
+
+    def unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        if len(dict(pairs)) != len(pairs):
+            raise ValueError('duplicate key')
+        return dict(pairs)
+
+    try:
+        body = json.loads(value['stdout'], object_pairs_hook=unique)
+    except (ValueError, RecursionError):
+        return 22
+    expected = dict(task_id=task, agent=agent, session_id=session, idle=True, sessions=[], jobs=[], reasons=[])
+    if body == expected and body['idle'] is True:
+        return 0
+    if isinstance(body, dict) and body.get('idle') is False:
+        if body.get('reasons') in (['owner_live_session'], ['owner_live_session', 'owner_nonterminal_job']):
+            return 20
+        if body.get('reasons') == ['owner_nonterminal_job']:
+            return 21
+    return 22
+
+
 def evidence_cli(args: argparse.Namespace) -> int:
+    if args.command == 'owner-idle':
+        return owner_idle(args.output)
     if args.command == 'evidence-capture':
-        from observe_cleanup_batch import capture_command
         argv = args.argv[1:] if args.argv[:1] == ['--'] else args.argv
-        # Inherit the candidate's cancellation group. Only outer observers own
-        # a separate group; native action children must not escape that lifetime.
-        value = capture_command(argv, Path.cwd(), timeout=45, own_group=False)
-        value['interpreter'] = sys.executable
-        value['python_version'] = sys.version
-        write_json(args.output, value)
+        value = capture_evidence(argv, args.output)
         sys.stdout.write(value['stdout'])
         sys.stderr.write(value['stderr'])
         return value['exit_code'] if value['error'] is None and value['exit_code'] is not None else 3
@@ -672,6 +710,8 @@ def main(argv: list[str] | None = None) -> int:
     capture = commands.add_parser('evidence-capture')
     capture.add_argument('--output', type=Path, required=True)
     capture.add_argument('argv', nargs=argparse.REMAINDER)
+    idle = commands.add_parser('owner-idle')
+    idle.add_argument('--output', type=Path, required=True)
     check = commands.add_parser('capture-check')
     check.add_argument('--output', type=Path, required=True)
     args = parser.parse_args(argv)

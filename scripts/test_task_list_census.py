@@ -231,6 +231,136 @@ class TaskListCensusTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.json()["detail"]["code"], "pause_control_unavailable")
 
 
+class CleanupOwnerTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self) -> None:
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.org, self.client = await self.enterAsyncContext(fixture(Path(temp.name) / 'org'))
+        seed(self.org, 'TASK-001', status=TaskStatus.IN_PROGRESS)
+        self.org.db.update_task('TASK-001', current_session_id='sess-current')
+        self.org.sessions.set_active('TASK-001', 'worker', 'sess-current', org_slug='alpha')
+        self.org.sessions.set_pid('TASK-001', 'worker', 'sess-current', 12345)
+        recorder = Orchestrator._session_deadline_recorder(SimpleNamespace(_db=self.org.db), 'TASK-001', 'worker')
+        executors._record_communicate_deadline(recorder, 'sess-current', 12345, 120)
+
+    async def read(self, **params: str) -> httpx.Response:
+        return await self.client.get(f'{PREFIX}/tasks/TASK-001/jobs/owner-idle/receipt', params={
+            'agent': 'worker', 'session_id': 'sess-current', **params})
+
+    async def receipt(self, *reasons: str) -> dict:
+        response = await self.read()
+        self.assertEqual(response.status_code, 200, response.text)
+        body = response.json()
+        self.assertIs(body['idle'], not reasons)
+        self.assertEqual(body['reasons'], list(reasons))
+        return body
+
+    def job(self, number: int, status: JobStatus, task: str = 'TASK-002', agent: str = 'worker') -> None:
+        self.org.db.insert_job(JobRecord(
+            id=f'JOB-{number:03d}', task_id=task, agent_name=agent, title='Synthetic job',
+            rationale='Observe owner', script_text='true', interpreter=JobInterpreter.BASH,
+            status=status, created_at=STAMP))
+
+    async def test_idle_excludes_only_self_and_ignores_other_agents(self) -> None:
+        self.org.db.insert_task(TaskRecord(id='TASK-003', assigned_agent='manager',
+            team='retiring', brief='Independent work', status=TaskStatus.IN_PROGRESS))
+        self.org.sessions.set_active('TASK-003', 'manager', 'sess-other', org_slug='alpha')
+        self.job(1, JobStatus.RUNNING, 'TASK-001')
+        self.job(2, JobStatus.PENDING, 'TASK-001')
+        self.job(3, JobStatus.RUNNING, 'TASK-003', 'manager')
+        moves = self.org.orchestrator._team_moves
+        with self.org.db._lock:
+            moves.reserve_task_uncommitted(SimpleNamespace(task=self.org.db.get_task('TASK-001'),
+                agent='worker', session_id='sess-current', identity='current'))
+        self.assertIsNotNone(moves.producers.reserve('job', 'JOB-002'))
+        body = await self.receipt()
+        self.assertEqual((body['sessions'], body['jobs']), ([], []))
+        code, out, err, _ = await invoke_cli(self.client, 'cmd_cleanup_owner_idle')
+        self.assertEqual((code, err), (0, ''))
+        self.assertEqual(json.loads(out), body)
+        print('cleanup owner-idle (ASGI)', code, out.strip())
+        # A retained preparation of the same task with a different SID still blocks.
+        with self.org.db._lock:
+            moves.reserve_task_uncommitted(SimpleNamespace(task=self.org.db.get_task('TASK-001'),
+                agent='worker', session_id='sess-previous', identity='previous'))
+        other = await self.receipt('owner_live_session')
+        self.assertEqual(other['sessions'], [{'kind': 'task', 'id': 'TASK-001'}])
+
+    async def test_other_task_session(self) -> None:
+        self.org.sessions.set_active('TASK-002', 'worker', 'sess-visit', org_slug='alpha')
+        body = await self.receipt('owner_live_session')
+        self.assertEqual(body['sessions'], [{'kind': 'task', 'id': 'TASK-002'}])
+        self.assertNotIn('sess-visit', str(body))
+
+    async def test_thread_before_start_and_after_claim(self) -> None:
+        from runtime.models import ThreadMessageKind, ThreadRecord
+        db = self.org.db
+        db.insert_thread(ThreadRecord(id='THR-001', subject='Synthetic reply'))
+        db.add_thread_participant('THR-001', 'worker', added_by='founder')
+        db.record_conversational_arrival(thread_id='THR-001', speaker='founder',
+            kind=ThreadMessageKind.MESSAGE, body_markdown='Synthetic', recipients=['worker'])
+        token = db.get_reply_delivery_state('THR-001', 'worker').queued_invocation_token
+        await self.receipt()
+        owner = db._team_move_coordinator.threads.reserve(token)
+        body = await self.receipt('owner_live_session')
+        self.assertEqual(body['sessions'], [{'kind': 'thread', 'id': 'THR-001'}])
+        owner.claim = db.peek_conversational_reply(token)
+        owner.retry_schedule('host', ())
+        owner.commit()
+        self.assertEqual(await self.receipt('owner_live_session'), body)
+        self.assertNotIn(token, str(body))
+
+    async def test_scheduled_dream_and_wake(self) -> None:
+        from scripts.test_agent_retirement import seed_future
+        from runtime.models import DreamStatus, ScheduleStatus, WorkHourStatus
+        seed_future(self.org)
+        await self.receipt()
+        self.assertIsNotNone(self.org.orchestrator._team_moves.producers.reserve('dream', 'DRM-001'))
+        preparing = await self.receipt('owner_live_session')
+        self.assertEqual(preparing['sessions'], [{'kind': 'dream', 'id': 'DRM-001'}])
+        self.org.db.update_dream('DRM-001', status=DreamStatus.RUNNING)
+        self.org.db.work_hours.update('WH-001', status=WorkHourStatus.RUNNING)
+        self.org.db.schedules.update('SCH-001', status=ScheduleStatus.FIRING)
+        body = await self.receipt('owner_live_session')
+        self.assertCountEqual(body['sessions'], [
+            {'kind': 'dream', 'id': 'DRM-001'}, {'kind': 'wake', 'id': 'WH-001'},
+            {'kind': 'schedule', 'id': 'SCH-001'}])
+
+    async def test_pending_and_running_behind_history(self) -> None:
+        seed(self.org, 'TASK-002')
+        await self.receipt()
+        self.job(1, JobStatus.PENDING)
+        self.job(2, JobStatus.RUNNING)
+        for i in range(3, 205):
+            self.job(i, JobStatus.COMPLETED)
+        body = await self.receipt('owner_nonterminal_job')
+        self.assertCountEqual(body['jobs'], ['JOB-001', 'JOB-002'])
+        code, out, _, _ = await invoke_cli(self.client, 'cmd_cleanup_owner_idle')
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out), body)
+        print('cleanup owner-idle (ASGI)', code, out.strip())
+
+    async def test_cross_agent_and_stale_refused(self) -> None:
+        for params in ({'agent': 'manager'}, {'session_id': 'sess-old'}):
+            with self.subTest(params=params):
+                response = await self.read(**params)
+                self.assertEqual(response.status_code, 409)
+                self.assertNotIn('sessions', response.json())
+
+    async def test_unreadable_store_unknown_status_and_partial_tracker(self) -> None:
+        db = self.org.db
+        with patch.object(self.org.sessions, 'iter_active', return_value=[]):
+            await self.receipt('owner_idle_unknown')
+        seed(self.org, 'TASK-002')
+        self.job(1, JobStatus.PENDING)
+        db.execute("UPDATE jobs SET status='unrecognized' WHERE id='JOB-001'")
+        db.commit()
+        await self.receipt('owner_idle_unknown')
+        db.execute('ALTER TABLE jobs RENAME TO unavailable_jobs')
+        db.commit()
+        await self.receipt('owner_idle_unknown')
+
+
 class SessionDeadlineTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
         temp = tempfile.TemporaryDirectory()

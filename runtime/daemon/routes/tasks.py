@@ -947,6 +947,18 @@ def list_tasks(
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
+@router.get("/tasks/{task_id}/jobs/owner-idle/receipt")
+def cleanup_owner_idle(org: OrgDep, task_id: str, agent: str, session_id: str) -> dict:
+    """Check the calling task owner's other sessions and jobs for cleanup."""
+    from runtime.daemon.cleanup_owner import owner_idle
+    from runtime.infrastructure.session_deadline import SessionDeadlineUnavailable
+
+    try:
+        return owner_idle(org, task_id, agent, session_id)
+    except SessionDeadlineUnavailable as exc:
+        raise HTTPException(409, detail={"code": str(exc)}) from exc
+
+
 @router.get("/tasks/{task_id}/session-deadline")
 def session_deadline(org: OrgDep, task_id: str, agent: str, session_id: str) -> dict:
     """Read timing evidence for the exact currently running ordinary attempt."""

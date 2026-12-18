@@ -98,6 +98,9 @@ check recovery, repeated refusal, exact error matching and separate receipts.
 On Linux it also checks that a successful transport's short-lived child
 is reaped and a lingering child refuses preservation. `B9` checks a
 34,000-file dependency tree, repeated snapshots, drift and byte limits.
+`B10` runs the candidate and journal against disposable registered worktrees
+with synthetic remote, scan-job and owner receipts. It checks unknown scans,
+timeouts, positive use, incomplete owner evidence, a late job and cache restoration.
 `N1` uses a synthetic Linux proc tree and a fresh evidence directory on a
 block-backed filesystem to exercise mount exclusion, changes after the host
 population check, root mismatches, retained ancestor directories and file

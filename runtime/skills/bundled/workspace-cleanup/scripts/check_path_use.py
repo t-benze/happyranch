@@ -26,8 +26,8 @@ Contract (approved same-user population, seq185 name+role accident-prevention):
     accident-prevention boundary, not executable-identity authentication.
   * Root-owned processes are outside this scan (scope exclusion only -- never
     proof of non-use and never permission to execute as root).
-  * Any other unreadable same-user process makes coverage unknown -> the caller
-    must skip.
+  * Any other unreadable same-user process makes coverage unknown. Daily and
+    manual cleanup require a separate owner-idle receipt even for a clear scan.
   * Confirmed exit is distinct from EACCES/EPERM, PID/TID reuse, changed
     credentials, incomplete enumeration and transient unreadable references.
   * Checked per thread: cwd, root, exe, maps and private FD table.
