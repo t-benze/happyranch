@@ -299,7 +299,7 @@ export type DiscussionPreview =
   | (import('./types').DiscussionCard & {
       question: string;
       destination: { kind: 'new' | 'existing'; thread_id: string | null; subject: string };
-      audience: { founder: true; agents: string[]; archived: boolean; guests: { guest_id: string; state: string }[] };
+      audience: { founder: true; agents: string[]; inactive_agents?: string[]; archived: boolean; guests: { guest_id: string; state: string }[] };
       owner_absent: boolean;
       owner_id: string | null;
       warning: { kind: 'permanent_whole_tree'; root_id: string; later_internal_readers: true };

@@ -31,7 +31,7 @@ from runtime.orchestrator.active_authority_policy import (
     ActiveAuthorityPolicyError, assert_no_reserved_team_policy_header,
 )
 from runtime.orchestrator.org_config import OrgConfig, resolve_org_setting_threads
-from runtime.orchestrator.prompt_loader import list_agents
+from runtime.orchestrator.prompt_loader import AgentParseError, list_agents, load_terminated_agent
 from runtime.org_secrets.content import REFUSAL_CODE, refuse, snapshot_for
 from runtime.org_secrets.matching import Snapshot
 from runtime.org_secrets.names import SecretError
@@ -178,7 +178,32 @@ def _card(slug: str, task: TaskRecord, snapshot: Snapshot) -> dict:
             "href": task_href(slug, task.id)}
 
 
-def _destination(db: Database, draft: DiscussionDraft, active: set[str]) -> tuple[dict, dict, int, str | None]:
+def _retired_participants(db: Database, archived: set[str]) -> set[str]:
+    # For a retained participant cleanup always resets at least one row. Its
+    # audit commits with cleanup, before the route records successful termination.
+    if not archived:
+        return set()
+    rows = db.execute(
+        """SELECT json_extract(payload, '$.name') AS name FROM audit_log
+           WHERE action IN ('thread_session_invalidated', 'agent_managed')
+             AND json_valid(payload) AND json_extract(payload, '$.name') IN (SELECT value FROM json_each(?))
+           GROUP BY task_id, agent, name
+           HAVING min(id) FILTER (WHERE action='thread_session_invalidated'
+                    AND json_extract(payload, '$.reason')='termination'
+                    AND json_type(payload, '$.rows')='integer' AND json_extract(payload, '$.rows') > 0)
+                < max(id) FILTER (WHERE action='agent_managed' AND json_extract(payload, '$.action')='terminate')""",
+        (json.dumps(sorted(archived)),),
+    )
+    return {row["name"] for row in rows}
+
+
+def _readers(audience: dict) -> list[str]:
+    inactive = set(audience.get("inactive_agents", ()))
+    return [agent for agent in audience["agents"] if agent not in inactive]
+
+
+def _destination(db: Database, draft: DiscussionDraft, active: set[str],
+                 archived: set[str]) -> tuple[dict, dict, int, str | None]:
     if draft.new:
         audience = dict(founder=True, agents=sorted(draft.new.agent_ids), guests=[], archived=False)
         destination = dict(kind="new", subject=draft.new.subject.strip(), thread_id=None)
@@ -190,6 +215,9 @@ def _destination(db: Database, draft: DiscussionDraft, active: set[str]) -> tupl
             raise HTTPException(403, {"code": "destination_unavailable"})
         destination = dict(kind="existing", subject=thread.subject, thread_id=thread_id)
         audience = json.loads(db._task_thread_audience_json_uncommitted(thread_id))
+        retired = _retired_participants(db, archived.intersection(audience["agents"]))
+        if retired:
+            audience["inactive_agents"] = sorted(retired)
         resumed = db.execute("SELECT max(id) FROM audit_log WHERE task_id=? AND action='thread_resumed'",
                              (thread_id,)).fetchone()[0] or 0
         if audience["archived"]:
@@ -200,13 +228,14 @@ def _destination(db: Database, draft: DiscussionDraft, active: set[str]) -> tupl
                 OR invite_sha256 IS NOT NULL OR token_sha256 IS NOT NULL) LIMIT 1""", (thread_id,),
         ).fetchone():
             return destination, audience, resumed, "guest_audience"
-    if not audience["agents"] or not set(audience["agents"]) <= active:
+    readers = set(_readers(audience))
+    if not readers or not readers <= active:
         return destination, audience, resumed, "agent_unavailable"
     return destination, audience, resumed, None
 
 
 def _preview(org: OrgState, selected: str, draft: DiscussionDraft, expires: int,
-             active: set[str], snapshot: Snapshot, addresses: MessageAddresses) -> dict:
+             active: set[str], archived: set[str], snapshot: Snapshot, addresses: MessageAddresses) -> dict:
     db = org.db
     association = resolve_task_discussions(db, [selected])[selected]
     if association.kind == "unavailable":
@@ -218,10 +247,10 @@ def _preview(org: OrgState, selected: str, draft: DiscussionDraft, expires: int,
         return dict(eligible=False, reason="already_linked", **winner)
     task = db.get_task(selected)
     root = db.get_task(association.root_id)
-    destination, audience, resumed, reason = _destination(db, draft, active)
+    destination, audience, resumed, reason = _destination(db, draft, active, archived)
     agents = audience["agents"]
     db.validate_thread_message(addresses)
-    if not reason and not set(addresses.agents) <= set(agents):
+    if not reason and not set(addresses.agents) <= set(_readers(audience)):
         if isinstance(draft, DiscussionCommit):
             raise HTTPException(409, {"code": "preview_changed"})
         raise HTTPException(422, {"code": "invalid_body_mention"})
@@ -250,7 +279,7 @@ def _preview(org: OrgState, selected: str, draft: DiscussionDraft, expires: int,
     )]
     command = draft.model_dump(include={"new", "existing", "question"})
     # A participant can leave and rejoin before confirmation. Bind the
-    # existing membership rows without changing the durable audience format.
+    # existing membership rows in addition to the classified audience.
     membership = [tuple(r) for r in db.execute(
         "SELECT agent_name, added_at FROM thread_participants WHERE thread_id=? ORDER BY agent_name",
         (destination["thread_id"],),
@@ -282,7 +311,7 @@ def _insert(db: Database, conn: sqlite3.Connection, selected: str, body: Discuss
             preview: dict, addresses: MessageAddresses) -> tuple[dict, list[str]]:
     destination = preview["destination"]
     thread_id = destination["thread_id"]
-    agents = preview["audience"]["agents"]
+    agents = _readers(preview["audience"])
     if body.new:
         thread_id = db.next_thread_id()
         cap = resolve_org_setting_threads(db, code_default=OrgConfig())["default_turn_cap"]
@@ -343,10 +372,24 @@ def _run(org: OrgState, selected: str, body: DiscussionDraft | str) -> tuple[dic
 
     # Filesystem and namespace capture precede the shared connection lock.
     # teams_lock spans capture through publication to serialize retirement.
-    active = {
-        agent.name for agent in list_agents(OrgPaths(root=org.root))
-        if agent.name != "founder" and (org.root / "workspaces" / agent.name).is_dir()
-    }
+    paths = OrgPaths(root=org.root)
+    defined = {agent.name for agent in list_agents(paths)}
+    active = {name for name in defined if name != "founder" and (org.root / "workspaces" / name).is_dir()}
+    archived = set()
+    if body.existing:
+        # Only read files for this destination. The snapshot below checks the
+        # actual membership again, so an unseen missing ID stays unresolved.
+        thread_id = body.existing.thread_id
+        with db._memory_collection_read_budget():
+            names = db.list_thread_participant_names_for_threads([thread_id])[thread_id]
+        for name in set(names) - defined - {"founder"}:
+            if not re.fullmatch(r"[a-z0-9_]{1,64}", name):
+                continue
+            try:
+                if load_terminated_agent(paths, name) is not None:
+                    archived.add(name)
+            except AgentParseError:
+                continue
     snapshot = snapshot_for(org.root)
     subjects, proof = classify_message_addresses(org, parse_mentions(body.question))
     if any(s is None or (s.kind == "agent" and s.lifecycle != "active") for s in subjects):
@@ -358,7 +401,7 @@ def _run(org: OrgState, selected: str, body: DiscussionDraft | str) -> tuple[dic
     )
     if not commit:
         with db._memory_collection_read_budget(), db.coherent_read_view():
-            return _preview(org, selected, body, int(_preview_time()) + 300, active, snapshot, addresses), None
+            return _preview(org, selected, body, int(_preview_time()) + 300, active, archived, snapshot, addresses), None
 
     expires = int(body.request_key[:10])
     # Reuse thread composition's synchronous BEGIN IMMEDIATE owner. No
@@ -368,7 +411,7 @@ def _run(org: OrgState, selected: str, body: DiscussionDraft | str) -> tuple[dic
         if prior:
             return prior, None
         with db._memory_collection_read_budget():
-            preview = _preview(org, selected, body, expires, active, snapshot, addresses)
+            preview = _preview(org, selected, body, expires, active, archived, snapshot, addresses)
         if _preview_time() >= expires or not hmac.compare_digest(preview.get("preview_digest", ""), body.preview_digest):
             raise HTTPException(409, {"code": "preview_changed"})
         return _insert(db, conn, selected, body, digest, preview, addresses)

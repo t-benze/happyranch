@@ -2560,6 +2560,16 @@ It shares the archive, quiescence, future-work cleanup and rollback path above.
 Historic tasks/results, memory, thread history and team-keyed authority/policy
 rows remain. The `agent_managed` audit uses scope/actor/source `founder` and
 payload action `terminate`; no task identity is fabricated.
+
+For a retained thread participant, cleanup resets the participant's session and
+records `thread_session_invalidated` with reason `termination` in its transaction.
+Manual task discussion confirmation requires this positive row count, a later
+`agent_managed` termination for the same ID, scope and actor, and the archived
+definition before marking that participant inactive. Pending results confirmed
+before retirement are permanently withheld during cleanup. Later links can
+deliver with this ID already inactive if the other readers remain unchanged.
+An archive alone cannot establish a completed retirement.
+
 In the web UI the Founder finds this as **Retire agent** at the bottom of an
 active agent's detail pane (Agents ▸ Active). It confirms the consequences,
 sends this one route, shows a refusal as the server returned it, and on success

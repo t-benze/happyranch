@@ -306,6 +306,19 @@ class ThreadsMixin:
             "guests": [dict(row) for row in guests], "archived": thread["status"] == "archived",
         }, sort_keys=True, separators=(",", ":"))
 
+    def _task_thread_audience_matches_uncommitted(self, thread_id: str, confirmed: str) -> bool:
+        # Inactivity is a confirmation fact. Recheck the complete live roster,
+        # including those historical IDs, and every other audience field.
+        current = self._task_thread_audience_json_uncommitted(thread_id)
+        if current == confirmed:
+            return True
+        snapshot = json.loads(confirmed)
+        inactive = snapshot.pop("inactive_agents", None)
+        if not isinstance(inactive, list) or not inactive or inactive != sorted(set(inactive)):
+            return False
+        return (current == json.dumps(snapshot, sort_keys=True, separators=(",", ":"))
+                and set(inactive) < set(snapshot["agents"]))
+
     def _insert_task_thread_link_uncommitted(
         self, *, root_task_id: str, selected_task_id: str, thread_id: str, question_seq: int,
         audience_json: str, card_json: str, request_key: str, request_digest: str,
@@ -314,7 +327,7 @@ class ThreadsMixin:
         """Join the Founder question writer after ancestry, access and content checks."""
         if not self._conn.in_transaction:
             raise RuntimeError("task_thread_writer_required")
-        if audience_json != self._task_thread_audience_json_uncommitted(thread_id):
+        if not self._task_thread_audience_matches_uncommitted(thread_id, audience_json):
             raise ValueError("task_thread_audience_changed")
         now = _now().isoformat()
         self._conn.execute(

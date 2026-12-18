@@ -713,7 +713,10 @@ function PreviewPanel(props: {
           <dd className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
             <span className="text-text-primary">{t('tasks.discuss.preview.founder')}</span>
             {p.audience.agents.map((agent) => (
-              <span key={agent} className="text-text-primary font-mono text-xs"><IdentityName canonicalId={agent} /></span>
+              <span key={agent} className="text-text-primary min-w-0 font-mono text-xs break-words">
+                <IdentityName canonicalId={agent} />
+                {p.audience.inactive_agents?.includes(agent) && <> {t('tasks.discuss.preview.inactive')}</>}
+              </span>
             ))}
             {p.audience.guests.map((g) => (
               <span key={g.guest_id} className="text-attention-text text-xs">{t('tasks.discuss.preview.guest', { guest: g.guest_id, state: g.state })}</span>

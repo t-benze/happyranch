@@ -30,7 +30,7 @@ from runtime.daemon.org_state import OrgState
 from runtime.daemon import paths as daemon_paths
 from runtime.infrastructure.workflow_schema import initialize_fresh_org_database
 from runtime.models import (BlockKind, DreamRecord, DreamStatus, ScheduleKind, ScheduleRecord, TaskRecord,
-                            TaskStatus, WorkHourMode, WorkHourRecord, WorkHourStatus)
+                            TaskStatus, ThreadRecord, WorkHourMode, WorkHourRecord, WorkHourStatus)
 from runtime.orchestrator.teams import TeamsRegistry
 from runtime.orchestrator.authority_policy_store import AuthorityPolicyStore
 from runtime.runtime import RuntimeDir
@@ -164,6 +164,96 @@ async def worker_success(org: OrgState, client: httpx.AsyncClient) -> None:
         ("founder", "founder", {"action": "terminate", "name": "worker", "source": "founder"})]
     listing = await client.get(f"{PREFIX}/agents/enrollments", params={"status": "terminated"})
     assert listing.status_code == 200 and any(row["name"] == "worker" for row in listing.json()["enrollments"])
+
+
+async def discussion(org: OrgState, client: httpx.AsyncClient, case: str) -> None:
+    from runtime.daemon.thread_breaker_scheduler import deliver_task_discussion
+
+    db = org.db
+    task, thread = "TASK-001", "THR-001"
+    path = f"{PREFIX}/tasks/{task}/discussion"
+    finished = case == "finished"
+    db.insert_task(TaskRecord(id=task, assigned_agent="keeper", brief="Decision",
+                              status=TaskStatus.COMPLETED if finished else TaskStatus.IN_PROGRESS))
+    db.insert_thread(ThreadRecord(id=thread, subject="Decision"))
+    for name in (["worker"] if case == "only" else ["keeper", "worker"]):
+        assert db.add_thread_participant(thread, name, added_by="founder")
+    draft = {"question": "@keeper thoughts?" if finished else "Thoughts?", "existing": {"thread_id": thread}}
+
+    async def preview() -> dict:
+        response = await client.post(path + "/preview", json=draft)
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    def archive() -> None:
+        agents = org.root / "org/agents"
+        (agents / "_terminated").mkdir(exist_ok=True)
+        (agents / "worker.md").rename(agents / "_terminated/worker.md")
+
+    async def retire_worker() -> None:
+        response = await retire(client)
+        assert response.status_code == 200, response.text
+
+    if case == "missing":
+        (org.root / "org/agents/worker.md").unlink()
+    elif case in ("running", "finished", "only", "no-cleanup", "no-audit"):
+        await retire_worker()
+        if case in ("no-cleanup", "no-audit"):
+            action = "thread_session_invalidated" if case == "no-cleanup" else "agent_managed"
+            db.execute("DELETE FROM audit_log WHERE action=?", (action,))
+            db.commit()
+
+    before = rows(org, "thread_participants")
+    result = await preview()
+    if case in ("missing", "only", "no-cleanup", "no-audit"):
+        assert not result["eligible"] and result["reason"] == "agent_unavailable", result
+        assert "preview_digest" not in result and not rows(org, "thread_messages")
+        return
+    assert result["eligible"], result.get("reason")
+    if case in ("running", "finished"):
+        assert result["audience"]["agents"] == ["keeper", "worker"]
+        assert result["audience"]["inactive_agents"] == ["worker"]
+        invalid = await client.post(path + "/preview", json={**draft, "question": "@worker thoughts?"})
+        assert invalid.status_code == 422 and invalid.json()["detail"]["code"] == "invalid_body_mention"
+        new = await client.post(path + "/preview", json={
+            "new": {"subject": "Decision", "agent_ids": ["keeper", "worker"]}, "question": "Thoughts?"})
+        assert new.status_code == 200 and new.json()["reason"] == "agent_unavailable"
+
+    if case == "digest":
+        await retire_worker()
+        assert (await preview())["eligible"]  # Same IDs and still eligible, different readers.
+    response = await client.post(path, json={
+        **draft, "preview_digest": result["preview_digest"],
+        "request_key": f"{result['expires_at']}.synthetic-request",
+    })
+    if case == "digest":
+        assert response.status_code == 409 and response.json()["detail"]["code"] == "preview_changed"
+        assert not rows(org, "thread_messages") and not rows(org, "task_thread_links")
+        return
+    assert response.status_code == 200, response.text
+    assert rows(org, "thread_participants") == before
+    if case in ("running", "finished"):
+        assert [r[0] for r in db.execute("SELECT agent_name FROM thread_invocations")] == ["keeper"]
+        assert [r[0] for r in db.execute("SELECT agent_name FROM thread_reply_delivery_state")] == ["keeper"]
+        question, = db.list_thread_messages(thread)
+        assert question.mentions == (["keeper"] if finished else [])
+    if case == "after":
+        await retire_worker()
+    elif case == "interrupted":
+        archive()
+    if not finished:
+        db.update_task(task, status=TaskStatus.COMPLETED)
+    await deliver_task_discussion(org, task)
+    await deliver_task_discussion(org, task)
+    state, reason = db.execute("SELECT state, reason FROM task_thread_links").fetchone()
+    assert state == {"running": "posted", "finished": "inline", "after": "withheld",
+                     "interrupted": "pending"}[case], state
+    assert reason == ("audience_changed" if case == "after" else None)
+    messages = db.list_thread_messages(thread)
+    assert len(messages) == (2 if case == "running" else 1)
+    if case == "running":
+        assert messages[1].system_payload == {
+            "kind_tag": "task_discussion_result", "root_id": task, "status": "completed"}
 
 
 async def invoke_retire_cli(client: httpx.AsyncClient, *, startup_error: Exception | None = None
@@ -751,6 +841,8 @@ async def main() -> int:
         ("workspace-failure", {}, workspace_failure, ()),
         ("manager-session-compatibility", {}, manager_compatibility, ()),
     ]
+    cases += [("discussion-" + case, {}, discussion, (case,)) for case in (
+        "running", "finished", "missing", "only", "digest", "after", "interrupted", "no-cleanup", "no-audit")]
     cases += [("reviewer-empty-profile-" + scenario, {}, reviewer_empty_profiles, (scenario,))
               for scenario in ("operation", "active", "unbound", "prepared", "lease", "revision", "native", "invalid")]
     cases += [("team-task-" + status.value, {"workers": ()}, open_task, (status,))

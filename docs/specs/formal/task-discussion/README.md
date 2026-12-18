@@ -20,9 +20,12 @@ SQLite serializes these writers with archive, resume and audience changes.
 `Change` models the slice-one triggers, including restoring the original readers
 or reopening after a withholding decision.
 
-`Retirement` models one participant losing access while the stored reader IDs
-stay the same. The teams lock excludes delivery from archive through cleanup
-or compensation. Cleanup withholds a pending link even before `Finish` and
+One reader stays active. The second participant can start active or already
+retired. `request.reader` freezes that classification at preview. Both `Confirm`
+and `Append` require it to match, so earlier retirement permits delivery.
+`Retirement` models later access loss while the stored IDs stay the same.
+The teams lock excludes delivery from archive through cleanup or compensation.
+Cleanup withholds a pending link even before `Finish` and
 preserves a committed result. A crash can leave the definition missing after
 the lock is released. Delivery then defers until cleanup or restoration.
 Compensation and restoration return the agent to active without settling.
@@ -49,7 +52,7 @@ On 2026-12-18 TLC 2.19 on OpenJDK 21.0.13.1 exited 0 for `AtMostOne`,
 
 ```text
 Model checking completed. No error has been found.
-4098 states generated, 840 distinct states found, 0 states left on queue.
+4856 states generated, 1060 distinct states found, 0 states left on queue.
 The depth of the complete state graph search is 10.
 ```
 

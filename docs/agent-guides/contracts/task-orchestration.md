@@ -412,10 +412,12 @@ from before archive through membership removal, cleanup and any compensation.
 A result committed first stays posted. Retirement cleanup permanently withholds
 pending results for every thread listing the retiring agent.
 
-Before settlement the worker reads each participant's active definition.
-A missing file, including an archive left by a crash, defers delivery with
-one warning. The link stays pending without a message or wake. The next sweep
-checks again. Restoration permits delivery if cleanup has not withheld it.
+Before settlement the worker skips only the IDs confirmed inactive in the
+link's audience snapshot. Older snapshots without `inactive_agents` skip nobody.
+For every other participant a missing active definition, including an archive
+left by a crash, defers delivery with one warning. The link stays pending
+without a message or wake. The next sweep checks again. Restoration permits
+delivery if cleanup has not withheld it.
 Under the DB lock and BEGIN IMMEDIATE the `settle_task_discussion` writer
 checks the stored root, open thread and recorded audience. Pending, in-progress
 (including waits and holds) and escalated roots do not deliver. Completed,

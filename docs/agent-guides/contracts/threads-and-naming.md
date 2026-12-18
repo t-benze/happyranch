@@ -147,8 +147,17 @@ has room for only the IDs, statuses and links or just the question.
 The link grants no dispatch, retry, resolution or additional reader rights.
 
 A link requires an open internal thread with no invited, joined or unresolved
-guest seat. Ended seats retain their labels. Once any link exists, a full-history
-guest invite returns HTTP 409 `task_thread_history_refused`. Choose **From now**
+guest seat. Ended seats retain their labels. Every chosen agent in a new thread
+needs an active definition and workspace. An existing thread needs at least one
+such reader. A retained participant with an archived definition, committed
+termination cleanup and a later termination audit appears as inactive. Any
+other unresolved participant blocks the link. Preview and confirmation bind
+these classifications to the digest. Only eligible readers can be mentioned,
+receive question obligations or wake. The link records the full roster and
+any inactive IDs in its audience snapshot without changing membership.
+
+Once any link exists, a full-history guest invite returns HTTP 409
+`task_thread_history_refused`. Choose **From now**
 to start after the current tail. A replacement code keeps the original floor
 and is refused with the same code if it would include any linked question or
 delayed result. Internal agents may still join or leave and see history under
