@@ -28,6 +28,7 @@ import type {
   SubmitTaskResult,
   RevisitTaskResult,
   TasksApi,
+  TaskDiscussionActions,
   TasksListPage,
 } from './DataContext';
 
@@ -75,6 +76,14 @@ function invalidateTaskViews(
     }
   }
   return Promise.all(refreshes).then(() => undefined);
+}
+
+// Refetch one task's shown task and chain views through their queries. A
+// newer refetch cancels an older one, so a late response never wins.
+function refreshTaskDetails(qc: ReturnType<typeof useQueryClient>, slug: string, taskId: string): Promise<void> {
+  return Promise.all(
+    TASK_DETAIL_KEYS.map((family) => qc.invalidateQueries({ queryKey: [family, slug, taskId] })),
+  ).then(() => undefined);
 }
 
 function useTasksList(params?: { status?: string; limit?: number }) {
@@ -438,6 +447,56 @@ function useResolveEscalation(taskId: string): MutationLike<ResolveEscalationArg
   });
 }
 
+function useTaskDiscussion(taskId: string): TaskDiscussionActions {
+  const slug = useRealOrgSlug();
+  const qc = useQueryClient();
+  return useMemo(() => ({
+    preview: (body, signal) => tasksApi.previewTaskDiscussion(slug, taskId, body, signal),
+    commit: (body) => tasksApi.commitTaskDiscussion(slug, taskId, body),
+    receipt: (key, generation) => tasksApi.getTaskDiscussionReceipt(slug, taskId, key, generation),
+    destination: async (generation) => {
+      const response = await tasksApi.getTask(slug, taskId, { pinnedRead: generation });
+      // This read only answers the lookup and never writes the shared cache:
+      // a superseded lookup landing after a newer send was settled must not
+      // replace the verified link. Shown views refresh through their own
+      // ordered queries (the Tasks list too; other steps refetch when shown).
+      void invalidateTaskViews(qc, slug);
+      await refreshTaskDetails(qc, slug, taskId);
+      return response.task.discussion ?? null;
+    },
+    settled: async (threadId) => {
+      // Every task in the tree may now show the link: refresh all task details.
+      await Promise.all([
+        invalidateTaskViews(qc, slug, taskId, true),
+        qc.invalidateQueries({ queryKey: ['threads', slug] }),
+        qc.invalidateQueries({ queryKey: ['thread', slug, threadId] }),
+        qc.invalidateQueries({ queryKey: ['thread-messages', slug, threadId] }),
+        qc.invalidateQueries({ queryKey: ['thread-tasks', slug, threadId] }),
+      ]);
+    },
+    refresh: async () => {
+      // The outcome comes only from this call's OWN task and chain reads,
+      // never from cache state: another writer (a saved draft's destination
+      // lookup, a progress refresh, a receipt settle) can put success in the
+      // cache, and invalidation absorbs fetch errors. These reads are
+      // gate-only and never write the cache: a superseded Retry landing after
+      // a newer send was settled must not replace the verified link. Shown
+      // views refresh through their own ordered queries.
+      void invalidateTaskViews(qc, slug);
+      const [reads] = await Promise.all([
+        Promise.allSettled(
+          TASK_DETAIL_KEYS.map(async () => {
+            const response = await tasksApi.getTask(slug, taskId);
+            if (response.task?.task_id !== taskId) throw new Error('task_selection_mismatch');
+          }),
+        ),
+        refreshTaskDetails(qc, slug, taskId),
+      ]);
+      return reads.every((read) => read.status === 'fulfilled');
+    },
+  }), [qc, slug, taskId]);
+}
+
 function usePauseTask(taskId: string): ReturnType<TasksApi['usePauseTask']> {
   const slug = useRealOrgSlug();
   const qc = useQueryClient();
@@ -483,4 +542,5 @@ export const realTasksApi: TasksApi = {
   useSubmitTask,
   useRevisitTask,
   useResolveEscalation,
+  useTaskDiscussion,
 };

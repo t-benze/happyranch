@@ -13,6 +13,7 @@ import { useData } from '@/design-system/providers/DataContext';
 
 export { TASK_LIST_STATUSES } from '@/design-system/providers/DataContext';
 export type { TaskListStream, TaskListStreamError, TaskListStreams } from '@/design-system/providers/DataContext';
+export type { DiscussionCommitArgs, DiscussionDraftArgs, DiscussionPreviewResult, DiscussionReceiptLookup, DiscussionReceiptResult, TaskDiscussionActions } from '@/design-system/providers/DataContext';
 
 /**
  * Provider-aware route builder for the tasks feature. Compositions
@@ -81,6 +82,11 @@ export const useRevisitTask: ReturnType<typeof useData>['tasks']['useRevisitTask
 export const useResolveEscalation: ReturnType<typeof useData>['tasks']['useResolveEscalation'] = (
   taskId,
 ) => useData().tasks.useResolveEscalation(taskId);
+
+/** THR-441 Founder discussion transport (preview, one explicit commit, receipt recovery). */
+export const useTaskDiscussion: ReturnType<typeof useData>['tasks']['useTaskDiscussion'] = (
+  taskId,
+) => useData().tasks.useTaskDiscussion(taskId);
 
 export const usePauseTask: ReturnType<typeof useData>['tasks']['usePauseTask'] = (
   taskId,

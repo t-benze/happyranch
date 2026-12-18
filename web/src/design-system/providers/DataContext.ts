@@ -31,6 +31,7 @@ import type {
   ThreadMessagesPage,
   ThreadRecord,
   ThreadListPage,
+  TaskDiscussion,
 } from '@/lib/api/types';
 import type { threads as threadsApi } from '@/lib/api';
 import type { tasks as tasksApi } from '@/lib/api';
@@ -194,6 +195,42 @@ export type RevisitTaskResult = Awaited<ReturnType<typeof tasksApi.revisitTask>>
 export type ResolveEscalationArgs = Parameters<typeof tasksApi.resolveEscalation>[2];
 export type ResolveEscalationResult = Awaited<ReturnType<typeof tasksApi.resolveEscalation>>;
 
+export type DiscussionDraftArgs = Parameters<typeof tasksApi.previewTaskDiscussion>[2];
+export type DiscussionPreviewResult = Awaited<ReturnType<typeof tasksApi.previewTaskDiscussion>>;
+export type DiscussionCommitArgs = Parameters<typeof tasksApi.commitTaskDiscussion>[2];
+export type DiscussionReceiptResult = Awaited<ReturnType<typeof tasksApi.commitTaskDiscussion>>;
+export type DiscussionReceiptLookup = Awaited<ReturnType<typeof tasksApi.getTaskDiscussionReceipt>>;
+
+/**
+ * THR-441 Founder task discussion transport. `preview` has no effects;
+ * `commit` is sent once per explicit click and never retried here; `receipt`
+ * recovers a lost response. `settled` refreshes task and thread views after a
+ * committed receipt (no request is replayed).
+ */
+export interface TaskDiscussionActions {
+  preview: (body: DiscussionDraftArgs, signal?: AbortSignal) => Promise<DiscussionPreviewResult>;
+  commit: (body: DiscussionCommitArgs) => Promise<DiscussionReceiptResult>;
+  /** Receipt read pinned to `generation` (the storing target's current one); never repinned. */
+  receipt: (key: string, generation: string) => Promise<DiscussionReceiptLookup>;
+  /**
+   * Fresh server read of this task's discussion projection, pinned to
+   * `generation`. Used after a receipt proved a send absent, before any
+   * action is offered. The read itself never writes the cached task views
+   * (a late, superseded read cannot hide a newer link); it refreshes them
+   * through their own queries.
+   */
+  destination: (generation: string) => Promise<TaskDiscussion | null>;
+  settled: (threadId: string) => Promise<void>;
+  /**
+   * Re-read the task views (retry after "Discussion unavailable"). Performs
+   * this call's own task and chain reads and resolves true only when both of
+   * those reads succeeded; false when either failed. The result never comes
+   * from shared cache state, and those reads never write it: the shown task
+   * views refresh through their own queries. Never rejects for a failed read.
+   */
+  refresh: () => Promise<boolean>;
+}
+
 export type TasksListPage = { tasks: TaskRecord[]; next_cursor?: string | null };
 
 /** Ordinary Tasks-list partitions, in their fixed deduplication priority order. */
@@ -313,6 +350,8 @@ export interface TasksApi {
   useResolveEscalation: (
     taskId: string,
   ) => MutationLike<ResolveEscalationArgs, ResolveEscalationResult>;
+  /** THR-441: Founder discussion preview/commit/receipt for one selected task. */
+  useTaskDiscussion: (taskId: string) => TaskDiscussionActions;
 }
 
 export interface TasksRoutes {

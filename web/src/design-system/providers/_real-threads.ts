@@ -395,10 +395,118 @@ function useThreadTailSSE(threadId: string | undefined): void {
 
     const ctl = new AbortController();
     const { path, query } = threadsApi.threadTailPath(slug, threadId, sinceSeqRef.current);
+    const messagesKey = ['thread-messages', slug, threadId];
+    const messagesHash = JSON.stringify(messagesKey);
+
+    // Replay reconciliation. Replay rows omit REST-only fields (e.g. the
+    // THR-441 `discussion_card`) and can arrive before the first REST page.
+    // `outstanding` holds replayed sequences that still need an authoritative
+    // REST copy (seq -> time recorded); `replayOnly` holds sequences shown
+    // from replay that no REST read has returned yet. Live seq-bearing events
+    // (previews and system rows, no body) are outstanding too: an
+    // invalidation can share a /messages read that started before them. A
+    // reconnect sets `catchUp`: replay restarts at since_seq=0 and is capped,
+    // so rows written while the tail was down are read from REST, which owns
+    // the cursor. One coalesced /messages read (never more than one in
+    // flight, and never while another read of the same query is running)
+    // settles them. A pending first read is awaited; a failed one is retried
+    // once by the next tail event or reconnect (never in a loop). A reconnect
+    // that arrives while a read is in flight (ours or one started elsewhere)
+    // sets `catchUpOnSettle`: that read cannot cover it, so it is consumed
+    // exactly once when the read settles, on success or on error. A failed
+    // read with no newer reconnect stays idle. Dedupe stays by seq.
+    const outstanding = new Map<number, number>();
+    const replayOnly = new Set<number>();
+    let reading = false;
+    let afterSettle = false;
+    let opened = false;
+    let catchUp = 0;
+    let catchUpOnSettle = false;
+    const restHas = (data: InfiniteData<ThreadMessagesPage>, seq: number): boolean => {
+      if (replayOnly.has(seq)) return false;
+      if (data.pages.some((page) => page.messages.some((m) => m.seq === seq))) return true;
+      // Beyond a page that still has more: REST pagination will return it.
+      const last = data.pages[data.pages.length - 1];
+      return !!last?.has_more;
+    };
+    const reconcile = (): void => {
+      if ((outstanding.size === 0 && catchUp === 0) || reading || ctl.signal.aborted) return;
+      const state = qc.getQueryState(messagesKey);
+      if (state?.fetchStatus === 'fetching') {
+        // That read may predate these rows: check again once it settles.
+        afterSettle = true;
+        return;
+      }
+      const data = qc.getQueryData<InfiniteData<ThreadMessagesPage>>(messagesKey);
+      if (!data && state?.status !== 'error') {
+        // The initial load owns a pending first read; check after it settles.
+        afterSettle = true;
+        return;
+      }
+      // No data after a failed first read: this call starts the one retry.
+      if (data) for (const seq of [...outstanding.keys()]) if (restHas(data, seq)) outstanding.delete(seq);
+      if (outstanding.size === 0 && catchUp === 0) return;
+      reading = true;
+      afterSettle = false;
+      const started = Date.now();
+      const caughtUp = catchUp;
+      catchUpOnSettle = false;
+      qc.refetchQueries({ queryKey: messagesKey, exact: true }, { throwOnError: true }).then(
+        () => {
+          reading = false;
+          // Authoritative: whatever REST returned for rows recorded before this read stands.
+          for (const [seq, at] of [...outstanding]) if (at <= started) outstanding.delete(seq);
+          if (catchUp === caughtUp) catchUp = 0;
+          // Events or a reconnect that arrived during this read get one more check.
+          catchUpOnSettle = false;
+          if (outstanding.size > 0 || catchUp > 0) reconcile();
+        },
+        () => {
+          reading = false;
+          // A reconnect newer than this failed read gets its one catch-up.
+          if (catchUpOnSettle) {
+            catchUpOnSettle = false;
+            reconcile();
+          }
+        },
+      );
+    };
+    const unsubscribeCache = qc.getQueryCache().subscribe((event) => {
+      if (event.type !== 'updated' || JSON.stringify(event.query.queryKey) !== messagesHash) return;
+      if (event.action.type === 'error') {
+        // A read started elsewhere failed. Only a reconnect that arrived
+        // during it earns a retry; our own read handles its own rejection.
+        if (reading || !catchUpOnSettle) return;
+        catchUpOnSettle = false;
+        afterSettle = false;
+        queueMicrotask(reconcile);
+        return;
+      }
+      if (event.action.type !== 'success' || event.action.manual) return;
+      // A REST read replaced the pages: its rows are authoritative.
+      const data = event.query.state.data as InfiniteData<ThreadMessagesPage> | undefined;
+      for (const page of data?.pages ?? []) for (const m of page.messages) replayOnly.delete(m.seq);
+      if (afterSettle || (catchUpOnSettle && !reading)) {
+        afterSettle = false;
+        if (!reading) catchUpOnSettle = false;
+        queueMicrotask(reconcile);
+      }
+    });
 
     subscribeSSE<ThreadTailEvent | ThreadMessage>(path, {
       signal: ctl.signal,
       query,
+      // A reconnect catches up from REST (replay restarts at 0 and is
+      // capped) and retries anything a failed read left outstanding.
+      onOpen: () => {
+        if (opened) {
+          catchUp += 1;
+          // A read already in flight may predate the rows this reconnect missed.
+          if (reading || qc.getQueryState(messagesKey)?.fetchStatus === 'fetching') catchUpOnSettle = true;
+        }
+        opened = true;
+        reconcile();
+      },
       onMessage: (ev) => {
         // Replay events are full ThreadMessage objects (kind ∈ {message,
         // decline, system}); live events are ThreadTailEvent previews or
@@ -413,31 +521,38 @@ function useThreadTailSSE(threadId: string | undefined): void {
         sinceSeqRef.current = Math.max(sinceSeqRef.current, ev.seq as number);
 
         if (action === 'append') {
-          // Full ThreadMessage from replay — append to cache (last page).
+          // Full ThreadMessage from replay. The REST pages own pagination:
+          // a replayed row never moves their `next_since_seq` cursor, and
+          // while REST pages remain (has_more) it is not appended at all —
+          // the next REST page returns the authoritative copy. A card-less
+          // founder row (or any row seen before REST data exists) is
+          // reconciled by the coalesced /messages read above.
+          const msg = ev as ThreadMessage;
+          const cardless = msg.speaker === 'founder' && msg.kind === 'message' && !msg.discussion_card;
           qc.setQueryData<InfiniteData<ThreadMessagesPage>>(
             ['thread-messages', slug, threadId],
             (prev) => {
-              const msg = ev as ThreadMessage;
+              // No REST data yet: the in-flight initial read may predate this
+              // row, so it is reconciled once that read settles.
               if (!prev || prev.pages.length === 0) {
-                return {
-                  pages: [{
-                    messages: [msg],
-                    has_more: false,
-                    next_since_seq: msg.seq,
-                    reply_delivery: [],
-                  }],
-                  pageParams: [0],
-                };
+                outstanding.set(msg.seq, Date.now());
+                return prev;
               }
-              // Check if already present across all pages
+              // Already present: a replay-only card-less copy still needs hydration.
               for (const page of prev.pages) {
-                if (page.messages.some((m) => m.seq === msg.seq)) return prev;
+                if (page.messages.some((m) => m.seq === msg.seq)) {
+                  if (cardless && replayOnly.has(msg.seq)) outstanding.set(msg.seq, Date.now());
+                  return prev;
+                }
               }
-              const lastPage = { ...prev.pages[prev.pages.length - 1] };
-              lastPage.messages = [...lastPage.messages, msg].sort(
-                (a, b) => a.seq - b.seq,
-              );
-              lastPage.next_since_seq = lastPage.messages[lastPage.messages.length - 1].seq;
+              const last = prev.pages[prev.pages.length - 1];
+              if (last.has_more) return prev;
+              replayOnly.add(msg.seq);
+              if (cardless) outstanding.set(msg.seq, Date.now());
+              const lastPage = {
+                ...last,
+                messages: [...last.messages, msg].sort((a, b) => a.seq - b.seq),
+              };
               return {
                 pages: [
                   ...prev.pages.slice(0, -1),
@@ -448,6 +563,9 @@ function useThreadTailSSE(threadId: string | undefined): void {
             },
           );
         } else {
+          // The invalidation below may share a read that started before this
+          // event: keep its seq outstanding until a REST read covers it.
+          outstanding.set(ev.seq as number, Date.now());
           // Preview, invocation-lifecycle, or system event — invalidate to
           // refetch the canonical rows (responder_status lives in messages;
           // dispatched tasks live in thread-tasks; the GH-688 Phase 1
@@ -458,11 +576,15 @@ function useThreadTailSSE(threadId: string | undefined): void {
           qc.invalidateQueries({ queryKey: ['thread-tasks', slug, threadId] });
           qc.invalidateQueries({ queryKey: ['thread', slug, threadId] });
         }
+        reconcile();
       },
     }).catch(() => {
       /* swallow */
     });
-    return () => ctl.abort();
+    return () => {
+      ctl.abort();
+      unsubscribeCache();
+    };
   }, [slug, threadId, qc]);
 }
 

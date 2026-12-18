@@ -422,7 +422,10 @@ custody per composer instance) and `web/src/shared/threads/ThreadUploadQueue.tsx
 `web/src/shared/threads/unresolvedUploadCustody.ts` (page-level custody of detached
 uncertain work). `request()` gained a `rawBody` option for `application/octet-stream`
 chunks and a `pinnedTarget` option: a non-GET pinned to an earlier native target
-generation is Not sent after a target switch instead of being repinned.
+generation is Not sent after a target switch instead of being repinned. THR-441
+added `pinnedRead`, the GET counterpart: the read keeps that generation through
+the 401 bearer re-send and fails as a stale read after a switch instead of being
+repinned (used by task discussion receipt and destination reads).
 
 Behaviour:
 
@@ -6061,6 +6064,120 @@ The API mirrors in `web/src/lib/api/tasks.ts` are `previewTaskDiscussion`,
 `commitTaskDiscussion` and `getTaskDiscussionReceipt`. The [thread contract](contracts/threads-and-naming.md#manual-task-discussions-thr-441)
 defines the disclosure and delivery rules.
 
+### Task discussion UI (THR-441 slice 4)
+
+- **Entry points.** Task detail shows **Discuss task** in the header when
+  `discussion.kind` is `none`, **Open thread** when the task or any task in its
+  tree has a destination, and **Discussion unavailable** with its reason and a
+  Retry (re-read only) when the association cannot be verified. The Tasks list
+  shows **Discuss task** only in an empty Thread cell of a `none` root. It is a
+  sibling button in the cell overlay, never nested in the row link, so row
+  navigation and the thread-link overlay are unchanged. When a task carries the
+  `discussion` projection it decides the Thread column, the detail rail and
+  Group by thread: `native`/`manual` show `discussion.thread_id`, while `none`
+  and `unavailable` show no link (never an origin or dispatch fallback). Only a
+  record without the projection (older daemons) falls back to the native origin
+  fields and shows no action.
+- **Narrow screens.** Below 768 px each Tasks row reflows to two columns, and
+  the thread-link or **Discuss task** overlay drops to its own labelled
+  **Thread** line under the row (44 px touch target for the action), so both
+  stay reachable by touch and keyboard in every locale. The responsive rules
+  target `.tasks-row-link` / `.tasks-row-overlay`, not the DOM nesting.
+- **One composer.** `features/tasks/DiscussTaskDialog.tsx` serves both entry
+  points. New thread preselects the task's assignee when it is in the agent
+  roster and defaults the editable subject to the localized task ID
+  ("Discuss TASK-…"); brief text is never copied into a subject. Existing
+  thread searches the loaded open thread pages by subject or ID. Preview is
+  automatic, debounced and effect-free; every edit (including the subject)
+  needs a fresh preview. It shows readers, absent assignee, the selected step
+  (a link to the server `href`, opened in a new tab so the draft stays), the
+  top-level task, the permanent whole-tree warning, the later-reader note and
+  either the exact reviewed summary (or **Summary not available**) or the
+  delayed-result rule. Send is enabled only for the current eligible preview.
+  An expiring preview is refreshed automatically at most three times per
+  unchanged draft; a preview that already looks expired on arrival (device
+  clock ahead of the server) is not auto-refreshed and shows **Refresh
+  preview** while Send stays available. A preview that expires after the
+  three automatic refreshes disables Send until **Refresh preview** returns a
+  newer eligible preview. The server still enforces expiry. The buttons read **Create
+  thread and send** and **Link and send**. Cancel sends nothing.
+- **Recovery.** Before sending, the exact command is stored in `localStorage`
+  under its stable target identity (`browser` or desktop `kind:id`), org,
+  selected step and request key, so tabs never overwrite each other and
+  another Host never sees or resolves it. A definitive refusal (a 4xx other
+  than 408 or 499, or a coded 503) clears only that record, keeps the text and
+  shows the reason. `preview_changed` and `already_linked` require a fresh
+  preview. A former name refreshes identities and names the current name and
+  permanent ID; a code-only `invalid_body_mention` uses the localized
+  fallback. Any other failure is resolved by the receipt read, never by
+  resending. Only the composer that sent a command, while it is still open and
+  on its original target, closes and opens the thread after the commit; a
+  completion that arrives after a target switch or dismissal changes nothing.
+  Stored records are shown on task detail whatever the link state and inside
+  the composer. Both share one resolution per command and tab
+  (`discussionStore.ts`): the record is read automatically at most once per
+  tab (an `absent` receipt's own switch to a saved draft does not start a
+  second read), with **Check again** for more, and concurrent reads of the same record
+  share one request. A receipt read (and the destination read below) is pinned
+  to the generation of the target that stored the command, including across a
+  401 bearer refresh (`pinnedRead`); after a target switch it fails as a stale
+  read and the record stays unresolved. A different tab still reads the record
+  itself. `committed` is reported in place with the thread link and refreshes
+  task and thread views. It never closes a composer, discards its text or
+  navigates. `uncertain` keeps **Check again**. `absent` keeps the draft as not
+  sent and then reads the task again from the server before offering any
+  action: a linked tree shows the winning thread (copy or discard), an
+  unlinked tree offers **Edit and send**, and a failed or unavailable read
+  offers **Check again**. The offer follows the newest task data: a winner in
+  the page's current task read (a linked tree never unlinks) replaces a
+  stored `none`, a failing page read withdraws Edit and send, and a settled
+  draft that becomes visible again (no panel in the tab was showing it) reads
+  the destination once more. Edit and send keeps the stored draft until the
+  composer stores its new command. The Tasks page counts unconfirmed sends and
+  saved unsent drafts separately, per command, with links to each step. The
+  link itself never counts as delivery, and a new send waits while an earlier
+  one is unresolved. The composer on task detail belongs to the target, org
+  and step it was opened for; changing any of them closes it, and the list
+  composer is not shown under another target or org. It is rendered outside
+  the page body, so a failed task or chain refresh (for example after another
+  tab's send committed) keeps it open with its unsent text and last task
+  snapshot; Send stays disabled, with a note and its own **Retry** (the
+  page's Retry is behind the dialog), until both reads recover and a current
+  eligible preview exists. Retry re-reads the task and chain without closing
+  the composer. From its click, Send (button and handler) stays disabled
+  until the latest Retry's own task and chain reads have both completed
+  successfully; one held or failed read keeps Send disabled and Retry
+  offered, and an earlier overlapping Retry cannot re-enable it. Other
+  updates of the same task views (a saved draft's destination check, a
+  progress refresh, a settled receipt) may change what is shown but never
+  end Retry's hold. Retry's own reads and the saved draft's destination
+  check never write the shown task views; those refresh through their
+  ordinary queries, so a late, superseded read cannot replace a newer link
+  (for example after the send was confirmed). Sending still needs the
+  explicit Send.
+- **Thread transcript.** A Founder question with `discussion_card` shows the
+  frozen card beneath it. The step link opens the selected task, the top-level
+  task is listed when different, and the inline outcome or the conditional
+  delayed rule follows (status and link once on finish, skipped if readers
+  changed or the thread was archived). Tail replay rows never move the REST
+  page cursor and are not appended while REST pages remain. A replay row that
+  arrives before the first REST page, a card-less Founder row that no REST
+  read has returned yet (including a duplicate replayed on reconnect), and a
+  live seq-bearing event without a body (which may share a read that started
+  before it) are reconciled by one coalesced `/messages` read once no other
+  read of that transcript is running. A pending first read is awaited; a
+  failed read (including a failed first read with no page yet) is retried
+  once by the next tail event or reconnect, not in a loop. Every reconnect
+  also triggers that read, because replay restarts at `since_seq=0` and is
+  capped at 1,000 rows: REST owns the cursor and its pages return later rows.
+  A reconnect that arrives while an older read is running (started by the
+  transcript or by that coalesced read) is kept as one pending catch-up and
+  consumed once when the older read settles, even if it fails; a failed read
+  with no newer reconnect stays idle. Rows are deduplicated by seq and merged by
+  transcript key without dropping card data. A `task_discussion_result` SYSTEM
+  row reads "Top-level task … finished" with its status. A withheld delivery
+  shows **Result not shared** and the reason in the task detail rail.
+
 ## Root retry source-thread association
 
 Task details/list/roots and thread linked-task summaries carry nullable
@@ -6070,7 +6187,7 @@ fallback for older servers. The Tasks list THREAD column id links to that thread
 detail page through the provider-aware thread routes (`originating_thread_id`,
 else literal `dispatched_from_thread_id`); it is a sibling overlay anchor, not
 nested in the row's task link, so clicking it opens the thread, not the task.
-Rows with no thread keep the em-dash (THR-395). The task detail rail cites the original task with a
+Rows with no thread keep the em-dash (THR-395), except a verified `none` root, which offers **Discuss task** (THR-441); an `unavailable` projection keeps the dash. The task detail rail cites the original task with a
 revisit arrow; a thread linked-task entry is one bordered rail row (THR-376
 `.rail-link`) carrying a separate shared `StatusBadge` (full status) and task
 `IdBadge` (current task ID), the whole row linked to that task, with no

@@ -6,6 +6,7 @@ import type {
   TaskListStreams,
   QueryLike,
   TasksApi,
+  TaskDiscussionActions,
   TasksListPage,
   TasksRoutes,
   MutationLike,
@@ -160,6 +161,16 @@ export function staticTaskListStreams(
   };
 }
 
+// Prototype discussions are explicitly unavailable; nothing is linked or sent.
+const MOCK_DISCUSSION: TaskDiscussionActions = {
+  preview: async () => { throw { code: 'discussion_unavailable' }; },
+  commit: async () => { throw { code: 'discussion_unavailable' }; },
+  receipt: async () => ({ state: 'uncertain' }),
+  destination: async () => ({ kind: 'unavailable', root_id: null }),
+  settled: async () => undefined,
+  refresh: async () => true,
+};
+
 export const mockTasksApi: TasksApi = {
   // Prototype actions are explicitly unavailable; fixtures never claim enforcement.
   usePauseTask: () => ({ isPending: false, mutateAsync: async () => { throw { code: 'pause_control_unavailable' }; } }),
@@ -181,6 +192,7 @@ export const mockTasksApi: TasksApi = {
   useSubmitTask: () => noopMutation(),
   useRevisitTask: () => noopMutation(),
   useResolveEscalation: () => noopMutation(),
+  useTaskDiscussion: () => MOCK_DISCUSSION,
 };
 
 export function useMockTasksRoutes(): TasksRoutes {

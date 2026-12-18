@@ -133,9 +133,16 @@ function directRevisits(task: TaskRecord): string[] {
   return [];
 }
 
-/** Source thread from complete root lineage, with legacy-server fallback. */
-function threadRef(task: TaskRecord): string | null {
-  const t = task.originating_thread_id ?? task.dispatched_from_thread_id;
+/**
+ * The tree's thread. A THR-441 discussion projection (native or
+ * Founder-linked destination) is authoritative whenever present: `none` and
+ * `unavailable` show no link. Only a record without the projection (older
+ * servers) falls back to complete root lineage, then the legacy dispatch field.
+ */
+export function threadRef(task: TaskRecord): string | null {
+  const t = task.discussion
+    ? task.discussion.thread_id
+    : task.originating_thread_id ?? task.dispatched_from_thread_id;
   return typeof t === 'string' && t.length > 0 ? t : null;
 }
 
@@ -176,15 +183,19 @@ export interface TaskListRowProps {
   threadRoutes: TaskListThreadRoutes;
   /** THR-390 PR8: current values of the filtered keys, rendered below the row link. */
   attributeValues?: ReactNode;
+  /** THR-441: opens the shared Discuss task composer from an empty Thread cell. */
+  onDiscuss?: (task: TaskRecord, origin: HTMLButtonElement) => void;
 }
 
-export function TaskListRow({ task, to, taskRoutes, threadRoutes, attributeValues }: TaskListRowProps): JSX.Element {
+export function TaskListRow({ task, to, taskRoutes, threadRoutes, attributeValues, onDiscuss }: TaskListRowProps): JSX.Element {
   const { t, render } = useTranslation();
   const rollup = severityRollupStatus(task);
   const waiting = resolveTaskWaitingQualifier(task, taskWaitingLabels(t));
   const agent = task.assigned_agent;
   const thread = threadRef(task);
   const revisits = directRevisits(task);
+  // Only a verified empty association offers the action; unavailable stays a dash.
+  const discuss = !thread && task.discussion?.kind === 'none' && onDiscuss ? onDiscuss : null;
 
   return (
     <div className={`border-border-default border-b ${task.status === 'superseded' ? 'opacity-60' : ''}`}>
@@ -195,7 +206,7 @@ export function TaskListRow({ task, to, taskRoutes, threadRoutes, attributeValue
       <div className="group relative">
         <Link
           to={to}
-          className={`${ROW_FLEX} group-hover:bg-surface-hover tasks-row rounded-md text-sm no-underline transition-colors`}
+          className={`${ROW_FLEX} group-hover:bg-surface-hover tasks-row tasks-row-link rounded-md text-sm no-underline transition-colors`}
         >
           {/* STATUS — compact primary task status only, whitespace-nowrap to prevent wrapping */}
           <div className={`${COL.status} tasks-status whitespace-nowrap`}>
@@ -235,11 +246,13 @@ export function TaskListRow({ task, to, taskRoutes, threadRoutes, attributeValue
           </div>
           {/* THREAD — invisible IdBadge placeholder (holds the column width; the
               real link is in the overlay below) or em-dash fallback */}
-          <div className={`${COL.thread} tasks-id truncate`}>
+          <div className={`${COL.thread} tasks-id truncate ${thread || discuss ? 'tasks-thread-placeholder' : ''}`}>
             {thread ? (
               <span className="invisible" aria-hidden><IdBadge id={thread} kind="thread" /></span>
+            ) : discuss ? (
+              <span className="invisible text-xs" aria-hidden>{t('tasks.discuss.action')}</span>
             ) : (
-              <span className="text-text-muted">—</span>
+              <span className="text-text-muted" title={task.discussion?.kind === 'unavailable' ? t('tasks.discuss.unavailable') : undefined}>—</span>
             )}
           </div>
           {/* UPDATED — relative age */}
@@ -247,12 +260,37 @@ export function TaskListRow({ task, to, taskRoutes, threadRoutes, attributeValue
             {relativeAge(task.updated_at, t)}
           </div>
         </Link>
+        {/* Overlays repeat the desktop grid; on narrow screens TasksPage reflows
+            them as a labelled line under the row (same DOM, same tab order). */}
         {thread && (
-          <div className={`${ROW_FLEX} tasks-row pointer-events-none absolute inset-0 text-sm`}>
+          <div className={`${ROW_FLEX} tasks-row tasks-row-overlay pointer-events-none absolute inset-0 text-sm`}>
             <div className={`${COL.thread} tasks-id col-start-5 truncate`} title={thread}>
+              <span className="tasks-overlay-label text-text-muted">{t('tasks.column.thread')}</span>
               <span className="pointer-events-auto [&_span]:text-info">
                 <IdBadge id={thread} kind="thread" to={threadRoutes.detail(thread)} />
               </span>
+            </div>
+          </div>
+        )}
+        {discuss && (
+          // A sibling of the row Link (never nested), so activating it cannot
+          // navigate; it stays in the tab order right after the row link.
+          <div className={`${ROW_FLEX} tasks-row tasks-row-overlay pointer-events-none absolute inset-0 text-sm`}>
+            <div className={`${COL.thread} col-start-5 flex min-w-0 items-center`}>
+              <span className="tasks-overlay-label text-text-muted">{t('tasks.column.thread')}</span>
+              <button
+                type="button"
+                className="text-info focus-visible:ring-ring tasks-discuss-action pointer-events-auto max-w-full truncate rounded-sm text-xs font-medium hover:underline focus-visible:ring-2 focus-visible:outline-none"
+                aria-label={t('tasks.discuss.actionAria', { task: task.task_id })}
+                title={t('tasks.discuss.actionAria', { task: task.task_id })}
+                onClick={(event) => {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  discuss(task, event.currentTarget);
+                }}
+              >
+                {t('tasks.discuss.action')}
+              </button>
             </div>
           </div>
         )}

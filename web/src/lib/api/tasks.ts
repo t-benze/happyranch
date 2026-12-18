@@ -126,8 +126,9 @@ export const listTaskRoots = (
   return request(`/orgs/${slug}/tasks/roots?${encodeQuery([...pairs, ...attributeFilters])}`);
 };
 
-export const getTask = (slug: string, taskId: string): Promise<TaskDetailResponse> =>
-  request(`/orgs/${slug}/tasks/${taskId}`);
+/** `pinnedRead` keeps the read on one target generation (THR-441 recovery). */
+export const getTask = (slug: string, taskId: string, opts?: { pinnedRead?: string }): Promise<TaskDetailResponse> =>
+  request(`/orgs/${slug}/tasks/${taskId}`, opts?.pinnedRead !== undefined ? { pinnedRead: opts.pinnedRead } : {});
 
 export const recallTask = (
   slug: string,
@@ -336,7 +337,12 @@ export const commitTaskDiscussion = (
 ): Promise<DiscussionReceipt> =>
   request(discussionPath(slug, taskId), { method: 'POST', body, replayOnUnauthorized: false });
 
+/**
+ * Receipt lookup pinned to the generation of the target that stored the
+ * command: a target switch (including during a 401 bearer refresh) is a
+ * stale read, never a lookup on the replacement target.
+ */
 export const getTaskDiscussionReceipt = (
-  slug: string, taskId: string, key: string,
+  slug: string, taskId: string, key: string, pinnedRead: string,
 ): Promise<DiscussionReceipt | { state: 'uncertain' | 'absent' }> =>
-  request(`${discussionPath(slug, taskId)}/receipts/${encodeURIComponent(key)}`);
+  request(`${discussionPath(slug, taskId)}/receipts/${encodeURIComponent(key)}`, { pinnedRead });

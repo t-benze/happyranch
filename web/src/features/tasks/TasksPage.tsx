@@ -25,7 +25,7 @@ import { renderThreadErrorDetail, type ThreadErrorDetail } from '@/lib/threadErr
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, Filter, Info, Plus, RefreshCw } from 'lucide-react';
-import { useSearchParams } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { features } from '@/config/features';
 import { useDefinitionList } from '@/hooks/task-attributes';
 import type { AttributeDefinition } from '@/lib/api/types';
@@ -47,7 +47,11 @@ import {
   TaskListColumnHeader,
   TaskListRow,
   severityRollupStatus,
+  threadRef,
 } from './TaskListRow';
+import { DiscussTaskDialog } from './DiscussTaskDialog';
+import { PendingDiscussionNotice } from './DiscussionRecovery';
+import { useTargetIdentity } from '@/lib/native/hooks';
 import { TASK_LIST_STATUSES, useTasksListStreams, useTasksRoutes, type TaskListStream } from '@/hooks/tasks';
 import type { TaskRecord } from '@/lib/api/types';
 import { useOrgSlugOptional } from '@/lib/orgSlug';
@@ -153,13 +157,8 @@ function groupKey(task: TaskRecord, by: GroupBy): string {
       return task.status;
     case 'agent':
       return task.assigned_agent || UNASSIGNED_GROUP;
-    case 'thread': {
-      const threadId = task.originating_thread_id ?? task.dispatched_from_thread_id;
-      if (threadId && typeof threadId === 'string' && threadId.length > 0) {
-        return threadId;
-      }
-      return NO_THREAD_GROUP;
-    }
+    case 'thread':
+      return threadRef(task) ?? NO_THREAD_GROUP;
   }
 }
 
@@ -330,6 +329,29 @@ function TasksList({ groupBy, setGroupBy, filters, setFilters, url }: {
   const routes = useTasksRoutes();
   const threadRoutes = useThreadRoutes();
   const orgSlug = useOrgSlugOptional();
+  const navigate = useNavigate();
+  const targetIdentity = useTargetIdentity();
+  // THR-441: one Discuss task composer, opened from an empty Thread cell. It
+  // belongs to the target and org it was opened under; it is not shown under
+  // another one.
+  const discussScope = `${targetIdentity ?? ''}:${orgSlug ?? ''}`;
+  const [discussFor, setDiscussFor] = useState<{ task: TaskRecord; scope: string } | null>(null);
+  const discussTask = discussFor?.scope === discussScope ? discussFor.task : null;
+  const setDiscussTask = useCallback((task: TaskRecord | null) => {
+    setDiscussFor(task ? { task, scope: discussScope } : null);
+  }, [discussScope]);
+  const discussOrigin = useRef<HTMLButtonElement | null>(null);
+  const openDiscuss = useCallback((task: TaskRecord, origin: HTMLButtonElement) => {
+    discussOrigin.current = origin;
+    setDiscussTask(task);
+  }, [setDiscussTask]);
+  const closeDiscuss = useCallback(() => {
+    setDiscussTask(null);
+    const origin = discussOrigin.current;
+    discussOrigin.current = null;
+    // Radix restores focus to its trigger; this composer has none.
+    window.setTimeout(() => { if (origin?.isConnected) origin.focus(); }, 0);
+  }, [setDiscussTask]);
   // One owner per selected ordinary status plus the independent attention
   // traversal. Each owner keeps its own cursor, errors and Retry; the page owns
   // only presentation, grouping and scroll demand.
@@ -660,18 +682,24 @@ function TasksList({ groupBy, setGroupBy, filters, setFilters, url }: {
         )}
         <style data-testid="tasks-responsive-styles">{`@media (max-width: 767px) {
           [data-tasks-responsive-list] > div:first-child { display: none; }
-          [data-tasks-responsive-list] section li > div > a {
+          [data-tasks-responsive-list] .tasks-row-link {
             display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: .5rem .75rem; align-items: center;
           }
-          [data-tasks-responsive-list] section li > div > a > div { width: auto; min-width: 0; }
-          [data-tasks-responsive-list] section li > div > a > div:nth-child(1) { grid-column: 1; grid-row: 1; }
-          [data-tasks-responsive-list] section li > div > a > div:nth-child(2) { grid-column: 2; grid-row: 1; }
-          [data-tasks-responsive-list] section li > div > a > div:nth-child(3) { grid-column: 1 / -1; grid-row: 2; overflow: visible; }
-          [data-tasks-responsive-list] section li > div > a > div:nth-child(3) > span { white-space: normal; overflow: visible; text-overflow: clip; }
-          [data-tasks-responsive-list] section li > div > a > div:nth-child(4) { grid-column: 1; grid-row: 3; }
-          [data-tasks-responsive-list] section li > div > a > div:nth-child(5) { grid-column: 2; grid-row: 3; }
-          [data-tasks-responsive-list] section li > div > a > div:nth-child(6) { grid-column: 2; grid-row: 4; justify-self: end; }
+          [data-tasks-responsive-list] .tasks-row-link > div { width: auto; min-width: 0; }
+          [data-tasks-responsive-list] .tasks-row-link > div:nth-child(1) { grid-column: 1; grid-row: 1; }
+          [data-tasks-responsive-list] .tasks-row-link > div:nth-child(2) { grid-column: 2; grid-row: 1; }
+          [data-tasks-responsive-list] .tasks-row-link > div:nth-child(3) { grid-column: 1 / -1; grid-row: 2; overflow: visible; }
+          [data-tasks-responsive-list] .tasks-row-link > div:nth-child(3) > span { white-space: normal; overflow: visible; text-overflow: clip; }
+          [data-tasks-responsive-list] .tasks-row-link > div:nth-child(4) { grid-column: 1; grid-row: 3; }
+          [data-tasks-responsive-list] .tasks-row-link > div:nth-child(5) { grid-column: 2; grid-row: 3; }
+          [data-tasks-responsive-list] .tasks-row-link > div:nth-child(6) { grid-column: 2; grid-row: 4; justify-self: end; }
+          [data-tasks-responsive-list] .tasks-row-link > .tasks-thread-placeholder { display: none; }
+          [data-tasks-responsive-list] .tasks-row-overlay { position: static; display: block; padding-top: 0; }
+          [data-tasks-responsive-list] .tasks-row-overlay > div { display: flex; align-items: center; gap: .5rem; min-width: 0; }
+          [data-tasks-responsive-list] .tasks-overlay-label { display: inline; font-size: 11px; flex-shrink: 0; }
+          [data-tasks-responsive-list] .tasks-discuss-action { min-height: 44px; padding: 0 .25rem; }
         }`}</style>
+        <PendingDiscussionNotice target={targetIdentity} slug={orgSlug ?? ''} detailHref={routes.detail} />
         {(topAlerts.length > 0 || partialLoading) && (
           <div className="mb-8 space-y-3">
             {topAlerts}
@@ -712,7 +740,7 @@ function TasksList({ groupBy, setGroupBy, filters, setFilters, url }: {
                     <ul>
                       {attentionTasks.map((task) => (
                         <li key={task.task_id}>
-                          <TaskListRow task={task} to={routes.detail(task.task_id)} taskRoutes={routes} threadRoutes={threadRoutes} />
+                          <TaskListRow task={task} to={routes.detail(task.task_id)} taskRoutes={routes} threadRoutes={threadRoutes} onDiscuss={openDiscuss} />
                         </li>
                       ))}
                     </ul>
@@ -749,6 +777,7 @@ function TasksList({ groupBy, setGroupBy, filters, setFilters, url }: {
                             to={routes.detail(t.task_id)}
                             taskRoutes={routes}
                             threadRoutes={threadRoutes}
+                            onDiscuss={openDiscuss}
                             attributeValues={url && <RowAttributeValues values={(t as TaskRecord & { attribute_values?: AttributeValues }).attribute_values} defs={defs} />}
                           />
                         </li>
@@ -809,6 +838,14 @@ function TasksList({ groupBy, setGroupBy, filters, setFilters, url }: {
         ) : null}
         </ContentWrap>
         {newTaskOpen && <NewTaskDialog onClose={() => setNewTaskOpen(false)} />}
+        {discussTask && (
+          <DiscussTaskDialog
+            key={`${targetIdentity ?? ''}:${orgSlug ?? ''}:${discussTask.task_id}`}
+            task={discussTask}
+            onClose={closeDiscuss}
+            onCommitted={(threadId) => { setDiscussTask(null); navigate(threadRoutes.detail(threadId)); }}
+          />
+        )}
       </main>
     </div>
   );

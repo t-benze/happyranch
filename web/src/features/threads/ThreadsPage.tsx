@@ -33,10 +33,13 @@ import { MessageBubble, type MessageVariant } from '@/design-system/patterns/Mes
 import { StatValue } from '@/design-system/patterns/StatValue';
 import { IdBadge } from '@/design-system/patterns/IdBadge';
 import { StatusBadge, STATUS_TONE, type TaskStatus } from '@/design-system/patterns/StatusBadge';
+import { WorkflowTaskStatusBadge } from '@/shared/workflows/WorkflowRunSteps';
 import { ThreadHeader } from '@/design-system/patterns/ThreadHeader';
 import { ContentWrap } from '@/design-system/layouts/ContentWrap/ContentWrap';
 import { ApiError, artifacts as artifactsApi } from '@/lib/api';
 import type {
+  DiscussionCard,
+  DiscussionTaskCard,
   ReplyDeliveryEntry,
   ThreadAttachment,
   ThreadAttachmentRef,
@@ -713,8 +716,19 @@ export function ThreadsPage(): JSX.Element {
   }, [threadId, activeMessagesQuery.hasNextPage, activeMessagesQuery.isFetchingNextPage, activeMessagesQuery.fetchNextPage]);
 
   const messages: ThreadMessage[] = useMemo(() => {
-    if (activeMessagesQuery.data?.pages)
-      return activeMessagesQuery.data.pages.flatMap((p) => p.messages);
+    if (activeMessagesQuery.data?.pages) {
+      // One row per transcript key (as rendered below); a copy carrying
+      // REST-only data (the THR-441 discussion card) is never replaced by a
+      // card-less replay copy. First-seen order is kept.
+      const rows = new Map<string, ThreadMessage>();
+      for (const m of activeMessagesQuery.data.pages.flatMap((p) => p.messages)) {
+        const key = `${m.seq}-${m.speaker}-${m.kind}`;
+        const seen = rows.get(key);
+        if (!seen) rows.set(key, m);
+        else if (!seen.discussion_card && m.discussion_card) rows.set(key, { ...seen, ...m });
+      }
+      return [...rows.values()];
+    }
     return activeThread.data?.messages ?? [];
   }, [activeMessagesQuery.data, activeThread.data]);
 
@@ -2222,10 +2236,12 @@ function ThreadDetailTranscript({ messages, loading, slug, threadId, nowMs, repl
           );
           if (variant === 'founder') {
             // Founder turn (mockup .mine): right-aligned, no avatar, receipt
-            // pills right-aligned under the bubble.
+            // pills right-aligned under the bubble. A THR-441 task discussion
+            // question carries its frozen card (the exact step it was asked from).
             return (
               <div key={key} className="mt-4.5 min-w-0">
                 {bubble}
+                {m.discussion_card && <DiscussionCardView card={m.discussion_card} />}
                 {receipts}
               </div>
             );
@@ -2417,6 +2433,59 @@ function SystemEvent({ timestamp, systemPayload, guests, slug, formatTime, forma
           {formatTime(timestamp)}
         </time>
       </span>
+    </div>
+  );
+}
+
+const KNOWN_TASK_STATUSES: ReadonlySet<string> = new Set(['pending', 'in_progress', 'escalated', 'blocked', 'completed', 'failed', 'cancelled', 'superseded']);
+function isTaskStatus(value: string): value is TaskStatus {
+  return KNOWN_TASK_STATUSES.has(value);
+}
+
+/**
+ * THR-441 frozen discussion card under the Founder question: the selected
+ * step (opens that exact task), the top-level task and the outcome shared at
+ * send time. Card text is display-only and never routes mentions.
+ */
+function DiscussionCardView({ card }: { card: DiscussionCard }): JSX.Element {
+  const { t } = useTranslation();
+  const sameTask = card.selected.task_id === card.root.task_id;
+  const line = (label: string, c: DiscussionTaskCard) => (
+    <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+      <span className="text-text-muted text-caption">{label}</span>
+      <Link
+        to={c.href}
+        aria-label={t('threads.page.discussion.openStep', { task: c.task_id })}
+        className="focus-visible:ring-ring inline-flex min-w-0 items-center gap-1.5 rounded-sm hover:underline focus-visible:ring-2 focus-visible:outline-none"
+      >
+        <IdBadge id={c.task_id} kind="task" />
+        {c.label !== c.task_id && <span className="text-text-primary min-w-0 truncate">{c.label}</span>}
+      </Link>
+      <WorkflowTaskStatusBadge status={c.status} />
+    </div>
+  );
+  return (
+    <div className="mt-1.5 flex justify-end">
+      <section
+        aria-label={t('threads.page.discussion.label')}
+        className="border-border-default bg-surface-raised text-body-sm flex w-full max-w-md min-w-0 flex-col gap-1.5 rounded-md border px-3 py-2"
+      >
+        <span className="text-text-secondary text-caption font-semibold tracking-wider uppercase">{t('threads.page.discussion.label')}</span>
+        {line(t('threads.page.discussion.step'), card.selected)}
+        {!sameTask && line(t('threads.page.discussion.root'), card.root)}
+        {card.outcome.kind === 'inline' ? (
+          <div className="min-w-0">
+            <span className="text-text-muted text-caption">{t('threads.page.discussion.outcome')}</span>
+            {card.outcome.summary !== null ? (
+              <p className="text-text-primary max-h-40 overflow-y-auto break-words whitespace-pre-wrap">{card.outcome.summary}</p>
+            ) : (
+              <p className="text-text-muted">{t('threads.page.discussion.summaryUnavailable')}</p>
+            )}
+          </div>
+        ) : (
+          <p className="text-text-secondary text-caption">{t('threads.page.discussion.delayed')}</p>
+        )}
+      </section>
     </div>
   );
 }
@@ -2652,6 +2721,17 @@ function describeSystem(
     <span className={EVENT_AGENT}>{String(value)}</span>
   );
   switch (tag) {
+    case 'task_discussion_result': {
+      // THR-441 delayed root result: status and link only, posted once.
+      const rootId = String(payload.root_id ?? '');
+      const status = String(payload.status ?? '');
+      return (
+        <span className="inline-flex flex-wrap items-center gap-1.5">
+          {render('threads.page.system.taskDiscussionResult', { task: taskLinkFor(rootId) })}
+          {isTaskStatus(status) ? <WorkflowTaskStatusBadge status={status} /> : status}
+        </span>
+      );
+    }
     case 'invited':
       return render('threads.page.system.invited', { agent: agentFor(payload.agent) });
     case 'participant_added':
