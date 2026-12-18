@@ -1058,6 +1058,14 @@ cleanup uncertainty. Original worker/context returns and stop dispatch are joine
 The DB-only finish tail stays under the retained runner lifetime and does not
 request closed native admission. Founder-aborted invocation rows stay terminal.
 
+Pre-submit refusal includes a REPLY interrupted on the pair lock after the
+runner fence (#2210). The first interruption must precede any submission or
+prior cancellation signal. After acquiring the lock and joining dispatch,
+the original owner verifies the unchanged pending receipt, exact queued slot
+and empty running slot. It reads back the certificate by audit ID and value
+before commit. Failure retains ownership. See the
+[shutdown contract](../agent-guides/contracts/runtime-lifecycle.md#queued-thread-drain-1944-slice-4).
+
 On these two drain paths only, the original owner appends `thread_no_launch_closed`
 in the existing thread/agent audit scope before its ordinary lifecycle deferral.
 Its strict, at-most-16-KiB payload binds the selected final row, full thread owner,
@@ -1075,7 +1083,8 @@ row/certificate, preparation streams, absence of current original owners, open
 thread/participant, delivery permission and move holds before appending one real
 `deferred=true, producer_settled=true` lifecycle row. Existing bounded readers and
 the 4096-row/2-MiB capture sentinel refuse exhaustion. Repeated passes append
-nothing; ordinary `runnable_tokens`/queue dedupe reserve the same pending followup
-once. This grants no new delivery permission, retry allowance or native census
+nothing. Startup and periodic `runnable_tokens` can publish the same pending
+followup or reply. Queue deduplication spans queued and in-flight work.
+This grants no new delivery permission, retry allowance or native census
 exemption. Historical no-attempt/unsettled rows without positive closure remain
 blocked, and terminal followups are never revived.

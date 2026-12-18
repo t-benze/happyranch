@@ -589,7 +589,7 @@ class ReplyDeliveryMixin:
             self._conn.execute("BEGIN IMMEDIATE")
             # A prior tick may have committed the durable probe lease/token but
             # failed or been cancelled before publishing to the process queue.
-            # Re-emit every still-pending queued probe on every tick. The
+            # Re-emit eligible pending probes on every tick. The
             # process queue deduplicates publication and the invocation claim
             # CAS remains the exactly-once launch boundary.
             for queued in self._conn.execute(
@@ -602,6 +602,8 @@ class ReplyDeliveryMixin:
                 "d.queued_invocation_token IS NOT NULL AND i.status='pending' "
                 "ORDER BY b.thread_id,b.agent_name"
             ).fetchall():
+                if not self._thread_has_open_participant_uncommitted(queued["thread_id"], queued["agent_name"]):
+                    continue
                 if not self._thread_release_pair_permitted_uncommitted(queued["thread_id"], queued["agent_name"]):
                     continue
                 results.append(ThreadReplyRecoveryEntry(

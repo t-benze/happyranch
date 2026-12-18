@@ -1,5 +1,35 @@
 # Host cleanup recovery: bounded Model F
 
+## Pre-claim reply cancellation (#2210)
+
+`ReplyWaiter.tla` follows one fenced pair-lock cancellation through restart.
+Ordinary pair recovery skips the reply. A scoped cleanup hold and a
+Founder-abort predecessor veto can clear independently. The veto can
+refuse reservation repeatedly while the successor retains its own proof.
+Startup and periodic publication share a ticket through reservation. The
+model allows one lost notification, one coalesced arrival and stale-range
+deferral. It abstracts validated closure and atomic claim, leaving dispatch
+and storage faults to the standalone cases. Weak fairness covers the runner,
+restart, scheduler and worker. Neither clearance is assumed. Once both
+clear, the original reply must reach one claim at the latest range, with
+no double ownership or launch under either block.
+
+Archive and resume are a scope condition here. The model assumes an open
+thread and current participation. The census, probe and supersession
+replays skip ineligible receipts for that pass. Resume or restored
+membership permits reconsideration of surviving work without recreating
+discarded replies. The standalone `ArchivedReplayTests` exercise these
+transitions outside the model.
+
+Use the pinned command below with `-config reply-waiter.cfg ReplyWaiter`
+and a fresh scratch metadir for each config. TLC 2.19 on OpenJDK 21.0.13.1
+with one worker, fp 0 and seed 1 checked 148 generated states, 68 distinct,
+depth 10, exit 0. With `reply-waiter-veto.cfg`, the old veto prevents
+certification and finish. After boot, quiescence, host clearance and
+coalescing, the range ends at 2 with no ticket and no claim (exit 13).
+`reply-waiter-missing.cfg` still reproduces settlement without deferral
+(exit 13).
+
 ## Unbound thread spawn failure (THR-407 seq88)
 
 `SpawnFailure.tla` checks one reservation with current original return,

@@ -7,6 +7,7 @@ import os
 import sys
 
 from cli import _shared
+from cli.commands._note_payload import HELP, read_note_yaml
 from cli._shared import _ok, resolve_org_slug
 from cli.client.client import DaemonNotRunning, DaemonStateInconsistent, OpcClient
 
@@ -31,14 +32,16 @@ def cmd_learning(args: argparse.Namespace) -> None:
 
 
 def _read_yaml_payload(path: str) -> dict:
-    import yaml
     with open(path, encoding="utf-8") as f:
         raw = f.read()
     is_json = os.path.splitext(path)[1].lower() == ".json" or raw.lstrip().startswith("{")
     try:
-        data = json.loads(raw) if is_json else yaml.safe_load(raw)
-    except (json.JSONDecodeError, yaml.YAMLError):
+        data = json.loads(raw) if is_json else read_note_yaml(raw)
+    except json.JSONDecodeError:
         print("error: payload file must contain valid YAML or JSON", file=sys.stderr)
+        sys.exit(1)
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
         sys.exit(1)
     if data is None:
         return {}
@@ -48,31 +51,6 @@ def _read_yaml_payload(path: str) -> dict:
             file=sys.stderr,
         )
         sys.exit(1)
-    if not is_json:
-        root = yaml.compose(raw)
-        lines = raw.splitlines()
-        # Node marks distinguish real top-level, single-line plain strings
-        # from nested fields, quoted strings, aliases and multiline bodies.
-        if isinstance(root, yaml.MappingNode) and not root.flow_style:
-            for key, value in root.value:
-                if (
-                    not isinstance(value, yaml.ScalarNode)
-                    or value.tag != "tag:yaml.org,2002:str"
-                    or value.style is not None
-                    or key.start_mark.line != value.start_mark.line
-                    or value.start_mark.line != value.end_mark.line
-                ):
-                    continue
-                # Inspect only the raw tail for a comment; the parsed scalar
-                # may contain significant trailing Unicode whitespace.
-                raw_tail = lines[value.end_mark.line][value.end_mark.column:]
-                if raw_tail.lstrip(" \t").startswith("#"):
-                    print(
-                        f"error: unquoted YAML field '{key.value}' loses content to a comment; "
-                        "quote the value or remove the trailing comment",
-                        file=sys.stderr,
-                    )
-                    sys.exit(1)
     return data
 
 
@@ -558,8 +536,7 @@ def _register_group(sub, name: str, *, deprecated: bool) -> None:
     pa.add_argument("--supersedes", help="Override payload predecessor ID to retire")
     pa.add_argument(
         "--from-file", required=True,
-        help="YAML mapping or JSON object (.json or leading '{'); quote YAML strings containing ' #'. "
-             "Trailing comments on unquoted single-line string fields are rejected.",
+        help="YAML mapping or JSON object (.json or leading '{'); " + HELP,
     )
     pa.set_defaults(func=wrap(cmd_learning_add))
 
@@ -571,8 +548,7 @@ def _register_group(sub, name: str, *, deprecated: bool) -> None:
     pu.add_argument("id")
     pu.add_argument(
         "--from-file", required=True,
-        help="YAML mapping or JSON object (.json or leading '{'); quote YAML strings containing ' #'. "
-             "Trailing comments on unquoted single-line string fields are rejected.",
+        help="YAML mapping or JSON object (.json or leading '{'); " + HELP,
     )
     pu.set_defaults(func=wrap(cmd_learning_update))
 

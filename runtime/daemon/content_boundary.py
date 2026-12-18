@@ -45,6 +45,7 @@ _GUARDED_OPERATIONS = frozenset({
     'bind_adapter_profile',
     'cancel_task',
     'commit',
+    'commit_task_discussion',
     'compact_memory',
     'complete_dream',
     'compose_thread',
@@ -71,6 +72,7 @@ _GUARDED_OPERATIONS = frozenset({
     'patch_lifecycle',
     'patch_metadata',
     'post_thread_as_agent',
+    'preview_task_discussion',
     'promote_learning',
     'publish_template',
     'put_artifact',
@@ -204,4 +206,7 @@ def install_content_boundaries(app) -> None:
             if 'guests' not in route.tags and route.name not in _UPLOAD_OPERATIONS:
                 route.app = request_response(_boundary(
                     route.get_route_handler(), authoring='workflow-authoring' in route.tags,
-                    setup_read=route.name in {'setup_definition', 'setup_settings', 'setup_definitions'}))
+                    setup_read=route.name in {
+                        'setup_definition', 'setup_settings', 'setup_definitions',
+                        'preview_task_discussion', 'commit_task_discussion', 'task_discussion_receipt',
+                    }))

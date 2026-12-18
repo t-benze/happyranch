@@ -1097,6 +1097,112 @@ def _rebuild_indexes_for(
         statements.append((sql, []))
 
 
+def _install_task_thread_links(conn: sqlite3.Connection) -> None:
+    """Install missing objects, refusing same-name layouts that lack the guards."""
+    def ensure(kind: str, name: str, definition: str) -> None:
+        ddl = f"CREATE {kind} {name} {definition.strip()}"
+        conn.execute(f"CREATE {kind} IF NOT EXISTS {name} {definition.strip()}")
+        row = conn.execute("SELECT sql FROM sqlite_schema WHERE name=?", (name,)).fetchone()
+        if row is None or row[0] != ddl:
+            raise ValueError(f"task_thread_link_schema_mismatch:{name}")
+
+    ensure("TABLE", "task_thread_links", """
+        (
+            root_task_id TEXT PRIMARY KEY REFERENCES tasks(id),
+            selected_task_id TEXT NOT NULL REFERENCES tasks(id),
+            thread_id TEXT NOT NULL REFERENCES threads(id),
+            linked_by TEXT NOT NULL CHECK(linked_by='founder'),
+            linked_at TEXT NOT NULL,
+            question_message_id INTEGER NOT NULL UNIQUE REFERENCES thread_messages(id),
+            question_seq INTEGER NOT NULL CHECK(question_seq > 0),
+            audience_json TEXT NOT NULL CHECK(json_type(audience_json)='object'),
+            card_json TEXT NOT NULL CHECK(json_type(card_json)='object'),
+            request_key TEXT NOT NULL UNIQUE CHECK(length(request_key)>0),
+            request_digest TEXT NOT NULL CHECK(length(request_digest)>0),
+            preview_digest TEXT NOT NULL CHECK(length(preview_digest)>0),
+            state TEXT NOT NULL CHECK(state IN ('pending','inline','posted','withheld')),
+            delayed_message_id INTEGER UNIQUE REFERENCES thread_messages(id),
+            delayed_seq INTEGER CHECK(delayed_seq > question_seq),
+            terminal_status TEXT CHECK(terminal_status IN ('completed','failed','cancelled','superseded')),
+            decided_at TEXT,
+            reason TEXT CHECK(length(trim(reason)) BETWEEN 1 AND 128),
+            CHECK((state='posted') = (delayed_message_id IS NOT NULL)),
+            CHECK((state='posted') = (delayed_seq IS NOT NULL)),
+            CHECK((state IN ('inline','posted')) = (terminal_status IS NOT NULL)),
+            CHECK((state='pending') = (decided_at IS NULL)),
+            CHECK((state='withheld') = (reason IS NOT NULL))
+        ) WITHOUT ROWID
+    """)
+    ensure("INDEX", "idx_task_thread_links_thread", "ON task_thread_links(thread_id, root_task_id)")
+    ensure("INDEX", "idx_task_thread_links_pending", "ON task_thread_links(root_task_id) WHERE state='pending'")
+    # REPLACE can implicitly delete a conflicting row without firing delete triggers.
+    ensure("TRIGGER", "task_thread_links_insert", """
+        BEFORE INSERT ON task_thread_links BEGIN
+            SELECT RAISE(ABORT,'task_thread_link_conflict') WHERE EXISTS (
+                SELECT 1 FROM task_thread_links WHERE root_task_id=NEW.root_task_id
+                    OR request_key=NEW.request_key OR question_message_id=NEW.question_message_id
+            );
+            SELECT RAISE(ABORT,'task_thread_invalid_root') WHERE NOT EXISTS (
+                SELECT 1 FROM tasks WHERE id=NEW.root_task_id AND parent_task_id IS NULL AND (
+                    (NEW.state='pending' AND status IN ('pending','in_progress','escalated'))
+                    OR (NEW.state='inline' AND status=NEW.terminal_status))
+            );
+            SELECT RAISE(ABORT,'task_thread_invalid_question') WHERE NOT EXISTS (
+                SELECT 1 FROM thread_messages WHERE id=NEW.question_message_id
+                    AND thread_id=NEW.thread_id AND seq=NEW.question_seq
+                    AND speaker='founder' AND kind='message'
+            );
+            SELECT RAISE(ABORT,'task_thread_ineligible_audience') WHERE
+                NOT EXISTS (SELECT 1 FROM threads WHERE id=NEW.thread_id AND status='open')
+                OR NOT EXISTS (SELECT 1 FROM thread_participants WHERE thread_id=NEW.thread_id)
+                OR EXISTS (SELECT 1 FROM thread_guests WHERE thread_id=NEW.thread_id
+                    AND (state IS NOT 'ended' OR ended_at IS NULL OR ended_cause IS NULL
+                         OR invite_sha256 IS NOT NULL OR token_sha256 IS NOT NULL));
+        END
+    """)
+    ensure("TRIGGER", "task_thread_links_no_delete", """
+        BEFORE DELETE ON task_thread_links BEGIN SELECT RAISE(ABORT,'immutable_task_thread_link'); END
+    """)
+    ensure("TRIGGER", "task_thread_links_identity", """
+        BEFORE UPDATE OF root_task_id, selected_task_id, thread_id, linked_by, linked_at,
+            question_message_id, question_seq, audience_json, card_json, request_key,
+            request_digest, preview_digest ON task_thread_links
+        BEGIN SELECT RAISE(ABORT,'immutable_task_thread_link'); END
+    """)
+    ensure("TRIGGER", "task_thread_links_settle", """
+        BEFORE UPDATE ON task_thread_links BEGIN
+            SELECT RAISE(ABORT,'invalid_task_thread_transition')
+                WHERE OLD.state!='pending' OR NEW.state NOT IN ('posted','withheld');
+            SELECT RAISE(ABORT,'task_thread_invalid_result') WHERE NEW.state='posted' AND (
+                NOT EXISTS (SELECT 1 FROM thread_messages WHERE id=NEW.delayed_message_id
+                    AND thread_id=NEW.thread_id AND seq=NEW.delayed_seq AND kind='system')
+                OR NOT EXISTS (SELECT 1 FROM tasks WHERE id=NEW.root_task_id AND status=NEW.terminal_status)
+                OR EXISTS (SELECT 1 FROM task_thread_links WHERE delayed_message_id=NEW.delayed_message_id)
+            );
+        END
+    """)
+    ensure("TRIGGER", "task_thread_forward_guard", """
+        BEFORE INSERT ON threads WHEN NEW.forwarded_from_id IS NOT NULL
+            AND EXISTS (SELECT 1 FROM task_thread_links WHERE thread_id=NEW.forwarded_from_id)
+        BEGIN SELECT RAISE(ABORT,'task_thread_forward_refused'); END
+    """)
+    # Observe actual membership writes, including non-route writers and changes
+    # reversed before the root finishes. Never reset a decision on resume.
+    for name, event, target, reason in (
+        ("archive", "UPDATE OF status ON threads WHEN NEW.status='archived'", "NEW.id", "thread_archived"),
+        ("guest", "INSERT ON thread_guests", "NEW.thread_id", "audience_changed"),
+        ("added", "INSERT ON thread_participants", "NEW.thread_id", "audience_changed"),
+        ("removed", "DELETE ON thread_participants", "OLD.thread_id", "audience_changed"),
+    ):
+        ensure("TRIGGER", f"task_thread_withhold_{name}", f"""
+            AFTER {event} BEGIN
+                UPDATE task_thread_links SET state='withheld', reason='{reason}',
+                    decided_at=strftime('%Y-%m-%dT%H:%M:%f+00:00','now')
+                WHERE thread_id={target} AND state='pending';
+            END
+        """)
+
+
 class SchemaMixin:
     def _migrate_remote_job_schema(self) -> None:
         """Install the exact additive generic remote-job S2 schema."""
@@ -2383,6 +2489,7 @@ class SchemaMixin:
                 ON custom_skill_purge_events(org_slug, slug);
 
             """)
+        _install_task_thread_links(self._conn)
         # Also upgrades legacy databases without the observation table. Keep
         # indexes on new columns outside the fresh executescript (MEM-498).
         self._conn.execute(

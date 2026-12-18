@@ -113,6 +113,69 @@ former names do not forward. Daemon errors also exit nonzero through the existin
 CLI error handler; success prints the JSON response. This adds no termination
 auto-removal behavior.
 
+## Manual task discussions (THR-441)
+
+A manual discussion belongs to one structural root. Several roots may share a
+thread. The insert-only record in `task_thread_links` binds the Founder question,
+selected task, audience and request receipt. It leaves dispatch and revisit
+history alone and grants no membership or execution rights. Existing threads
+receive no links during migration.
+
+The [Founder API](../web-and-cli.md#task-discussion-api-thr-441) previews the
+whole tree, destination and exact content before confirmation. New and existing
+destinations use one writer under the teams and DB locks. Only a new thread
+receives initial members. The ordinary Founder arrival handles the exact
+question, turn and REPLY obligations. The link and audits commit with that
+arrival. Thread audits keep the thread ID and `task_discussion_linked` uses
+the real root task ID. Queue publication and thread events follow commit.
+
+The frozen card includes the selected and root IDs, links, statuses and
+screened first nonblank headings. An unsafe, empty or over-160-character
+heading falls back to its ID. Preview and confirmation check the latest
+completion report for the completed root and its assigned agent. The session
+must match when recorded. The terminal note must match the report's
+`output_summary` or the final `done` decision summary. Without a recorded
+task session, only an exact match to `output_summary` qualifies. Only the
+report's `output_summary` can appear on the card, with exact whitespace.
+
+Both headings and summaries undergo org-secret and reserved-header screening.
+Path separators, diagnostic or log markers and fenced blocks also prevent
+sharing. Missing, unverified or screened summaries and failure notes yield
+“Summary not available” with status and link. Only the question enters
+mention routing. The full card remains on the message even if the prompt
+has room for only the IDs, statuses and links or just the question.
+The link grants no dispatch, retry, resolution or additional reader rights.
+
+A link requires an open internal thread with no invited, joined or unresolved
+guest seat. Ended seats retain their labels. Once any link exists, a full-history
+guest invite returns HTTP 409 `task_thread_history_refused`. Choose **From now**
+to start after the current tail. A replacement code keeps the original floor
+and is refused with the same code if it would include any linked question or
+delayed result. Internal agents may still join or leave and see history under
+the usual rules.
+
+The question contains the outcome for a finished root (`inline`). A live root
+starts `pending` and can settle once to `posted` or `withheld`. A from-now
+invitation or an internal participant addition or removal permanently withholds
+pending results in the same transaction (`audience_changed`). Retirement cleanup
+also withholds every pending result for a participant's threads and audits each
+decision in that transaction, even if other agents remain eligible. Participant
+IDs stay in the thread. Already settled links keep their decisions. Manual and
+automatic archive withhold pending results (`thread_archived`). Reopening or
+restoring membership never resets a decision.
+
+The [delayed result](task-orchestration.md#manual-discussion-resolution-and-delivery-thr-441)
+uses a `task_discussion_result` SYSTEM payload with only `root_id` for the task
+link and `status` for the outcome. It carries no native `task_id` marker or
+summary. It creates no conversational arrival, mention, agent wake, dispatcher
+invocation or follow-up token.
+
+A compose declaring a linked source via `forwarded_from_id` returns HTTP 409
+`task_thread_forward_refused`, even for an internal destination. This includes
+JSON, multipart, shared attachments and file commits. These protections cannot
+prevent retyping, copy-paste without source metadata or same-UID filesystem
+access. Threads without a manual link keep their usual invite and forward rules.
+
 ## Guest seats (THR-362, slice 1)
 
 Founder-approved decisions 1–16 (msg56) add `thread_guests`, installed on fresh
@@ -528,7 +591,8 @@ See the [current naming contract](../../specs/2026-10-09-identity-names-core.md)
   from committed supersession audits and repeats their publication. Production
   parent wakes and thread-token publication deduplicate queued work; superseded
   root followups reuse one atomic message, invocation and audit set, including
-  after a followup write failure. A consumed followup is never reminted.
+  after a followup write failure. Replay of a saved followup requires an open
+  thread and current dispatcher membership. A consumed followup is never reminted.
   Dispatch and resolution leave the invocation pending; terminal reply/decline
   alone consumes it and settles conversational delivery. Follow-up dispatch
   still forbids `resolves`. Self-only authority, team, participant, manager,
@@ -555,6 +619,8 @@ launch. `THREAD_PROMPT_MAX_BYTES` is a fixed 512 KiB UTF-8 limit, matching the
 documented stdin canary floor rather than promising a provider context limit.
 Sizing reserves the UTF-8 length of the actual shared executor preamble for
 both acceptance and optional-history candidates.
+Discussion cards use spare bytes after rendering whole messages. The runner
+can compact them to task references or omit them before dropping history.
 Under-bound prompts remain unchanged. Only older optional history before the
 claimed range can be omitted, retaining whole messages most-recent-first with
 an explicit omission marker. All messages from the claimed start onward remain;
@@ -568,7 +634,7 @@ the existing one-shot owed exchange catch-up is preserved. Canonical loading
 and delta-completeness proof remain uncapped; full-context builds mentioned
 above are subject to this presentation bound. On-demand history is a later slice.
 
-**Thread reply provider breaker (THR-200 PR B).** One durable continuity per `(thread, agent, executor/model/policy)` opens after exactly three consecutive structured final provider-execution failures. Threshold 3 and cooldown 900 seconds are fixed policy constants, not environment/config settings, so restart cannot fork continuity or bypass an OPEN episode. Only a process proven launched and ending as provider nonzero, provider timeout, or post-launch contract failure qualifies; pre-launch/admission/host refusal (including `prompt_too_large`), interruption/cancellation, canonical transcript gap fallback, exact eviction itself, successful eviction fallback, and a successful no-callback nudge do not. A launched-provider failed eviction fallback counts exactly once. OPEN retains/coalesces the delivery range and launches nothing. After exactly 900 seconds the daemon scheduler atomically mints one HALF_OPEN probe; every tick also republishes a committed pending probe token through a process queue whose deduplication ownership spans queued and in-flight delivery. Worker success acknowledges that ownership, while a pre-claim exception or cancellation releases it for a later tick; the durable claim CAS preserves exactly-once provider launch. A recovered ownerless gap with no episode follows the same cooldown-probe path, never ordinary CLOSED admission. Held deferrals in an OPEN exchange remain held and excluded even when the breaker is otherwise recoverable. Probe success settles and closes; probe failure rearms 900 seconds. Episode/receipt/audit writes are idempotent and redacted; stale callbacks cannot close newer continuity. No API/OpenAPI/web projection or manual action is added by PR B.
+**Thread reply provider breaker (THR-200 PR B).** One durable continuity per `(thread, agent, executor/model/policy)` opens after exactly three consecutive structured final provider-execution failures. Threshold 3 and cooldown 900 seconds are fixed policy constants, not environment/config settings, so restart cannot fork continuity or bypass an OPEN episode. Only a process proven launched and ending as provider nonzero, provider timeout, or post-launch contract failure qualifies; pre-launch/admission/host refusal (including `prompt_too_large`), interruption/cancellation, canonical transcript gap fallback, exact eviction itself, successful eviction fallback, and a successful no-callback nudge do not. A launched-provider failed eviction fallback counts exactly once. OPEN retains/coalesces the delivery range and launches nothing. After exactly 900 seconds the daemon scheduler atomically mints one HALF_OPEN probe. Each tick republishes a committed pending probe only for a current participant on an open thread with pair release permission. The process queue deduplicates queued and in-flight delivery. Worker success acknowledges that ownership, while a pre-claim exception or cancellation releases it for a later tick; the durable claim CAS preserves exactly-once provider launch. A recovered ownerless gap with no episode follows the same cooldown-probe path, never ordinary CLOSED admission. Held deferrals in an OPEN exchange remain held and excluded even when the breaker is otherwise recoverable. Probe success settles and closes; probe failure rearms 900 seconds. Episode/receipt/audit writes are idempotent and redacted; stale callbacks cannot close newer continuity. No API/OpenAPI/web projection or manual action is added by PR B.
 
 ## Explicit resolution and automatic archive (THR-339)
 
@@ -619,6 +685,17 @@ exact founder actor and `{turns_used}` payload. Founder-created/dream-composed
 threads stay manual; the founder can inspect and resume any archived thread,
 which clears resolution. No route, schema or lifecycle value is added in PR2.
 See the dated `2026-11-11-thread-invocation-resolution.md` design addendum.
+
+### Pending invocation replay after archive (#2210)
+
+The startup and periodic runnable census, committed probe lease replay and
+saved supersession followup replay check thread status and participant ID
+under the DB lock. Each skips a missing or non-open thread or absent participant
+for this pass only. A job already selected can still reach reserve after
+archive and be refused. Queue release leaves the receipt for a fresh census.
+Resume permits reconsideration of surviving eligible work on the next tick.
+Existing archive discard, restart recovery, move, release, lifecycle and final
+claim checks still apply. No discarded reply or consumed receipt is recreated.
 
 ## Functional naming UI and API contract
 
@@ -758,6 +835,27 @@ sources even with a marker. Restart before a marker attempts the tail; after a
 marker it preserves partial cap/mint/queue effects without redelivery. Unreadable
 or over-budget evidence refuses another tail. This is not an exactly-once
 eventual delivery claim. See the [R1a contract](reusable-workflows.md#r1a-thread-originated-ordinary-sources-and-terminal-return).
+
+## Queued reply reachability (#2210)
+
+A queued REPLY covers the range through the latest required sequence at
+claim. Coalescing extends that range without minting or posting a token.
+Startup unions pair recovery with the runnable receipt census. On an attached
+org with ready secrets, the breaker scheduler also runs this census before
+probe processing. A clean settled deferral with known retry state can thus
+reach a worker even when recovery preserved the pair because of a sibling.
+See [shutdown proof](runtime-lifecycle.md#queued-thread-drain-1944-slice-4).
+
+`put_once` retains one notification across queueing and consumption.
+An unsettled Founder-abort predecessor can refuse deferred reservation.
+The worker releases the notification and a later tick can republish the
+same certified successor after quiescence without a new message.
+A scoped hold may keep that worker waiting in the host FIFO. Clearing it
+wakes admission without granting a claim. If the notification was released,
+a later successful scan can post it again. A stale range must defer at final
+validation. Only the queued-to-running transaction claims the range. This
+requires continued scans, readable evidence, stable eligibility and capacity.
+TASK_FOLLOWUP and BOOTSTRAP keep separate receipts without reply slots.
 
 ## Thread spawn failure before launch (THR-407 seq88)
 

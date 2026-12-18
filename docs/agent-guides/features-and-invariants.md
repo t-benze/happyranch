@@ -802,8 +802,12 @@ surface. The release schema digest is unchanged. The accepted
 `--reader-guarded-start` launcher flag is now inert. PR-3a removes non-thread
 task/job/dream/wake/schedule/workflow and profile-writer move-hold checks. Shared
 Pause, identity, retry and native cleanup ownership remain. PR-3b also removes
-ordinary participant/session-write, reply-delivery claim/probe and scheduler
-redelivery move checks, plus dead move-only projection/publication APIs.
+ordinary participant/session-write checks and dead move-only projection/publication
+APIs. The pending census checks move holds. For probes the scheduler
+filters executor keys by move hold only for pairs without an episode.
+Committed leases and due OPEN episodes independently check pair release
+permission. Reservation still enforces the move hold. Both reservation and
+final launch validate the original owner and delivery permission.
 Reserved readers remain in Founder abort/attestation and callback/uncertainty
 settlement, delivery-release permission/recovery, the archived-thread retry chain
 and nightly disk-sweeper native writer/layout/hold gates. No live state, audit
@@ -2233,6 +2237,32 @@ Per-org KB entries live under `<runtime>/orgs/<slug>/kb/`. Orgs do not share a K
 
 The manager previews [KB maintenance](../specs/2026-06-09-nightly-dreaming-design.md#kb-maintenance) weekly and after a separately confirmed import. Retirement reserves the name and moves exact bytes plus a manifest into hidden `.retired` generations. List, search, index, dashboard and federated search read active files only. GET returns 410 with the archive and survivor. Restore preserves original stamps and view history. Never discard hidden generations when backing up.
 
+Ordinary memory and KB readers project unquoted YAML dates and datetimes
+as ISO strings at any depth. `2026-01-02` stays that string and
+`2026-01-02T03:04:05Z` becomes `2026-01-02T03:04:05+00:00`.
+Offsets and fractional seconds survive. Quotes preserve spelling. Reads leave
+the source bytes alone. Time comparisons use UTC for naive times and date-only
+midnight. KB cards, detail panes, dashboard creation filters and the combined
+weekly feed compare UTC instants. The store preserves the original creation strings for clients.
+
+KB add/update check only the YAML header of fenced Markdown. Put each
+unindented `---` fence on its own line. Memory requires exact lines and KB
+allows trailing spaces or tabs. A commented line such as `--- # frontmatter`
+is not an opening fence. Inline dashes stay in the value.
+KB search, duplicate checks, dashboard scans and indexes omit malformed
+headers and rows with non-text slugs, titles, types or topics. A dream can
+reuse an earlier publication only at the path matching its stored slug.
+A mismatched file keeps its own index row and bytes.
+The Markdown body stays literal. Anchors on preceding lines and YAML line
+folding do not exempt implicit timestamps from spelling checks.
+For add and update, the CLI checks every plain YAML scalar, including nested
+fields and list items. `2026-01-02` reaches the server as a string. A plain
+`2026-01-02T03:04:05Z` would change to `2026-01-02T03:04:05+00:00`, so quote it.
+The CLI also refuses `title: Fix #123`. Use `title: "Fix #123"` to keep the tail.
+A refusal names the field (for example `metadata.note` or `tags`), exits 1
+and sends no write. Quoted values, aliases, multiline bodies and comments
+after a closing collection bracket retain normal YAML behavior.
+
 The dedicated `kb precedent` route was removed. Founder rulings flow through `happyranch kb add` with `source_task: <task-id>` in frontmatter.
 
 Implementation: `runtime/infrastructure/kb_store.py` and `runtime/daemon/routes/kb.py`. Full rules: `docs/agent-guides/features-and-invariants.md`.
@@ -2449,9 +2479,31 @@ legacy `learnings.md` is also referenced on disk instead of inlined.
 Bootstrap regenerates a present index as well as a missing one. Historical
 malformed IDs remain readable: prompt sorting uses string keys, and index
 ordering puts them after valid numeric IDs without rewriting entry files.
+Historical dates follow the KB ISO projection above, including nested origin
+dates, tags and IDs. After YAML merges and overrides, missing or null memory
+`tags` and `related_to` mean empty lists. Edits and migration require lists
+for other values. Native GET, index and reference scans treat a legacy
+non-date scalar as one whole tag or link and empty text or an empty map as
+no items. Historical maps, sets, `!!omap` and `!!pairs` supply read-only tags or links
+from scalar keys. Timestamp keys use ISO text and keys like `off` keep
+their spelling. Search, listings and the digest accept these legacy links
+but still skip malformed tags. Index preview and publication omit rows
+with a non-text topic or tag or missing inherited attribution keys.
+Compaction keeps these files and protects
+their references. Scalar YAML timestamps in collection fields still fail
+validation. GET and PUT report invalid metadata as HTTP 400 before auditing.
+KB still accepts a single tag as a scalar. Search and read audits carry those same strings. A date
+ID still cannot count as a digest exposure or pass migration ID validation.
+Before limiting results and after KB federation, memory search ranks by score,
+salience and newest UTC instant, then by title and ID. Hits keep their stored
+timestamp spelling and search audits follow the returned memory order.
 The task digest, search and listings skip individual records that fail YAML
-construction, normalization or UTF-8 rendering. Ordinary writes and compaction
-still refuse these failures because an unreadable note can hide a reference.
+construction, normalization or UTF-8 rendering. For exact standalone fences,
+ordinary writes and compaction still refuse these failures. If a historical
+collection has a non-scalar key, bootstrap and unrelated writes omit the
+row. Compaction selects nothing because a hidden link could protect a peer.
+Readable notes with non-text IDs still protect outgoing links and cannot
+be evicted. Neither exception permits rewriting malformed targets or migrating them.
 Task, thread, wake, schedule and dream spawns refresh the canonical instruction
 pair from the current agent definition, while index regeneration stays at bootstrap.
 Stale counts can persist until rewrite,
@@ -2459,12 +2511,14 @@ but experiential title growth cannot displace later prompt instructions.
 
 `happyranch memory add/update --from-file` accepts a YAML mapping or JSON
 object, detected by a `.json` suffix or leading `{` after whitespace. The
-deprecated `learning` alias shares this reader. Quote YAML strings containing
-` #`, such as `title: "Fix PR #123 regression"`. If a top-level unquoted
-single-line string loses text to a YAML comment, the CLI exits nonzero and names
-the field. This includes intentional comments such as `topic: ci  # note`:
-remove the comment, or quote the entire value to preserve its text. Quoted
-strings and multiline YAML bodies retain normal YAML behavior.
+deprecated `learning` alias shares this reader. The same loss checks as KB apply.
+For add and update, the CLI checks every plain YAML scalar, including nested
+fields and list items. `2026-01-02` reaches the server as a string. A plain
+`2026-01-02T03:04:05Z` would change to `2026-01-02T03:04:05+00:00`, so quote it.
+The CLI also refuses `title: Fix #123`. Use `title: "Fix #123"` to keep the tail.
+A refusal names the field (for example `metadata.note` or `tags`), exits 1
+and sends no write. Quoted values, aliases, multiline bodies and comments
+after a closing collection bracket retain normal YAML behavior.
 Comment-free plain strings retain significant trailing Unicode whitespace,
 including U+00A0 (nonbreaking space) and U+3000 (ideographic space).
 
@@ -2836,7 +2890,12 @@ is writer-settable on add/update (integer clamped to 0–100); omission defaults
 `--salience` both work; the flag takes precedence. Compaction staleness uses
 `authored_at` (local creation), falling back to `updated_at` for missing or
 unusable stamps; neither usable means retain. ISO strings and YAML datetime/date
-values normalize to UTC; naive timestamps and date-only midnight mean UTC.
+values compare in UTC. Naive timestamps and date-only midnight mean UTC.
+Manual and automatic compaction retain notes with an explicit null or unknown
+lifecycle without auditing an eviction. An absent lifecycle defaults to valid.
+Manual apply projects the surviving files after fresh eligibility checks and
+admits their complete index before the first eviction. Publication still reads
+and checks the persisted files again.
 Lowering salience does not renew an old note. Automatic compaction defaults to
 enabled at 150 entry files (including evicted files). Other defaults remain salience floor 10, stale age 45 days, superseded
 grace 7 days and cap 25. An absent or partial config section uses these defaults;
@@ -2847,7 +2906,12 @@ as manual apply, with its original valid/superseded lifecycle and
 `source: compaction`, after eviction persistence. Sweep or audit errors after
 the note write are logged without aborting the add or preventing its add audit.
 Automatic callers audit each persisted eviction before the next candidate or
-final index can fail; manual callers still audit after the sweep returns.
+final index can fail. Manual callers audit after the sweep returns using the
+prior lifecycle of the persisted recheck. Apply requires the selected file and ID
+to match the recheck, allowing either filename prefix. If a historical slug
+differs from its filename, the original keeps protecting references. The evicted
+copy can only be created once at an unused path. A collision or identity
+mismatch produces no transition or success audit.
 Each compaction run parses the selection inventory once and indexes related,
 supersedes and body-token references from non-evicted entries. Apply rereads each
 candidate, refreshes its reference contributions and removes them on eviction;
@@ -2892,8 +2956,12 @@ exist, use compatible daemon/CLI/UI readers and writers; preserve notes/receipts
 on rollback and stop incompatible writers rather than stripping provenance.
 Editing an evicted or superseded entry keeps that state; restoration uses the
 explicit lifecycle route. Promoted entries remain locked against content edits
-(HTTP 409). A supplied `supersedes` still marks its target through the existing
-supersession path.
+(HTTP 409). An explicit `supersedes` on add or update checks the predecessor
+before either file changes. A missing lifecycle defaults to valid. Explicit
+null or unknown states return HTTP 400 without a write or success audit.
+Lifecycle changes and promotion retain a stored link and check predecessor
+content without requiring the predecessor to be writable. Only the changed
+note receives an audit.
 Runtime-owned task children automatically forward their actual invocation
 session as a private CLI hint for get/search attribution. The route still
 derives org, agent, and task from `SessionTracker`; nonempty explicit CLI session
@@ -3146,6 +3214,13 @@ Every `kind=message` thread row is a **conversational arrival** for its recipien
 Traps:
 
 - Broadcast is unconditional; declines are silent.
+- **Queued reply reachability (#2210).** Coalescing extends coverage without
+  posting another job. A fenced, cancelled pair-lock waiter with positive
+  [no-launch proof](contracts/runtime-lifecycle.md#queued-thread-drain-1944-slice-4)
+  leaves a durable deferral. Startup combines pair recovery with the pending
+  census. The breaker scheduler repeats that census independently of probe
+  leases, so a lost queue notification needs no new message after a hold clears.
+  Host cleanup wakes admission waiters and leaves claim ownership unchanged.
 - Decline-by-default doctrine is prompt-injected for `REPLY`, not in `runtime/skills/bundled/thread/SKILL.md`.
 - Agent replies no longer enforce a hard `turn_cap` ceiling; turn count is still tracked and displayed but cap enforcement was removed per THR-046.
 - **Coalescing (GH-688 Phase 1).** A burst creates at most one unstarted `REPLY` per pair; new queue tokens are enqueued only after the arrival transaction commits. An arrival while queued or running only advances `required_through_seq`. A successful reply/decline acknowledges **only the claimed coverage** (the immutable `running_through_seq` snapshot at claim); arrivals during the run yield exactly one post-settlement follow-on. Failure/timeout never hot-loop: the range stays unacknowledged, projects `retry_required`, and the next conversational arrival covers the retained plus new range.
@@ -3289,6 +3364,12 @@ worker drain is added; other synchronous DB callers retain their limitations.
 
 ## Thread Task Followup
 
+The startup and periodic runnable census selects pending invocations only
+on open threads with current participants. The same filter applies to saved
+probe leases and supersession followups. An archived followup can remain
+pending without repeated queue posts. The next tick after resume checks
+eligibility again. See [pending replay](contracts/threads-and-naming.md#pending-invocation-replay-after-archive-2210).
+
 When a task dispatched from a thread reaches true terminal state, `_maybe_post_thread_followup` appends a system message and mints a `TASK_FOLLOWUP` invocation. Spec: `docs/specs/2026-05-28-thread-task-followup-design.md`.
 
 Only a team manager may use the bounded self-targeted, same-team replacement path
@@ -3361,6 +3442,11 @@ Traps:
 - Digest, bootstrap, list and search skip individual notes with invalid
   UTF-8 in the header or body or unusable scoring metadata. Preserve
   historical ID rendering and strict write and reference checks.
+- Strict dream text fields reject native timestamps before ordinary ISO conversion.
+  Dream previews, indexes and owner edits use ISO strings for native time
+  fields, including import and source dates. Quoted timestamps stay text.
+  Revisions hash original bytes including line endings.
+  Count every retained file in each proposed heading, even with duplicate IDs.
 - Skip historical notes that fail YAML construction, metadata normalization
   or strict UTF-8 encoding of any retained string, including nested values.
   Report dated omissions in the dream prompt. Completion and proposal apply
@@ -3368,8 +3454,9 @@ Traps:
   Check the rendered index before mutations. Incomplete history prevents
   inline compaction. Malformed migration sources and unusable or colliding
   destination filenames return 422 `invalid_memory_migration` before staging.
-  Check reflection slugs against post-migration filenames using the writer’s
-  suffix matching rule. Conflicts return 422 `slug_exists` before any effects.
+  Check reflection slugs against post-migration filenames and all files from
+  earlier reflections and sweeps using the writer’s suffix matching rule.
+  Conflicts return 422 `slug_exists` before any effects.
   At apply, unreadable endpoints return 409 `stale_revision` and indeterminate
   replacement graphs return 409 `replacement_conflict`. Keep preparation exception text
   out of the dream row, failure audit and shared reads.
@@ -3743,8 +3830,9 @@ queue notification without duplicating queued work. Parent wakes and thread
 followups run after commit even if successor enqueue fails. Replay restores
 both effects for the predecessor and every family member identified by the
 committed supersession audits. Superseded-root followup message, invocation and
-audits commit together; replay republishes the same pending token without
-another row or queued delivery, and never remints a consumed token.
+audits commit together. Replay republishes the same pending token on an open
+thread with a current dispatcher, without another row or duplicate queued
+delivery, and never remints a consumed token.
 Self-only and same-team authority remain. See [threads contracts](contracts/threads-and-naming.md).
 
 Both served resolution contracts — `POST /tasks/{task_id}/resolve-escalation`
@@ -4604,6 +4692,21 @@ UNEXECUTED/FOUNDER-WAIVED139429/430, never PASS. No live operation follows.
 <!-- /TASK11932 current-ancestor correction and owner support boundary -->
 
 
+## Founder task discussions (THR-441)
+
+The Founder can [confirm one discussion](web-and-cli.md#task-discussion-api-thr-441)
+for an eligible tree. The question points to the selected step. A separate,
+permanent link belongs to the structural root. The task projections resolve
+the tree in the same bounded read as origin and Pause. Broken evidence blocks
+linking. A verified native retry takes precedence. Independent successors
+start without the predecessor's manual link.
+
+Thread task reads finish native discovery first, then merge manual roots by ID
+in the existing order. A manual entry has `manual: true`, ID, status, owner,
+creation time and null parent. It omits the brief. The question, frozen card
+and [result](contracts/threads-and-naming.md#manual-task-discussions-thr-441)
+have no effect on execution, lineage or access.
+
 ## Root retry source-thread association
 
 Task details, lists and roots expose additive nullable `originating_thread_id`
@@ -4617,7 +4720,7 @@ execution, dispatch, retry or notification authority.
 
 `GET /threads/{thread_id}/tasks` preserves its list/summary contract and direct
 rows, adds valid root revisits, deduplicates and sorts newest-first (ID breaks
-created-at ties). Summary rows also include literal dispatch and derived origin
+created-at ties). Native summary rows also include literal dispatch and derived origin
 fields. Ordinary delegated children are not discovered through revisit traversal.
 Task UI thread grouping/column/detail use the derived origin with literal fallback
 for older servers. The Tasks list THREAD column id links to that thread's detail

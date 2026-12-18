@@ -71,6 +71,7 @@ def check_workspace_content(workspace: Path) -> list[Path] | None:
     # rewriting LRN aliases, including on case-insensitive volumes.
     names = {"_index.md"}
     destinations = []
+    rewritten_entries = {}
     for source in sorted(learnings_dir.iterdir()):
         if source.is_file() and source.name != '_index.md':
             if source.suffix == '.md' and source.name.startswith((CANONICAL_ID_PREFIX + '-', LEGACY_ID_PREFIX + '-')):
@@ -81,7 +82,9 @@ def check_workspace_content(workspace: Path) -> list[Path] | None:
                 temporary = Path(filename).stem + ".XXXXXXXX.tmp"
                 if name_max != -1 and len(os.fsencode(temporary)) > name_max:
                     raise InvalidLearningEntry("invalid_filename", "Migration filename too long")
-                proposed.extend((reader._parse(original).__dict__, reader._parse(rewritten).__dict__, filename))
+                item = reader._parse(rewritten)
+                proposed.extend((reader._parse(original).__dict__, item.__dict__, filename))
+                rewritten_entries[workspace / "memory" / filename] = item
             else:
                 filename = source.name
                 proposed.extend((filename, source.read_bytes()))
@@ -90,10 +93,9 @@ def check_workspace_content(workspace: Path) -> list[Path] | None:
             names.add(filename.casefold())
             destinations.append(workspace / "memory" / filename)
     admit(workspace.parents[1], proposed)
-    summaries = reader.list_entries(for_write=True)
-    for summary in summaries:
-        summary.id = _rewrite_ids(summary.id)
-    admit(workspace.parents[1], reader._index_content(summaries))
+    # Migration publishes its own index before any reflections. Equal IDs
+    # must break ties by rewritten destination, including for direct migration.
+    reader._check_index(rewritten_entries)
     return destinations
 
 

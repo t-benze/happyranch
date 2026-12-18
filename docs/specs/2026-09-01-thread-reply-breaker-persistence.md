@@ -38,13 +38,23 @@ separation and count-once semantics are active. OPEN coalesces with no launch;
 one durable HALF_OPEN probe succeeds closed/reset or fails back to a rearmed
 15-minute cooldown. Breaker recovery never releases a held exchange. Receipts,
 leases, settlement and redacted audits are idempotent across restart,
-concurrency and stale callbacks. Every scheduler tick republishes a committed
-pending probe token through a process queue whose deduplication ownership spans
+concurrency and stale callbacks. Each tick rechecks the open thread and current
+participant under the DB lock before replaying a committed pending probe
+(#2210), as it does for new probes. Skipping replay leaves the lease untouched.
+Resume allows reconsideration of surviving eligible work on the next tick.
+The process queue's deduplication ownership spans
 queued and in-flight delivery. A normal worker return acknowledges ownership;
 a pre-claim exception or cancellation releases it for a later tick, while the
 durable claim still launches exactly once. Environment
 and config input cannot alter policy or continuity across restart. PR B adds no
 API/web projection or manual action.
+
+Before probe selection the scheduler independently republishes runnable
+pending receipts through the same queue. This includes a shutdown-deferred
+REPLY with [positive closure](../agent-guides/contracts/runtime-lifecycle.md#queued-thread-drain-1944-slice-4).
+No breaker change, new message or explicit clear notification is required.
+The census checks move holds and release permission. A publication still
+requires normal worker admission and final range validation to launch.
 
 Current scheduler (issue1019 / THR-295): delivery listing and mint use sequential
 `await asyncio.to_thread` calls. Each synchronized call acquires/releases the

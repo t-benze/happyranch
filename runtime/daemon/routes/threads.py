@@ -28,12 +28,13 @@ from runtime.daemon.routes._doctrine import SELF_DISPATCH_HINT
 from runtime.daemon.routes._org_dep import OrgDep, OrgStreamDep, _stream_org_events, _stream_org_reader
 from runtime.daemon.runner import enqueue_task
 from runtime.daemon.state import DaemonState
+from runtime.daemon.task_discussion_reads import message_cards, task_href, thread_tasks
 from runtime.daemon.thread_queue import ThreadJob
 from runtime.infrastructure.db.tasks import TaskThreadOriginUnavailable
 from runtime.infrastructure.db.task_attributes import AttributeStoreError
 from runtime.task_attributes import AttributeValidationError
 from runtime.task_attribute_admission import validate_initial_attributes, write_initial_attributes_uncommitted
-from runtime.infrastructure.db.threads import ThreadResolutionError
+from runtime.infrastructure.db.threads import ThreadForwardRefused, ThreadResolutionError
 from runtime.infrastructure.db.thread_guests import ThreadGuestError
 from runtime.infrastructure.memory_collection import CensusReadUnavailable
 from runtime.infrastructure.audit_logger import AuditLogger
@@ -162,6 +163,7 @@ def _create_agent_thread_locked(
     attachments: list[ThreadAttachment] | None = None,
     composed_from_task_id: str | None = None,
     composed_from_dream_id: str | None = None,
+    guard_source: str | None = None,
 ) -> tuple[str, int, list[str], list[str]]:
     """DB-write core of an agent-initiated compose. Caller MUST hold org.db_lock.
 
@@ -199,7 +201,7 @@ def _create_agent_thread_locked(
         composed_by=composer,
         composed_from_task_id=composed_from_task_id,
         composed_from_dream_id=composed_from_dream_id,
-    ))
+    ), guard_source=guard_source)
     # Composer + every recipient become participants. @founder is NOT a row
     # (spec §3.3); skip it. The composer is added once explicitly; the loop
     # skips them if they're also in recipients to avoid a duplicate insert.
@@ -304,6 +306,15 @@ class ComposeBody(BaseModel):
 
 
 class ComposeAsAgentBody(BaseModel):
+    # An otherwise ignored extra must not turn a declared forward into a copy.
+    # Keep it out of stored attribution and the existing file receipt format.
+    guard_source: str | None = Field(default=None, validation_alias="forwarded_from_id", exclude=True)
+
+    @field_validator("guard_source", mode="before")
+    @classmethod
+    def _declared_source(cls, value: Any) -> str | None:
+        return value if isinstance(value, str) else None
+
     composer: str
     subject: str
     recipients: list[str]
@@ -600,12 +611,15 @@ async def _compose_shared(
                     composed_by=speaker,composed_from_task_id=getattr(body,'task_id',None),
                     forwarded_from_id=getattr(body,'forwarded_from_id',None),
                     forwarded_from_kind=getattr(body,'forwarded_from_kind',None)),
+                guard_source=getattr(body, 'guard_source', None),
                 speaker=speaker,participants=([speaker] if speaker != 'founder' else [])+recipients,
                 recipients=[name for name in recipients if name not in (speaker,FOUNDER_LITERAL)],
                 initial_recipients=recipients,
                 body_markdown=body.body_markdown or None,attachments=attachments,
                 service=service,uploads=uploads,private_store=_attachment_store(org) if private_uploads else None,
                 private_uploads=private_uploads,file_service=org.thread_file_uploads)
+        except ThreadForwardRefused as exc:
+            raise HTTPException(409, detail={"code": exc.code}) from exc
         except SharedArtifactError as exc:
             raise artifact_http_error(exc) from exc
         except UploadError as exc:
@@ -740,6 +754,8 @@ async def _compose_thread_multipart(
             raise HTTPException(
                 status_code=404, detail={"code": "forwarded_source_not_found"},
             )
+        if org.db.has_task_thread_link(body.forwarded_from_id):
+            raise HTTPException(409, detail={"code": ThreadForwardRefused.code})
 
     turn_cap = resolve_org_setting_threads(org.db, code_default=OrgConfig())["default_turn_cap"]
     addressed_agents = [name for name in body.recipients if name != FOUNDER_LITERAL]
@@ -855,6 +871,8 @@ async def compose_thread(
                 status_code=404,
                 detail={"code": "forwarded_source_not_found"},
             )
+        if org.db.has_task_thread_link(body.forwarded_from_id):
+            raise HTTPException(409, detail={"code": ThreadForwardRefused.code})
 
     # Turn cap from org config (default 500).
     turn_cap = resolve_org_setting_threads(org.db, code_default=OrgConfig())["default_turn_cap"]
@@ -874,11 +892,14 @@ async def compose_thread(
         _validate_message_addresses(org, body.body_markdown, founder_recipients=body.recipients)
         addressed_agents = [name for name in body.recipients if name != FOUNDER_LITERAL]
         thread_id = org.db.next_thread_id()
-        org.db.insert_thread(ThreadRecord(
-            id=thread_id, subject=subject, turn_cap=turn_cap,
-            forwarded_from_id=body.forwarded_from_id,
-            forwarded_from_kind=body.forwarded_from_kind,
-        ))
+        try:
+            org.db.insert_thread(ThreadRecord(
+                id=thread_id, subject=subject, turn_cap=turn_cap,
+                forwarded_from_id=body.forwarded_from_id,
+                forwarded_from_kind=body.forwarded_from_kind,
+            ))
+        except ThreadForwardRefused as exc:
+            raise HTTPException(409, detail={"code": exc.code}) from exc
         for name in body.recipients:
             if name == FOUNDER_LITERAL:
                 continue
@@ -1008,6 +1029,8 @@ async def _compose_agent_thread_multipart(
     # precede attachment storage and inline thread creation below.
     if org.sessions.is_recovery_session(body.task_id, body.composer, body.session_id):
         raise HTTPException(status_code=403, detail={"code": "recovery_purpose_forbidden"})
+    if body.guard_source is not None and org.db.has_task_thread_link(body.guard_source):
+        raise HTTPException(409, detail={"code": ThreadForwardRefused.code})
 
     raw_recipients = list(body.recipients)
     body.recipients = _resolve_message_recipients(org, raw_recipients, body.body_markdown)
@@ -1157,6 +1180,8 @@ async def compose_thread_as_agent(
         )
     if org.sessions.is_recovery_session(body.task_id, body.composer, body.session_id):
         raise HTTPException(status_code=403, detail={"code": "recovery_purpose_forbidden"})
+    if body.guard_source is not None and org.db.has_task_thread_link(body.guard_source):
+        raise HTTPException(409, detail={"code": ThreadForwardRefused.code})
 
     await _admit_message(org, body.body_markdown, body.attachments, subject=body.subject)
     attachments = _normalize_attachments(
@@ -1204,16 +1229,19 @@ async def compose_thread_as_agent(
     async with org.db_lock:
         recipients = _resolve_message_recipients(org, raw_recipients, body.body_markdown)
         _validate_message_addresses(org, body.body_markdown)
-        thread_id, seq, tokens_to_enqueue, wake_recipients = _create_agent_thread_locked(
-            org,
-            composer=body.composer,
-            subject=subject,
-            body_text=body_text,
-            recipients=recipients,
-            turn_cap=turn_cap,
-            attachments=attachments,
-            composed_from_task_id=composed_from_task_id,
-        )
+        try:
+            thread_id, seq, tokens_to_enqueue, wake_recipients = _create_agent_thread_locked(
+                org,
+                composer=body.composer, guard_source=body.guard_source,
+                subject=subject,
+                body_text=body_text,
+                recipients=recipients,
+                turn_cap=turn_cap,
+                attachments=attachments,
+                composed_from_task_id=composed_from_task_id,
+            )
+        except ThreadForwardRefused as exc:
+            raise HTTPException(409, detail={"code": exc.code}) from exc
 
     for tok in tokens_to_enqueue:
         await org.thread_queue.put(ThreadJob(org_slug=slug, invocation_token=tok))
@@ -1365,7 +1393,7 @@ def _responder_entry(e: dict) -> ResponderStatusEntry:
     )
 
 
-def _msg_to_dict(m, responders: list[dict] | None = None) -> dict:
+def _msg_to_dict(m, responders: list[dict] | None = None, *, slug: str | None = None, card: dict | None = None) -> dict:
     d = {
         "seq": m.seq,
         "speaker": m.speaker,
@@ -1378,6 +1406,11 @@ def _msg_to_dict(m, responders: list[dict] | None = None) -> dict:
         ],
         "created_at": m.created_at.isoformat(),
     }
+    if card is not None:
+        d["discussion_card"] = card
+    payload = m.system_payload or {}
+    if slug and m.kind is ThreadMessageKind.SYSTEM and payload.get("kind_tag") == "task_discussion_result":
+        d["root_href"] = task_href(slug, payload["root_id"])
     if responders is not None:
         d["responder_status"] = [
             _responder_entry(e).model_dump(mode="json") for e in responders
@@ -1492,6 +1525,7 @@ async def get_thread_endpoint(
     participants = [p.agent_name for p in org.db.list_thread_participants(thread_id)]
     artifact_service(org)
     msgs = org.db.list_thread_messages(thread_id, limit=200)
+    cards = message_cards(org.db, thread_id, msgs)
     responders_by_seq = org.db.list_invocations_for_thread_grouped_by_seq(thread_id)
     d = _thread_row_to_dict(t)
     d["participants"] = participants
@@ -1503,7 +1537,7 @@ async def get_thread_endpoint(
     # REPLY). The blanket lookup surfaces the followup in-flight strip on its
     # system row without contaminating message rows.
     d["messages"] = [
-        _msg_to_dict(m, responders=responders_by_seq.get(m.seq))
+        _msg_to_dict(m, responders=responders_by_seq.get(m.seq), slug=slug, card=cards.get(m.id))
         for m in msgs
     ]
     d["reply_delivery"] = [
@@ -1639,13 +1673,14 @@ async def list_thread_messages_endpoint(
     if has_more:
         msgs = msgs[:effective_limit]
     next_since_seq = msgs[-1].seq if msgs else since_seq
+    cards = message_cards(org.db, thread_id, msgs)
     responders_by_seq = org.db.list_invocations_for_thread_grouped_by_seq(thread_id)
     # Unconditional responders lookup — see get_thread_endpoint: entries are
     # keyed by their own triggering_seq and carry the authoritative purpose on
     # the wire (TASK-5553), so a REPLY anchored on a system row stays a REPLY.
     return {
         "messages": [
-            _msg_to_dict(m, responders=responders_by_seq.get(m.seq))
+            _msg_to_dict(m, responders=responders_by_seq.get(m.seq), slug=slug, card=cards.get(m.id))
             for m in msgs
         ],
         "has_more": has_more,
@@ -1668,13 +1703,13 @@ async def list_thread_tasks_endpoint(
     thread_id: str,
     org: OrgDep,
 ) -> list[dict]:
-    """Return direct dispatches and associated root revisits, newest-first."""
+    """Return native tasks and manually linked roots once, newest first."""
     try:
         with org.db._memory_collection_read_budget(), org.db.coherent_read_view():
             t = org.db.get_thread(thread_id)
             if t is None:
                 raise HTTPException(status_code=404, detail={"code": "not_found"})
-            return org.db.list_tasks_by_thread(thread_id)
+            return thread_tasks(org.db, thread_id)
     except (CensusReadUnavailable, TaskThreadOriginUnavailable) as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
@@ -3645,6 +3680,11 @@ async def _file_send(request: Request, org: Any, body: Any, *, mode: str,
                             or body.forwarded_from_kind not in (None, 'thread')
                             or (body.forwarded_from_id and org.db.get_thread(body.forwarded_from_id) is None)):
                         raise UploadError(UploadCode.INVALID_METADATA)
+                # Also runs under the final publication writer. Preserve the
+                # same 409 on the file operation's durable failure receipt.
+                source = body.forwarded_from_id if mode == 'compose' else body.guard_source
+                if source is not None and org.db.has_task_thread_link(source):
+                    raise UploadError(UploadCode.TASK_THREAD_FORWARD_REFUSED)
             else:
                 thread = org.db.get_thread(thread_id)
                 if thread is None or thread.status is not ThreadStatus.OPEN:

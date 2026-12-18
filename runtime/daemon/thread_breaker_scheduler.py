@@ -1,4 +1,4 @@
-"""Timer-driven THR-200 thread reply breaker half-open probe producer."""
+"""Periodic thread maintenance, including reply breaker half-open probes."""
 from __future__ import annotations
 
 import asyncio
@@ -9,10 +9,15 @@ from runtime.config import THREAD_REPLY_BREAKER_COOLDOWN_SECONDS
 from runtime.daemon.thread_queue import ThreadJob
 from runtime.daemon.thread_runner import _breaker_executor_key
 from runtime.infrastructure.async_work import joined_thread
+from runtime.infrastructure.db.task_discussions import settle_task_discussion
+from runtime.infrastructure.thread_archive import publish_thread_event
 from runtime.orchestrator._paths import OrgPaths
 from runtime.orchestrator.prompt_loader import load_agent
 
 if TYPE_CHECKING:
+    from sqlite3 import Row
+
+    from runtime.daemon.org_state import OrgState
     from runtime.infrastructure.database import Database
     from runtime.orchestrator.thread_move import ThreadMoveAdmission
 
@@ -26,12 +31,76 @@ def _held_uncommitted(
         return threads.held_uncommitted(agent_name) is not None
 
 
+def _settle_if_active(org: OrgState, root_id: str) -> tuple[str, int] | None:
+    # teams_lock spans this read through settlement. Materialize before
+    # loading files so the canonical roster read never owns Database._lock.
+    rows = org.db.execute(
+        """SELECT p.agent_name FROM task_thread_links l
+           LEFT JOIN thread_participants p ON p.thread_id=l.thread_id AND l.state='pending'
+           WHERE l.root_task_id=?""", (root_id,),
+    ).fetchall()
+    if not rows:
+        return None
+    paths = OrgPaths(root=org.root)
+    for row in rows:
+        agent = row["agent_name"]
+        if agent is not None and load_agent(paths, agent) is None:
+            logger.warning("Deferring task discussion %s/%s: no active definition for %s",
+                           org.slug, root_id, agent)
+            return None
+    # Membership writes permanently withhold pending links. The writer
+    # rechecks the claim and audience even if the roster changed meanwhile.
+    return settle_task_discussion(org.db, root_id)
+
+
+async def deliver_task_discussion(org: OrgState, root_id: str) -> None:
+    try:
+        with org._runner_lifetime() as admitted:
+            if not admitted:
+                return
+            # Serialize one result with archive, SQL cleanup and compensation.
+            async with org.teams_lock, org.db_lock:
+                event = await joined_thread(_settle_if_active, org, root_id)
+            if event is not None:
+                thread_id, seq = event
+                await publish_thread_event(org, org.slug, thread_id=thread_id, seq=seq,
+                                           speaker="daemon", kind="system")
+    except Exception:
+        logger.exception("Task discussion delivery failed for %s/%s", org.slug, root_id)
+
+
+def _pending_page(db: Database, after: str) -> list[Row]:
+    # Bound even a backlog of unfinished roots. Filtering by terminal
+    # status before LIMIT could scan every pending link on every tick.
+    return db.execute(
+        """SELECT l.root_task_id, t.status FROM task_thread_links l INDEXED BY idx_task_thread_links_pending
+           LEFT JOIN tasks t ON t.id=l.root_task_id
+           WHERE l.state='pending' AND l.root_task_id>?
+           ORDER BY l.root_task_id LIMIT 16""", (after,),
+    ).fetchall()
+
+
+async def drain_task_discussions(org: OrgState, after: str) -> str:
+    with org._runner_lifetime() as admitted:
+        if not admitted:
+            return after
+        async with org.db_lock:
+            page = await joined_thread(_pending_page, org.db, after)
+    for row in page:
+        if row["status"] in ("completed", "failed", "cancelled", "superseded"):
+            await deliver_task_discussion(org, row["root_task_id"])
+    return page[-1]["root_task_id"] if page else ""
+
+
 async def thread_breaker_scheduler_loop(state, *, interval_seconds: float = 5.0) -> None:
+    cursors: dict[str, str] = {}
     while True:
         for org in list(state.orgs_snapshot().values()):
             try:
-                from runtime.infrastructure.thread_archive import publish_thread_event
-
+                cursors[org.slug] = await drain_task_discussions(org, cursors.get(org.slug, ""))
+            except Exception:
+                logger.exception("Task discussion sweep failed for org %s", org.slug)
+            try:
                 async with org.db_lock:
                     guest_events = await joined_thread(org.db.sweep_thread_guests)
                 for event in guest_events:

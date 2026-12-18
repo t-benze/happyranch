@@ -296,6 +296,20 @@ class OrgState:
         self.thread_store = ThreadStore(self.root / "threads")
         from runtime.infrastructure.thread_archive import bind_thread_archive_notifications
         bind_thread_archive_notifications(self)
+        if self.orchestrator is not None:
+            self.orchestrator._signal_task_discussion = self._signal_task_discussion
+
+    def _signal_task_discussion(self, root_id: str) -> None:
+        from runtime.daemon.thread_breaker_scheduler import deliver_task_discussion
+
+        loop = self.orchestrator._main_loop
+        if loop is not None and loop.is_running():
+            delivery = deliver_task_discussion(self, root_id)
+            try:
+                asyncio.run_coroutine_threadsafe(delivery, loop)
+            except RuntimeError:
+                delivery.close()
+                raise
 
     def start_dashboard_projection(self, loop: asyncio.AbstractEventLoop | None = None) -> asyncio.Task:
         """Load the last good snapshot and start one refresh task on this loop."""

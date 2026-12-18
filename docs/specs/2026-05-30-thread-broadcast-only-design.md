@@ -109,7 +109,10 @@ never routing signals. The store coalesces: one `(thread_id, agent_name)` pair
 holds at most one unstarted `REPLY` (queued) and at most one running `REPLY`;
 a burst advances the queued wake's `required_through_seq` instead of minting
 per-message rows. Newly minted tokens are enqueued only after the arrival
-transaction commits. See `docs/agent-guides/features-and-invariants.md` →
+transaction commits. A shutdown-cancelled pair waiter with proven pre-submit
+closure retains its token for startup and periodic rediscovery. See
+[queued reply reachability](../agent-guides/contracts/threads-and-naming.md#queued-reply-reachability-2210)
+and `docs/agent-guides/features-and-invariants.md` →
 Thread Broadcast Routing for the full Phase-1 contract.
 
 The founder is **not** a participant in `thread_participants` today and never has been — she's modeled exclusively as the `FOUNDER_LITERAL = "@founder"` address token. With addressing removed she has no presence in the participant set, so no special-case skip is needed in the mint loop. She continues to read every thread via the web UI; the only thread-related Feishu push she still receives is `notify_thread_compose` (agent opens a new thread).

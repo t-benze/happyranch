@@ -39,6 +39,8 @@ from runtime.daemon.routes.task_roots_export import (
 from runtime.task_attribute_filters import AttributeFilter, AttributeFilterError
 from runtime.daemon.runner import enqueue_task
 from runtime.daemon.state import DaemonState
+from runtime.daemon.task_discussions import DiscussionCommit, DiscussionDraft, discuss, founder_only
+from runtime.daemon.task_discussion_reads import task_associations
 from runtime.daemon.work_status import derive_work_status
 from runtime.daemon.task_workflow_presentation import (
     TaskDetailPresentationResponse, task_workflow_presentation,
@@ -932,7 +934,7 @@ def list_tasks(
                 blocked_on_job_id=blocked_on_job_id,
             )
             budget = ChildWaitBudget()
-            origins = org.db.get_task_thread_origins([t.id for t in tasks])
+            origins = task_associations(org.db, [t.id for t in tasks])
             next_cursor = tasks[-1].id if len(tasks) == limit else None
             pause_reader = TaskPauseListReader(org.db._task_pause_store, tasks)
             result_tasks = [{**_task_to_dict(t, org, budget, origins),
@@ -986,7 +988,7 @@ def list_roots(
                 status=status, block_kind=block_kind, attribute_filters=resolved,
             )
             budget = ChildWaitBudget()
-            origins = org.db.get_task_thread_origins([t.id for t in tasks])
+            origins = task_associations(org.db, [t.id for t in tasks])
             next_cursor = tasks[-1].id if tasks and len(tasks) == limit else None
             # Batch-fetch direct revisits for all returned roots (avoid N+1).
             root_ids = [t.id for t in tasks]
@@ -1097,6 +1099,32 @@ async def resume_task(task_id: str, body: TaskPauseControlRequest, org: OrgDep) 
     return await _control_pause(task_id, body, org, held=False)
 
 
+_discussion_dependencies = [Depends(_require_human), Depends(founder_only)]
+_discussion_responses = {
+    403: {"description": "Founder authority and an authorized destination required"},
+    409: {"description": "Changed preview, existing discussion or conflicting request key"},
+    503: {"description": "Discussion evidence unavailable"},
+}
+
+
+@router.post("/tasks/{task_id}/discussion/preview", dependencies=_discussion_dependencies,
+             responses=_discussion_responses)
+async def preview_task_discussion(task_id: str, body: DiscussionDraft, org: OrgDep) -> dict:
+    return await discuss(org, task_id, body)
+
+
+@router.post("/tasks/{task_id}/discussion", dependencies=_discussion_dependencies,
+             responses=_discussion_responses)
+async def commit_task_discussion(task_id: str, body: DiscussionCommit, org: OrgDep) -> dict:
+    return await discuss(org, task_id, body)
+
+
+@router.get("/tasks/{task_id}/discussion/receipts/{key}", dependencies=_discussion_dependencies,
+             responses=_discussion_responses)
+async def task_discussion_receipt(task_id: str, key: str, org: OrgDep) -> dict:
+    return await discuss(org, task_id, key)
+
+
 @router.get("/tasks/{task_id}", response_model=TaskDetailPresentationResponse)
 def get_task(task_id: str, org: OrgDep) -> dict:
     try:
@@ -1150,7 +1178,7 @@ def get_task(task_id: str, org: OrgDep) -> dict:
                         superseded_by_task_id = succ
                     break
 
-            origins = org.db.get_task_thread_origins([task.id])
+            origins = task_associations(org.db, [task.id])
             try:
                 presentation = task_workflow_presentation(org.db, task_id, org.slug)
             except (sqlite3.Error, ValueError, TypeError, AttributeError):

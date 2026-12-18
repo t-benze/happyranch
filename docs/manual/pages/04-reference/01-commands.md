@@ -172,6 +172,22 @@ happyranch kb delete    --org <slug> <slug> --agent <you> --confirm [--as-founde
 happyranch kb reindex   --org <slug>
 ```
 
+Ordinary memory and KB readers project unquoted YAML dates and datetimes
+as ISO strings at any depth. `2026-01-02` stays that string and
+`2026-01-02T03:04:05Z` becomes `2026-01-02T03:04:05+00:00`.
+Offsets and fractional seconds survive. Quotes preserve spelling. Reads leave
+the source bytes alone. Time comparisons use UTC for naive times and date-only
+midnight.
+
+Supply Markdown with a fenced YAML header. Only the header uses the following rules.
+For add and update, the CLI checks every plain YAML scalar, including nested
+fields and list items. `2026-01-02` reaches the server as a string. A plain
+`2026-01-02T03:04:05Z` would change to `2026-01-02T03:04:05+00:00`, so quote it.
+The CLI also refuses `title: Fix #123`. Use `title: "Fix #123"` to keep the tail.
+A refusal names the field (for example `metadata.note` or `tags`), exits 1
+and sends no write. Quoted values, aliases, multiline bodies and comments
+after a closing collection bracket retain normal YAML behavior.
+
 Any agent can read or write. Team managers can delete. The founder can override deletion with `--as-founder`. KB adds and dream `kb_candidates` publish immediately to the whole org. Keep private material in owner-reviewed memory suggestions. Use `dreams show DREAM-001 --org <slug> --json` to find the actual `promoted_kb_slug`. For agent adds, `--force-new-sibling` allows similar titles or tags. An occupied slug still requires an explicit update or a different slug. Founder rulings on escalated tasks are written through plain `happyranch kb add` — set `source_task: TASK-XXX` in the frontmatter to keep the link to the escalation.
 
 For `kb add` and `kb update`, put each YAML fence (`---`) on its own line. Slugs contain 1–64 lowercase ASCII letters, digits or hyphens and must start with a letter or digit. Whitespace is invalid. Use the complete allocated slug in both the update command and the file, including consecutive hyphens such as `oak---2`.
@@ -240,7 +256,7 @@ happyranch memory promote  --org <slug> --agent <you> <MEM-NNN> --kb-slug <kb-sl
 happyranch memory reindex  --org <slug> --agent <you>
 ```
 
-`add`/`update` take a YAML mapping or JSON object with `slug`, `title`, `topic`, `body`, and optional `tags`/`source_task`/`related_to`/`supersedes`. JSON is detected by a `.json` suffix or a leading `{` (ignoring whitespace). Quote YAML strings containing ` #`, for example `title: "Fix PR #123 regression"`. Unquoted single-line string fields with trailing comments, including `topic: ci  # note`, are rejected: quote the entire value to retain the comment text, or remove the comment. Quoted strings and multiline YAML bodies retain normal YAML behavior. The deprecated `learning` alias shares these rules.
+`add`/`update` take a YAML mapping or JSON object with `slug`, `title`, `topic`, `body`, and optional `tags`/`source_task`/`related_to`/`supersedes`. JSON is detected by a `.json` suffix or a leading `{` (ignoring whitespace). The KB header checks above apply throughout memory YAML. Quote `title: "Fix #123"` and timestamps ending in `Z`. Plain `title: Fix #123` is refused. The deprecated `learning` alias shares these rules.
 
 Promotion is one-way: the body becomes a 2-line pointer stub and the entry locks against further edits — use `supersedes:` on a new entry to evolve a rule that has already been promoted. Workspaces that predate this layout still use a flat `learnings.md` (legacy `happyranch memory --agent X --text "..."` form); the founder dispatches a one-shot migration task per agent when ready.
 
