@@ -4425,7 +4425,10 @@ The CLI with no model/effort options still clears model. The UI presents a plain
 
 The [Model provider field](agent-executors-and-permissions.md#model-provider)
 uses prereq `model_provider_mode` and shares Model's draft and Save. Custom
-profiles show a disabled field. Provider errors include `invalid_model_provider`.
+profiles show a disabled field. The pane labels `invalid_model_provider` errors
+as Model provider. Whitespace alone in Model returns `blank_model` before
+replacement, including for custom profiles. Empty or null still clears Model
+when the remaining selection is valid.
 An executor switch clears omitted selections. If the second write fails, correct
 the draft against the new executor. Existing CLI set-model sends no provider.
 Without options it still clears model, which can fail if a provider requires one.

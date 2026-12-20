@@ -26,6 +26,7 @@ const AGENT_ERROR_KEYS: Record<string, MessageKey> = {
   agent_exists: 'agents.error.agentExists',
   team_exists: 'agents.error.teamExists',
   unknown_team: 'agents.error.unknownTeam',
+  blank_model: 'agents.error.blankModel',
   invalid_model_provider: 'agents.error.invalidProvider',
   invalid_reasoning_effort: 'agents.error.invalidEffort',
   reasoning_executor_changed: 'agents.error.effortExecutorChanged',

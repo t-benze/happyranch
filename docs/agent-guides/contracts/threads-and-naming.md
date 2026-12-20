@@ -8,7 +8,12 @@ in the reset transaction when there are matches. A combined executor switch uses
 `executor_switch` once. Preserve unrelated pairs. In-flight preparations that
 have begun selection are fenced at commit, save, clear and eviction, including
 A → B → A. During a pending change no new selection can start. A known rollback
-restores the owned bytes. Uncertain ownership stays fenced in the running daemon.
+restores the owned bytes. On a provider edit, the founder route reports a
+precommit reset or audit failure after SQLite rollback, exact file restoration
+and writer settlement. Uncertain rollback, commit or ownership stays fenced.
+Cancellation during an admitted executor switch drains the operation. A
+committed switch invalidates old owners and settles before cancellation
+propagates to the caller.
 See the [finite safety model](../../specs/formal/provider-resume/README.md).
 
 ## Private-file message publication (P5-A)

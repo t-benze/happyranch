@@ -177,7 +177,14 @@ def _migrate_agent_yaml_to_frontmatter(
             effort = None if executor_changed else agent_def.reasoning_effort
             from runtime.orchestrator.executor_registry import validate_reasoning_selection
             provider = None if executor_changed else agent_def.model_provider
-            validate_reasoning_selection(yaml_executor, yaml_model, effort, provider)
+            try:
+                if yaml_model is not None and not yaml_model.strip():
+                    raise ValueError("model cannot contain only whitespace")
+                validate_reasoning_selection(yaml_executor, yaml_model, effort, provider)
+            except ValueError as exc:
+                # A refused tuple has not started a mutation. Leave it for correction.
+                results[agent_name] = f"error: {exc}"
+                continue
             # A legacy import has no thread owner for an audited invalidation.
             # Refuse the import before replacing bytes if a pair could survive it.
             if executor_changed and db is not None:
@@ -185,7 +192,8 @@ def _migrate_agent_yaml_to_frontmatter(
                     "SELECT 1 FROM thread_participants WHERE agent_name = ? AND "
                     "(agent_session_id IS NOT NULL OR last_resumed_seq != 0) LIMIT 1", (agent_name,),
                 ).fetchone():
-                    raise ValueError("Retained thread sessions require an audited executor switch")
+                    results[agent_name] = "skipped (retained thread sessions require an audited executor switch)"
+                    continue
 
             # Build the reconciled AgentDef
             updated = AgentDef(

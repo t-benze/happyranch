@@ -3633,6 +3633,7 @@ export const en = {
   'agents.detail.staleNote':
     'The current executor “{name}” is no longer registered and cannot be assigned to new agents.',
   'agents.detail.staleLink': 'The current executor is no longer registered.',
+  'agents.error.blankModel': 'Enter a model name or clear the field. Spaces alone are invalid.',
   'agents.error.invalidEffort': 'Invalid reasoning effort. Built-ins need 1–32 letters, digits, underscores or hyphens, starting with a letter; custom adapters accept only approved declared values. Check model conflicts; OpenCode needs provider/model.',
   'agents.error.effortExecutorChanged': 'The saved CLI changed. Reload the agent and reapply the model and effort for that CLI.',
   'agents.error.invalidProvider': 'Check the model, provider and effort. Remove duplicate or conflicting suffixes.',
@@ -3738,6 +3739,7 @@ export const en = {
   'agents.retire.outcome.unconfirmed': "The outcome is unconfirmed: the retirement may or may not have gone through, and the roster could not be refreshed. Check the Agents list before trying again.",
   'agents.detail.saveErr.executorUnavailable': 'Executor "{name}" is no longer available.',
   'agents.detail.saveErr.executor': 'Executor: {message}',
+  'agents.detail.saveErr.modelProvider': 'Model provider: {message}',
   'agents.detail.saveErr.model': 'Model: {message}',
   'agents.detail.saveErr.repo': 'Repo {name}: {message}',
   'agents.error.saveFailed': 'save failed',

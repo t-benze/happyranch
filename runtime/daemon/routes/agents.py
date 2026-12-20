@@ -11,7 +11,7 @@ import os
 import re
 import shutil
 import tempfile
-from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
+from contextlib import AsyncExitStack, asynccontextmanager, contextmanager, nullcontext
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from enum import StrEnum
@@ -947,8 +947,9 @@ def _session_transition(
         except BaseException:
             authority_change.native_disposition.uncertain = True
             raise
-        with org.db._lock:
-            admission.selection_changes.remove(name)
+        if not authority_change.native_disposition.uncertain:
+            with org.db._lock:
+                admission.selection_changes.remove(name)
         raise
     else:
         with org.db._lock:
@@ -2799,7 +2800,10 @@ async def set_agent_executor(
                         },
                     )
 
+        committed = False
+
         async def finish_write(existing: AgentDef) -> dict:
+            nonlocal committed
             # ── Step 1: Materialize the six-context canonical union FIRST ──
             # This MUST complete successfully before any frontmatter is persisted.
             # On failure, the previous executor is preserved and a named HTTP
@@ -3040,6 +3044,7 @@ async def set_agent_executor(
                             ),
                         }
                         org.db.commit()
+                        committed = True
                     except BaseException:
                         org.db.rollback()
                         raise
@@ -3073,7 +3078,15 @@ async def set_agent_executor(
                     "code": failure_code, "message": message,
                 }) from exc
 
-        return await _finish_consumer_write(finish_write(existing))
+        try:
+            return await _finish_consumer_write(finish_write(existing))
+        except asyncio.CancelledError as exc:
+            # The shield drains the operation first. Exit the transition and
+            # writer normally on commit, then deliver the caller's cancellation.
+            if not committed:
+                raise
+            cancelled = exc
+    raise cancelled
 
 # ---------------------------------------------------------------------------
 # Founder surface: set an existing agent's model end-to-end.
@@ -3102,7 +3115,7 @@ async def set_agent_model(
     await admit_async(org.root, body.model, body.model_provider)
     async with _consumer_writer_interval(
         org, publisher="set_agent_model", consumer=agent_name, preserve=True,
-    ) as authority_change, AsyncExitStack() as transitions:
+    ) as authority_change:
         async with org.teams_lock:
             with authority_change.validation():
                 loaded = prompt_loader.load_agent_snapshot(paths, agent_name)
@@ -3124,42 +3137,61 @@ async def set_agent_model(
             active_path = paths.agents_dir / f"{agent_name}.md"
             proposed_bytes = render_agent_text(updated).encode("utf-8")
             changed = existing.model_provider != selected_provider
-            if changed:
-                transitions.enter_context(_session_transition(
-                    org, active_path, original_bytes, proposed_bytes, authority_change,
-                ))
-            with authority_change.canonical_change():
-                _replace_definition(active_path, proposed_bytes)
-
-        after_model = _resolve_agent_model(paths, agent_name)
-        # As for executor switches, a refused audit must not leave committed
-        # resets behind after restoring the definition.
-        with org.db._lock:
-            org.db.execute("BEGIN IMMEDIATE")
+            transition = _session_transition(
+                org, active_path, original_bytes, proposed_bytes, authority_change,
+            ) if changed else nullcontext()
+            rolled_back = None
             try:
-                if changed:
-                    rows = org.db._reset_thread_sessions_for_agent_uncommitted(agent_name)
-                    if rows:
-                        org.db.insert_audit_log_uncommitted(
-                            task_id="founder", agent="founder", action="thread_session_invalidated",
-                            payload={"reason": "model_provider_change", "rows": rows, "name": agent_name},
-                        )
-                AuditLogger(org.db).log_agent_managed(
-                    scope_id="founder", action="update", name=agent_name, source="founder",
-                    actor="founder", uncommitted=True,
-                )
-                org.db.commit()
-            except BaseException:
-                org.db.rollback()
-                raise
+                with transition:
+                    with authority_change.canonical_change():
+                        _replace_definition(active_path, proposed_bytes)
 
-        return {
-            "agent": agent_name,
-            "before": before_model,
-            "after": after_model,
-            "reasoning_effort": updated.reasoning_effort,
-            "model_provider": updated.model_provider,
-        }
+                    after_model = _resolve_agent_model(paths, agent_name)
+                    with org.db._lock:
+                        org.db.execute("BEGIN IMMEDIATE")
+                        try:
+                            if changed:
+                                rows = org.db._reset_thread_sessions_for_agent_uncommitted(agent_name)
+                                if rows:
+                                    org.db.insert_audit_log_uncommitted(
+                                        task_id="founder", agent="founder", action="thread_session_invalidated",
+                                        payload={"reason": "model_provider_change", "rows": rows, "name": agent_name},
+                                    )
+                            AuditLogger(org.db).log_agent_managed(
+                                scope_id="founder", action="update", name=agent_name, source="founder",
+                                actor="founder", uncommitted=True,
+                            )
+                        except BaseException as exc:
+                            try:
+                                if org.db.in_transaction:
+                                    org.db.rollback()
+                                    if not org.db.in_transaction:
+                                        rolled_back = exc
+                            finally:
+                                if rolled_back is None:
+                                    authority_change.native_disposition.uncertain = True
+                            raise
+                        try:
+                            org.db.commit()
+                        except BaseException:
+                            authority_change.native_disposition.uncertain = True
+                            org.db.rollback()
+                            raise
+            except Exception as exc:
+                # Only the original precommit error, after both rollbacks,
+                # may leave the writer normally. Failed restoration propagates.
+                if not changed or exc is not rolled_back:
+                    raise
+            else:
+                return {
+                    "agent": agent_name,
+                    "before": before_model,
+                    "after": after_model,
+                    "reasoning_effort": updated.reasoning_effort,
+                    "model_provider": updated.model_provider,
+                }
+    raise rolled_back
+
 
 @router.get("/agents/enrollments")
 def list_enrollments(
@@ -3864,6 +3896,8 @@ def _validate_reasoning_selection(
 ) -> None:
     from runtime.adapters.model_provider import ModelProviderError
     from runtime.orchestrator.executor_registry import validate_reasoning_selection
+    if model and not model.strip():
+        raise HTTPException(status_code=422, detail={"code": "blank_model"})
     try:
         validate_reasoning_selection(executor, model, effort, model_provider)
     except ModelProviderError as exc:

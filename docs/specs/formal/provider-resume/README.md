@@ -5,8 +5,11 @@ pair in a running daemon. `generation` is a ghost variable recording edits.
 There is no generation column. Values 0, 1, 2 represent A, B and A again.
 Initially the pair is absent or belongs to A. `Read` represents
 `ThreadPreparation.begin_selection` before reading the definition. `Enter`
-sets the pending flag in `_session_transition`. `Reset` combines reset and
-marking old owners stale because the intervening interval stays fenced.
+sets the pending flag in `_session_transition`. `Cancel` marks a request cancelled
+while the operation drains. Both pending and cancelled requests can reach
+`Reset`, which commits the reset and keeps the fence until `Finish` marks old
+owners stale. Once committed, the only writer exit is `Finish`. Propagating
+cancellation after settlement has no further effect on the selection.
 `Failure` restores the original selection or holds the fence on uncertainty.
 `Launch` models the locked commit including a possible retry. `Complete`
 overapproximates a save, clear or eviction, even repeatedly. `Release`
@@ -26,6 +29,6 @@ in private scratch and fresh state directories.
 /usr/bin/java -XX:+UseParallelGC -Xmx512m -cp "$TMPDIR/tla2tools.jar" tlc2.TLC -workers 1 -fp 0 -seed 1 -metadir "$TMPDIR/states-unsafe" -config unsafe.cfg ProviderResume
 ```
 
-Current generated 177 states, 71 distinct, depth 10, exit 0. With only the
-model's stale check disabled, the negative control generated 49 states, 24
-distinct, exit 12. Read → Enter → Reset → Launch violates Safe.
+Current generated 288 states, 101 distinct, depth 12, exit 0. With only the
+model's stale check disabled, the negative control generated 93 states, 37
+distinct, exit 12. Read → Enter → Reset → Finish → Launch violates Safe.

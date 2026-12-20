@@ -77,7 +77,7 @@ interface DirtyState {
  */
 type SaveErrorItem =
   | { kind: 'executorUnavailable'; name: string }
-  | { kind: 'executor' | 'model'; view: AgentErrorView }
+  | { kind: 'executor' | 'model' | 'modelProvider'; view: AgentErrorView }
   | { kind: 'repo'; name: string; view: AgentErrorView };
 
 function renderSaveError(item: SaveErrorItem, t: Translate): string {
@@ -86,6 +86,8 @@ function renderSaveError(item: SaveErrorItem, t: Translate): string {
       return t('agents.detail.saveErr.executorUnavailable', { name: item.name });
     case 'executor':
       return t('agents.detail.saveErr.executor', { message: renderAgentError(item.view, t) });
+    case 'modelProvider':
+      return t('agents.detail.saveErr.modelProvider', { message: renderAgentError(item.view, t) });
     case 'model':
       return t('agents.detail.saveErr.model', { message: renderAgentError(item.view, t) });
     case 'repo':
@@ -372,8 +374,9 @@ export function AgentDetailPane({ agentName, onClose, onStartThread, onRetired }
             },
           });
         } catch (err: unknown) {
-            rawErrors.push(err);
-          errors.push({ kind: 'model', view: classifyAgentError(err, 'agents.error.saveFailed') });
+          rawErrors.push(err);
+          const kind = (err as { code?: string } | null)?.code === 'invalid_model_provider' ? 'modelProvider' : 'model';
+          errors.push({ kind, view: classifyAgentError(err, 'agents.error.saveFailed') });
         }
       }
 

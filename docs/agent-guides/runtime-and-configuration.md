@@ -2989,8 +2989,10 @@ See also: `docs/agent-guides/orchestrator-contracts.md` (resolver contract),
 
 Store `model_provider` only on the agent. Preserve omitted values on the same
 executor, drop them on a switch and validate the resulting selection before
-publication. A residual YAML import that would leave a retained thread pointer
-on another executor is refused. Use the audited switch first.
+publication. If a residual YAML import would switch executors with a retained
+session ID or nonzero watermark, the importer skips the agent. It leaves the
+YAML unconsumed for correction without marking the batch uncertain. Use the
+audited switch first. An incompatible selection also remains unconsumed.
 
 ### Optional reasoning effort
 

@@ -14,12 +14,17 @@ Read == /\ selected = 3 /\ writer = "idle"
         /\ UNCHANGED <<generation, writer, pair, stale, attempts, bad>>
 Enter == /\ generation < 2 /\ writer = "idle" /\ writer' = "pending"
          /\ UNCHANGED <<generation, selected, pair, stale, attempts, bad>>
-Failure == /\ writer = "pending" /\ writer' \in {"idle","uncertain"}
+Cancel == /\ writer = "pending" /\ writer' = "cancelled"
+          /\ UNCHANGED <<generation, selected, pair, stale, attempts, bad>>
+Draining == writer \in {"pending", "cancelled"}
+Failure == /\ Draining /\ writer' \in {"idle","uncertain"}
            /\ UNCHANGED <<generation, selected, pair, stale, attempts, bad>>
-Reset == /\ writer = "pending" /\ writer' = "idle"
+Reset == /\ Draining /\ writer' = "committed"
          /\ generation' = generation + 1 /\ pair' = 3
-         /\ stale' = (selected # 3)
-         /\ UNCHANGED <<selected, attempts, bad>>
+         /\ UNCHANGED <<selected, stale, attempts, bad>>
+Finish == /\ writer = "committed" /\ writer' = "idle"
+          /\ stale' = (selected # 3)
+          /\ UNCHANGED <<generation, selected, pair, attempts, bad>>
 Allowed == selected # 3 /\ writer = "idle" /\ (~Guard \/ ~stale)
 Launch == /\ Allowed /\ attempts < 2 /\ attempts' = attempts + 1
           /\ bad' = (bad \/ selected # generation)
@@ -29,7 +34,7 @@ Complete == /\ Allowed /\ attempts > 0 /\ pair' \in {selected,3}
             /\ UNCHANGED <<generation, writer, selected, attempts, stale>>
 Release == /\ selected # 3 /\ selected' = 3 /\ stale' = FALSE
            /\ attempts' = 0 /\ UNCHANGED <<generation, writer, pair, bad>>
-Next == Read \/ Enter \/ Failure \/ Reset \/ Launch \/ Complete \/ Release
+Next == Read \/ Enter \/ Cancel \/ Failure \/ Reset \/ Finish \/ Launch \/ Complete \/ Release
 Spec == Init /\ [][Next]_vars
 Safe == ~bad /\ pair \in {generation,3}
 Fenced == writer # "idle" => ~(ENABLED Launch \/ ENABLED Complete \/ ENABLED Read)
