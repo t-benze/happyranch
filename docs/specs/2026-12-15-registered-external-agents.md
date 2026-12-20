@@ -1,7 +1,10 @@
 # Registered external agents over the shell route (THR-362)
 
 > Status: slice 1 in progress under THR-362 seq131.
-> Current Source: registration storage in `runtime/infrastructure/db/schema.py`. Guest behaviour is owned by
+> Current Source: registration storage and lifecycle in `runtime/infrastructure/db/schema.py`
+> and `runtime/infrastructure/db/external_agents.py`, with expiry in
+> `runtime/daemon/thread_breaker_scheduler.py`. Routes and helper still pending.
+> Guest behaviour is owned by
 > `docs/agent-guides/contracts/threads-and-naming.md#guest-seats-thr-362-slice-1`.
 > Supersedes: `docs/specs/2026-11-24-thread-guest-desktop-app.md` for how an
 > external app is set up and invited. That spec still describes the guest seats

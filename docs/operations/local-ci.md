@@ -743,7 +743,9 @@ From the guarded checkout with a private task TMPDIR, use the standalone
 guest SQLite and ASGI fixture. No listener, lifespan, provider or live data.
 
 ```bash
+uv run --frozen python -B -m unittest scripts.test_external_agents.RegistrationLifecycleTests -v
 uv run --frozen python -B -m unittest scripts.test_external_agents -v
+PYTHONPATH=$PWD uv run --frozen pytest scripts/test_shared_connection.py -q -s --tb=short
 ```
 
 The upgrade test exports the reviewed pre-registration base with
