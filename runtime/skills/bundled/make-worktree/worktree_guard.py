@@ -334,8 +334,7 @@ def cmd_setup(
         print(f"  Worktree git common dir:  {wt_common}", file=sys.stderr)
         print(f"  Primary git common dir:   {pr_common}", file=sys.stderr)
         print(f"  The worktree MUST belong to the same repo as the primary.", file=sys.stderr)
-        print(f"  Corrective: create the worktree from the correct primary repo:", file=sys.stderr)
-        print(f"    cd {pr} && git worktree add <path> -b task/<task_id>", file=sys.stderr)
+        print("  Preserve and report. Follow make-worktree with a verified full commit ID.", file=sys.stderr)
         sys.exit(1)
 
     # ── Validate worktree is registered under the primary ──────────
@@ -344,8 +343,7 @@ def cmd_setup(
         print(f"  Primary root:     {pr}", file=sys.stderr)
         print(f"  Worktree root:    {wt}", file=sys.stderr)
         print(f"  The worktree was not found in 'git worktree list' of the primary.", file=sys.stderr)
-        print(f"  Corrective: create the worktree from the primary:", file=sys.stderr)
-        print(f"    cd {pr} && git worktree add {wt} -b task/<task_id>", file=sys.stderr)
+        print("  Preserve and report. Follow make-worktree with a verified full commit ID.", file=sys.stderr)
         sys.exit(1)
 
     # ── Bind ownership before any config, exclude or snapshot write ──

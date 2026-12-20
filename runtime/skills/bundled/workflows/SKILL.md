@@ -311,8 +311,9 @@ the exact head used as the starting point. A new task creates its own canonical
 folder and `task/<own_task_id>` branch from that head, with its own guard ID;
 never check out the predecessor branch or name the folder after it. Follow the
 [make-worktree continuation recipe](../make-worktree/SKILL.md#ownership-on-retries-and-continuations):
-fast-forward push `task/<own_task_id>:task/<predecessor_task_id>` to the existing
-PR and read back its full head SHA against the new commit. Same-task resumptions
+fast-forward push the verified full local commit to
+`refs/heads/task/<predecessor_task_id>` and recheck the full PR identity,
+base and head against live observations. Same-task resumptions
 verify the retained guard baseline. If references cannot be verified or
 ownership prevents continuation, return BLOCK with the conflict; do not silently
 restart from main.

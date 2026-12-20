@@ -998,11 +998,10 @@ same-task resumptions keep their original resource owner/baseline and verify; re
 lineage and PR branch reuse do not transfer that owner. New worktrees need
 matching task folders/branches; renamed/`-final` mismatches must be reported.
 When a new task continues an existing PR, create
-`.claude/worktrees/<own_task_id>` on `task/<own_task_id>` from the fetched
-`origin/task/<predecessor_task_id>` PR head, then set up the guard with the own
-task ID. Publish with the normal fast-forward refspec
-`git push origin task/<own_task_id>:task/<predecessor_task_id>` and read back the
-existing PR's full head SHA against the new commit. Never name the new folder
+`.claude/worktrees/<own_task_id>` on `task/<own_task_id>` from the verified full
+PR head commit ID, then set up the guard with the own task ID. Fast-forward
+push the verified new commit ID to `refs/heads/task/<predecessor_task_id>`
+and recheck the complete PR identity, base and head. Never name the new folder
 or branch after the predecessor or check out its branch there. The
 [bundled continuation recipe](../../runtime/skills/bundled/make-worktree/SKILL.md#ownership-on-retries-and-continuations)
 preserves current branch ownership eligibility and every normal terminal,
