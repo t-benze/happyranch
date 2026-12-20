@@ -1813,7 +1813,8 @@ async function main() {
       check('nonvacuous ordinary Settings HTTP', LEDGER.some(row => row.path.endsWith('/settings')), true);
       endCase();
     } else if (selectedSlice === 'host-cleanup') {
-      const notice = `document.querySelector('main aside[aria-label]')`;
+      // Health is a routed dialog outside the background page's main element.
+      const notice = `document.querySelector('[data-health-panel] aside[aria-label]')`;
       // Same shipped Health route and existing 15s query. Query fixture selector
       // is read only by this server, never by the application.
       for (const mode of HOST_CLEANUP_CASES) for (const locale of ['en', 'zh-CN']) for (const [width, height] of [[390, 844], [1440, 900]]) {
@@ -1823,7 +1824,7 @@ async function main() {
         const key = ['stopped', 'unavailable'].includes(mode) ? 'health.cleanup.unavailable' : mode === 'survivor' ? 'health.cleanup.survivors' : mode === 'publication' ? 'health.cleanup.publication' : mode === 'unrelated' ? 'health.cleanup.unrelated' : 'health.cleanup.checking';
         check('ordinary metrics reached', await waitTrue(page, bodyHas(tr(locale, 'health.metric.uptime')), 'Health loaded'), true);
         check('localized notice or intentional absence', await waitTrue(page, shown ? bodyHas(tr(locale, key)) : `!(${notice})`, 'cleanup presentation'), true);
-        check('notice count', await evaluate(page, `document.querySelectorAll('main aside[aria-label]').length`), shown ? 1 : 0);
+        check('notice count', await evaluate(page, `document.querySelectorAll('[data-health-panel] aside[aria-label]').length`), shown ? 1 : 0);
         check('no document overflow', await evaluate(page, `document.documentElement.scrollWidth <= innerWidth`), true);
         if (mode === 'clear' || mode === 'missing') {
           const expected = tr(locale, mode === 'clear' ? 'health.inv.cleanupClear' : 'health.inv.cleanupBlocked');
@@ -1909,16 +1910,21 @@ async function main() {
         endCase();
       }
 
-      for (const [width, height] of [[390, 844], [1440, 900]]) {
-        beginCase(`host-cleanup-locale-${width}`, 'existing Health window action, selection/focus and request-free locale switches');
+      for (const initial of ['en', 'zh-CN']) for (const [width, height] of [[390, 844], [1440, 900]]) {
+        const label = initial === 'en' ? `host-cleanup-locale-${width}` : `host-cleanup-locale-zh-CN-${width}`;
+        const switches = initial === 'en' ? ['zh-CN', 'en'] : ['en', 'zh-CN'];
+        beginCase(label, 'existing Health window action, selection/focus and request-free locale switches');
         pollMode = 'retrying';
-        const page = await openPage(`${base}/orgs/${ORG}/health?hostCleanup=retrying`, { init: seedLocale('en'), width, height });
-        await waitTrue(page, bodyHas(tr('en', 'health.cleanup.checking')), 'cleanup loaded');
+        const init = seedLocale(initial) + "localStorage.setItem('hr-health-window', '1');";
+        const page = await openPage(`${base}/orgs/${ORG}/health?hostCleanup=retrying`, { init, width, height });
+        await waitTrue(page, bodyHas(tr(initial, 'health.cleanup.checking')), 'cleanup loaded');
         // Exercise original action first; its history request is excluded from
         // the later locale windows. The control is not replaced by the notice.
-        await clickSrc(page, `document.querySelectorAll('[role="radio"]')[0]`);
+        const actionStart = LEDGER.length;
+        await clickSrc(page, `document.querySelectorAll('[data-health-panel] [role="radio"]')[0]`);
         await sleep(700);
-        await evaluate(page, `window.cleanupControl=document.querySelector('[role="radio"][aria-checked="true"]'); window.cleanupControl.focus(); window.cleanupNotice=${notice}; true`);
+        const historyReads = LEDGER.slice(actionStart).filter(r => r.path === '/api/v1/metrics/history');
+        await evaluate(page, `window.cleanupControl=document.querySelector('[data-health-panel] [role="radio"][aria-checked="true"]'); window.cleanupControl.focus(); window.cleanupNotice=${notice}; true`);
         // Control: Health's approved tab-return reads (THR-408 D3) without any
         // locale change. The locale assertion below still requires ZERO requests
         // caused by the switch; the return traffic is accounted separately and
@@ -1926,7 +1932,7 @@ async function main() {
         const control = await tabReturnControl(page);
         const readSet = rows => [...new Set(rows.map(r => `${r.method} ${r.path}`))].sort();
         check('control: tab return issues the approved Health reads', readSet(control), ['GET /api/v1/metrics', 'GET /api/v1/metrics/history']);
-        for (const locale of ['zh-CN', 'en']) {
+        for (const locale of switches) {
           const start = LEDGER.length;
           const { localeEnd } = await crossTabSwitch(page, locale);
           check(`${locale}: zero locale-caused HTTP between polls`, LEDGER.slice(start, localeEnd), []);
@@ -1944,9 +1950,9 @@ async function main() {
         const polls = LEDGER.filter(r => r.path === '/api/v1/metrics' && r.hostCleanup === 'retrying');
         const last = polls.slice(-2);
         check('separate normal 15s metrics poll', last.length === 2 && last[1].t-last[0].t >= 14000 && last[1].t-last[0].t <= 17000, true);
-        check('original history-window action requested history', LEDGER.some(r => r.path === '/api/v1/metrics/history'), true);
-        check('first poll adds reason', await waitTrue(page, inside(notice, tr('en', 'health.cleanup.home_mode')), 'fault', 1500), true);
-        for (const locale of ['zh-CN', 'en']) {
+        check('original history-window action requested history', historyReads.map(r => new URLSearchParams(r.search).get('buckets')), ['60']);
+        check('first poll adds reason', await waitTrue(page, inside(notice, tr(initial, 'health.cleanup.home_mode')), 'fault', 1500), true);
+        for (const locale of switches) {
           const before = LEDGER.length;
           const { localeEnd } = await crossTabSwitch(page, locale);
           check('no discovery locale traffic', LEDGER.slice(before, localeEnd), []);
@@ -1955,20 +1961,20 @@ async function main() {
         }
         pollMode = 'refresh-error';
         await tabReturnControl(page);
-        check('failed refresh visible', await waitTrue(page, bodyHas(tr('en', 'health.liveError')), 'cached error'), true);
-        await inspectCleanup(page, 'refresh-error', 'en', width, height, 'home_mode', 'stale');
+        check('failed refresh visible', await waitTrue(page, bodyHas(tr(initial, 'health.liveError')), 'cached error'), true);
+        await inspectCleanup(page, 'refresh-error', initial, width, height, 'home_mode', 'stale');
         for (const [mode, present] of [['clear', false], ['home_mode', true]]) {
           pollMode = mode;
           const before = LEDGER.length;
           const until = Date.now() + 17500;
           while (Date.now() < until && !LEDGER.slice(before).some(r => r.served === mode)) await sleep(100);
           check('poll without extra requests ' + mode, LEDGER.slice(before).filter(r => r.path === '/api/v1/metrics').map(r => r.served), [mode]);
-          check('notice after ' + mode, await waitTrue(page, present ? inside(notice, tr('en', 'health.cleanup.impact')) : `!${notice}`, 'poll update', 1500), true);
-          check('panel after ' + mode, await evaluate(page, inside(cleanupRow('en'), tr('en', present ? 'health.cleanup.home_mode' : 'health.inv.cleanupClear'))), true);
+          check('notice after ' + mode, await waitTrue(page, present ? inside(notice, tr(initial, 'health.cleanup.impact')) : `!${notice}`, 'poll update', 1500), true);
+          check('panel after ' + mode, await evaluate(page, inside(cleanupRow(initial), tr(initial, present ? 'health.cleanup.home_mode' : 'health.inv.cleanupClear'))), true);
           check('focus after ' + mode, await evaluate(page, `document.activeElement===window.cleanupControl && window.cleanupControl.getAttribute('aria-checked')==='true'`), true);
-          await inspectCleanup(page, 'poll-' + mode, 'en', width, height, present ? 'home_mode' : null, present ? 'impact' : null);
+          await inspectCleanup(page, 'poll-' + mode, initial, width, height, present ? 'home_mode' : null, present ? 'impact' : null);
         }
-        await capture(page, `host-cleanup-locale-${width}`, { width, height });
+        await capture(page, label, { locale: initial, width, height });
         await closePage(page);
         endCase();
       }
