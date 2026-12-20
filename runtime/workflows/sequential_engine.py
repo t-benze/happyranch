@@ -689,7 +689,7 @@ def _prepare_generic_admission(conn: sqlite3.Connection, db: Database, *, org_sl
     """Validate a prospective member without allocating any run or native task."""
     from runtime.workflows.authority import generic_assignment_authority
     from runtime.workflows.sequential_assignments import assignment_digest, parse_assignment_start
-    from runtime.workflows.sequential_start import _generic_selection
+    from runtime.workflows.sequential_start import _check_generic_pins, _generic_selection
     _require(conn is db._conn and conn.in_transaction and authority._db is db
         and authority._org_slug == org_slug and getattr(db, '_task_ownership_org', None) == org_slug
         and conn.execute('PRAGMA foreign_keys').fetchone()[0] == 1, 'admission_requires_owned_writer')
@@ -705,6 +705,8 @@ def _prepare_generic_admission(conn: sqlite3.Connection, db: Database, *, org_sl
         if pins is None else pins)
     _require(stored == compiled and setting == settings_row and snapshot.limits == original_limits,
              'admission_pin_conflict')
+    if pins is not None:
+        _check_generic_pins(stored, setting, snapshot, command)
     # Discovery (including custom adapter reads) happened outside leases.
     # Final authority/profile validation above binds the same current inputs.
     budget.reserve(48 * len(capture.ready.snapshot_bytes) + 512)

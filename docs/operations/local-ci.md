@@ -7493,7 +7493,9 @@ Use each focused selector independently with a disposable org. The closure
 case uses synthetic native observations and the actual workflow writers.
 The size case isolates serializer and storage limits from reachable paths.
 `p4_explicit` checks closed Founder admission, discovery, CLI, served schemas,
-direct writers, later sessions and retained compatibility. Also run it with
+direct writers, later sessions and retained compatibility. It also checks
+unknown revision targets on single and later members, pin precedence,
+rollback and reuse of the same proof after correction. Also run it with
 `--pr2-classic` before the selector. `p4_edges` separates shortcut and backward
 conflicts. `p4_damage` checks a rehashed mixed command against agent history.
 For an all-agent custom and Coding byte comparison, give `p4_batch` distinct

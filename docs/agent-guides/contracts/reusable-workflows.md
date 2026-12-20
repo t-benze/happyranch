@@ -399,6 +399,12 @@ Start@2 recognizes a closed preview alternative with exactly `role` and
 read-only previews. An agent and Founder satisfy pair independence. The current
 agent limits and all agent eligibility checks remain in force.
 
+After checking the definition, admission and settings pins, fresh Start@2
+requires every key in `lower_limits.node_revisions` to name a pinned node.
+An unknown key returns HTTP 409 `sequential_lower_limits_exceed_settings`
+before limit intersection or assignment checks. The whole batch is refused
+without consuming the callback or operation keys.
+
 Fresh selection and the final writer independently enforce the pinned graph.
 Packaged workflows refuse `founder_assignment_unsupported_definition`.
 The entry refuses `founder_assignment_entry_node`, any direct edge between

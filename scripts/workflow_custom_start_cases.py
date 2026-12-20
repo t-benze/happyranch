@@ -204,7 +204,14 @@ async def founder_starts(ns: dict, f: Any, *, edge: str = '') -> None:
         await ns['dr_start'](f, (identity,), decision=normal)
     await f.sid('subsequent-source')
     later = dict(command, operation_key='later-start')
-    await reject(later, 'not_ready')
+
+    async def check_later() -> None:
+        bad = dict(later, lower_limits=dict(later['lower_limits'], node_revisions={'n_ffffffffffffffff': 1}))
+        await ns['dr_post'](f, dict(normal, workflows=[bad]), status=409,
+                            code='sequential_lower_limits_exceed_settings')
+        await reject(later, 'not_ready')
+
+    await check_later()
     if not ns['pr2_classic']:
         from runtime.workflows.sequential_run_read_set import use_run_read_set
         from runtime.workflows.sequential_history import _ReadBudget
@@ -213,11 +220,58 @@ async def founder_starts(ns: dict, f: Any, *, edge: str = '') -> None:
         ns['s7legacy'](f)
         with f.db.coherent_read_view() as conn:
             assert not use_run_read_set(conn, True, _ReadBudget())
-        await reject(later, 'not_ready')
+        await check_later()
         await ns['dr_post'](f, dict(normal, workflows=[dict(member, operation_key='later-start')]))
 
 
-def direct_founder(ns: dict, f: Any, normal: dict, preview: dict) -> None:
+async def revision_targets(ns: dict, f: Any, width: int) -> None:
+    if ns['pr2_classic']:
+        with f.db.workflow_schema_transaction() as conn:
+            _execute_ddl(conn, AUTHOR_DDL)
+    identity = await add_sibling(ns, f)
+    unknown = 'n_ffffffffffffffff'
+    assert {node.id for node in f.catalog[identity].definition.nodes} == {A, B}
+    assert unknown not in (A, B)
+    batch = (identity,) * width
+    normal = await ns['dr_compose'](f, batch)
+    *prior, member = normal['workflows']
+    limits = member['lower_limits']
+    if width == 1:
+        limits.pop('node_revisions', None)
+    else:
+        limits['node_revisions'] = {A: 1}
+    first, second = member['role_overrides']
+    mixed = dict(member, role_overrides=[first, dict(role=second['role'], assignee='founder')])
+    invalid = dict(limits, node_revisions={unknown: 1})
+    cause = 'sequential_lower_limits_exceed_settings'
+
+    async def reject(last: dict, code: str, status: int = 409) -> None:
+        await ns['dr_post'](f, dict(normal, workflows=[*prior, last]), status=status, code=code)
+
+    for valid in (member, mixed):
+        bad = dict(valid, lower_limits=invalid)
+        if width == 1:
+            await ns['dr_compose'](f, batch, overrides=dict(role_overrides=valid['role_overrides'],
+                                                            lower_limits=invalid), error=cause)
+            for field, digest in (('definition', 'definition_digest'), ('settings', 'snapshot_digest')):
+                await reject(dict(bad, **{field: dict(bad[field], **{digest: '0'*64})}),
+                             'sequential_admission_pin_conflict')
+        await reject(bad, cause)
+    if width == 1:
+        direct_founder(ns, f, normal, dict(normal, workflows=[dict(mixed, lower_limits=invalid)]), cause)
+        await reject(dict(mixed, role_overrides=[first, first]), 'workflow_invalid_decision', 422)
+        await reject(dict(mixed, role_overrides=[first, dict(role='extra', assignee='founder')]),
+                     'sequential_assignment_role_key')
+        await reject(dict(mixed, role_overrides=mixed['role_overrides'][1:]), 'sequential_assignment_role_required')
+    # Unchanged manager proof and operation keys, correcting only the revision map.
+    await reject(mixed, 'founder_assignment_not_ready')
+    runs = await ns['dr_start'](f, batch, decision=normal)
+    assert len(runs) == width
+    assert [json.loads(row['start_bytes']) for row in runs] == normal['workflows']
+
+
+def direct_founder(ns: dict, f: Any, normal: dict, preview: dict,
+                   cause: str = 'founder_assignment_not_ready') -> None:
     """Keep real authority and ordinary snapshots. Replace only the start claim."""
     from dataclasses import replace
     from runtime.models import TaskRecord
@@ -233,11 +287,10 @@ def direct_founder(ns: dict, f: Any, normal: dict, preview: dict) -> None:
     ordinary, = prepare_generic_batch(f.org, decision=_bytes(normal), source=source)
     start = _bytes(preview['workflows'][0])
     capture = replace(ordinary, start_bytes=start)
-    refused(lambda: prepare_generic_batch(f.org, decision=_bytes(preview), source=source),
-            'founder_assignment_not_ready')
+    refused(lambda: prepare_generic_batch(f.org, decision=_bytes(preview), source=source), cause)
     with f.db.coherent_read_view() as conn:
         refused(lambda: _generic_selection(conn, org_slug='scratch', budget=_ReadBudget(),
-                command=parse_assignment_start(start)), 'founder_assignment_not_ready')
+                command=parse_assignment_start(start)), cause)
         pins = _generic_selection(conn, org_slug='scratch', budget=_ReadBudget(),
                                   command=parse_assignment_start(ordinary.start_bytes))
     compiled, setting, storage = pins
@@ -274,12 +327,15 @@ def direct_founder(ns: dict, f: Any, normal: dict, preview: dict) -> None:
                     _prepare_generic_admission(conn, f.db, **args, budget=_ReadBudget(), pins=pins)
                 raise AssertionError(path)
         except SequentialRefusal as exc:
-            assert exc.code == 'founder_assignment_not_ready', (path, exc)
+            assert exc.code == cause, (path, exc)
         assert ns['dr_inventory'](f) == before, path
 
 
 async def run_case(ns: dict, case: str) -> None:
     if case == 'p4_explicit':
+        for width in (1, 2):
+            async with ns['seq_fixture']() as f:
+                await revision_targets(ns, f, width)
         async with ns['seq_fixture']() as f:
             await founder_starts(ns, f)
     if case == 'p4_edges':

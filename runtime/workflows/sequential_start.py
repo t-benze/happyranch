@@ -591,11 +591,24 @@ def source_outer_settled(dispatcher: Any, invocation: Any, *, failed: bool, clea
         dispatcher.notify_queued(visit['task_id'], org.orchestrator._queue)
 
 
+def _check_generic_pins(compiled: Any, setting: dict, snapshot: Any, command: Any) -> None:
+    from runtime.workflows.sequential_history import GenericStorageSettings
+
+    _check(isinstance(snapshot, GenericStorageSettings) and command.definition == compiled.pin
+           and snapshot.admission == 'Allowed' and command.settings.generation == setting['generation']
+           and command.settings.snapshot_digest == setting['snapshot_digest'],
+           'sequential_admission_pin_conflict')
+    # Only submitted keys get a fresh refusal. Stored limits remain subject to
+    # the strict pin reader and generic_limits intersection.
+    nodes = {node.id for node in compiled.definition.nodes}
+    _check(all(node in nodes for node, _ in command.lower_limits.node_revisions),
+           'sequential_lower_limits_exceed_settings')
+
+
 def _generic_selection(conn: sqlite3.Connection, *, org_slug: str, command: Any,
                        budget: _ReadBudget, metadata: dict | None = None) -> tuple[Any, dict, Any]:
     """Internal S3 @2 pin selection. Public Start@1 adapters never call this."""
     from runtime.workflows.sequential_definition import generic_limits, validate_generic_start
-    from runtime.workflows.sequential_history import GenericStorageSettings
     metadata = _selected_layout(conn, budget) if metadata is None else metadata
     _check('workflow_seq_assignments' in metadata, 'sequential_schema2_required')
     definitions = list(_bounded_rows(conn, 'workflow_seq_definitions', ('id',), (('text',),), budget,
@@ -606,9 +619,8 @@ def _generic_selection(conn: sqlite3.Connection, *, org_slug: str, command: Any,
     _check(len(definitions) == len(settings) == 1)
     compiled, setting, snapshot = _pins(conn, metadata, org_slug=org_slug,
         definition_id=definitions[0][0], settings_id=settings[0][0], budget=budget)
-    _check(isinstance(snapshot, GenericStorageSettings) and command.definition == compiled.pin
-           and snapshot.admission == 'Allowed' and command.settings.snapshot_digest == setting['snapshot_digest']
-           and generic_limits(compiled, command.lower_limits) == generic_limits(compiled, snapshot.limits, command.lower_limits)
+    _check_generic_pins(compiled, setting, snapshot, command)
+    _check(generic_limits(compiled, command.lower_limits) == generic_limits(compiled, snapshot.limits, command.lower_limits)
            and all(getattr(command.lower_limits, key) <= getattr(snapshot.limits, key)
                    for key in ('max_visits', 'max_events', 'max_recoveries')),
            'sequential_admission_pin_conflict')
