@@ -2374,7 +2374,7 @@ explicit authorization. Source lint is not owner-lifecycle behavioral evidence.
 
 `AgentDef` in `runtime/orchestrator/agent_def.py` represents an agent file: markdown with YAML frontmatter parsed/rendered by `parse_agent_text` and `render_agent_text`.
 
-Fields: `name`, `team`, `role`, `executor`, `description`, `allow_rules`, `repos`, `enrolled_by`, `enrolled_at_task`, `enrolled_at`, `model`, optional `reasoning_effort`, and `system_prompt`. There is no `session_timeout_seconds` field.
+Fields: `name`, `team`, `role`, `executor`, `description`, `allow_rules`, `repos`, `enrolled_by`, `enrolled_at_task`, `enrolled_at`, `model`, optional `reasoning_effort` and `model_provider`, and `system_prompt`. There is no `session_timeout_seconds` field.
 
 Built-ins accept case-preserving fullmatch `[A-Za-z][A-Za-z0-9_-]{0,31}` through shared `model_effort_args` validation; historical catalog values are metadata, not a membership gate. UI uses plain text: blank on explicit Save maps to null/default, without trimming or truncation. Explicit wire/direct empty strings refuse; CLI clear retains its existing meaning. Custom adapters still require approved declared-value membership (at most16 lowercase identifiers); legacy/model-only effort controls remain disabled with saved values visible. Token acceptance proves syntax/transport only, not native model/account support.
 
@@ -2386,6 +2386,11 @@ Bounded evidence does not verify dynamic manage_agent update/enrollment at runti
 exclusively from ``AgentDef`` (the ``.md`` frontmatter). The workspace
 ``agent.yaml`` is no longer read or written by any org-agent path. See
 `docs/agent-guides/runtime-and-configuration.md#agent-configuration-single-source-of-truth-thr-095`.
+
+The same agent snapshot supplies optional `model_provider` after model and effort
+composition. Validate before any fallback. Keep executor identity, throttle keys
+and audit fields. See [assignment compatibility](contracts/reusable-workflows.md#model-provider-in-assignment-history)
+and [thread invalidation](contracts/threads-and-naming.md#provider-changes).
 
 Selected effort follows model into existing task normal/followup/resume/recovery, thread fresh/resume/fallback, dream, wake and schedule executor calls/spec builders. `session_start` (including recovery) and `dream_started` JSON add `reasoning_effort` only when set. Thread invocations retain their existing model column and associate optional selection through `thread_reasoning_selection` audit JSON; wakes/schedules use `work_hour_reasoning_selection` / `schedule_reasoning_selection`. Task/thread/dream/wake/schedule selection uses one loaded canonical AgentDef for executor/model/effort. Wake/schedule selection audit `executor` records the effective lowercase registered provider, or the existing Claude fallback for an unregistered provider; `model` and `reasoning_effort` remain the configured overrides from that same definition. Fallback does not clear those overrides or guarantee native acceptance. The same effective provider reaches materialization and executor construction. An atomic save after the read applies to the next selection. These records describe selection, not provider-reported actual reasoning; token usage model reporting is unchanged. No SQL field or lifecycle state is added.
 

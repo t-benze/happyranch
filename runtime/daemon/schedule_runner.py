@@ -183,7 +183,13 @@ async def _run_schedule(
         return
 
     paths = OrgPaths(root=org_state.root)
-    agent_def = load_agent(paths, record.agent_name)
+    from runtime.orchestrator.agent_def import AgentParseError
+    refusal = None
+    try:
+        agent_def = load_agent(paths, record.agent_name)
+    except AgentParseError:
+        agent_def = None
+        refusal = "invalid_agent_definition"
     now = datetime.now(timezone.utc)
 
     # Audit: schedule_fired (the firing lifecycle started)
@@ -197,19 +203,28 @@ async def _run_schedule(
     # Write schedule_fired audit via direct insert (mirrors Phase 2 approach,
     # not editing CRITICAL AuditLogger).
 
-    if agent_def is None:
-        _failure_transition(store, record, now, "agent_not_found")
+    from runtime.orchestrator.task_selection import validate_agent_provider
+    if agent_def is None and refusal is None:
+        refusal = "agent_not_found"
+    if agent_def is not None:
+        try:
+            validate_agent_provider(agent_def)
+        except ValueError:
+            refusal = "invalid_model_provider"
+    if refusal is not None:
+        _failure_transition(store, record, now, refusal)
         org_state.db.insert_audit_log(
             task_id=schedule_id,
             agent=record.agent_name,
             action="schedule_failed",
-            payload={"reason": "agent_not_found"},
+            payload={"reason": refusal},
         )
         return
 
     # Select one canonical snapshot: an atomic save after load_agent must not
     # mix a newer executor with the captured model/effort. Normalize and retain
     # the existing unregistered-provider fallback before recording selection.
+    model_provider = agent_def.model_provider
     _prov = agent_def.executor.lower()
     if not get_registry().is_registered(_prov):
         _prov = "claude"
@@ -377,6 +392,7 @@ async def _run_schedule(
                     prompt=prompt,
                     session_id=session_id,
                     model=model_name, reasoning_effort=reasoning_effort,
+                    **({"model_provider": model_provider} if model_provider is not None else {}),
                     org_slug=org_state.slug,
                     timeout_seconds=settings.session_timeout_seconds,
                 )
@@ -416,6 +432,7 @@ async def _run_schedule(
             pre_launch_validator=_pre_launch_validator if not contained else None,
             org_slug=org_state.slug,
             model=model_name, reasoning_effort=reasoning_effort,
+            **({"model_provider": model_provider} if model_provider is not None else {}),
             running=running if contained else None,
             throttle_backoff_seconds=() if not contained else None,
         )

@@ -155,27 +155,42 @@ async def _run_wake(
         return
 
     paths = OrgPaths(root=org_state.root)
-    agent_def = load_agent(paths, record.agent_name)
+    from runtime.orchestrator.agent_def import AgentParseError
+    refusal = None
+    try:
+        agent_def = load_agent(paths, record.agent_name)
+    except AgentParseError:
+        agent_def = None
+        refusal = "invalid_agent_definition"
     now = datetime.now(timezone.utc)
     if record.status == WorkHourStatus.PENDING:
         store.update(work_hour_id, status=WorkHourStatus.RUNNING, started_at=now)
     AuditLogger(org_state.db).log_work_hour_started(work_hour_id, record.agent_name)
 
-    if agent_def is None:
+    from runtime.orchestrator.task_selection import validate_agent_provider
+    if agent_def is None and refusal is None:
+        refusal = "agent_not_found"
+    if agent_def is not None:
+        try:
+            validate_agent_provider(agent_def)
+        except ValueError:
+            refusal = "invalid_model_provider"
+    if refusal is not None:
         # The agent file vanished between scheduling and running. Fail cleanly;
         # the unique (agent, local_date, slot) row blocks a re-attempt.
         store.update(
             work_hour_id, status=WorkHourStatus.FAILED,
-            ended_at=datetime.now(timezone.utc), error="agent_not_found",
+            ended_at=datetime.now(timezone.utc), error=refusal,
         )
         AuditLogger(org_state.db).log_work_hour_failed(
-            work_hour_id, record.agent_name, reason="agent_not_found",
+            work_hour_id, record.agent_name, reason=refusal,
         )
         return
 
     # Select one canonical snapshot: an atomic save after load_agent must not
     # mix a newer executor with the captured model/effort. Normalize and retain
     # the existing unregistered-provider fallback before recording selection.
+    model_provider = agent_def.model_provider
     _prov = agent_def.executor.lower()
     if not get_registry().is_registered(_prov):
         _prov = "claude"
@@ -326,6 +341,7 @@ async def _run_wake(
             pre_launch_validator=_pre_launch_validator,
             org_slug=org_state.slug,
             model=model_name, reasoning_effort=reasoning_effort,
+            **({"model_provider": model_provider} if model_provider is not None else {}),
         ))
     else:
         # ── THR-207 supervised wiring: the wake session runs through the
@@ -355,6 +371,7 @@ async def _run_wake(
                     prompt=prompt,
                     session_id=session_id,
                     model=model_name, reasoning_effort=reasoning_effort,
+                    **({"model_provider": model_provider} if model_provider is not None else {}),
                     org_slug=org_state.slug,
                     timeout_seconds=settings.session_timeout_seconds,
                 )
@@ -388,6 +405,7 @@ async def _run_wake(
                 pre_launch_validator=_pre_launch_validator if not contained else None,
                 org_slug=org_state.slug,
                 model=model_name, reasoning_effort=reasoning_effort,
+                **({"model_provider": model_provider} if model_provider is not None else {}),
                 running=running if contained else None,
                 throttle_backoff_seconds=() if not contained else None,
             )

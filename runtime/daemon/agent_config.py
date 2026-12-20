@@ -52,6 +52,7 @@ def migrate_agent_yaml_to_frontmatter(
         return _migrate_agent_yaml_to_frontmatter(
             paths,
             authority_change=authority_change,
+            db=workflow_authority._db,
         )
 
 
@@ -59,6 +60,7 @@ def _migrate_agent_yaml_to_frontmatter(
     paths,
     *,
     authority_change,
+    db=None,
 ) -> dict[str, str]:
     """One-shot idempotent reconcile: copy agent.yaml executor/repos/model
     into org/agents/<name>.md frontmatter for every org agent with a workspace.
@@ -154,7 +156,7 @@ def _migrate_agent_yaml_to_frontmatter(
             yaml_model = cfg.get("model") or None  # empty string → None (old resolver semantics)
 
             # Check if migration is needed (idempotency guard)
-            executor_changed = agent_def.executor != yaml_executor
+            executor_changed = agent_def.executor.lower() != yaml_executor.lower()
             repos_changed = agent_def.repos != yaml_repos
             model_changed = agent_def.model != yaml_model
 
@@ -174,7 +176,16 @@ def _migrate_agent_yaml_to_frontmatter(
             # Preserve optional selection on unrelated import; clear on CLI change.
             effort = None if executor_changed else agent_def.reasoning_effort
             from runtime.orchestrator.executor_registry import validate_reasoning_selection
-            validate_reasoning_selection(yaml_executor, yaml_model, effort)
+            provider = None if executor_changed else agent_def.model_provider
+            validate_reasoning_selection(yaml_executor, yaml_model, effort, provider)
+            # A legacy import has no thread owner for an audited invalidation.
+            # Refuse the import before replacing bytes if a pair could survive it.
+            if executor_changed and db is not None:
+                if db.execute(
+                    "SELECT 1 FROM thread_participants WHERE agent_name = ? AND "
+                    "(agent_session_id IS NOT NULL OR last_resumed_seq != 0) LIMIT 1", (agent_name,),
+                ).fetchone():
+                    raise ValueError("Retained thread sessions require an audited executor switch")
 
             # Build the reconciled AgentDef
             updated = AgentDef(
@@ -190,6 +201,7 @@ def _migrate_agent_yaml_to_frontmatter(
                 system_prompt=agent_def.system_prompt,
                 description=agent_def.description,
                 reasoning_effort=effort,
+                model_provider=provider,
                 model=yaml_model,  # None when agent.yaml had no model key
             )
 

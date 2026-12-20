@@ -113,7 +113,7 @@ def agent_definition(root: Path, definition: object, *, snapshot: Snapshot | Non
     Streaming owners carry their admitted snapshot beyond the HTTP handler.
     """
     refuse(snapshot if snapshot is not None else snapshot_for(root),
-           *fields(definition, 'system_prompt', 'description', 'repos', 'model', 'display_name', 'executor'))
+           *fields(definition, 'system_prompt', 'description', 'repos', 'model', 'model_provider', 'display_name', 'executor'))
 
 
 # These trees name exact schema paths, not globally privileged spellings.

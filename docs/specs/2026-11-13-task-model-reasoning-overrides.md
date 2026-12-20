@@ -1,5 +1,7 @@
 # Per-task model and reasoning effort (THR-356)
 
+**Provider selection (THR-445).** Task and handoff fields still override model and effort independently. Provider comes from the current agent. An incompatible saved selection fails before launch. No provider override, override source or task column is added. See the [four-CLI guide](../agent-guides/agent-executors-and-permissions.md#model-provider).
+
 Founder-approved design; TASK-15701 rulings R1–R5 clarify PR1. This supplements
 [agent defaults](2026-10-11-agent-reasoning-effort.md).
 

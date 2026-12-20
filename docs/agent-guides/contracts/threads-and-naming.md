@@ -1,5 +1,16 @@
 # Threads, routing and naming contracts
 
+## Provider changes
+
+An actual model provider change resets all thread pairs for the agent. Record
+`thread_session_invalidated` with `model_provider_change` and matched row count
+in the reset transaction when there are matches. A combined executor switch uses
+`executor_switch` once. Preserve unrelated pairs. In-flight preparations that
+have begun selection are fenced at commit, save, clear and eviction, including
+A → B → A. During a pending change no new selection can start. A known rollback
+restores the owned bytes. Uncertain ownership stays fenced in the running daemon.
+See the [finite safety model](../../specs/formal/provider-resume/README.md).
+
 ## Private-file message publication (P5-A)
 
 The four JSON compose, compose-as-agent, reply and send bodies accept the closed

@@ -205,6 +205,8 @@ class ThreadPreparation:
         self.admission, self.inv, self.state = admission, inv, state
         self.identity = PermanentAgentIdentity(state.org_slug, state.agent_id)
         self.owner_live = True
+        self.selection_started = False
+        self.selection_stale = False
         self.last_spec: Any = None
         self.secret_snapshot = None
         self.prompt_reader = None
@@ -324,9 +326,21 @@ class ThreadPreparation:
                 raise DeferredTeamMove("team_move_thread_retry_budget")
             self.admission.write(self, ordinal=ordinal)
 
+    def begin_selection(self) -> None:
+        # Reservation precedes the per-pair guard. A waiter that has not read
+        # its definition yet can safely observe the new provider after an edit.
+        with self.admission.db._lock:
+            self._check_selection()
+            self.selection_started = True
+
+    def _check_selection(self) -> None:
+        if self.selection_stale or self.inv.agent_name in self.admission.selection_changes:
+            raise DeferredTeamMove("thread_selection_changed")
+
     def commit(self, ctx: Any = None) -> bool:
         with self.admission.move.gate, self.admission.db._lock:
             self.admission.revalidate_uncommitted(self)
+            self._check_selection()
             with ctx._lock if ctx is not None else nullcontext():
                 if ctx is not None and ctx._terminal_reason is not None:
                     return False
@@ -488,7 +502,8 @@ class ThreadPreparation:
         # Abort A/S and session saves/clears arbitrate on the SAME DB RLock.
         with self.admission.db._lock:
             inv = self.admission.db.get_invocation_any_status(self.inv.invocation_token)
-            if (self.admission.live.get(self.inv.id) is not self or not self.owner_live
+            if (self.selection_stale or self.inv.agent_name in self.admission.selection_changes
+                    or self.admission.live.get(self.inv.id) is not self or not self.owner_live
                     or self.admission.controls.get(self.inv.id) is not self.abort_control
                     or self.abort_control.token.cancelled or inv is None or inv.id != self.inv.id
                     or inv.status not in {ThreadInvocationStatus.PENDING,
@@ -609,6 +624,7 @@ class ThreadMoveAdmission:
         self.move, self.db = move, move.store.db
         self.store = ThreadAdmissionStore(self.db, move.store.org_slug)
         self.live: dict[int, ThreadPreparation] = {}
+        self.selection_changes: set[str] = set()
         self.controls: dict[int, _ThreadAbortControl] = {}
         self.captured: dict[str, frozenset[tuple[int, str, str]]] = {}
         self.cleanup_runtime: str | None = None
@@ -1260,6 +1276,7 @@ class ThreadMoveAdmission:
         attempt qualifies. This grants no callback, retry, reset or release;
         earlier uncertain cleanup stays in the unchanged lifecycle history.
         """
+        owner._check_selection()
         inv = self.db.get_invocation_any_status(owner.inv.invocation_token)
         state = self.store.read_uncommitted(owner.inv)
         if (owner.admission is not self or self.live.get(owner.inv.id) is not owner

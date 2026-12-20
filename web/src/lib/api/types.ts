@@ -744,6 +744,7 @@ export interface ExecutorPrereq {
   path: string | null;
   hint: string;
   reasoning_effort_values?: string[];
+  model_provider_mode?: string | null;
 }
 
 /** Mirror of runtime/daemon/routes/health.py::PrereqsResponse. */
@@ -768,6 +769,7 @@ export interface AgentSummary extends IdentityNameMetadata {
   executor: string | null;
   model?: string | null;
   reasoning_effort?: string | null;
+  model_provider?: string | null;
   description: string | null;
   // Phase 2: additive read-only fields (D6)
   repos: Record<string, string>;

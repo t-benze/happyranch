@@ -1444,6 +1444,7 @@ async def _run_invocation_owned(
         logger.info("run_invocation: token %s already non-pending", invocation_token[:8])
         return
 
+    move_owner.begin_selection()
     # Resolve the exact executor/model tuple before either started-at writer.
     # The queued->running REPLY claim stamps lifecycle start atomically, so it
     # must receive the same tuple later passed to executor.run. Missing or
@@ -1454,19 +1455,32 @@ async def _run_invocation_owned(
         paths = OrgPaths(root=org_state.root)
     except Exception:
         paths = None
+    from runtime.orchestrator.agent_def import AgentParseError
     terminated = False
+    invalid_selection = None
     try:
         from runtime.orchestrator.prompt_loader import is_terminated, load_agent
         agent_def = load_agent(paths, inv.agent_name) if paths else None
         terminated = bool(
             agent_def is None and paths and is_terminated(paths, inv.agent_name)
         )
+    except AgentParseError:
+        invalid_selection = "invalid_agent_definition"
+        agent_def = None
     except Exception:
         agent_def = None
     executor_name: str | None = None
     model_name: str | None = None
     reasoning_effort: str | None = None
+    from runtime.orchestrator.task_selection import validate_agent_provider
     if agent_def is not None:
+        try:
+            validate_agent_provider(agent_def)
+        except ValueError:
+            invalid_selection = "invalid_model_provider"
+            agent_def = None
+    if agent_def is not None:
+        model_provider = agent_def.model_provider
         executor_name = agent_def.executor.lower()
         if not _is_registered_executor(executor_name):
             executor_name = "claude"
@@ -1504,9 +1518,11 @@ async def _run_invocation_owned(
 
     if agent_def is None:
         reason = "agent_terminated" if terminated else "agent_unavailable"
+        if invalid_selection:
+            reason = invalid_selection
         _settle_or_fail_reply(
             org_state, invocation_token=invocation_token, claim=claim,
-            status=ThreadInvocationStatus.DECLINED,
+            status=ThreadInvocationStatus.FAILED if invalid_selection else ThreadInvocationStatus.DECLINED,
             decline_reason=reason,
         )
         AuditLogger(org_state.db).log_thread_invocation_failed(
@@ -1938,6 +1954,7 @@ async def _run_invocation_owned(
                     on_started=_on_started,
                     org_slug=org_state.slug,
                     model=model_name, reasoning_effort=reasoning_effort,
+                    **({"model_provider": model_provider} if model_provider is not None else {}),
                 )
                 if resume:
                     run_kwargs["resume_session_id"] = resume
@@ -1971,6 +1988,7 @@ async def _run_invocation_owned(
                 launch_spec = spec_builder(
                     workspace=Path(workspace), prompt=run_prompt,
                     session_id=session_id, model=model_name, reasoning_effort=reasoning_effort,
+                    **({"model_provider": model_provider} if model_provider is not None else {}),
                     resume_session_id=resume, org_slug=org_state.slug,
                     timeout_seconds=timeout,
                 )
@@ -2000,6 +2018,7 @@ async def _run_invocation_owned(
                     on_started=_on_started if not contained else None,
                     org_slug=org_state.slug,
                     model=model_name, reasoning_effort=reasoning_effort,
+                    **({"model_provider": model_provider} if model_provider is not None else {}),
                     running=running if contained else None,
                     throttle_backoff_seconds=() if not contained else None,
                 )

@@ -3233,6 +3233,10 @@ Traps:
 
 ## Thread Agent-Session Resume
 
+Changing the agent's model provider resets all its saved thread session pairs.
+Delayed saves, clears and evictions cannot overwrite a reset or newer pair.
+See [provider changes](contracts/threads-and-naming.md#provider-changes).
+
 **Prompt size (#832 slice 1).** Before every fresh/delta, eviction-fallback or
 nudge launch (including phase reentry), the complete prompt, including the
 executor-added session-lifetime preamble, is measured against

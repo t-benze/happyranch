@@ -19,6 +19,12 @@ class TaskSelectionError(ValueError):
                        "executor": executor, "valid_options": list(valid_options)}
 
 
+def validate_agent_provider(agent: AgentDef) -> None:
+    """Refuse explicit selections before any legacy fallback to a different CLI."""
+    if agent.model_provider is not None:
+        validate_reasoning_selection(agent.executor, agent.model, agent.reasoning_effort, agent.model_provider)
+
+
 def resolve_task_selection(
     agent: AgentDef, model_override: str | None, reasoning_effort_override: str | None,
 ) -> tuple[str | None, str | None]:
@@ -51,7 +57,7 @@ def resolve_task_selection(
                 raise ValueError(f"executor {name} does not support effort")
         if reasoning_effort_override is not None and reasoning_effort_override not in valid:
             raise ValueError(f"executor {name} reasoning_effort must be one of: {', '.join(valid) or '(none)'}")
-        validate_reasoning_selection(name, model, effort)
+        validate_reasoning_selection(name, model, effort, agent.model_provider)
     except ValueError as exc:
         raise TaskSelectionError(
             name, str(exc), exc.valid_options if isinstance(exc, ModelShapeError) else valid,

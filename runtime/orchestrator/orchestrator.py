@@ -945,11 +945,14 @@ class Orchestrator:
         provider = selection_def.executor
         model_name = selection_def.model
         reasoning_effort = selection_def.reasoning_effort
-        if task is not None and (task.model_override is not None or task.reasoning_effort_override is not None):
+        model_provider = selection_def.model_provider
+        if model_provider is not None or (task is not None and (
+                task.model_override is not None or task.reasoning_effort_override is not None)):
             from runtime.orchestrator.task_selection import TaskSelectionError, resolve_task_selection
             try:
                 model_name, reasoning_effort = resolve_task_selection(
-                    selection_def, task.model_override, task.reasoning_effort_override,
+                    selection_def, task.model_override if task else None,
+                    task.reasoning_effort_override if task else None,
                 )
             except TaskSelectionError as exc:
                 # Deterministic selection refusal is a normal failed return, not
@@ -1477,6 +1480,7 @@ class Orchestrator:
                 return executor.build_launch_spec(
                     workspace=workspace, prompt=full_prompt, session_id=session_id,
                     model=model_name, reasoning_effort=reasoning_effort, org_slug=self._slug, timeout_seconds=timeout_seconds,
+                    **({"model_provider": model_provider} if model_provider is not None else {}),
                     resume_session_id=resume_session_id,
                 )
 
@@ -1541,7 +1545,7 @@ class Orchestrator:
                     agent_name=agent_name,
                     workspace=workspace,
                     provider=provider,
-                    model_name=model_name, reasoning_effort=reasoning_effort,
+                    model_name=model_name, reasoning_effort=reasoning_effort, model_provider=model_provider,
                     executor=executor,
                     session_id=session_id,
                     full_prompt=full_prompt,
@@ -1617,6 +1621,7 @@ class Orchestrator:
         timeout_seconds: int, on_started: Callable[[int], None],
         on_throttle_event, pre_launch_integrity_validator: Callable[[], None],
         recovery_launch_validator: Callable[[], None],
+        model_provider: str | None = None,
         resume_session_id: str | None = None,
         recovery_deadline_monotonic: float | None = None,
         recovery: bool = False,
@@ -1632,7 +1637,7 @@ class Orchestrator:
                 agent_name=agent_name,
                 workspace=workspace,
                 provider=provider,
-                model_name=model_name, reasoning_effort=reasoning_effort,
+                model_name=model_name, reasoning_effort=reasoning_effort, model_provider=model_provider,
                 executor=executor,
                 session_id=session_id,
                 full_prompt=full_prompt,
@@ -1671,6 +1676,7 @@ class Orchestrator:
                     on_throttle_event=on_throttle_event,
                     on_deadline=(None if recovery else self._session_deadline_recorder(task_id, agent_name)),
                     model=model_name, reasoning_effort=reasoning_effort,
+                    **({"model_provider": model_provider} if model_provider is not None else {}),
                     pre_launch_validator=pre_launch_integrity_validator,
                     org_slug=self._slug,
                     resume_session_id=resume_session_id,
@@ -1724,6 +1730,7 @@ class Orchestrator:
         on_throttle_event: "Callable[[str, dict], None] | None",
         pre_launch_integrity_validator: Callable[[], None],
         recovery_launch_validator: Callable[[], None],
+        model_provider: str | None = None,
         resume_session_id: str | None = None,
         recovery_deadline_monotonic: float | None = None,
         recovery: bool = False,
@@ -1830,6 +1837,7 @@ class Orchestrator:
                 prompt=full_prompt,
                 session_id=session_id,
                 model=model_name, reasoning_effort=reasoning_effort,
+                **({"model_provider": model_provider} if model_provider is not None else {}),
                 org_slug=self._slug,
                 timeout_seconds=timeout_seconds,
                 resume_session_id=resume_session_id,
@@ -1942,6 +1950,7 @@ class Orchestrator:
                 on_throttle_event=on_throttle_event,
                 on_deadline=(None if recovery else self._session_deadline_recorder(task_id, agent_name)),
                 model=model_name, reasoning_effort=reasoning_effort,
+                **({"model_provider": model_provider} if model_provider is not None else {}),
                 pre_launch_validator=(
                     pre_launch_integrity_validator if not contained else None
                 ),

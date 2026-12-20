@@ -55,6 +55,9 @@ export interface CreateAgentBody {
   new_team?: string;
   /** Registered executor profile name (built-in or custom). */
   executor: string;
+  model?: string | null;
+  model_provider?: string | null;
+  reasoning_effort?: string | null;
   description: string;
   system_prompt: string;
   allow_rules?: string[];
@@ -143,11 +146,13 @@ export const setAgentExecutor = (
 export const setAgentModel = (
   slug: string,
   agentName: string,
-  body: { model?: string | null; reasoning_effort?: string | null; expected_executor?: string },
+  body: { model?: string | null; model_provider?: string | null; reasoning_effort?: string | null; expected_executor?: string },
 ): Promise<{
   agent: string;
   before: string | null;
   after: string | null;
+  model_provider: string | null;
+  reasoning_effort: string | null;
 }> =>
   request(`/orgs/${slug}/agents/${agentName}/model`, {
     method: 'PUT',

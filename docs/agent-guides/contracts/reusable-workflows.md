@@ -1284,6 +1284,20 @@ S4b above supplies internal native producers/dispatch, and initiator wakes/inbox
 S5. B2+B3 now mount public @2 admission/continuation; B1 supplies read-only
 discovery/compose above. Coding defaults require explicit Founder Save/Allow. @1 hold/cancel/result/settlement owners and bytes remain unchanged.
 
+## Model provider in assignment history
+
+Full authority and generic assignment authority @2 include `model_provider`
+only for agents that set it. Without it the previous bytes are unchanged.
+Reconstruction retains it for validation. The live launch check uses current
+agent defaults and can hold an incompatible pinned request. A settings change
+does not retry a held run.
+
+Use compatible readers and writers for the entire retention period. Previous
+strict @2 readers reject new generic snapshots containing this field, even on
+an unrelated agent. Clearing the setting leaves those recorded bytes intact
+and cannot restore downgrade compatibility. Retain digest verification,
+schema versions, assignment shapes and historical records.
+
 ## S3: resolved assignments @2 (inert)
 
 `sequential_assignments.py` selects roles only from explicit run claims: exactly one principal per definition role. THR-336 msg472 supersedes

@@ -13,6 +13,10 @@ if TYPE_CHECKING:
 class ModelProviderError(ValueError):
     """Invalid explicit selection, safe to report without echoing caller input."""
 
+    def __init__(self, message: str, reason: str = "selection") -> None:
+        super().__init__(message)
+        self.reason = reason
+
 
 CLAUDE_SWITCHES = {
     "bedrock": "CLAUDE_CODE_USE_BEDROCK",
@@ -34,12 +38,12 @@ def validate_provider_id(mode: str | None, provider: str) -> None:
     elif mode is None:
         raise ModelProviderError("Executor does not support model_provider")
     elif not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", provider):
-        raise ModelProviderError("model_provider must match [A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+        raise ModelProviderError("model_provider must match [A-Za-z0-9][A-Za-z0-9._-]{0,63}", "id")
 
 
 def _check_host(value: str) -> None:
     if value.lower() not in ("", "0", "false"):
-        raise ModelProviderError("Claude model_provider is managed by the host")
+        raise ModelProviderError("Claude model_provider is managed by the host", "managed")
 
 
 def claude_environment(env: dict[str, str], provider: str) -> None:
@@ -75,7 +79,7 @@ def normalize_selection(
     if mode not in ("prefix", "flag"):
         return model, effort
     if not model:
-        raise ModelProviderError("model_provider requires a model")
+        raise ModelProviderError("model_provider requires a model", "required")
     if mode == "prefix":
         model, marker, variant = model.partition("#")
         if marker and (not variant or "#" in variant or "/" in variant or effort and variant != effort):
@@ -93,7 +97,7 @@ def normalize_selection(
         nested = rest.partition("/")[0]
         if (first != provider or "/" in rest and (
                 nested == provider or mode == "flag" and nested.lower() == provider.lower())):
-            raise ModelProviderError("Conflicting model_provider prefix. Use provider/vendor/model")
+            raise ModelProviderError("Conflicting model_provider prefix. Use provider/vendor/model", "prefix")
         model = rest
     _safe(model)
     if not all(model.split("/")):

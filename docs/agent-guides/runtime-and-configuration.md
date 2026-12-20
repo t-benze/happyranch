@@ -2970,6 +2970,7 @@ are now read and written **exclusively** through ``AgentDef``:
 | ``executor`` | ``AgentDef.executor`` | ``_resolve_executor_name``, ``thread_runner``, ``dream_runner``, ``wake_runner`` |
 | ``repos`` | ``AgentDef.repos`` | ``list_agents``, ``init_agents`` clone loop |
 | ``model`` | ``AgentDef.model`` | ``_resolve_model_name``, ``_resolve_agent_model`` |
+| ``model_provider`` | ``AgentDef.model_provider`` | optional built-in CLI routing, see [Model provider](agent-executors-and-permissions.md#model-provider) |
 | ``reasoning_effort`` | ``AgentDef.reasoning_effort`` | task/thread/dream/wake/schedule launch selection |
 | ``allow_rules`` | ``AgentDef.allow_rules`` | (already .md-only before THR-095) |
 
@@ -2983,6 +2984,13 @@ Retired assistant workspaces remain inert; startup never repairs or consumes the
 
 See also: `docs/agent-guides/orchestrator-contracts.md` (resolver contract),
 `docs/agent-guides/agent-executors-and-permissions.md` (executor surface).
+
+### Optional model provider
+
+Store `model_provider` only on the agent. Preserve omitted values on the same
+executor, drop them on a switch and validate the resulting selection before
+publication. A residual YAML import that would leave a retained thread pointer
+on another executor is refused. Use the audited switch first.
 
 ### Optional reasoning effort
 
