@@ -747,6 +747,7 @@ uv run --frozen python -B -m unittest scripts.test_external_agents.RegistrationL
 uv run --frozen python -B -m unittest scripts.test_external_agents.RegistrationLifecycleTests.test_history_tail_and_drain -v
 uv run --frozen python -B -m unittest scripts.test_external_agents.RegistrationStorageTests.test_fresh_and_upgraded_layout -v
 uv run --frozen python -B -m unittest scripts.test_external_agents.RegistrationLifecycleTests.test_staged_failure_and_commit_refusal -v
+uv run --frozen python -B -m unittest scripts.test_external_agents.RegistrationRouteTests.test_original_revision scripts.test_external_agents.RegistrationRouteTests.test_populated_denial scripts.test_external_agents.RegistrationRouteTests.test_fragment_budget -v
 uv run --frozen python -B -m unittest scripts.test_external_agents.RegistrationRouteTests.test_cancelled_request scripts.test_external_agents.RegistrationRouteTests.test_namespace scripts.test_external_agents.RegistrationRouteTests.test_create_arrival -v
 uv run --frozen python -B -m unittest scripts.test_external_agents.RegistrationLifecycleTests.test_org_audit_order scripts.test_external_agents.RegistrationLifecycleTests.test_registration_audit_pages scripts.test_external_agents.RegistrationRouteTests.test_task_attribution -v
 uv run --frozen python -B -m unittest scripts.test_external_agents.RegistrationRouteTests -v

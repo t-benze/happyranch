@@ -96,11 +96,17 @@ def _json(model: type[_Input]) -> dict:
 
 async def setup_response(request: Request, call_next):
     """Cover dependency errors, route misses and preflight as well as successes."""
+    # BaseHTTPMiddleware streams only nonempty chunks to call_next. Keep the
+    # original receiver for the setup gate, the sole consumer of this body,
+    # so even empty continuation frames count against the request budget.
+    request.state.setup_receive = request.receive
     try:
         response = await call_next(request)
     except Exception:
         logger.error("Local registration request failed")
         response = JSONResponse({"detail": {"code": "request_failed"}}, status_code=500)
+    finally:
+        del request.state.setup_receive
     response.headers["Cache-Control"] = "no-store"
     response.headers["X-HR-Min-Version"] = "1"
     return response
@@ -125,7 +131,7 @@ async def _body(request: Request) -> None:
     try:
         async with asyncio.timeout(5):
             for _ in range(8192):
-                frame = await request.receive()
+                frame = await request.state.setup_receive()
                 if frame["type"] != "http.request":
                     raise ClientDisconnect()
                 fragment = frame.get("body", b"")

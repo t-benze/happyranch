@@ -1110,6 +1110,7 @@ class RegistrationRouteTests(unittest.IsolatedAsyncioTestCase):
 
         async with asyncio.timeout(10):
             await self.app(scope, receive, send)
+        self.remaining_frames = len(incoming)
         start = outgoing[0]
         self.assertTrue(complete.is_set())
         headers = dict(start["headers"])
@@ -1562,6 +1563,149 @@ class RegistrationRouteTests(unittest.IsolatedAsyncioTestCase):
         final = self.answer(actual)
         self.assertTrue(bool(final.pop("prompt")))
         self.assertTrue(self.db.external_agent_by_key("initial") == final)
+
+    async def test_original_revision(self):
+        from runtime.daemon.routes import external_agents
+
+        perform = external_agents._perform
+        for action in ("replace-code", "cancel"):
+            for intervening in (False, True):
+                for winner in (0, 1):
+                    key = f"{action}-{int(intervening)}-{winner}"
+                    initial, _ = await self.create(key, key)
+                    url = self.founder+"/"+initial["agent_id"]
+                    entered = [asyncio.Event(), asyncio.Event()]
+                    release = [asyncio.Event(), asyncio.Event()]
+                    original = asyncio.Event()
+                    delayed = asyncio.Event()
+
+                    async def barrier(request, slug, operation):
+                        tab = request.headers.get("x-test-tab")
+                        if tab is None:
+                            return await perform(request, slug, operation)
+                        i = int(tab)
+                        entered[i].set()
+                        await release[i].wait()
+                        result = await perform(request, slug, operation)
+                        if i == winner:
+                            original.set()
+                            await delayed.wait()
+                        return result
+
+                    def attempt(i):
+                        return asyncio.create_task(self.client.post(url+"/"+action, json={"setup_rev": 1},
+                                                    headers={"x-test-tab": str(i)}))
+
+                    with patch.object(external_agents, "_perform", barrier):
+                        work = [attempt(0)]
+                        try:
+                            await asyncio.wait_for(entered[0].wait(), 2)
+                            if intervening:
+                                fresh = self.answer(await self.client.post(url+"/replace-code", json={"setup_rev": 1}))
+                                new_code = fresh.pop("prompt").splitlines()[4].split()[-1]
+                            else:
+                                fresh = initial
+                            self.assertTrue(self.answer(await self.client.get(url)) == fresh)
+                            work.append(attempt(1))
+                            await asyncio.wait_for(entered[1].wait(), 2)
+                            release[winner].set()
+                            if not intervening:
+                                await asyncio.wait_for(original.wait(), 2)
+                            else:
+                                self.assertEqual((await work[winner]).status_code, 409)
+                            release[1-winner].set()
+                            other = await asyncio.wait_for(work[1-winner], 3)
+                            actual = self.answer(await self.client.get(self.founder+"/by-create-key/"+key))
+                            if intervening or action == "replace-code":
+                                self.assertTrue(self.answer(other, 409)["detail"] ==
+                                                {"code": "setup_changed", "current": actual})
+                            else:
+                                self.assertTrue(self.answer(other) == actual)
+                            if intervening:
+                                self.assertTrue(actual == fresh)
+                                await self.redeem(new_code)
+                            elif action == "replace-code":
+                                self.assertEqual(actual["setup_rev"], 2)
+                                later = self.answer(await self.client.post(url+"/replace-code", json={"setup_rev": 2}))
+                                self.assertEqual(later["setup_rev"], 3)
+                            else:
+                                self.assertEqual(actual["ended_cause"], "cancelled")
+                        finally:
+                            delayed.set()
+                            for gate in release:
+                                gate.set()
+                            answers = await asyncio.gather(*work)
+                    if not intervening:
+                        received = self.answer(answers[winner])
+                        self.assertEqual(bool(received.pop("prompt", None)), action == "replace-code")
+                        self.assertTrue(received == actual)
+                        current = self.answer(await self.client.get(url))
+                        self.assertEqual(current["setup_rev"], 3 if action == "replace-code" else 1)
+
+    async def test_populated_denial(self):
+        from runtime.models import ThreadMessageKind
+
+        db = self.db
+        db.add_thread_participant(THREAD, "worker", added_by="founder")
+        db.append_thread_message(thread_id=THREAD, speaker="founder", kind=ThreadMessageKind.MESSAGE,
+                                 body_markdown="private-message-sentinel")
+        path = self.prefix+f"/threads/{THREAD}"
+        for suffix in ("/threads", "/tasks", "/agents", "/settings", "/kb", "/artifacts"):
+            self.assertEqual((await self.client.get(self.prefix+suffix)).status_code, 200, suffix)
+        self.assertTrue(b"private-thread-sentinel" in (await self.client.get(path)).content)
+        self.assertTrue(b"private-message-sentinel" in (await self.client.get(path+"/messages")).content)
+        _, code = await self.create()
+        login = await self.redeem(code)
+        for state in ("claimed", "registered"):
+            self.assertEqual(json.loads((await self.raw("GET", "/me", auth=login))[2])["state"], state)
+            with closing(sqlite3.connect(db.db_path)) as reader:
+                before = history(reader)
+                for suffix in ("", "/messages", "/send"):
+                    if suffix == "/send":
+                        response = await self.client.post(path+suffix, json={"body_markdown": "control @worker"},
+                                                          headers={"authorization": login})
+                    else:
+                        response = await self.client.get(path+suffix, headers={"authorization": login})
+                    self.assertEqual(response.status_code, 401)
+                    self.assertFalse(b"sentinel" in response.content)
+                self.assertTrue(before == history(reader))
+            self.assertEqual(json.loads((await self.raw("GET", "/me", auth=login))[2])["state"], state)
+            self.assertEqual((await self.raw("POST", "/me/confirm", (b"{}",), auth=login))[0], 200)
+        control = await self.client.post(path+"/send", json={"body_markdown": "control @worker"})
+        self.assertEqual(control.status_code, 200)
+        self.assertEqual(control.json()["pending_replies"], ["worker"])
+        self.assertEqual(db.get_thread_message_by_seq(THREAD, control.json()["seq"]).body_markdown, "control @worker")
+
+    async def test_fragment_budget(self):
+        for size in (4095, 4096, 4097):
+            for declared in (False, True):
+                key = f"key-{size}-{declared}"
+                row, code = await self.create(key, key)
+                data = json.dumps({"code": code}).encode().ljust(size)
+                extra = [("content-length", str(size))] if declared else []
+                pieces = [b""]+[data[i:i+128] for i in range(0, size, 128)]
+                with patch.object(self.state, "capture_orgs", wraps=self.state.capture_orgs) as lookup:
+                    status = (await self.raw("POST", "/register", pieces, extra=extra))[0]
+                    self.assertEqual(status, 413 if size > 4096 else 200)
+                    self.assertEqual(lookup.call_count, int(size <= 4096))
+                if status == 413:
+                    self.assertTrue(self.db.external_agent(row["agent_id"]) == row)
+                    await self.redeem(code)
+        for count in (8191, 8192, 8193):
+            with patch.object(self.state, "capture_orgs", wraps=self.state.capture_orgs) as lookup:
+                status = (await self.raw("GET", "/helper", (b"",)*count))[0]
+                self.assertEqual(status, 413 if count > 8192 else 200)
+                self.assertEqual(lookup.call_count, int(count <= 8192))
+                self.assertEqual(self.remaining_frames, max(0, count - 8192))
+        _, code = await self.create("boundary", "boundary")
+        login = await self.redeem(code)
+        for method, route, content, auth in (
+            ("GET", "/helper", b"", login), ("POST", "/register", b"{}", login),
+            ("GET", "/me", b"", "Bearer invalid"), ("POST", "/me/confirm", b"{}", "Bearer invalid"),
+        ):
+            with patch.object(self.state, "capture_orgs", wraps=self.state.capture_orgs) as lookup:
+                self.assertEqual((await self.raw(method, route, (content,), auth=auth, slug="missing"))[0], 401)
+                self.assertFalse(lookup.called)
 
     async def test_overlapping_writers(self):
         from runtime.daemon.routes import external_agents
