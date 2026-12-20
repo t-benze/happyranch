@@ -16,7 +16,7 @@ import re
 import stat
 import threading
 import time
-from typing import Generator, Iterator, Literal
+from typing import Callable, Generator, Iterator, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -187,7 +187,7 @@ class CleanupInventoryPage:
     complete: bool
     unavailable: bool = False
     pending: tuple[HostCleanupRecord, ...] = ()
-    pending_signatures: tuple[tuple[int, ...], ...] = ()
+    pending_sightings: tuple[tuple[tuple[int, ...], float], ...] = ()
     problem: DiscoveryReason | None = None
     unreadable: bool = False
     unreadable_pending: tuple[str, ...] = ()
@@ -209,7 +209,9 @@ class HostCleanupStore:
         self._lock = threading.Lock()
         self._inventory_generation = 0
 
-    def discover(self) -> Generator[CleanupInventoryPage, None, bool]:
+    def discover(
+        self, *, monotonic: Callable[[], float] = time.monotonic,
+    ) -> Generator[CleanupInventoryPage, None, bool]:
         """Return stable coverage only on normal descriptor-validated exhaustion.
 
         A stable scan may still contain invalid entries. It can exclude an
@@ -220,7 +222,7 @@ class HostCleanupStore:
             check.before = _signature(os.fstat(directory))
             epoch = self._inventory_generation
             with os.scandir(directory) as entries:
-                batch, pending, signatures = [], [], []
+                batch, pending, sightings = [], [], []
                 size, count, started = 0, 0, time.monotonic()
                 invalid = False
                 unreadable = False
@@ -235,12 +237,16 @@ class HostCleanupStore:
                         if not re.fullmatch(r"[0-9a-f]{32}\.json", entry.name):
                             fault = DiscoveryReason.UNKNOWN_ENTRY
                         else:
-                            record = self.read(entry.name[:-5])
+                            record, shadowed = self._inventory_record(entry.name[:-5])
                             size += len(record.to_bytes())
-                            batch.append(record)
+                            if shadowed:
+                                invalid = True
+                            else:
+                                batch.append(record)
                     except DirectoryFailure:
                         raise
                     except HostCleanupPending as exc:
+                        observed_at = monotonic()
                         invalid = True
                         try:
                             size += len(exc.record.to_bytes())
@@ -248,7 +254,7 @@ class HostCleanupStore:
                             fault = DiscoveryReason.INVALID_RECORD
                         else:
                             pending.append(exc.record)
-                            signatures.append(exc.signature)
+                            sightings.append((exc.signature, observed_at))
                     except ForeignRecord:
                         fault = DiscoveryReason.FOREIGN_RECORD
                     except (UnreadableRecord, OSError):
@@ -264,15 +270,15 @@ class HostCleanupStore:
                         problem = max(problem or fault, fault)
                     if count >= 64 or size >= 2 * 1024 * 1024 or time.monotonic() - started >= 0.1:
                         yield CleanupInventoryPage(tuple(batch), False, invalid, tuple(pending),
-                                                   tuple(signatures), problem, unreadable,
+                                                   tuple(sightings), problem, unreadable,
                                                    tuple(unreadable_pending))
-                        batch, pending, signatures, unreadable_pending = [], [], [], []
+                        batch, pending, sightings, unreadable_pending = [], [], [], []
                         unreadable = False
                         size, count, started = 0, 0, time.monotonic()
                 stable = check.before == _signature(os.fstat(directory)) and epoch == self._inventory_generation
                 clean = stable and not invalid
                 yield CleanupInventoryPage(tuple(batch), clean, not clean, tuple(pending),
-                                           tuple(signatures), problem, unreadable,
+                                           tuple(sightings), problem, unreadable,
                                            tuple(unreadable_pending))
             stable = stable and check.before == _signature(os.fstat(directory))
         return stable and check.stable and epoch == self._inventory_generation
@@ -388,6 +394,23 @@ class HostCleanupStore:
                 pinned, named = self._revalidate(directory, info, home)
                 if inventory is not None:
                     inventory.stable = inventory.before == _signature(pinned) == _signature(named)
+
+    def _inventory_record(self, record_id: str) -> tuple[HostCleanupRecord, bool]:
+        """Validate the listed name even if ordinary read would prefer its pending peer."""
+        name = self._name(record_id)
+        with self._lock, self._directory() as directory:
+            data, signature = self._read_at(directory, name)
+            record = self._owned(data, record_id)
+            if signature[5] == 2:
+                # _read_at proved this is the authentic interrupted link pair.
+                raise HostCleanupPending(record, signature)
+            try:
+                os.stat("." + name + ".pending", dir_fd=directory, follow_symlinks=False)
+            except FileNotFoundError:
+                return record, False
+            # A distinct predecessor is evidence only. Its successor gets
+            # its own slot and must still pass normal pending reconciliation.
+            return record, True
 
     def _pending_at(self, directory: int, record_id: str) -> HostCleanupPending:
         data, signature = self._read_at(directory, "." + self._name(record_id) + ".pending")

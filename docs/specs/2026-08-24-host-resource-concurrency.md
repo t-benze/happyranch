@@ -473,9 +473,16 @@ a prior foreign or invalid record, even when another fault outranks the read
 failure. A complete listing can still exclude an unknown name. Ordinary
 pagination and churn alone produce no alert.
 
+Discovery validates each listed name in its own slot. A distinct pending
+successor cannot mask a foreign, invalid or unreadable committed predecessor.
+That predecessor supplies diagnostic evidence only. Ordinary reads still
+refuse to return it while publication is pending. Either name of a verified
+interrupted link pair identifies the same pending obligation.
+
 A valid pending publication qualifies on a fresh sighting in
 a different scan at least 60 monotonic seconds after first sight of the same
-file signature and exact record. Alias, cache and retry selection cannot age it
+file signature and exact record. Timestamp each validated sighting at the
+read, before later entries or page delivery. Alias, cache and retry selection cannot age it
 independently. An unreadable pending name retains prior age without counting
 as a sighting. Replacement, proven disappearance or reconciliation resets that
 age without releasing any unresolved custody. No timer schedules extra work.

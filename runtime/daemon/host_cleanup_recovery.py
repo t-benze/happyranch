@@ -589,9 +589,8 @@ class HostCleanupRecovery:
             # A diagnostic formatter failure cannot interrupt proof or retries.
             pass
 
-    def _observe_pending(self, record: HostCleanupRecord, signature: tuple[int, ...]) -> None:
+    def _observe_pending(self, record: HostCleanupRecord, signature: tuple[int, ...], now: float) -> None:
         key = record.record_id
-        now = self.monotonic()
         previous = self._pending_since.get(key)
         if previous is None or previous[:2] != (signature, record):
             self._pending_since[key] = (signature, record, now)
@@ -611,7 +610,7 @@ class HostCleanupRecovery:
                 self._scan_problem = None
                 self._scan_unreadable = False
                 self._scan_pending = {}
-                self._cursor = self.store.discover()
+                self._cursor = self.store.discover(monotonic=self.monotonic)
             try:
                 page = next(self._cursor)
             except StopIteration as end:
@@ -630,8 +629,8 @@ class HostCleanupRecovery:
             self._scan_unreadable |= page.unreadable
             if page.problem:
                 self._scan_problem = max(self._scan_problem or page.problem, page.problem)
-            for record, signature in zip(page.pending, page.pending_signatures, strict=True):
-                self._observe_pending(record, signature)
+            for record, (signature, observed_at) in zip(page.pending, page.pending_sightings, strict=True):
+                self._observe_pending(record, signature, observed_at)
             # Only an enumerated pending name can preserve age through
             # unreadability. Never qualify it without a fresh matching read.
             for key in page.unreadable_pending:
@@ -639,7 +638,7 @@ class HostCleanupRecovery:
                     self._scan_pending[key] = self._pending_since[key]
             records = page.records
             for record in records:
-                # A committed read checked its pending peer first. Do not
+                # This committed record had no pending peer. Do not
                 # transfer age across disappearance or alter recovery custody.
                 self._forget_pending_age(record.record_id)
             self._pending.update((record.record_id, record) for record in page.pending)

@@ -2971,8 +2971,8 @@ class HostCleanupServiceTests(unittest.TestCase):
                 original = recovery.store.discover
                 home, spool = native.root, native.root/"host-cleanup"
 
-                def mutate():
-                    cursor = original()
+                def mutate(**kwargs):
+                    cursor = original(**kwargs)
                     page = next(cursor)
                     self.assertTrue(page.complete)
                     yield page
@@ -3131,6 +3131,111 @@ class HostCleanupServiceTests(unittest.TestCase):
                     self.assertFalse(recovery.accountant.evaluate().admit)
                     self.assertEqual(warn.call_count, 2)
 
+    def test_discovery_shadowed_predecessor(self) -> None:
+        import os
+        from runtime.infrastructure.host_cleanup_store import HostCleanupPending
+
+        scan = os.scandir
+        for reason in ("foreign_record", "invalid_record", "read_unavailable"):
+            for committed_first in (False, True):
+                with self.subTest(reason=reason, committed_first=committed_first), \
+                        HostCleanupObservationTests().native(terminal_at=10000) as native, self.service(native) as service:
+                    recovery = service.recovery
+                    record = self.record(native)
+                    key = record.record_id
+                    suffix = self.record(native, record_id="d"*32)
+                    recovery._due.update({key: 1000, suffix.record_id: 1000})
+                    spool = native.root/"host-cleanup"
+                    committed = spool/(key+".json")
+                    pending = spool/("."+key+".json.pending")
+                    successor = record.model_copy(update={"generation": 4})
+                    pending.write_bytes(successor.to_bytes())
+                    pending.chmod(0o600)
+                    if reason == "foreign_record":
+                        committed.write_bytes(record.model_copy(update={"owner": record.owner.model_copy(
+                            update={"runtime": "/elsewhere"})}).to_bytes())
+                    elif reason == "invalid_record":
+                        committed.write_bytes(b"invalid")
+                    before = committed.read_bytes()
+                    order = [committed.name, pending.name] if committed_first else [pending.name, committed.name]
+                    order.append(suffix.record_id+".json")
+                    read = recovery.store._read_at
+
+                    @contextmanager
+                    def listing(directory):
+                        with scan(directory) as entries:
+                            yield iter(sorted(entries, key=lambda entry: order.index(entry.name)))
+
+                    def controlled(directory, name):
+                        if name == committed.name and reason == "read_unavailable":
+                            raise PermissionError
+                        return read(directory, name)
+
+                    with (
+                        patch("os.scandir", listing),
+                        patch.object(recovery.store, "_read_at", side_effect=controlled) as reads,
+                        patch("runtime.daemon.host_cleanup_recovery.logger.warning") as warn,
+                        patch.object(recovery, "_inspect") as inspect_target,
+                    ):
+                        for now in (0, 60, 120):
+                            service.clock[0] = now
+                            reads.reset_mock()
+                            recovery.turn()
+                            self.assertEqual(recovery.discovery_reason, reason)
+                            self.assertEqual([call.args[1] for call in reads.call_args_list], order)
+                            recovery.turn()
+                            self.assertFalse(recovery.accountant.evaluate().admit)
+                            self.assertIsNone(recovery.accountant.cause_snapshot(key))
+                            self.assertIsNotNone(recovery.accountant.cause_snapshot(suffix.record_id))
+                            warn.assert_called_once()
+                        inspect_target.assert_not_called()
+                    with self.assertRaises(HostCleanupPending) as caught:
+                        recovery.store.read(key)
+                    self.assertEqual(caught.exception.record, successor)
+                    self.assertEqual(committed.read_bytes(), before)
+                    self.assertEqual(pending.read_bytes(), successor.to_bytes())
+
+    def test_discovery_pending_page_delay(self) -> None:
+        import os
+
+        scan = os.scandir
+        for slow_first in (True, False):
+            with self.subTest(slow_first=slow_first), HostCleanupObservationTests().native(terminal_at=10000) as native, \
+                    self.service(native) as service:
+                recovery = service.recovery
+                record = self.record(native)
+                pending = native.root/"host-cleanup"/("."+record.record_id+".json.pending")
+                pending.write_bytes(record.model_copy(update={"generation": 4}).to_bytes())
+                pending.chmod(0o600)
+                recovery._due[record.record_id] = 1000
+
+                @contextmanager
+                def listing(directory):
+                    def delayed(entries):
+                        yield entries[0]
+                        service.clock[0] = delivered
+                        yield entries[1]
+
+                    with scan(directory) as entries:
+                        yield delayed(sorted(entries, key=lambda entry: entry.name))
+
+                with patch("os.scandir", listing), patch.object(recovery, "_inspect") as inspect_target, \
+                        patch("runtime.daemon.host_cleanup_recovery.logger.warning") as warn:
+                    # A late first page cannot postpone qualification, and
+                    # a late second page cannot promote a pre-threshold read.
+                    for sight, delivered in (
+                        (0, 0.05 if slow_first else 0),
+                        (59.99, 59.99 if slow_first else 60),
+                        (60, 60),
+                    ):
+                        service.clock[0] = sight
+                        recovery.turn()
+                        recovery.turn()
+                        self.assertFalse(recovery.accountant.evaluate().admit)
+                        self.assertEqual(recovery.discovery_reason, "persistent_pending" if sight == 60 else None)
+                        self.assertEqual(warn.call_count, int(sight == 60))
+                    inspect_target.assert_not_called()
+
     def test_discovery_pending_unreadable(self) -> None:
         with HostCleanupObservationTests().native(terminal_at=10000) as native, self.service(native) as service:
             recovery = service.recovery
@@ -3218,7 +3323,7 @@ class HostCleanupServiceTests(unittest.TestCase):
                             yield iter(sorted(entries, key=lambda entry: entry.name, reverse=committed_first))
 
                     # A slow entry forces one name per page, including the
-                    # committed name whose read resolves the pending peer.
+                    # committed name of the interrupted link pair.
                     with patch("os.scandir", listing), patch("runtime.infrastructure.host_cleanup_store.time",
                             SimpleNamespace(monotonic=count().__next__)), patch.object(recovery, "_inspect") as inspect_target, \
                             patch("runtime.daemon.host_cleanup_recovery.logger.warning") as warn:
@@ -5096,8 +5201,8 @@ class TaskCleanupRecoveryTests(unittest.TestCase):
                             arrive()
                         return stat(name, *args, **kwargs)
 
-                    def late_sibling():
-                        cursor = discover()
+                    def late_sibling(**kwargs):
+                        cursor = discover(**kwargs)
                         page = next(cursor)
                         self.assertTrue(page.complete)
                         yield page
@@ -5215,8 +5320,8 @@ class TaskCleanupRecoveryTests(unittest.TestCase):
                     c.native.clock[0] += 61
                 original = recovery.store.discover
 
-                def race():
-                    stable = yield from original()
+                def race(**kwargs):
+                    stable = yield from original(**kwargs)
                     newer = accountant.note_measurement_failure("cleanup_discovery", cause_id="cleanup_discovery")
                     if tokenless == "raised_then_cleared":
                         self.assertTrue(accountant.handle_successful_reprobe(
