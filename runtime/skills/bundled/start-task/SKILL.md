@@ -117,7 +117,7 @@ Other store failures return closed 503. See [org secrets](../../../../docs/agent
    authority applies, and history records the agent. Never omit agent proof and
    accidentally select the Founder bearer path. See the thread skill for examples.
 
-4. **Plan and execute.** Treat `role_guidance` as your primary instruction when present; otherwise treat `brief` as the full instruction. If repo writes are needed, invoke the **make-worktree** skill first.
+4. **Plan and execute.** Treat `role_guidance` as your primary instruction when present; otherwise treat `brief` as the full instruction. Use **make-worktree** to verify the requested revision before source reads (no checkout needed for immutable files) and create a guarded worktree before repo writes.
 
    Task sessions and task-owned jobs already set `TMPDIR`, `TMP`, and `TEMP` to
    `<workspace>/.happyranch/task-tmp/<task_id>/`. Put disposable payloads, database

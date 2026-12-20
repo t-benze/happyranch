@@ -4245,7 +4245,9 @@ class ClaudeWorkspaceAdapter:
             "frontmatter (`AgentDef.repos`) — bootstrap paths (enrollment/init/"
             "manage-repo) provision missing clones, while session spawn only "
             "fast-forward-pulls existing",
-            repo_refresh_note + "\n",
+            repo_refresh_note + " Refresh is best effort. Use make-worktree to "
+            "verify the requested full commit before source reads or guarded "
+            "checkout. Immutable file reads need no worktree.\n",
             *_memory_bootstrap_section(workspace),
             "## Knowledge Base (shared across agents)\n",
             "Path: `<runtime>/orgs/<slug>/kb/`. Read: everyone. Write: any agent (via `--from-file`).",
@@ -4365,8 +4367,7 @@ class CodexWorkspaceAdapter:
             repo_refresh_note=(
                 "repositories cloned under `repos/`. The daemon fast-forward-"
                 "refreshes each cloned repo at session spawn, before your "
-                "session starts; refresh again yourself mid-task if you need "
-                "newer state."
+                "session starts."
             ),
             callback_note=(
                 "Use the `--from-file` form to keep the callback contract stable "

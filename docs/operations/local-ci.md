@@ -1662,7 +1662,10 @@ repositories beneath the task's effective `TMPDIR` (use workspace-owned task
 scratch, not `/tmp`). They observe missing/empty IDs, folder/branch disagreement,
 detached HEAD and renamed/final paths refusing without snapshot/config/exclude
 writes; matching ownership records canonical roots and retains primary-edit
-detection through continuation verification. No existing worktrees, daemon,
+detection through continuation verification. The same venue runs the bundled
+Bash selection, read and checkout commands with a local bare origin and
+interleaved shared Git ref changes, checking actual content and registration.
+No existing worktrees, daemon,
 retired Python units, general integration or Product E2E are exercised.
 
 ## Focused workspace memory bootstrap coverage

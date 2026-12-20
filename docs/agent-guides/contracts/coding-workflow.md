@@ -337,9 +337,10 @@ folder and `task/<own_task_id>` branch from that head, setting up the guard with
 its own task ID; never check out the predecessor branch or name the folder
 after it. Use the
 [make-worktree continuation recipe](../../../runtime/skills/bundled/make-worktree/SKILL.md#ownership-on-retries-and-continuations)
-to fast-forward push `task/<own_task_id>:task/<predecessor_task_id>` to the
-existing PR, then read back its full head SHA against the new commit.
-Same-task resumptions verify the retained guard baseline. Unverifiable
+to fast-forward push the verified full local commit to
+`refs/heads/task/<predecessor_task_id>` and recheck the full PR identity,
+base and head against live observations. Same-task resumptions verify the
+retained guard baseline. Unverifiable
 references or an ownership conflict require BLOCK, never a silent restart from
 main. These are agent duties; generic callback checks do not verify Git effects.
 
