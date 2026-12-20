@@ -1888,6 +1888,7 @@ class HostCleanupProjectionTests(unittest.TestCase):
     """C12: shipping ASGI composers + real coordinator, synthetic native I/O."""
 
     def test_discovery_cli(self) -> None:
+        import gc
         import io
         import os
         from contextlib import redirect_stderr, redirect_stdout
@@ -1929,6 +1930,9 @@ class HostCleanupProjectionTests(unittest.TestCase):
             residue = {"admission_blocked": blocked, "cleanup_recovery": recovery}
             return {"host_sessions": {"wired": wired, "residue": residue}}
 
+        # Flush earlier fixtures' SQLite ResourceWarnings to the test runner
+        # before capturing the CLI's exact stderr. Keep all warnings enabled.
+        gc.collect()
         with tempfile.TemporaryDirectory() as home, patch.dict(os.environ, {"HAPPYRANCH_DAEMON_HOME": home}):
             Path(home, "daemon.port").write_text("12345")
             Path(home, "daemon.token").write_text("synthetic")
