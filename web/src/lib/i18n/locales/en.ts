@@ -162,7 +162,7 @@ export const en = {
   "health.cleanup.pressureSeen": "The last check reported low file-watch capacity.",
   "health.cleanup.home_mode": "The daemon home allows group or other users to write. Verify the selected directory and its owner. Remove group and other write access on that directory only.",
   "health.cleanup.home_owner": "The daemon home has a different owner. Ask an administrator to check the service account and directory owner.",
-  "health.cleanup.spool_mode": "The cleanup directory is not restricted to its owner. Verify ownership and require mode 0700 on that directory only.",
+  "health.cleanup.spool_mode": "Cleanup directory mode must be 0700. Verify ownership and correct only the permissions on that directory.",
   "health.cleanup.spool_owner": "The cleanup directory has a different owner. Ask an administrator to check the service account and directory owner.",
   "health.cleanup.directory_unsafe": "The cleanup path changed or is unsafe. Verify the selected path and its owner.",
   "health.cleanup.directory_unavailable": "The cleanup directory could not be checked. Check storage and directory access.",

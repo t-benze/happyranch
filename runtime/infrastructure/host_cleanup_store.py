@@ -189,6 +189,15 @@ class CleanupInventoryPage:
     pending: tuple[HostCleanupRecord, ...] = ()
     pending_signatures: tuple[tuple[int, ...], ...] = ()
     problem: DiscoveryReason | None = None
+    unreadable: bool = False
+    unreadable_pending: tuple[str, ...] = ()
+
+
+@dataclass
+class _InventoryCheck:
+    """A scan is provisional until both final spool samples match."""
+    before: tuple[int, ...] = ()
+    stable: bool = False
 
 
 class HostCleanupStore:
@@ -206,13 +215,16 @@ class HostCleanupStore:
         A stable scan may still contain invalid entries. It can exclude an
         earlier diagnosis but only a clean complete page can lead to clearance.
         """
-        with self._directory() as directory:
-            before = _signature(os.fstat(directory))
+        check = _InventoryCheck()
+        with self._directory(inventory=check) as directory:
+            check.before = _signature(os.fstat(directory))
             epoch = self._inventory_generation
             with os.scandir(directory) as entries:
                 batch, pending, signatures = [], [], []
                 size, count, started = 0, 0, time.monotonic()
                 invalid = False
+                unreadable = False
+                unreadable_pending = []
                 problem = None
                 for entry in entries:
                     count += 1
@@ -240,6 +252,10 @@ class HostCleanupStore:
                     except ForeignRecord:
                         fault = DiscoveryReason.FOREIGN_RECORD
                     except (UnreadableRecord, OSError):
+                        # A higher-ranked fault can mask missing content evidence.
+                        unreadable = True
+                        if entry.name.startswith("."):
+                            unreadable_pending.append(entry.name[1:33])
                         fault = DiscoveryReason.READ_UNAVAILABLE
                     except HostCleanupError:
                         fault = DiscoveryReason.INVALID_RECORD
@@ -248,15 +264,18 @@ class HostCleanupStore:
                         problem = max(problem or fault, fault)
                     if count >= 64 or size >= 2 * 1024 * 1024 or time.monotonic() - started >= 0.1:
                         yield CleanupInventoryPage(tuple(batch), False, invalid, tuple(pending),
-                                                   tuple(signatures), problem)
-                        batch, pending, signatures = [], [], []
+                                                   tuple(signatures), problem, unreadable,
+                                                   tuple(unreadable_pending))
+                        batch, pending, signatures, unreadable_pending = [], [], [], []
+                        unreadable = False
                         size, count, started = 0, 0, time.monotonic()
-                stable = before == _signature(os.fstat(directory)) and epoch == self._inventory_generation
+                stable = check.before == _signature(os.fstat(directory)) and epoch == self._inventory_generation
                 clean = stable and not invalid
                 yield CleanupInventoryPage(tuple(batch), clean, not clean, tuple(pending),
-                                           tuple(signatures), problem)
-            stable = stable and before == _signature(os.fstat(directory))
-        return stable and epoch == self._inventory_generation
+                                           tuple(signatures), problem, unreadable,
+                                           tuple(unreadable_pending))
+            stable = stable and check.before == _signature(os.fstat(directory))
+        return stable and check.stable and epoch == self._inventory_generation
 
     def reconcile_pending(self, record: HostCleanupRecord, observation: CleanupObservation) -> None:
         """Finish an exact valid publication only after new native absence proof."""
@@ -338,7 +357,8 @@ class HostCleanupStore:
             if fd is not None:
                 os.close(fd)
 
-    def _revalidate(self, fd: int, original: os.stat_result, parent: int | None = None) -> None:
+    def _revalidate(self, fd: int, original: os.stat_result,
+                    parent: int | None = None) -> tuple[os.stat_result, os.stat_result]:
         home = parent is None
         name = self.home if home else "host-cleanup"
         try:
@@ -350,9 +370,10 @@ class HostCleanupStore:
             raise DirectoryFailure(DiscoveryReason.DIRECTORY_UNSAFE, home=home)
         self._trust(pinned, home=home)
         self._trust(current, home=home)
+        return pinned, current
 
     @contextmanager
-    def _directory(self) -> Iterator[int]:
+    def _directory(self, *, inventory: _InventoryCheck | None = None) -> Iterator[int]:
         with self._trusted_directory() as (home, home_info):
             try:
                 os.mkdir("host-cleanup", 0o700, dir_fd=home)
@@ -364,7 +385,9 @@ class HostCleanupStore:
             with self._trusted_directory(home) as (directory, info):
                 yield directory
                 self._revalidate(home, home_info)
-                self._revalidate(directory, info, home)
+                pinned, named = self._revalidate(directory, info, home)
+                if inventory is not None:
+                    inventory.stable = inventory.before == _signature(pinned) == _signature(named)
 
     def _pending_at(self, directory: int, record_id: str) -> HostCleanupPending:
         data, signature = self._read_at(directory, "." + self._name(record_id) + ".pending")

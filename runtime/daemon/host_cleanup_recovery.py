@@ -609,6 +609,7 @@ class HostCleanupRecovery:
                 self._inventory_complete = False
                 self._scan_token = self.accountant.discovery_token()
                 self._scan_problem = None
+                self._scan_unreadable = False
                 self._scan_pending = {}
                 self._cursor = self.store.discover()
             try:
@@ -619,12 +620,23 @@ class HostCleanupRecovery:
                 if end.value is True:
                     self._pending_since = self._scan_pending
                     if self._scan_problem:
-                        self._report_problem(self._scan_problem, mode=0o700, stable=True)
+                        # Enumeration excludes an unknown name, but an unreadable
+                        # file could still contain the prior foreign/invalid record.
+                        previous = self._diagnosis[0] if self._diagnosis else None
+                        inconclusive = self._scan_unreadable and previous in (
+                            DiscoveryReason.FOREIGN_RECORD, DiscoveryReason.INVALID_RECORD)
+                        self._report_problem(self._scan_problem, mode=0o700, stable=not inconclusive)
                 return
+            self._scan_unreadable |= page.unreadable
             if page.problem:
                 self._scan_problem = max(self._scan_problem or page.problem, page.problem)
             for record, signature in zip(page.pending, page.pending_signatures, strict=True):
                 self._observe_pending(record, signature)
+            # Only an enumerated pending name can preserve age through
+            # unreadability. Never qualify it without a fresh matching read.
+            for key in page.unreadable_pending:
+                if key in self._pending_since:
+                    self._scan_pending[key] = self._pending_since[key]
             records = page.records
             for record in records:
                 # A committed read checked its pending peer first. Do not

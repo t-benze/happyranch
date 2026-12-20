@@ -1938,7 +1938,7 @@ class HostCleanupProjectionTests(unittest.TestCase):
             Path(home, "daemon.token").write_text("synthetic")
             for reason, guidance in {
                 "home_mode": "group and other write", "home_owner": "service account",
-                "spool_mode": "0700", "spool_owner": "service account",
+                "spool_mode": "mode must be 0700", "spool_owner": "service account",
                 "directory_unsafe": "path", "directory_unavailable": "storage",
                 "foreign_record": "ownership review", "invalid_record": "invalid",
                 "unknown_entry": "Unknown", "read_unavailable": "access",
@@ -3095,6 +3095,69 @@ class HostCleanupServiceTests(unittest.TestCase):
                             self.assertEqual(warn.call_count, 2 + int(split and reverse))
                             self.assertTrue(all((spool/name).exists() for name in names.values()))
 
+    def test_discovery_intermittent_read(self) -> None:
+        for mixed in (False, True):
+            with self.subTest(mixed=mixed), HostCleanupObservationTests().native(terminal_at=10000) as native, \
+                    self.service(native) as service, patch("runtime.daemon.host_cleanup_recovery.logger.warning") as warn:
+                recovery = service.recovery
+                item = self.record(native)
+                spool = native.root/"host-cleanup"
+                foreign = spool/(item.record_id+".json")
+                foreign.write_bytes(item.model_copy(update={"owner": item.owner.model_copy(
+                    update={"runtime": "/elsewhere"})}).to_bytes())
+                if mixed:
+                    (spool/"unknown").touch()
+                read = recovery.store._read_at
+
+                def intermittent(directory, name):
+                    if unavailable and name == foreign.name:
+                        raise PermissionError
+                    return read(directory, name)
+
+                with patch.object(recovery.store, "_read_at", intermittent):
+                    for unavailable in (False, True, False, True):
+                        recovery.turn()
+                        recovery.turn()
+                        self.assertFalse(recovery.accountant.evaluate().admit)
+                        self.assertEqual(recovery.discovery_reason, "foreign_record")
+                        warn.assert_called_once()
+                    # Preserve the foreign bytes outside the fixture inventory.
+                    foreign.rename(native.root/"preserved")
+                    (spool/"unknown").touch()
+                    recovery.turn()
+                    self.assertEqual(recovery.discovery_reason, "foreign_record")
+                    recovery.turn()
+                    self.assertEqual(recovery.discovery_reason, "unknown_entry")
+                    self.assertFalse(recovery.accountant.evaluate().admit)
+                    self.assertEqual(warn.call_count, 2)
+
+    def test_discovery_pending_unreadable(self) -> None:
+        with HostCleanupObservationTests().native(terminal_at=10000) as native, self.service(native) as service:
+            recovery = service.recovery
+            record = self.record(native)
+            pending = native.root/"host-cleanup"/("."+record.record_id+".json.pending")
+            pending.write_bytes(record.model_copy(update={"generation": 4}).to_bytes())
+            pending.chmod(0o600)
+            recovery._due[record.record_id] = 1000
+            with patch.object(recovery, "_inspect") as inspect_target, patch(
+                "runtime.daemon.host_cleanup_recovery.logger.warning"
+            ) as warn:
+                recovery.turn()
+                recovery.turn()
+                service.clock[0] = 59
+                with patch.object(recovery.store, "_read_at", side_effect=PermissionError):
+                    recovery.turn()
+                    recovery.turn()
+                self.assertEqual(recovery.discovery_reason, "read_unavailable")
+                service.clock[0] = 60
+                recovery.turn()
+                self.assertEqual(recovery.discovery_reason, "read_unavailable")
+                recovery.turn()
+                self.assertEqual(recovery.discovery_reason, "persistent_pending")
+                self.assertEqual(warn.call_count, 2)
+                self.assertFalse(recovery.accountant.evaluate().admit)
+                inspect_target.assert_not_called()
+
     def test_discovery_pending_age(self) -> None:
         for threshold in (60, 60.001, 95):
             with self.subTest(threshold=threshold), HostCleanupObservationTests().native(terminal_at=10000) as native, \
@@ -3172,6 +3235,19 @@ class HostCleanupServiceTests(unittest.TestCase):
                             self.assertEqual(view["discovery_reason"], "persistent_pending")
                             self.assertFalse(recovery.accountant.evaluate().admit)
                             warn.assert_called_once()
+                        # Finish the current scan. Neither name can be read
+                        # next time. One later fresh pair still has its old age.
+                        for _ in range(3):
+                            recovery.turn()
+                        with patch.object(recovery.store, "_read_at", side_effect=PermissionError):
+                            for _ in range(4):
+                                recovery.turn()
+                        self.assertEqual(recovery.discovery_reason, "read_unavailable")
+                        service.clock[0] = 61
+                        for _ in range(4):
+                            recovery.turn()
+                        self.assertEqual(recovery.discovery_reason, "persistent_pending")
+                        self.assertEqual(warn.call_count, 3)
                         inspect_target.assert_not_called()
                         self.assertTrue(committed.samefile(pending))
 
@@ -3341,7 +3417,14 @@ class HostCleanupServiceTests(unittest.TestCase):
             spool.chmod(0o755)
             with patch("os.getuid", side_effect=[os.getuid(), -1]):
                 check("spool_owner")
-            check("spool_mode")
+            with patch("runtime.daemon.host_cleanup_recovery.logger.warning") as warn:
+                for mode in (0o755, 0o500):
+                    spool.chmod(mode)
+                    check("spool_mode")
+                    message = warn.call_args.args[0]
+                    self.assertIn(f"Mode {mode:04o}", message)
+                    self.assertIn("mode must be 0700", message)
+                    self.assertIn("Verify ownership", message)
             spool.chmod(0o700)
             check(None)
             with patch("os.scandir", side_effect=PermissionError("private")):
@@ -4959,15 +5042,16 @@ class TaskCleanupRecoveryTests(unittest.TestCase):
         import asyncio
         import os
 
-        async def run(root):
+        async def run(root, arrival):
             async with self.scenario(root) as c:
                 recovery = c.recovery
                 key, other = c.record.record_id, "e"*32
                 sibling = c.record.model_copy(update={"record_id": other,
                     "owner": c.record.owner.model_copy(update={"attempt_id": "f"*32})})
                 path = c.path.with_name(other+".json")
-                path.write_bytes(sibling.to_bytes())
-                path.chmod(0o600)
+                def arrive():
+                    path.write_bytes(sibling.to_bytes())
+                    path.chmod(0o600)
                 recovery._due[other] = 1000
                 scan = os.scandir
 
@@ -4977,28 +5061,60 @@ class TaskCleanupRecoveryTests(unittest.TestCase):
                         yield iter(sorted(entries, key=lambda e: e.name))
 
                 def held():
-                    self.assertTrue(c.path.exists() and path.exists())
+                    self.assertTrue(path.exists())
+                    self.assertTrue(c.path.exists(), "original retired before sibling proof")
                     self.assertEqual(self.facts(c), [])
                     self.assertFalse(recovery.accountant.evaluate().admit)
                     self.assertEqual(c.db.get_task("TASK-stranded").status.value, "in_progress")
 
-                # A time-limited first page. The visible task is due and its
-                # new observation itself invalidates this directory traversal.
-                with patch("os.scandir", first_task), patch(
-                    "runtime.infrastructure.host_cleanup_store.time"
-                ) as clock:
-                    clock.monotonic.side_effect = (0, .1)
+                if arrival == "suffix":
+                    arrive()
+                    # A time-limited first page. The visible task is due and its
+                    # new observation itself invalidates this directory traversal.
+                    with patch("os.scandir", first_task), patch(
+                        "runtime.infrastructure.host_cleanup_store.time"
+                    ) as clock:
+                        clock.monotonic.side_effect = (0, .1)
+                        recovery.turn()
+                    held()
+                    self.assertTrue(recovery.store.read(key).latest_observation.quiescent)
+                    self.assertIsNone(recovery.accountant.cause_snapshot(other))
                     recovery.turn()
-                held()
-                self.assertTrue(recovery.store.read(key).latest_observation.quiescent)
-                self.assertIsNone(recovery.accountant.cause_snapshot(other))
-                recovery.turn()
-                held()
-                self.assertIsNotNone(recovery.accountant.cause_snapshot(other))
-                self.assertIsNotNone(recovery.accountant.cause_snapshot("cleanup_discovery"))
-                # Finish the unstable traversal and start a fresh one. Even
-                # verified coverage of both names cannot replace native proof.
-                recovery.turn()
+                    held()
+                    self.assertIsNotNone(recovery.accountant.cause_snapshot(other))
+                    self.assertIsNotNone(recovery.accountant.cause_snapshot("cleanup_discovery"))
+                    # Finish the unstable traversal and start a fresh one. Even
+                    # verified coverage of both names cannot replace native proof.
+                    recovery.turn()
+                else:
+                    # Inject after the apparent clean page. The final home
+                    # stat precedes both spool samples, the named stat only one.
+                    discover, stat = recovery.store.discover, os.stat
+
+                    def late_stat(name, *args, **kwargs):
+                        if name == (recovery.store.home if arrival == "home" else "host-cleanup"):
+                            arrive()
+                        return stat(name, *args, **kwargs)
+
+                    def late_sibling():
+                        cursor = discover()
+                        page = next(cursor)
+                        self.assertTrue(page.complete)
+                        yield page
+                        with patch("os.stat", late_stat):
+                            return (yield from cursor)
+
+                    gate = recovery.accountant
+                    with patch.object(recovery.store, "discover", late_sibling), patch.object(
+                        gate, "handle_successful_reprobe", wraps=gate.handle_successful_reprobe
+                    ) as compare:
+                        recovery.turn()
+                    held()
+                    self.assertFalse(any(call.kwargs.get("cause_id") == "cleanup_discovery"
+                                         for call in compare.call_args_list))
+                    self.assertFalse(recovery._inventory_complete)
+                    self.assertIsNone(recovery.accountant.cause_snapshot(other))
+                    self.assertIsNotNone(recovery.accountant.cause_snapshot("cleanup_discovery"))
                 c.native.clock[0] += 61
                 recovery.turn()
                 held()
@@ -5017,8 +5133,9 @@ class TaskCleanupRecoveryTests(unittest.TestCase):
                 self.assertTrue(path.exists())
                 self.assertIsNotNone(recovery.accountant.cause_snapshot(other))
 
-        with tempfile.TemporaryDirectory() as scratch:
-            asyncio.run(run(Path(scratch)))
+        for arrival in ("suffix", "home", "host-cleanup"):
+            with self.subTest(arrival=arrival), tempfile.TemporaryDirectory() as scratch:
+                asyncio.run(run(Path(scratch), arrival))
 
     def test_discovery_compare_and_retire(self) -> None:
         import asyncio

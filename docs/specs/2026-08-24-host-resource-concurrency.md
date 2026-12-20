@@ -455,7 +455,8 @@ Discovery retains a host hold because an untrusted listing can conceal owners in
 any org. Each page counts every slot, including aliases and invalid entries.
 Recheck the pinned home and spool descriptors and their no-follow names for
 identity, ownership and mode through normal iterator exit. Verify spool signature
-and publication epoch again after the final yield. An apparent complete page
+against both final descriptor and named samples, and check the publication
+epoch after directory exit. An apparent complete page
 alone cannot release admission. Install all record causes first. Only accepted
 compare-clear of the generation observed at scan start permits task publication
 on that pass, subject to all existing coverage and closure requirements. Other
@@ -467,11 +468,16 @@ Directory checks precede entry diagnoses, home before spool and owner before
 mode. Among entries prefer foreign, invalid, unknown, unreadable, then persistent
 pending. Promote stronger evidence on its page. Only stable enumeration through
 normal exit can exclude a stronger entry diagnosis and replace it with a weaker
-one. This need not be a clean inventory. Ordinary pagination and churn alone
-produce no alert. A valid pending publication qualifies on a fresh sighting in
+one. This need not be a clean inventory. An unreadable record cannot exclude
+a prior foreign or invalid record, even when another fault outranks the read
+failure. A complete listing can still exclude an unknown name. Ordinary
+pagination and churn alone produce no alert.
+
+A valid pending publication qualifies on a fresh sighting in
 a different scan at least 60 monotonic seconds after first sight of the same
 file signature and exact record. Alias, cache and retry selection cannot age it
-independently. Replacement, proven disappearance or reconciliation resets that
+independently. An unreadable pending name retains prior age without counting
+as a sighting. Replacement, proven disappearance or reconciliation resets that
 age without releasing any unresolved custody. No timer schedules extra work.
 
 One native observation is in flight. Records are immediately due on startup,
