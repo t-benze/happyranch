@@ -19,8 +19,16 @@ Lease == /\ writer = "leasing" /\ writer' = "pending"
 \* Failed entry plus no-effect proof and normal settlement permits retry.
 Refused == /\ writer = "leasing" /\ writer' = "idle"
            /\ UNCHANGED <<generation, selected, pair, stale, attempts, bad>>
-\* Includes missing lease receipts and failure to publish a committed reset.
-Hold == /\ writer \in {"leasing", "committed"} /\ writer' = "uncertain"
+\* Durable lease or prepared journal despite no returned fence receipt.
+Residue == /\ writer = "leasing" /\ writer' = "unresolved"
+           /\ UNCHANGED <<generation, selected, pair, stale, attempts, bad>>
+\* Neither restored files nor an idle connection can settle this refusal.
+SettleEntry == /\ writer = "unresolved"
+               /\ writer' = IF Guard THEN "uncertain" ELSE "idle"
+               /\ UNCHANGED <<generation, selected, pair, stale, attempts>>
+               /\ bad' = (bad \/ writer' = "idle")
+\* Includes failed publication after reset.
+Hold == /\ writer = "committed" /\ writer' = "uncertain"
         /\ UNCHANGED <<generation, selected, pair, stale, attempts, bad>>
 \* An identical or sparse write can still replace bytes and audit success.
 SameSelection == /\ writer = "idle" \/ (~Guard /\ writer = "uncertain")
@@ -47,7 +55,7 @@ Complete == /\ Allowed /\ attempts > 0 /\ pair' \in {selected,3}
             /\ UNCHANGED <<generation, writer, selected, attempts, stale>>
 Release == /\ selected # 3 /\ selected' = 3 /\ stale' = FALSE
            /\ attempts' = 0 /\ UNCHANGED <<generation, writer, pair, bad>>
-Next == Read \/ Enter \/ Lease \/ Refused \/ Hold \/ SameSelection
+Next == Read \/ Enter \/ Lease \/ Refused \/ Residue \/ SettleEntry \/ Hold \/ SameSelection
         \/ Cancel \/ Rollback \/ Failure \/ Reset \/ Finish \/ Launch \/ Complete \/ Release
 Spec == Init /\ [][Next]_vars
 Safe == ~bad /\ pair \in {generation,3}

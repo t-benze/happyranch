@@ -10,11 +10,14 @@ have begun selection are fenced at commit, save, clear and eviction, including
 A → B → A. During a pending change no new selection can start. Founder and manager
 selection changes commit the reset and both applicable audits together.
 After the existing access, team, revision and expected-executor checks, an
-unresolved selection blocks founder model saves and manager updates, even
-identical or sparse requests. Check before any replacement or workspace work.
-If the initial lease fails before fencing, verify an idle connection before
-and after, no outstanding lease, ready authority and unchanged definition
-bytes. Release the pending flag only after successful writer settlement.
+unresolved selection blocks executor switches, founder model saves and manager
+updates, even identical or sparse requests. Check before bootstrap or replacement.
+All three writers can lose a lease or journal receipt before observing the fence.
+On refused entry, require an idle connection before and after, no namespace
+lease, ready authority with no unresolved journal, unchanged definition bytes
+and successful restoration of any captured bootstrap changes. A writer that
+entered the mutation publishes its own journal on exit. Release pending only
+after successful writer settlement.
 A failed reset transaction acquisition requires an idle connection before and after
 the attempt. After acquisition, a precommit failure requires a confirmed
 rollback. The writer restores the definition it still owns and any captured

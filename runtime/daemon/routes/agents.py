@@ -945,6 +945,26 @@ class _SelectionWrite:
             admission.selection_changes.add(self.name)
             self.admission = admission
 
+    def entry_unchanged(self, path: Path, original: bytes, *, was_idle: bool) -> bool:
+        """Prove a refused first segment left no publication or file effect."""
+        if not was_idle or self.interval.fenced or self.interval.native_disposition.uncertain:
+            return False
+        # Acquisition and journal preparation can commit before either receipt
+        # reaches canonical_change. Readiness alone does not exclude a live lease.
+        db = self.org.db
+        authority = self.org.workflow_authority
+        try:
+            with db._lock:
+                if db.in_transaction or db.execute(
+                    "SELECT 1 FROM workflow_publication_leases WHERE namespace=?",
+                    (authority.namespace,),
+                ).fetchone() is not None:
+                    return False
+            authority.verify_admission_ready()
+            return path.read_bytes() == original
+        except Exception:
+            return False
+
     def replace_definition(self, path: Path, original: bytes, proposed: bytes) -> bool:
         """Defer a proven no-effect refusal through normal writer settlement."""
         db = self.org.db
@@ -953,21 +973,8 @@ class _SelectionWrite:
             with self.interval.canonical_change():
                 _replace_definition(path, proposed)
         except Exception as exc:
-            # The authority fence precedes both profile rebind and replacement.
-            # A missing fence receipt alone cannot exclude a committed lease
-            # or journal. Never release either on behalf of the coordinator.
-            if not idle or self.interval.fenced or self.interval.native_disposition.uncertain:
+            if not self.entry_unchanged(path, original, was_idle=idle):
                 raise
-            authority = self.org.workflow_authority
-            with db._lock:
-                if db.in_transaction or db.execute(
-                    "SELECT 1 FROM workflow_publication_leases WHERE namespace=?",
-                    (authority.namespace,),
-                ).fetchone() is not None:
-                    raise
-            if path.read_bytes() != original:
-                raise
-            authority.verify_admission_ready()
             from runtime.workflows.profile_coordinator import ProfileCoordinatorError
             if isinstance(exc, ProfileCoordinatorError):
                 # Preserve the consumer interval's translation on deferred exit.
@@ -3007,19 +3014,10 @@ async def set_agent_executor(
             if body.executor.lower() != before_org.lower():
                 change.begin()
             failure_code = "executor_switch_failed"
+            idle = not org.db.in_transaction
             try:
-                fd, tmp = tempfile.mkstemp(prefix=f".{agent_name}.", suffix=".md", dir=str(paths.agents_dir))
-                try:
-                    with authority_change.canonical_change():
-                        with os.fdopen(fd, "w") as fh:
-                            fh.write(render_agent_text(updated))
-                        os.replace(tmp, active_path)
-                except Exception:
-                    try:
-                        os.unlink(tmp)
-                    except FileNotFoundError:
-                        pass
-                    raise
+                with authority_change.canonical_change():
+                    _replace_definition(active_path, proposed_bytes)
 
                 after_ws = before_ws
                 stale_files: list[str] = []
@@ -3099,10 +3097,14 @@ async def set_agent_executor(
                 if active_path.read_bytes() not in (proposed_bytes, original_bytes):
                     authority_change.native_disposition.uncertain = True
                     raise HTTPException(status_code=409, detail={"code": "executor_switch_conflict"}) from exc
-                if active_path.read_bytes() == proposed_bytes:
+                if authority_change.fenced and active_path.read_bytes() == proposed_bytes:
                     change.restore(active_path, original_bytes, proposed_bytes)
                 errors = rollback_journal.restore(workspace) if has_workspace else []
-                if errors:
+                # An entered segment publishes on consumer exit. A refused
+                # entry has no such settlement step, even after bootstrap undo.
+                if errors or (not authority_change.fenced and not change.entry_unchanged(
+                    active_path, original_bytes, was_idle=idle,
+                )):
                     authority_change.native_disposition.uncertain = True
                 message = "Executor switch failed; the previous executor was restored."
                 if errors:
