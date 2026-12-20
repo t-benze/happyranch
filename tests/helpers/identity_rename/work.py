@@ -153,6 +153,35 @@ def peers() -> set[int]:
     return {int(p.name) for p in Path('/proc').glob('[0-9]*')} - {1, os.getpid()}
 
 
+def interpreter_digest(log: bytes, source: Path, sha: str) -> str:
+    """Check the single parent observation among uv and pytest output."""
+    def unique(pairs: list[tuple[str, object]]) -> dict:
+        result = dict(pairs)
+        if len(result) != len(pairs):
+            raise ValueError('duplicate parent JSON key')
+        return result
+
+    observations = []
+    for line in log.splitlines():
+        if not line.lstrip().startswith(b'{'):
+            continue
+        record = json.loads(line, object_pairs_hook=unique)
+        if record.get('kind') == 'integration-parent-interpreter':
+            observations.append(record)
+    if len(observations) != 1:
+        raise ValueError('expected one parent interpreter observation')
+
+    python = Path(sys.executable).resolve(strict=True)
+    checksum = digest(python.read_bytes())
+    expected = dict(kind='integration-parent-interpreter', source=str(source), revision=sha,
+                    binding=dict(executable=str(python), sha256=checksum, prefix=sys.prefix,
+                                 version=list(sys.version_info[:3])))
+    # Compare closed shapes and JSON types, including integer version components.
+    if encoded(observations[0]) != encoded(expected):
+        raise ValueError('parent interpreter binding mismatch')
+    return checksum
+
+
 def run(sha: str) -> int:
     tree = clean(sha)
     assert os.environ['HAPPYRANCH_TEST_REAL_PLATFORM'] == '1'
@@ -178,10 +207,7 @@ def run(sha: str) -> int:
             code = child.wait()
         try:
             assert not peers() and clean(sha) == tree
-            binding, = [json.loads(line) for line in log.splitlines() if line.startswith(b'{"kind": "integration-parent-interpreter"')]
-            assert binding['revision'] == sha and binding['source'] == '/source'
-            python = digest(Path(sys.executable).read_bytes())
-            assert binding['binding']['sha256'] == python and binding['binding']['prefix'] == sys.prefix
+            python = interpreter_digest(log, Path('/source'), sha)
             raw = read(xml)
             case, = ET.fromstring(raw).iter('testcase')
             assert case.get('classname') == CLASS and case.get('name') == node

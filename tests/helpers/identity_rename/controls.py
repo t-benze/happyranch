@@ -1,16 +1,20 @@
-"""Finite disposal fault controls. File stand-ins cannot certify Docker teardown."""
+"""Finite interpreter and disposal controls. File stand-ins cannot certify Docker teardown."""
 from __future__ import annotations
 
+from contextlib import redirect_stdout
+from io import StringIO
 import json
 import os
 from pathlib import Path
+import runpy
+import shutil
 import subprocess
 import sys
 import tempfile
 import time
 
 import hosted
-from work import MODULE, NODES, digest, encoded, git, junit
+from work import MODULE, NODES, digest, encoded, git, interpreter_digest, junit
 
 
 class Resources(hosted.Operation):
@@ -76,11 +80,54 @@ class Resources(hosted.Operation):
         return args[-1]
 
 
+def interpreter_controls(root: Path) -> None:
+    # Exercise only the pinned parent's offline interpreter probe, never main/pytest.
+    probe = runpy.run_path('tests/helpers/integration_parent.py')['verify_interpreter_binding']
+    sha = git('rev-parse', 'HEAD')
+    python = Path(sys.executable)
+    env = dict(HOME=str(root), TMPDIR=str(root), UV_CACHE_DIR=str(root / 'cache'),
+               UV_NO_SYNC='1', UV_NO_CONFIG='1', UV_OFFLINE='1', UV_PYTHON_DOWNLOADS='never',
+               UV_PYTHON=str(python))
+    with redirect_stdout(StringIO()) as output:
+        probe(env, python, Path(shutil.which('uv')), root, sha)
+    raw = output.getvalue().encode()
+    observation = json.loads(raw)
+    before = b'uv output\n{"kind":"other"}\n'
+    after = b'1 passed\n'
+    reordered = json.dumps(dict(reversed(observation.items()))).encode() + b'\n'
+    for line in (raw, reordered):
+        assert interpreter_digest(before + line + after, root, sha) == digest(python.read_bytes())
+
+    invalid = {
+        'missing': b'',
+        'duplicate': raw + raw,
+        'malformed': raw + raw.rstrip()[:-1],
+        'duplicate-key': raw.replace(b'{', b'{"kind":"other",', 1),
+        'missing-binding': encoded({k: v for k, v in observation.items() if k != 'binding'}),
+        'extra-field': encoded(dict(observation, extra=True)),
+        'kind': encoded(dict(observation, kind='other')),
+        'source': encoded(dict(observation, source='/other')),
+        'revision': encoded(dict(observation, revision='0' * 40)),
+    }
+    binding = observation['binding']
+    for key, value in [('executable', '/other/python'), ('sha256', '0' * 64), ('prefix', '/other'),
+                       ('version', [*binding['version'][:2], binding['version'][2] + 1])]:
+        invalid[key] = encoded(dict(observation, binding={**binding, key: value}))
+    for name, data in invalid.items():
+        try:
+            interpreter_digest(before + data + b'\n' + after, root, sha)
+        except ValueError:
+            continue
+        raise AssertionError(f'accepted invalid parent observation: {name}')
+    print('interpreter: sorted and reordered accepted, rejected', *invalid)
+
+
 def controls() -> None:
     if not __debug__:
         raise SystemExit(125)
     original = os.environ.get('RUNNER_TEMP')
     with tempfile.TemporaryDirectory() as scratch:
+        interpreter_controls(Path(scratch))
         try:
             for case, fault, code in [('uncertain', 'stop', 0), ('altered', 'digest', 0),
                                       ('combined', 'digest', 19), ('absence', 'listing', 19), ('partial', '', 19)]:

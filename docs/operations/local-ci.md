@@ -7527,9 +7527,12 @@ be skipped), branch, event SHA, workflow revision, runner and job IDs against
 `admission.json`. Stop on selector refusal or drift. Keep the original run ID.
 The manual job does not change required checks or authorize a product rollout.
 
-From a clean support checkout the finite command below exercises synthetic
-stop, digest, combined error, listing and authenticated partial disposal cuts
-with file stand-ins. It starts no daemon and cannot prove hosted cleanup.
+From a clean support checkout with uv available, the finite command below
+runs the parent's interpreter probe offline in a temporary directory. It checks
+sorted and reordered JSON amid other output and rejects missing, duplicate,
+malformed or mismatched observations. It also exercises synthetic stop, digest,
+combined error, listing and authenticated partial disposal cuts with file
+stand-ins. It starts no daemon and cannot prove hosted cleanup.
 
 ```bash
 python3 -B tests/helpers/identity_rename/controls.py
@@ -7541,9 +7544,12 @@ It uses the image's existing tools without an extra /usr copy. No desktop
 or browser coverage is claimed. Offline work runs only
 `tests/integration/test_identity_rename_delivery.py::test_v1_source` then
 `::test_v1_reader`, each through a fresh integration parent with real platform
-selection. The private runtime and canonical store travel together. The source
-consumes range 1, queues 2–3, and closes. The reader verifies the sealed tree
-and working copy before opening, checks v1, consumes 2–3 and restarts at idle.
+selection. Each bounded log must contain exactly one interpreter observation
+matching the source, revision, resolved executable, SHA-256, environment prefix
+and full Python version. The private runtime and canonical store travel together.
+The source consumes range 1, queues 2–3, and closes. The reader verifies the
+sealed tree and working copy before opening, checks v1, consumes 2–3 and
+restarts at idle.
 Only deterministic registered stubs may reach the pinned CLI.
 
 All stages share 1,620 seconds from job start, including 120 reserved for
