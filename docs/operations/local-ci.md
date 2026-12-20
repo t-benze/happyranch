@@ -743,6 +743,7 @@ From the guarded checkout with a private task TMPDIR, use the standalone
 guest SQLite and ASGI fixture. No listener, lifespan, provider or live data.
 
 ```bash
+uv run --frozen python -B -m unittest scripts.test_external_agents.RegistrationRouteTests -v
 uv run --frozen python -B -m unittest scripts.test_external_agents.RegistrationLifecycleTests -v
 uv run --frozen python -B -m unittest scripts.test_external_agents -v
 PYTHONPATH=$PWD uv run --frozen pytest scripts/test_shared_connection.py -q -s --tb=short
@@ -753,6 +754,24 @@ The upgrade test exports the reviewed pre-registration base with
 into temporary storage. A separate interpreter loads only that tree's product
 and fixtures using the same frozen dependencies. Both processes use disposable
 synthetic orgs. The candidate reopens existing storage without reinitializing it.
+
+Registration route checks use the same synthetic in-process ASGI fixture.
+They also pass the served script to `sh -n` on stdin for syntax only.
+Executing the helper against a listener is reserved for the hosted selection.
+Compare the served schema with both reviewed contract files. Regenerate only
+after reviewing the ten route changes.
+
+```bash
+uv run --frozen python scripts/generate_openapi_snapshot.py --write
+uv run --frozen python scripts/generate_openapi_snapshot.py --check
+```
+
+The focused native registration check runs only on the authorized disposable
+macos-15 runner from `app/mac`, with a private home and Swift build directory.
+
+```bash
+swift test --filter 'SurfaceAllowListDriftGuardTests|HomeConnectorTests.externalRegistration'
+```
 
 ## Focused thread guest seats (THR-362 slices 1–3)
 

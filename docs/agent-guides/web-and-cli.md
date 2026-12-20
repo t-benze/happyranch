@@ -197,6 +197,32 @@ unknown steps/envelope versions/usage keys retain status and fixed categories;
 KB duplicate responses omit retained titles/candidates. Task-attribute invalid
 field maps use the fixed `body` path rather than user-supplied constraint keys.
 
+## Local project setup (THR-362)
+
+The six founder-only routes under `/external-agents` use the existing
+master bearer, human check and a loopback peer. The TypeScript mirror in
+`web/src/lib/api/externalAgents.ts` uses the shared target-pinned client.
+There is no screen or new CLI verb. List returns `agents` and a nullable
+`after` cursor. Read by ID or by create key. Send `name` and `create_key`
+(1–128 ASCII letters, digits, underscores or dashes). Only a new issue or a
+successful replacement returns a prompt. Never persist or log it.
+
+On a lost create answer, query the original key. Neither `not_seen` nor
+`name_taken` settles a request still in flight. On a lost replacement or
+cancellation read by ID and check `setup_rev`. Retry only the original
+revision. A 409 `setup_changed` carries current safe facts in `detail.current`.
+A new revision requires a separate explicit choice.
+
+The helper accepts `register [code]` and `whoami`. After checking the org
+it redeems once, saves the login privately and reads its own identity.
+It writes both project notes before confirming. Confirmation attests to
+those writes. The server cannot inspect the folder. A retained login always
+resumes at the identity read. A 401 cannot distinguish an unknown login from
+an ended one. Keep the login. After a silent confirm, read once and repeat
+once only if still claimed. Exit 0 means success, 1 refusal or local failure,
+2 usage, 3 unreachable and 4 unknown outcome. See the
+[setup contract](../specs/2026-12-15-registered-external-agents.md#82-commands).
+
 ## Thread guest seat CLI (THR-362 slice 1)
 
 Founder commands, under `happyranch threads guests` (each accepts `--org SLUG`):

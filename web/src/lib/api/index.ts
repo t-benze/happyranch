@@ -7,6 +7,7 @@ export * as settings from './settings';
 export * as adapters from './adapters';
 export * as directConnect from './directConnect';
 export * as dreams from './dreams';
+export * as externalAgents from './externalAgents';
 export * as executorBinaries from './executor-binaries';
 export * as health from './health';
 export * as kb from './kb';

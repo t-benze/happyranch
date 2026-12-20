@@ -2,6 +2,12 @@
   "description": "This file is the SINGLE SOURCE OF TRUTH for route surface classification, read by the Swift SurfaceAllowList drift-guard test (app/mac/Tests/HappyRanchSupervisorTests/SurfaceAllowListDriftGuardTests.swift). Both dream candidate decision POSTs remain included as authenticated 410 mirrors. The former web openapi-coverage Vitest check was retired by founder decision (THR-343).",
   "timestamp": "2026-08-25T09:00+08:00",
   "included": [
+    "GET /api/v1/orgs/{slug}/external-agents",
+    "GET /api/v1/orgs/{slug}/external-agents/{agent_id}",
+    "GET /api/v1/orgs/{slug}/external-agents/by-create-key/{create_key}",
+    "POST /api/v1/orgs/{slug}/external-agents",
+    "POST /api/v1/orgs/{slug}/external-agents/{agent_id}/replace-code",
+    "POST /api/v1/orgs/{slug}/external-agents/{agent_id}/cancel",
     "GET /api/v1/orgs/{slug}/task-attributes/definitions",
     "POST /api/v1/orgs/{slug}/task-attributes/definitions",
     "GET /api/v1/orgs/{slug}/task-attributes/definitions/{definition_id}",
@@ -225,6 +231,10 @@
     "POST /api/v1/orgs/{slug}/thread-message-operations/{send_id}/status"
   ],
   "excluded": {
+    "GET /api/v1/orgs/{slug}/external/helper": "Loopback external-app only. No browser or remote access.",
+    "POST /api/v1/orgs/{slug}/external/register": "Loopback external-app only. No browser or remote access.",
+    "GET /api/v1/orgs/{slug}/external/me": "Loopback external-app only. No browser or remote access.",
+    "POST /api/v1/orgs/{slug}/external/me/confirm": "Loopback external-app only. No browser or remote access.",
     "POST /api/v1/orgs/{slug}/kb/~maintenance/import-apply": "CLI-only KB maintenance",
     "POST /api/v1/orgs/{slug}/kb/~maintenance/import-plan": "CLI-only KB maintenance",
     "POST /api/v1/orgs/{slug}/kb/~maintenance/restore": "CLI-only KB maintenance",

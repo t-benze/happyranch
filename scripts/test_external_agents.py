@@ -768,6 +768,373 @@ class RegistrationLifecycleTests(unittest.TestCase):
         asyncio.run(run())
 
 
+class RegistrationRouteTests(unittest.IsolatedAsyncioTestCase):
+    prefix = "/api/v1/orgs/alpha"
+    founder = prefix + "/external-agents"
+    project = prefix + "/external"
+    host = "127.0.0.1:47999"
+
+    async def asyncSetUp(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.dict(os.environ, {"HOME": str(root), "HAPPYRANCH_DAEMON_PORT": "47999"}))
+        self.org, self.client = await self.enterAsyncContext(fixture(root / "fixture"))
+        self.app = self.client._transport.app
+        self.state = self.app.state.daemon
+        self.db = self.org.db
+        self.db.insert_thread(ThreadRecord(id=THREAD, subject="private-thread-sentinel"))
+
+    def answer(self, response, status=200):
+        self.assertEqual(response.status_code, status)
+        self.assertEqual(response.headers.get("cache-control"), "no-store")
+        return response.json()
+
+    async def create(self, key="project", name="Test project"):
+        row = self.answer(await self.client.post(self.founder, json={"name": name, "create_key": key}))
+        self.assertTrue("prompt" in row)
+        lines = row.pop("prompt").splitlines()
+        self.assertTrue(lines[3] == f"curl -fsS -o hr-agent http://{self.host}{self.project}/helper")
+        self.assertTrue(bool(re.fullmatch(r"sh hr-agent register hrsetup_[A-Z2-7]{26}", lines[4])))
+        return row, lines[4].split()[-1]
+
+    async def raw(self, method, suffix, frames=(b"",), *, auth=None, extra=(), host=True,
+                  media="application/json", peer=("127.0.0.1", 123), slug="alpha", wait=None):
+        path = self.project.replace("/alpha/", f"/{slug}/") + suffix
+        headers = [("host", self.host)] if host else []
+        if auth is not None:
+            headers.append(("authorization", auth))
+        if method == "POST" and media is not None:
+            headers.append(("content-type", media))
+        headers.extend(extra)
+        scope = {"type": "http", "http_version": "1.1", "scheme": "http", "method": method,
+                 "path": path, "raw_path": path.encode(), "query_string": b"", "root_path": "",
+                 "server": ("127.0.0.1", 47999), "client": peer, "asgi": {"version": "3.0"},
+                 "headers": [(key.encode(), value.encode()) for key, value in headers]}
+        incoming = list(frames)
+        outgoing = []
+        complete = asyncio.Event()
+
+        async def receive():
+            if not incoming:
+                await complete.wait()
+                return {"type": "http.disconnect"}
+            if wait and len(incoming) == 1:
+                await wait.wait()
+            chunk = incoming.pop(0)
+            return {"type": "http.request", "body": chunk, "more_body": bool(incoming)}
+
+        async def send(message):
+            outgoing.append(message)
+            if message["type"] == "http.response.body" and not message.get("more_body"):
+                complete.set()
+
+        async with asyncio.timeout(10):
+            await self.app(scope, receive, send)
+        start = outgoing[0]
+        self.assertTrue(complete.is_set())
+        headers = dict(start["headers"])
+        self.assertTrue(headers.get(b"cache-control") == b"no-store")
+        self.assertTrue(headers.get(b"x-hr-min-version") == b"1")
+        self.assertFalse(any(k.startswith(b"access-control-") for k in headers))
+        body = b"".join(m["body"] for m in outgoing[1:])
+        self.assertFalse(THREAD.encode() in body or b"private-thread-sentinel" in body)
+        return start["status"], headers.get(b"content-type", b""), body
+
+    async def redeem(self, code):
+        raw = json.dumps({"code": code}).encode()
+        status, media, body = await self.raw("POST", "/register", (b"", raw[:20], raw[20:]))
+        self.assertEqual(status, 200)
+        self.assertTrue(media.startswith(b"text/plain"))
+        self.assertTrue(bool(re.fullmatch(rb"Authorization: Bearer hrext_[\w-]{43}\n", body)))
+        return body.decode().strip().split(": ", 1)[1]
+
+    async def test_founder_recovery(self):
+        row, code = await self.create()
+        url = self.founder + "/EA-1"
+        self.assertEqual(set(row), set("agent_id label name state setup_rev setup_expires_at ended_cause "
+                                      "created_at claimed_at registered_at ended_at last_seen_at live_grants".split()))
+        self.assertTrue(self.answer(await self.client.get(self.founder)) == {"agents": [row], "after": None})
+        for suffix in ("/EA-1", "/by-create-key/project"):
+            self.assertTrue(self.answer(await self.client.get(self.founder + suffix)) == row)
+        other = {"create_key": "late", "name": row["name"]}
+        miss = self.answer(await self.client.get(self.founder + "/by-create-key/late"), 404)
+        self.assertTrue(miss == {"detail": {"code": "not_seen"}})
+        taken = self.answer(await self.client.post(self.founder, json=other), 409)
+        self.assertTrue(taken == {"detail": {"code": "name_taken"}})
+        replacement = self.answer(await self.client.post(url + "/replace-code", json={"setup_rev": 1}))
+        self.assertTrue(code not in replacement.pop("prompt"))
+        self.assertEqual(replacement["setup_rev"], 2)
+        for verb in ("/cancel", "/replace-code"):
+            conflict = self.answer(await self.client.post(url + verb, json={"setup_rev": 1}), 409)
+            self.assertTrue(conflict == {"detail": {"code": "setup_changed", "current": replacement}})
+        cancelled = self.answer(await self.client.post(url + "/cancel", json={"setup_rev": 2}))
+        self.assertTrue(cancelled["ended_cause"] == "cancelled")
+        self.assertTrue(self.answer(await self.client.post(url + "/cancel", json={"setup_rev": 2})) == cancelled)
+        self.assertTrue(self.answer(await self.client.post(self.founder, json=other))["agent_id"] == "EA-2")
+        replay = {"create_key": "project", "name": " "}
+        self.assertTrue(self.answer(await self.client.post(self.founder, json=replay)) == cancelled)
+
+    async def test_founder_gates(self):
+        import httpx
+        from runtime.daemon.auth import _check_optional_token
+
+        _, code = await self.create()
+        login = await self.redeem(code)
+        pending, _ = await self.create("second", "Next project")
+        for suffix, body in (("", None), ("/EA-2", None), ("/by-create-key/second", None),
+                             ("", {"create_key": "test", "name": "Another"}),
+                             ("/EA-2/replace-code", {"setup_rev": 1}), ("/EA-2/cancel", {"setup_rev": 1})):
+            method = "POST" if body else "GET"
+            path = self.founder + suffix
+            for auth in (None, "invalid", login, "Bearer " + code, "Bearer hrreg_test", "Bearer hrguest_test",
+                         "Bearer hrinv_test", "Bearer sess-test"):
+                req = self.client.build_request(method, path, json=body)
+                del req.headers["authorization"]
+                if auth:
+                    req.headers["authorization"] = auth
+                self.answer(await self.client.send(req), 401)
+            with patch.dict(self.app.dependency_overrides, {_check_optional_token: lambda: False}):
+                result = self.answer(await self.client.request(method, path, json=body), 403)
+                self.assertTrue(result["detail"]["code"] == "human_only")
+            for peer in (None, ("203.0.113.1", 100)):
+                async with httpx.AsyncClient(transport=httpx.ASGITransport(app=self.app, client=peer),
+                                             base_url="http://synthetic.test", headers=self.client.headers) as remote:
+                    self.answer(await remote.request(method, path, json=body), 403)
+        self.assertTrue(self.db.external_agent("EA-2") == pending)
+        for state in ("claimed", "registered"):
+            result = await self.raw("GET", "/me", auth=login)
+            self.assertTrue(json.loads(result[2])["state"] == state)
+            for path in ("/threads", "/tasks", "/agents", "/settings", "/kb", "/artifacts",
+                         f"/threads/{THREAD}", f"/threads/{THREAD}/messages", f"/threads/{THREAD}/send"):
+                method = "POST" if path.endswith("/send") else "GET"
+                response = await self.client.request(method, self.prefix + path,
+                    headers={"authorization": login}, json={"body_markdown": "test"} if method == "POST" else None)
+                self.assertEqual(response.status_code, 401)
+                self.assertTrue(b"private-thread-sentinel" not in response.content)
+            self.assertFalse(self.db.list_thread_messages(THREAD))
+            self.assertEqual((await self.raw("POST", "/me/confirm", (b"{}",), auth=login))[0], 200)
+
+    async def test_project_boundary(self):
+        _, code = await self.create()
+        login = await self.redeem(code)
+        _, unspent = await self.create("next", "Second")
+        for method, route, auth, content in (
+            ("GET", "/helper", None, b""), ("POST", "/register", None, json.dumps({"code": unspent}).encode()),
+            ("GET", "/me", login, b""), ("POST", "/me/confirm", login, b"{}"),
+        ):
+            async def check(status, data=(content,), credential=auth, **kwargs):
+                with patch.object(self.state, "capture_orgs", wraps=self.state.capture_orgs) as lookup:
+                    answer = await self.raw(method, route, data, auth=credential, **kwargs)
+                    self.assertEqual(answer[0], status, route)
+                    self.assertEqual(lookup.call_count, int(status == 200))
+                    self.assertTrue(not content or content not in answer[2])
+                    return answer[2]
+
+            await check(403, peer=None)
+            await check(403, peer=("203.0.113.4", 1), extra=[("x-forwarded-for", "127.0.0.1")])
+            await check(403, host=False)
+            for host in (self.host, "outside", "localhost", "localhost:48000"):
+                await check(403, host=host in (self.host, "outside"), extra=[("host", host)])
+            for origin in ("", "null", "https://example.org"):
+                await check(403, extra=[("origin", origin)])
+            for key in ("cookie", "proxy-authorization", "x-api-key", "authorization"):
+                await check(401, extra=[(key, auth or "")])
+            for invalid in ("", "Bearer hrguest_test", "Bearer hrinv_test", "Bearer hrreg_test",
+                            "Bearer " + code, self.client.headers["authorization"], login if not auth else None):
+                await check(401, credential=invalid)
+            if method == "GET":
+                await check(415, (b"x",))
+                await check(415, (b"", b"x"), slug="missing")
+            else:
+                for media in (None, "text/plain", "multipart/form-data", "application/x-www-form-urlencoded"):
+                    await check(415, media=media)
+                    await check(415, media=media, slug="missing")
+                for invalid in (b"", b"{", b"[]", b'{"wrong":"value"}'):
+                    await check(422, (invalid,))
+                await check(413, (content, b" " * (4097 - len(content))))
+            for extra in ([], [("origin", "null"), ("access-control-request-method", method)]):
+                self.assertGreaterEqual((await self.raw("OPTIONS", route, extra=extra))[0], 400)
+            if method == "POST":
+                frames = (b"", content[:1], content[1:], b" " * (4096 - len(content)))
+            else:
+                frames = (b"", b"")
+            body = await check(200, frames, host=False, extra=[("host", "[::1]:47999")], peer=("::1", 222))
+            if auth:
+                self.assertTrue(json.loads(body) == {"org": "alpha", "agent_id": "EA-1", "name": "Test project",
+                                                    "state": "claimed" if method == "GET" else "registered"})
+            elif method == "GET":
+                syntax = subprocess.run(["sh", "-n"], input=body, capture_output=True, timeout=5)
+                self.assertEqual(syntax.returncode, 0)
+                self.assertTrue(body.startswith(b"#!/bin/sh") and b"hrsetup_" + code[8:].encode() not in body)
+        self.assertEqual((await self.raw("GET", "/me", auth=login, host=False,
+                                        extra=[("host", "localhost:47999")]))[0], 200)
+
+    async def test_timeouts_and_failure(self):
+        await self.create()
+        with patch.object(self.state, "capture_orgs", wraps=self.state.capture_orgs) as lookup:
+            status, _, _ = await self.raw("POST", "/register", (b"", b"{}"), wait=asyncio.Event())
+            self.assertEqual(status, 408)
+            self.assertFalse(lookup.called)
+        async with self.org.db_lock:
+            self.answer(await self.client.get(self.founder + "/EA-1"), 503)
+        with self.assertLogs("runtime.daemon.routes.external_agents", "ERROR") as logs:
+            with patch.object(self.db, "external_agent", side_effect=RuntimeError("synthetic-cut")):
+                self.answer(await self.client.get(self.founder + "/EA-1"), 500)
+            self.assertTrue(len(logs.output) == 1 and "synthetic-cut" not in logs.output[0])
+        self.assertTrue(self.answer(await self.client.get(self.founder + "/EA-1"))["state"] == "pending")
+
+    async def test_refusal_progress(self):
+        import time
+        from runtime.daemon.routes import external_agents
+
+        _, used = await self.create()
+        login = await self.redeem(used)
+        _, old = await self.create("rotate", "Rotate")
+        _, cancelled = self.db.replace_external_code("EA-2", 1)
+        self.db.cancel_external_agent("EA-2", 2)
+        _, expired = await self.create("late", "Late")
+        self.db.execute("UPDATE external_agents SET setup_expires_at=created_at WHERE agent_id='EA-3'")
+        self.db.commit()
+        _, eligible = await self.create("live", "Live")
+        with tempfile.TemporaryDirectory() as root:
+            other = Database(Path(root) / "other.db")
+            try:
+                _, foreign = other.start_external_agent("project", "Test project")
+            finally:
+                other.close()
+        wrong = "hrsetup_" + "A" * 26
+        attempts = [wrong, used, old, cancelled, foreign, expired, expired] + [wrong] * 6
+        expected = None
+        before = self.db.execute("SELECT max(id) FROM audit_log").fetchone()[0]
+        with self.assertLogs(external_agents.logger, "WARNING") as logs:
+            warn = external_agents.logger.warning
+            for i, code in enumerate(attempts):
+                decision = asyncio.Event()
+                times = []
+
+                def refused(*args):
+                    times.append(time.monotonic())
+                    warn(*args)
+                    decision.set()
+
+                with patch.object(external_agents.logger, "warning", refused):
+                    task = asyncio.create_task(self.raw("POST", "/register", (json.dumps({"code": code}).encode(),)))
+                    try:
+                        await asyncio.wait_for(decision.wait(), 2)
+                        if not i:
+                            with closing(sqlite3.connect(self.db.db_path, timeout=0.1)) as writer:
+                                writer.execute("BEGIN IMMEDIATE")
+                                writer.execute("UPDATE external_agents SET setup_rev=setup_rev WHERE agent_id='EA-1'")
+                                writer.commit()
+                            self.assertEqual((await self.raw("GET", "/me", auth=login))[0], 200)
+                            await asyncio.sleep(0.01)
+                            self.assertFalse(task.done())
+                    finally:
+                        answer = await task
+                    self.assertGreaterEqual(time.monotonic() - times[0], 0.99)
+                if expected is None:
+                    expected = answer
+                self.assertTrue(answer == expected and answer[0] == 401 and answer[1].startswith(b"text/plain"))
+                self.assertTrue(code.encode() not in answer[2])
+                if code == expired:
+                    self.db.sweep_external_agents(0)
+            self.assertEqual(len(logs.output), len(attempts))
+            self.assertTrue(all(r.getMessage() == "External setup code refused" for r in logs.records))
+        rows = self.db.execute("SELECT task_id,action FROM audit_log WHERE id>?", (before,)).fetchall()
+        self.assertEqual([tuple(r) for r in rows], [("external_agents:EA-3", "external_agent_ended")])
+        await self.redeem(eligible)
+
+    async def test_overlapping_writers(self):
+        from runtime.daemon.routes import external_agents
+
+        original = external_agents._perform
+        for i, pair in enumerate(("PP", "PX", "XP", "XX", "RR", "RP", "RX", "PR", "XR", "FF")):
+            row, code = await self.create(f"race{i}", f"App {i}")
+            login = await self.redeem(code) if pair == "FF" else None
+            aid = row["agent_id"]
+            arrivals = [asyncio.Event(), asyncio.Event()]
+            release = [asyncio.Event(), asyncio.Event()]
+
+            async def hold(*args):
+                index = int(arrivals[0].is_set())
+                arrivals[index].set()
+                await release[index].wait()
+                return await original(*args)
+
+            async def attempt(verb):
+                if verb == "R":
+                    status, _, body = await self.raw("POST", "/register", (json.dumps({"code": code}).encode(),))
+                    return status, body.startswith(b"Authorization: Bearer hrext_")
+                if verb == "F":
+                    status, _, body = await self.raw("POST", "/me/confirm", (b"{}",), auth=login)
+                    return status, json.loads(body)["state"] == "registered"
+                suffix = "/replace-code" if verb == "P" else "/cancel"
+                response = await self.client.post(self.founder + "/" + aid + suffix, json={"setup_rev": 1})
+                return response.status_code, "prompt" in response.json()
+
+            with patch.object(external_agents, "_perform", hold):
+                actions = []
+                try:
+                    for index, verb in enumerate(pair):
+                        actions.append(asyncio.create_task(attempt(verb)))
+                        await asyncio.wait_for(arrivals[index].wait(), 2)
+                    self.assertFalse(any(task.done() for task in actions))
+                    release[0].set()
+                    first = await actions[0]
+                    release[1].set()
+                    second = await actions[1]
+                finally:
+                    for gate in release:
+                        gate.set()
+                    await asyncio.gather(*actions)
+            self.assertEqual(first, (200, pair[0] != "X"))
+            self.assertEqual(second, (200 if pair in ("XX", "FF") else 401 if pair[1] == "R" else 409,
+                                      pair == "FF"))
+            with closing(sqlite3.connect(self.db.db_path)) as reader:
+                saved = reader.execute("SELECT state,setup_rev FROM external_agents WHERE agent_id=?", (aid,)).fetchone()
+                self.assertEqual(saved, {"P": ("pending", 2), "R": ("claimed", 1),
+                                         "F": ("registered", 1), "X": ("ended", 1)}[pair[0]])
+                count = reader.execute("SELECT count(*) FROM audit_log WHERE task_id=?",
+                                       ("external_agents:" + aid,)).fetchone()[0]
+                self.assertEqual(count, 3 if pair == "FF" else 2)
+
+    async def test_surface(self):
+        from runtime.remote_access.allowlist import AllowEntry, AllowList
+        from scripts.generate_openapi_snapshot import _summarize
+
+        schema = (await self.client.get("/openapi.json")).json()
+        stored = json.loads(Path("tests/contract/openapi.json").read_text())
+        classes = json.loads(Path("tests/contract/route-classification.json").read_text())
+        artifact = json.loads(Path("runtime/remote_access/route_policy.json").read_text())
+        self.assertEqual(artifact["default_behavior"], "deny_unclassified")
+        allow = AllowList(tuple(AllowEntry(e["method"], e["path_template"]) for e in artifact["allow"]))
+        self.assertIsNotNone(allow.match("GET", self.prefix + "/threads/" + THREAD))
+        prefix = "/api/v1/orgs/{slug}"
+        for method, suffix, fields in (
+            ("GET", "/external-agents", None), ("GET", "/external-agents/{agent_id}", None),
+            ("GET", "/external-agents/by-create-key/{create_key}", None),
+            ("POST", "/external-agents", {"name", "create_key"}),
+            ("POST", "/external-agents/{agent_id}/replace-code", {"setup_rev"}),
+            ("POST", "/external-agents/{agent_id}/cancel", {"setup_rev"}),
+            ("GET", "/external/helper", None), ("POST", "/external/register", {"code"}),
+            ("GET", "/external/me", None), ("POST", "/external/me/confirm", set()),
+        ):
+            path = prefix + suffix
+            key = method + " " + path
+            browser = suffix.startswith("/external-agents")
+            self.assertEqual(classes["included"].count(key), int(browser))
+            self.assertEqual(key in classes["excluded"], not browser)
+            self.assertEqual(sum(r.path == path and method in r.methods for r in self.app.routes), 1)
+            entry = schema["paths"][path][method.lower()]
+            self.assertTrue(stored["paths"].get(path) == _summarize(schema)["paths"][path])
+            if fields is not None:
+                body = entry["requestBody"]["content"]["application/json"]["schema"]
+                self.assertEqual(set(body["properties"]), fields)
+            concrete = path.format(slug="alpha", agent_id="EA-1", create_key="test")
+            for form in (concrete, concrete.removeprefix(self.prefix)):
+                self.assertIsNone(allow.match(method, form))
+                self.assertIsNone(allow.match(method, form + "/"))
+
+
 if __name__ == "__main__":
     check_source()
     target = Path(sys.argv[2])

@@ -224,6 +224,22 @@ Registration waits up to one second for the shared lock, uses the existing
 SQLite busy timeout and checks a seven-second elapsed budget before commit.
 These are cooperative limits, with no wall-time guarantee for commit or I/O.
 
+The project router admits loopback peers and a single local Host with
+the bound port. Requests with Origin, Cookie, API key or proxy credentials
+fail. Helper and register require absent Authorization. Only me and confirm
+accept the scoped login. GET has no body. Register accepts JSON with `code`
+and confirm takes an empty JSON object. No preflight, CORS or shared bearer
+fallback. Responses include no-store and `X-HR-Min-Version`. An invalid,
+used or lapsed code gets the same plain refusal after one second outside
+locks. A warning contains no input and there is no refusal audit or lockout.
+
+Setup requests allow at most 4096 body bytes and 8192 ASGI request frames
+within five seconds before org capture. GET rejects any bytes. The org
+coroutine lock has a two-second acquisition budget. The native transaction
+runs off-loop and cancellation joins it before releasing ownership. None
+of these limits bounds an underlying filesystem stall. A future invite
+must also respect task-linked history and result audience rules (THR-441).
+
 ## Guest seats (THR-362, slice 1)
 
 Founder-approved decisions 1–16 (msg56) add `thread_guests`, installed on fresh
