@@ -118,6 +118,10 @@ export function AgentsPage(): JSX.Element {
   const page = useRef<HTMLDivElement>(null);
   const disclosure = useRef<HTMLButtonElement>(null);
   const returnPositions = useRef(new Map<string, number>());
+  const disclosureRevealed = useRef(false);
+  useLayoutEffect(() => {
+    disclosureRevealed.current = false;
+  }, [key, slug]);
   useLayoutEffect(() => {
     returnPositions.current.clear();
   }, [slug]);
@@ -134,10 +138,16 @@ export function AgentsPage(): JSX.Element {
     if (saved !== undefined) {
       page.current.scrollTop = saved;
     } else {
+      // Even an already visible disclosure consumes this entry's reveal.
+      // Late names must leave keyboard focus and manual scrolling in place.
       const row = disclosure.current;
+      if (!row || disclosureRevealed.current) return;
+      disclosureRevealed.current = true;
       const bounds = page.current.getBoundingClientRect();
-      if (row && (row.getBoundingClientRect().top < bounds.top || row.getBoundingClientRect().bottom > bounds.bottom)) {
-        row.scrollIntoView({ block: 'center' });
+      const rect = row.getBoundingClientRect();
+      if (rect.top < bounds.top || rect.bottom > bounds.bottom) {
+        // Center in the page column without scrolling the app bar offscreen.
+        page.current.scrollTop += rect.top - bounds.top - (bounds.height - rect.height) / 2;
       }
     }
   }, [key, navigation, slug, tab, teamsReady, membersPending, identityPresentation.query.isLoading]);
