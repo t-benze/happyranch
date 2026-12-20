@@ -2995,6 +2995,108 @@ class HostCleanupServiceTests(unittest.TestCase):
                         self.assertEqual(warn.call_count, int(age >= threshold))
                     inspect_target.assert_not_called()
 
+    def test_discovery_pending_alias(self) -> None:
+        import os
+        from itertools import count
+        from runtime.infrastructure.host_cleanup_store import CleanupOwner, HostCleanupError, HostCleanupRecord
+
+        helper = HostCleanupObservationTests()
+        scan = os.scandir
+        for phase in ("preparing", "armed"):
+            for committed_first in (True, False):
+                with self.subTest(phase=phase, committed_first=committed_first), helper.native() as native, \
+                        self.service(native) as service:
+                    recovery = service.recovery
+                    target = helper.target(native).model_copy(update={"prelaunch_absent": True,
+                        "invocation_id": None, "cgroup_device": None, "cgroup_inode": None, "original_processes": ()})
+                    owner = CleanupOwner(runtime=str(native.root), org="synthetic", database=str(native.root/"org.db"),
+                        agent_id="worker", session_id="sess-synthetic", preparation_id="prep", attempt_id="attempt")
+                    record = HostCleanupRecord(record_id="c"*32, generation=1, phase=phase, owner=owner,
+                        reserved_unit=target.unit, target=target if phase == "armed" else None)
+                    with patch("os.unlink", side_effect=OSError("interrupted link")), self.assertRaises(HostCleanupError):
+                        recovery.store.publish(record)
+                    committed = native.root/"host-cleanup"/(record.record_id+".json")
+                    pending = committed.with_name("."+committed.name+".pending")
+                    self.assertTrue(committed.samefile(pending))
+                    recovery._due[record.record_id] = 1000
+
+                    @contextmanager
+                    def listing(directory):
+                        with scan(directory) as entries:
+                            yield iter(sorted(entries, key=lambda entry: entry.name, reverse=committed_first))
+
+                    # A slow entry forces one name per page, including the
+                    # committed name whose read resolves the pending peer.
+                    with patch("os.scandir", listing), patch("runtime.infrastructure.host_cleanup_store.time",
+                            SimpleNamespace(monotonic=count().__next__)), patch.object(recovery, "_inspect") as inspect_target, \
+                            patch("runtime.daemon.host_cleanup_recovery.logger.warning") as warn:
+                        recovery.turn()
+                        service.clock[0] = 60
+                        for _ in range(3):  # alias, terminal page, iterator exit
+                            recovery.turn()
+                            self.assertFalse(recovery.accountant.evaluate().admit)
+                            self.assertIsNone(recovery.discovery_reason)
+                            warn.assert_not_called()
+                        for _ in range(5):  # first qualifying sight, through the next scan
+                            recovery.turn()
+                            view = service.supervisor.health_snapshot()["residue"]["cleanup_recovery"]
+                            self.assertEqual(view["discovery_reason"], "persistent_pending")
+                            self.assertFalse(recovery.accountant.evaluate().admit)
+                            warn.assert_called_once()
+                        inspect_target.assert_not_called()
+                        self.assertTrue(committed.samefile(pending))
+
+    def test_discovery_pending_reconciliation(self) -> None:
+        import os
+        from runtime.infrastructure.host_cleanup_store import HostCleanupError
+
+        for failure in ("rename", "fsync", "readback", "none"):
+            with self.subTest(failure=failure), HostCleanupObservationTests().native(terminal_at=10000) as native, \
+                    self.service(native) as service:
+                recovery = service.recovery
+                original = self.record(native, store=recovery.store)
+                successor = original.model_copy(update={"generation": 4})
+                with patch("os.replace", side_effect=OSError), self.assertRaises(HostCleanupError):
+                    recovery.store.publish(successor, expected=original)
+                committed = native.root/"host-cleanup"/(original.record_id+".json")
+                pending = committed.with_name("."+committed.name+".pending")
+                self.assertEqual(pending.read_bytes(), successor.to_bytes())
+                native.terminal_at = 0
+                read = recovery.store._read_at
+
+                def readback(directory, name):
+                    if failure == "readback" and name == committed.name and not pending.exists():
+                        raise OSError("readback")
+                    return read(directory, name)
+
+                with patch("runtime.daemon.host_cleanup_recovery.logger.warning") as warn:
+                    with patch("os.replace", wraps=os.replace) as rename, patch("os.fsync", wraps=os.fsync) as sync, \
+                            patch.object(recovery.store, "_read_at", readback):
+                        if failure == "rename":
+                            rename.side_effect = OSError
+                        if failure == "fsync":
+                            sync.side_effect = OSError
+                        recovery.turn()
+                        rename.assert_called_once()
+                        self.assertEqual(sync.call_count, int(failure != "rename"))
+                    self.assertEqual(pending.exists(), failure == "rename")
+                    self.assertEqual(committed.read_bytes(), (original if pending.exists() else successor).to_bytes())
+                    self.assertEqual(original.record_id in recovery._pending, failure != "none")
+                    self.assertFalse(recovery.accountant.evaluate().admit)
+                    # Freeze retries. Only a fresh observation on disk can
+                    # establish persistence, even if reconciliation raised.
+                    recovery._due[original.record_id] = 1000
+                    service.clock[0] = 61
+                    for _ in range(4):
+                        recovery.turn()
+                        self.assertFalse(recovery.accountant.evaluate().admit)
+                    view = service.supervisor.health_snapshot()["residue"]["cleanup_recovery"]
+                    self.assertEqual(view.get("discovery_reason"), "persistent_pending" if pending.exists() else None)
+                    self.assertEqual(warn.call_count, int(pending.exists()))
+                    if not pending.exists():
+                        self.assertEqual(recovery.store.read(original.record_id), successor)
+                        self.assertIsNotNone(recovery.accountant.cause_snapshot(original.record_id))
+
     def test_discovery_masking(self) -> None:
         import io
         import logging
