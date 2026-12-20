@@ -1,12 +1,18 @@
 # Registered external agents over the shell route (THR-362)
 
-> Status: proposed design; nothing built. Starting the build is reserved for the founder.
-> Current Source: none yet. Until a slice merges, guest behaviour is owned by
+> Status: slice 1 in progress under THR-362 seq131.
+> Current Source: registration storage and lifecycle in `runtime/infrastructure/db/schema.py`
+> and `runtime/infrastructure/db/external_agents.py`, with expiry in
+> `runtime/daemon/thread_breaker_scheduler.py`. The local routes and helper live in
+> `runtime/daemon/routes/external_agents.py` and `runtime/daemon/external_helper.py`.
+> [Release note and trust limit](../agent-guides/features-and-invariants.md#external-registration-pilot-release-note-thr-362).
+> Registration only. No screen, thread grants or app support claim.
+> Guest behaviour is owned by
 > `docs/agent-guides/contracts/threads-and-naming.md#guest-seats-thr-362-slice-1`.
 > Supersedes: `docs/specs/2026-11-24-thread-guest-desktop-app.md` for how an
 > external app is set up and invited. That spec still describes the guest seats
 > that exist today and stay available during the pilot (section 12).
-> Notes: design and documentation only. This PR changes no product code.
+> Notes: The pilot stays off in production.
 
 Product source: PRD v0.3, shared artifact
 `product_lead/2026-12-13-external-agent-registration-v0.3.md`, accepted by the
@@ -51,13 +57,9 @@ PRD applies unchanged and is not repeated here.
 | Access length | 24 hours from invite confirmation (1 hour and 7 days selectable). No second code. Time spent waiting to join counts. |
 | Reach | Same machine only. |
 
-**Assumption, stated for the founder.** PRD v0.3 defers files and listening for
-registered agents. The engineering manager recommended including both in the
-pilot (THR-362 seq123) and the founder answered "ok accepted" (seq126). This
-spec assumes that answer covers the recommendation. Files and the keep-listening
-wait are therefore designed in, each as its own slice (section 13, slices 4 and
-5) that nothing else depends on. If the founder says "as written", those two
-slices are dropped and the rest is unchanged.
+**Pilot scope.** The founder accepted the recommendation to include listening
+and files (THR-362 seq123, 126, 130–131). They have separate slices 4 and 5.
+Registration in slice 1 grants neither capability.
 
 **Not in scope.** Other machines and remote access. Background polling or any
 way for HappyRanch to wake the app. Chat-only apps without a shell. Checking
@@ -1486,7 +1488,7 @@ the whole slice (build, review, QA, rework).
 
 | # | Slice | Contains | Effort | Complexity |
 | --- | --- | --- | --- | --- |
-| 1 | Identity, registration and the setup helper | all five tables; counter; founder registration routes with their TS mirrors, snapshot and classification; the create request key and setup revision (section 4.5); the external gate; `GET /helper` with `register` and `whoami`, the folder-against-helper check and the "login not recognised" wording; `/register`, `/me/confirm`, `/me`; the prompt text; note blocks; lapse sweep; registration audit rows and the `task_id` reader check; TLA+ model of registration (lost, repeated and late create, Replace and Cancel; interrupted redemption, interrupted confirmation, resume) with TLC evidence; contract docs; restart QA; end-to-end setup run with Claude Code CLI and Codex CLI against a disposable daemon | 5 | 6 |
+| 1 | Identity, registration and the setup helper | all five tables; counter; founder registration routes with their TS mirrors, snapshot and classification; the create request key and setup revision (section 4.5); the external gate; `GET /helper` with `register` and `whoami`, the folder-against-helper check and the "login not recognised" wording; `/register`, `/me/confirm`, `/me`; the prompt text; note blocks; lapse sweep; registration audit rows and the `task_id` reader check; TLA+ model of registration (lost, repeated and late create, Replace and Cancel; interrupted redemption, interrupted confirmation, resume) with TLC evidence; contract docs; restart QA; hosted setup run against a disposable daemon with deterministic Claude Code CLI and Codex CLI stubs (no inference or app support claim) | 5 | 6 |
 | 2 | Grants and text | invite with request key, cancel, revoke, remove with the previewed-list check, each with TS mirror, snapshot and classification; `/grants`, `/join`, read, post under a named grant; thread references built from the deadline stamp in every helper command, with the one-stamp-one-grant rule (section 7.5); per-grant post ledger with operation names and content digests, the closed-name list, the operations list, readback and close routes, the required `--op` name on `post`, helper `result`, `operations` and `abandon`, and the repeat-the-same-command rule of section 7.8 (no helper-side records); lifted post logic; shared seat cap on both invite paths; archive and expiry endings; `external:` speaker in prompts, transcripts and the bundled thread skill; helper `invitations`, `threads`, `join`, `read`, `post`; TLA+ seat model extended for replacement grants, stale join and post (including a command approved after its invite was replaced), a post whose answer was lost (same name repeated while the first request is still in flight, two helpers sending one name at once, same name with changed content, a first request that arrives after a close, close refused at the cap, a replacement attempted after each close answer, a forgotten request that commits after an empty list, an earlier reply with the same text standing in for a later attempt that never arrived, two chats using one name for different content where the loser then closes or repeats, and a close that commits while its answer is lost), and removal fan-out, with TLC evidence; end-to-end thread A / thread B run with both CLIs | 6 | 7 |
 | 3 | Web | External agents list with pending-row New prompt and Cancel, Register (with the what-the-app-must-do text and lost-answer recovery), Remove, invite dialog tab, rail group, the Can't-find-the-project help, transcript labels and chips; warnings and previews; flag; `en` and `zh-CN`. Uses the mirrors from slices 1 and 2 | 5 | 5 |
 | 4 | Keep-listening wait (separable) | `/wait`, helper `wait`, the listening state, TS field for it | 3 | 4 |
@@ -1506,12 +1508,9 @@ their QA runs, not by the founder.
 The TLA+ models are required by the design-time rule in
 `docs/agent-guides/contracts/coding-practice-rules.md` (section 2) because
 these slices add retry and replacement behaviour to a thread-token lifecycle.
-The model and its TLC result are review evidence in the same PR, not a CI
-gate. "The same PR" is read here as the PR that changes the behaviour: this
-document changes no behaviour and ships no model or TLC result, so slices 1
-and 2 carry them, and neither slice may merge without them. That reading of
-the rule's "any design/PR" wording is the engineering manager's and is
-recorded in the PR body.
+Slices 1 and 2 each carry their own model and TLC results in the PR that
+changes the behaviour. Reviewers check the [registration model](formal/external-agents/README.md)
+and its limits alongside the implementation. TLC adds no CI gate.
 
 | Scope | Effort | Complexity |
 | --- | --- | --- |
@@ -1528,8 +1527,8 @@ Rules for every slice:
   `remote-access-and-remote-jobs.md` changes in the same PR as the code.
 - No slice deploys or restarts the live daemon or builds the web app for the
   founder. Providing the local build for the hands-on check (section 14) is a
-  separate engineering task that needs her go-ahead, and turning the feature
-  on in production is her action.
+  separate, authorised engineering task after the prerequisite merges.
+  The founder controls production activation.
 
 ## 14. Founder hands-on check (about 15 minutes)
 
@@ -1544,8 +1543,8 @@ Repeated approval prompts are acceptable for the pilot (PRD D3), so the second
 answer never fails the check. It only changes the hints in section 10.
 
 **Before the 15 minutes start.** Engineering prepares these, as a separate
-task after slices 1–3 merge, and only with the founder's go-ahead; nothing in
-this document builds or restarts anything.
+task after the prerequisite merges under THR-362 seq130–131. Preparation
+uses an isolated matching build and leaves the live daemon untouched.
 
 - A local web build with `external_agents_ui` turned on, served by a daemon
   built from the same commit. The flag is fixed when the web app is built;
@@ -1645,11 +1644,10 @@ the helper without help; and, if step 8 was run, whether both waits finished.
 
 ## 15. Decisions that remain with the founder
 
-1. **Start the build.** Not started by this spec.
-2. **Files and wait in the pilot.** Confirm the assumption in section 1, or say
-   "as written" to drop slices 4 and 5.
-3. **Retire the guest flow.** When, after the pilot. Until then it stays.
-4. Any departure from PRD v0.3, the accepted defaults or same-machine use.
+The founder authorised the build, including files, wait and isolated
+preparation, in THR-362 seq126, 130–131. She still decides when to enable
+production, whether and when to retire guests after the pilot, and any
+departure from the accepted defaults or same-machine use.
 
 ## 16. Assumptions and open points for review
 

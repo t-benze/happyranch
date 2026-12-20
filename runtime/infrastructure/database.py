@@ -3,6 +3,7 @@ from __future__ import annotations
 from runtime.infrastructure.thread_archive import after_thread_invocations_commit
 
 # Database facade domain map:
+# - db/external_agents.py: registration, credential rotation, confirmation and lapse
 # - db/dreams.py: dream records and dream KB candidates, except the _now keeper
 # - db/knowledge.py: KB stats, skill validation reads, and org settings
 # - db/jobs.py: job records, transitions, and recovery
@@ -109,6 +110,7 @@ from runtime.infrastructure.db.tasks import (
 from runtime.infrastructure.db.shared_artifacts import SharedArtifactsMixin
 from runtime.infrastructure.db.threads import ThreadsMixin
 from runtime.infrastructure.db.task_attributes import TaskAttributesMixin
+from runtime.infrastructure.db.external_agents import ExternalAgentsMixin
 from runtime.infrastructure.db.thread_guests import ThreadGuestsMixin
 from runtime.infrastructure.db.reply_delivery import ReplyDeliveryMixin
 from runtime.infrastructure.db.reply_exchange import (
@@ -500,6 +502,7 @@ class Database(
     WorkspaceCleanupMixin,
     ThreadsMixin,
     ThreadGuestsMixin,
+    ExternalAgentsMixin,
     TaskAttributesMixin,
     ReplyDeliveryMixin,
     ReplyExchangeMixin,

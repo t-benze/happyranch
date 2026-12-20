@@ -21,6 +21,7 @@ from runtime.daemon.routes import (
     direct_connect,
     direct_connect_commit,
     dreams,
+    external_agents,
     executor_binaries,
     executors,
     health,
@@ -540,7 +541,10 @@ async def metrics_timing_middleware(request: Request, call_next):
     """
     t0 = _time.monotonic()
     try:
-        response = await call_next(request)
+        if external_agents._SETUP.match(request.scope["path"]):
+            response = await external_agents.setup_response(request, call_next)
+        else:
+            response = await call_next(request)
     except Exception:
         elapsed = _time.monotonic() - t0
         request.app.state.daemon.metrics_registry.record_http_latency(
@@ -623,6 +627,8 @@ def create_app(state: DaemonState) -> FastAPI:
     app.include_router(custom_skills.agent_custom_skills_router, prefix="/api/v1/orgs/{slug}", tags=["custom-skills"])
 
     from runtime.daemon.routes import guests
+    app.include_router(external_agents.founder, prefix="/api/v1/orgs/{slug}", tags=["external-agents"])
+    app.include_router(external_agents.project, prefix="/api/v1/orgs/{slug}", tags=["external"])
     app.include_router(guests.router, prefix="/api/v1/orgs/{slug}", tags=["guests"])
     app.include_router(threads.router, prefix="/api/v1/orgs/{slug}", tags=["threads"])
     app.include_router(thread_files.router, prefix="/api/v1/orgs/{slug}", tags=["thread-files"])

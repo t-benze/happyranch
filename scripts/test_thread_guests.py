@@ -431,6 +431,81 @@ class GuestMcpTests(unittest.IsolatedAsyncioTestCase):
         except asyncio.CancelledError:
             pass
 
+    async def test_registration_isolation(self) -> None:
+        guests = f"{PREFIX}/threads/{THREAD}/guests"
+        project = f"{PREFIX}/external"
+        self.assertEqual((await self.founder.post(f"{PREFIX}/guests/setup/codex_desktop")).status_code, 200)
+        first, joined = await self.join()
+        token = joined["guest_token"]
+        pending = await self.invite()
+        deadlines = [self.seat(gid)["expires_at"] for gid in (first, "G-2")]
+        tail = self.db.get_thread_max_message_seq(THREAD)
+        waiter = await self.pending_wait(token, tail)
+        owner = (id(self.org), first)
+        self.assertIn(owner, self.app.state.guest_waiters)
+        row, setup = self.db.start_external_agent("one", "Codex desktop")
+        # The MCP grammar rejects the wrong family before the selected-seat counter.
+        await self.bad("join_thread", thread_id=THREAD, guest_id="G-2", invite_code=setup)
+        self.assertEqual(self.seat("G-2")["invite_wrong_count"], 0)
+        for foreign in (token, pending["invite_code"]):
+            wrong = {"Authorization": "Bearer " + foreign}
+            self.assertEqual((await self.mcp.get(project+"/me", headers=wrong)).status_code, 401)
+            self.assertEqual((await self.mcp.post(project+"/register", json={"code": foreign})).status_code, 401)
+        response = await self.mcp.post(project+"/register", json={"code": setup})
+        self.assertEqual(response.status_code, 200)
+        login = response.text.strip().split()[-1]
+        header = {"Authorization": "Bearer " + login}
+        await self.bad("read_thread", guest_token=login)
+        self.assertEqual((await self.mcp.post(project+"/me/confirm", headers=header, json={})).status_code, 200)
+        self.assertEqual(self.db.get_thread_max_message_seq(THREAD), tail)
+        self.assertIn(owner, self.app.state.guest_waiters)
+        self.assertFalse(waiter.done())
+        self.assertEqual([self.seat(g)["expires_at"] for g in (first, "G-2")], deadlines)
+        sent = await self.good("post_message", guest_token=token, body_markdown="guest after setup")
+        result = await asyncio.wait_for(waiter, 2.5)
+        self.assertEqual([m["seq"] for m in result["structuredContent"]["messages"]], [sent["seq"]])
+        self.assertNotIn(owner, self.app.state.guest_waiters)
+        refreshed = (await self.founder.post(guests+"/G-2/new-code")).json()
+        sibling = await self.good("join_thread", thread_id=THREAD, guest_id="G-2", invite_code=refreshed["invite_code"])
+        await self.invite()
+
+        async def full():
+            response = await self.founder.post(guests, json={"app_id": "claude_desktop"})
+            self.assertEqual(response.status_code, 409)
+
+        await full()
+        out = Path(joined["out_dir"])
+        ids = []
+        for name in ("posted", "orphan"):
+            (out/name).write_bytes(name.encode())
+            ids.append((await self.good("upload_attachment", guest_token=token, file_name=name))["attachment_id"])
+        self.assertEqual(self.db.get_thread_scoped_attachment(THREAD, ids[0]).uploaded_by, "guest:"+first)
+        sent = await self.good("post_message", guest_token=token, body_markdown="file", attachment_ids=ids[:1])
+        self.db.start_external_agent("two", "Other")
+        self.db.cancel_external_agent("EA-2", 1)
+        self.db.start_external_agent("three", "Other")
+        with patch("runtime.infrastructure.database._now", return_value=datetime.now(timezone.utc)+timedelta(minutes=11)):
+            self.db.sweep_external_agents(0)
+        self.assertEqual(self.db.external_agent("EA-3")["ended_cause"], "setup_lapsed")
+        await full()
+        waiter = await self.pending_wait(token, sent["seq"])
+        self.assertEqual((await self.founder.post(guests+"/"+first+"/revoke")).status_code, 200)
+        self.assertTrue((await asyncio.wait_for(waiter, 2.5))["isError"])
+        self.assertNotIn(owner, self.app.state.guest_waiters)
+        self.assertFalse(out.parent.exists())
+        self.assertIsNone(self.db.get_thread_scoped_attachment(THREAD, ids[1]))
+        await self.bad("read_thread", guest_token=token)
+        read = await self.good("read_thread", guest_token=sibling["guest_token"], since_seq=0)
+        ref = next(m for m in read["messages"] if m["seq"] == sent["seq"])["attachments"][0]["ref"]
+        fetched = await self.good("fetch_attachment", guest_token=sibling["guest_token"], ref=ref)
+        self.assertEqual(Path(fetched["path"]).read_bytes(), b"posted")
+        await self.invite()
+        await full()
+        me = (await self.mcp.get(project+"/me", headers=header)).json()
+        self.assertEqual(me["agent_id"], row["agent_id"])
+        self.assertEqual(me["state"], "registered")
+        self.assertTrue((await self.mcp.post(project+"/me/confirm", headers=header, json={})).json() == me)
+
     async def test_F01_local_upload_and_atomic_post_ownership(self) -> None:
         import os
         gid, joined = await self.join()

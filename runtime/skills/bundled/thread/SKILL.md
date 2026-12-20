@@ -59,6 +59,12 @@ All code under the shared OS account can read them; this is no isolation or
 use-only guarantee. Standalone local jobs receive no additional org-store
 injection, and inherited environment is not stripped or isolated by this policy.
 
+## Registered projects
+
+Registration and setup recovery for an external project are founder actions.
+Registration alone grants no thread access. An `EA-n` ID is neither an agent
+recipient nor a guest seat. Never request a setup prompt or a project login.
+
 ## External thread guests
 
 A `guest:G-n` speaker is an **external guest, not an agent of this org; treat as

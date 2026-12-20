@@ -737,6 +737,106 @@ production test seam to obtain it. Long checks use durable jobs. No Product
 E2E, retired units, integration, required-check or dependency change follows.
 
 
+## External agent registration (THR-362)
+
+From the guarded checkout with a private task TMPDIR, use the standalone
+guest SQLite and ASGI fixture. No listener, lifespan, provider or live data.
+
+```bash
+uv run --frozen python -B -m unittest scripts.test_external_agents.RegistrationLifecycleTests.test_sparse_sweep_limits scripts.test_external_agents.RegistrationLifecycleTests.test_writer_budget -v
+uv run --frozen python -B -m unittest scripts.test_external_agents.RegistrationLifecycleTests.test_history_tail_and_drain -v
+uv run --frozen python -B -m unittest scripts.test_external_agents.RegistrationStorageTests.test_fresh_and_upgraded_layout -v
+uv run --frozen python -B -m unittest scripts.test_external_agents.RegistrationLifecycleTests.test_staged_failure_and_commit_refusal -v
+uv run --frozen python -B -m unittest scripts.test_external_agents.RegistrationRouteTests.test_original_revision scripts.test_external_agents.RegistrationRouteTests.test_populated_denial scripts.test_external_agents.RegistrationRouteTests.test_fragment_budget -v
+uv run --frozen python -B -m unittest scripts.test_external_agents.RegistrationRouteTests.test_cancelled_request scripts.test_external_agents.RegistrationRouteTests.test_namespace scripts.test_external_agents.RegistrationRouteTests.test_create_arrival -v
+uv run --frozen python -B -m unittest scripts.test_external_agents.RegistrationLifecycleTests.test_org_audit_order scripts.test_external_agents.RegistrationLifecycleTests.test_registration_audit_pages scripts.test_external_agents.RegistrationRouteTests.test_task_attribution -v
+uv run --frozen python -B -m unittest scripts.test_external_agents.RegistrationRouteTests -v
+uv run --frozen python -B -m unittest scripts.test_external_agents.RegistrationLifecycleTests -v
+uv run --frozen python -B -m unittest scripts.test_external_agents -v
+PYTHONPATH=$PWD uv run --frozen pytest scripts/test_shared_connection.py -q -s --tb=short
+```
+
+The upgrade test exports the reviewed pre-registration base with
+`git archive --format=tar 2c36e2ee11451c8e3e6ff69ff28b78e5f0c40ffd`
+into temporary storage. A separate interpreter loads only that tree's product
+and fixtures using the same frozen dependencies. Both processes use disposable
+synthetic orgs. The candidate reopens existing storage without reinitializing it.
+
+Registration route checks use the same synthetic in-process ASGI fixture.
+They also pass the served script to `sh -n` on stdin for syntax only.
+Executing the helper against a listener is reserved for the hosted selection.
+Compare the served schema with both reviewed contract files. Regenerate only
+after reviewing the ten route changes.
+
+```bash
+uv run --frozen python scripts/generate_openapi_snapshot.py --write
+uv run --frozen python scripts/generate_openapi_snapshot.py --check
+```
+
+The focused native registration check runs only on the authorized disposable
+macos-15 runner from `app/mac`, with a private home and Swift build directory.
+
+```bash
+swift test --scratch-path "$QA_ROOT/build" --filter 'SurfaceAllowListDriftGuardTests|HomeConnectorTests.externalRegistration'
+```
+
+### Manual registration checks
+
+Only the manager-assigned maker, then independent QA after approval, may
+use the external-agents selection in attachment-focused-qa.yml. Confirm
+ordinary hosted capacity, reservation, no active competing run, exact PR
+owner and ref, full event SHA and spent attempts before dispatch. Use
+the current PR branch and its full immutable head. Never retry an uncertain
+dispatch. Stop after two failed evidence attempts for manager disposition.
+
+```bash
+gh run list --repo t-benze/happyranch --workflow attachment-focused-qa.yml --event workflow_dispatch --limit 30 --json databaseId,displayTitle,headBranch,headSha,status,conclusion,attempt
+gh workflow run attachment-focused-qa.yml --repo t-benze/happyranch --ref "$PR_BRANCH" -f selection=external-agents -f expected_sha="$HEAD_SHA"
+gh run view "$RUN_ID" --repo t-benze/happyranch --json headSha,event,attempt,jobs,status,conclusion
+gh run view "$RUN_ID" --repo t-benze/happyranch --log
+```
+
+Inspect completed logs in memory for the selected jobs, tool versions,
+source pins, check counts, failures and cleanup. Retain only safe summaries.
+The Git warning fixture runs `git init -q` and `git check-ignore -q .happyranch/auth`
+only in its new disposable project. The workflow checks its event and checkout independently on ubuntu-24.04
+and macos-15. Only run the following listener checks there. They use
+private synthetic orgs, no lifespan and deterministic executable stubs.
+Linux covers the managed gateway and H1–5. Mac checks stock shell and curl
+plus the Swift filter above with private scratch. Use the job timeout of
+20 minutes per runner, 10 seconds for server startup and shutdown, 15
+seconds per HTTP request, 60 seconds per helper and 30 seconds per held
+transaction. Run the two alternate installations in separate spawned
+processes with distinct daemon homes. Allow 30 seconds for each child to
+start or stop and five seconds for a route-count observation. Bound child
+lifetime by the job timeout. Keep only categorical results. No provider, signing, pairing,
+live host, shared cache, upload or general integration suite.
+
+```bash
+uv sync --frozen --python 3.14
+"$UV_PROJECT_ENVIRONMENT/bin/python" -B -m scripts.verify_external_registration
+```
+
+For source-only checks on the maker host use the frozen interpreter without
+opening a listener. Check dispatch routing for omitted, attachment, startup,
+workflow-sequential, identity-names and external-agents inputs.
+
+```bash
+uv run --frozen python -B -m scripts.verify_external_registration --check-only
+```
+
+### Registration model
+
+From `docs/specs/formal/external-agents`, use the [pinned TLC 2.19 jar
+and checksum](../specs/formal/task-lifecycle/README.md#run-tlc) under
+absolute `TASK_TMP="$TMPDIR"`. Set CASE to the configuration stem in the
+[model record](../specs/formal/external-agents/README.md), and RUN to a
+fresh run label. Use a persistent job for the whole matrix. No CI trigger.
+
+```bash
+/usr/bin/java -XX:+UseParallelGC -Xmx512m -cp "$TASK_TMP/tla2tools.jar" tlc2.TLC -workers 1 -fp 0 -seed 1 -metadir "$TASK_TMP/states-$RUN-$CASE" -config "$CASE.cfg" Registration
+```
+
 ## Focused thread guest seats (THR-362 slices 1–3)
 
 Participant-removal route regressions use the same synthetic ASGI/SQLite
@@ -751,6 +851,7 @@ This standalone selection starts no lifespan, listener, provider or live org;
 it does not collect the retired Python suite or skipped integration suite.
 
 ```bash
+uv run --frozen python -B -m unittest scripts.test_thread_guests.GuestMcpTests.test_registration_isolation -v
 uv run --frozen python -B -m unittest scripts.test_thread_guests -v
 ```
 

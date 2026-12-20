@@ -33,6 +33,28 @@ This fallback grants no shared-temp cleanup authority. Tools that hard-code
 `/tmp` can still escape the environment convention; the nightly report's
 `system_tmp` section provides bounded, read-only visibility.
 
+## Local project registration security (THR-362)
+
+> Use an app you trust with your local account. It may already have access to
+> HappyRanch as you. Other chats or anyone with a copy of the saved login may
+> use this identity. Removing it stops future use of this registration. It
+> cannot erase messages already shared or take away other access the app has.
+
+The machine account is the trust boundary. A shell app running as the
+founder can already ask the daemon for the founder login or read it from
+home. A scoped login limits accidental use through the helper. It cannot
+isolate other processes, stop deliberate misuse of the founder login or
+contain prompt injection in an app with local shell access. Registration
+alone shares no threads. Removal is planned for slice 2.
+
+Use a separate empty, private, unsynced project per audience. Earlier chats
+may influence later answers. The app may keep the setup prompt in chat.
+Whoever redeems it first claims the identity. The single-use code lasts ten
+minutes. The reusable login travels only in the successful redemption reply
+and scoped requests. Keep it in the private project header file. Never copy
+that file to diagnostics, exports, logs or support. Never ask for blanket
+approval. No executor permission, app settings or sandbox change is needed.
+
 ## Thread invite credentials (THR-362 slice 1)
 
 Founder-approved thread guest seats introduce the `hrinv_` invite-code class:

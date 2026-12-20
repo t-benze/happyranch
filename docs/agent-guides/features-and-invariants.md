@@ -3177,6 +3177,30 @@ Text-only promises are untracked in v1. Founder-created and dream-composed threa
 stay manual, and the founder can resume any archived thread (clearing resolution).
 See [threads and naming](contracts/threads-and-naming.md#explicit-resolution-and-automatic-archive-thr-339).
 
+## External registration pilot release note (THR-362)
+
+Production remains off. This first slice lets a trusted app on the daemon
+machine register a project through the local routes. It shares zero threads.
+It does not ship a screen, Remove, grants, messaging, listening or files.
+Existing guest seats and their setup continue independently. No conversion
+or retirement takes place.
+
+> Use an app you trust with your local account. It may already have access to
+> HappyRanch as you. Other chats or anyone with a copy of the saved login may
+> use this identity. Removing it stops future use of this registration. It
+> cannot erase messages already shared or take away other access the app has.
+
+Even without registration an app running as you can ask the daemon for
+your own login. The helper uses a narrower login. It cannot isolate apps
+on your account. A chat may retain the setup prompt and the first app to
+redeem it claims the identity. Use one empty private folder per audience.
+Avoid sync and copies. Earlier chats may influence later replies.
+
+The app must run local shell commands, reach the daemon over loopback,
+keep project files and show AGENTS.md or CLAUDE.md to new chats. Approvals
+can recur. Stop on refusal and never grant blanket permission. No interactive
+or desktop app is certified by the automated checks.
+
 ## Thread Broadcast Routing
 
 **Desktop guest seats (THR-362 slice 1).** Founder msg56 approved the spec's

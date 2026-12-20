@@ -2136,6 +2136,219 @@
         ]
       }
     },
+    "/api/v1/orgs/{slug}/external-agents": {
+      "GET": {
+        "params": [
+          [
+            "after",
+            "query"
+          ],
+          [
+            "authorization",
+            "header"
+          ],
+          [
+            "slug",
+            "path"
+          ]
+        ],
+        "responses": [
+          "200",
+          "404",
+          "409",
+          "413",
+          "415",
+          "422",
+          "503"
+        ]
+      },
+      "POST": {
+        "params": [
+          [
+            "authorization",
+            "header"
+          ],
+          [
+            "slug",
+            "path"
+          ]
+        ],
+        "responses": [
+          "200",
+          "404",
+          "409",
+          "413",
+          "415",
+          "422",
+          "503"
+        ]
+      }
+    },
+    "/api/v1/orgs/{slug}/external-agents/by-create-key/{create_key}": {
+      "GET": {
+        "params": [
+          [
+            "authorization",
+            "header"
+          ],
+          [
+            "create_key",
+            "path"
+          ],
+          [
+            "slug",
+            "path"
+          ]
+        ],
+        "responses": [
+          "200",
+          "404",
+          "409",
+          "413",
+          "415",
+          "422",
+          "503"
+        ]
+      }
+    },
+    "/api/v1/orgs/{slug}/external-agents/{agent_id}": {
+      "GET": {
+        "params": [
+          [
+            "agent_id",
+            "path"
+          ],
+          [
+            "authorization",
+            "header"
+          ],
+          [
+            "slug",
+            "path"
+          ]
+        ],
+        "responses": [
+          "200",
+          "404",
+          "409",
+          "413",
+          "415",
+          "422",
+          "503"
+        ]
+      }
+    },
+    "/api/v1/orgs/{slug}/external-agents/{agent_id}/cancel": {
+      "POST": {
+        "params": [
+          [
+            "agent_id",
+            "path"
+          ],
+          [
+            "authorization",
+            "header"
+          ],
+          [
+            "slug",
+            "path"
+          ]
+        ],
+        "responses": [
+          "200",
+          "404",
+          "409",
+          "413",
+          "415",
+          "422",
+          "503"
+        ]
+      }
+    },
+    "/api/v1/orgs/{slug}/external-agents/{agent_id}/replace-code": {
+      "POST": {
+        "params": [
+          [
+            "agent_id",
+            "path"
+          ],
+          [
+            "authorization",
+            "header"
+          ],
+          [
+            "slug",
+            "path"
+          ]
+        ],
+        "responses": [
+          "200",
+          "404",
+          "409",
+          "413",
+          "415",
+          "422",
+          "503"
+        ]
+      }
+    },
+    "/api/v1/orgs/{slug}/external/helper": {
+      "GET": {
+        "params": [
+          [
+            "slug",
+            "path"
+          ]
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/api/v1/orgs/{slug}/external/me": {
+      "GET": {
+        "params": [
+          [
+            "slug",
+            "path"
+          ]
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/api/v1/orgs/{slug}/external/me/confirm": {
+      "POST": {
+        "params": [
+          [
+            "slug",
+            "path"
+          ]
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/api/v1/orgs/{slug}/external/register": {
+      "POST": {
+        "params": [
+          [
+            "slug",
+            "path"
+          ]
+        ],
+        "responses": [
+          "200",
+          "401",
+          "422"
+        ]
+      }
+    },
     "/api/v1/orgs/{slug}/founder/addressable-name": {
       "PUT": {
         "params": [

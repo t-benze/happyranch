@@ -234,6 +234,15 @@ this convention adds no invocation directory, cleanup, host mount or remote
 access permission. See [temporary storage](../agent-executors-and-permissions.md#task-temporary-storage-thr-307-seq430)
 for browser-profile placement and Unix socket path limits.
 
+## External registration stays local (THR-362)
+
+Both connectors deny the six founder registration methods under
+`/external-agents` and the four project methods under `/external` before
+daemon bearer lookup or forwarding. The six browser methods are local only.
+The four project methods have no browser client. Neither group has a managed
+allow entry. HomeConnector checks both raw and normalized targets including
+the query and trailing slash variants. No local bridge intercept is involved.
+
 ## Thread guests remain local (THR-362 slice 1)
 
 The three POST seat routes (`/threads/{id}/guests`,

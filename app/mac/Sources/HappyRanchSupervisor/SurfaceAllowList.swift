@@ -134,6 +134,10 @@ public struct SurfaceAllowList: Sendable {
             ("POST", "/workflows/sequential/cancel-close-never-launched"),
             ("GET", "/workflows/sequential/runs/*/cancel-close-never-launched"),
             // Guest MCP and setup are loopback-only, never remote SPA routes.
+            ("GET", "/external-agents"),
+            ("POST", "/external-agents"),
+            ("GET", "/external/*"),
+            ("POST", "/external/*"),
             ("POST", "/guests/mcp"),
             ("POST", "/guests/setup/*"),
             // Original-current author staging is a native-sensitive mutation.
@@ -302,6 +306,15 @@ public struct SurfaceAllowList: Sendable {
         // Compare CLI-only secret, workflow and guest families with one-pass
         // denial normalization. Wildcards match one ID only; no extra allows.
         for candidate in [rawPath, path].map(Self.stageDenialCandidate) {
+            // The local browser and the project helper use distinct credentials.
+            // Neither route family may receive a connector's injected bearer.
+            if (candidate == "/external-agents" || candidate.hasPrefix("/external-agents/")),
+               deniedMethods.contains("\(method) /external-agents") {
+                return false
+            }
+            if candidate.hasPrefix("/external/"), deniedMethods.contains("\(method) /external/*") {
+                return false
+            }
             if method == "POST",
                ["/secrets/get", "/secrets/list", "/guests/mcp",
                 "/workflows/sequential/cancel-close-never-launched"].contains(candidate),

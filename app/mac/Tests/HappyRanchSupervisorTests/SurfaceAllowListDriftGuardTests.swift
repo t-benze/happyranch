@@ -31,6 +31,8 @@ struct SurfaceAllowListDriftGuardTests {
 
     private static let placeholderReplacements: [(String, String)] = [
         ("{slug}", "happyranch"),
+        ("{agent_id}", "EA-17"),
+        ("{create_key}", "original-request-17"),
         ("{task_id}", "TASK-123"),
         ("{agent_name}", "dev_agent"),
         ("{thread_id}", "thr-abc"),
@@ -99,6 +101,42 @@ struct SurfaceAllowListDriftGuardTests {
     private static let locallyIntercepted: Set<String> = [
         "GET /api/v1/auth/bootstrap",
     ]
+
+    private static let localRegistration: Set<String> = [
+        "GET /api/v1/orgs/{slug}/external-agents",
+        "GET /api/v1/orgs/{slug}/external-agents/{agent_id}",
+        "GET /api/v1/orgs/{slug}/external-agents/by-create-key/{create_key}",
+        "POST /api/v1/orgs/{slug}/external-agents",
+        "POST /api/v1/orgs/{slug}/external-agents/{agent_id}/replace-code",
+        "POST /api/v1/orgs/{slug}/external-agents/{agent_id}/cancel",
+    ]
+    private static let projectRegistration: Set<String> = [
+        "GET /api/v1/orgs/{slug}/external/helper",
+        "POST /api/v1/orgs/{slug}/external/register",
+        "GET /api/v1/orgs/{slug}/external/me",
+        "POST /api/v1/orgs/{slug}/external/me/confirm",
+    ]
+
+    @Test("registration classification and remote denial are independent")
+    func externalRegistration() throws {
+        let (included, excluded) = try Self.loadClassification()
+        let routes = try Self.loadOpenAPIRoutes()
+        for row in Self.localRegistration.union(Self.projectRegistration) {
+            #expect(routes.contains(row))
+            #expect(included.contains(row) == Self.localRegistration.contains(row))
+            #expect(excluded.contains(row) == Self.projectRegistration.contains(row))
+            let pair = row.split(separator: " ")
+            let concrete = Self.concretize(String(pair[1]))
+            #expect(!concrete.contains("{"))
+            for base in [concrete, DaemonPathNormalizer.stripApiPrefix(concrete)] {
+                for suffix in ["", "/", "?page=1", "/?page=1"] {
+                    let raw = base + suffix
+                    let path = DaemonPathNormalizer.stripApiPrefix(raw.hasSuffix("/") ? String(raw.dropLast()) : raw)
+                    #expect(!SurfaceAllowList.default.isAllowed(method: String(pair[0]), path: path, rawPath: raw))
+                }
+            }
+        }
+    }
 
     // MARK: - Tests
 
@@ -269,7 +307,7 @@ struct SurfaceAllowListDriftGuardTests {
         }
     }
 
-    @Test("all INCLUDED routes are ALLOWED by SurfaceAllowList.default (concrete paths, prefixed)")
+    @Test("all INCLUDED routes follow local-only or remote policy by SurfaceAllowList.default (concrete paths, prefixed)")
     func allIncludedRoutesAllowed() throws {
         let (included, _) = try Self.loadClassification()
         let policy = SurfaceAllowList.default
@@ -290,7 +328,7 @@ struct SurfaceAllowListDriftGuardTests {
             let normalizedPath = DaemonPathNormalizer.stripApiPrefix(concretePath)
 
             let allowed = policy.isAllowed(method: method, path: normalizedPath, rawPath: concretePath)
-            #expect(allowed, "\(route) (concrete: \(concretePath), normalized: \(normalizedPath)) should be ALLOWED but was DENIED")
+            #expect(allowed == !Self.localRegistration.contains(route), "Unexpected remote policy for \(route)")
             if method == "GET", ["/tasks", "/workflows/sequential/runs"].contains(normalizedPath) {
                 for form in [concretePath, normalizedPath] {
                     for query in [

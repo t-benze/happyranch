@@ -715,6 +715,55 @@ struct HomeConnectorTests {
         try assertDenied(path: "/as-founder/some-endpoint")
     }
 
+    @Test("local registration stops before pairing, credentials and forwarding")
+    func externalRegistration() throws {
+        let port = try allocatePortPair().bind
+        let sink = FakeDaemonServer()
+        try sink.start()
+        defer { sink.stop() }
+        let provider = FakeCredentialProvider(token: "synthetic")
+        let connector = HomeConnector(
+            bindHost: "127.0.0.1", bindPort: port, daemonPort: sink.port,
+            credentialProvider: provider, pairedDeviceStore: makePermissiveStub()
+        )
+        try connector.start()
+        defer { connector.stop() }
+        try requireRunning(connector, daemon: sink)
+        for (method, route) in [
+            ("GET", "/external-agents"),
+            ("GET", "/external-agents/EA-17"),
+            ("GET", "/external-agents/by-create-key/original-request-17"),
+            ("POST", "/external-agents"),
+            ("POST", "/external-agents/EA-17/replace-code"),
+            ("POST", "/external-agents/EA-17/cancel"),
+            ("GET", "/external/helper"),
+            ("POST", "/external/register"),
+            ("GET", "/external/me"),
+            ("POST", "/external/me/confirm"),
+            ("POST", "/guests/mcp"),
+        ] {
+            for base in ["/api/v1/orgs/happyranch" + route, route] {
+                for suffix in ["", "/", "?page=1", "/?page=1"] {
+                    let response = try sendHTTPRequest(connector: connector, daemon: sink,
+                        host: "127.0.0.1", port: port, path: base + suffix, method: method)
+                    #expect(response.status == 403)
+                    #expect(response.body.contains("surface not available remotely"))
+                    #expect(provider.credentialCallCount == 0)
+                    #expect(sink.receivedConnectionCount == 0)
+                    #expect(sink.receivedRequests.isEmpty)
+                }
+            }
+        }
+        for (index, suffix) in ["", "/messages"].enumerated() {
+            let response = try sendHTTPRequest(connector: connector, daemon: sink,
+                host: "127.0.0.1", port: port, path: "/api/v1/orgs/happyranch/threads/THR-17" + suffix)
+            #expect(response.status == 200)
+            #expect(provider.credentialCallCount == index + 1)
+            #expect(sink.receivedConnectionCount == index + 1)
+            #expect(sink.receivedRequests.count == index + 1)
+        }
+    }
+
     // --- Helper for deny-gate tests ---
 
     private func assertDenied(path: String, method: String = "GET") throws {

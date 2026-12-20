@@ -77,7 +77,7 @@ def test_detached_rows(tmp_path: Path) -> None:
     assert result.fetchone() is None and not result.fetchmany() and not list(result)
 
 
-@pytest.mark.parametrize("failure", ["preparation", "lineage", "text", "usage", "metered"])
+@pytest.mark.parametrize("failure", ["preparation", "lineage", "text", "usage", "metered", "registration"])
 def test_refused_read_releases_snapshot(tmp_path: Path, failure: str) -> None:
     import asyncio
     from types import SimpleNamespace
@@ -103,6 +103,15 @@ def test_refused_read_releases_snapshot(tmp_path: Path, failure: str) -> None:
                 # Cross the existing 16 MiB projection bound before the last row.
                 writer.execute("UPDATE tasks SET dispatched_from_thread_id='THR-1', "
                                "revisit_of_task_id=zeroblob(850000)")
+            elif failure == "registration":
+                writer.executemany(
+                    "INSERT INTO external_agents(agent_id,name,create_key,state,created_by,created_at) "
+                    "VALUES(?,?,?,'ended','founder','2026-01-01T00:00:00Z')",
+                    [(f"EA-{i}", "old", str(i)) for i in range(1, 4)],
+                )
+                writer.execute("INSERT INTO org_settings(section,value_json,updated_at,updated_by) "
+                               "VALUES('external_agent_counter','3','2026-01-01T00:00:00Z','daemon')")
+                writer.execute("UPDATE external_agents SET name=CAST(x'ff' AS TEXT) WHERE agent_id='EA-2'")
             elif failure == "text":
                 writer.execute("UPDATE tasks SET brief=CAST(x'ff' AS TEXT) WHERE id='TASK-3'")
             elif failure == "metered":
@@ -137,6 +146,10 @@ def test_refused_read_releases_snapshot(tmp_path: Path, failure: str) -> None:
             elif failure == "lineage":
                 with pytest.raises(TaskThreadOriginUnavailable, match="task_thread_origin_unavailable") as held:
                     db.list_tasks_by_thread("THR-1")
+            elif failure == "registration":
+                with pytest.raises(sqlite3.OperationalError, match="decode") as held:
+                    db.list_external_agents()
+                assert not db.in_transaction
             elif failure == "usage":
                 from runtime.infrastructure.thread_file_capacity import (
                     ThreadFileCapacity, UploadCode, UploadConfiguration, UploadError,
@@ -173,6 +186,9 @@ def test_refused_read_releases_snapshot(tmp_path: Path, failure: str) -> None:
 
             def borrow() -> tuple:
                 brief = db.execute("SELECT brief FROM tasks WHERE id='TASK-1'").fetchone()[0]
+                if failure == "registration":
+                    db.start_external_agent("new", "Next")
+                    assert db.external_agent_by_key("new")["name"] == "Next"
                 return brief, list_tokens(org.slug, org)
 
             assert pool.submit(borrow).result(timeout=5) == ("new", {"rows": []})

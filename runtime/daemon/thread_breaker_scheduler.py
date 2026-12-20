@@ -99,6 +99,7 @@ async def drain_task_discussions(org: OrgState, after: str) -> str:
 
 async def thread_breaker_scheduler_loop(state, *, interval_seconds: float = 5.0) -> None:
     cursors: dict[str, str] = {}
+    registration_cursors: dict[str, int] = {}
     while True:
         for org in list(state.orgs_snapshot().values()):
             try:
@@ -113,6 +114,15 @@ async def thread_breaker_scheduler_loop(state, *, interval_seconds: float = 5.0)
                                                kind="system", preview="guest ended")
             except Exception:
                 logger.exception("thread guest expiry sweep failed for org %s", org.slug)
+            try:
+                with org._runner_lifetime() as admitted:
+                    if admitted:
+                        async with org.db_lock:
+                            registration_cursors[org.slug] = await joined_thread(
+                                org.db.sweep_external_agents, registration_cursors.get(org.slug, 0),
+                            )
+            except Exception:
+                logger.exception("external registration sweep failed for org %s", org.slug)
             try:
                 # Existing native publishers retain generation, dedup, Pause and
                 # original-owner eligibility. Unlock grants no new authority.

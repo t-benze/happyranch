@@ -151,11 +151,11 @@ def _closed(code: str, status: int, message: str | None = None) -> JSONResponse:
                         status_code=status, headers={'Cache-Control': 'no-store'})
 
 
-def _boundary(handler, *, authoring: bool = False, setup_read: bool = False):
+def _boundary(handler, *, owns_media: bool = False, authoring: bool = False, setup_read: bool = False):
     async def guarded(request):
         with command_scope():
             try:
-                if not authoring and request.headers.get('content-type', '').startswith('multipart/form-data'):
+                if not authoring and not owns_media and request.headers.get('content-type', '').startswith('multipart/form-data'):
                     parser = MemoryMultipartParser(request.headers, request.stream(), max_files=5)
                     request._form = await parser.parse()
                 return await handler(request)
@@ -206,6 +206,8 @@ def install_content_boundaries(app) -> None:
             if 'guests' not in route.tags and route.name not in _UPLOAD_OPERATIONS:
                 route.app = request_response(_boundary(
                     route.get_route_handler(), authoring='workflow-authoring' in route.tags,
+                    # Registration rejects multipart before reading any bytes.
+                    owns_media=bool({'external', 'external-agents'}.intersection(route.tags)),
                     setup_read=route.name in {
                         'setup_definition', 'setup_settings', 'setup_definitions',
                         'preview_task_discussion', 'commit_task_discussion', 'task_discussion_receipt',

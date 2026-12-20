@@ -185,6 +185,61 @@ JSON, multipart, shared attachments and file commits. These protections cannot
 prevent retyping, copy-paste without source metadata or same-UID filesystem
 access. Threads without a manual link keep their usual invite and forward rules.
 
+## Registered external agents (THR-362)
+
+Fresh and existing databases install the five tables and eleven indexes in
+[section 4.1](../../specs/2026-12-15-registered-external-agents.md#41-new-tables-nothing-altered)
+on open. The registration key survives an ending. An integer deadline remains
+unique per agent and thread even after the grant ends. The grant, post, upload
+and closed operation tables are reserved for later slices. Registration alone
+shares no threads and consumes no guest seat. The guest schema, counters and
+app checks remain independent.
+
+The registration writer in `db/external_agents.py` allocates `EA-n` from
+`org_settings.external_agent_counter`. It checks the permanent create key
+before the trimmed, case-folded name. A replay returns the original identity
+without another setup code. Replace and Cancel compare the pending revision
+and original deadline after acquiring the SQLite writer. Replacement alone
+advances the revision and gives the new code ten minutes. Redemption consumes
+the setup hash and sets a login hash. Only confirmation marks the identity
+registered. A claimed identity keeps the setup deadline until confirmation.
+Only the issuing call receives a credential. The daemon stores SHA-256 hashes.
+
+Each transition and its audit row commit together. The audit scope is
+`external_agents:EA-n`. Claim and confirmation use actor `external:EA-n`.
+This actor stays outside the agent namespace. The permanent label retains
+the original name and ID after ending. A cancellation or lapse clears both
+hashes. Targeted reads and writes account for expiry even before the next
+five-second maintenance tick. One registration sweep per org examines at
+most 512 rows and ends at most 32 setups, continuing from the last examined
+row on the next tick. A failed batch preserves its prior cursor. Restart
+scans from the beginning. Delayed physical cleanup cannot extend access.
+
+The founder list reads at most 128 identities per page in insertion order
+plus one lookahead. A create checks up to 4096 non-null hashes per index
+plus one lookahead to cover live names without scanning ended history.
+Overflow refuses creation with `try_again` and preserves the key. This
+limit can require reducing active setups before another create succeeds.
+Registration waits up to one second for the shared lock, uses the existing
+SQLite busy timeout and checks a seven-second elapsed budget before commit.
+These are cooperative limits, with no wall-time guarantee for commit or I/O.
+
+The project router admits loopback peers and a single local Host with
+the bound port. Requests with Origin, Cookie, API key or proxy credentials
+fail. Helper and register require absent Authorization. Only me and confirm
+accept the scoped login. GET has no body. Register accepts JSON with `code`
+and confirm takes an empty JSON object. No preflight, CORS or shared bearer
+fallback. Responses include no-store and `X-HR-Min-Version`. An invalid,
+used or lapsed code gets the same plain refusal after one second outside
+locks. A warning contains no input and there is no refusal audit or lockout.
+
+Setup requests allow at most 4096 body bytes and 8192 ASGI request frames
+within five seconds before org capture. GET rejects any bytes. The org
+coroutine lock has a two-second acquisition budget. The native transaction
+runs off-loop and cancellation joins it before releasing ownership. None
+of these limits bounds an underlying filesystem stall. A future invite
+must also respect task-linked history and result audience rules (THR-441).
+
 ## Guest seats (THR-362, slice 1)
 
 Founder-approved decisions 1–16 (msg56) add `thread_guests`, installed on fresh
