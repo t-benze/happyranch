@@ -4685,6 +4685,22 @@ attestation keeps its already-quiescent fallback predicate. See the
 
 ### Cleanup status in Health (#1944 C12)
 
+If discovery cannot verify the inventory, new tasks and replies across all
+orgs stay queued even when the daemon can serve Health. Check the local WARNING
+for the selected directory and verified mode when available. Warnings use the
+daemon's secret masking and appear once on entry or a material change, including
+a changed mode. The optional `discovery_reason` is the last substantiated
+problem during rechecks, including busy or stopped observations.
+
+For `home_mode`, first confirm the selected daemon home and service ownership,
+then remove group and other write on that directory alone. Existing 0755 homes
+are supported. For `spool_mode`, verify the owned cleanup directory requires
+0700. Ask an administrator to resolve a different owner or unsafe path. Check
+storage and access if verification fails. Preserve unknown, invalid, foreign
+and pending records for investigation. Avoid recursive permission changes.
+Running recovery rechecks automatically. No restart is required for a mode
+correction and unrelated holds may remain.
+
 The existing metrics/public-health `host_sessions.residue.cleanup_recovery`
 projection reports the real recovery task, full outstanding/cause counts, fixed
 reason, and known last/next check times. The Health notice refreshes on its normal

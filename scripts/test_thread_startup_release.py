@@ -1858,6 +1858,55 @@ with patch.object(DaemonState, "from_runtime", side_effect=build), patch.object(
 class HostCleanupProjectionTests(unittest.TestCase):
     """C12: shipping ASGI composers + real coordinator, synthetic native I/O."""
 
+    def test_discovery_routes(self) -> None:
+        import asyncio
+        from runtime.platform.session_backend import CapabilityReport
+
+        async def run():
+            with HostCleanupObservationTests().native() as native, tempfile.TemporaryDirectory() as scratch, patch(
+                "runtime.platform.backend_factory.select_session_backend", return_value=native.backend
+            ), patch.object(native.backend, "probe", return_value=CapabilityReport(native.backend.name, "0.1")):
+                async with fixture(Path(scratch)/"org") as (org, client):
+                    recovery = client._transport.app.state.daemon.host_cleanup_recovery
+                    recovery.store.home.chmod(0o775)
+                    recovery.turn()
+                    recovery.start()
+
+                    async def read(state, busy=False):
+                        from contextlib import closing
+                        from runtime.daemon.metrics_store import MetricsStore
+                        for route in ("metrics", "health"):
+                            response = await client.get("/api/v1/"+route, headers={"Authorization": ""} if route=="health" else {})
+                            self.assertEqual(response.status_code, 200)
+                            view = response.json()["host_sessions"]["residue"]["cleanup_recovery"]
+                            self.assertEqual(view.get("discovery_reason"), "home_mode")
+                            self.assertEqual(view["state"], state)
+                            self.assertEqual(set(view), {"state", "reason", "outstanding_count", "cause_count",
+                                "last_checked_at", "next_check_at", "host_cause", "discovery_reason"})
+                            self.assertNotIn(str(recovery.store.home), json.dumps(view))
+                            if route == "metrics":
+                                with closing(MetricsStore(None)) as store:
+                                    store.append_snapshot("2026-01-01T00:00:00Z", response.json())
+                                    row, = store.query()
+                                    persisted = json.loads(row["snapshot_json"])["host_sessions"]["residue"]
+                                    self.assertEqual(persisted["cleanup_recovery"], view)
+                                    self.assertNotIn("scope_blocks", persisted)
+                                    history = store.history("2026-01-01T00:00:00Z", "2026-01-01T00:01:00Z", 1)
+                                    self.assertNotIn("discovery_reason", json.dumps(history))
+                                    self.assertNotIn(str(recovery.store.home), json.dumps(history))
+                            if busy:
+                                self.assertIsNone(view["cause_count"])
+                            self.assertIsNone(view["next_check_at"])
+
+                    try:
+                        with recovery._io:
+                            await asyncio.wait_for(read("checking", True), 3)
+                        await read("checking")
+                    finally:
+                        await recovery.close()
+                    await read("unavailable")
+        asyncio.run(run())
+
     def test_coordinator_routes_and_privacy(self) -> None:
         import asyncio
         from runtime.infrastructure.host_cleanup_store import CleanupOwner
@@ -2660,6 +2709,316 @@ class HostCleanupServiceTests(unittest.TestCase):
                 service.recovery.turn()
                 self.assertEqual(store.read(original.record_id).original_observation, original.original_observation)
                 self.assertFalse(service.supervisor._residue.evaluate().admit)
+
+    def test_discovery_episodes(self) -> None:
+        from runtime.orchestrator.host_supervisor import AdmissionRequest
+        with HostCleanupObservationTests().native() as native, self.service(native) as service, patch(
+            "runtime.daemon.host_cleanup_recovery.logger.warning"
+        ) as warn:
+            supervisor, recovery = service.supervisor, service.recovery
+            for mode, delta in ((0o775, 1), (0o777, 1), (0o755, 0), (0o775, 1), (0o755, 0)):
+                native.root.chmod(mode)
+                before = warn.call_count
+                for _ in range(101):
+                    recovery.turn()
+                    for org in ("a", "b"):
+                        for kind in ("task", "thread_reply"):
+                            request = AdmissionRequest(org, kind, "queued", "test", agent_id="worker")
+                            self.assertEqual(supervisor._residue.evaluate(request).admit, mode == 0o755)
+                    view = supervisor.health_snapshot()["residue"]["cleanup_recovery"]
+                    self.assertEqual(view.get("discovery_reason"), "home_mode" if delta else None)
+                    self.assertEqual(warn.call_count - before, delta)
+                spool = native.root/"host-cleanup"
+                if before == 0:
+                    self.assertFalse(spool.exists())
+                if not delta:
+                    self.assertEqual(spool.stat().st_mode & 0o7777, 0o700)
+
+    def test_discovery_exhaustion(self) -> None:
+        for fault in ("home", "spool", "epoch", "signature", "replace_home", "replace_spool", "uid", "stat"):
+            with self.subTest(fault=fault), HostCleanupObservationTests().native() as native, self.service(native) as service:
+                recovery = service.recovery
+                original = recovery.store.discover
+                home, spool = native.root, native.root/"host-cleanup"
+
+                def mutate():
+                    cursor = original()
+                    page = next(cursor)
+                    self.assertTrue(page.complete)
+                    yield page
+                    if fault == "home":
+                        home.chmod(0o775)
+                    elif fault == "spool":
+                        spool.chmod(0o755)
+                    elif fault == "epoch":
+                        recovery.store._inventory_generation += 1
+                    elif fault == "signature":
+                        (spool/"unseen").touch()
+                    elif fault.startswith("replace"):
+                        path = home if fault == "replace_home" else spool
+                        old = path.with_name(path.name + "-saved")
+                        path.rename(old)
+                        try:
+                            path.mkdir(mode=0o700)
+                            return (yield from cursor)
+                        finally:
+                            path.rmdir()
+                            old.rename(path)
+                    elif fault == "uid":
+                        with patch("os.getuid", return_value=-1):
+                            return (yield from cursor)
+                    else:
+                        with patch("os.stat", side_effect=PermissionError):
+                            return (yield from cursor)
+                    return (yield from cursor)
+
+                with patch.object(recovery.store, "discover", mutate):
+                    recovery.turn()
+                self.assertFalse(recovery.accountant.evaluate().admit)
+                self.assertFalse(recovery._inventory_complete)
+                if fault == "signature":
+                    (spool/"unseen").rename(home/"preserved")
+                home.chmod(0o755)
+                spool.chmod(0o700)
+                recovery.turn()
+                self.assertTrue(recovery.accountant.evaluate().admit)
+
+    def test_discovery_order(self) -> None:
+        import os
+        from itertools import pairwise
+        scan = os.scandir
+        reasons = ("foreign_record", "invalid_record", "unknown_entry", "read_unavailable", "persistent_pending")
+        for stronger, weaker in pairwise(reasons):
+            for reverse in (False, True):
+                for split in (False, True):
+                    with self.subTest(pair=(stronger, weaker), reverse=reverse, split=split), \
+                            HostCleanupObservationTests().native(terminal_at=10000) as native, self.service(native) as service:
+                        recovery = service.recovery
+                        record = self.record(native)
+                        spool = native.root/"host-cleanup"
+                        good = spool/(record.record_id+".json")
+                        recovery._due[record.record_id] = 1000
+                        names = {}
+                        for i, reason in enumerate((stronger, weaker)):
+                            key = f"{i:032x}"
+                            path = spool/(key+".json")
+                            item = record.model_copy(update={"record_id":key})
+                            if reason == "persistent_pending":
+                                path = spool/("."+path.name+".pending")
+                            elif reason == "foreign_record":
+                                item = item.model_copy(update={"owner":item.owner.model_copy(update={"runtime":"/elsewhere"})})
+                            elif reason == "unknown_entry":
+                                path = spool/"unknown"
+                            path.write_bytes(b'{"a":0,"a":1}' if reason == "invalid_record" else item.to_bytes())
+                            path.chmod(0o600)
+                            names[reason] = path.name
+                            recovery._due[key] = 1000
+                        order = list(names.values())[::(-1 if reverse else 1)]
+                        if split:
+                            for number in range(2, 65):
+                                filler = record.model_copy(update={"record_id": f"{number:032x}"})
+                                path = spool/(filler.record_id+".json")
+                                path.write_bytes(filler.to_bytes())
+                                path.chmod(0o600)
+                                recovery._due[filler.record_id] = 1000
+                                order.insert(1, path.name)
+                        order.append(good.name)
+                        read = recovery.store._read_at
+
+                        def controlled(directory, name):
+                            if name == names.get("read_unavailable"):
+                                raise PermissionError("raw-private")
+                            return read(directory, name)
+
+                        @contextmanager
+                        def listing(directory):
+                            with scan(directory) as entries:
+                                by_name = {e.name:e for e in entries}
+                            yield (by_name[key] for key in order)
+
+                        def reason():
+                            return service.supervisor.health_snapshot()["residue"]["cleanup_recovery"].get("discovery_reason")
+
+                        with patch("os.scandir", listing), patch.object(recovery.store, "_read_at", controlled), patch(
+                            "runtime.daemon.host_cleanup_recovery.logger.warning"
+                        ) as warn:
+                            if "persistent_pending" in names:
+                                both = order
+                                order = [names[weaker]]
+                                recovery.turn()
+                                recovery.turn()
+                                order = both
+                                service.clock[0] = 60
+                            recovery.turn()
+                            self.assertEqual(reason(), weaker if split and reverse else stronger)
+                            for _ in range(5 if split else 3):
+                                recovery.turn()
+                                self.assertFalse(recovery.accountant.evaluate().admit)
+                            self.assertEqual(reason(), stronger)
+                            self.assertEqual(warn.call_count, 1 + int(split and reverse))
+                            self.assertIn(record.record_id, recovery._records)
+                            order.remove(names[stronger])
+                            for _ in range(6):
+                                recovery.turn()
+                                self.assertFalse(recovery.accountant.evaluate().admit)
+                            self.assertEqual(reason(), weaker)
+                            self.assertEqual(warn.call_count, 2 + int(split and reverse))
+                            self.assertTrue(all((spool/name).exists() for name in names.values()))
+
+    def test_discovery_pending_age(self) -> None:
+        for threshold in (60, 60.001, 95):
+            with self.subTest(threshold=threshold), HostCleanupObservationTests().native(terminal_at=10000) as native, \
+                    self.service(native) as service, patch("runtime.daemon.host_cleanup_recovery.logger.warning") as warn:
+                recovery = service.recovery
+                record = self.record(native)
+                name = native.root/"host-cleanup"/("."+record.record_id+".json.pending")
+                name.write_bytes(record.model_copy(update={"generation":4}).to_bytes())
+                name.chmod(0o600)
+                recovery._due[record.record_id] = 1000
+                with patch.object(recovery, "_inspect") as inspect_target:
+                    recovery.turn()
+                    recovery.turn()
+                    # Replace with identical bytes on a distinct inode just
+                    # before the threshold. The old age cannot transfer.
+                    replacement = native.root/"replacement"
+                    replacement.write_bytes(name.read_bytes())
+                    replacement.chmod(0o600)
+                    replacement.replace(name)
+                    for age in (0, 1, 30, 59.999, threshold, 120):
+                        service.clock[0] = 59 + age
+                        recovery.turn()
+                        recovery.turn()
+                        self.assertFalse(recovery.accountant.evaluate().admit)
+                        view = service.supervisor.health_snapshot()["residue"]["cleanup_recovery"]
+                        self.assertEqual(view.get("discovery_reason"), "persistent_pending" if age >= threshold else None)
+                        self.assertEqual(warn.call_count, int(age >= threshold))
+                    inspect_target.assert_not_called()
+
+    def test_discovery_masking(self) -> None:
+        import io
+        import logging
+        from runtime.daemon.host_cleanup_recovery import logger
+        from runtime.org_secrets import output
+        with HostCleanupObservationTests().native() as native, self.service(native) as service, patch.object(
+            logging.Handler, "format", logging.Handler.format
+        ), patch.object(output, "_ORG_ROOTS", lambda: (native.root,)), patch.object(
+            output, "_PUBLISHED", {native.root:output.Snapshot(1, "available", (b"synthetic-canary",))}
+        ):
+            output.install_closed_secret_logging()
+            home = native.root/'synthetic-canary\r\n\x1b\u202e"$(cmd)'
+            for _ in range(8):
+                home /= "测"*70
+            home.mkdir(parents=True)
+            home.chmod(0o775)
+            service.recovery.store.home = home
+            stream = io.StringIO()
+            handler = logging.StreamHandler(stream)
+            handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s %(message)s"))
+            logger.addHandler(handler)
+            try:
+                service.recovery.turn()
+                self.assertEqual(len(stream.getvalue().splitlines()), 1)
+                line, = stream.getvalue().splitlines()
+                message = line.split(f" WARNING {logger.name} ")[1]
+                self.assertLessEqual(len(message.encode()), 1024)
+                for value in (output.MARKER, "0775", "tasks", "replies", "all orgs", "group", "other"):
+                    self.assertIn(value, message)
+                for value in ("synthetic-canary", "\x1b", "\u202e", "$(cmd)"):
+                    self.assertNotIn(value, message)
+                with patch.object(output, "_PUBLISHED", {}):
+                    home.chmod(0o777)
+                    service.recovery.turn()
+                    self.assertEqual(stream.getvalue().splitlines()[1], "org_secret_diagnostic_unavailable")
+            finally:
+                logger.removeHandler(handler)
+
+    def test_discovery_pages(self) -> None:
+        from runtime.infrastructure.host_cleanup_store import HostCleanupStore
+        with HostCleanupObservationTests().native(terminal_at=10000) as native:
+            store = HostCleanupStore(native.root, native.root)
+            spool = native.root/"host-cleanup"
+            with patch("runtime.infrastructure.host_cleanup_store.time.monotonic", return_value=0):
+                self.assertEqual([len(p.records) for p in store.discover()], [0])
+                record = self.record(native)
+                for n in range(1, 130):
+                    if n > 1:
+                        item = record.model_copy(update={"record_id":f"{n:032x}"})
+                        path = spool/(item.record_id+".json")
+                        path.write_bytes(item.to_bytes())
+                        path.chmod(0o600)
+                    if n in (1, 63, 64, 65, 128, 129):
+                        pages = list(store.discover())
+                        self.assertEqual([len(p.records) for p in pages], [64]*(n//64)+[n%64])
+                        self.assertTrue(pages[-1].complete)
+            for elapsed, expected in ((0.09999, 64), (0.1, 1), (0.10001, 1)):
+                with patch("runtime.infrastructure.host_cleanup_store.time.monotonic", side_effect=[0]+[elapsed]*200):
+                    self.assertEqual(len(list(store.discover())[0].records), expected)
+            for length in (32767, 32768, 32769):
+                data = item.to_bytes().ljust(length)
+                path.write_bytes(data)
+                pages = list(store.discover())
+                self.assertEqual(pages[-1].complete, length <= 32768)
+                self.assertEqual(sum(len(p.records) for p in pages), 128+int(length <= 32768))
+
+        # Reach the actual serialized limit, independently of input whitespace.
+        from runtime.platform.session_backend import CleanupIdentity
+        with HostCleanupObservationTests().native(terminal_at=10000) as native:
+            store = HostCleanupStore(native.root, native.root)
+            record = self.record(native)
+            spool = native.root/"host-cleanup"
+            remembered = []
+            for pid in range(1, 1025):
+                identity = CleanupIdentity(pid=pid, start_identity="a")
+                candidate = record.model_copy(update={"remembered_processes": (*remembered, identity)})
+                room = 32768 - len(candidate.to_bytes())
+                remembered.append(identity.model_copy(update={"start_identity": "a"*min(128, room+1)}))
+                if room < 128:
+                    break
+            full = record.model_copy(update={"remembered_processes": tuple(remembered)})
+            for i in range(64):
+                key = record.record_id if not i else f"{i:032x}"
+                path = spool/(key+".json")
+                data = full.model_copy(update={"record_id": key}).to_bytes()
+                self.assertEqual(len(data), 32768)
+                path.write_bytes(data)
+                path.chmod(0o600)
+            with patch("runtime.infrastructure.host_cleanup_store.time.monotonic", return_value=0):
+                first, last = store.discover()
+            self.assertEqual(sum(len(r.to_bytes()) for r in first.records[:63]), 2064384)
+            self.assertEqual(sum(len(r.to_bytes()) for r in first.records), 2097152)
+            self.assertFalse(first.complete)
+            self.assertTrue(last.complete)
+            self.assertEqual(last.records, ())
+
+    def test_discovery_directories(self) -> None:
+        import os
+        with HostCleanupObservationTests().native() as native, self.service(native) as service:
+            recovery = service.recovery
+            recovery.turn()
+            spool = native.root/"host-cleanup"
+            def check(expected):
+                recovery.turn()
+                view = service.supervisor.health_snapshot()["residue"]["cleanup_recovery"]
+                self.assertEqual(view.get("discovery_reason"), expected)
+                self.assertEqual(recovery.accountant.evaluate().admit, expected is None)
+            native.root.chmod(0o775)
+            with patch("os.getuid", return_value=-1):
+                check("home_owner")
+            check("home_mode")
+            native.root.chmod(0o755)
+            spool.chmod(0o755)
+            with patch("os.getuid", side_effect=[os.getuid(), -1]):
+                check("spool_owner")
+            check("spool_mode")
+            spool.chmod(0o700)
+            check(None)
+            with patch("os.scandir", side_effect=PermissionError("private")):
+                check("directory_unavailable")
+            check(None)
+            saved = native.root/"saved"
+            spool.rename(saved)
+            spool.symlink_to(saved)
+            check("directory_unsafe")
 
     def test_inventory_past_64_and_corrupt_tail_remains_blocked(self) -> None:
         import os
@@ -4262,6 +4621,46 @@ class TaskCleanupRecoveryTests(unittest.TestCase):
         for changed in ("preparation","scheduled","provider","fingerprint","provenance","phase"):
             with self.subTest(changed=changed), tempfile.TemporaryDirectory() as scratch:
                 asyncio.run(run(Path(scratch),changed))
+
+    def test_discovery_race(self) -> None:
+        import asyncio
+        async def run(root, tokenless):
+            async with self.scenario(root) as c:
+                recovery, accountant = c.recovery, c.recovery.accountant
+                if tokenless:
+                    recovery._due[c.record.record_id] = 10
+                    recovery.turn()
+                    self.assertIsNone(accountant.cause_snapshot("cleanup_discovery"))
+                    c.native.clock[0] += 61
+                original = recovery.store.discover
+
+                def race():
+                    stable = yield from original()
+                    newer = accountant.note_measurement_failure("cleanup_discovery", cause_id="cleanup_discovery")
+                    if tokenless == "raised_then_cleared":
+                        self.assertTrue(accountant.handle_successful_reprobe(
+                            cause_id="cleanup_discovery", generation=newer).accepted)
+                    return stable
+
+                with patch.object(recovery.store, "discover", race):
+                    recovery.turn()
+                self.assertEqual(accountant.cause_snapshot("cleanup_discovery") is None,
+                                 tokenless == "raised_then_cleared")
+                self.assertFalse(recovery._inventory_complete)
+                self.assertTrue(c.path.exists())
+                self.assertEqual(self.facts(c), [])
+                self.assertEqual(c.db.get_task("TASK-stranded").status.value, "in_progress")
+                recovery.turn()
+                self.assertIsNone(accountant.cause_snapshot("cleanup_discovery"))
+                self.assertFalse(accountant.evaluate().admit)
+                self.drive(c)
+                self.assertFalse(c.path.exists())
+                self.assertEqual(c.db.get_task("TASK-stranded").status.value, "failed")
+                self.assertEqual(len(self.facts(c)), 1)
+                self.assertTrue(accountant.evaluate().admit)
+        for tokenless in (False, True, "raised_then_cleared"):
+            with self.subTest(tokenless=tokenless), tempfile.TemporaryDirectory() as scratch:
+                asyncio.run(run(Path(scratch), tokenless))
 
     def test_task_record_retires_and_hands_failure_to_parent_without_settling_jobs(self) -> None:
         import asyncio

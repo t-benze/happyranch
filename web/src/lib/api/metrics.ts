@@ -164,6 +164,10 @@ export interface HostCleanupRecovery {
   next_check_at: string | null;
   reason: 'clear' | 'checking' | 'survivors_present' | 'evidence_pending' | 'unrelated_block' | 'coordinator_unavailable';
   host_cause: 'inotify_watch_pressure' | null;
+  /** Last verified problem while rechecking. Omitted on older daemons. */
+  discovery_reason?: 'home_owner' | 'home_mode' | 'spool_owner' | 'spool_mode'
+    | 'directory_unsafe' | 'directory_unavailable' | 'foreign_record' | 'invalid_record'
+    | 'unknown_entry' | 'read_unavailable' | 'persistent_pending';
 }
 
 export interface AdmissionScopeBlocks {

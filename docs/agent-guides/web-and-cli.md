@@ -7286,7 +7286,9 @@ Observed inotify watch pressure adds plain-language file-watch-capacity context.
 No manual recovery action, route, new request or dependency is introduced.
 
 The public mirror shares fixed state/reason/count/time/cause fields and exposes
-no org/unit/PID/secret/raw-error detail. Null counts/times mean an unavailable
+no org/unit/PID/secret/raw-error detail. Optional `discovery_reason` reports
+the last substantiated inventory problem independently of `host_cause`. It
+may remain while busy or stopped. Absence alone makes no admission claim. Null counts/times mean an unavailable
 observation. See the [host notice contract](../specs/2026-08-24-host-resource-concurrency.md#cleanup-recovery-notice-1944-c12)
 for coordinator truth and read-only detector limits. Existing browser evidence
 `web/scripts/w4a-browser-evidence.mjs --slice host-cleanup` covers every variant in

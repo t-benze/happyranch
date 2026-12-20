@@ -451,6 +451,29 @@ still get turns. Valid interrupted publications require fresh matching native
 absence before expected-generation reconciliation. No presentation cap truncates
 the outstanding inventory. Own concurrent publications invalidate a scan pass.
 
+Discovery retains a host hold because an untrusted listing can conceal owners in
+any org. Each page counts every slot, including aliases and invalid entries.
+Recheck the pinned home and spool descriptors and their no-follow names for
+identity, ownership and mode through normal iterator exit. Verify spool signature
+and publication epoch again after the final yield. An apparent complete page
+alone cannot release admission. Install all record causes first. Only accepted
+compare-clear of the generation observed at scan start permits task publication
+on that pass, subject to all existing coverage and closure requirements. Other
+holds can still block admission. A later clean pass can also establish inventory
+coverage when the discovery token stayed absent throughout, checked against the
+last discovery raise. A stale comparison establishes no such proof.
+
+Directory checks precede entry diagnoses, home before spool and owner before
+mode. Among entries prefer foreign, invalid, unknown, unreadable, then persistent
+pending. Promote stronger evidence on its page. Only stable enumeration through
+normal exit can exclude a stronger entry diagnosis and replace it with a weaker
+one. This need not be a clean inventory. Ordinary pagination and churn alone
+produce no alert. A valid pending publication qualifies on a fresh sighting in
+a different scan at least 60 monotonic seconds after first sight of the same
+file signature and exact record. Alias, cache and retry selection cannot age it
+independently. Replacement, proven disappearance or reconciliation resets that
+age without releasing any unresolved custody. No timer schedules extra work.
+
 One native observation is in flight. Records are immediately due on startup,
 regardless of persisted monotonic timestamps. Retries continue indefinitely at
 1,2,5,10,30,60,60… seconds, including observation/publication failures. Live,
@@ -717,6 +740,15 @@ publications and unresolved live records, deduplicated by record; they are not
 limited by the 64-receipt window. A nonblocking coordinator I/O read yields null
 counts/times while a check is in flight. No descriptor, org/unit/process identity,
 raw exception or arbitrary cause text is included in this projection.
+
+Optional `discovery_reason` identifies the last substantiated discovery problem
+while rechecking. Its closed values are `home_owner`, `home_mode`, `spool_owner`,
+`spool_mode`, `directory_unsafe`, `directory_unavailable`, `foreign_record`,
+`invalid_record`, `unknown_entry`, `read_unavailable` and `persistent_pending`.
+It survives busy or stopped observations without overriding publication,
+survivors, pressure or availability. Omit it on verified success or without a
+known problem. Compact aggregate snapshots can retain it. Scalar history gains
+no field. Neither the code nor any local warning participates in admission.
 
 A live, scheduled recovery task is required to claim checking/retrying or evidence
 publication. A closed, stopped, failed or absent task projects `unavailable`,

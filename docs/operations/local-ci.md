@@ -1413,6 +1413,12 @@ Armed-generation file-fsync and post-replace directory-fsync keepers exercise bo
 uncertain durable outcomes. Ordinary retries settle only with genuine no-launch
 acknowledgement and new native absence; unreadable queries and failed abandon
 keep the global block, including after reconstruction.
+
+For #1981 the service selection also exercises repeated unsafe-home turns,
+ordered inventory faults, pending age, page bounds and final descriptor trust.
+It checks masked warnings at the service boundary. The projection selection
+covers public, authenticated and stored observations via the standalone fixtures.
+Task recovery injects discovery generation races before prior-boot publication.
 An event-controlled real cancel/finalizer race holds receipt publication (including
 publisher failure) and observes no early producer/control/lease retirement.
 Shipping app lifespan holds native recovery I/O while the real org DB remains

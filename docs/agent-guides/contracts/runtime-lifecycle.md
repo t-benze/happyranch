@@ -76,6 +76,16 @@ retaining global uncertainty until a complete stable inventory; corrupt entries
 do not hide later valid records. Live/unreadable/changed-generation targets retain
 the daemon-wide block. Exact observation grants no authority to signal a replacement.
 
+Discovery checks the owned daemon home (no group or other write) and private
+0700 spool at open and normal exit. A changed name, identity, trust, spool
+signature or publication epoch prevents proof. Register record obligations
+before comparing the discovery generation. A failed comparison cannot authorize
+task publication. Subsequent stable passes with continuous token absence can
+progress. The [host recovery protocol](../../specs/2026-08-24-host-resource-concurrency.md)
+defines pending age and diagnostic precedence. Warnings and Health cannot
+clear a cause. Correcting the selected directory permits automatic revalidation
+without restarting the daemon.
+
 The record monotonically remembers every authenticated original/survivor
 `(pid,start_identity)` within the existing process-check budget, including members
 first seen on a later retry. Each retry checks those identities even outside the

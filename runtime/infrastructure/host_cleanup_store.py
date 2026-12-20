@@ -7,6 +7,8 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from dataclasses import dataclass
+from enum import IntEnum
+import errno
 import json
 import os
 from pathlib import Path
@@ -14,7 +16,7 @@ import re
 import stat
 import threading
 import time
-from typing import Iterator, Literal
+from typing import Generator, Iterator, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -28,10 +30,39 @@ class HostCleanupError(RuntimeError):
     """Missing, conflicting, unreadable or uncertain storage is never empty."""
 
 
+class DiscoveryReason(IntEnum):
+    """Entry priority within a scan. Directory trust gates every entry."""
+    PERSISTENT_PENDING = 1
+    READ_UNAVAILABLE = 2
+    UNKNOWN_ENTRY = 3
+    INVALID_RECORD = 4
+    FOREIGN_RECORD = 5
+    DIRECTORY_UNAVAILABLE = 6
+    DIRECTORY_UNSAFE = 7
+    SPOOL_MODE = 8
+    SPOOL_OWNER = 9
+    HOME_MODE = 10
+    HOME_OWNER = 11
+
+
+class DirectoryFailure(HostCleanupError):
+    def __init__(self, reason: DiscoveryReason, *, home: bool = False, mode: int | None = None):
+        super().__init__(reason.name)
+        self.reason, self.home, self.mode = reason, home, mode
+
+
+class ForeignRecord(HostCleanupError):
+    pass
+
+
+class UnreadableRecord(HostCleanupError):
+    pass
+
+
 class HostCleanupPending(HostCleanupError):
-    def __init__(self, record: HostCleanupRecord) -> None:
+    def __init__(self, record: HostCleanupRecord, signature: tuple[int, ...]) -> None:
         super().__init__("pending cleanup publication")
-        self.record = record
+        self.record, self.signature = record, signature
 
 
 class CleanupOwner(BaseModel):
@@ -141,7 +172,7 @@ class HostCleanupRecord(BaseModel):
                 raise ValueError("cleanup record exceeds byte budget")
             json.loads(data, object_pairs_hook=pairs)
             return cls.model_validate_json(data)
-        except (ValueError, UnicodeError) as exc:
+        except (ValueError, UnicodeError, RecursionError) as exc:
             raise HostCleanupError("invalid cleanup record") from exc
 
 
@@ -156,6 +187,8 @@ class CleanupInventoryPage:
     complete: bool
     unavailable: bool = False
     pending: tuple[HostCleanupRecord, ...] = ()
+    pending_signatures: tuple[tuple[int, ...], ...] = ()
+    problem: DiscoveryReason | None = None
 
 
 class HostCleanupStore:
@@ -167,40 +200,63 @@ class HostCleanupStore:
         self._lock = threading.Lock()
         self._inventory_generation = 0
 
-    def discover(self) -> Iterator[CleanupInventoryPage]:
-        """Advance at most 64 entries/2MiB/100ms per yield, never a UI deque.
+    def discover(self) -> Generator[CleanupInventoryPage, None, bool]:
+        """Return stable coverage only on normal descriptor-validated exhaustion.
 
-        A stable complete pass is required. Concurrent own publications force a
-        new pass; foreign directory mutations are checked at completion too.
-        Unknown and pending entries fail closed rather than vanishing.
+        A stable scan may still contain invalid entries. It can exclude an
+        earlier diagnosis but only a clean complete page can lead to clearance.
         """
         with self._directory() as directory:
             before = _signature(os.fstat(directory))
             epoch = self._inventory_generation
             with os.scandir(directory) as entries:
-                batch, pending, size, count, started = [], [], 0, 0, time.monotonic()
+                batch, pending, signatures = [], [], []
+                size, count, started = 0, 0, time.monotonic()
                 invalid = False
+                problem = None
                 for entry in entries:
                     count += 1
+                    fault = None
                     try:
                         if re.fullmatch(r"\.[0-9a-f]{32}\.json\.pending", entry.name):
-                            raise HostCleanupPending(self._owned(self._read_at(directory, entry.name)[0], entry.name[1:33]))
+                            raise self._pending_at(directory, entry.name[1:33])
                         if not re.fullmatch(r"[0-9a-f]{32}\.json", entry.name):
-                            raise HostCleanupError("unknown cleanup entry")
-                        record = self.read(entry.name[:-5])
-                        batch.append(record)
-                        size += len(record.to_bytes())
-                    except (HostCleanupError, OSError) as exc:
+                            fault = DiscoveryReason.UNKNOWN_ENTRY
+                        else:
+                            record = self.read(entry.name[:-5])
+                            size += len(record.to_bytes())
+                            batch.append(record)
+                    except DirectoryFailure:
+                        raise
+                    except HostCleanupPending as exc:
                         invalid = True
-                        if isinstance(exc, HostCleanupPending):
-                            pending.append(exc.record)
+                        try:
                             size += len(exc.record.to_bytes())
+                        except HostCleanupError:
+                            fault = DiscoveryReason.INVALID_RECORD
+                        else:
+                            pending.append(exc.record)
+                            signatures.append(exc.signature)
+                    except ForeignRecord:
+                        fault = DiscoveryReason.FOREIGN_RECORD
+                    except (UnreadableRecord, OSError):
+                        fault = DiscoveryReason.READ_UNAVAILABLE
+                    except HostCleanupError:
+                        fault = DiscoveryReason.INVALID_RECORD
+                    if fault is not None:
+                        invalid = True
+                        problem = max(problem or fault, fault)
                     if count >= 64 or size >= 2 * 1024 * 1024 or time.monotonic() - started >= 0.1:
-                        yield CleanupInventoryPage(tuple(batch), False, invalid, tuple(pending))
-                        batch, pending, size, count, started = [], [], 0, 0, time.monotonic()
-                if before != _signature(os.fstat(directory)) or epoch != self._inventory_generation:
-                    invalid = True
-                yield CleanupInventoryPage(tuple(batch), not invalid, invalid, tuple(pending))
+                        yield CleanupInventoryPage(tuple(batch), False, invalid, tuple(pending),
+                                                   tuple(signatures), problem)
+                        batch, pending, signatures = [], [], []
+                        size, count, started = 0, 0, time.monotonic()
+                stable = before == _signature(os.fstat(directory)) and epoch == self._inventory_generation
+                clean = stable and not invalid
+                yield CleanupInventoryPage(tuple(batch), clean, not clean, tuple(pending),
+                                           tuple(signatures), problem)
+            stable = stable and before == _signature(os.fstat(directory))
+        return stable and epoch == self._inventory_generation
 
     def reconcile_pending(self, record: HostCleanupRecord, observation: CleanupObservation) -> None:
         """Finish an exact valid publication only after new native absence proof."""
@@ -250,37 +306,77 @@ class HostCleanupStore:
         except OSError as exc:
             raise HostCleanupError("cleanup retirement unavailable") from exc
 
+    @staticmethod
+    def _trust(info: os.stat_result, *, home: bool) -> None:
+        mode = stat.S_IMODE(info.st_mode)
+        if not stat.S_ISDIR(info.st_mode):
+            raise DirectoryFailure(DiscoveryReason.DIRECTORY_UNSAFE, home=home)
+        if info.st_uid != os.getuid():
+            reason = DiscoveryReason.HOME_OWNER if home else DiscoveryReason.SPOOL_OWNER
+            raise DirectoryFailure(reason, home=home, mode=mode)
+        if (mode & 0o022 if home else mode != 0o700):
+            reason = DiscoveryReason.HOME_MODE if home else DiscoveryReason.SPOOL_MODE
+            raise DirectoryFailure(reason, home=home, mode=mode)
+
+    @contextmanager
+    def _trusted_directory(self, parent: int | None = None) -> Iterator[tuple[int, os.stat_result]]:
+        home = parent is None
+        name = self.home if home else "host-cleanup"
+        fd = None
+        try:
+            try:
+                fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC,
+                             dir_fd=parent)
+                original = os.fstat(fd)
+                self._trust(original, home=home)
+            except OSError as exc:
+                reason = (DiscoveryReason.DIRECTORY_UNSAFE if exc.errno in (errno.ELOOP, errno.ENOTDIR)
+                          else DiscoveryReason.DIRECTORY_UNAVAILABLE)
+                raise DirectoryFailure(reason, home=home) from exc
+            yield fd, original
+        finally:
+            if fd is not None:
+                os.close(fd)
+
+    def _revalidate(self, fd: int, original: os.stat_result, parent: int | None = None) -> None:
+        home = parent is None
+        name = self.home if home else "host-cleanup"
+        try:
+            pinned = os.fstat(fd)
+            current = os.stat(name, dir_fd=parent, follow_symlinks=False)
+        except OSError as exc:
+            raise DirectoryFailure(DiscoveryReason.DIRECTORY_UNAVAILABLE, home=home) from exc
+        if not os.path.samestat(original, pinned) or not os.path.samestat(original, current):
+            raise DirectoryFailure(DiscoveryReason.DIRECTORY_UNSAFE, home=home)
+        self._trust(pinned, home=home)
+        self._trust(current, home=home)
+
     @contextmanager
     def _directory(self) -> Iterator[int]:
-        home = os.open(self.home, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
-        try:
-            home_info = os.fstat(home)
-            if home_info.st_uid != os.getuid() or stat.S_IMODE(home_info.st_mode) & 0o022:
-                raise HostCleanupError("unsafe cleanup home")
+        with self._trusted_directory() as (home, home_info):
             try:
                 os.mkdir("host-cleanup", 0o700, dir_fd=home)
                 os.fsync(home)
             except FileExistsError:
                 pass
-            directory = os.open("host-cleanup", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC,
-                                dir_fd=home)
-            try:
-                info = os.fstat(directory)
-                if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700:
-                    raise HostCleanupError("unsafe cleanup directory")
+            except OSError as exc:
+                raise DirectoryFailure(DiscoveryReason.DIRECTORY_UNAVAILABLE) from exc
+            with self._trusted_directory(home) as (directory, info):
                 yield directory
-                current = os.stat("host-cleanup", dir_fd=home, follow_symlinks=False)
-                current_home = os.stat(self.home, follow_symlinks=False)
-                if ((info.st_dev, info.st_ino) != (current.st_dev, current.st_ino)
-                        or (home_info.st_dev, home_info.st_ino) != (current_home.st_dev, current_home.st_ino)):
-                    raise HostCleanupError("changed cleanup directory")
-            finally:
-                os.close(directory)
-        finally:
-            os.close(home)
+                self._revalidate(home, home_info)
+                self._revalidate(directory, info, home)
+
+    def _pending_at(self, directory: int, record_id: str) -> HostCleanupPending:
+        data, signature = self._read_at(directory, "." + self._name(record_id) + ".pending")
+        return HostCleanupPending(self._owned(data, record_id), signature)
 
     def _read_at(self, directory: int, name: str) -> tuple[bytes, tuple[int, ...]]:
-        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK, dir_fd=directory)
+        try:
+            fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK, dir_fd=directory)
+        except OSError as exc:
+            if exc.errno == errno.ELOOP:
+                raise HostCleanupError("unsafe cleanup record") from exc
+            raise
         try:
             before = os.fstat(fd)
             if (not stat.S_ISREG(before.st_mode) or before.st_uid != os.getuid()
@@ -300,7 +396,11 @@ class HostCleanupStore:
                 if name not in (committed, pending):
                     raise HostCleanupError("foreign cleanup alias")
                 peer = pending if name == committed else committed
-                if _signature(os.stat(peer, dir_fd=directory, follow_symlinks=False)) != signature:
+                try:
+                    peer_info = os.stat(peer, dir_fd=directory, follow_symlinks=False)
+                except FileNotFoundError as exc:
+                    raise HostCleanupError("missing cleanup alias") from exc
+                if _signature(peer_info) != signature:
                     raise HostCleanupError("foreign cleanup alias")
                 record = self._owned(data, record_id)
                 if record.generation != 1 or record.phase not in ("preparing", "armed"):
@@ -321,7 +421,7 @@ class HostCleanupStore:
     def _owned(self, data: bytes, record_id: str) -> HostCleanupRecord:
         record = HostCleanupRecord.parse(data)
         if record.record_id != record_id or record.owner.runtime != self.runtime:
-            raise HostCleanupError("foreign cleanup record")
+            raise ForeignRecord("foreign cleanup record")
         return record
 
     def read(self, record_id: str) -> HostCleanupRecord:
@@ -333,10 +433,10 @@ class HostCleanupStore:
                 except FileNotFoundError:
                     pass
                 else:
-                    raise HostCleanupPending(self._owned(self._read_at(directory, "." + name + ".pending")[0], record_id))
+                    raise self._pending_at(directory, record_id)
                 return self._owned(self._read_at(directory, name)[0], record_id)
         except OSError as exc:
-            raise HostCleanupError("cleanup read unavailable") from exc
+            raise UnreadableRecord("cleanup read unavailable") from exc
 
     def publish(self, record: HostCleanupRecord, *, expected: HostCleanupRecord | None = None) -> None:
         # Validate even model_copy/model_construct inputs before writing bytes.
