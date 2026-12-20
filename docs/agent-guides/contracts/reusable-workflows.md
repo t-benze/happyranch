@@ -440,7 +440,9 @@ all first visits wait for positive original source settlement.
 Hold/return wakes only the recorded initiator; a run return NEVER completes the
 source or releases its parent. workflow_control uses the existing control@2 CAS
 and held-event identity for retry, bounded rebrief, step-local reassign to a
-permanent principal, or cancel. Unknown launched cancellation remains outstanding
+permanent agent, or cancel. A fresh reassignment targeting `founder` refuses
+with HTTP 409 `sequential_assignment_principal_unavailable` and leaves the
+held run unchanged. Unknown launched cancellation remains outstanding
 until original positive closure. Immediate and drained cancellation close only
 the member carrier. workflow_wait consumes only actually delivered notification
 IDs. A notice for a currently Held run requires same-run workflow_control to

@@ -19,7 +19,7 @@ from runtime.infrastructure.db.tasks import RetryClaim
 from runtime.models import TaskRecord, TaskStatus
 from runtime.workflows.authority import generic_assignment_authority
 from runtime.workflows.sequential_assignments import (
-    _roles, resolve_node_assignment, selection_agent, stored_agent_roles,
+    AssignmentRefusal, _roles, resolve_node_assignment, selection_agent, stored_agent_roles,
 )
 from runtime.workflows.sequential_contracts import GenericControl, GenericCounters, GenericNodeCounters, GenericStepOverride
 from runtime.workflows.sequential_definition import SequentialContractError, _json, generic_limits, parse_generic_start
@@ -136,6 +136,8 @@ def prepare_control(org: object, *, command_bytes: bytes, compiled: object) -> C
         node = next(node for node in compiled.definition.nodes if node.id == assignment['node'])
         target = command.target_agent_id if command.action == 'reassign' else assignment['principal']
         overrides = stored_agent_roles(start, resolved)
+        if target == 'founder':
+            raise AssignmentRefusal('principal_unavailable', role=node.role)
         overrides[node.role] = target
         roles = tuple(dict(role=role, principal=principal) for role, principal in overrides.items())
         value = json.loads(run['start_bytes'])

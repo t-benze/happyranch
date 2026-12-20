@@ -590,6 +590,9 @@ async def exercise(ns: dict, f: Any, case: str, cause: str | None = None, option
         f.ids = ns['dr_ids_for_stopped'](f, run)
         control = ns['s4command'](f, 'reassign')
         await ns['dr_post'](f, dict(action='workflow_control', workflow=control), status=409)
+        control['target_agent_id'] = 'founder'
+        await ns['dr_post'](f, dict(action='workflow_control', workflow=control), status=409,
+                            code='sequential_assignment_principal_unavailable')
         control['target_agent_id'] = 's3_review'
         await ns['dr_post'](f, dict(action='workflow_control', workflow=control))
         await visit(f, run, 'p1')
