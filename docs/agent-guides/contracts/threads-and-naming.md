@@ -185,6 +185,16 @@ JSON, multipart, shared attachments and file commits. These protections cannot
 prevent retyping, copy-paste without source metadata or same-UID filesystem
 access. Threads without a manual link keep their usual invite and forward rules.
 
+## Registered external agents (THR-362)
+
+Fresh and existing databases install the five tables and eleven indexes in
+[section 4.1](../../specs/2026-12-15-registered-external-agents.md#41-new-tables-nothing-altered)
+on open. The registration key survives an ending. An integer deadline remains
+unique per agent and thread even after the grant ends. The grant, post, upload
+and closed operation tables are reserved for later slices. Registration alone
+shares no threads and consumes no guest seat. The guest schema, counters and
+app checks remain independent.
+
 ## Guest seats (THR-362, slice 1)
 
 Founder-approved decisions 1–16 (msg56) add `thread_guests`, installed on fresh

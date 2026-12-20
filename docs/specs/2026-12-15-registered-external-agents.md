@@ -1,12 +1,12 @@
 # Registered external agents over the shell route (THR-362)
 
-> Status: proposed design; nothing built. Starting the build is reserved for the founder.
-> Current Source: none yet. Until a slice merges, guest behaviour is owned by
+> Status: slice 1 in progress under THR-362 seq131.
+> Current Source: registration storage in `runtime/infrastructure/db/schema.py`. Guest behaviour is owned by
 > `docs/agent-guides/contracts/threads-and-naming.md#guest-seats-thr-362-slice-1`.
 > Supersedes: `docs/specs/2026-11-24-thread-guest-desktop-app.md` for how an
 > external app is set up and invited. That spec still describes the guest seats
 > that exist today and stay available during the pilot (section 12).
-> Notes: design and documentation only. This PR changes no product code.
+> Notes: The pilot stays off in production.
 
 Product source: PRD v0.3, shared artifact
 `product_lead/2026-12-13-external-agent-registration-v0.3.md`, accepted by the

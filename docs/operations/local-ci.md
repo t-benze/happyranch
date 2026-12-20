@@ -737,6 +737,21 @@ production test seam to obtain it. Long checks use durable jobs. No Product
 E2E, retired units, integration, required-check or dependency change follows.
 
 
+## External agent registration (THR-362)
+
+From the guarded checkout with a private task TMPDIR, use the standalone
+guest SQLite and ASGI fixture. No listener, lifespan, provider or live data.
+
+```bash
+uv run --frozen python -B -m unittest scripts.test_external_agents -v
+```
+
+The upgrade test exports the reviewed pre-registration base with
+`git archive --format=tar 2c36e2ee11451c8e3e6ff69ff28b78e5f0c40ffd`
+into temporary storage. A separate interpreter loads only that tree's product
+and fixtures using the same frozen dependencies. Both processes use disposable
+synthetic orgs. The candidate reopens existing storage without reinitializing it.
+
 ## Focused thread guest seats (THR-362 slices 1–3)
 
 Participant-removal route regressions use the same synthetic ASGI/SQLite

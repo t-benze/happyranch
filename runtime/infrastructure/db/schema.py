@@ -2060,6 +2060,87 @@ class SchemaMixin:
             CREATE INDEX IF NOT EXISTS idx_thread_guests_thread_state ON thread_guests(thread_id, state);
             CREATE UNIQUE INDEX IF NOT EXISTS idx_thread_guests_token ON thread_guests(token_sha256);
 
+            CREATE TABLE IF NOT EXISTS external_agents (
+                agent_id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                create_key TEXT NOT NULL,
+                setup_rev INTEGER NOT NULL DEFAULT 1,
+                state TEXT NOT NULL CHECK (state IN ('pending', 'claimed', 'registered', 'ended')),
+                ended_cause TEXT CHECK (ended_cause IN ('cancelled', 'setup_lapsed', 'removed')),
+                setup_sha256 TEXT,
+                setup_expires_at TEXT,
+                token_sha256 TEXT,
+                created_by TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                claimed_at TEXT,
+                registered_at TEXT,
+                ended_at TEXT,
+                last_seen_at TEXT,
+                client_info TEXT
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_external_agents_token ON external_agents(token_sha256);
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_external_agents_setup ON external_agents(setup_sha256);
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_external_agents_create_key ON external_agents(create_key);
+
+            CREATE TABLE IF NOT EXISTS external_agent_grants (
+                grant_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                agent_id TEXT NOT NULL REFERENCES external_agents(agent_id),
+                thread_id TEXT NOT NULL REFERENCES threads(id),
+                invite_key TEXT NOT NULL,
+                state TEXT NOT NULL CHECK (state IN ('invited', 'joined', 'ended')),
+                ended_cause TEXT CHECK (ended_cause IN
+                    ('cancelled', 'revoked', 'expired', 'thread_archived', 'registration_removed')),
+                read_from_seq INTEGER NOT NULL DEFAULT 0,
+                created_by TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                joined_at TEXT,
+                expires_at TEXT NOT NULL,
+                expires_ms INTEGER NOT NULL,
+                ended_at TEXT,
+                last_seen_at TEXT,
+                last_read_seq INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_external_grants_live
+                ON external_agent_grants(agent_id, thread_id) WHERE state != 'ended';
+            CREATE INDEX IF NOT EXISTS idx_external_grants_thread ON external_agent_grants(thread_id, state);
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_external_grants_invite_key
+                ON external_agent_grants(agent_id, thread_id, invite_key);
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_external_grants_deadline
+                ON external_agent_grants(agent_id, thread_id, expires_ms);
+
+            CREATE TABLE IF NOT EXISTS external_grant_posts (
+                grant_id INTEGER NOT NULL REFERENCES external_agent_grants(grant_id),
+                thread_id TEXT NOT NULL,
+                seq INTEGER NOT NULL,
+                op_key TEXT NOT NULL,
+                body_sha256 TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                PRIMARY KEY (thread_id, seq)
+            );
+            CREATE INDEX IF NOT EXISTS idx_external_grant_posts ON external_grant_posts(grant_id, created_at);
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_external_grant_posts_op
+                ON external_grant_posts(grant_id, op_key);
+
+            CREATE TABLE IF NOT EXISTS external_grant_uploads (
+                upload_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                grant_id INTEGER NOT NULL REFERENCES external_agent_grants(grant_id),
+                attachment_id TEXT NOT NULL,
+                op_key TEXT NOT NULL,
+                body_sha256 TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_external_grant_uploads_att
+                ON external_grant_uploads(attachment_id);
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_external_grant_uploads_op
+                ON external_grant_uploads(grant_id, op_key);
+
+            CREATE TABLE IF NOT EXISTS external_grant_closed_ops (
+                grant_id INTEGER NOT NULL REFERENCES external_agent_grants(grant_id),
+                op_key TEXT NOT NULL,
+                closed_at TEXT NOT NULL,
+                PRIMARY KEY (grant_id, op_key)
+            );
+
             CREATE TABLE IF NOT EXISTS thread_participants (
                 thread_id TEXT NOT NULL,
                 agent_name TEXT NOT NULL,
