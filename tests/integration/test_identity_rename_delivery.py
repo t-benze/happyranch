@@ -96,6 +96,8 @@ def isolated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict:
     guard.require_parent_environment()
     bind = guard.manifest()
     parent = Path(bind['root'])
+    assert Path(bind['callback']) == parent / 'bin/happyranch'
+    assert Path(os.environ['HOME']) == parent / 'home'
     assert SOURCE == Path('/source') == Path(bind['source'])
     assert os.environ['HAPPYRANCH_TEST_REAL_PLATFORM'] == '1'
     assert type(detect_platform_isolation()).__module__ == 'runtime.platform.isolation'
@@ -236,6 +238,8 @@ def idle(api: httpx.Client, count: int) -> None:
         if (admissions['admitted_total'] == admissions['released_total'] == receipts['published_total'] == count
                 and not admissions['active'] and not admissions['queue_depth']):
             assert receipts['by_invocation_kind'] == ({'thread': 1} if count else {})
+            assert receipts['by_terminal_reason'] == ({'success': 1} if count else {})
+            assert receipts['quiescent_count'] == count and not health['residue']['admission_blocked']
             consecutive += 1
             if consecutive == 6:
                 return
@@ -308,8 +312,11 @@ def test_v1_source(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
             return api.post(BASE + '/threads', json=dict(subject='v1 handoff', recipients=[NEW, 'b', 'c'], body_markdown=body))
         refused = send('@Sam')
         assert refused.status_code == 409 and refused.json()['detail']['code'] == 'former_name'
-        assert send('@missing_agent').status_code == 422
+        for label, reason in [('missing_agent', 'unknown_identity'), ('manager', 'not_participant')]:
+            denied = send('@' + label)
+            assert denied.status_code == 422 and denied.json()['detail']['reason'] == reason
         assert names('alpha') == before
+        assert not witness_file().exists()
         with closing(observe()) as db:
             assert not db.execute('SELECT 1 FROM threads').fetchall()
         thread = send(bodies[0]).raise_for_status().json()['thread_id']
@@ -325,6 +332,12 @@ def test_v1_source(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
             assert db.execute('PRAGMA quick_check').fetchall() == [('ok',)]
         wal = Path(str(database(slug)) + '-wal')
         assert not wal.exists() or wal.stat().st_size == 0
+    for fd in Path('/proc/self/fd').iterdir():
+        try:
+            target = Path(os.readlink(fd))
+        except FileNotFoundError:
+            continue
+        assert not target.is_relative_to(LIVE)
     LIVE.rename(SEALED)
     tree = inventory(SEALED)
     HANDOFF.write_text(json.dumps(dict(tree=tree, parent=guard.manifest()['root'], bodies=bodies,
@@ -339,6 +352,7 @@ def test_v1_reader(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     assert old['sha'] == record['sha'] and old['parent'] != record['parent']
     assert digest(HANDOFF.read_bytes()) == old['handoff']
     transfer = json.loads(HANDOFF.read_bytes())
+    assert digest(transfer['parent'].encode()) == old['parent']
     assert not Path(transfer['parent']).exists()
     tree = transfer['tree']
     assert inventory(SEALED) == tree and fingerprint(tree) == old['seal']
@@ -358,6 +372,7 @@ def test_v1_reader(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
             witness(record, attempts[1])
             assert [names(s) for s in ORGS] == old['names']
     assert inventory(SEALED) == tree and coverage(thread, bodies, False) == attempts
+    assert [names(s) for s in ORGS] == old['names']
     witness(record, attempts[1])
     record.update(attempts=attempts, names=old['names'], seal=fingerprint(tree), links=links(), handoff=old['handoff'])
     publish('reader', record)

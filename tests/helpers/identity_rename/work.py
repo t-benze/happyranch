@@ -108,7 +108,10 @@ def verify(files: dict[str, bytes], sha: str, code: int, tree: str) -> dict:
         assert set(stage) == set('node ordinal exit log_bytes log_sha256 xml_sha256 seconds python pid start'.split())
         assert stage['node'] == MODULE + '::' + node and stage['ordinal'] == i + 1
         assert 0 < stage['seconds'] <= 780 and 0 < stage['log_bytes'] <= 1048576
+        assert type(stage['pid']) is int and type(stage['start']) is int
         assert stage['pid'] > 0 and stage['start'] > 0
+        if i:
+            assert stage['start'] > stages[0]['start'] and stage['pid'] != stages[0]['pid']
         hashes(stage['log_sha256'], stage['xml_sha256'], stage['python'])
         assert stage['exit'] == (code if i == len(stages) - 1 else 0)
         name = node + '.xml'
@@ -125,11 +128,14 @@ def verify(files: dict[str, bytes], sha: str, code: int, tree: str) -> dict:
         assert row['python'] == stage['python']
         if i:
             assert all(row[k] == source[k] for k in ('python', 'stubs', 'cli', 'seal', 'handoff', 'names', 'links'))
-            assert row['parent'] != source['parent'] and row['shim'] != source['shim']
+            # The parent changes paths, but the shim binds only source, CLI and Python.
+            assert row['parent'] != source['parent'] and row['shim'] == source['shim']
+            assert row['plan'] == source['plan']
             assert row['attempts'][0] == source['attempts'][0]
             assert row['attempts'][1] == dict(source['attempts'][1], status='consumed', reply=4)
         else:
             source = row
+    assert sum(stage['seconds'] for stage in stages) <= 780
     assert set(files) == expected
     return manifest
 
@@ -149,6 +155,7 @@ def peers() -> set[int]:
 
 def run(sha: str) -> int:
     tree = clean(sha)
+    assert os.environ['HAPPYRANCH_TEST_REAL_PLATFORM'] == '1'
     assert sys.version_info[:2] == (3, 14) and sys.prefix == '/source/.venv'
     assert os.getuid() == os.getgid() == 1000 and not peers()
     ROOT.mkdir(mode=0o700)
@@ -197,4 +204,6 @@ def run(sha: str) -> int:
 
 
 if __name__ == '__main__':
+    if not __debug__:
+        raise SystemExit(125)
     sys.exit(run(sys.argv[1]))
