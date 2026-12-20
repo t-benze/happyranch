@@ -743,6 +743,11 @@ From the guarded checkout with a private task TMPDIR, use the standalone
 guest SQLite and ASGI fixture. No listener, lifespan, provider or live data.
 
 ```bash
+uv run --frozen python -B -m unittest scripts.test_external_agents.RegistrationLifecycleTests.test_sparse_sweep_limits scripts.test_external_agents.RegistrationLifecycleTests.test_writer_budget -v
+uv run --frozen python -B -m unittest scripts.test_external_agents.RegistrationLifecycleTests.test_history_tail_and_drain -v
+uv run --frozen python -B -m unittest scripts.test_external_agents.RegistrationStorageTests.test_fresh_and_upgraded_layout -v
+uv run --frozen python -B -m unittest scripts.test_external_agents.RegistrationLifecycleTests.test_staged_failure_and_commit_refusal -v
+uv run --frozen python -B -m unittest scripts.test_external_agents.RegistrationRouteTests.test_cancelled_request scripts.test_external_agents.RegistrationRouteTests.test_namespace scripts.test_external_agents.RegistrationRouteTests.test_create_arrival -v
 uv run --frozen python -B -m unittest scripts.test_external_agents.RegistrationLifecycleTests.test_org_audit_order scripts.test_external_agents.RegistrationLifecycleTests.test_registration_audit_pages scripts.test_external_agents.RegistrationRouteTests.test_task_attribution -v
 uv run --frozen python -B -m unittest scripts.test_external_agents.RegistrationRouteTests -v
 uv run --frozen python -B -m unittest scripts.test_external_agents.RegistrationLifecycleTests -v
@@ -839,6 +844,7 @@ This standalone selection starts no lifespan, listener, provider or live org;
 it does not collect the retired Python suite or skipped integration suite.
 
 ```bash
+uv run --frozen python -B -m unittest scripts.test_thread_guests.GuestMcpTests.test_registration_isolation -v
 uv run --frozen python -B -m unittest scripts.test_thread_guests -v
 ```
 

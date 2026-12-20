@@ -114,6 +114,29 @@ def layout(conn: sqlite3.Connection) -> dict:
     return result
 
 
+def permission_views(root):
+    """Compare actual permission builders in the producer and candidate without launching a CLI."""
+    from runtime.orchestrator import executors, workspace_adapters
+    from runtime.orchestrator._paths import OrgPaths
+
+    paths = OrgPaths(root)
+    paths.agents_dir.mkdir(parents=True)
+    (paths.agents_dir/"worker.md").write_text(
+        "---\nname: worker\nteam: engineering\nrole: worker\nexecutor: claude\nallow_rules: [git]\n---\nSynthetic.\n")
+    settings = Settings()
+    rendered = workspace_adapters.build_settings_json(paths, [], "worker")
+    rules = workspace_adapters.allow_rules_for_agent(paths, "worker", cli=True)
+    with patch.object(executors, "_resolve_binary", side_effect=lambda name: name):
+        claude = executors.ClaudeExecutor("claude", "default", settings, paths)
+        argv = claude._build_argv("", " ".join(rules))
+        codex = executors.CodexExecutor("codex", "workspace-write")
+        commands = [codex._build_argv(), codex._build_argv(resume_session_id="synthetic")]
+    adapter = workspace_adapters.OpencodeWorkspaceAdapter(settings, paths, slug="alpha")
+    adapter.write_opencode_json(root, "worker")
+    mapping = json.loads((root/"opencode.json").read_text())["permission"]["bash"]
+    return [rendered["permissions"]["allow"], argv[argv.index("--allowedTools")+1], mapping, commands]
+
+
 class RegistrationStorageTests(unittest.TestCase):
     def test_fresh_and_upgraded_layout(self) -> None:
         check_source()
@@ -129,6 +152,7 @@ class RegistrationStorageTests(unittest.TestCase):
                 database = root / "runtime/orgs/alpha/happyranch.db"
                 if upgraded:
                     controls = self.seed_base(scratch, root)
+                    self.interrupt_install(database, scratch / "interrupted.db", expected)
                 else:
                     controls = asyncio.run(seed(root))
                 with closing(sqlite3.connect(database)) as conn:
@@ -145,7 +169,70 @@ class RegistrationStorageTests(unittest.TestCase):
                         current = history(conn)
                         verify_reopen(original, current)
                         original = current
+                self.mixed_reopens(root, database)
                 asyncio.run(reopen(root, controls))
+
+    def interrupt_install(self, database, duplicate, expected):
+        with closing(sqlite3.connect(database)) as source, closing(sqlite3.connect(duplicate)) as target:
+            source.backup(target)
+            original = history(target)
+        install = SchemaMixin._create_tables
+        observed = []
+
+        def stop(action, name, owner, schema, cause):
+            if action in (sqlite3.SQLITE_CREATE_TABLE, sqlite3.SQLITE_CREATE_INDEX):
+                observed.append(name)
+                if name == "idx_external_grants_deadline":
+                    return sqlite3.SQLITE_DENY
+            return sqlite3.SQLITE_OK
+
+        def interrupted(db):
+            db._conn.set_authorizer(stop)
+            try:
+                install(db)
+            finally:
+                db._conn.set_authorizer(None)
+
+        owner = {}
+        with patch.object(SchemaMixin, "_create_tables", interrupted):
+            with self.assertRaises(sqlite3.DatabaseError) as error:
+                Database(duplicate, construction_owner=owner)
+        self.assertEqual(error.exception.sqlite_errorcode, sqlite3.SQLITE_AUTH)
+        self.assertTrue(owner["load_db_closed"])
+        self.assertLess(observed.index("external_agents"), observed.index("idx_external_grants_deadline"))
+        with closing(sqlite3.connect(duplicate)) as reader:
+            self.assertTrue(layout(reader) and layout(reader) != expected)
+            self.assertTrue(history(reader) == original)
+        for _ in range(2):
+            with closing(Database(duplicate)), closing(sqlite3.connect(duplicate)) as reader:
+                self.assertEqual(layout(reader), expected)
+                self.assertTrue(history(reader) == original)
+
+    def mixed_reopens(self, root, database):
+        with closing(Database(database)) as db:
+            db.start_external_agent("first", "worker")
+            db.cancel_external_agent("EA-1", 1)
+            db.start_external_agent("second", "worker")
+            _, third = db.start_external_agent("third", "界"*40)
+            _, fourth = db.start_external_agent("fourth", "App")
+            saved = db.redeem_external_code(third)
+            registered = db.redeem_external_code(fourth)
+            db.external_contact(registered, confirm=True)
+        with closing(sqlite3.connect(database)) as reader:
+            before = history(reader)
+            agents = reader.execute("SELECT * FROM external_agents ORDER BY rowid").fetchall()
+        for _ in range(2):
+            asyncio.run(reopen(root))
+            with closing(sqlite3.connect(database)) as reader:
+                after = history(reader)
+                verify_reopen(before, after)
+                before = after
+                self.assertTrue(reader.execute("SELECT * FROM external_agents ORDER BY rowid").fetchall() == agents)
+        with closing(Database(database)) as db:
+            self.assertEqual(db.external_agent_by_key("first")["label"], "worker (external EA-1)")
+            self.assertEqual(db.external_contact(saved)["state"], "claimed")
+            self.assertEqual(db.external_contact(registered)["state"], "registered")
+            self.assertEqual(db.start_external_agent("fifth", "New")[0]["agent_id"], "EA-5")
 
     def test_constraints_and_ended_deadline(self) -> None:
         with tempfile.TemporaryDirectory() as scratch:
@@ -266,7 +353,17 @@ class RegistrationStorageTests(unittest.TestCase):
             writer.close()
             self.assertEqual(child.returncode, 0, "base producer failed")
             controls = reader.read().splitlines()
-        self.assertEqual(len(controls), 3)
+        self.assertEqual(len(controls), 4)
+        baseline = json.loads(controls.pop())
+        candidate = permission_views(scratch/"candidate-permissions")
+        self.assertTrue(candidate == baseline)
+        self.assertEqual(candidate[:3], [["Bash(happyranch:*)", "Bash(git:*)"],
+                                        "Bash(happyranch *) Bash(git *)",
+                                        {"*": "deny", "happyranch *": "allow", "git *": "allow"}])
+        for cmd in candidate[3]:
+            self.assertIn("sandbox_workspace_write.network_access=true", cmd)
+        self.assertIn("workspace-write", candidate[3][0])
+        self.assertIn('sandbox_mode="workspace-write"', candidate[3][1])
         return tuple(controls)
 
 
@@ -402,7 +499,7 @@ class RegistrationLifecycleTests(unittest.TestCase):
             return [conn.execute(f"SELECT * FROM {table} ORDER BY 1").fetchall()
                     for table in ("org_settings", "external_agents", "audit_log")]
 
-        for fault in ("audit", "commit"):
+        for fault in ("state", "audit", "commit"):
             for effect in ("start", "replace", "cancel", "claim", "confirm", "pending", "claimed"):
                 with self.subTest(effect=effect, fault=fault):
                     key = fault + effect
@@ -464,7 +561,10 @@ class RegistrationLifecycleTests(unittest.TestCase):
                         def observe(sql, parameters=()):
                             if fault == "audit" and sql.startswith("INSERT INTO audit_log"):
                                 refuse()
-                            return execute(sql, parameters)
+                            result = execute(sql, parameters)
+                            if fault == "state" and sql.startswith(("INSERT INTO external_agents(", "UPDATE external_agents SET ")):
+                                refuse()
+                            return result
 
                         with patch.object(db, "execute", observe), patch.object(
                                 db, "commit", refuse if fault == "commit" else db.commit):
@@ -659,7 +759,85 @@ class RegistrationLifecycleTests(unittest.TestCase):
             self.assertEqual(db.thread_invocation_resolved_task(1, scope), match)
             self.assertEqual(db.thread_resolution_successor(1, scope), "TASK-78" if match else None)
 
+    def test_writer_budget(self):
+        from types import SimpleNamespace
+        from runtime.infrastructure.db import external_agents
+        # Only the writer's elapsed-time source is controlled. Keep async
+        # timeouts, SQLite and the facade's lock instrumentation on real time.
+        for elapsed in (6.999, 7, 7.001):
+            key = str(elapsed).replace(".", "_")
+            samples = iter((100.0, 100.0 + elapsed))
+            clock = SimpleNamespace(monotonic=lambda: next(samples))
+            with patch.object(external_agents, "time", clock):
+                if elapsed < 7:
+                    self.db.start_external_agent(key, key)
+                else:
+                    with self.assertRaisesRegex(ValueError, "^try_again$"):
+                        self.db.start_external_agent(key, key)
+            self.assertIsNone(next(samples, None))
+            self.assertFalse(self.db.in_transaction)
+            if elapsed >= 7:
+                self.assertIsNone(self.db.external_agent_by_key(key))
+                self.db.start_external_agent(key, key)
+        self.assertEqual(self.db.get_org_setting("external_agent_counter"), "3")
+        self.assertEqual(self.db.execute("SELECT count(*) FROM audit_log").fetchone()[0], 3)
+
+    def test_sparse_sweep_limits(self):
+        import time
+        for count in (31, 32, 33, 65):
+            other = self.path.with_name(f"sparse-{count}.db")
+            with closing(Database(other)) as db:
+                refresh, _ = db.start_external_agent("rotate", "rotate")
+                stable, code = db.start_external_agent("registered", "registered")
+                saved = db.redeem_external_code(code)
+                due = []
+                for i in range(count):
+                    row, code = db.start_external_agent("due"+str(i), "due"+str(i))
+                    due.append(row["agent_id"])
+                    if i % 2:
+                        self.assertIsNotNone(db.redeem_external_code(code))
+                    if i != count-1:
+                        ended, _ = db.start_external_agent("cancel"+str(i), "cancel"+str(i))
+                        db.cancel_external_agent(ended["agent_id"], 1)
+                self.now += timedelta(seconds=599)
+                db.replace_external_code(refresh["agent_id"], 1)
+                db.external_contact(saved, confirm=True)
+                self.now += timedelta(seconds=1)
+                # Entire fixture fits the 512-row scan. A full 32 endings
+                # always return a continuation, even at the last row.
+                cursor = 0
+                started = time.monotonic()
+                with closing(sqlite3.connect(other)) as reader:
+                    for tick in range(count//32+1):
+                        cursor = db.sweep_external_agents(cursor)
+                        committed = reader.execute(
+                            "SELECT agent_id FROM external_agents WHERE ended_cause='setup_lapsed' ORDER BY rowid"
+                        ).fetchall()
+                        self.assertEqual([r[0] for r in committed], due[:32*(tick+1)])
+                        self.assertEqual(bool(cursor), tick < count//32)
+                    previous = reader.execute("SELECT count(*) FROM audit_log").fetchone()[0]
+                    self.assertEqual(db.sweep_external_agents(cursor), 0)
+                    self.assertEqual(reader.execute("SELECT count(*) FROM audit_log").fetchone()[0], previous)
+                self.assertEqual(db.external_agent(refresh["agent_id"])["state"], "pending")
+                self.assertEqual(db.external_agent(stable["agent_id"])["state"], "registered")
+                print(f"D4 sparse due={count} ticks={tick+1} seconds={time.monotonic()-started:.4f}")
+
     def test_history_tail_and_drain(self):
+        with tempfile.TemporaryDirectory() as directory:
+            scratch = Path(directory)
+            for line in ("fresh", "upgrade"):
+                root = scratch/line
+                self.db.close()
+                if line == "upgrade":
+                    RegistrationStorageTests().seed_base(scratch, root)
+                else:
+                    asyncio.run(seed(root))
+                self.path = root/"runtime/orgs/alpha/happyranch.db"
+                self.db = Database(self.path)
+                print(f"D4 source={line}")
+                self.measure_history()
+
+    def measure_history(self):
         import time
 
         db = self.db
@@ -704,30 +882,47 @@ class RegistrationLifecycleTests(unittest.TestCase):
             costs["steps"] += 100
             return 0
 
-        def measure(cursor, values):
-            costs["rows"] += 1
-            costs["bytes"] += sum(len(v.encode()) if isinstance(v, str) else 8 for v in values)
-            return original(cursor, values)
+        def observed(label, operation):
+            costs.update(steps=0, rows=0, bytes=0)
+            def measure(cursor, values):
+                costs["rows"] += 1
+                costs["bytes"] += sum(len(v.encode()) if isinstance(v, str) else 8 for v in values)
+                return original(cursor, values)
 
-        with db._lock:
-            original = db._conn.row_factory
-            try:
-                db._conn.row_factory = measure
-                db._conn.set_progress_handler(steps, 100)
-                start = time.monotonic()
-                with self.assertRaisesRegex(ValueError, "^name_taken$"):
-                    db.start_external_agent("conflict", "éLAN")
-                print("D4 conflict", costs, f"seconds={time.monotonic()-start:.4f}")
-            finally:
-                db._conn.set_progress_handler(None, 0)
-                db._conn.row_factory = original
+            with db._lock:
+                original = db._conn.row_factory
+                try:
+                    db._conn.row_factory = measure
+                    db._conn.set_progress_handler(steps, 100)
+                    start = time.monotonic()
+                    return operation()
+                finally:
+                    db._conn.set_progress_handler(None, 0)
+                    db._conn.row_factory = original
+                    print("D4", label, costs, f"seconds={time.monotonic()-start:.5f}")
+
+        self.assertIsNone(observed("missing-key", lambda: db.external_agent_by_key("absent")))
+        self.assertIsNone(observed("missing-id", lambda: db.external_agent("EA-20000")))
+        self.assertEqual(observed("last-key", lambda: db.external_agent_by_key("live999")), agent)
+        self.assertEqual(observed("early-id", lambda: db.external_agent("EA-1"))["name"], "old1")
+        self.assertIsNone(observed("old-replay", lambda: db.start_external_agent("key1", "changed"))[1])
+        self.assertEqual(observed("future-tail", lambda: db.sweep_external_agents(10990)), 0)
+        self.assertEqual(costs["rows"], 10)
+        observed("filtered-audit", lambda: db.query_audit_logs(task_id="external_agents:EA-10001", limit=200))
+        observed("recent-audit", lambda: db.query_audit_logs(limit=100))
+        with self.assertRaisesRegex(ValueError, "^name_taken$"):
+            observed("conflict", lambda: db.start_external_agent("conflict", "éLAN"))
+
         self.assertEqual(costs["rows"], 1000)
         self.assertLess(costs["steps"], 30000)
         cursor = 0
         identities = []
         size = 0
         for _ in range(86):
-            page, cursor = db.list_external_agents(cursor)
+            if cursor in (0, 10880):
+                page, cursor = observed("page-"+str(cursor), lambda: db.list_external_agents(cursor))
+            else:
+                page, cursor = db.list_external_agents(cursor)
             size += len(json.dumps(page, ensure_ascii=False).encode())
             identities.extend(r["agent_id"] for r in page)
             if cursor is None:
@@ -745,7 +940,10 @@ class RegistrationLifecycleTests(unittest.TestCase):
                 self.restart()
                 db = self.db
                 cursor = 0
-            cursor = db.sweep_external_agents(cursor)
+            if tick in (0, 20, 23, 43):
+                cursor = observed("sweep-"+str(tick), lambda: db.sweep_external_agents(cursor))
+            else:
+                cursor = db.sweep_external_agents(cursor)
             if not cursor:
                 break
         self.assertEqual(cursor, 0)
@@ -1179,6 +1377,192 @@ class RegistrationRouteTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([tuple(r) for r in rows], [("external_agents:EA-3", "external_agent_ended")])
         await self.redeem(eligible)
 
+    async def test_namespace(self):
+        from fastapi import HTTPException
+        from runtime.daemon.routes.threads import _resolve_message_recipients
+        from runtime.identities.registry import classify_message_addresses, editable_label
+        from runtime.identities.schema import NamingError
+        from runtime.infrastructure.thread_mentions import parse_mentions, resolve_wake_set
+        from runtime.models import ThreadMessageKind
+
+        db = self.db
+        for participant in ("keeper", "worker"):
+            db.add_thread_participant(THREAD, participant, added_by="founder")
+        seq, arrivals = db.record_conversational_arrival(thread_id=THREAD, speaker="founder",
+            kind=ThreadMessageKind.MESSAGE, body_markdown="Question @worker", recipients=["worker", "keeper"])
+        self.assertEqual([item.agent_name for item in arrivals], ["worker"])
+        token = arrivals[0].invocation_token
+        self.assertEqual(db.get_pending_invocation(token).agent_name, "worker")
+
+        def snapshot():
+            return [list(map(tuple, db.execute(f"SELECT * FROM {table} ORDER BY 1").fetchall()))
+                    for table in ("thread_messages", "thread_invocations", "thread_guests",
+                                  "thread_participants", "thread_scoped_attachments", *TABLES[1:])]
+
+        before = snapshot()
+        usage = db.aggregate_session_token_usage_by_agent()
+        row, code = await self.create(name="worker")
+        login = await self.redeem(code)
+        speaker = db.execute("SELECT agent FROM audit_log WHERE action='external_agent_claimed'").fetchone()[0]
+        self.assertEqual(speaker, "external:"+row["agent_id"])
+        self.assertEqual((await self.raw("POST", "/me/confirm", (b"{}",), auth=login))[0], 200)
+        subjects, _ = classify_message_addresses(self.org, ["worker", speaker])
+        self.assertEqual(subjects[0].canonical_id, "worker")
+        self.assertIsNone(subjects[1])
+        self.assertEqual(editable_label("worker"), "worker")
+        with self.assertRaises(NamingError):
+            editable_label(speaker)
+        self.assertEqual(_resolve_message_recipients(self.org, ["@worker"], ""), ["worker"])
+        with self.assertRaises(HTTPException) as error:
+            _resolve_message_recipients(self.org, [speaker], "")
+        self.assertEqual(error.exception.status_code, 404)
+        roster = [r.agent_name for r in db.list_thread_participants(THREAD)]
+        self.assertEqual(set(roster), {"worker", "keeper"})
+        self.assertFalse(db.is_thread_participant(THREAD, speaker))
+        self.assertEqual(resolve_wake_set(parse_mentions("@worker"), roster, "founder"), ["worker"])
+        self.assertEqual(resolve_wake_set(parse_mentions("@"+speaker), roster, "founder"), roster)
+        reply = await self.client.post(self.prefix+f"/threads/{THREAD}/reply", json={
+            "thread_id": THREAD, "speaker": speaker, "body_markdown": "refuse",
+            "invocation_token": token, "in_response_to_seq": seq})
+        self.assertEqual(reply.status_code, 401)
+        self.assertEqual(reply.json()["detail"]["reason"], "mismatch")
+        self.assertTrue(snapshot() == before)
+        self.assertEqual(db.aggregate_session_token_usage_by_agent(), usage)
+
+    async def test_cancelled_request(self):
+        import threading
+        from runtime.daemon.routes import external_agents
+
+        def send(key):
+            return asyncio.create_task(self.client.post(self.founder, json={"name": key, "create_key": key}))
+
+        original = external_agents._perform
+        entered = asyncio.Event()
+
+        async def observed(*args):
+            entered.set()
+            return await original(*args)
+
+        async with self.org.db_lock:
+            with patch.object(external_agents, "_perform", observed):
+                task = send("before")
+                await asyncio.wait_for(entered.wait(), 2)
+                task.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await asyncio.wait_for(task, 3)
+        self.assertIsNone(self.db.external_agent_by_key("before"))
+        for phase in ("staged", "committed"):
+            ready = threading.Event()
+            release = threading.Event()
+            commit = self.db.commit
+
+            def held_commit():
+                if phase == "committed":
+                    commit()
+                ready.set()
+                if not release.wait(5):
+                    raise TimeoutError("worker gate")
+                if phase == "staged":
+                    commit()
+
+            with patch.object(self.db, "commit", held_commit):
+                task = send(phase)
+                try:
+                    self.assertTrue(await asyncio.to_thread(ready.wait, 3))
+                    task.cancel()
+                    await asyncio.sleep(.02)
+                    self.assertTrue(self.org.db_lock.locked())
+                    self.assertFalse(task.done())
+                    with closing(sqlite3.connect(self.db.db_path, timeout=.2)) as reader:
+                        self.assertEqual(reader.execute("SELECT count(*) FROM external_agents WHERE create_key=?",
+                                                       (phase,)).fetchone()[0], int(phase == "committed"))
+                finally:
+                    release.set()
+                    with self.assertRaises(asyncio.CancelledError):
+                        await asyncio.wait_for(task, 3)
+            self.assertFalse(self.org.db_lock.locked())
+            self.assertFalse(self.db.in_transaction)
+            facts = self.db.external_agent_by_key(phase)
+            self.assertTrue(self.answer(await send(phase)) == facts)
+            self.assertEqual(len(self.db.get_audit_logs("external_agents:"+facts["agent_id"])), 1)
+
+    async def test_create_arrival(self):
+        from runtime.daemon.routes import external_agents
+
+        original = external_agents._perform
+
+        async def start(key, name):
+            return await self.client.post(self.founder, json={"name": name, "create_key": key})
+
+        for trial, (same, changed) in enumerate(((True, False), (True, True), (False, False), (False, True))):
+            for winner in (0, 1):
+                suffix = f"{trial}-{winner}"
+                keys = ["K"+suffix, ("K" if same else "J")+suffix]
+                names = ["Red"+suffix, ("Blue" if changed else "rED")+suffix]
+                arrived = [asyncio.Event(), asyncio.Event()]
+                release = [asyncio.Event(), asyncio.Event()]
+
+                async def barrier(*args):
+                    i = int(arrived[0].is_set())
+                    arrived[i].set()
+                    await release[i].wait()
+                    return await original(*args)
+
+                with patch.object(external_agents, "_perform", barrier):
+                    pending = []
+                    try:
+                        for i in (0, 1):
+                            pending.append(asyncio.create_task(start(keys[i], names[i])))
+                            await asyncio.wait_for(arrived[i].wait(), 2)
+                        self.assertFalse(any(t.done() for t in pending))
+                        release[winner].set()
+                        facts = self.answer(await pending[winner])
+                        self.assertTrue(bool(facts.pop("prompt")))
+                        release[1-winner].set()
+                        second = await pending[1-winner]
+                    finally:
+                        for event in release:
+                            event.set()
+                        await asyncio.gather(*pending)
+                if same:
+                    self.assertTrue(self.answer(second) == facts)
+                elif changed:
+                    self.assertTrue(bool(self.answer(second)["prompt"]))
+                else:
+                    self.assertEqual(self.answer(second, 409)["detail"]["code"], "name_taken")
+                self.assertEqual(facts["name"], names[winner])
+                self.assertTrue(self.answer(await start(keys[winner], "changed")) == facts)
+                for query in ("/by-create-key/"+keys[winner], "/"+facts["agent_id"]):
+                    self.assertTrue(self.answer(await self.client.get(self.founder+query)) == facts)
+
+        arrived_first = asyncio.Event()
+        allow = asyncio.Event()
+
+        async def late(*args):
+            if not arrived_first.is_set():
+                arrived_first.set()
+                await allow.wait()
+            return await original(*args)
+
+        with patch.object(external_agents, "_perform", late):
+            held = asyncio.create_task(start("initial", "Late"))
+            try:
+                await asyncio.wait_for(arrived_first.wait(), 2)
+                for i in (0, 1):
+                    miss = await self.client.get(self.founder+"/by-create-key/initial")
+                    self.assertEqual(self.answer(miss, 404)["detail"]["code"], "not_seen")
+                    if i == 0:
+                        row = self.answer(await start("intervening", "Late"))
+                        self.assertEqual(self.answer(await start("initial", "Late"), 409)["detail"]["code"], "name_taken")
+                self.assertFalse(held.done())
+                self.answer(await self.client.post(self.founder+"/"+row["agent_id"]+"/cancel", json={"setup_rev": 1}))
+            finally:
+                allow.set()
+                actual = await asyncio.wait_for(held, 3)
+        final = self.answer(actual)
+        self.assertTrue(bool(final.pop("prompt")))
+        self.assertTrue(self.db.external_agent_by_key("initial") == final)
+
     async def test_overlapping_writers(self):
         from runtime.daemon.routes import external_agents
 
@@ -1282,4 +1666,4 @@ if __name__ == "__main__":
     with closing(sqlite3.connect(path)) as base_conn:
         verify_reopen(before, history(base_conn))
     with os.fdopen(int(sys.argv[3]), "w") as channel:
-        channel.write("\n".join(values))
+        channel.write("\n".join((*values, json.dumps(permission_views(target.parent/"base-permissions")))))
