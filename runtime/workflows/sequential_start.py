@@ -739,7 +739,7 @@ def admit_batch_uncommitted(conn: sqlite3.Connection, db: Any, *, org_slug: str,
     Per-run pins and selected history/cancellation reservations never renew.
     """
     from runtime.infrastructure.workflow_task_ownership import adopt_sequential_wait_set_uncommitted
-    from runtime.workflows.sequential_assignments import parse_assignment_start
+    from runtime.workflows.sequential_assignments import captured_entry_principal, parse_assignment_start
     from runtime.workflows.sequential_definition import generic_limits
     from runtime.workflows.sequential_engine import _prepare_generic_admission, _write_generic_admission
     from runtime.workflows.sequential_history import _reserve_generic_cancellation, _result
@@ -814,14 +814,14 @@ def admit_batch_uncommitted(conn: sqlite3.Connection, db: Any, *, org_slug: str,
                 (org_slug, source.task_id, source.assigned_agent, command.operation_key)), 'workflow_seq_start_operation_conflict')
             compiled, setting, storage = _generic_selection(conn, org_slug=org_slug, command=command, budget=budget, metadata=metadata)
             resolved = _decode(capture.snapshot_bytes, budget)
-            entry = next(node for node in resolved['nodes'] if node['node'] == compiled.definition.entry_node)
+            principal = captured_entry_principal(resolved, compiled)
             run_id = _identity('run', org_slug, source.assigned_agent, source.task_id, command.operation_key)
             task_number = first_task_number + 2 * len(prepared)
             carrier = TaskRecord(id=f'TASK-{task_number:03d}', parent_task_id=source.task_id,
                 assigned_agent=source.assigned_agent, team=source.team, task_type='subtask',
                 brief='Sequential structural carrier; no host execution.')
             visit = TaskRecord(id=f'TASK-{task_number + 1:03d}', parent_task_id=carrier.id,
-                assigned_agent=entry['principal'], team=source.team, task_type='subtask', brief='Follow the bound generic node brief.')
+                assigned_agent=principal, team=source.team, task_type='subtask', brief='Follow the bound generic node brief.')
             prepared.append(_prepare_generic_admission(conn, db, org_slug=org_slug, compiled=compiled,
                 settings_row=setting, start=raw, source=source, carrier_task=carrier, visit_task=visit,
                 original_limits=storage.limits, authority=authority, capture=capture.authority,

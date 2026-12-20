@@ -85,7 +85,207 @@ async def retirement(ns: dict, f: Any) -> None:
         check_history(db)
 
 
+async def founder_starts(ns: dict, f: Any, *, edge: str = '') -> None:
+    """Real pinned graph, read-only CLI and independent mounted admission."""
+    if ns['pr2_classic']:
+        with f.db.workflow_schema_transaction() as conn:
+            _execute_ddl(conn, AUTHOR_DDL)
+    document = graph(5, 1)
+    nodes = document['nodes']
+    # Draft -> F -> Build <-> Test, and a separate last step. Include a
+    # skipped producer, join and a return to that earlier, optional producer.
+    for source, target in [(0, 2), (0, 4), (1, 0), (3, 2), (3, 0), (4, 0)]:
+        nodes[source]['paths'].append(dict(label=f'Also {target}', to=dict(kind='node', key=nodes[target]['key'])))
+    if edge == 'shortcut':
+        nodes[1]['paths'].append(dict(label='Skip', to=dict(kind='node', key=nodes[4]['key'])))
+    if edge == 'return':
+        nodes[4]['paths'].append(dict(label='Back', to=dict(kind='node', key=nodes[1]['key'])))
+    head = await request(f, PATH+'save', dict(save(), document=document))
+    identity = head['identity']
+    f.catalog[identity] = translate(_bytes(document), identity, 1)
+    f.settings[identity] = await admission(ns, f, await settings(f, identity), 'allow-graph')
+    roles = [dict(role='r_'+node['key'], principal=name) for node, name in zip(nodes,
+             ('s3_author', 's3_review', 's3_author', 's3_alt', 's3_alt'), strict=True)]
+    f.custom_roles = {identity: roles}
+    normal = await ns['dr_compose'](f, (identity,))
+    member, = normal['workflows']
+
+    def mixed(*indices: int) -> list:
+        return [dict(role=r['role'], assignee='founder') if i in indices else r for i, r in enumerate(roles)]
+
+    async def reject(command: dict, cause: str, width: int = 1) -> None:
+        members = [dict(member, operation_key=f'prior-{i}') for i in range(width-1)] + [command]
+        await ns['dr_post'](f, dict(normal, workflows=members), status=409, code='founder_assignment_'+cause)
+
+    if edge:
+        await reject(dict(member, role_overrides=mixed(1, 4)), 'adjacent')
+        if edge == 'return':
+            await reject(dict(member, role_overrides=mixed(1)), 'return_into')
+            # F may return to a skipped node that did not produce its inputs.
+            await reject(dict(member, role_overrides=mixed(4)), 'not_ready')
+        return
+
+    for selected, cause in (((0,), 'entry_node'), ((1, 2), 'adjacent'), ((2, 3), 'adjacent'),
+                            ((2,), 'return_into'), ((1, 4), 'not_ready')):
+        await reject(dict(member, role_overrides=mixed(*selected)), cause)
+    from runtime.orchestrator.workflow_continuation import decision_schemas
+    served = f.app.openapi()['components']['schemas']['CompletionBody']['properties']['decision']['then']['anyOf']
+    start = decision_schemas()[-1]
+    # FastAPI converts unrelated numeric settings maxima to floats. Compare
+    # the complete launch-role schema at both owners.
+    def role_schema(schema: dict) -> dict:
+        return schema['properties']['workflows']['items']['properties']['role_overrides']
+
+    assert role_schema(start) == role_schema(next(item for item in served if 'workflows' in item['properties']))
+    claims = role_schema(start)['items']['anyOf']
+    assert all(schema['additionalProperties'] is False for schema in claims)
+    assert {tuple(sorted(item['required'])) for item in claims} == {('principal', 'role'), ('assignee', 'role')}
+    assert claims[0]['properties']['principal']['not'] == {'const': 'founder'}
+    assert claims[1]['properties']['assignee']['const'] == 'founder'
+    response = await ns['dr_read'](f, selector=identity+'@1')
+    view, = response.json()['definitions']
+    assert view['pin'] == member['definition'] and view['founder_assignment_ready'] is False
+    for index, role in enumerate(view['roles']):
+        assert role['founder_assignable'] == (index not in (0, 2))
+        assert role['founder_assignment_reason'] == {
+            0: 'founder_assignment_entry_node', 2: 'founder_assignment_return_into'}.get(index)
+        neighbors = ((1, 2, 3, 4), (0, 2), (0, 1, 3), (0, 2, 4), (0, 3))[index]
+        assert role['founder_incompatible_with'] == [roles[i]['role'] for i in neighbors]
+        assert 'founder' not in role['eligible_agent_ids']
+    compose = ns['dr_compose']
+    await compose(f, (identity,), overrides=dict(role_overrides=mixed(0)), error='founder_assignment_entry_node')
+    await compose(f, (identity,), overrides=dict(role_overrides=mixed(1, 2)), error='founder_assignment_adjacent')
+    await compose(f, (identity,), overrides=dict(role_overrides=mixed(2)), error='founder_assignment_return_into')
+    chosen = mixed(1, 4)
+    preview = await compose(f, (identity,), overrides=dict(role_overrides=chosen))
+    command = dict(member, role_overrides=chosen)
+    assert preview == dict(normal, workflows=[command])
+    for width in range(2, 9):
+        await reject(command, 'not_ready', width)
+    higher = dict(member['lower_limits'], node_revisions={A: 4})
+    await reject(dict(command, lower_limits=higher), 'not_ready')
+    await compose(f, (identity,), overrides=dict(role_overrides=chosen, lower_limits=higher),
+                  error='founder_assignment_not_ready')
+    coding = await compose(f, (ns['CODING'],))
+    package, = coding['workflows']
+    await ns['dr_post'](f, dict(normal, workflows=[package, dict(command, operation_key='late-founder')]),
+                        status=409, code='founder_assignment_not_ready')
+    package['role_overrides'][0] = dict(role=package['role_overrides'][0]['role'], assignee='founder')
+    await reject(package, 'unsupported_definition')
+    await compose(f, (ns['CODING'],), overrides=dict(role_overrides=package['role_overrides']),
+                  error='founder_assignment_unsupported_definition')
+    await reject(dict(command, step_overrides=[dict(node=B)]), 'step_override')
+    await ns['dr_post'](f, dict(normal, workflows=[dict(command, step_overrides=[dict(node=B, executor=None)])]),
+                        status=422, code='workflow_invalid_decision')
+    for field in ('model', 'reasoning_effort'):
+        for value in (None, 'high'):
+            edit = [dict(node=B, **{field: value})]
+            await reject(dict(command, step_overrides=edit), 'step_override')
+            await compose(f, (identity,), overrides=dict(role_overrides=chosen, step_overrides=edit),
+                          error='founder_assignment_step_override')
+    for fields in ({}, dict(principal=None), dict(principal='founder'), dict(assignee=None),
+                   dict(assignee='agent'), dict(assignee='founder', principal='s3_review'),
+                   dict(assignee='founder', kind='agent')):
+        malformed = [roles[0], dict(role=roles[1]['role'], **fields), *roles[2:]]
+        await ns['dr_post'](f, dict(normal, workflows=[dict(member, role_overrides=malformed)]),
+                            status=422, code='workflow_invalid_decision')
+    for incomplete in (None, [], chosen[:-1]):
+        partial = dict(command, role_overrides=incomplete)
+        if incomplete is None:
+            del partial['role_overrides']
+        await ns['dr_post'](f, dict(normal, workflows=[partial]), status=409,
+                            code='sequential_assignment_role_required')
+    direct_founder(ns, f, normal, preview)
+    if ns['pr2_classic']:
+        # Same two keys as the width-two refusal, now entirely agent-owned.
+        pair = dict(normal, workflows=[dict(member, operation_key='prior-0'), member])
+        await ns['dr_start'](f, (identity, identity), decision=pair)
+    else:
+        await ns['dr_start'](f, (identity,), decision=normal)
+    await f.sid('subsequent-source')
+    later = dict(command, operation_key='later-start')
+    await reject(later, 'not_ready')
+    if not ns['pr2_classic']:
+        from runtime.workflows.sequential_run_read_set import use_run_read_set
+        from runtime.workflows.sequential_history import _ReadBudget
+        with f.db.coherent_read_view() as conn:
+            assert use_run_read_set(conn, True, _ReadBudget())
+        ns['s7legacy'](f)
+        with f.db.coherent_read_view() as conn:
+            assert not use_run_read_set(conn, True, _ReadBudget())
+        await reject(later, 'not_ready')
+        await ns['dr_post'](f, dict(normal, workflows=[dict(member, operation_key='later-start')]))
+
+
+def direct_founder(ns: dict, f: Any, normal: dict, preview: dict) -> None:
+    """Keep real authority and ordinary snapshots. Replace only the start claim."""
+    from dataclasses import replace
+    from runtime.models import TaskRecord
+    from runtime.orchestrator.workflow_continuation import _start_capture
+    from runtime.workflows.sequential_assignments import parse_assignment_start, validate_assignment_snapshot
+    from runtime.workflows.sequential_engine import _admit_generic_uncommitted, _prepare_generic_admission, SequentialRefusal
+    from runtime.workflows.sequential_history import _ReadBudget
+    from runtime.workflows.sequential_start import _generic_selection, admit_batch_uncommitted, prepare_generic_batch
+
+    before = ns['dr_inventory'](f)
+    source = ns['RetryClaim'].from_task(f.source)
+    authority = f.org.workflow_authority
+    ordinary, = prepare_generic_batch(f.org, decision=_bytes(normal), source=source)
+    start = _bytes(preview['workflows'][0])
+    capture = replace(ordinary, start_bytes=start)
+    refused(lambda: prepare_generic_batch(f.org, decision=_bytes(preview), source=source),
+            'founder_assignment_not_ready')
+    with f.db.coherent_read_view() as conn:
+        refused(lambda: _generic_selection(conn, org_slug='scratch', budget=_ReadBudget(),
+                command=parse_assignment_start(start)), 'founder_assignment_not_ready')
+        pins = _generic_selection(conn, org_slug='scratch', budget=_ReadBudget(),
+                                  command=parse_assignment_start(ordinary.start_bytes))
+    compiled, setting, storage = pins
+    refused(lambda: validate_assignment_snapshot(json.loads(ordinary.snapshot_bytes), compiled,
+            parse_assignment_start(start), org_slug='scratch'), 'assignment_roles_conflict')
+    for path in ('single', 'preselected', 'preflight', 'batch'):
+        try:
+            with authority.admission_writer(capture.authority) as conn:
+                if path == 'preflight':
+                    token = _start_capture.set(((capture,), 0))
+                    try:
+                        f.db._workflow_continuation.preflight_start_uncommitted(f.source.id)
+                    finally:
+                        _start_capture.reset(token)
+                    raise AssertionError(path)
+                result = conn.execute('INSERT INTO task_results(task_id,agent,session_id,status,created_at,decision_json) '
+                    'VALUES (?,?,?,?,?,?)', (f.source.id, f.source.assigned_agent, f.source.current_session_id,
+                    'completed', f.source.created_at.isoformat(), _bytes(preview).decode())).lastrowid
+                actor = ns['RetryClaim'].from_task(f.source, result_row_id=result)
+                if path == 'batch':
+                    admit_batch_uncommitted(conn, f.db, org_slug='scratch', source=actor, decision=_bytes(preview),
+                        captures=(capture,), authority=authority, remaining=(storage.limits,))
+                    raise AssertionError(path)
+                args = dict(org_slug='scratch', compiled=compiled, settings_row=setting, start=start,
+                    source=actor, original_limits=storage.limits, authority=authority,
+                    capture=capture.authority, assignments=capture,
+                    carrier_task=TaskRecord(id='carrier', parent_task_id=f.source.id, assigned_agent='s3_manager',
+                        team='engineering', task_type='subtask', brief='Carrier'),
+                    visit_task=TaskRecord(id='entry', parent_task_id='carrier', assigned_agent='s3_author',
+                        team='engineering', task_type='subtask', brief='Entry'))
+                if path == 'single':
+                    _admit_generic_uncommitted(conn, f.db, **args)
+                else:
+                    _prepare_generic_admission(conn, f.db, **args, budget=_ReadBudget(), pins=pins)
+                raise AssertionError(path)
+        except SequentialRefusal as exc:
+            assert exc.code == 'founder_assignment_not_ready', (path, exc)
+        assert ns['dr_inventory'](f) == before, path
+
+
 async def run_case(ns: dict, case: str) -> None:
+    if case == 'p4_explicit':
+        async with ns['seq_fixture']() as f:
+            await founder_starts(ns, f)
+    if case == 'p4_edges':
+        for edge in ('shortcut', 'return'):
+            async with ns['seq_fixture']() as f:
+                await founder_starts(ns, f, edge=edge)
     if case == 'p4_history':
         for installer in (initialize_f_coding, _classic_fixture):
             with patch.dict(ns, initialize_fresh_org_database=installer):
@@ -126,6 +326,9 @@ async def run_case(ns: dict, case: str) -> None:
             async with ns['seq_fixture']() as f:
                 await large_discovery(ns, f, version, boundary)
     async with ns['seq_fixture']() as f:
+        if ns['pr2_classic'] and case in ('p4_explicit', 'p4_edges'):
+            with f.db.workflow_schema_transaction() as conn:
+                _execute_ddl(conn, AUTHOR_DDL)
         if case == 'p4_index':
             await discovery(ns, f)
         elif case == 'p4_retire':
@@ -192,7 +395,13 @@ async def exercise(ns: dict, f: Any, case: str, cause: str | None = None, option
         document['nodes'][1]['paths'][0]['to'] = dict(kind='complete')
         document['nodes'][1]['paths'].append(dict(label='Revisit', to=dict(kind='node', key=C[2:])))
         document['nodes'][2]['paths'][0]['to'] = dict(kind='node', key=B[2:])
-    original = await request(f, PATH+'save', dict(save(), document=document))
+    if case == 'p4_batch':
+        # Stable synthetic identity for byte comparisons across worktrees.
+        with patch('runtime.workflows.sequential_authoring.secrets') as entropy:
+            entropy.token_hex.return_value = 'ab' * 16
+            original = await request(f, PATH+'save', dict(save(), document=document))
+    else:
+        original = await request(f, PATH+'save', dict(save(), document=document))
     identity = original['identity']
     f.catalog[identity] = translate(_bytes(document), identity, 1)
     f.settings[identity] = await admission(ns, f, await settings(f, identity), 'custom-allow')
@@ -215,7 +424,6 @@ async def exercise(ns: dict, f: Any, case: str, cause: str | None = None, option
         limits['node_revisions'] = {A: 0}
     if case == 'p4_max':
         from time import monotonic
-        from unittest.mock import patch
         from runtime.workflows import sequential_start_discovery as discovery_owner
         observations = []
 
@@ -223,11 +431,18 @@ async def exercise(ns: dict, f: Any, case: str, cause: str | None = None, option
             def __init__(self, **kwargs: Any) -> None:
                 super().__init__(**kwargs)
                 observations.append(self)
+                self.charges = []
+
+            def reserve(self, size: int) -> None:
+                super().reserve(size)
+                self.charges.append(size)
 
         with patch.object(discovery_owner, '_ReadBudget', Observed):
             response = await ns['dr_read'](f, selector=identity+'@1')
         ledger, = observations
         assert len(response.json()['definitions'][0]['roles']) == 16
+        assert len(response.content) <= 262144
+        assert 96 * len(response.content) + 4096 in ledger.charges
         print('Exact context bytes', len(response.content), 'SQL steps', ledger.sql_steps,
               'rows', ledger.accepted_rows, 'reserved bytes', ledger.consumed, 'work', ledger.traversed,
               'deadline remaining', ledger.deadline-monotonic())
@@ -288,6 +503,33 @@ async def exercise(ns: dict, f: Any, case: str, cause: str | None = None, option
     runs = await ns['dr_start'](f, batch, decision=decision)
     run = runs[0]['id']
     if case == 'p4_batch':
+        import os
+        from hashlib import sha256
+        from pathlib import Path
+
+        def pins(db: Any) -> list:
+            values = [_bytes(decision)]
+            for query in (
+                'SELECT start_bytes,start_digest,assignment_snapshot_bytes,assignment_snapshot_digest,'
+                'original_limits_bytes FROM workflow_seq_runs ORDER BY start_operation_key',
+                'SELECT snapshot_bytes,snapshot_digest FROM workflow_seq_assignments ORDER BY run_id,node_id',
+                'SELECT snapshot_bytes,snapshot_digest FROM workflow_seq_settings ORDER BY id',
+                'SELECT receipt_bytes,receipt_digest FROM workflow_seq_consumption_receipts ORDER BY result_id',
+            ):
+                for row in db.execute(query):
+                    for index in range(1, len(row), 2):
+                        assert sha256(row[index-1]).hexdigest() == row[index]
+                    values.extend(row)
+            return [v.hex() if isinstance(v, bytes) else v for v in values]
+
+        expected = pins(f.conn)
+        with ns['s5reopen'](f) as db:
+            assert pins(db) == expected
+            assert db.execute('PRAGMA integrity_check').fetchone()[0] == 'ok'
+            assert not db.execute('PRAGMA foreign_key_check').fetchall()
+        if target := os.getenv('WORKFLOW_CUSTOM_GOLDEN_OUTPUT'):
+            assert Path(target).is_absolute()
+            Path(target).write_bytes(_bytes(expected))
         return
     if case == 'p4_history':
         changed = deepcopy(document)
@@ -315,9 +557,13 @@ async def exercise(ns: dict, f: Any, case: str, cause: str | None = None, option
         _, body, _, _ = f.original_callback
         response = await f.client.post('/api/v1/orgs/scratch/tasks/'+f.source.id+'/completion', headers=f.auth, json=body)
         assert response.status_code == 200 and ns['dr_inventory'](f) == before
+        assert response.json()['workflow_runs'] == [
+            dict(run_id=row[0], run_number=row[1], display_id=f'RUN-{row[1]}')
+            for row in f.conn.execute('SELECT id,rowid FROM workflow_seq_runs ORDER BY start_operation_key')]
         conflicting = deepcopy(decision)
         conflicting['workflows'][0]['request'] = 'Different work'
-        await ns['dr_post'](f, conflicting, body=dict(body, decision=conflicting), status=409)
+        await ns['dr_post'](f, conflicting, body=dict(body, decision=conflicting), status=409,
+                            code='workflow_callback_payload_mismatch')
         with ns['s5reopen'](f) as db:
             assert {row['id'] for row in runs} <= set(check_history(db).run_ids)
         for member in runs:
@@ -511,6 +757,23 @@ async def damaged(ns: dict, f: Any, decision: dict, head: dict) -> None:
     await ns['dr_post'](f, decision, status=409)
     replace(original)
     run, = await ns['dr_start'](f, (identity,), decision=decision)
+    from hashlib import sha256
+    from scripts.workflow_run_write_cases import _damage
+    from runtime.workflows.sequential_run_validation import validate_selected_run_uncommitted
+    # A syntactically valid mixed start with a matching digest must not
+    # authenticate the original agent snapshot on admission replay.
+    mixed = json.loads(run['start_bytes'])
+    mixed['role_overrides'][1] = dict(role='r_'+B[2:], assignee='founder')
+    for raw in (_bytes(mixed), run['start_bytes']):
+        _damage(conn, 'workflow_seq_runs', 'UPDATE workflow_seq_runs SET start_bytes=?, start_digest=? WHERE id=?',
+                (raw, sha256(raw).hexdigest(), run['id']))
+        with ns['s5reopen'](f) as db:
+            def replay() -> None:
+                validate_selected_run_uncommitted(db, org_slug='scratch', run_id=run['id'], scope='admission')
+            if raw == run['start_bytes']:
+                replay()
+            else:
+                refused(replay, 'assignment_roles_conflict')
     await request(f, PATH+'save', save(2, head))
     replace(b'{}')
     with ns['s5reopen'](f) as db:

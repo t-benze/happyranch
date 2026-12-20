@@ -7492,6 +7492,13 @@ node --experimental-transform-types --test web/scripts/workflow-drafts.test.mjs
 Use each focused selector independently with a disposable org. The closure
 case uses synthetic native observations and the actual workflow writers.
 The size case isolates serializer and storage limits from reachable paths.
+`p4_explicit` checks closed Founder admission, discovery, CLI, served schemas,
+direct writers, later sessions and retained compatibility. Also run it with
+`--pr2-classic` before the selector. `p4_edges` separates shortcut and backward
+conflicts. `p4_damage` checks a rehashed mixed command against agent history.
+For an all-agent custom and Coding byte comparison, give `p4_batch` distinct
+absolute task-private `WORKFLOW_CUSTOM_GOLDEN_OUTPUT` paths on the two builds
+with the same test driver. Compare them with `cmp` after reopen.
 
 ```sh
 WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --start2=p4_retire

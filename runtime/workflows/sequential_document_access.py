@@ -183,7 +183,7 @@ def generic_binding_context(conn: sqlite3.Connection, run: dict, visit: dict, co
     """Current role authority for @2; no repository or domain capability."""
     from runtime.workflows.authority import generic_assignment_authority
     from runtime.workflows.sequential_contracts import BindingClaim
-    from runtime.workflows.sequential_assignments import _roles
+    from runtime.workflows.sequential_assignments import _roles, stored_agent_roles
     from runtime.workflows.sequential_definition import parse_generic_start
     from runtime.workflows.sequential_engine import _engine_rows
     from runtime.workflows.sequential_history import _decode, _hashed
@@ -197,9 +197,11 @@ def generic_binding_context(conn: sqlite3.Connection, run: dict, visit: dict, co
     _require((assignment['node_id'], assignment['principal'], assignment['generation']) ==
         (node.id, visit['principal'], visit['assignment_generation']), 'sequential_output_access_unavailable')
     value = _decode(_hashed(assignment['snapshot_bytes'], assignment['snapshot_digest']), budget)
-    _require((value['node'], value['role'], value['principal']) == (node.id, node.role, visit['principal']),
+    _require(isinstance(value, dict) and 'assignee' not in value
+             and (value.get('node'), value.get('role'), value.get('principal')) ==
+             (node.id, node.role, visit['principal']),
              'sequential_output_access_unavailable')
-    principals = {item['role']: item['principal'] for item in resolved['roles']}
+    principals = stored_agent_roles(start, resolved)
     principals[node.role] = assignment['principal']
     command = start.model_copy(update={'role_overrides': tuple(
         BindingClaim(role=role, principal=principal)

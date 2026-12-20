@@ -351,8 +351,13 @@ page with a continuation. Use `&definition=identity@version` or repeated
 `&definitions=identity@version` for one to eight distinct selectors instead
 of index mode. The composer deduplicates the read and keeps every launch.
 Stale, retired, oversized or changed selections refuse the whole request.
-A custom role also carries its node_id, title and revision ceiling. Only
-the current Allowed pin is startable. It exposes `availability: admission-supported`, `unavailable_cause: null`,
+A custom role also carries its node_id, title and revision ceiling.
+The pinned org graph supplies static `founder_assignable`, a nullable
+`founder_assignment_reason` (entry or return target), and sorted
+`founder_incompatible_with` role keys for direct edges in either direction.
+The definition reports `founder_assignment_ready: false`. Static eligibility
+does not authorize a launch. Founder never appears in eligible agent IDs.
+Only the current Allowed pin is startable. It exposes `availability: admission-supported`, `unavailable_cause: null`,
 `remaining: null`, `remaining_cause: native-per-run-bounds`; discovery reserves
 nothing. It lists only the SID's stored delivered IDs, without resnapshotting.
 The closed context preserves full package/registration pins, roles/responsibilities,
@@ -379,7 +384,7 @@ cleanup. No bearer flow or existing @1 route changes accompany this @2 refusal.
 The existing CLI start-compose accepts explicit workflow-sequential-start-compose@2
 and 1–8 workflows with selector/settings, stable key, request/inputs, complete
 `role_overrides`, step overrides and explicit lower_limits. Each definition role
-requires exactly one explicit eligible permanent principal. Coding needs four
+requires exactly one explicit eligible permanent principal to launch. Coding needs four
 distinct principals. Composer checks candidate
 membership and independence; fresh capture and the final writer recheck current
 eligibility. Saved bindings and bundled agents never fill roles. Absent, empty or
@@ -387,6 +392,30 @@ partial role arrays return HTTP409 `sequential_assignment_role_required` through
 the genuine callback, before any result/attempt, wait set, membership, receipt,
 run, task or queue allocation. Duplicate/unknown keys retain their existing codes
 and take precedence over completeness. Composer omission is invalid input.
+
+Start@2 recognizes a closed preview alternative with exactly `role` and
+`assignee` equal to `founder`. The agent variant has only `role` and
+`principal`, which cannot be `founder`. The CLI labels mixed decisions as
+read-only previews. An agent and Founder satisfy pair independence. The current
+agent limits and all agent eligibility checks remain in force.
+
+Fresh selection and the final writer independently enforce the pinned graph.
+Packaged workflows refuse `founder_assignment_unsupported_definition`.
+The entry refuses `founder_assignment_entry_node`, any direct edge between
+two such roles refuses `founder_assignment_adjacent`, and a return target
+refuses `founder_assignment_return_into`. Joins and returns to earlier agents
+are permitted by the graph check. Any step override on a Founder role, even
+a null clear, refuses `founder_assignment_step_override`. Otherwise the
+closed gate returns HTTP 409 `founder_assignment_not_ready` for the entire
+batch before allocation. No configuration can enable it. Committed replay
+uses the original admission and receipt. This build only authenticates stored
+agent assignments and rejects mixed histories.
+
+Opening requires a separate later release after the closed server and web
+have shipped and been proven able to read and act on existing Founder runs.
+The closed server and web release becomes the rollback floor from the first committed Founder
+start, including after cancellation.
+
 Omission/value/null and omitted/empty
 consumption remain distinct. The
 [workflows skill](../../../runtime/skills/bundled/workflows/SKILL.md#discover-and-compose-a-start)
@@ -1606,7 +1635,8 @@ reduction yield no successor intent; no retry/reassignment is implemented here.
 
 Start@2 contains exactly `format`, `operation_key`, full `definition`/`settings`
 pins, `request`, `inputs`, `role_overrides`, `step_overrides`, `lower_limits`.
-Fresh role assignments are complete `{role,principal}` claims; step overrides name a node
+Admitted role assignments remain complete `{role,principal}` claims. The closed
+Founder preview above never reaches allocation. Step overrides name a node
 and optional nullable `model`/`reasoning_effort`. Field presence is retained for
 the inert S3 resolver: omission and explicit null differ. Pure validation checks
 keys/pins/required inputs/limits and still accepts historical empty arrays. Fresh
