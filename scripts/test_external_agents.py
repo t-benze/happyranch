@@ -494,13 +494,47 @@ class RegistrationLifecycleTests(unittest.TestCase):
                 self.assertEqual(ends[0]["agent"], "daemon")
                 self.assertEqual(ends[0]["payload"]["ended_grant_count"], 0)
 
+        # One stored unit on either side of equality. A sweep at the old
+        # deadline must leave refreshed and confirmed identities alone.
+        for effect in ("replace", "cancel", "redeem", "me", "confirm"):
+            for delta in (-1, 1):
+                key = f"{effect}-{delta}"
+                db = self.db
+                row, code = db.start_external_agent(key, key)
+                aid = row["agent_id"]
+                login = db.redeem_external_code(code) if effect in ("me", "confirm") else None
+                self.now = datetime.fromisoformat(row["setup_expires_at"]) + timedelta(microseconds=delta)
+                if effect in ("replace", "cancel"):
+                    operation = db.replace_external_code if effect == "replace" else db.cancel_external_agent
+                    if delta < 0:
+                        operation(aid, 1)
+                    else:
+                        with self.assertRaisesRegex(ValueError, "^setup_changed$"):
+                            operation(aid, 1)
+                elif effect == "redeem":
+                    self.assertEqual(bool(db.redeem_external_code(code)), delta < 0)
+                else:
+                    self.assertEqual(bool(db.external_contact(login, confirm=effect == "confirm")), delta < 0)
+                self.now += timedelta(microseconds=1)
+                self.restart()
+                self.db.sweep_external_agents(0)
+                expected = {"replace": "pending", "confirm": "registered"}.get(effect, "ended")
+                current = self.db.external_agent_by_key(key)
+                self.assertEqual(current["state"], expected if delta < 0 else "ended")
+                if current["state"] == "ended":
+                    self.assertEqual(current["ended_cause"],
+                                     "cancelled" if delta < 0 and effect == "cancel" else "setup_lapsed")
+                self.assertTrue(self.db.start_external_agent(key, "other") == (current, None))
+
     def test_staged_failure_and_commit_refusal(self):
         def snapshot(conn):
             return [conn.execute(f"SELECT * FROM {table} ORDER BY 1").fetchall()
                     for table in ("org_settings", "external_agents", "audit_log")]
 
-        for fault in ("state", "audit", "commit"):
+        for fault in ("counter", "state", "audit", "commit"):
             for effect in ("start", "replace", "cancel", "claim", "confirm", "pending", "claimed"):
+                if fault == "counter" and effect != "start":
+                    continue
                 with self.subTest(effect=effect, fault=fault):
                     key = fault + effect
                     db = self.db
@@ -530,6 +564,10 @@ class RegistrationLifecycleTests(unittest.TestCase):
                             self.assertTrue(snapshot(other) == baseline)
                             staged = [list(map(tuple, execute(f"SELECT * FROM {table} ORDER BY 1").fetchall()))
                                       for table in ("org_settings", "external_agents", "audit_log")]
+                            if fault == "counter":
+                                self.assertTrue(staged[0] != baseline[0] and staged[1:] == baseline[1:])
+                                fired.append(True)
+                                raise OSError("staged refusal")
                             self.assertTrue(staged[1] != baseline[1])
                             self.assertEqual(staged[0] != baseline[0], effect == "start")
                             self.assertEqual(len(staged[2]) - len(baseline[2]), int(fault == "commit"))
@@ -562,6 +600,8 @@ class RegistrationLifecycleTests(unittest.TestCase):
                             if fault == "audit" and sql.startswith("INSERT INTO audit_log"):
                                 refuse()
                             result = execute(sql, parameters)
+                            if fault == "counter" and sql.startswith("INSERT INTO org_settings"):
+                                refuse()
                             if fault == "state" and sql.startswith(("INSERT INTO external_agents(", "UPDATE external_agents SET ")):
                                 refuse()
                             return result
@@ -840,11 +880,13 @@ class RegistrationLifecycleTests(unittest.TestCase):
     def measure_history(self):
         import time
 
+        from runtime.daemon.routes.external_agents import RegistrationPage
+
         db = self.db
         db.execute("WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<10000) "
-                   "INSERT INTO external_agents(agent_id,name,create_key,state,ended_cause,created_by,created_at,ended_at) "
-                   "SELECT 'EA-'||i,'old'||i,'key'||i,'ended','cancelled','founder',?,? FROM n",
-                   (self.now.isoformat(), self.now.isoformat()))
+                   "INSERT INTO external_agents(agent_id,name,create_key,state,ended_cause,created_by,created_at,ended_at,"
+                   "setup_expires_at) SELECT 'EA-'||i,'old'||i,'key'||i,'ended','cancelled','founder',?,?,? FROM n",
+                   (self.now.isoformat(), self.now.isoformat(), (self.now+timedelta(minutes=10)).isoformat()))
         db.execute("INSERT INTO org_settings(section,value_json,updated_at) VALUES('external_agent_counter','10000',?)",
                    (self.now.isoformat(),))
         db.execute("WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<500000) "
@@ -908,8 +950,18 @@ class RegistrationLifecycleTests(unittest.TestCase):
         self.assertIsNone(observed("old-replay", lambda: db.start_external_agent("key1", "changed"))[1])
         self.assertEqual(observed("future-tail", lambda: db.sweep_external_agents(10990)), 0)
         self.assertEqual(costs["rows"], 10)
-        observed("filtered-audit", lambda: db.query_audit_logs(task_id="external_agents:EA-10001", limit=200))
-        observed("recent-audit", lambda: db.query_audit_logs(limit=100))
+        # Audit reads install a different progress callback. Observe its
+        # actual work counter, without replacing it or nesting an SQL owner.
+        from runtime.infrastructure.memory_collection import _census_budget
+        for label, params in (("filtered-audit", dict(task_id="external_agents:EA-10001", limit=200)),
+                              ("recent-audit", dict(limit=100))):
+            with _census_budget() as meter:
+                result, _ = db.query_audit_logs(**params)
+                self.assertEqual(len(result), 101 if label == "filtered-audit" else 100)
+                self.assertGreaterEqual(meter.sql_rows, len(result))
+                print("D4", label, f"steps={meter.sql_work} rows={meter.sql_rows} bytes={meter.sql_bytes}",
+                      f"seconds={meter.sql_seconds:.5f}")
+        self.assertGreater(meter.sql_work, 0)
         with self.assertRaisesRegex(ValueError, "^name_taken$"):
             observed("conflict", lambda: db.start_external_agent("conflict", "éLAN"))
 
@@ -918,20 +970,33 @@ class RegistrationLifecycleTests(unittest.TestCase):
         cursor = 0
         identities = []
         size = 0
+        largest = 0
+        started = time.monotonic()
         for _ in range(86):
             if cursor in (0, 10880):
                 page, cursor = observed("page-"+str(cursor), lambda: db.list_external_agents(cursor))
             else:
                 page, cursor = db.list_external_agents(cursor)
-            size += len(json.dumps(page, ensure_ascii=False).encode())
+            body = RegistrationPage(agents=page, after=cursor).model_dump_json().encode()
+            self.assertEqual(json.loads(body), {"agents": page, "after": cursor})
+            size += len(body)
+            largest = max(largest, len(body))
             identities.extend(r["agent_id"] for r in page)
             if cursor is None:
                 break
         self.assertIsNone(cursor)
         self.assertEqual(identities, [f"EA-{i}" for i in range(1, 11001)])
-        print(f"D4 list rows={len(identities)} json_bytes={size}")
+        print(f"D4 list rows={len(identities)} json_bytes={size} largest={largest} seconds={time.monotonic()-started:.5f}")
         self.assertEqual(len(db.query_audit_logs(task_id="external_agents:EA-10001", limit=200)[0]), 101)
         self.assertEqual(len(db.query_audit_logs(limit=100)[0]), 100)
+        extra, _ = observed("allocate", lambda: db.start_external_agent("extra", "New name"))
+        extra_id = extra["agent_id"]
+        _, proof = observed("rotate", lambda: db.replace_external_code(extra_id, 1))
+        token = observed("claim", lambda: db.redeem_external_code(proof))
+        self.assertEqual(observed("contact", lambda: db.external_contact(token))["state"], "claimed")
+        self.assertEqual(observed("confirm", lambda: db.external_contact(token, confirm=True))["state"], "registered")
+        pending, _ = observed("reuse", lambda: db.start_external_agent("reused", "old10000"))
+        observed("cancel", lambda: db.cancel_external_agent(pending["agent_id"], 1))
         self.now += timedelta(seconds=600)
         cursor = 0
         # At most 22 full row pages and 21 full end batches, plus a restart and EOF.
@@ -948,8 +1013,13 @@ class RegistrationLifecycleTests(unittest.TestCase):
                 break
         self.assertEqual(cursor, 0)
         self.assertEqual(db.execute("SELECT COUNT(*) FROM external_agents WHERE ended_cause='setup_lapsed'").fetchone()[0], 667)
-        self.assertEqual(db.execute("SELECT COUNT(*) FROM external_agents WHERE state='registered'").fetchone()[0], 333)
-        self.assertEqual(db.execute("SELECT COUNT(*) FROM audit_log WHERE action='external_agent_ended'").fetchone()[0], 667)
+        self.assertEqual(db.execute("SELECT COUNT(*) FROM external_agents WHERE state='registered'").fetchone()[0], 334)
+        ends = db.execute("SELECT task_id,payload FROM audit_log WHERE action='external_agent_ended' ORDER BY id").fetchall()
+        self.assertEqual(len(ends), 668)
+        self.assertEqual((ends[0]["task_id"], json.loads(ends[0]["payload"])["cause"]),
+                         ("external_agents:" + pending["agent_id"], "cancelled"))
+        self.assertEqual([r["task_id"] for r in ends[1:] if json.loads(r["payload"])["cause"] == "setup_lapsed"],
+                         [f"external_agents:EA-{10001+i}" for i in range(1000) if i % 3 != 2])
         self.assertEqual(db.external_agent_by_key("live999")["ended_cause"], "setup_lapsed")
         print(f"D4 drain ticks={tick+1}")
 
@@ -1499,7 +1569,7 @@ class RegistrationRouteTests(unittest.IsolatedAsyncioTestCase):
             for winner in (0, 1):
                 suffix = f"{trial}-{winner}"
                 keys = ["K"+suffix, ("K" if same else "J")+suffix]
-                names = ["Red"+suffix, ("Blue" if changed else "rED")+suffix]
+                names = ["Élan"+suffix, ("Blue" if changed else "éLAN")+suffix]
                 arrived = [asyncio.Event(), asyncio.Event()]
                 release = [asyncio.Event(), asyncio.Event()]
 
@@ -1711,7 +1781,9 @@ class RegistrationRouteTests(unittest.IsolatedAsyncioTestCase):
         from runtime.daemon.routes import external_agents
 
         original = external_agents._perform
-        for i, pair in enumerate(("PP", "PX", "XP", "XX", "RR", "RP", "RX", "PR", "XR", "FF")):
+        pairs = ("PP", "PX", "XP", "XX", "RR", "RP", "RX", "PR", "XR", "FF")
+        for i, pair in enumerate(pairs * 2):
+            simultaneous = i >= len(pairs)
             row, code = await self.create(f"race{i}", f"App {i}")
             login = await self.redeem(code) if pair == "FF" else None
             aid = row["agent_id"]
@@ -1743,9 +1815,13 @@ class RegistrationRouteTests(unittest.IsolatedAsyncioTestCase):
                         await asyncio.wait_for(arrivals[index].wait(), 2)
                     self.assertFalse(any(task.done() for task in actions))
                     release[0].set()
-                    first = await actions[0]
+                    if simultaneous:
+                        release[1].set()
+                    first = await asyncio.wait_for(actions[0], 5)
                     release[1].set()
-                    second = await actions[1]
+                    second = await asyncio.wait_for(actions[1], 5)
+                    if simultaneous and first[0] != 200:
+                        pair, first, second = pair[::-1], second, first
                 finally:
                     for gate in release:
                         gate.set()

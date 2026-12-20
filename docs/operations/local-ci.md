@@ -793,8 +793,11 @@ dispatch. Stop after two failed evidence attempts for manager disposition.
 gh run list --repo t-benze/happyranch --workflow attachment-focused-qa.yml --event workflow_dispatch --limit 30 --json databaseId,displayTitle,headBranch,headSha,status,conclusion,attempt
 gh workflow run attachment-focused-qa.yml --repo t-benze/happyranch --ref "$PR_BRANCH" -f selection=external-agents -f expected_sha="$HEAD_SHA"
 gh run view "$RUN_ID" --repo t-benze/happyranch --json headSha,event,attempt,jobs,status,conclusion
+gh run view "$RUN_ID" --repo t-benze/happyranch --log
 ```
 
+Inspect completed logs in memory for the selected jobs, tool versions,
+source pins, check counts, failures and cleanup. Retain only safe summaries.
 The Git warning fixture runs `git init -q` and `git check-ignore -q .happyranch/auth`
 only in its new disposable project. The workflow checks its event and checkout independently on ubuntu-24.04
 and macos-15. Only run the following listener checks there. They use
