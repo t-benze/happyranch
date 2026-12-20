@@ -117,17 +117,22 @@ export function AgentsPage(): JSX.Element {
   const navigation = useNavigationType();
   const page = useRef<HTMLDivElement>(null);
   const disclosure = useRef<HTMLButtonElement>(null);
-  const returnTo = useRef<{ slug?: string; key: string; top: number } | null>(null);
+  const returnPositions = useRef(new Map<string, number>());
+  useLayoutEffect(() => {
+    returnPositions.current.clear();
+  }, [slug]);
   useLayoutEffect(() => {
     if (page.current) page.current.scrollTop = 0;
-    if (returnTo.current?.slug !== slug) returnTo.current = null;
   }, [slug, tab]);
   const teamsReady = !!teamsQuery.data && !teamsQuery.isError;
+  const membersPending = teamsQuery.fetchStatus === 'fetching' || agentsQuery.fetchStatus === 'fetching';
   useLayoutEffect(() => {
     if (tab !== 'teams' || !page.current || !teamsReady) return;
-    const saved = returnTo.current;
-    if (navigation === 'POP' && saved?.key === key && saved.slug === slug) {
-      page.current.scrollTop = saved.top;
+    // Late names and repeated Forward/Back must reuse the same entry, not
+    // fall through to the fresh-URL behavior and center its disclosure.
+    const saved = navigation === 'POP' ? returnPositions.current.get(key) : undefined;
+    if (saved !== undefined) {
+      page.current.scrollTop = saved;
     } else {
       const row = disclosure.current;
       const bounds = page.current.getBoundingClientRect();
@@ -135,8 +140,7 @@ export function AgentsPage(): JSX.Element {
         row.scrollIntoView({ block: 'center' });
       }
     }
-    returnTo.current = null;
-  }, [key, navigation, slug, tab, teamsReady, agentsQuery.isLoading, identityPresentation.query.isLoading]);
+  }, [key, navigation, slug, tab, teamsReady, membersPending, identityPresentation.query.isLoading]);
 
   // Memoized so the auto-select effect's dependency array is stable across
   // renders (the raw `?? []` fallback would be a fresh array each render).
@@ -194,7 +198,18 @@ export function AgentsPage(): JSX.Element {
     // (AppShell <main> is overflow-hidden). The roster rail and the detail
     // pane flow inside it instead of scrolling on their own. THR-387 S6-W2b:
     // below md too, so a short viewport (380x280) scrolls to the detail pane.
-    <Tabs ref={page} value={tab} onValueChange={onTabChange} className="bg-surface-canvas flex h-full flex-col overflow-y-auto">
+    <Tabs
+      ref={page}
+      value={tab}
+      onValueChange={onTabChange}
+      onScroll={(event) => {
+        // Keep a user's subsequent scroll if names arrive after Back.
+        if (tab === 'teams' && teamsReady && !membersPending && returnPositions.current.has(key)) {
+          returnPositions.current.set(key, event.currentTarget.scrollTop);
+        }
+      }}
+      className="bg-surface-canvas flex h-full flex-col overflow-y-auto"
+    >
       {/* --- Top bar --- */}
       <header className="border-border-subtle shrink-0 border-b p-4">
         <PageTitle
@@ -246,7 +261,7 @@ export function AgentsPage(): JSX.Element {
           selectedRef={disclosure}
           onToggle={(team) => navigate(teamsUrl(team))}
           onProfile={() => {
-            returnTo.current = { slug, key, top: page.current?.scrollTop ?? 0 };
+            returnPositions.current.set(key, page.current?.scrollTop ?? 0);
           }}
         />
       </TabsContent>

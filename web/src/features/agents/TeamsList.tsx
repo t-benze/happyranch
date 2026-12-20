@@ -26,8 +26,8 @@ export function TeamsList({ teamsQuery, agentsQuery, presentation, selected, sel
   const { t } = useTranslation();
   const routes = useAgentsRoutes();
   const teams = teamsQuery.data?.teams;
-  if (teamsQuery.isLoading) return <p role="status">{t('agents.common.loading')}</p>;
-  if (teamsQuery.isError || !teams) {
+  if (teamsQuery.fetchStatus === 'fetching' && !teams?.length) return <p role="status">{t('agents.common.loading')}</p>;
+  if (teamsQuery.isError || teamsQuery.fetchStatus === 'paused' || !teams) {
     return (
       <div role="alert" className="space-y-2">
         <p>{t('agents.teams.error')}</p>
@@ -37,9 +37,12 @@ export function TeamsList({ teamsQuery, agentsQuery, presentation, selected, sel
   }
   if (!teams.length) return <p role="status">{t('agents.teams.empty')}</p>;
 
-  // The registry owns membership. Never turn a partial join (including a
-  // failed refetch with cached data) into a smaller, apparently valid count.
-  const roster = agentsQuery.isError ? undefined : agentsQuery.data?.agents;
+  // Retirement invalidates both reads. During a refetch isLoading can be
+  // false with pre-retirement data still in either cache. Keep disclosures
+  // usable, but only join members once both reads have settled successfully.
+  const loading = teamsQuery.fetchStatus === 'fetching' || agentsQuery.fetchStatus === 'fetching';
+  const roster = !loading && !agentsQuery.isError && agentsQuery.fetchStatus === 'idle'
+    ? agentsQuery.data?.agents : undefined;
   const active = new Map<string, AgentSummary>();
   const workerCounts = new Map<string, number>();
   for (const agent of roster ?? []) {
@@ -61,7 +64,6 @@ export function TeamsList({ teamsQuery, agentsQuery, presentation, selected, sel
     const complete = !!roster && workers.length === team.workers.length && workers.length === (workerCounts.get(team.name) ?? 0);
     return { name: team.name, human, managerId, workers, complete };
   });
-  const loading = agentsQuery.isLoading;
   const unavailable = !loading && rows.some((row) => !row.complete || (!row.human && !row.managerId));
   const fallback = t(loading ? 'agents.common.loading' : 'agents.teams.unavailable');
   const profileLink = (id: string) => (
