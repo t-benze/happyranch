@@ -537,6 +537,72 @@ class RegistrationLifecycleTests(unittest.TestCase):
                 self.assertEqual(other.execute("SELECT ended_cause FROM external_agents WHERE agent_id=?",
                                                (identity,)).fetchone(), ("setup_lapsed",))
 
+    def test_org_audit_order(self):
+        # Same key, name, EA number and decision instant. Different histories.
+        a = self.db
+        other = self.path.with_name("second.db")
+        first = self.now
+        with closing(Database(other)) as b:
+            a.start_external_agent("K", "Shared")
+            a.replace_external_code("EA-1", 1)
+            _, code = b.start_external_agent("K", "Shared")
+            lost = b.redeem_external_code(code)
+            self.assertTrue(bool(lost))
+            a.cancel_external_agent("EA-1", 2)
+            self.now += timedelta(seconds=1)
+            _, code = a.start_external_agent("J", "Shared")
+            saved = a.redeem_external_code(code)
+            self.now = first + timedelta(minutes=10)
+            self.assertIsNone(b.external_contact(lost, confirm=True))
+            self.assertEqual(a.external_contact(saved, confirm=True)["state"], "registered")
+            b.sweep_external_agents(0)
+            a.external_contact(saved, confirm=True)
+
+        self.restart()
+        start = ("registration_started", "founder", "pending", 1, 0)
+        end = ("ended", "founder", "ended", 2, 0)
+        lapse = ("ended", "daemon", "ended", 1, 600)
+        expected_a = [
+            (1, *start), (1, "code_replaced", "founder", "pending", 2, 0), (1, *end),
+            (2, "registration_started", "founder", "pending", 1, 1),
+            (2, "claimed", "external:EA-2", "claimed", 1, 1),
+            (2, "registered", "external:EA-2", "registered", 1, 600),
+        ]
+        expected_b = [(1, *start), (1, "claimed", "external:EA-1", "claimed", 1, 0), (1, *lapse)]
+        with closing(Database(other)) as reopened:
+            for db, expected in ((self.db, expected_a), (reopened, expected_b)):
+                rows = db.execute("SELECT * FROM audit_log ORDER BY id").fetchall()
+                self.assertEqual(len(rows), len(expected))
+                by_scope = {}
+                for row, (number, effect, actor, state, rev, offset) in zip(rows, expected):
+                    agent = f"EA-{number}"
+                    scope = "external_agents:" + agent
+                    by_scope.setdefault(scope, []).append(row["id"])
+                    self.assertEqual((row["task_id"], row["agent"], row["action"]),
+                                     (scope, actor, "external_agent_" + effect))
+                    data = json.loads(row["payload"])
+                    facts = db.external_agent(agent)
+                    self.assertEqual((data["agent_id"], data["name"], data["label"], data["scope"]),
+                                     (agent, "Shared", f"Shared (external {agent})", scope))
+                    self.assertEqual((data["state"], data["setup_rev"]), (state, rev))
+                    instant = (first + timedelta(seconds=offset)).isoformat()
+                    self.assertEqual(data["at"], instant)
+                    for field in ("created_at", "setup_expires_at", "claimed_at", "registered_at", "ended_at"):
+                        value = facts[field]
+                        if field == "claimed_at" and state == "pending":
+                            value = None
+                        if field == "registered_at" and state != "registered":
+                            value = None
+                        if field == "ended_at" and state != "ended":
+                            value = None
+                        self.assertEqual(data[field], value)
+                    if effect == "ended":
+                        cause = "cancelled" if actor == "founder" else "setup_lapsed"
+                        self.assertEqual((data["cause"], data["ended_cause"], data["ended_grant_count"]),
+                                         (cause, facts["ended_cause"], 0))
+                for scope, ids in by_scope.items():
+                    self.assertEqual([r["id"] for r in db.get_audit_logs(scope)], ids)
+
     def test_registration_audit_pages(self):
         from types import SimpleNamespace
         from runtime.daemon.routes.audit import list_audit
@@ -575,6 +641,23 @@ class RegistrationLifecycleTests(unittest.TestCase):
                 self.assertEqual(entry.get("_thread_dream_id"), "DRM-1" if entry["task_id"] == THREAD else None)
         self.assertEqual([row.task_id for row in compute_recent_activity(db, n=20)], ["TASK-77"])
         self.assertEqual([r["action"] for r in db.get_audit_logs("TASK-77")], ["session_start"])
+
+        # Positive controls for recovery receipts, including the ordered pair.
+        task = "TASK-77"
+        db.insert_audit_log(task, "worker", "completion_report",
+                            {"_recovery_session_id": "session", "_result_row_id": 1})
+        db.insert_audit_log(task, "orchestrator", "orchestration_step", {"step_number": 1})
+        db.insert_audit_log(task, "worker", "escalation_superseded", {"successor_root": "TASK-78"})
+        db.insert_audit_log(task, "worker", "escalation_resolved",
+                            {"thread_invocation_id": 1, "resolution_path": "thread_manual_supersede",
+                             "decision": "supersede"})
+        for scope in (task, "external_agents:EA-1", "external_agents:EA-2"):
+            match = scope == task
+            self.assertEqual(db.has_task_completion_report_audit(
+                task_id=scope, agent="worker", session_id="session", result_row_id=1), match)
+            self.assertEqual(db.has_orchestration_step_audit(task_id=scope, step_number=1), match)
+            self.assertEqual(db.thread_invocation_resolved_task(1, scope), match)
+            self.assertEqual(db.thread_resolution_successor(1, scope), "TASK-78" if match else None)
 
     def test_history_tail_and_drain(self):
         import time
@@ -846,6 +929,59 @@ class RegistrationRouteTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(media.startswith(b"text/plain"))
         self.assertTrue(bool(re.fullmatch(rb"Authorization: Bearer hrext_[\w-]{43}\n", body)))
         return body.decode().strip().split(": ", 1)[1]
+
+    async def test_task_attribution(self):
+        import threading
+        import time
+        from runtime.infrastructure.database import _CleanupReadBudget
+        from runtime.infrastructure.kb_store import KBStore
+        from runtime.models import TaskRecord
+        from runtime.orchestrator.dashboard_summary import compute_heartbeat_24h, compute_narrative_counts_today
+        from runtime.runtime import daemon_home
+
+        task = "TASK-777"
+        scope = "external_agents:EA-1"
+        self.db.insert_task(TaskRecord(id=task, assigned_agent="worker", team="retiring", brief="Control"))
+        self.db.insert_audit_log(task, "worker", "session_start", {"session_id": "sample"})
+        self.org.memory_collection.begin(task, "worker", recovery=False)
+        _, code = await self.create(name=task)
+        auth = await self.redeem(code)
+        self.assertEqual((await self.raw("POST", "/me/confirm", (b"{}",), auth=auth))[0], 200)
+        # An unrelated TASK-shaped label must not seed a missing census owner.
+        await self.create(key="second", name="TASK-888")
+        detail = await self.client.get(self.prefix + "/tasks/" + task)
+        self.assertEqual(detail.status_code, 200)
+        control_actions = ["session_start", "memory_runtime_intent", "memory_collection_seal"]
+        self.assertEqual([r["action"] for r in detail.json()["audit_log"]], control_actions)
+        self.assertEqual((await self.client.get(self.prefix + "/tasks/" + scope)).status_code, 404)
+        for topic, count in ((task, len(control_actions)), (scope, 3)):
+            history = self.org.event_bus._history_loader(topic)
+            self.assertEqual([(r["type"], r["task_id"]) for r in history], [("audit", topic)] * count)
+        census = self.db.read_memory_collection_evidence()
+        self.assertEqual([r["id"] for r in census["tasks"]], [task])
+        self.assertEqual(sum(r["task_id"] == scope for r in census["audit_log"]), 3)
+        self.assertFalse(census["jobs"])
+        budget = _CleanupReadBudget(deadline=time.monotonic() + 1)
+        revoked = threading.Event()
+        after = 0
+        for action in control_actions:
+            page = self.db._cleanup_diagnostic_batch("audit", (task, after), 1, budget=budget, revoked=revoked)
+            self.assertEqual([(r["task_id"], r["action"]) for r in page], [(task, action)])
+            after = page[0]["id"]
+        self.assertFalse(self.db._cleanup_diagnostic_batch("audit", (task, after), 1, budget=budget, revoked=revoked))
+        usage = await self.client.get(self.prefix + "/usage/workload")
+        self.assertEqual(usage.status_code, 200)
+        self.assertEqual([(r["agent"], r["current"]["task_runs"]) for r in usage.json()["agents"]],
+                         [("worker", 1)])
+        now = datetime.now(timezone.utc)
+        self.assertEqual(sum(b.steps for b in compute_heartbeat_24h(self.db, now=now)), 1)
+        counts = compute_narrative_counts_today(self.db, now=now, kb_store=KBStore(self.org.root / "kb"))
+        self.assertEqual(counts.agents_active_now, 1)
+        global_db = daemon_home() / "runtime-audit.db"
+        if global_db.exists():
+            with closing(sqlite3.connect(global_db.as_uri() + "?mode=ro", uri=True)) as observer:
+                self.assertIsNone(observer.execute(
+                    "SELECT 1 FROM audit_log WHERE action GLOB 'external_agent_*' LIMIT 1").fetchone())
 
     async def test_founder_recovery(self):
         row, code = await self.create()

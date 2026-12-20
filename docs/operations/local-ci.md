@@ -743,6 +743,7 @@ From the guarded checkout with a private task TMPDIR, use the standalone
 guest SQLite and ASGI fixture. No listener, lifespan, provider or live data.
 
 ```bash
+uv run --frozen python -B -m unittest scripts.test_external_agents.RegistrationLifecycleTests.test_org_audit_order scripts.test_external_agents.RegistrationLifecycleTests.test_registration_audit_pages scripts.test_external_agents.RegistrationRouteTests.test_task_attribution -v
 uv run --frozen python -B -m unittest scripts.test_external_agents.RegistrationRouteTests -v
 uv run --frozen python -B -m unittest scripts.test_external_agents.RegistrationLifecycleTests -v
 uv run --frozen python -B -m unittest scripts.test_external_agents -v
