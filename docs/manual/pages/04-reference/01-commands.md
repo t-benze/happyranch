@@ -542,6 +542,11 @@ scripts/daemon.sh status   # check if running
 scripts/daemon.sh stop --force     # graceful shutdown (default daemon needs --force)
 ```
 
+On first start, HappyRanch requests owner-only permissions (`0700`) for a new
+daemon home (`~/.happyranch` by default). It leaves existing permissions alone.
+A group- or world-writable home prevents new tasks and thread replies from
+starting across all organizations.
+
 The daemon binds to port **8765** by default. Override with `HAPPYRANCH_DAEMON_PORT=<n>` before starting if that port is taken.
 `scripts/daemon.sh start` waits up to 120 seconds for the daemon's public
 `GET /api/v1/health` endpoint to answer. Set

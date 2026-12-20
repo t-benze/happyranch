@@ -473,6 +473,11 @@ and uncertainty. Retirement grants no native settlement, retry or transfer.
 
 ### Daemon lifetime lock (THR-357)
 
+New daemon-home leaves request `0700` on the initial mkdir. Shell startup
+does this before log redirection, and Python startup and offline maintenance
+before lock acquisition. No path repairs existing permissions. Directory
+existence alone supplies neither lock proof nor cleanup discovery proof.
+
 Normal source and frozen daemon startup acquire nonblocking exclusive `flock`
 on `<daemon_home>/daemon.lock` before token creation, settings, `_build_state`,
 startup sweeps, listener binding or PID publication. The owned regular file is

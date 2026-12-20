@@ -804,6 +804,48 @@ struct DevLaunchTests {
 @Suite("First-launch directory creation")
 @MainActor
 struct FirstLaunchDirectoryCreationTests {
+    @Test("failed bundled launch keeps its private home separate from the earlier diagnostics home")
+    func failedLaunchThenExport() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let captured = root.appendingPathComponent("captured")
+        let launch = root.appendingPathComponent("launch")
+        let key = "HappyRanchDaemonHome"
+        let previous = UserDefaults.standard.object(forKey: key)
+        AppDelegate._testIsRunningInAppBundle = true
+        AppDelegate._testPackagingMode = "bundled"
+        AppDelegate._testSkipBundledDaemonPreflight = true
+        defer {
+            AppDelegate._testIsRunningInAppBundle = nil
+            AppDelegate._testPackagingMode = nil
+            AppDelegate._testSkipBundledDaemonPreflight = false
+            UserDefaults.standard.set(previous, forKey: key)
+            try? FileManager.default.removeItem(at: root)
+        }
+        UserDefaults.standard.set(captured.path, forKey: key)
+        let delegate = AppDelegate()
+        UserDefaults.standard.set(launch.path, forKey: key)
+        let fake = FakeProcessController()
+        var attempted = false
+        fake.beforeLaunch = { environment in
+            attempted = true
+            #expect(environment?["HAPPYRANCH_DAEMON_HOME"] == launch.path)
+            throw CocoaError(.fileNoSuchFile)
+        }
+        delegate.processController = fake
+        delegate.supervisor.configure(homeDir: launch.path)
+        delegate.supervisor.forceState(.stopped)
+        delegate.startDaemon()
+        #expect(attempted)
+        #expect(delegate.currentHandle == nil)
+        let fm = FileManager.default
+        #expect(!fm.fileExists(atPath: captured.path))
+        let launchInfo = try fm.attributesOfItem(atPath: launch.path)
+        #expect((launchInfo[.posixPermissions] as? NSNumber)?.intValue == 0o700)
+        let exported = try delegate.diagnostics.persist()
+        #expect(exported.path == captured.appendingPathComponent("diagnostics").path)
+        let exportInfo = try fm.attributesOfItem(atPath: captured.path)
+        #expect((exportInfo[.posixPermissions] as? NSNumber)?.intValue == 0o700)
+    }
 
     @Test("bundled mode creates daemonHome before launch when directory does not exist")
     func bundledModeCreatesDaemonHomeBeforeLaunch() async throws {
@@ -834,6 +876,11 @@ struct FirstLaunchDirectoryCreationTests {
         }
 
         let fake = FakeProcessController()
+        fake.beforeLaunch = { environment in
+            #expect(environment?["HAPPYRANCH_DAEMON_HOME"] == tempHome)
+            let attributes = try FileManager.default.attributesOfItem(atPath: tempHome)
+            #expect((attributes[.posixPermissions] as? NSNumber)?.intValue == 0o700)
+        }
         let delegate = AppDelegate()
         delegate.processController = fake
         delegate.supervisor.configure(homeDir: tempHome)
@@ -882,6 +929,11 @@ struct FirstLaunchDirectoryCreationTests {
         }
 
         let fake = FakeProcessController()
+        fake.beforeLaunch = { environment in
+            #expect(environment?["HAPPYRANCH_DAEMON_HOME"] == tempHome)
+            let attributes = try FileManager.default.attributesOfItem(atPath: tempHome)
+            #expect((attributes[.posixPermissions] as? NSNumber)?.intValue == 0o700)
+        }
         let delegate = AppDelegate()
         delegate.processController = fake
         delegate.supervisor.configure(homeDir: tempHome)

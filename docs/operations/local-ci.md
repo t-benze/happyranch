@@ -1503,6 +1503,14 @@ trigger or required check. Static lint does not establish behavioral acceptance.
 uv run --frozen python -B -m unittest scripts.test_daemon_lock scripts.test_job_shutdown -v
 ```
 
+For first creation alone, run
+`uv run --frozen python -B -m unittest scripts.test_daemon_lock.DaemonHomeTests -v`.
+Disposable children observe mkdir before its caller resumes under masks
+002, 000, 022 and 077. The shell fixture samples the selected directory
+before append and exits at settings or the controlled daemon child. A
+separate creator wins the leaf race before the helper retries. These checks
+do not start a serving daemon or exercise the native Mac app.
+
 These standalone checks use real flock descriptors and owned subprocesses,
 including SIGKILL release, duplicate main refusal without startup writes, the
 transition PID matrix and the real main/build ordering/error-tail boundary.

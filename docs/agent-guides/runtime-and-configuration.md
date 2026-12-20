@@ -3395,6 +3395,15 @@ UI visibility only: daemon settings, scheduler, API and CLI behavior do not depe
 on them. See
 `web/ARCHITECTURE.md` § Build-time UI flags.
 
+After uv preflight, the launcher requests mode `0700` for a new daemon home
+before opening `daemon.log`. Direct Python startup, offline maintenance,
+registry writes, token creation and default runtime provisioning use the same
+leaf creation mode. The selected path still comes from a nonempty
+`HAPPYRANCH_DAEMON_HOME` or defaults to `~/.happyranch`. Missing ancestors
+and runtime directories retain their ordinary creation defaults. Existing
+directories, including a concurrent creator's directory, keep their mode and
+owner. A group- or world-writable home blocks cleanup discovery across all orgs.
+
 `scripts/daemon.sh start` preserves the previous PID for transition proof and
 launches the daemon. Lock-owning Python startup removes the stale port; the launcher
 waits up to `HAPPYRANCH_DAEMON_START_TIMEOUT` seconds (default `120`, positive
