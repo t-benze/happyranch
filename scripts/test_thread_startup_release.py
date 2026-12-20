@@ -1959,6 +1959,128 @@ class HostCleanupProjectionTests(unittest.TestCase):
             self.assertEqual(invoke(httpx.Response(503, json={"detail": "offline"}), True)[0], 1)
             self.assertEqual(invoke(httpx.ConnectError("fixture"), False)[0], 2)
 
+    def test_discovery_io_barriers(self) -> None:
+        import asyncio
+        import threading
+        from runtime.daemon.runtime_health import RuntimeHealthMonitor
+        from runtime.daemon.task_cleanup_recovery import TaskCleanupPublisher
+        from runtime.infrastructure.host_cleanup_store import CleanupOwner
+        from runtime.platform.session_backend import CapabilityReport
+
+        async def run(stage, root):
+            with HostCleanupObservationTests().native(terminal_at=10000) as native, patch(
+                "runtime.platform.backend_factory.select_session_backend", return_value=native.backend
+            ), patch.object(native.backend, "probe", return_value=CapabilityReport(native.backend.name, "0.1")):
+                async with fixture(root/"org") as (org, client):
+                    state = client._transport.app.state.daemon
+                    recovery = state.host_cleanup_recovery
+                    store = recovery.store
+                    store.home.chmod(0o700)
+                    owner = CleanupOwner(runtime=store.runtime, org=org.slug,
+                        database=str(Path(org.db.db_path).resolve()), agent_id="worker",
+                        session_id="sess-barrier", preparation_id="prep", attempt_id="attempt",
+                        thread_id="THR-barrier", invocation_id=1)
+                    record = HostCleanupServiceTests().record(native, store=store, owner=owner,
+                        bound_only=stage == "finish")
+                    if stage == "finish":
+                        recovery._live[record.record_id] = record
+                    (store.home/"host-cleanup"/"unrecognized").touch()
+                    recovery._due[record.record_id] = recovery.monotonic()+1000
+                    recovery.turn()
+                    recovery.turn()
+                    self.assertEqual(recovery.discovery_reason, "unknown_entry")
+                    if stage == "inspect":
+                        recovery._due[record.record_id] = 0
+                    elif stage == "capture":
+                        with patch.object(TaskCleanupPublisher, "capture_boundary", side_effect=OSError):
+                            recovery.bind_orgs(state, LockProof(True, False, "earlier_lock_holders_gone", None))
+                        self.assertIsNotNone(recovery.accountant.cause_snapshot("task_cleanup_capture:"+org.slug))
+
+                    target, name = {"inspect": (native.backend, "inspect_cleanup"),
+                        "read": (store, "_read_at"), "finish": (store, "publish"),
+                        "capture": (TaskCleanupPublisher, "capture_boundary")}[stage]
+                    entered, release = threading.Event(), threading.Event()
+                    original, events = getattr(target, name), []
+
+                    def stall(*args, **kwargs):
+                        if not entered.is_set():
+                            entered.set()
+                            if not release.wait(10):
+                                events.append("timeout")
+                        result = original(*args, **kwargs)
+                        events.append("returned")
+                        return result
+
+                    async def reads():
+                        monitor = RuntimeHealthMonitor()
+                        monitor.bind(state)
+                        started = asyncio.get_running_loop().time()
+                        await asyncio.to_thread(monitor.sample)
+                        self.assertIsNotNone(state.admission_health_snapshot())
+                        for route in ("health", "metrics"):
+                            response = await client.get("/api/v1/"+route,
+                                headers={"Authorization": ""} if route == "health" else {})
+                            self.assertEqual(response.status_code, 200)
+                            view = response.json()["host_sessions"]["residue"]["cleanup_recovery"]
+                            self.assertEqual((view["state"], view.get("discovery_reason")), ("checking", "unknown_entry"))
+                            for field in ("cause_count", "outstanding_count", "last_checked_at", "next_check_at"):
+                                self.assertIsNone(view[field])
+                            events.append(route)
+                            elapsed = asyncio.get_running_loop().time()-started
+                            print(f"{stage} watchdog through {route} {elapsed:.4f}s before release")
+                        self.assertEqual((await client.get("/api/v1/metrics", headers={"Authorization": ""})).status_code, 401)
+
+                    with patch.object(target, name, stall):
+                        finish = closing = None
+                        try:
+                            if stage == "finish":
+                                finish = asyncio.create_task(asyncio.to_thread(recovery.finished, record, None, failed=True))
+                                self.assertTrue(await asyncio.to_thread(entered.wait, 3))
+                            recovery.start()
+                            self.assertTrue(await asyncio.to_thread(entered.wait, 3))
+                            await asyncio.wait_for(reads(), 4)
+                            closing = asyncio.create_task(recovery.close())
+                            await asyncio.sleep(0)
+                            self.assertTrue(recovery._closed)
+                            self.assertFalse(closing.done())
+                            self.assertEqual(events, ["health", "metrics"])
+                        finally:
+                            release.set()
+                            if finish:
+                                await finish
+                            await (closing or recovery.close())
+                        self.assertEqual(events[2], "returned")
+                        after = store.read(record.record_id)
+                        recovery.turn()
+                        self.assertEqual(store.read(record.record_id), after)
+                        if stage in ("inspect", "finish"):
+                            self.assertGreater(after.generation, record.generation)
+                        if stage == "capture":
+                            self.assertIsNone(recovery.accountant.cause_snapshot("task_cleanup_capture:"+org.slug))
+                        view = state.host_supervisor.health_snapshot()["residue"]["cleanup_recovery"]
+                        self.assertEqual((view["state"], view.get("discovery_reason")), ("unavailable", "unknown_entry"))
+                        self.assertEqual(view["outstanding_count"], 1)
+                        self.assertIsNone(view["next_check_at"])
+
+        for stage in ("read", "inspect", "finish", "capture"):
+            with self.subTest(stage=stage), tempfile.TemporaryDirectory() as scratch:
+                asyncio.run(run(stage, Path(scratch)))
+
+    def test_discovery_watchdog(self) -> None:
+        from concurrent.futures import ThreadPoolExecutor
+        with HostCleanupObservationTests().native() as native, HostCleanupServiceTests().service(native) as service:
+            supervisor = service.supervisor
+            admission, gate = supervisor._admission, supervisor._residue
+            with ThreadPoolExecutor(max_workers=1) as worker:
+                for lock in (admission._cv, gate._lock):
+                    with lock:
+                        self.assertIsNone(worker.submit(supervisor.admission_observation).result(timeout=1))
+            with patch.object(gate, "_wake"):
+                service.recovery.turn()
+                self.assertIsNone(supervisor.admission_observation())
+            admission.wake()
+            self.assertEqual(supervisor.admission_observation()["scope_blocks"]["by_kind"]["host"], 0)
+
     def test_discovery_routes(self) -> None:
         import asyncio
         from runtime.platform.session_backend import CapabilityReport
@@ -2361,7 +2483,8 @@ class HostCleanupServiceTests(unittest.TestCase):
                 import asyncio
                 asyncio.run(recovery.close())
 
-    def record(self, native: Any, *, record_id: str = "c"*32, store: Any = None, owner: Any = None) -> Any:
+    def record(self, native: Any, *, record_id: str = "c"*32, store: Any = None, owner: Any = None,
+               bound_only: bool = False) -> Any:
         from runtime.infrastructure.host_cleanup_store import CleanupCause, CleanupOwner, HostCleanupRecord, HostCleanupStore
         target = HostCleanupObservationTests().target(native).model_copy(update={"prelaunch_absent": True})
         unbound = target.model_copy(update={"invocation_id": None, "cgroup_device": None,
@@ -2374,6 +2497,8 @@ class HostCleanupServiceTests(unittest.TestCase):
         store.publish(armed)
         bound = armed.model_copy(update={"generation": 2, "phase": "bound", "target": target})
         store.publish(bound, expected=armed)
+        if bound_only:
+            return bound
         observation = native.backend.inspect_cleanup(target)
         unresolved = bound.model_copy(update={"generation": 3, "phase": "unresolved",
             "causes": (CleanupCause(code="cleanup_incomplete", generation=3),), "original_observation": observation})
@@ -4824,6 +4949,138 @@ class TaskCleanupRecoveryTests(unittest.TestCase):
         for changed in ("preparation","scheduled","provider","fingerprint","provenance","phase"):
             with self.subTest(changed=changed), tempfile.TemporaryDirectory() as scratch:
                 asyncio.run(run(Path(scratch),changed))
+
+    def test_discovery_suffix(self) -> None:
+        """One checked task cannot stand in for the unread or unproved sibling."""
+        import asyncio
+        import os
+
+        async def run(root):
+            async with self.scenario(root) as c:
+                recovery = c.recovery
+                key, other = c.record.record_id, "e"*32
+                sibling = c.record.model_copy(update={"record_id": other,
+                    "owner": c.record.owner.model_copy(update={"attempt_id": "f"*32})})
+                path = c.path.with_name(other+".json")
+                path.write_bytes(sibling.to_bytes())
+                path.chmod(0o600)
+                recovery._due[other] = 1000
+                scan = os.scandir
+
+                @contextmanager
+                def first_task(directory):
+                    with scan(directory) as entries:
+                        yield iter(sorted(entries, key=lambda e: e.name))
+
+                def held():
+                    self.assertTrue(c.path.exists() and path.exists())
+                    self.assertEqual(self.facts(c), [])
+                    self.assertFalse(recovery.accountant.evaluate().admit)
+                    self.assertEqual(c.db.get_task("TASK-stranded").status.value, "in_progress")
+
+                # A time-limited first page. The visible task is due and its
+                # new observation itself invalidates this directory traversal.
+                with patch("os.scandir", first_task), patch(
+                    "runtime.infrastructure.host_cleanup_store.time"
+                ) as clock:
+                    clock.monotonic.side_effect = (0, .1)
+                    recovery.turn()
+                held()
+                self.assertTrue(recovery.store.read(key).latest_observation.quiescent)
+                self.assertIsNone(recovery.accountant.cause_snapshot(other))
+                recovery.turn()
+                held()
+                self.assertIsNotNone(recovery.accountant.cause_snapshot(other))
+                self.assertIsNotNone(recovery.accountant.cause_snapshot("cleanup_discovery"))
+                # Finish the unstable traversal and start a fresh one. Even
+                # verified coverage of both names cannot replace native proof.
+                recovery.turn()
+                c.native.clock[0] += 61
+                recovery.turn()
+                held()
+                self.assertTrue(recovery._inventory_complete)
+                self.assertIsNone(recovery.accountant.cause_snapshot("cleanup_discovery"))
+                self.assertIsNone(recovery.store.read(other).latest_observation)
+                recovery._due[other] = 0
+                recovery.turn()
+                self.assertTrue(recovery.store.read(other).latest_observation.quiescent)
+                c.native.clock[0] += 61
+                recovery.turn()
+                self.assertFalse(c.path.exists())
+                self.assertEqual(len(self.facts(c)), 1)
+                self.assertEqual(c.db.get_task("TASK-stranded").status.value, "failed")
+                # No launch boundary in this DB justifies retiring the sibling.
+                self.assertTrue(path.exists())
+                self.assertIsNotNone(recovery.accountant.cause_snapshot(other))
+
+        with tempfile.TemporaryDirectory() as scratch:
+            asyncio.run(run(Path(scratch)))
+
+    def test_discovery_compare_and_retire(self) -> None:
+        import asyncio
+        import os
+        from runtime.orchestrator.host_supervisor import AdmissionRequest, AdmissionScope
+
+        async def run(root, defer):
+            async with self.scenario(root) as c:
+                recovery, gate = c.recovery, c.recovery.accountant
+                key = c.record.record_id
+                token = gate.note_measurement_failure("task_cleanup_capture_pending",
+                    cause_id="other-capture", scope=AdmissionScope("org", "other"),
+                    revision=("other", str(c.db.db_path)))
+                compare, publish = gate.handle_successful_reprobe, recovery.publish_evidence
+                events = []
+                sync = os.fsync
+                spool = c.path.parent.stat()
+
+                def durable(fd):
+                    sync(fd)
+                    if os.path.samestat(os.fstat(fd), spool) and not c.path.exists():
+                        events.append(("unlink synced", gate.cause_snapshot(key) is not None))
+
+                def observed(**kwargs):
+                    before = gate.cause_snapshot(key)
+                    result = compare(**kwargs)
+                    if kwargs["cause_id"] == "cleanup_discovery":
+                        events.append(("compare", before is not None, result.accepted, result.blocked))
+                    return result
+
+                def publication(record, observation):
+                    disk = recovery.store.read(key)
+                    result = publish(record, observation)
+                    events.append((disk.phase, disk == record, result))
+                    return result
+
+                with patch("os.fsync", durable), patch.object(gate, "handle_successful_reprobe", observed), patch.object(
+                    recovery, "publish_evidence", publication
+                ):
+                    if defer:
+                        recovery._due[key] = 10
+                    recovery.turn()
+                    self.assertIsNone(gate.cause_snapshot("cleanup_discovery"))
+                    if defer:
+                        self.assertEqual(events, [("compare", True, True, True)])
+                        self.assertEqual(self.facts(c), [])
+                        c.native.clock[0] += 61
+                        recovery.turn()
+                    self.assertEqual(events, [("compare", True, True, True),
+                        ("publish_pending", True, True), ("retiring", True, True), ("unlink synced", True)])
+                self.assertFalse(c.path.exists())
+                self.assertIsNone(gate.cause_snapshot(key))
+                recovery.turn()
+                self.assertEqual(len(self.facts(c)), 1)
+                self.assertEqual(gate.cause_snapshot("other-capture").generation, token)
+                peer = AdmissionRequest(c.org.slug, "task", "peer", "synthetic", agent_id="worker")
+                affected = dataclasses.replace(peer, org="other")
+                self.assertFalse(gate.evaluate(affected).admit)
+                c.supervisor._admission.acquire(peer, timeout=.5).release()
+                self.assertTrue(gate.handle_successful_reprobe(cause_id="other-capture", generation=token).accepted)
+                c.supervisor._admission.acquire(affected, timeout=.5).release()
+                self.assertTrue(gate.evaluate().admit)
+
+        for defer in (False, True):
+            with self.subTest(defer=defer), tempfile.TemporaryDirectory() as scratch:
+                asyncio.run(run(Path(scratch), defer))
 
     def test_discovery_race(self) -> None:
         import asyncio
