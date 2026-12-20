@@ -774,6 +774,18 @@ macos-15 runner from `app/mac`, with a private home and Swift build directory.
 swift test --filter 'SurfaceAllowListDriftGuardTests|HomeConnectorTests.externalRegistration'
 ```
 
+### Registration model
+
+From `docs/specs/formal/external-agents`, use the [pinned TLC 2.19 jar
+and checksum](../specs/formal/task-lifecycle/README.md#run-tlc) under
+absolute `TASK_TMP="$TMPDIR"`. Set CASE to the configuration stem in the
+[model record](../specs/formal/external-agents/README.md), and RUN to a
+fresh run label. Use a persistent job for the whole matrix. No CI trigger.
+
+```bash
+/usr/bin/java -XX:+UseParallelGC -Xmx512m -cp "$TASK_TMP/tla2tools.jar" tlc2.TLC -workers 1 -fp 0 -seed 1 -metadir "$TASK_TMP/states-$RUN-$CASE" -config "$CASE.cfg" Registration
+```
+
 ## Focused thread guest seats (THR-362 slices 1–3)
 
 Participant-removal route regressions use the same synthetic ASGI/SQLite
