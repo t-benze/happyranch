@@ -452,6 +452,7 @@ export interface AgentsApi {
     { slug: string; agentName: string }, import('@/lib/api/types').AgentSummary | undefined
   >;
   useAgentsList: () => QueryLike<{ agents: import('@/lib/api/agents').AgentSummary[] }> & {
+    fetchStatus: 'idle' | 'fetching' | 'paused';
     /** Resolves with the settled read: `isError` is true when this read failed. */
     refetch: () => Promise<{
       data: { agents: import('@/lib/api/agents').AgentSummary[] } | undefined;
@@ -540,6 +541,7 @@ export interface AgentsRoutes {
 
 export interface TeamsApi {
   useTeamsList: () => QueryLike<{ teams: import('@/lib/api/teams').TeamSummary[] }> & {
+    fetchStatus: 'idle' | 'fetching' | 'paused';
     refetch: () => Promise<unknown>;
   };
 }

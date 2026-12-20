@@ -3684,7 +3684,11 @@ The shipped frontend surface is `web/src/features/settings/SettingsPage.tsx` (le
 
 ### Agents page
 
-The Agents page (`web/src/features/agents/`) shows the active agent roster. Enrollment approval controls are retired. The mounted detail pane serves desktop and mobile; the retained drawer component shares the prompt editor without a new mount. Agent details include:
+The Agents page (`web/src/features/agents/`) opens on Active. Teams (THR-446) lists registered teams in server order, including empty teams and only an existing human-managed Default. Expand a team to see its workers and their descriptions. Managers remain visible and never count as workers. The human Founder is plain text. Profile links use permanent IDs verified against the active roster. While the team list or roster refreshes, cached team names can still expand, but member links and counts wait for both reads to settle. A failed team read offers Retry. Missing or inconsistent roster data leaves affected counts or links unavailable, with read-only recovery. Browsing never provisions a team.
+
+The org Agents inbox uses `?view=teams&team=<encoded name>` for one expanded team. An active profile links back to its team. The page brings the selected team into view once on entry. Late names leave the reader’s scroll position and keyboard focus in place. Browser Back from a team member restores the originating entry’s expansion and page-column scroll position, including on repeated Forward and Back or when names arrive late. Switching orgs clears the saved positions. First-agent selection runs only on Active. Terminated retains `?view=terminated&source=<permanent ID>`.
+
+Enrollment approval controls are retired. The mounted detail pane serves desktop and mobile; the retained drawer component shares the prompt editor without a new mount. Agent details include:
 
 - **Repositories** — `repos` map from org/agents/<name>.md frontmatter (THR-095), shown as badge chips in the detail header.
 - **System prompt** — collapsible, with Edit / Save / Cancel. The founder-only `PUT /agents/{agent_name}/system-prompt` accepts exactly `system_prompt` and the matching lowercase 64-hex `expected_revision` from `GET /agents`. Description remains read-only.
