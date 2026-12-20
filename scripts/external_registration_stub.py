@@ -104,7 +104,7 @@ def utility(name, args):
     if blocked:
         dest.parent.chmod(0o500)
     try:
-        result = subprocess.run(["/bin/mv", *args], timeout=5, stderr=subprocess.DEVNULL)
+        result = subprocess.run(["/bin/mv", *args], timeout=5)
     finally:
         if blocked:
             dest.parent.chmod(parent_mode)

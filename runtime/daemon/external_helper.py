@@ -88,11 +88,11 @@ new_dir=no
 new_ignore=no
 new_origin=no
 if [ ! -d "$dir" ]; then
-    mkdir "$dir" || local_error
+    mkdir "$dir" 2>/dev/null || local_error
     new_dir=yes
 fi
 work=$dir/.setup-$$
-mkdir "$work" || local_error
+mkdir "$work" 2>/dev/null || local_error
 locked=no
 cleanup() {
     rm -f "$work/reply" "$work/headers" "$work/next"
@@ -102,7 +102,7 @@ cleanup() {
 trap cleanup 0
 trap 'exit 1' HUP INT TERM
 if [ ! -e "$auth" ]; then
-    mkdir "$dir/.redeeming" || fail 1 'Another setup may still be in progress.'
+    mkdir "$dir/.redeeming" 2>/dev/null || fail 1 'Another setup may still be in progress.'
     locked=yes
     [ ! -e "$auth" ] && [ ! -L "$auth" ] || unverified
 fi
@@ -111,11 +111,11 @@ if [ "$action" = register ]; then
     if [ -e "$ignore" ]; then
         [ -f "$ignore" ] && grep -Fqx '*' "$ignore" || local_error
     else
-        printf '*\n' > "$work/next" && chmod 644 "$work/next" && mv "$work/next" "$ignore" || local_error
+        printf '*\n' > "$work/next" && chmod 644 "$work/next" && mv "$work/next" "$ignore" 2>/dev/null || local_error
         new_ignore=yes
     fi
     if [ ! -e "$origin" ]; then
-        printf '%s\n' "$org" > "$work/next" && mv "$work/next" "$origin" || local_error
+        printf '%s\n' "$org" > "$work/next" && mv "$work/next" "$origin" 2>/dev/null || local_error
         new_origin=yes
     fi
 fi
@@ -171,7 +171,7 @@ request() {
 if [ "$locked" = yes ]; then
     request register || unknown
     valid_login "$work/reply" || unknown
-    mv "$work/reply" "$auth" || local_error
+    mv "$work/reply" "$auth" 2>/dev/null || local_error
     rmdir "$dir/.redeeming"
     locked=no
 fi
@@ -190,7 +190,7 @@ if [ "$action" = whoami ]; then cat "$work/reply"; printf '\n'; exit 0; fi
 [ ! -e "$dir/identity" ] || [ -f "$dir/identity" ] || local_error
 base=http://127.0.0.1:$port
 sed 's/,"state":"[a-z]*"//;s|}$|,"address":"'"$base"' }|' "$work/reply" > "$work/next" &&
-    mv "$work/next" "$dir/identity" || local_error
+    mv "$work/next" "$dir/identity" 2>/dev/null || local_error
 
 begin='<!-- HappyRanch begin -->'
 end='<!-- HappyRanch end -->'
@@ -232,7 +232,7 @@ note() {
             { block && cat "$1"; } > "$work/next" || local_error
         fi
     fi
-    chmod 644 "$work/next" && mv "$work/next" "$1" || local_error
+    chmod 644 "$work/next" && mv "$work/next" "$1" 2>/dev/null || local_error
 }
 note AGENTS.md
 note CLAUDE.md

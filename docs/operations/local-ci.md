@@ -803,7 +803,10 @@ Linux covers the managed gateway and H1–5. Mac checks stock shell and curl
 plus the Swift filter above with private scratch. Use the job timeout of
 20 minutes per runner, 10 seconds for server startup and shutdown, 15
 seconds per HTTP request, 60 seconds per helper and 30 seconds per held
-transaction. Keep only categorical results. No provider, signing, pairing,
+transaction. Run the two alternate installations in separate spawned
+processes with distinct daemon homes. Allow 30 seconds for each child to
+start or stop and five seconds for a route-count observation. Bound child
+lifetime by the job timeout. Keep only categorical results. No provider, signing, pairing,
 live host, shared cache, upload or general integration suite.
 
 ```bash

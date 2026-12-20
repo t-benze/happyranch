@@ -9,6 +9,7 @@ import inspect
 import io
 import json
 import logging
+import multiprocessing
 import os
 from pathlib import Path
 import re
@@ -198,6 +199,9 @@ class Clients:
                 await proc.wait()
             raise
         marks = log.read_text().splitlines()
+        if not marks or proc.returncode != expected:
+            record("unexpected client exit", client, action, proc.returncode, "expected", expected,
+                   "steps", len(marks))
         check(marks[0] == client+"-"+action and marks.count("sh") == 1, "stub identity and shell count")
         if action == "setup":
             check(marks[1:4] == ["curl", "curl-helper", "exit-0"], "download command")
@@ -271,6 +275,9 @@ class Boundary:
         private = self.folder / ".happyranch"
         auth = private / "auth"
         if route == "register":
+            if self.fresh:
+                check(not (private/"identity").exists() and all(not (self.folder/n).exists() for n in NOTES),
+                      "no early identity or notes")
             check(mode(self.folder/"hr-agent") == 0o644 and mode(private) == 0o700, "project modes")
             check(mode(private/"origin") == 0o600 and (private/"origin").read_bytes() == b"alpha\n",
                   "origin before redeem")
@@ -315,6 +322,8 @@ class Boundary:
                 await parked.wait()
                 return {"type": "http.disconnect"}
 
+            withhold = action.endswith("-silent")
+            action = action.removesuffix("-silent")
             if action in {"drop", "hold", "first", "last"}:
                 transport.close()
                 if action == "drop":
@@ -348,7 +357,7 @@ class Boundary:
                 return
             if action == "then-first":
                 await self.release()
-            if action == "lose":
+            if action == "lose" or withhold:
                 transport.close()
                 return
             if action == "version":
@@ -372,6 +381,7 @@ class Boundary:
                     await send(message)
         except Exception as error:
             self.failures.append((ordinal, type(error).__name__, inspect.trace()[-1].lineno))
+            record("boundary failure", *self.failures[-1])
             raise
 
     async def release(self):
@@ -417,6 +427,64 @@ async def serve(root, slug="alpha"):
     with closing(socket.socket()) as probe:
         probe.settimeout(1)
         check(probe.connect_ex(("127.0.0.1", port)) != 0, "listener stopped")
+
+
+def alternate_process(pipe, root, slug):
+    # A fixture owns process-wide daemon settings until it has closed.
+    async def run():
+        async with serve(root, slug) as site:
+            pipe.send((site.url, site.port))
+            while True:
+                if not pipe.poll():
+                    await asyncio.sleep(.02)
+                    continue
+                command = pipe.recv()
+                if command == "stop":
+                    break
+                check(command == "visits", "alternate request")
+                pipe.send(site.visits.copy())
+
+    capture = io.StringIO()
+    with pipe, redirect_stdout(capture), redirect_stderr(capture):
+        logging.basicConfig(level=logging.WARNING, stream=capture, force=True)
+        try:
+            asyncio.run(run())
+            check(not re.search(r"hrsetup_|hrext_|Authorization:", capture.getvalue()), "alternate logs")
+        except Exception:
+            raise SystemExit(1) from None
+
+
+@asynccontextmanager
+async def alternate(root, slug="alpha"):
+    context = multiprocessing.get_context("spawn")
+    parent, child = context.Pipe()
+    process = context.Process(target=alternate_process, args=(child, root, slug))
+
+    class Observer:
+        @property
+        def visits(self):
+            parent.send("visits")
+            check(parent.poll(5), "alternate observation")
+            return parent.recv()
+
+    with parent, child, closing(process):
+        process.start()
+        child.close()
+        try:
+            check(await asyncio.to_thread(parent.poll, 30), "alternate startup")
+            observer = Observer()
+            observer.url, observer.port = parent.recv()
+            yield observer
+        finally:
+            try:
+                if process.is_alive():
+                    parent.send("stop")
+                await asyncio.to_thread(process.join, 30)
+            finally:
+                if process.is_alive():
+                    process.kill()
+                    process.join(5)
+                check(process.exitcode == 0, "alternate joined")
 
 
 async def issue(site, name, replace=False):
@@ -607,28 +675,44 @@ async def lost(site, clients):
 
 
 async def writes(site, clients):
-    for index, cut in enumerate((".gitignore", "origin", "identity", *NOTES, "between", "me", "partial")):
+    for index, cut in enumerate((".gitignore", "origin", "identity", *NOTES, "between", "me", "partial",
+                                 "directory", "identity", *NOTES, "me")):
         row = await issue(site, f"write-{index}")
         folder = project(site, clients.root, row, seeded=True)
         if cut == "partial":
             site.seeded = False
             (folder/"AGENTS.md").write_bytes("existing 手".encode())
+        if cut == "directory":
+            (folder/".happyranch").chmod(0o500)
+            check(not os.access(folder/".happyranch", os.W_OK), "effective directory refusal")
         if cut == "me":
             site.plan = {3: "lose"}
         status = 4 if cut == "me" else 1
         marks, _, _ = await clients.run(folder, "claude", "setup", status, prompt=row["prompt"], url=site.url, cut=cut)
-        if cut != "me":
+        if cut == "directory":
+            (folder/".happyranch").chmod(0o700)
+        elif cut != "me":
             check((cut if cut in {"between","partial"} else "rename-refused") in marks, "real publication failure")
         if cut == "partial":
             check((folder/"AGENTS.md").read_bytes() == "existing 手".encode(), "partial file not published")
         if cut == "between":
             check(b"\nold\n" not in (folder/NOTES[0]).read_bytes() and b"\nold\n" in (folder/NOTES[1]).read_bytes(),
                   "one note published")
-        pending = index < 2
+        pending = index < 2 or cut == "directory"
         check(site.visits == (["helper"] if pending else ["helper","register","me"]), "stop before confirm")
         await truth(site, "pending" if pending else "claimed")
         if not pending:
             check((folder/".happyranch/auth").read_bytes() == site.issued, "saved login")
+        check((folder/".happyranch/sentinel").read_bytes() == b"untouched", "sentinel preserved")
+        if index > 8:
+            site.expire()
+            _, _, err = await clients.run(folder, "claude", "register", 1)
+            check(b"did not recognise" in err and site.visits[-1] == "me"
+                  and site.visits.count("register") == 1 and "me/confirm" not in site.visits
+                  and (folder/".happyranch/auth").read_bytes() == site.issued, "expired repair")
+            await truth(site, "ended")
+            record("H3 publication", index, status, "expired resume=1")
+            continue
         await success(site, clients, "claude", folder, "setup" if pending else "register", row["prompt"] if pending else "")
         check(site.visits.count("register") == 1 and site.visits.count("me/confirm") == 1, "single repair")
         record("H3 publication", index, status, "resume=0")
@@ -640,6 +724,8 @@ async def confirmation(site, clients):
         (["drop", "", ""], 0, "registered"),
         (["first", "", "second"], 0, "registered"),
         (["last", "", "then-first"], 0, "registered"),
+        (["first", "", "second-silent"], 4, "registered"),
+        (["last", "", "then-first-silent"], 4, "registered"),
         (["lose", "lose"], 4, "registered"),
         (["drop", "lose"], 4, "claimed"),
         (["drop", "", "drop"], 4, "claimed"),
@@ -717,7 +803,7 @@ async def hosted(root, clients):
             await basic(site, clients, client)
         if sys.platform == "darwin":
             return
-        async with serve(root/"alternate") as other, serve(root/"beta", "beta") as beta:
+        async with alternate(root/"alternate") as other, alternate(root/"beta", "beta") as beta:
             ports = root/".happyranch"
             ports.mkdir()
             (ports/"daemon.port").write_text(str(other.port))
@@ -741,7 +827,7 @@ async def hosted(root, clients):
 def main():
     sources()
     with tempfile.TemporaryDirectory() as temp:
-        root = Path(temp)
+        root = Path(temp).resolve()
         clients = Clients(root)
         clients.controls()
         if sys.argv[1:] == ["--check-only"]:
