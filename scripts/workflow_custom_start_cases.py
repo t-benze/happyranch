@@ -500,6 +500,10 @@ async def exercise(ns: dict, f: Any, case: str, cause: str | None = None, option
     if case == 'p4_damage':
         await damaged(ns, f, decision, original)
         return
+    if case == 'p4_source':
+        # A receipt sorted by operation key must differ from request order.
+        decision['workflows'][0]['operation_key'] = 'z-first'
+        decision['workflows'][1]['operation_key'] = 'a-second'
     runs = await ns['dr_start'](f, batch, decision=decision)
     run = runs[0]['id']
     if case == 'p4_batch':
@@ -546,6 +550,13 @@ async def exercise(ns: dict, f: Any, case: str, cause: str | None = None, option
     if case == 'p4_sizes':
         return await sizes(ns, f, run)
     if case == 'p4_source':
+        # dr_start returns rows in key order. Pin the original displays by
+        # request position before retiring the definition or advancing runs.
+        displays = {
+            key: dict(run_id=rid, run_number=number, display_id=f'RUN-{number}')
+            for key, rid, number in f.conn.execute('SELECT start_operation_key,id,rowid FROM workflow_seq_runs')
+        }
+        expected = [displays[item['operation_key']] for item in decision['workflows']]
         await request(f, PATH+'retire', retire(original))
         await visit(f, run, 'BLOCK', content=b'', findings=['Need help'])
         for _ in range(count):
@@ -557,9 +568,8 @@ async def exercise(ns: dict, f: Any, case: str, cause: str | None = None, option
         _, body, _, _ = f.original_callback
         response = await f.client.post('/api/v1/orgs/scratch/tasks/'+f.source.id+'/completion', headers=f.auth, json=body)
         assert response.status_code == 200 and ns['dr_inventory'](f) == before
-        assert response.json()['workflow_runs'] == [
-            dict(run_id=row[0], run_number=row[1], display_id=f'RUN-{row[1]}')
-            for row in f.conn.execute('SELECT id,rowid FROM workflow_seq_runs ORDER BY start_operation_key')]
+        actual = response.json()['workflow_runs']
+        assert actual == expected, (actual, expected)
         conflicting = deepcopy(decision)
         conflicting['workflows'][0]['request'] = 'Different work'
         await ns['dr_post'](f, conflicting, body=dict(body, decision=conflicting), status=409,

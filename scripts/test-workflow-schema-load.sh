@@ -13898,7 +13898,9 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
         decision=json.loads(raw)
         assert decision['action']=='workflow_start' and 'workflow' not in decision
         if any('assignee' in role for member in members for role in member['role_overrides']):
-            assert 'founder_assignment_not_ready' in err.getvalue() and 'copy the decision' not in err.getvalue()
+            warning = err.getvalue()
+            assert 'founder_assignment_not_ready' in warning and 'Do not submit' in warning, warning
+            assert 'copy the decision' not in warning, warning
         return decision
 
     async def dr_post(f, decision, *, status=200, code=None, body=None, consume=True):
