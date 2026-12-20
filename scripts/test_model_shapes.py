@@ -182,3 +182,53 @@ async def test_custom_profile_keeps_its_model_contract(tmp_path: Path) -> None:
             "runtime.orchestrator.adapter_store.get_adapter", return_value=entry,
         ):
             assert resolve_task_selection(replace(agent, executor=custom.name), "arbitrary-private", None) == ("arbitrary-private", None)
+
+
+@pytest.mark.parametrize("cli,provider,model,effort,expected", [
+    ("pi", "deepseek", "deepseek-flash", "high",
+     ["--provider", "deepseek", "--model", "deepseek-flash", "--thinking", "high"]),
+    ("pi", "lab", "lab/vendor/m:high", None,
+     ["--provider", "lab", "--model", "vendor/m", "--thinking", "high"]),
+    ("pi", "lab", "m:high", "high", ["--provider", "lab", "--model", "m", "--thinking", "high"]),
+    ("pi", "lab", "m:tag", None, ["--provider", "lab", "--model", "m:tag"]),
+    ("pi", None, "lab/m:high", None, ["--model", "lab/m:high"]),
+    ("opencode", "lab", "m", "Next_2", ["-m", "lab/m#Next_2"]),
+    ("opencode", "lab", "lab/vendor/m#high", "high", ["-m", "lab/vendor/m#high"]),
+    ("codex", "lab_a", "gpt-5", "high",
+     ["-m", "gpt-5", "-c", 'model_reasoning_effort="high"', "-c", 'model_provider="lab_a"']),
+    ("codex", "01", None, None, ["-c", 'model_provider="01"']),
+    ("claude", "vertex", "sonnet", "high", ["--model", "sonnet", "--effort", "high"]),
+])
+def test_model_provider_argv(cli: str, provider: str | None, model: str | None,
+                             effort: str | None, expected: list[str]) -> None:
+    from runtime.adapters import get_builtin_catalog
+    descriptor = next(d for d in get_builtin_catalog() if d.name == cli)
+    kwargs = {"pi": {"prompt": ""}, "opencode": {"workspace": ".", "prompt": ""},
+              "codex": {"sandbox_mode": "workspace-write"},
+              "claude": {"prompt": "", "permission_mode": "default", "allowed_tools": "happyranch"}}[cli]
+    for sid in (None, "synthetic"):
+        argv = descriptor.adapter_cls().build_argv(
+            "stub", **kwargs, model=model, model_arg=list(descriptor.model_arg),
+            reasoning_effort=effort, model_provider=provider, resume_session_id=sid)
+        offset = {"opencode": 2, "codex": 4 if sid else 2}.get(cli, 1)
+        assert argv[offset:offset + len(expected)] == expected
+        assert argv.count("--model") + argv.count("-m") == int(model is not None)
+
+
+@pytest.mark.parametrize("cli,provider,models", [
+    ("pi", "lab", [None, "", " ", ":high", "lab/:high", "lab/vendor/:high", "lab/-m:high",
+                   "lab/LAB/m", "other/m", "m:high:high", "m:low:high", "m:low", "a"*513]),
+    ("opencode", "lab", [None, "m#", "#high", "lab/#high", "lab/m#x/y", "m#a#b",
+                         "m#low", "Lab/m", "lab/lab/m", "lab/-m", "a//b", "m\u200b"]),
+    ("claude", "mantle", ["sonnet", "anthropic.claude-sonnet-4-5-v1:0", "claude-sonnet-4-5"]),
+    ("codex", "lab", ["--config", "a b", "m\x00"]),
+])
+def test_model_provider_rejection(cli: str, provider: str, models: list[str | None]) -> None:
+    from runtime.orchestrator.executor_registry import validate_reasoning_selection
+    with patch.dict(config.settings.builtin_model_aliases, {cli: [m for m in models if m]}):
+        for model in models:
+            with pytest.raises(ValueError, match="provider"):
+                validate_reasoning_selection(cli, model, "high", model_provider=provider)
+    for invalid in ("", " lab", "lab ", "-m", "a/b", "é", "a"*65, "a\n", "a=b", 1, True, [], {}):
+        with pytest.raises(ValueError, match="provider"):
+            validate_reasoning_selection(cli, "m", None, model_provider=invalid)

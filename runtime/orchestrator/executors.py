@@ -428,6 +428,7 @@ def _callee_env(
     workspace: Path | None = None,
     session_id: str | None = None,
     secret_values: dict[str, str] | None = None,
+    claude_platform: str | None = None,
 ) -> dict[str, str]:
     """Return a copy of ``os.environ`` suitable for passing as ``env=``
     to ``subprocess.Popen`` so the child inherits the daemon's normalized
@@ -478,6 +479,9 @@ def _callee_env(
         env["HAPPYRANCH_ORG_SLUG"] = org_slug
     if session_id is not None:
         env["HAPPYRANCH_RUNTIME_SESSION_ID"] = session_id
+    if claude_platform is not None:
+        from runtime.adapters.model_provider import claude_environment
+        claude_environment(env, claude_platform)
     check_environment_budget(env)
     result = SessionEnvironment(env, values.values(), org_root=workspace.parent.parent
                                 if workspace is not None and org_slug is not None else None)
@@ -1156,6 +1160,7 @@ def _run_command(
     recovery_deadline_monotonic: float | None = None,
     session_prompt: str | None = None,
     on_deadline: Callable[[dict], None] | None = None,
+    claude_platform: str | None = None,
 ) -> ExecutorResult:
     """Run one agent subprocess under the per-provider throttle (issue #85).
 
@@ -1250,6 +1255,7 @@ def _run_command(
             secret_values = admit_session_values(org_slug, workspace, selflaunch=True)
             launch_env = _callee_env(
                 org_slug=org_slug, workspace=workspace, session_id=sid, secret_values=secret_values,
+                claude_platform=claude_platform,
             )
             # A completion-recovery deadline is absolute and server-owned.
             # Check it at the actual self-launch boundary, after throttle,
@@ -1521,6 +1527,7 @@ def build_command_launch_spec(
     input_text: str | None,
     org_slug: str | None = None,
     session_id: str | None = None,
+    claude_platform: str | None = None,
 ) -> "LaunchSpec":
     """Assemble the supervisor ``LaunchSpec`` for a ``_run_command``-style
     executor (THR-207 task-producer wiring).
@@ -1542,8 +1549,10 @@ def build_command_launch_spec(
     return LaunchSpec(
         argv=tuple(cmd),
         cwd=str(workspace),
+        claude_platform=claude_platform,
         env=_callee_env(
             org_slug=org_slug, workspace=workspace, session_id=session_id,
+            claude_platform=claude_platform,
         ),
         stdin=subprocess.PIPE if input_text is not None else subprocess.DEVNULL,
         stdout=subprocess.PIPE,
@@ -1618,6 +1627,7 @@ class ClaudeExecutor:
         model: str | None = None,
         reasoning_effort: str | None = None,
         resume_session_id: str | None = None,
+        model_provider: str | None = None,
     ) -> list[str]:
         """Build the argv list for a Claude Code subprocess launch.
 
@@ -1625,13 +1635,16 @@ class ClaudeExecutor:
         falls back to the D2-inline compatibility construction (producing
         bit-identical argv).
         """
+        if model_provider is not None:
+            from runtime.orchestrator.executor_registry import validate_reasoning_selection
+            validate_reasoning_selection(self._profile_name, model, reasoning_effort, model_provider)
         if self._adapter is not None:
             return self._adapter.build_argv(
                 cli_path=_resolve_binary(self._profile_name),
                 prompt=prompt,
                 permission_mode=self._permission_mode,
                 allowed_tools=allowed_tools,
-                model=model, reasoning_effort=reasoning_effort,
+                model=model, reasoning_effort=reasoning_effort, model_provider=model_provider,
                 model_arg=self._model_arg,
                 resume_session_id=resume_session_id,
             )
@@ -1641,7 +1654,7 @@ class ClaudeExecutor:
             _resolve_binary(self._profile_name),
         ]
         from runtime.adapters import model_effort_args
-        cmd += model_effort_args("claude", model, self._model_arg, reasoning_effort)
+        cmd += model_effort_args("claude", model, self._model_arg, reasoning_effort, model_provider)
         cmd += [
             "-p",
             "--permission-mode",
@@ -1671,6 +1684,7 @@ class ClaudeExecutor:
         running: "RunningHandle | None" = None,
         throttle_backoff_seconds: Sequence[float] | None = None,
         on_deadline: Callable[[dict], None] | None = None,
+        model_provider: str | None = None,
     ) -> ExecutorResult:
         session_prompt = prompt
         prompt = _session_preamble(org_slug, workspace) + prompt
@@ -1689,7 +1703,7 @@ class ClaudeExecutor:
         cmd = self._build_argv(
             prompt=prompt,
             allowed_tools=allowed,
-            model=model, reasoning_effort=reasoning_effort,
+            model=model, reasoning_effort=reasoning_effort, model_provider=model_provider,
             resume_session_id=resume_session_id,
         )
         return _run_command(
@@ -1702,6 +1716,7 @@ class ClaudeExecutor:
             usage_parser=_parse_claude_usage,
             session_id_parser=_parse_claude_session_id,
             provider="claude",
+            claude_platform=model_provider,
             on_throttle_event=on_throttle_event,
             on_deadline=on_deadline,
             error_parser=_parse_claude_terminal_error,
@@ -1723,6 +1738,7 @@ class ClaudeExecutor:
         resume_session_id: str | None = None,
         org_slug: str | None = None,
         timeout_seconds: int = 1800,
+        model_provider: str | None = None,
     ) -> "LaunchSpec":
         """The supervisor ``LaunchSpec`` for a contained Claude launch
         (THR-207 task-producer wiring): argv via the same ``_build_argv`` the
@@ -1737,12 +1753,12 @@ class ClaudeExecutor:
         cmd = self._build_argv(
             prompt=prompt,
             allowed_tools=allowed,
-            model=model, reasoning_effort=reasoning_effort,
+            model=model, reasoning_effort=reasoning_effort, model_provider=model_provider,
             resume_session_id=resume_session_id,
         )
         return build_command_launch_spec(
             cmd=cmd, workspace=workspace, input_text=prompt, org_slug=org_slug,
-            session_id=session_id,
+            session_id=session_id, claude_platform=model_provider,
         )
 
 
@@ -1767,6 +1783,7 @@ class CodexExecutor:
         model: str | None = None,
         reasoning_effort: str | None = None,
         resume_session_id: str | None = None,
+        model_provider: str | None = None,
     ) -> list[str]:
         """Build the argv list for a Codex subprocess launch.
 
@@ -1774,11 +1791,14 @@ class CodexExecutor:
         falls back to the D2-inline compatibility construction (producing
         bit-identical argv).
         """
+        if model_provider is not None:
+            from runtime.orchestrator.executor_registry import validate_reasoning_selection
+            validate_reasoning_selection(self._profile_name, model, reasoning_effort, model_provider)
         if self._adapter is not None:
             return self._adapter.build_argv(
                 cli_path=_resolve_binary(self._profile_name),
                 sandbox_mode=self._sandbox_mode,
-                model=model, reasoning_effort=reasoning_effort,
+                model=model, reasoning_effort=reasoning_effort, model_provider=model_provider,
                 model_arg=self._model_arg,
                 resume_session_id=resume_session_id,
             )
@@ -1796,7 +1816,7 @@ class CodexExecutor:
                 resume_session_id,
             ]
             from runtime.adapters import model_effort_args
-            cmd += model_effort_args("codex", model, self._model_arg, reasoning_effort)
+            cmd += model_effort_args("codex", model, self._model_arg, reasoning_effort, model_provider)
             cmd += [
                 "-c",
                 f'sandbox_mode="{self._sandbox_mode}"',
@@ -1812,7 +1832,7 @@ class CodexExecutor:
             "exec",
         ]
         from runtime.adapters import model_effort_args
-        cmd += model_effort_args("codex", model, self._model_arg, reasoning_effort)
+        cmd += model_effort_args("codex", model, self._model_arg, reasoning_effort, model_provider)
         cmd += [
             "--sandbox",
             self._sandbox_mode,
@@ -1849,10 +1869,11 @@ class CodexExecutor:
         throttle_backoff_seconds: Sequence[float] | None = None,
         recovery_deadline_monotonic: float | None = None,
         on_deadline: Callable[[dict], None] | None = None,
+        model_provider: str | None = None,
     ) -> ExecutorResult:
         session_prompt = prompt
         prompt = _session_preamble(org_slug, workspace) + prompt
-        cmd = self._build_argv(model=model, reasoning_effort=reasoning_effort, resume_session_id=resume_session_id)
+        cmd = self._build_argv(model=model, reasoning_effort=reasoning_effort, model_provider=model_provider, resume_session_id=resume_session_id)
         return _run_command(
             cmd,
             workspace,
@@ -1883,6 +1904,7 @@ class CodexExecutor:
         resume_session_id: str | None = None,
         org_slug: str | None = None,
         timeout_seconds: int = 1800,
+        model_provider: str | None = None,
     ) -> "LaunchSpec":
         """The supervisor ``LaunchSpec`` for a contained Codex launch
         (THR-207 task-producer wiring); stdin carries the prompt.
@@ -1890,7 +1912,7 @@ class CodexExecutor:
         timeout is applied at communicate-time in contained mode).
         """
         prompt = _session_preamble(org_slug, workspace) + prompt
-        cmd = self._build_argv(model=model, reasoning_effort=reasoning_effort, resume_session_id=resume_session_id)
+        cmd = self._build_argv(model=model, reasoning_effort=reasoning_effort, model_provider=model_provider, resume_session_id=resume_session_id)
         return build_command_launch_spec(
             cmd=cmd, workspace=workspace, input_text=prompt, org_slug=org_slug,
             session_id=session_id,
@@ -1938,6 +1960,7 @@ class OpencodeExecutor:
         model: str | None = None,
         reasoning_effort: str | None = None,
         resume_session_id: str | None = None,
+        model_provider: str | None = None,
     ) -> list[str]:
         """Build the argv list for an opencode subprocess launch.
 
@@ -1947,12 +1970,15 @@ class OpencodeExecutor:
         delivers it via stdin (THR-200); ``opencode run`` with no positional
         message reads the sole user prompt from stdin (verified 1.18.25/2.0.12).
         """
+        if model_provider is not None:
+            from runtime.orchestrator.executor_registry import validate_reasoning_selection
+            validate_reasoning_selection(self._profile_name, model, reasoning_effort, model_provider)
         if self._adapter is not None:
             return self._adapter.build_argv(
                 cli_path=_resolve_binary(self._profile_name),
                 workspace=workspace,
                 prompt="",
-                model=model, reasoning_effort=reasoning_effort,
+                model=model, reasoning_effort=reasoning_effort, model_provider=model_provider,
                 model_arg=self._model_arg,
                 resume_session_id=resume_session_id,
             )
@@ -1962,7 +1988,7 @@ class OpencodeExecutor:
             "run",
         ]
         from runtime.adapters import model_effort_args
-        cmd += model_effort_args("opencode", model, self._model_arg, reasoning_effort)
+        cmd += model_effort_args("opencode", model, self._model_arg, reasoning_effort, model_provider)
         if resume_session_id:
             # TASK-6080: `-s <id>` FAILS with rc=1 ``Error: Session not
             # found`` (empty stdout, one stderr line) when the id is missing
@@ -1993,6 +2019,7 @@ class OpencodeExecutor:
         running: "RunningHandle | None" = None,
         throttle_backoff_seconds: Sequence[float] | None = None,
         on_deadline: Callable[[dict], None] | None = None,
+        model_provider: str | None = None,
     ) -> ExecutorResult:
         session_prompt = prompt
         prompt = _session_preamble(org_slug, workspace) + prompt
@@ -2000,7 +2027,7 @@ class OpencodeExecutor:
         # (input_text), never argv (THR-200).
         cmd = self._build_argv(
             workspace=str(workspace),
-            model=model, reasoning_effort=reasoning_effort,
+            model=model, reasoning_effort=reasoning_effort, model_provider=model_provider,
             resume_session_id=resume_session_id,
         )
         return _run_command(
@@ -2032,6 +2059,7 @@ class OpencodeExecutor:
         resume_session_id: str | None = None,
         org_slug: str | None = None,
         timeout_seconds: int = 1800,
+        model_provider: str | None = None,
     ) -> "LaunchSpec":
         """The supervisor ``LaunchSpec`` for a contained opencode launch
         (THR-207 task-producer wiring); stdin carries the prompt (THR-200),
@@ -2042,7 +2070,7 @@ class OpencodeExecutor:
         prompt = _session_preamble(org_slug, workspace) + prompt
         cmd = self._build_argv(
             workspace=str(workspace),
-            model=model, reasoning_effort=reasoning_effort,
+            model=model, reasoning_effort=reasoning_effort, model_provider=model_provider,
             resume_session_id=resume_session_id,
         )
         return build_command_launch_spec(
@@ -2079,6 +2107,7 @@ class PiExecutor:
         model: str | None = None,
         reasoning_effort: str | None = None,
         resume_session_id: str | None = None,
+        model_provider: str | None = None,
     ) -> list[str]:
         """Build the argv list for a Pi subprocess launch.
 
@@ -2086,11 +2115,14 @@ class PiExecutor:
         falls back to the D2-inline compatibility construction (producing
         bit-identical argv).
         """
+        if model_provider is not None:
+            from runtime.orchestrator.executor_registry import validate_reasoning_selection
+            validate_reasoning_selection(self._profile_name, model, reasoning_effort, model_provider)
         if self._adapter is not None:
             return self._adapter.build_argv(
                 cli_path=_resolve_binary(self._profile_name),
                 prompt=prompt,
-                model=model, reasoning_effort=reasoning_effort,
+                model=model, reasoning_effort=reasoning_effort, model_provider=model_provider,
                 model_arg=self._model_arg,
                 resume_session_id=resume_session_id,
             )
@@ -2100,7 +2132,7 @@ class PiExecutor:
             _resolve_binary(self._profile_name),
         ]
         from runtime.adapters import model_effort_args
-        cmd += model_effort_args("pi", model, self._model_arg, reasoning_effort)
+        cmd += model_effort_args("pi", model, self._model_arg, reasoning_effort, model_provider)
         cmd += [
             "-p",
             "--mode",
@@ -2129,10 +2161,11 @@ class PiExecutor:
         running: "RunningHandle | None" = None,
         throttle_backoff_seconds: Sequence[float] | None = None,
         on_deadline: Callable[[dict], None] | None = None,
+        model_provider: str | None = None,
     ) -> ExecutorResult:
         session_prompt = prompt
         prompt = _session_preamble(org_slug, workspace) + prompt
-        cmd = self._build_argv(prompt=prompt, model=model, reasoning_effort=reasoning_effort,
+        cmd = self._build_argv(prompt=prompt, model=model, reasoning_effort=reasoning_effort, model_provider=model_provider,
                                resume_session_id=resume_session_id)
         return _run_command(
             cmd,
@@ -2164,6 +2197,7 @@ class PiExecutor:
         resume_session_id: str | None = None,
         org_slug: str | None = None,
         timeout_seconds: int = 1800,
+        model_provider: str | None = None,
     ) -> "LaunchSpec":
         """The supervisor ``LaunchSpec`` for a contained Pi launch
         (THR-207 task-producer wiring); stdin carries the prompt.
@@ -2171,7 +2205,7 @@ class PiExecutor:
         timeout is applied at communicate-time in contained mode).
         """
         prompt = _session_preamble(org_slug, workspace) + prompt
-        cmd = self._build_argv(prompt=prompt, model=model, reasoning_effort=reasoning_effort,
+        cmd = self._build_argv(prompt=prompt, model=model, reasoning_effort=reasoning_effort, model_provider=model_provider,
                                resume_session_id=resume_session_id)
         return build_command_launch_spec(
             cmd=cmd, workspace=workspace, input_text=prompt, org_slug=org_slug,

@@ -24,6 +24,7 @@ class CodexAdapter:
         reasoning_effort: str | None = None,
         model_arg: list[str] | None = None,
         resume_session_id: str | None = None,
+        model_provider: str | None = None,
     ) -> list[str]:
         """Build the argv list for a Codex subprocess launch.
 
@@ -46,7 +47,7 @@ class CodexAdapter:
         if resume_session_id:
             cmd: list[str] = [cli_path, "exec", "resume", resume_session_id]
             from runtime.adapters import model_effort_args
-            cmd += model_effort_args("codex", model, model_arg, reasoning_effort)
+            cmd += model_effort_args("codex", model, model_arg, reasoning_effort, model_provider)
             cmd += [
                 "-c",
                 f'sandbox_mode="{sandbox_mode}"',
@@ -59,7 +60,7 @@ class CodexAdapter:
             return cmd
         cmd = [cli_path, "exec"]
         from runtime.adapters import model_effort_args
-        cmd += model_effort_args("codex", model, model_arg, reasoning_effort)
+        cmd += model_effort_args("codex", model, model_arg, reasoning_effort, model_provider)
         cmd += [
             "--sandbox",
             sandbox_mode,

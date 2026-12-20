@@ -82,4 +82,5 @@ def refresh_session_spec(spec, owner):
     org_slug, workspace = spec.env['HAPPYRANCH_ORG_SLUG'], Path(spec.cwd)
     values = admit_session_values(org_slug, workspace, owner)
     return replace(spec, env=_callee_env(org_slug=org_slug, workspace=workspace,
-        session_id=spec.env.get('HAPPYRANCH_RUNTIME_SESSION_ID'), secret_values=values))
+        session_id=spec.env.get('HAPPYRANCH_RUNTIME_SESSION_ID'), secret_values=values,
+        claude_platform=spec.claude_platform))

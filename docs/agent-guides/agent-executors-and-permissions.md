@@ -739,6 +739,38 @@ still apply. This uses the established operator configuration surface so new
 gateway/local deployment names need no code release. Adding an alias does not
 establish that the selected native CLI/provider supports it.
 
+#### Model provider
+
+A per-agent provider selects a model backend within the registered executor.
+Default leaves the native selection alone. Clearing the provider leaves any
+qualified model in effect. Configure access outside HappyRanch first. Successful
+validation checks syntax and the process request only. The CLI, account,
+deployment and managed policy determine availability and actual routing.
+
+| CLI | Model provider | Model | Reasoning effort | What the child requests |
+| --- | --- | --- | --- | --- |
+| [Pi 1.10.0](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/cli.md) | `deepseek` | `deepseek-flash` | `high` | `--provider deepseek --model deepseek-flash --thinking high` |
+| [OpenCode 2.0.12](https://opencode.ai/docs/models/) | `openrouter` | `openrouter/anthropic/claude-sonnet-5` | `high` | `-m openrouter/anthropic/claude-sonnet-5#high` in the same standalone workspace |
+| [Codex 0.179.0](https://developers.openai.com/codex/config-reference/) | `lab_a` | optional `gpt-5` | optional | `-c 'model_provider="lab_a"'` on exec and resume. Use a configured ID. Managed requirements can override it. Work Cloud managed local access does not support this option. |
+| [Claude Code 2.1.353](https://code.claude.com/docs/en/third-party-integrations) | `vertex` | optional `sonnet` | optional | Only the child gets `CLAUDE_CODE_USE_VERTEX=1` with the five other switches empty. |
+
+For the first three, use a 1–64 character ASCII ID beginning with a letter or
+digit and continuing with letters, digits, dots, hyphens or underscores.
+An explicit provider limits the authored model to 512 UTF-8 bytes. Pi and
+OpenCode require a model. Give a bare ID or qualify it once with the identical
+provider. For nested IDs use `provider/vendor/model`. Pi also accepts
+`deepseek/deepseek-flash:high` and sends one thinking flag. Pi can match models
+fuzzily. A recognized suffix or OpenCode variant must agree with explicit effort.
+
+Claude accepts one of `bedrock`, `mantle`, `vertex`, `foundry`, `anthropicAws`
+or `anthropicGoogleCloud`. Use an unversioned `anthropic.` model with Mantle
+or leave Model blank. Foundry may require an exact configured deployment alias.
+Default inherits existing routing including dual mode. Host management blocks
+explicit selection. Native settings can also affect routing and
+[allowedProviders](https://code.claude.com/docs/en/settings-reference#allowedproviders)
+continues to apply. No selection changes global settings, permissions or
+the executor used for throttling.
+
 **THR-095:** Model is declared in the **org/agents/<name>.md frontmatter**
 (``AgentDef.model``) — the single authoritative store. The workspace
 ``agent.yaml`` is no longer read or written for model resolution. The
