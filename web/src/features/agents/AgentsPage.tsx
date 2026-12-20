@@ -13,9 +13,9 @@ import { IdentityName } from '@/shared/identities/IdentityName';
  *
  * NO autonomy toggle (founder ruling). NO permission-model changes.
  */
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { CircleCheck, Plus } from 'lucide-react';
-import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { useLocation, useNavigate, useNavigationType, useParams, useSearchParams } from 'react-router-dom';
 import { NewThreadDialog } from '@/shared/threads/NewThreadDialog';
 import { useThreadRoutes } from '@/hooks/threads';
 import { List, Row, RowAction } from '@/design-system/patterns/List';
@@ -31,6 +31,7 @@ import { EmptyState } from '@/design-system/patterns/EmptyState';
 import { Button } from '@/design-system/primitives/Button';
 import { useAgentsList, useAgentsRoutes } from '@/hooks/agents';
 import { useDensity } from '@/hooks/density';
+import { TeamsList } from './TeamsList';
 import { AgentDetailPane } from './AgentDetailPane';
 import type { AgentSummary } from '@/lib/api/types';
 import { AddAgentDialog, type CreatedInfo } from './AddAgentDialog';
@@ -97,12 +98,45 @@ export function AgentsPage(): JSX.Element {
   >(undefined);
 
   // A selected agent pins the Active tab; old pending URLs show the roster.
-  const tab = !openAgentName && searchParams.get('view') === 'terminated' ? 'terminated' : 'active';
+  const view = searchParams.get('view');
+  const tab = !openAgentName && (view === 'terminated' || view === 'teams') ? view : 'active';
+  const selectedTeam = tab === 'teams' ? searchParams.get('team') : null;
+  const teamsUrl = (team: string | null) =>
+    `${routes.inbox()}?view=teams${team === null ? '' : `&team=${encodeURIComponent(team)}`}`;
 
   const onTabChange = (next: string) => {
-    if (next === 'terminated') navigate(`${routes.inbox()}?view=terminated`);
+    if (next === 'teams') navigate(teamsUrl(null));
+    else if (next === 'terminated') navigate(`${routes.inbox()}?view=terminated`);
     else navigate(routes.inbox());
   };
+
+  // Capture the actual page column at profile departure. Only a POP to
+  // that exact org and history entry restores it. A fresh team URL instead
+  // reveals its disclosure once the registry (possibly delayed) renders.
+  const { key } = useLocation();
+  const navigation = useNavigationType();
+  const page = useRef<HTMLDivElement>(null);
+  const disclosure = useRef<HTMLButtonElement>(null);
+  const returnTo = useRef<{ slug?: string; key: string; top: number } | null>(null);
+  useLayoutEffect(() => {
+    if (page.current) page.current.scrollTop = 0;
+    if (returnTo.current?.slug !== slug) returnTo.current = null;
+  }, [slug, tab]);
+  const teamsReady = !!teamsQuery.data && !teamsQuery.isError;
+  useLayoutEffect(() => {
+    if (tab !== 'teams' || !page.current || !teamsReady) return;
+    const saved = returnTo.current;
+    if (navigation === 'POP' && saved?.key === key && saved.slug === slug) {
+      page.current.scrollTop = saved.top;
+    } else {
+      const row = disclosure.current;
+      const bounds = page.current.getBoundingClientRect();
+      if (row && (row.getBoundingClientRect().top < bounds.top || row.getBoundingClientRect().bottom > bounds.bottom)) {
+        row.scrollIntoView({ block: 'center' });
+      }
+    }
+    returnTo.current = null;
+  }, [key, navigation, slug, tab, teamsReady, agentsQuery.isLoading, identityPresentation.query.isLoading]);
 
   // Memoized so the auto-select effect's dependency array is stable across
   // renders (the raw `?? []` fallback would be a fresh array each render).
@@ -120,7 +154,7 @@ export function AgentsPage(): JSX.Element {
   // Direction-A `a-agents` reference). A ref latches this to fire once — so
   // closing the detail pane (→ inbox) still returns to the calm empty state
   // instead of immediately re-selecting. Deep-links, the empty roster, and
-  // the terminated view are all left untouched. THR-402: while Create agent
+  // the other tabs are all left untouched. THR-402: while Create agent
   // is open the settle still consumes the latch but issues no
   // navigation — a dirty draft's owner gate would block it and its prompt
   // would intercept Create — and closing creation later does not replay it.
@@ -133,7 +167,7 @@ export function AgentsPage(): JSX.Element {
     }
     if (didAutoSelect.current) return;
     if (agentsQuery.isLoading || agentsQuery.isError) return;
-    if (searchParams.get('view') === 'terminated') return;
+    if (tab !== 'active') return;
     didAutoSelect.current = true;
     if (!addOpen && !selectedAgent && agents.length > 0) {
       navigate(routes.detail(agents[0].name), { replace: true });
@@ -141,7 +175,7 @@ export function AgentsPage(): JSX.Element {
   }, [
     agentsQuery.isLoading,
     agentsQuery.isError,
-    searchParams,
+    tab,
     selectedAgent,
     agents,
     navigate,
@@ -160,12 +194,12 @@ export function AgentsPage(): JSX.Element {
     // (AppShell <main> is overflow-hidden). The roster rail and the detail
     // pane flow inside it instead of scrolling on their own. THR-387 S6-W2b:
     // below md too, so a short viewport (380x280) scrolls to the detail pane.
-    <div className="bg-surface-canvas flex h-full flex-col overflow-y-auto">
+    <Tabs ref={page} value={tab} onValueChange={onTabChange} className="bg-surface-canvas flex h-full flex-col overflow-y-auto">
       {/* --- Top bar --- */}
       <header className="border-border-subtle shrink-0 border-b p-4">
         <PageTitle
           title={t('agents.page.title')}
-          lede={t('agents.page.meta')}
+          lede={t(tab === 'teams' ? 'agents.teams.meta' : 'agents.page.meta')}
         />
         {/* THR-402 seq51: the team-creation hint next to the page's Create
             agent action (which lives in the AppBar and is described by it). */}
@@ -195,13 +229,28 @@ export function AgentsPage(): JSX.Element {
         {/* THR-376 r2 Ag4: the roster switch uses the SegmentedControl look
             (`Tabs variant="segmented"` reads the same class constants) while
             keeping Radix Tabs semantics and keyboard behaviour. */}
-        <Tabs value={tab} onValueChange={onTabChange} className="mt-3">
-          <TabsList variant="segmented">
-            <TabsTrigger variant="segmented" value="active">{t('agents.tab.active')}</TabsTrigger>
-            <TabsTrigger variant="segmented" value="terminated">{t('identity.terminated')}</TabsTrigger>
-          </TabsList>
-        </Tabs>
+        <TabsList aria-label={t('agents.page.title')} variant="segmented" className="mt-3">
+          <TabsTrigger className="min-h-9" variant="segmented" value="active">{t('agents.tab.active')}</TabsTrigger>
+          <TabsTrigger className="min-h-9" variant="segmented" value="teams">{t('agents.tab.teams')}</TabsTrigger>
+          <TabsTrigger className="min-h-9" variant="segmented" value="terminated">{t('identity.terminated')}</TabsTrigger>
+        </TabsList>
       </header>
+
+      {tab === 'teams' && (
+      <TabsContent value="teams" className="max-w-content text-text-primary mx-auto w-full p-4 text-sm">
+        <TeamsList
+          teamsQuery={teamsQuery}
+          agentsQuery={agentsQuery}
+          presentation={identityPresentation}
+          selected={selectedTeam}
+          selectedRef={disclosure}
+          onToggle={(team) => navigate(teamsUrl(team))}
+          onProfile={() => {
+            returnTo.current = { slug, key, top: page.current?.scrollTop ?? 0 };
+          }}
+        />
+      </TabsContent>
+      )}
 
       {/* --- Two-pane body --- */}
       {/* THR-099 a-agents cap: the mockup .ag-grid caps the two-pane body
@@ -218,10 +267,10 @@ export function AgentsPage(): JSX.Element {
           instead of a fixed 244px rail squeezing the detail to ~90px at 390.
           THR-387 S6-W2b: below md the detail keeps its content height (no clip
           to the leftover height) and the page column above scrolls to it. */}
+      {tab !== 'teams' && (
       <div className="max-w-content mx-auto flex w-full flex-1 flex-col md:flex-row">
         {/* LEFT: Roster list — Pasture w-rail (244px) from md up */}
         <aside className="border-border-subtle bg-surface-sunken max-h-48 w-full shrink-0 overflow-y-auto border-b md:max-h-none md:w-rail md:overflow-visible md:border-r md:border-b-0">
-          <Tabs value={tab}>
             <TabsContent value="active" className="mt-0">
               {agentsQuery.isLoading ? (
                 <div role="status" aria-label={t('agents.common.loading')} className="animate-pulse space-y-2 p-3">
@@ -305,7 +354,6 @@ export function AgentsPage(): JSX.Element {
             <TabsContent value="terminated" className="mt-0">
               <RetiredRoster selected={selectedSource} onSelect={(id) => navigate(`${routes.inbox()}?view=terminated&source=${encodeURIComponent(id)}`)} />
             </TabsContent>
-          </Tabs>
         </aside>
 
         {/* RIGHT: Detail/Edit pane */}
@@ -382,6 +430,7 @@ export function AgentsPage(): JSX.Element {
             )}
             <AgentDetailPane
               agentName={selectedAgent}
+              teamUrl={teamsUrl}
               onClose={() => navigate(routes.inbox())}
               onRetired={(name) =>
                 navigate(`${routes.inbox()}?view=terminated&source=${encodeURIComponent(name)}`)}
@@ -421,6 +470,7 @@ export function AgentsPage(): JSX.Element {
           )}
         </main>
       </div>
+      )}
 
       <AddAgentDialog
         open={addOpen}
@@ -441,6 +491,6 @@ export function AgentsPage(): JSX.Element {
             : undefined
         }
       />
-    </div>
+    </Tabs>
   );
 }
