@@ -9,7 +9,13 @@ in the reset transaction when there are matches. A combined executor switch uses
 have begun selection are fenced at commit, save, clear and eviction, including
 A → B → A. During a pending change no new selection can start. Founder and manager
 selection changes commit the reset and both applicable audits together.
-A failed transaction acquisition requires an idle connection before and after
+After the existing access, team, revision and expected-executor checks, an
+unresolved selection blocks founder model saves and manager updates, even
+identical or sparse requests. Check before any replacement or workspace work.
+If the initial lease fails before fencing, verify an idle connection before
+and after, no outstanding lease, ready authority and unchanged definition
+bytes. Release the pending flag only after successful writer settlement.
+A failed reset transaction acquisition requires an idle connection before and after
 the attempt. After acquisition, a precommit failure requires a confirmed
 rollback. The writer restores the definition it still owns and any captured
 bootstrap files before publishing the old state and returning the error.

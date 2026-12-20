@@ -926,6 +926,14 @@ class _SelectionWrite:
     committed: bool = False
     failure: Exception | None = None
 
+    def check_pending(self) -> None:
+        # Even an identical or sparse retry can replace the definition and
+        # publish over an unresolved change. Check after caller preconditions.
+        with self.org.db._lock:
+            move = getattr(self.org.db, "_team_move_coordinator", None)
+            if move is not None and self.name in move.threads.selection_changes:
+                raise HTTPException(status_code=409, detail={"code": "executor_switch_conflict"})
+
     def begin(self) -> None:
         from runtime.infrastructure.team_move_store import TeamMoveStore
         from runtime.orchestrator.team_move import TeamMoveCoordinator
@@ -936,6 +944,38 @@ class _SelectionWrite:
                 raise HTTPException(status_code=409, detail={"code": "executor_switch_conflict"})
             admission.selection_changes.add(self.name)
             self.admission = admission
+
+    def replace_definition(self, path: Path, original: bytes, proposed: bytes) -> bool:
+        """Defer a proven no-effect refusal through normal writer settlement."""
+        db = self.org.db
+        idle = not db.in_transaction
+        try:
+            with self.interval.canonical_change():
+                _replace_definition(path, proposed)
+        except Exception as exc:
+            # The authority fence precedes both profile rebind and replacement.
+            # A missing fence receipt alone cannot exclude a committed lease
+            # or journal. Never release either on behalf of the coordinator.
+            if not idle or self.interval.fenced or self.interval.native_disposition.uncertain:
+                raise
+            authority = self.org.workflow_authority
+            with db._lock:
+                if db.in_transaction or db.execute(
+                    "SELECT 1 FROM workflow_publication_leases WHERE namespace=?",
+                    (authority.namespace,),
+                ).fetchone() is not None:
+                    raise
+            if path.read_bytes() != original:
+                raise
+            authority.verify_admission_ready()
+            from runtime.workflows.profile_coordinator import ProfileCoordinatorError
+            if isinstance(exc, ProfileCoordinatorError):
+                # Preserve the consumer interval's translation on deferred exit.
+                self.failure = HTTPException(status_code=409, detail={"code": exc.code})
+            else:
+                self.failure = exc
+            return False
+        return True
 
     def restore(self, path: Path, original: bytes, proposed: bytes) -> None:
         if path.read_bytes() != proposed:
@@ -1152,6 +1192,7 @@ async def manage_agent(slug: str, body: ManageAgentBody, org: OrgDep) -> dict:
                         )
                     if current_revision != body.expected_revision:
                         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail={"code": "stale_agent_revision", "current_revision": current_revision})
+                    change.check_pending()
                     if body.executor is not None:
                         _validate_executor(body.executor)
                     # Build the updated AgentDef, preserving fields not being updated.
@@ -1243,8 +1284,8 @@ async def manage_agent(slug: str, body: ManageAgentBody, org: OrgDep) -> dict:
                     updated_bytes = render_agent_text(updated).encode("utf-8")
                     if session_changed:
                         change.begin()
-                with authority_change.canonical_change():
-                    _replace_definition(active_path, updated_bytes)
+                if not change.replace_definition(active_path, original_bytes, updated_bytes):
+                    return {}  # _selection_writer raises after settlement
 
             if session_changed:
                 await _finish_consumer_write(_finish_selection_update(
@@ -2696,10 +2737,7 @@ async def set_agent_executor(
 
             # A previous uncertain selection may still own the workspace.
             # Refuse before materialization as well as at canonical replacement.
-            with org.db._lock:
-                move = getattr(org.db, "_team_move_coordinator", None)
-                if move is not None and agent_name in move.threads.selection_changes:
-                    raise HTTPException(status_code=409, detail={"code": "executor_switch_conflict"})
+            change.check_pending()
 
             workspace = paths.workspaces_dir / agent_name
             has_workspace = workspace.exists()
@@ -3118,6 +3156,7 @@ async def set_agent_model(
                 existing, _, original_bytes = loaded
                 if body.expected_executor is not None and body.expected_executor != existing.executor:
                     raise HTTPException(status_code=409, detail={"code": "reasoning_executor_changed"})
+                change.check_pending()
                 selected_model = (body.model or None) if "model" in body.model_fields_set else existing.model
                 selected_effort = body.reasoning_effort if "reasoning_effort" in body.model_fields_set else existing.reasoning_effort
                 selected_provider = (body.model_provider if "model_provider" in body.model_fields_set
@@ -3133,8 +3172,8 @@ async def set_agent_model(
                 changed = existing.model_provider != selected_provider
                 if changed:
                     change.begin()
-            with authority_change.canonical_change():
-                _replace_definition(active_path, proposed_bytes)
+            if not change.replace_definition(active_path, original_bytes, proposed_bytes):
+                return {}  # _selection_writer raises after settlement
             try:
                 after_model = _resolve_agent_model(paths, agent_name)
                 with change.transaction():

@@ -12,8 +12,19 @@ Init == /\ generation = 0 /\ writer = "idle" /\ selected = 3
 Read == /\ selected = 3 /\ writer = "idle"
         /\ selected' = generation
         /\ UNCHANGED <<generation, writer, pair, stale, attempts, bad>>
-Enter == /\ generation < 2 /\ writer = "idle" /\ writer' = "pending"
+Enter == /\ generation < 2 /\ writer = "idle" /\ writer' = "leasing"
          /\ UNCHANGED <<generation, selected, pair, stale, attempts, bad>>
+Lease == /\ writer = "leasing" /\ writer' = "pending"
+         /\ UNCHANGED <<generation, selected, pair, stale, attempts, bad>>
+\* Failed entry plus no-effect proof and normal settlement permits retry.
+Refused == /\ writer = "leasing" /\ writer' = "idle"
+           /\ UNCHANGED <<generation, selected, pair, stale, attempts, bad>>
+\* Includes missing lease receipts and failure to publish a committed reset.
+Hold == /\ writer \in {"leasing", "committed"} /\ writer' = "uncertain"
+        /\ UNCHANGED <<generation, selected, pair, stale, attempts, bad>>
+\* An identical or sparse write can still replace bytes and audit success.
+SameSelection == /\ writer = "idle" \/ (~Guard /\ writer = "uncertain")
+                 /\ UNCHANGED vars
 Cancel == /\ writer = "pending" /\ writer' = "cancelled"
           /\ UNCHANGED <<generation, selected, pair, stale, attempts, bad>>
 Draining == writer \in {"pending", "cancelled"}
@@ -36,8 +47,10 @@ Complete == /\ Allowed /\ attempts > 0 /\ pair' \in {selected,3}
             /\ UNCHANGED <<generation, writer, selected, attempts, stale>>
 Release == /\ selected # 3 /\ selected' = 3 /\ stale' = FALSE
            /\ attempts' = 0 /\ UNCHANGED <<generation, writer, pair, bad>>
-Next == Read \/ Enter \/ Cancel \/ Rollback \/ Failure \/ Reset \/ Finish \/ Launch \/ Complete \/ Release
+Next == Read \/ Enter \/ Lease \/ Refused \/ Hold \/ SameSelection
+        \/ Cancel \/ Rollback \/ Failure \/ Reset \/ Finish \/ Launch \/ Complete \/ Release
 Spec == Init /\ [][Next]_vars
 Safe == ~bad /\ pair \in {generation,3}
-Fenced == writer # "idle" => ~(ENABLED Launch \/ ENABLED Complete \/ ENABLED Read)
+Fenced == writer # "idle" => ~(ENABLED Launch \/ ENABLED Complete \/ ENABLED Read
+                             \/ ENABLED Enter \/ ENABLED SameSelection)
 =============================================================================
