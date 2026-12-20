@@ -7,13 +7,15 @@ An actual model provider change resets all thread pairs for the agent. Record
 in the reset transaction when there are matches. A combined executor switch uses
 `executor_switch` once. Preserve unrelated pairs. In-flight preparations that
 have begun selection are fenced at commit, save, clear and eviction, including
-A → B → A. During a pending change no new selection can start. A known rollback
-restores the owned bytes. On a provider edit, the founder route reports a
-precommit reset or audit failure after SQLite rollback, exact file restoration
-and writer settlement. Uncertain rollback, commit or ownership stays fenced.
-Cancellation during an admitted executor switch drains the operation. A
-committed switch invalidates old owners and settles before cancellation
-propagates to the caller.
+A → B → A. During a pending change no new selection can start. Founder and manager
+selection changes commit the reset and both applicable audits together.
+A failed transaction acquisition requires an idle connection before and after
+the attempt. After acquisition, a precommit failure requires a confirmed
+rollback. The writer restores the definition it still owns and any captured
+bootstrap files before publishing the old state and returning the error.
+Uncertain ownership, compensation, commit or publication keeps reuse fenced.
+Cancellation drains admitted work, including workspace restoration. A committed
+change invalidates old owners before cancellation reaches the caller.
 See the [finite safety model](../../specs/formal/provider-resume/README.md).
 
 ## Private-file message publication (P5-A)

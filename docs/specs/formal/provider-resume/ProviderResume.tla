@@ -17,7 +17,9 @@ Enter == /\ generation < 2 /\ writer = "idle" /\ writer' = "pending"
 Cancel == /\ writer = "pending" /\ writer' = "cancelled"
           /\ UNCHANGED <<generation, selected, pair, stale, attempts, bad>>
 Draining == writer \in {"pending", "cancelled"}
-Failure == /\ Draining /\ writer' \in {"idle","uncertain"}
+Rollback == /\ Draining /\ writer' = "restoring"
+            /\ UNCHANGED <<generation, selected, pair, stale, attempts, bad>>
+Failure == /\ writer = "restoring" /\ writer' \in {"idle","uncertain"}
            /\ UNCHANGED <<generation, selected, pair, stale, attempts, bad>>
 Reset == /\ Draining /\ writer' = "committed"
          /\ generation' = generation + 1 /\ pair' = 3
@@ -34,7 +36,7 @@ Complete == /\ Allowed /\ attempts > 0 /\ pair' \in {selected,3}
             /\ UNCHANGED <<generation, writer, selected, attempts, stale>>
 Release == /\ selected # 3 /\ selected' = 3 /\ stale' = FALSE
            /\ attempts' = 0 /\ UNCHANGED <<generation, writer, pair, bad>>
-Next == Read \/ Enter \/ Cancel \/ Failure \/ Reset \/ Finish \/ Launch \/ Complete \/ Release
+Next == Read \/ Enter \/ Cancel \/ Rollback \/ Failure \/ Reset \/ Finish \/ Launch \/ Complete \/ Release
 Spec == Init /\ [][Next]_vars
 Safe == ~bad /\ pair \in {generation,3}
 Fenced == writer # "idle" => ~(ENABLED Launch \/ ENABLED Complete \/ ENABLED Read)

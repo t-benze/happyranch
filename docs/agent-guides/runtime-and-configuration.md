@@ -2992,7 +2992,10 @@ executor, drop them on a switch and validate the resulting selection before
 publication. If a residual YAML import would switch executors with a retained
 session ID or nonzero watermark, the importer skips the agent. It leaves the
 YAML unconsumed for correction without marking the batch uncertain. Use the
-audited switch first. An incompatible selection also remains unconsumed.
+audited switch first. The importer validates the selection even when the
+definition appears unchanged. Omitted executor defaults to Claude. A supplied
+executor must be a string. Model accepts a string or null. Quote numeric IDs.
+An incompatible selection stays unconsumed and can be corrected and retried.
 
 ### Optional reasoning effort
 

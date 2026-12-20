@@ -151,12 +151,36 @@ def _migrate_agent_yaml_to_frontmatter(
                 continue
 
             cfg = load_agent_config(workspace)
-            yaml_executor = cfg.get("executor") or "claude"
-            yaml_repos = dict(cfg.get("repos") or {})
-            yaml_model = cfg.get("model") or None  # empty string → None (old resolver semantics)
-
-            # Check if migration is needed (idempotency guard)
+            # Check the raw values before falsey YAML scalars can masquerade
+            # as defaults, even when the fallback would compare unchanged.
+            yaml_executor = cfg.get("executor", DEFAULT_EXECUTOR)
+            yaml_model = cfg.get("model")
+            if not isinstance(yaml_executor, str):
+                results[agent_name] = "error: executor must be a string"
+                continue
+            if yaml_model is not None and not isinstance(yaml_model, str):
+                results[agent_name] = "error: model must be a string or null"
+                continue
+            yaml_executor = yaml_executor or DEFAULT_EXECUTOR
+            yaml_model = yaml_model or None  # legacy empty string clears
             executor_changed = agent_def.executor.lower() != yaml_executor.lower()
+
+            # Preserve optional selection on unrelated import; clear on CLI change.
+            effort = None if executor_changed else agent_def.reasoning_effort
+            from runtime.orchestrator.executor_registry import validate_reasoning_selection
+            provider = None if executor_changed else agent_def.model_provider
+            try:
+                if not yaml_executor.strip():
+                    raise ValueError("executor cannot contain only whitespace")
+                if yaml_model is not None and not yaml_model.strip():
+                    raise ValueError("model cannot contain only whitespace")
+                validate_reasoning_selection(yaml_executor, yaml_model, effort, provider)
+            except ValueError as exc:
+                # A refused tuple has not started a mutation. Leave it for correction.
+                results[agent_name] = f"error: {exc}"
+                continue
+
+            yaml_repos = dict(cfg.get("repos") or {})
             repos_changed = agent_def.repos != yaml_repos
             model_changed = agent_def.model != yaml_model
 
@@ -173,18 +197,6 @@ def _migrate_agent_yaml_to_frontmatter(
                 results[agent_name] = "unchanged (consumed)"
                 continue
 
-            # Preserve optional selection on unrelated import; clear on CLI change.
-            effort = None if executor_changed else agent_def.reasoning_effort
-            from runtime.orchestrator.executor_registry import validate_reasoning_selection
-            provider = None if executor_changed else agent_def.model_provider
-            try:
-                if yaml_model is not None and not yaml_model.strip():
-                    raise ValueError("model cannot contain only whitespace")
-                validate_reasoning_selection(yaml_executor, yaml_model, effort, provider)
-            except ValueError as exc:
-                # A refused tuple has not started a mutation. Leave it for correction.
-                results[agent_name] = f"error: {exc}"
-                continue
             # A legacy import has no thread owner for an audited invalidation.
             # Refuse the import before replacing bytes if a pair could survive it.
             if executor_changed and db is not None:
