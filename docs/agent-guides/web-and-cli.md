@@ -3862,6 +3862,14 @@ scripts/daemon.sh stop --force     # graceful shutdown (default daemon needs --f
 happyranch web [--no-open]
 ```
 
+Both `happyranch web` forms use the same five-second health GET. A known
+discovery problem on a wired, blocked host adds a fixed warning to stderr.
+It describes the last known problem, the impact on tasks and replies across
+organizations and a targeted check. The URL, browser or SSH hints and normal
+exit behavior still apply. An older or malformed success body adds no advice.
+Shell status checks PID liveness and shows the port when available. It cannot
+establish whether sessions can start.
+
 Daemon startup acquires `daemon.lock` before state/sweeps and reports duplicate
 lock refusal in `daemon.log`. Never unlink the lock. Stop reports success only
 after observed process exit (60s TERM grace, then up to 2s after KILL) and an
@@ -7276,7 +7284,14 @@ poll. The dot is never colour alone: the accessible name becomes
 ## Health cleanup notice (#1944 C12)
 
 The Health page consumes optional `host_sessions.residue.cleanup_recovery` from
-its existing 15s metrics poll. Checking/retrying says “Checking that a previous
+its existing 15s metrics poll. Health and Work now show a known discovery
+problem as the last reported finding with localized guidance. Fresh active
+checks explain the pause on new tasks and replies across all organizations.
+Publication, survivors and watch pressure remain visible. A stopped checker
+makes no retry promise. After a failed refresh or stale source, show cached
+findings as historical and omit the next check. Missing measurements never
+mean clear. Unknown discovery codes are ignored. With no known finding,
+checking/retrying says “Checking that a previous
 session has fully stopped; auto-retrying.” / “正在确认之前的会话已完全停止；系统会自动重试。”
 Survivor and pending-evidence variants explain paused new sessions and automatic
 checks/publication; unavailable recovery promises no retry. Known counts and

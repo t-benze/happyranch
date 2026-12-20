@@ -3382,6 +3382,10 @@ scripts/build_web.sh --production # production UI flag profile
 happyranch web [--no-open]
 ```
 
+`happyranch web` also reports known host cleanup discovery blocks on stderr
+with or without `--no-open`. Health shows the last known reason and appropriate
+checks. PID status alone does not indicate admission readiness.
+
 `scripts/build_web.sh` defaults to `npm run build:local`: development UI flag
 defaults, then optional gitignored `web/config/features.local.json`, then the
 existing explicit `VITE_ENABLE_KB_COMPOSE` compatibility input. It writes

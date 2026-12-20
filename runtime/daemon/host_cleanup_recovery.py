@@ -15,6 +15,7 @@ import time
 from typing import Any, Callable
 import uuid
 
+from runtime.cleanup_guidance import DISCOVERY_GUIDANCE
 from runtime.infrastructure.host_cleanup_store import (
     CleanupCause, CleanupOwner, DirectoryFailure, DiscoveryReason, HostCleanupError,
     HostCleanupPending, HostCleanupRecord, HostCleanupStore,
@@ -28,24 +29,9 @@ BACKOFF = (1.0, 2.0, 5.0, 10.0, 30.0, 60.0)
 logger = logging.getLogger(__name__)
 
 
-_GUIDANCE = {
-    DiscoveryReason.HOME_MODE: "Daemon home is writable by group or others. Verify this owned home and remove group and other write there only.",
-    DiscoveryReason.HOME_OWNER: "Daemon home has a different owner. Ask an administrator to verify the service account and ownership.",
-    DiscoveryReason.SPOOL_MODE: "Cleanup directory is not private. Verify ownership and require mode 0700 on that directory only.",
-    DiscoveryReason.SPOOL_OWNER: "Cleanup directory has a different owner. Ask an administrator to verify the service account and ownership.",
-    DiscoveryReason.DIRECTORY_UNSAFE: "Cleanup directory path changed or is unsafe. Verify the selected path and its ownership.",
-    DiscoveryReason.DIRECTORY_UNAVAILABLE: "Cannot verify the cleanup directory. Check storage and directory access.",
-    DiscoveryReason.FOREIGN_RECORD: "Cleanup record belongs to another runtime or identity. Preserve records for ownership review.",
-    DiscoveryReason.INVALID_RECORD: "Unsafe or invalid cleanup record. Preserve records for administrator review.",
-    DiscoveryReason.UNKNOWN_ENTRY: "Unknown cleanup directory entry. Preserve entries for administrator review.",
-    DiscoveryReason.READ_UNAVAILABLE: "Cannot read a cleanup record. Check storage and access without removing records.",
-    DiscoveryReason.PERSISTENT_PENDING: "Cleanup publication remains pending. Investigate incomplete verification and preserve records.",
-}
-
-
 def _warning(problem: DiscoveryReason, path: Path, mode: int | None) -> str:
     """Mask before escaping or clipping. The daemon's closed formatter still applies."""
-    text = f"{_GUIDANCE[problem]} New tasks and replies cannot start across all orgs."
+    text = f"{DISCOVERY_GUIDANCE[problem.name.lower()]} New tasks and replies cannot start across all orgs."
     if mode is not None:
         text += f" Mode {mode:04o}."
     snapshot = logging_snapshot()

@@ -6800,6 +6800,15 @@ npm run build:local -- --outDir <absolute-task-scratch>/dist-local
 node scripts/w4a-browser-evidence.mjs --slice host-cleanup --dist <absolute-task-scratch>/dist-local --out <absolute-task-output>/browser --head <exact-head>
 ```
 
+The host-cleanup slice also covers both Health views for each known discovery
+code, malformed and unknown codes, simultaneous pressure or publication, busy
+and stopped checks, stale or failed reads, scoped holds and recurrence after
+clearance. On long Linux scratch paths, keep the profile under task TMPDIR
+and pass `--chrome-temp` with an exclusive short private socket directory.
+`HostCleanupProjectionTests.test_discovery_cli` uses the real web parser and
+isolated HTTP transport to verify stderr, the one health GET, URL, browser
+and exit handling.
+
 All checking/retrying, survivor, publication failure, stopped/unavailable, missing,
 clear, cleanup-resolved/unrelated and inotify-cause states run in en/zh-CN at
 390x844 and 1440x900. The runner retains screenshots/digests, counts/time/copy and

@@ -759,6 +759,13 @@ renders the small English/zh-CN notice, counts and known times; there is no new
 route, manual action or locale-triggered request. Survivor and pending-evidence
 copy explains that new sessions remain paused; unavailable copy promises no retry.
 
+The Health notice and Work now panel use fixed localized discovery guidance.
+The most recent verified problem can remain visible while rechecking. Only
+fresh active observations can promise automatic checking. Failed refreshes
+and stale readings label the previous results and suppress the next check.
+`happyranch web` uses its existing health GET to warn on a known discovery
+block while preserving normal browser launch, URL and exit behavior.
+
 `host_cause=inotify_watch_pressure` is advisory evidence of low file-watch
 capacity, observed read-only in this existing health observation path. On Linux,
 one same-UID inotify instance using at least 95% of

@@ -1858,6 +1858,78 @@ with patch.object(DaemonState, "from_runtime", side_effect=build), patch.object(
 class HostCleanupProjectionTests(unittest.TestCase):
     """C12: shipping ASGI composers + real coordinator, synthetic native I/O."""
 
+    def test_discovery_cli(self) -> None:
+        import io
+        import os
+        from contextlib import redirect_stderr, redirect_stdout
+
+        import httpx
+        from cli.main import main
+
+        def invoke(response, no_open):
+            calls = []
+
+            def receive(request):
+                calls.append((request.method, str(request.url), request.extensions["timeout"]["read"]))
+                if isinstance(response, Exception):
+                    raise response
+                return response
+
+            out, err = io.StringIO(), io.StringIO()
+            args = ["happyranch", "web"] + (["--no-open"] if no_open else [])
+            with (patch.object(sys, "argv", args), patch("webbrowser.open") as browser,
+                  patch("socket.gethostname", return_value="fixture"),
+                  patch.object(httpx.Client, "_transport_for_url", return_value=httpx.MockTransport(receive)),
+                  redirect_stdout(out), redirect_stderr(err)):
+                code = 0
+                try:
+                    main()
+                except SystemExit as exc:
+                    code = exc.code
+            url = "http://127.0.0.1:12345/"
+            self.assertEqual(calls, [("GET", url + "api/v1/health", 5.0)])
+            self.assertEqual(browser.call_args_list, [] if no_open or code else [call(url)])
+            if code == 0:
+                self.assertEqual(out.getvalue(), f"happyranch web → {url}\n" + (
+                    "remote access: ssh -L 12345:127.0.0.1:12345 fixture\n"
+                    "               then open http://127.0.0.1:12345/ locally\n" if no_open else ""))
+            return code, err.getvalue()
+
+        def health(reason, *, state="checking", wired=True, blocked=True):
+            recovery = {"state": state, "discovery_reason": reason, "cause_count": None}
+            residue = {"admission_blocked": blocked, "cleanup_recovery": recovery}
+            return {"host_sessions": {"wired": wired, "residue": residue}}
+
+        with tempfile.TemporaryDirectory() as home, patch.dict(os.environ, {"HAPPYRANCH_DAEMON_HOME": home}):
+            Path(home, "daemon.port").write_text("12345")
+            Path(home, "daemon.token").write_text("synthetic")
+            for reason, guidance in {
+                "home_mode": "group and other write", "home_owner": "service account",
+                "spool_mode": "0700", "spool_owner": "service account",
+                "directory_unsafe": "path", "directory_unavailable": "storage",
+                "foreign_record": "ownership review", "invalid_record": "invalid",
+                "unknown_entry": "Unknown", "read_unavailable": "access",
+                "persistent_pending": "verification",
+            }.items():
+                for no_open in (True, False):
+                    with self.subTest(reason=reason, no_open=no_open):
+                        code, err = invoke(httpx.Response(200, json=health(reason)), no_open)
+                        self.assertEqual(code, 0)
+                        self.assertIn("New tasks and replies cannot start across all orgs", err)
+                        self.assertIn(guidance, err)
+                        self.assertLessEqual(len(err.encode()), 512)
+                        self.assertEqual(err.count("\n"), 1)
+            code, err = invoke(httpx.Response(200, json=health("home_mode", state="unavailable")), True)
+            self.assertEqual(code, 0)
+            self.assertIn("Last known", err)
+            self.assertNotIn("retry", err)
+            for body in ([], {}, {"host_sessions": []}, health(["home_mode"]), health("raw-error"),
+                         health("home_mode", blocked=False), health("home_mode", wired=False)):
+                self.assertEqual(invoke(httpx.Response(200, json=body), True), (0, ""))
+            self.assertEqual(invoke(httpx.Response(200, content=b"{"), False), (0, ""))
+            self.assertEqual(invoke(httpx.Response(503, json={"detail": "offline"}), True)[0], 1)
+            self.assertEqual(invoke(httpx.ConnectError("fixture"), False)[0], 2)
+
     def test_discovery_routes(self) -> None:
         import asyncio
         from runtime.platform.session_backend import CapabilityReport
