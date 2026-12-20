@@ -771,7 +771,46 @@ The focused native registration check runs only on the authorized disposable
 macos-15 runner from `app/mac`, with a private home and Swift build directory.
 
 ```bash
-swift test --filter 'SurfaceAllowListDriftGuardTests|HomeConnectorTests.externalRegistration'
+swift test --scratch-path "$QA_ROOT/build" --filter 'SurfaceAllowListDriftGuardTests|HomeConnectorTests.externalRegistration'
+```
+
+### Manual registration checks
+
+Only the manager-assigned maker, then independent QA after approval, may
+use the external-agents selection in attachment-focused-qa.yml. Confirm
+ordinary hosted capacity, reservation, no active competing run, exact PR
+owner and ref, full event SHA and spent attempts before dispatch. Use
+the current PR branch and its full immutable head. Never retry an uncertain
+dispatch. Stop after two failed evidence attempts for manager disposition.
+
+```bash
+gh run list --repo t-benze/happyranch --workflow attachment-focused-qa.yml --event workflow_dispatch --limit 30 --json databaseId,displayTitle,headBranch,headSha,status,conclusion,attempt
+gh workflow run attachment-focused-qa.yml --repo t-benze/happyranch --ref "$PR_BRANCH" -f selection=external-agents -f expected_sha="$HEAD_SHA"
+gh run view "$RUN_ID" --repo t-benze/happyranch --json headSha,event,attempt,jobs,status,conclusion
+```
+
+The Git warning fixture runs `git init -q` and `git check-ignore -q .happyranch/auth`
+only in its new disposable project. The workflow checks its event and checkout independently on ubuntu-24.04
+and macos-15. Only run the following listener checks there. They use
+private synthetic orgs, no lifespan and deterministic executable stubs.
+Linux covers the managed gateway and H1–5. Mac checks stock shell and curl
+plus the Swift filter above with private scratch. Use the job timeout of
+20 minutes per runner, 10 seconds for server startup and shutdown, 15
+seconds per HTTP request, 60 seconds per helper and 30 seconds per held
+transaction. Keep only categorical results. No provider, signing, pairing,
+live host, shared cache, upload or general integration suite.
+
+```bash
+uv sync --frozen --python 3.14
+"$UV_PROJECT_ENVIRONMENT/bin/python" -B -m scripts.verify_external_registration
+```
+
+For source-only checks on the maker host use the frozen interpreter without
+opening a listener. Check dispatch routing for omitted, attachment, startup,
+workflow-sequential, identity-names and external-agents inputs.
+
+```bash
+uv run --frozen python -B -m scripts.verify_external_registration --check-only
 ```
 
 ### Registration model

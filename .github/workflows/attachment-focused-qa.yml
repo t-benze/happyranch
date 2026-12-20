@@ -1,5 +1,5 @@
 name: Attachment focused QA
-run-name: ${{ inputs.selection == 'startup' && format('startup-isolation-TASK-14301-c{0}-{1}', inputs.cycle, inputs.slot) || 'Attachment focused QA' }}
+run-name: ${{ inputs.selection == 'external-agents' && format('External registration {0}', github.sha) || inputs.selection == 'startup' && format('startup-isolation-TASK-14301-c{0}-{1}', inputs.cycle, inputs.slot) || 'Attachment focused QA' }}
 
 on:
   workflow_dispatch:
@@ -7,10 +7,10 @@ on:
       selection:
         description: Fixed finite selection (startup requires ROOT14301 allocation)
         type: choice
-        options: [attachment, startup, workflow-sequential, identity-names]
+        options: [attachment, startup, workflow-sequential, identity-names, external-agents]
         default: attachment
       expected_sha:
-        description: Full expected event and checkout SHA; required for startup
+        description: Full expected event and checkout SHA; required for startup and external-agents
         type: string
         default: ''
       cycle:
@@ -30,7 +30,7 @@ permissions:
 
 jobs:
   attachment-focused:
-    if: ${{ inputs.selection != 'workflow-sequential' }}
+    if: ${{ inputs.selection != 'workflow-sequential' && inputs.selection != 'external-agents' }}
     name: ${{ inputs.selection == 'identity-names' && 'Identity names core (Python 3.14)' || inputs.selection == 'startup' && 'Startup isolation C1-C8 (Python 3.14)' || 'Ordinary attachment F1-F8 (Python 3.14)' }}
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ inputs.selection == 'identity-names' && 45 || inputs.selection == 'startup' && 20 || 10 }}
@@ -146,7 +146,7 @@ jobs:
             | tee "$QA_EVIDENCE/python.json"
           test "$("$UV_PROJECT_ENVIRONMENT/bin/python" -c 'import sys; print(sys.version_info[:2] == (3, 14))')" = True
       - name: Run fixed ordinary integration file through unchanged parent
-        if: ${{ inputs.selection != 'startup' && inputs.selection != 'identity-names' }}
+        if: ${{ inputs.selection != 'startup' && inputs.selection != 'identity-names' && inputs.selection != 'external-agents' }}
         run: |
           set -euo pipefail
           command=(uv run --frozen --no-sync python tests/helpers/integration_parent.py -- pytest -m integration tests/integration/test_attachment_feedback_shipping.py -q --tb=short "--junitxml=$QA_EVIDENCE/attachment-focused.xml")
@@ -404,3 +404,91 @@ jobs:
           path: ${{ env.QA_EVIDENCE }}
           if-no-files-found: error
           retention-days: 7
+
+  external-agents:
+    if: ${{ inputs.selection == 'external-agents' }}
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    concurrency:
+      group: external-registration-THR-362
+      cancel-in-progress: false
+    timeout-minutes: 20
+    env:
+      EXPECTED_SHA: ${{ inputs.expected_sha }}
+    steps:
+      - name: Check immutable event
+        env:
+          HOSTED: ${{ runner.environment }}
+        run: |
+          set -euo pipefail
+          test "$HOSTED" = github-hosted
+          test "$GITHUB_EVENT_NAME" = workflow_dispatch
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          test "$GITHUB_REPOSITORY" = t-benze/happyranch
+          test "$GITHUB_REF_TYPE" = branch
+          test "$GITHUB_WORKFLOW_SHA" = "$GITHUB_SHA"
+          [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test "$GITHUB_SHA" = "$EXPECTED_SHA"
+          echo "event $GITHUB_RUN_ID $GITHUB_REF $GITHUB_SHA $RUNNER_OS $RUNNER_ARCH"
+          umask 077
+          root=$(mktemp -d "$RUNNER_TEMP/registration.XXXXXXXX")
+          mkdir "$root/home" "$root/tmp"
+          echo "QA_ROOT=$root" >> "$GITHUB_ENV"
+          echo "UV_PROJECT_ENVIRONMENT=$root/venv" >> "$GITHUB_ENV"
+          echo "UV_CACHE_DIR=$root/uv-cache" >> "$GITHUB_ENV"
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+        with:
+          enable-cache: false
+          python-version: '3.14'
+      - name: Verify checkout, frozen environment and native tools
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          test -z "$(git status --porcelain)"
+          df -k "$QA_ROOT"
+          test "$(df -k "$QA_ROOT" | awk 'END {print $4}')" -gt 3145728
+          if [ "$RUNNER_OS" = macOS ]; then
+            sw_vers
+            test "$(sw_vers -productVersion | cut -d. -f1)" = 15
+            swift --version
+            xcrun --show-sdk-version
+            test ! -e app/mac/tsnet-bridge/libtsnet.a
+          else
+            grep -q '^VERSION_ID="24.04"' /etc/os-release
+            dpkg-query -W dash
+          fi
+          ls -l /bin/sh
+          /usr/bin/curl --version
+          uv --version
+          uv sync --frozen --python 3.14
+          git diff --exit-code -- uv.lock
+          test -z "$(git status --porcelain)"
+      - name: Exercise registration on private loopback
+        env:
+          HOSTED: ${{ runner.environment }}
+        run: |
+          set -euo pipefail
+          umask 077
+          env -i PATH=/usr/bin:/bin HOME="$QA_ROOT/home" TMPDIR="$QA_ROOT/tmp" \
+            HOSTED="$HOSTED" EXPECTED_SHA="$EXPECTED_SHA" RUNNER_OS="$RUNNER_OS" \
+            "$UV_PROJECT_ENVIRONMENT/bin/python" -B -m scripts.verify_external_registration
+          test -z "$(git status --porcelain)"
+      - name: Exercise Swift drift guard and HomeConnector
+        if: ${{ runner.os == 'macOS' }}
+        working-directory: app/mac
+        run: |
+          set -euo pipefail
+          export HOME="$QA_ROOT/home" TMPDIR="$QA_ROOT/tmp"
+          swift test --scratch-path "$QA_ROOT/build" --filter 'SurfaceAllowListDriftGuardTests|HomeConnectorTests.externalRegistration' >"$QA_ROOT/swift.log" 2>&1
+          grep -Fq 'registration classification and remote denial are independent' "$QA_ROOT/swift.log"
+          grep -Fq 'local registration stops before pairing, credentials and forwarding' "$QA_ROOT/swift.log"
+          grep -E 'Test run with 13 tests (in 2 suites )?passed' "$QA_ROOT/swift.log"
+          test -z "$(git status --porcelain)"
