@@ -58,7 +58,7 @@ def record(*values):
 
 def sources():
     check_source()
-    for module in (external_agents, store, connector, normalize_request):
+    for module in (external_agents, external_agents.helper, store, connector, normalize_request):
         path = Path(inspect.getfile(inspect.unwrap(module))).resolve()
         record("loaded", path.relative_to(Path.cwd()))
     workflow = yaml.safe_load(Path(".github/workflows/attachment-focused-qa.yml").read_text())
@@ -257,6 +257,8 @@ class Boundary:
     def files(self):
         private = self.folder / ".happyranch"
         identity = private / "identity"
+        check((private/"auth").read_bytes() == self.issued and mode(private/"auth") == 0o600,
+              "retained installed login")
         check(mode(identity) == 0o600, "private identity")
         check(json.loads(identity.read_bytes()) == dict(org="alpha", agent_id=self.aid, name=self.aid_name,
               address=f"http://127.0.0.1:{self.port}"), "identity contents")
@@ -289,12 +291,17 @@ class Boundary:
                   "scoped transport")
             if self.temp:
                 check(os.path.samestat(self.temp, auth.stat()), "temp inode installed")
+                # The first contact observes the rename. Later folder trials
+                # deliberately remove and restore this file or copy it.
+                self.temp = None
             if route == "me" and self.fresh:
                 check(not (private/"identity").exists() and all(not (self.folder/n).exists() for n in NOTES),
                       "me precedes project files")
                 self.fresh = False
             if route == "me/confirm":
                 self.files()
+                if not any(r == "me/confirm" for _, r, _, _ in self.writes):
+                    check(self.state() == "claimed", "claimed until first confirmation")
 
     async def __call__(self, scope, receive, send):
         if "/external/" not in scope["path"]:
@@ -529,9 +536,12 @@ async def truth(site, expected):
         audits = reader.execute("SELECT * FROM audit_log WHERE task_id=? ORDER BY id",
                                 ("external_agents:"+site.aid,)).fetchall()
         evidence = str(audits).encode()
-        check(b"external_agent_registration_started" in evidence and b"hrsetup_" not in evidence
-              and b"hrext_" not in evidence and evidence.count(b"external_agent_registered") ==
-              int(expected == "registered"), "audit effects")
+        check(evidence.count(b"external_agent_registration_started") == 1
+              and evidence.count(b"external_agent_code_replaced") == row["setup_rev"] - 1
+              and evidence.count(b"external_agent_claimed") == int(bool(site.issued))
+              and evidence.count(b"external_agent_registered") == int(expected == "registered")
+              and evidence.count(b"external_agent_ended") == int(expected == "ended")
+              and b"hrsetup_" not in evidence and b"hrext_" not in evidence, "audit effects")
         if site.issued:
             token = site.issued.strip().split()[-1]
             check(hashlib.sha256(token).hexdigest().encode() not in evidence, "digest absent")
@@ -624,7 +634,9 @@ async def folders(site, other, beta, clients):
     check(counts() == before and not (empty/".happyranch").exists(), "empty folder")
     await success(site, clients, client, folder, "whoami")
     copy = shutil.copytree(folder, clients.root/"copy")
+    site.folder = copy
     await success(site, clients, client, copy, "whoami")
+    site.folder = folder
     (folder/NOTES[0]).unlink()
     before = len(site.visits)
     await success(site, clients, client, folder, "setup", second["prompt"])
@@ -640,11 +652,12 @@ async def lost(site, clients):
     for index, (action, status, state) in enumerate((
         ("drop", 4, "pending"), ("hold", 4, "claimed"), ("late", 4, "ended"),
         ("lose", 4, "claimed"), ("short", 4, "claimed"), ("save", 1, "claimed"),
-        ("auth", 1, "claimed"), ("refuse", 1, "pending"),
+        ("auth", 1, "claimed"), ("refuse", 1, "pending"), ("refuse", 1, "pending"),
     )):
         row = await issue(site, f"lost-{index}")
         folder = project(site, clients.root, row, seeded=index % 2 == 0)
         private = folder/".happyranch"
+        originals = [(folder/n).read_bytes() for n in NOTES] if site.seeded else []
         prompt = row["prompt"]
         if action == "refuse":
             prompt = re.sub(r"hrsetup_[A-Z2-7]{26}", "hrsetup_"+"A"*26, prompt)
@@ -658,13 +671,18 @@ async def lost(site, clients):
                 site.expire()
             await site.release()
         if action == "refuse":
-            check(not private.exists(), "only definite refusal cleans new files")
+            check(private.exists() == site.seeded and not (private/"origin").exists()
+                  and not (private/".gitignore").exists() and (folder/"hr-agent").is_file(),
+                  "only definite refusal cleans new files")
         else:
             check((private/"origin").is_file() and (private/".gitignore").is_file(), "uncertainty retained")
         if site.seeded:
             check((private/"sentinel").read_bytes() == b"untouched", "unrelated data")
+            check([(folder/n).read_bytes() for n in NOTES] == originals, "preexisting notes preserved")
         if action in {"save", "auth"}:
             check(("save-refused" if action == "save" else "rename-refused") in marks, "actual disk cut")
+        if action == "short":
+            check("short-transfer" in marks, "client observed incomplete transfer")
         await truth(site, state)
         if state == "pending":
             await success(site, clients, "codex", folder, "setup", row["prompt"])
@@ -682,6 +700,7 @@ async def writes(site, clients):
         if cut == "partial":
             site.seeded = False
             (folder/"AGENTS.md").write_bytes("existing 手".encode())
+        original_notes = [(folder/n).read_bytes() for n in NOTES]
         if cut == "directory":
             (folder/".happyranch").chmod(0o500)
             check(not os.access(folder/".happyranch", os.W_OK), "effective directory refusal")
@@ -698,6 +717,9 @@ async def writes(site, clients):
         if cut == "between":
             check(b"\nold\n" not in (folder/NOTES[0]).read_bytes() and b"\nold\n" in (folder/NOTES[1]).read_bytes(),
                   "one note published")
+        if cut in {"directory", ".gitignore", "origin", "me", "identity"}:
+            check(not (folder/".happyranch/identity").exists()
+                  and [(folder/n).read_bytes() for n in NOTES] == original_notes, "no early publication")
         pending = index < 2 or cut == "directory"
         check(site.visits == (["helper"] if pending else ["helper","register","me"]), "stop before confirm")
         await truth(site, "pending" if pending else "claimed")
@@ -715,6 +737,13 @@ async def writes(site, clients):
             continue
         await success(site, clients, "claude", folder, "setup" if pending else "register", row["prompt"] if pending else "")
         check(site.visits.count("register") == 1 and site.visits.count("me/confirm") == 1, "single repair")
+        if cut in {"partial", "between"}:
+            repaired = [(folder/n).read_bytes() for n in NOTES]
+            if cut == "partial":
+                check(repaired[0].endswith(original_notes[0]), "retained unmarked bytes")
+            await success(site, clients, "claude", folder, "register")
+            check([(folder/n).read_bytes() for n in NOTES] == repaired
+                  and site.visits[-1] == "me" and site.visits.count("me/confirm") == 1, "stable repair")
         record("H3 publication", index, status, "resume=0")
 
 
@@ -744,6 +773,12 @@ async def confirmation(site, clients):
         _, _, err = await clients.run(folder, "codex", "setup", status, prompt=row["prompt"], url=site.url)
         check(site.visits == ["helper", "register", "me"] + ["me/confirm", "me", "me/confirm"][:len(actions)]
               and not site.plan and not site.pending, "bounded reconciliation")
+        expired = False
+        for n, action in enumerate(actions, 4):
+            expired |= action.startswith("expire")
+            expected = [] if action == "drop" else [401 if expired else 200]
+            check([code for ordinal, _, code, _ in site.writes if ordinal == n] == expected,
+                  "independent reply before delivery cut")
         if actions[0] in {"first", "last"}:
             order = [n for n, route, _, _ in site.writes if route == "me/confirm"]
             check(order == ([4, 6] if actions[0] == "first" else [6, 4]), "actual writer order")

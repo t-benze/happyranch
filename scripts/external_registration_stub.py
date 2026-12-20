@@ -80,6 +80,11 @@ def utility(name, args):
             require(target.parent.stat().st_mode & 0o777 == 0o700 and not target.exists())
             mask = os.umask(0o077)
             require(mask == 0o077)
+            if fault == "short":
+                result = subprocess.run(["/usr/bin/curl", *args], timeout=20)
+                require(result.returncode != 0 and 0 < target.stat().st_size < 72)
+                event("short-transfer")
+                return result.returncode
             if fault == "save":
                 target.touch(mode=0o400)
                 require(not os.access(target, os.W_OK))

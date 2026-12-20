@@ -189,7 +189,7 @@ if [ "$action" = whoami ]; then cat "$work/reply"; printf '\n'; exit 0; fi
 
 [ ! -e "$dir/identity" ] || [ -f "$dir/identity" ] || local_error
 base=http://127.0.0.1:$port
-sed 's/,"state":"[a-z]*"//;s|}$|,"address":"'"$base"' }|' "$work/reply" > "$work/next" &&
+sed 's/,"state":"[a-z]*"//;s|}$|,"address":"'"$base"'"}|' "$work/reply" > "$work/next" &&
     mv "$work/next" "$dir/identity" 2>/dev/null || local_error
 
 begin='<!-- HappyRanch begin -->'
