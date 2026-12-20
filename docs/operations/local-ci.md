@@ -1461,6 +1461,22 @@ It starts no live daemon, provider or general integration.
 uv run --frozen python -B -m unittest scripts.test_thread_startup_release.HostCleanupRecoveryTests -v
 ```
 
+For #1981, select the three queue cases from the same standalone class.
+
+```bash
+uv run --frozen python -B -m unittest scripts.test_thread_startup_release.HostCleanupRecoveryTests.test_discovery_queue scripts.test_thread_startup_release.HostCleanupRecoveryTests.test_discovery_arm scripts.test_thread_startup_release.HostCleanupRecoveryTests.test_discovery_breadth -v
+```
+
+Each case runs in a fresh private child with a restricted environment. The
+first two use real task and thread producers and callback routes through
+in-process ASGI. They observe the same two tickets across denial and recovery
+twice. The thread provider checks the committed claim and range on a separate
+read-only SQLite connection before submitting its only reply. The first case
+uses finite POSIX processes. The second uses controlled Linux scope and census
+observations, including refusal before launch. The last checks six admission
+leases across two orgs. These checks start no listener or external provider.
+Real systemd launch and restart evidence remain with independent copy QA.
+
 For #2210, run the synthetic startup and shutdown cases together:
 
 ```bash

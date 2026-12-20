@@ -501,6 +501,35 @@ def sweep(org: Any, captured: _StartupThreadReleases) -> list[str]:
 class HostCleanupRecoveryTests(unittest.TestCase):
     """C05/C08/C07 org publication; original runner and SQLite own proof."""
 
+    def test_discovery_queue(self) -> None:
+        self._private_queue("posix")
+
+    def test_discovery_arm(self) -> None:
+        self._private_queue("linux")
+
+    def test_discovery_breadth(self) -> None:
+        self._private_queue("breadth")
+
+    def _private_queue(self, case: str) -> None:
+        # Sanitize before imports, including the environment inherited by
+        # process-group launches. Child diagnostics contain no prompt or token.
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            binary = root / "bin" / "claude"
+            binary.parent.mkdir()
+            binary.write_text("#!/bin/sh\nexec /bin/sleep 20\n")
+            binary.chmod(0o700)
+            env = dict(HOME=str(root), PATH=str(binary.parent), TMPDIR=str(root),
+                       TMP=str(root), TEMP=str(root), HAPPYRANCH_CLAUDE_CLI_PATH=str(binary),
+                       HAPPYRANCH_DAEMON_HOME=str(root / "private"),
+                       XDG_CONFIG_HOME=str(root / "config"), XDG_DATA_HOME=str(root / "data"),
+                       XDG_CACHE_HOME=str(root / "cache"))
+            subprocess.run([sys.executable, "-I", "-B", "-c",
+                "import sys; sys.path.insert(0,sys.argv[1]); "
+                "from scripts.cleanup_queue_evidence import check; check()",
+                str(Path(__file__).resolve().parents[1]), case], cwd=root, env=env, check=True)
+        self.assertFalse(root.exists())
+
     def test_queued_reply_after_spawn_cleanup_clears(self) -> None:
         import asyncio
         import time

@@ -73,7 +73,8 @@ def seed_future(org: OrgState, name: str = "worker") -> None:
 @asynccontextmanager
 async def fixture(scratch: Path, *, workers: tuple[str, ...] = ("worker",), pending: bool = False,
                   default: str = "default", task_default: str = "engineering",
-                  legacy: bool = False, slug: str = 'alpha') -> AsyncIterator[tuple[OrgState, httpx.AsyncClient]]:
+                  legacy: bool = False, slug: str = 'alpha',
+                  second_slug: str | None = None) -> AsyncIterator[tuple[OrgState, httpx.AsyncClient]]:
     scratch.mkdir()
     home = scratch / "home"
     home.mkdir()
@@ -113,6 +114,12 @@ async def fixture(scratch: Path, *, workers: tuple[str, ...] = ("worker",), pend
         if not (root / "happyranch.db").exists():
             database = initialize_fresh_org_database(root / "happyranch.db", expected_org_slug=slug)
             database.close()
+        if second_slug is not None:
+            import shutil
+            second = runtime.orgs_dir / second_slug
+            shutil.copytree(root / "org", second / "org")
+            shutil.copytree(root / "workspaces", second / "workspaces")
+            initialize_fresh_org_database(second / "happyranch.db", expected_org_slug=second_slug).close()
         state = DaemonState.from_runtime(runtime, Settings())
         try:
             org = state.orgs[slug]
