@@ -154,12 +154,12 @@ org captures its boundary; an unavailable scalar read keeps its publisher and
 org-scoped block installed and retries at most one pending org per turn. Other
 orgs can admit once their own boundaries are captured. Incomplete inventory
 retains the host-wide cause; dynamic attachments gain no prior-boot custody.
-Legacy v1 cleanup owners lack a task ID: only the exact agent/session/preparation/
-attempt tuple in a strict `task_native_launch_boundary` started row supplies the
-task audit scope. Unit names and retained historical Health launch observations (with separate
+Legacy v1 cleanup owners lack a task ID. For started executors only the exact
+agent/session/preparation/attempt tuple in a strict `task_native_launch_boundary`
+started row supplies the task audit scope. Unit names and retained historical Health launch observations (with separate
 UUIDs; recorder removed under THR-408 seq58 on 2026-12-03) supply none.
 
-Lookup first rechecks current agent/session custody with `tasks LIMIT 2` through
+Started-executor lookup first rechecks current agent/session custody with `tasks LIMIT 2` through
 the existing `idx_cleanup_tasks_agent_created_id`; exactly one candidate is
 required. It then pages only that task's audit rows at or before the frozen ID,
 descending through the existing `idx_audit_log_task_id`. Each call consumes at
@@ -586,6 +586,27 @@ and the unchanged three-attempt launch-refusal budget. Human reconcile retains
 its original-owner/native-receipt rule and unchanged human authority; startup
 settlement is a separate narrow predicate beside that decision, never an owner
 reconstruction. No new status, transition or schema is introduced.
+
+An ordinary preparation can leave a Linux Git child cleanup record before
+the task session exists. Only zero current agent/session claimants permit
+`TaskCleanupPublisher` to check this case. The same proven initial attachment,
+complete inventory, fresh native observation, remembered processes and related
+session checks still apply. Publication and retirement both require a unique
+`repository_preparation_startup_closed` receipt from before the audit cutoff
+or a matching ID and payload digest recorded after this startup sweep committed.
+The action-index scan stops at 4,096 receipts, 64 KiB each and 2 MiB total.
+Incomplete or ambiguous evidence retains the hold.
+
+`startup_child_closed` rechecks the task fingerprint, root and Pause state,
+removed journal entry, original history IDs and exact preparation, session and
+attempt. The command request must match the reserved scope, and its PID and
+start pin must match an original process. Conflicting launch evidence or a
+changed child proof prevents retirement. Independent later preparations cannot
+supply proof. The task may have failed while continuing a job wait. In that
+case the failure must have a completion time, the job block must have cleared,
+and all other fingerprint fields must still match, including job IDs, session,
+brief and step. Success permits only generation-checked retirement of this host
+record. It writes no task or audit data and triggers no failure or retry.
 
 ### Narrow previous-boot thread release (THR-357 Fix 1 / #1136)
 
@@ -1572,6 +1593,15 @@ Failed close/release/receipt storage also stays unsettled. Exceptions and false
 executor returns share this original-owner observation. Pause/team/authority
 admission deferrals remain distinct. No missing PID, exception text, false return
 or read-back absence proves no launch.
+
+During generic native history replay, the active queued visit may have one
+`unsettled` disposition at `preparation_effects`. The reader authenticates
+the pending task, original fingerprint and exact sequential invocation in the
+root Pause journal with `phase=unknown` and `execution_unknown=true`. Missing,
+duplicate or conflicting evidence still refuses. This permits loading the org
+with the affected visit fenced. Dispatch remains blocked and consumers that
+require closure still receive `launch_failure_unsettled`. No proof, event,
+result or new invocation is created by validation.
 
 An intent/unsettled/closed disposition awaiting settlement, or an unresolved native
 owner, fences fresh queue delivery **before** another SID/reservation/preparation.

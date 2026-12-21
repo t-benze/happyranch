@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 from copy import deepcopy
+from contextlib import contextmanager
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 import inspect
 import json
@@ -22,7 +24,7 @@ from scripts.mac_native.suite_repo_refresh import git, git_environment, stale_cl
 from runtime.daemon import __main__ as entry
 from runtime.daemon.lifetime_lock import LockProof
 from runtime.infrastructure.memory_collection import CollectionObserver
-from runtime.models import TaskRecord
+from runtime.models import JobInterpreter, JobRecord, JobStatus, TaskRecord
 from runtime.orchestrator.host_supervisor import build_default_host_supervisor
 from runtime.orchestrator.task_pause import TaskInvocation
 from runtime.orchestrator import workspace_adapters as adapters
@@ -57,7 +59,8 @@ def audits(org: Any) -> list[tuple]:
     return [tuple(r) for r in org.db.execute('SELECT * FROM audit_log ORDER BY id')]
 
 
-def seed(org: Any, scratch: Path, *, linked: bool = False) -> tuple[TaskInvocation, Path]:
+def seed(org: Any, scratch: Path, *, linked: bool = False, children: list[Any] | None = None,
+         job_wait: bool = False) -> tuple[TaskInvocation, Path]:
     """Interrupt the real refresh worker before its original caller's completion.
 
     Native process-group backend runs owned children only (no systemd/service).
@@ -76,6 +79,12 @@ def seed(org: Any, scratch: Path, *, linked: bool = False) -> tuple[TaskInvocati
         (generated / 'repos').rename(workspace / 'repos')
     org.db.insert_task(TaskRecord(id='TASK-stuck', brief='Synthetic interrupted refresh',
                                   assigned_agent='worker', team='retiring'))
+    if job_wait:
+        org.db.update_task('TASK-stuck', status='in_progress', block_kind='blocked_on_job',
+            blocked_on_job_ids='["JOB-synthetic"]', orchestration_step_count=1)
+        org.db.insert_job(JobRecord(id='JOB-synthetic', task_id='TASK-stuck', agent_name='worker',
+            title='Prior job', rationale='Interrupted continuation', script_text='pass',
+            interpreter=JobInterpreter.PYTHON3, status=JobStatus.FAILED, created_at='2026-11-30T00:00:00+00:00'))
     observer = CollectionObserver(org=org.slug, root=org.root, db=org.db)
     org.db._memory_collection_context = SimpleNamespace(db=org.db, memory_collection=observer)
     owner = TaskInvocation(org.orchestrator, org.db.get_task('TASK-stuck'), 'worker', 'reserved-new-sid')
@@ -89,6 +98,8 @@ def seed(org: Any, scratch: Path, *, linked: bool = False) -> tuple[TaskInvocati
             raise RuntimeError('synthetic interrupted emitter')
         result = original(evidence, phase, **facts)
         if phase == 'started':
+            if children is not None:
+                children.append(evidence.children[facts['request_ref']])
             interrupted = True
             raise RuntimeError('synthetic interruption after committed child start')
         return result
@@ -119,6 +130,16 @@ def seed(org: Any, scratch: Path, *, linked: bool = False) -> tuple[TaskInvocati
     return owner, workspace / 'repos' / 'sample'
 
 
+@contextmanager
+def receipt_fault(db: Any) -> Iterator[Any]:
+    with db._lock:
+        db._conn.execute('BEGIN')
+        try:
+            yield db._conn
+        finally:
+            db._conn.rollback()
+
+
 def isolated(test: unittest.TestCase) -> bool:
     if os.environ.get('HAPPYRANCH_TEST_PREPARATION_ISOLATED') == test.id():
         return True
@@ -134,6 +155,150 @@ class PreparationStartupTests(unittest.IsolatedAsyncioTestCase):
         if not isolated(self):
             return
         await self.check_positive(registered=False)
+
+    async def test_prepared_child_cleanup(self) -> None:
+        """Use a real interrupted Git child, journal, startup receipt and cleanup store."""
+        if not isolated(self):
+            return
+        from runtime.daemon.host_cleanup_recovery import HostCleanupRecovery
+        from runtime.daemon.task_cleanup_recovery import TaskCleanupPublisher
+        from runtime.infrastructure.host_cleanup_store import CleanupOwner, HostCleanupRecord, HostCleanupStore
+        from runtime.infrastructure.thread_admission import PreviousDaemonProof
+        from runtime.platform.session_backend import CleanupIdentity, CleanupProcessCheck
+
+        with tempfile.TemporaryDirectory() as temp:
+            scratch = Path(temp).resolve()
+            with git_environment(scratch):
+                async with fixture(scratch/'org') as (org, client):
+                    state = client._transport.app.state.daemon
+                    children = []
+                    old, _ = seed(org, scratch, children=children, job_wait=True)
+                    child, = children
+                    db = org.db
+                    home = scratch/'private'
+                    home.mkdir(mode=0o700)
+                    store = HostCleanupStore(home, org.root.parent.parent)
+                    directory = home/'host-cleanup'
+                    directory.mkdir(mode=0o700)
+                    template = HostCleanupRecord.parse((Path(__file__).parent/'fixtures/task-host-cleanup.json').read_bytes())
+                    identity = CleanupIdentity(pid=child.root_pid, start_identity=child.start_identity)
+                    unit = f'happyranch-session-{child.request_id}-12345678.scope'
+                    target = template.target.model_copy(update=dict(unit=unit, expected_cgroup='/synthetic.slice/'+unit,
+                        original_processes=(identity,)))
+                    owner = CleanupOwner(runtime=store.runtime, org=org.slug, database=str(Path(db.db_path).resolve()),
+                        agent_id='worker', session_id='reserved-new-sid', preparation_id=old.identity,
+                        attempt_id=old.refusal_attempt_id)
+                    sample = template.latest_observation.model_copy(update=dict(unit=unit,
+                        original_checks=(CleanupProcessCheck(original=identity, result='absent'),)))
+                    record = template.model_copy(update=dict(owner=owner, reserved_unit=unit, target=target,
+                        remembered_processes=(identity,), latest_observation=sample))
+                    path = directory/(record.record_id+'.json')
+                    path.write_bytes(record.to_bytes())
+                    path.chmod(0o600)
+                    proof = PreviousDaemonProof(proven=True, transition_boot=False, reason=PROVEN.reason, previous_pid=None)
+                    publisher = TaskCleanupPublisher(org, store.runtime, proof)
+                    publisher.capture_boundary()
+                    self.assertFalse(publisher.publish(record, sample), 'absence without startup receipt')
+                    startup = capture(org)
+                    org.orchestrator._startup_preparations = startup
+                    sweep(org, startup)
+                    self.assertEqual(journal(org), [])
+                    self.assertTrue(publisher.publish(record, sample), 'receipt from this exact startup')
+                    org.orchestrator._startup_preparations = None
+                    self.assertFalse(publisher.publish(record, sample), 'unattributed post-cutoff row')
+                    # A subsequent boot has only the committed receipt.
+                    publisher = TaskCleanupPublisher(org, store.runtime, proof)
+                    publisher.capture_boundary()
+                    self.assertTrue(publisher.publish(record, sample))
+                    self.assertFalse(TaskCleanupPublisher(org, store.runtime, None).publish(record, sample))
+                    with receipt_fault(db) as conn:
+                        conn.execute("""UPDATE tasks SET status='failed', block_kind=NULL,
+                            completed_at='2026-12-01T08:30:00+00:00' WHERE id='TASK-stuck'""")
+                        self.assertTrue(publisher.publish(record, sample), 'same failed job continuation')
+                        conn.execute("UPDATE tasks SET orchestration_step_count=2 WHERE id='TASK-stuck'")
+                        self.assertFalse(publisher.publish(record, sample), 'new task step')
+                        conn.execute("UPDATE tasks SET orchestration_step_count=1, brief='changed' WHERE id='TASK-stuck'")
+                        self.assertFalse(publisher.publish(record, sample), 'different task brief')
+                    foreign = owner.model_copy(update=dict(attempt_id='0'*32))
+                    for changed in (dict(owner=foreign), dict(remembered_complete=False),
+                                    dict(reserved_unit=None), dict(phase='unresolved')):
+                        self.assertFalse(publisher.publish(record.model_copy(update=changed), sample), changed.keys())
+                    for changes in (dict(identity_matches=False), dict(process_checks_complete=False),
+                                    dict(original_checks=()), dict(boot_id='')):
+                        incomplete = sample.model_copy(update=changes)
+                        self.assertFalse(publisher.publish(record.model_copy(update=dict(latest_observation=incomplete)),
+                            incomplete), changes.keys())
+                    wrong = identity.model_copy(update=dict(start_identity='stale'))
+                    other = sample.model_copy(update=dict(original_checks=(CleanupProcessCheck(original=wrong, result='absent'),)))
+                    self.assertFalse(publisher.publish(record.model_copy(update=dict(remembered_processes=(wrong,),
+                        target=target.model_copy(update=dict(original_processes=(wrong,))), latest_observation=other)), other))
+
+                    raw = db.execute('SELECT payload FROM audit_log WHERE action=?', (ACTION,)).fetchone()[0]
+                    for defect in ('duplicate', 'unproven', 'journal', 'ids', 'child', 'launch', 'attempt',
+                                   'malformed', 'worktree', 'overflow'):
+                        with self.subTest(defect=defect), receipt_fault(db) as conn:
+                            receipt = json.loads(raw)
+                            if defect == 'launch':
+                                db.insert_audit_log_uncommitted('TASK-stuck', 'worker', 'session_start',
+                                    {'session_id': owner.session_id})
+                            elif defect == 'attempt':
+                                db.insert_audit_log_uncommitted('TASK-stuck', 'worker', 'task_native_launch_boundary',
+                                    dict(session_id='other', invocation_id='other', attempt_id=owner.attempt_id,
+                                         logical_owner='f'*64, kind='started', count=0))
+                            elif defect == 'duplicate':
+                                db.insert_audit_log_uncommitted('TASK-stuck', 'daemon', ACTION, receipt)
+                            else:
+                                if defect == 'unproven':
+                                    receipt['lock_reason'] = 'previous_pid_unavailable'
+                                if defect == 'journal':
+                                    receipt['restored']['phase'] = 'running'
+                                if defect == 'ids':
+                                    receipt['history_ids'].pop()
+                                if defect == 'child':
+                                    receipt['children'][0]['pid'] += 1
+                                if defect == 'malformed':
+                                    receipt['repositories'][0]['worktree'] = 1
+                                if defect == 'worktree':
+                                    receipt['repositories'][0]['worktree'] = '/other/.claude/worktrees/TASK-stuck'
+                                payload = ' ' * 65537 if defect == 'overflow' else json.dumps(receipt)
+                                conn.execute('UPDATE audit_log SET payload=? WHERE action=?', (payload, ACTION))
+                            self.assertFalse(publisher.publish(record, sample))
+                    with db._lock:
+                        before = tuple(db._conn.iterdump())
+                    clock = [0.]
+                    supervisor = build_default_host_supervisor()
+                    recovery = HostCleanupRecovery(store, supervisor, monotonic=lambda: clock[0])
+                    recovery.bind_orgs(state, PROVEN)
+                    # A saved quiet sample is not fresh native proof.
+                    with patch.object(recovery.backend, 'inspect_cleanup', create=True,
+                            return_value=sample.model_copy(update=dict(identity_matches=False))):
+                        recovery.turn()
+                    self.assertTrue(path.exists())
+                    self.assertFalse(supervisor._residue.evaluate().admit)
+                    publish = recovery.publish_evidence
+
+                    def conflict_on_retirement(candidate: HostCleanupRecord, observation: Any) -> bool | None:
+                        if candidate.phase != 'retiring':
+                            return publish(candidate, observation)
+                        with receipt_fault(db):
+                            db.insert_audit_log_uncommitted('TASK-stuck', 'worker', 'session_start',
+                                {'session_id': owner.session_id})
+                            return publish(candidate, observation)
+
+                    with patch.object(recovery.backend, 'inspect_cleanup', create=True, return_value=sample):
+                        with patch.object(recovery, 'publish_evidence', conflict_on_retirement):
+                            clock[0] += 61
+                            recovery.turn()
+                        self.assertEqual(store.read(record.record_id).phase, 'retiring')
+                        self.assertFalse(supervisor._residue.evaluate().admit)
+                        for _ in range(3):
+                            clock[0] += 61
+                            recovery.turn()
+                    self.assertFalse(path.exists())
+                    self.assertTrue(supervisor._residue.evaluate().admit)
+                    with db._lock:
+                        self.assertEqual(tuple(db._conn.iterdump()), before)
+                    self.assertIsNone(db.get_task('TASK-stuck').current_session_id)
 
     async def test_registered_worktree_closes(self) -> None:
         if not isolated(self):
