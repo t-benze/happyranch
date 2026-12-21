@@ -1357,6 +1357,13 @@ establish any of those gates. No live Headscale or Mac-mini operation is authori
 
 ## Daemon child environment
 
+The bundled and development launchers request mode `0700` when creating
+the selected daemon home before launch. A diagnostics export can be the
+first writer, including after a failed preflight. It uses the home captured
+when the collector was initialized, which may differ from the later launch
+selection. Only the new home leaf requests private permissions. Existing
+directories retain their ownership and mode.
+
 Both bundled and development launches use `EnvironmentSanitizer` to pass through
 only inherited `PATH`, `HOME`, `USER`, `LOGNAME`, and optional `HAPPYRANCH_WEB_DIST`,
 and to set `HAPPYRANCH_DAEMON_HOME` explicitly. Agent CLIs such as Claude need

@@ -121,6 +121,7 @@ final class FakeProcessController: ProcessControlling, @unchecked Sendable {
     var lastArguments: [String]?
     var lastCurrentDirectoryURL: URL?
     var lastEnvironment: [String: String]?
+    var beforeLaunch: (([String: String]?) throws -> Void)?
 
     /// The most recent handle returned by launch().
     private(set) var activeHandle: FakeProcessHandle?
@@ -170,6 +171,7 @@ final class FakeProcessController: ProcessControlling, @unchecked Sendable {
         environment: [String: String]?,
         terminationHandler: (@Sendable (any ProcessHandle) -> Void)?
     ) throws -> any ProcessHandle {
+        try beforeLaunch?(environment)
         let handle = FakeProcessHandle(
             isRunning: true,
             processIdentifier: nextPID,

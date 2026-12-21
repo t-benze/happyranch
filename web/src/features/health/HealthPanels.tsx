@@ -391,7 +391,48 @@ const TASK_STATES: { name: TaskStateName; key: MessageKey }[] = [
   { name: 'unknown', key: 'health.work.state.unknown' },
 ];
 
-export function WorkNowPanel({ snapshot, loading, clock }: { snapshot: MetricsSnapshot | undefined; loading: boolean; clock: LiveClock }): JSX.Element {
+type Recovery = NonNullable<NonNullable<MetricsSnapshot['host_sessions']>['residue']['cleanup_recovery']>;
+
+const DISCOVERY_KEYS: Record<NonNullable<Recovery['discovery_reason']>, MessageKey> = {
+  home_mode: 'health.cleanup.home_mode',
+  home_owner: 'health.cleanup.home_owner',
+  spool_mode: 'health.cleanup.spool_mode',
+  spool_owner: 'health.cleanup.spool_owner',
+  directory_unsafe: 'health.cleanup.directory_unsafe',
+  directory_unavailable: 'health.cleanup.directory_unavailable',
+  foreign_record: 'health.cleanup.foreign_record',
+  invalid_record: 'health.cleanup.invalid_record',
+  unknown_entry: 'health.cleanup.unknown_entry',
+  read_unavailable: 'health.cleanup.read_unavailable',
+  persistent_pending: 'health.cleanup.persistent_pending',
+};
+
+/** Never use a wire value as a translation key or as fallback text. */
+export function CleanupSummary({ recovery, stale }: { recovery: Recovery; stale: boolean }): JSX.Element {
+  const { t } = useTranslation();
+  const code = recovery.discovery_reason;
+  const detail = typeof code === 'string' && Object.hasOwn(DISCOVERY_KEYS, code) && recovery.state !== 'idle'
+    ? DISCOVERY_KEYS[code] : null;
+  const stopped = recovery.state === 'unavailable';
+  const primary = stale ? 'health.cleanup.stale'
+    : stopped ? (detail ? 'health.cleanup.paused' : 'health.cleanup.unavailable')
+    : recovery.reason === 'unrelated_block' ? 'health.cleanup.unrelated'
+    : recovery.state === 'publishing_evidence' ? 'health.cleanup.publication'
+    : recovery.reason === 'survivors_present' ? 'health.cleanup.survivors'
+    : detail ? 'health.cleanup.impact' : 'health.cleanup.checking';
+  return (
+    <>
+      <p>{t(primary)}</p>
+      {detail && !stale && !stopped && primary !== 'health.cleanup.impact' && <p className="mt-2">{t('health.cleanup.impact')}</p>}
+      {detail && <p className="mt-2">{t('health.cleanup.lastIssue', { problem: t(detail) })}</p>}
+      {recovery.host_cause === 'inotify_watch_pressure' && (
+        <p className="mt-2">{t(stale || stopped ? 'health.cleanup.pressureSeen' : 'health.cleanup.inotify')}</p>
+      )}
+    </>
+  );
+}
+
+export function WorkNowPanel({ snapshot, loading, clock, cleanupStale }: { cleanupStale: boolean; snapshot: MetricsSnapshot | undefined; loading: boolean; clock: LiveClock }): JSX.Element {
   const { t, locale } = useTranslation();
   const pending = loading || !snapshot;
   const num = (n: number | null | undefined): string => (pending ? t('health.inv.loading') : n == null ? t('health.inv.unknown') : fmtInt(n));
@@ -403,9 +444,12 @@ export function WorkNowPanel({ snapshot, loading, clock }: { snapshot: MetricsSn
   const residueRead = !!host?.wired && !!residue && sourceRead(snapshot, 'host_residue');
   const residueAt = snapshot?.sources?.host_residue?.observed_at;
   const residueAge = liveAge(residueAt, clock);
-  const cleanupValue = pending ? t('health.inv.loading')
-    : !residueRead ? t('health.inv.unknown')
-    : residue.admission_blocked ? t('health.inv.cleanupBlocked') : t('health.inv.cleanupClear');
+  const cleanupValue = loading ? t('health.inv.loading')
+    : !residueRead ? t('health.cleanup.unknown')
+    : cleanupStale ? t('health.cleanup.stale')
+    : residue.admission_blocked ? t('health.inv.cleanupBlocked')
+    : recovery?.reason === 'clear' && recovery.state === 'idle' && recovery.cause_count === 0
+      ? t('health.inv.cleanupClear') : t('health.cleanup.unknown');
   const sources = sourceViews(snapshot, clock);
   const freshnessOf = (name: MetricsSourceName): Freshness => sources.find((s) => s.name === name)!.freshness;
 
@@ -454,7 +498,9 @@ export function WorkNowPanel({ snapshot, loading, clock }: { snapshot: MetricsSn
       <p className="text-text-secondary text-caption mt-1"><Observed at={residueAt} age={residueAge} /></p>
       <dl className="mt-2">
         <Row label={t('health.inv.cleanup')}>
-          {cleanupValue}
+          {residueRead && residue.admission_blocked && recovery
+            ? <CleanupSummary recovery={recovery} stale={cleanupStale} />
+            : cleanupValue}
           {residueRead && residue ? (
             <>
               <span className="text-text-muted block">{t('health.cleanup.counts', {

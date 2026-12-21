@@ -392,7 +392,14 @@ const USAGE_EFFICIENCY = search => ({ ...USAGE_META, cohorts: USAGE_COHORTS, row
 const USAGE_REFRESH_FAILED = new Set();
 
 const HOST_CLEANUP_CASES = ['checking', 'retrying', 'survivor', 'publication', 'stopped', 'unavailable', 'missing', 'clear', 'unrelated', 'inotify'];
+const DISCOVERY_CODES = ['home_mode', 'home_owner', 'spool_mode', 'spool_owner', 'directory_unsafe',
+  'directory_unavailable', 'foreign_record', 'invalid_record', 'unknown_entry', 'read_unavailable', 'persistent_pending'];
+let pollMode = 'retrying';
 function hostCleanupMetrics(mode) {
+  const scenario = mode;
+  const variant = { busy: 'checking', mixed: 'publication', pressure: 'survivor', offline: 'stopped',
+    stale: 'inotify', malformed: 'checking', unknown: 'checking', fallback: 'unavailable', unwired: 'unavailable', scoped: 'unrelated' };
+  mode = DISCOVERY_CODES.includes(mode) ? 'checking' : variant[scenario] ?? mode;
   const state = mode === 'publication' ? 'publishing_evidence' : ['stopped', 'unavailable'].includes(mode) ? 'unavailable' : ['clear', 'unrelated'].includes(mode) ? 'idle' : mode === 'checking' ? 'checking' : 'retrying';
   const recovery = {
     state, outstanding_count: ['clear', 'unrelated'].includes(mode) ? 0 : 1,
@@ -402,10 +409,26 @@ function hostCleanupMetrics(mode) {
     reason: mode === 'survivor' ? 'survivors_present' : mode === 'publication' ? 'evidence_pending' : state === 'unavailable' ? 'coordinator_unavailable' : mode === 'clear' ? 'clear' : mode === 'unrelated' ? 'unrelated_block' : 'checking',
     host_cause: mode === 'inotify' ? 'inotify_watch_pressure' : null,
   };
-  return { ...HEALTH_SNAPSHOT, host_sessions: {
-    wired: true, backend: { name: 'linux-systemd-cgroup-v2', version: '0.1', healthy: true, probed_at: 0, capabilities: {} },
+  if (DISCOVERY_CODES.includes(scenario)) recovery.discovery_reason = scenario;
+  if (['busy', 'offline', 'stale', 'pressure'].includes(scenario)) recovery.discovery_reason = 'home_mode';
+  if (scenario === 'mixed') recovery.discovery_reason = 'invalid_record';
+  if (scenario === 'pressure') recovery.host_cause = 'inotify_watch_pressure';
+  if (scenario === 'malformed') recovery.discovery_reason = ['home_mode'];
+  if (scenario === 'unknown') recovery.discovery_reason = 'private-canary';
+  if (['busy', 'unwired', 'fallback'].includes(scenario)) {
+    Object.assign(recovery, { outstanding_count: null, cause_count: null, last_checked_at: null, next_check_at: null });
+  }
+  const unavailable = ['unwired', 'fallback'].includes(scenario);
+  const stale = scenario === 'stale';
+  const as_of = new Date().toISOString();
+  const host_residue = { status: unavailable ? 'unavailable' : stale ? 'stale' : 'fresh',
+    observed_at: unavailable ? null : stale ? new Date(Date.now() - 60000).toISOString() : as_of };
+  return { ...HEALTH_SNAPSHOT, as_of, sources: { host_residue }, host_sessions: {
+    wired: scenario !== 'unwired', backend: { name: 'linux-systemd-cgroup-v2', version: '0.1', healthy: true, probed_at: 0, capabilities: {} },
     admission: { cap: 13, active: 0, queue_depth: 1, oldest_wait_seconds: 12, shutdown: false },
-    residue: { admission_blocked: mode !== 'clear', block_reason: 'measurement_unhealthy', survivors_count: mode === 'survivor' ? 1 : 0,
+    residue: { admission_blocked: !unavailable && mode !== 'clear', block_reason: unavailable || mode === 'clear' ? null : 'measurement_unhealthy',
+      ...(scenario === 'scoped' ? { scope_blocks: { unavailable: false, by_kind: { host: 0, org: 1, agent: 0, session: 0 } } } : {}),
+      survivors_count: mode === 'survivor' ? 1 : 0,
       ...(mode === 'missing' ? {} : { cleanup_recovery: recovery }) },
     receipts: { published_total: 1, window_size: 1, by_terminal_reason: { cancelled: 1 }, by_cleanup_status: { incomplete: 1 }, quiescent_count: 0, with_residue_count: 0 },
   } };
@@ -550,8 +573,16 @@ function startServer(root) {
           if (selectedSlice === 'host-cleanup' && p === '/api/v1/metrics') {
             const mode = ref.searchParams.get('hostCleanup') || 'checking';
             row.hostCleanup = mode;
+            row.served = mode === 'retrying' ? pollMode : mode;
+            if (['initial-error', 'refresh-error'].includes(row.served)) {
+              setTimeout(() => {
+                response.writeHead(503, { 'content-type': 'application/json' });
+                response.end('{}');
+              }, mode === 'initial-error' ? 1800 : 0);
+              return;
+            }
             response.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
-            response.end(JSON.stringify(hostCleanupMetrics(mode))); return;
+            response.end(JSON.stringify(hostCleanupMetrics(row.served))); return;
           }
           if (selectedSlice === 'header-language' && p === `/api/v1/orgs/${ORG}/tasks/roots`) {
             response.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
@@ -1782,7 +1813,8 @@ async function main() {
       check('nonvacuous ordinary Settings HTTP', LEDGER.some(row => row.path.endsWith('/settings')), true);
       endCase();
     } else if (selectedSlice === 'host-cleanup') {
-      const notice = `document.querySelector('main aside[aria-label]')`;
+      // Health is a routed dialog outside the background page's main element.
+      const notice = `document.querySelector('[data-health-panel] aside[aria-label]')`;
       // Same shipped Health route and existing 15s query. Query fixture selector
       // is read only by this server, never by the application.
       for (const mode of HOST_CLEANUP_CASES) for (const locale of ['en', 'zh-CN']) for (const [width, height] of [[390, 844], [1440, 900]]) {
@@ -1792,8 +1824,13 @@ async function main() {
         const key = ['stopped', 'unavailable'].includes(mode) ? 'health.cleanup.unavailable' : mode === 'survivor' ? 'health.cleanup.survivors' : mode === 'publication' ? 'health.cleanup.publication' : mode === 'unrelated' ? 'health.cleanup.unrelated' : 'health.cleanup.checking';
         check('ordinary metrics reached', await waitTrue(page, bodyHas(tr(locale, 'health.metric.uptime')), 'Health loaded'), true);
         check('localized notice or intentional absence', await waitTrue(page, shown ? bodyHas(tr(locale, key)) : `!(${notice})`, 'cleanup presentation'), true);
-        check('notice count', await evaluate(page, `document.querySelectorAll('main aside[aria-label]').length`), shown ? 1 : 0);
+        check('notice count', await evaluate(page, `document.querySelectorAll('[data-health-panel] aside[aria-label]').length`), shown ? 1 : 0);
         check('no document overflow', await evaluate(page, `document.documentElement.scrollWidth <= innerWidth`), true);
+        if (mode === 'clear' || mode === 'missing') {
+          const expected = tr(locale, mode === 'clear' ? 'health.inv.cleanupClear' : 'health.inv.cleanupBlocked');
+          check('legacy block or verified clear', await evaluate(page, bodyHas(expected)), true);
+          await evaluate(page, `document.querySelector('section[aria-labelledby="health-work-title"] h3:nth-of-type(2)').scrollIntoView({block:'center',behavior:'instant'})`);
+        }
         if (shown) {
           const counts = hostCleanupMetrics(mode).host_sessions.residue;
           check('real counts in notice', await evaluate(page, `${notice}.textContent.includes(${JSON.stringify(tr(locale, 'health.cleanup.counts', { outstanding: counts.cleanup_recovery.outstanding_count, causes: counts.cleanup_recovery.cause_count, survivors: counts.survivors_count }))})`), true);
@@ -1810,15 +1847,84 @@ async function main() {
         await closePage(page);
         endCase();
       }
-      for (const [width, height] of [[390, 844], [1440, 900]]) {
-        beginCase(`host-cleanup-locale-${width}`, 'existing Health window action, selection/focus and request-free locale switches');
-        const page = await openPage(`${base}/orgs/${ORG}/health?hostCleanup=retrying`, { init: seedLocale('en'), width, height });
-        await waitTrue(page, bodyHas(tr('en', 'health.cleanup.checking')), 'cleanup loaded');
+      const panel = 'document.querySelector(\'section[aria-labelledby="health-work-title"]\')';
+      const cleanupRow = locale => `[...${panel}.querySelectorAll('dt')].find(el=>el.textContent===${JSON.stringify(tr(locale, 'health.inv.cleanup'))})?.nextElementSibling`;
+      const inside = (selector, text) => `Boolean((${selector})?.textContent.includes(${JSON.stringify(text)}))`;
+      async function inspectCleanup(page, mode, locale, width, height, code, primary, extra) {
+        const row = cleanupRow(locale);
+        const label = `host-cleanup-${mode}-${locale}-${width}`;
+        const detail = code && tr(locale, 'health.cleanup.lastIssue', { problem: tr(locale, 'health.cleanup.' + code) });
+        const impact = tr(locale, 'health.cleanup.impact');
+        check('actual locale', await evaluate(page, langIs(locale)), true);
+        check('notice presence', await evaluate(page, `Boolean(${notice})`), Boolean(primary));
+        check('only fixed text', await evaluate(page, `!/raw-error|token=|private-canary/.test(document.body.textContent)`), true);
+        for (const [name, selector] of [['notice', notice], ['panel', row]]) {
+          const exists = await evaluate(page, `Boolean(${selector})`);
+          if (!exists) {
+            check(name + ' intentionally absent', name === 'notice' && !primary, true);
+            continue;
+          }
+          if (primary) check(name + ' primary', await evaluate(page, inside(selector, tr(locale, 'health.cleanup.' + primary))), true);
+          if (detail) check(name + ' last reason and remedy', await evaluate(page, inside(selector, detail)), true);
+          else check(name + ' no inferred remedy', await evaluate(page, inside(selector, tr(locale, 'health.cleanup.lastIssue', { problem: '' }))), false);
+          if (mode === 'busy') check(name + ' unknown counts', await evaluate(page, inside(selector, tr(locale, 'health.cleanup.counts', { outstanding: '—', causes: '—', survivors: 0 }))), true);
+          if (extra && (name === 'panel' || mode !== 'scoped')) check(name + ' concurrent condition', await evaluate(page, inside(selector, tr(locale, extra))), true);
+          check(name + ' host-wide impact only while active', await evaluate(page, inside(selector, impact)), Boolean(code && !['stale', 'paused'].includes(primary)));
+          if (['stale', 'paused'].includes(primary)) {
+            for (const key of ['next', 'checking', 'inotify', 'publication']) {
+              check(name + ' no stale promise ' + key, await evaluate(page, inside(selector, tr(locale, 'health.cleanup.' + key, { time: '' }))), false);
+            }
+          }
+          await evaluate(page, `(${selector}).scrollIntoView({block:'center', behavior:'instant'})`);
+          check(name + ' text within width', await evaluate(page, `(() => { const el=(${selector}); const r=document.createRange(); r.selectNodeContents(el); return el.scrollWidth<=el.clientWidth+1 && [...r.getClientRects()].every(b=>b.left>=0 && b.right<=innerWidth+1); })()`), true);
+          const text = await evaluate(page, `(${selector}).innerText`);
+          await capture(page, label + '-' + name, { mode, locale, width, height, text });
+        }
+      }
+      const scenarios = [
+        ...DISCOVERY_CODES.map(code => [code, code, 'impact']),
+        ['busy', 'home_mode', 'impact'], ['mixed', 'invalid_record', 'publication'],
+        ['pressure', 'home_mode', 'survivors', 'health.cleanup.inotify'],
+        ['offline', 'home_mode', 'paused'], ['stale', 'home_mode', 'stale', 'health.cleanup.pressureSeen'],
+        ['malformed', null, 'checking'], ['unknown', null, 'checking'],
+        ['fallback', null, null, 'health.cleanup.unknown'], ['unwired', null, null, 'health.cleanup.unknown'],
+        ['scoped', null, 'unrelated', 'health.scope.title'],
+      ];
+      for (const locale of ['en', 'zh-CN']) for (const [width, height] of [[390, 844], [1440, 900]]) {
+        const open = mode => openPage(`${base}/orgs/${ORG}/health?hostCleanup=${mode}`, { init: seedLocale(locale), width, height });
+        for (const [mode, code, primary, extra] of scenarios) {
+          beginCase(`host-cleanup-${mode}-${locale}-${width}`, 'Discovery, freshness and remedy in both Health views');
+          const page = await open(mode);
+          check('metrics received', await waitTrue(page, bodyHas(tr(locale, 'health.metric.uptime')), 'metrics'), true);
+          await inspectCleanup(page, mode, locale, width, height, code, primary, extra);
+          await closePage(page);
+          endCase();
+        }
+        beginCase(`host-cleanup-error-${locale}-${width}`, 'Initial read in progress then failed');
+        const page = await open('initial-error');
+        check('loading', await waitTrue(page, inside(cleanupRow(locale), tr(locale, 'health.inv.loading')), 'loading', 2500), true);
+        check('no claim while loading', await evaluate(page, `Boolean(${notice})`), false);
+        check('first error', await waitTrue(page, bodyHas(tr(locale, 'health.liveError')), 'first error'), true);
+        await inspectCleanup(page, 'initial-error', locale, width, height, null, null, 'health.cleanup.unknown');
+        await closePage(page);
+        endCase();
+      }
+
+      for (const initial of ['en', 'zh-CN']) for (const [width, height] of [[390, 844], [1440, 900]]) {
+        const label = initial === 'en' ? `host-cleanup-locale-${width}` : `host-cleanup-locale-zh-CN-${width}`;
+        const switches = initial === 'en' ? ['zh-CN', 'en'] : ['en', 'zh-CN'];
+        beginCase(label, 'existing Health window action, selection/focus and request-free locale switches');
+        pollMode = 'retrying';
+        const init = seedLocale(initial) + "localStorage.setItem('hr-health-window', '1');";
+        const page = await openPage(`${base}/orgs/${ORG}/health?hostCleanup=retrying`, { init, width, height });
+        await waitTrue(page, bodyHas(tr(initial, 'health.cleanup.checking')), 'cleanup loaded');
         // Exercise original action first; its history request is excluded from
         // the later locale windows. The control is not replaced by the notice.
-        await clickSrc(page, `document.querySelectorAll('[role="radio"]')[0]`);
+        const actionStart = LEDGER.length;
+        await clickSrc(page, `document.querySelectorAll('[data-health-panel] [role="radio"]')[0]`);
         await sleep(700);
-        await evaluate(page, `window.cleanupControl=document.querySelector('[role="radio"][aria-checked="true"]'); window.cleanupControl.focus(); window.cleanupNotice=${notice}; true`);
+        const historyReads = LEDGER.slice(actionStart).filter(r => r.path === '/api/v1/metrics/history');
+        await evaluate(page, `window.cleanupControl=document.querySelector('[data-health-panel] [role="radio"][aria-checked="true"]'); window.cleanupControl.focus(); window.cleanupNotice=${notice}; true`);
         // Control: Health's approved tab-return reads (THR-408 D3) without any
         // locale change. The locale assertion below still requires ZERO requests
         // caused by the switch; the return traffic is accounted separately and
@@ -1826,7 +1932,7 @@ async function main() {
         const control = await tabReturnControl(page);
         const readSet = rows => [...new Set(rows.map(r => `${r.method} ${r.path}`))].sort();
         check('control: tab return issues the approved Health reads', readSet(control), ['GET /api/v1/metrics', 'GET /api/v1/metrics/history']);
-        for (const locale of ['zh-CN', 'en']) {
+        for (const locale of switches) {
           const start = LEDGER.length;
           const { localeEnd } = await crossTabSwitch(page, locale);
           check(`${locale}: zero locale-caused HTTP between polls`, LEDGER.slice(start, localeEnd), []);
@@ -1835,6 +1941,7 @@ async function main() {
           check(`${locale}: localized original action`, await evaluate(page, `window.cleanupControl.textContent.trim()`), tr(locale, 'health.window.1h'));
           check(`${locale}: localized notice`, await evaluate(page, `${notice}.textContent.includes(${JSON.stringify(tr(locale, 'health.cleanup.checking'))})`), true);
         }
+        pollMode = 'home_mode';
         // A separate observation window verifies the existing poll cadence;
         // bootstrap/history traffic and the action above cannot satisfy it.
         const start = LEDGER.length;
@@ -1843,8 +1950,31 @@ async function main() {
         const polls = LEDGER.filter(r => r.path === '/api/v1/metrics' && r.hostCleanup === 'retrying');
         const last = polls.slice(-2);
         check('separate normal 15s metrics poll', last.length === 2 && last[1].t-last[0].t >= 14000 && last[1].t-last[0].t <= 17000, true);
-        check('original history-window action requested history', LEDGER.some(r => r.path === '/api/v1/metrics/history'), true);
-        await capture(page, `host-cleanup-locale-${width}`, { width, height });
+        check('original history-window action requested history', historyReads.map(r => new URLSearchParams(r.search).get('buckets')), ['60']);
+        check('first poll adds reason', await waitTrue(page, inside(notice, tr(initial, 'health.cleanup.home_mode')), 'fault', 1500), true);
+        for (const locale of switches) {
+          const before = LEDGER.length;
+          const { localeEnd } = await crossTabSwitch(page, locale);
+          check('no discovery locale traffic', LEDGER.slice(before, localeEnd), []);
+          check('same tab-return control', readSet(LEDGER.slice(localeEnd)), readSet(control));
+          check('translated discovery detail', await evaluate(page, inside(notice, tr(locale, 'health.cleanup.home_mode'))), true);
+        }
+        pollMode = 'refresh-error';
+        await tabReturnControl(page);
+        check('failed refresh visible', await waitTrue(page, bodyHas(tr(initial, 'health.liveError')), 'cached error'), true);
+        await inspectCleanup(page, 'refresh-error', initial, width, height, 'home_mode', 'stale');
+        for (const [mode, present] of [['clear', false], ['home_mode', true]]) {
+          pollMode = mode;
+          const before = LEDGER.length;
+          const until = Date.now() + 17500;
+          while (Date.now() < until && !LEDGER.slice(before).some(r => r.served === mode)) await sleep(100);
+          check('poll without extra requests ' + mode, LEDGER.slice(before).filter(r => r.path === '/api/v1/metrics').map(r => r.served), [mode]);
+          check('notice after ' + mode, await waitTrue(page, present ? inside(notice, tr(initial, 'health.cleanup.impact')) : `!${notice}`, 'poll update', 1500), true);
+          check('panel after ' + mode, await evaluate(page, inside(cleanupRow(initial), tr(initial, present ? 'health.cleanup.home_mode' : 'health.inv.cleanupClear'))), true);
+          check('focus after ' + mode, await evaluate(page, `document.activeElement===window.cleanupControl && window.cleanupControl.getAttribute('aria-checked')==='true'`), true);
+          await inspectCleanup(page, 'poll-' + mode, initial, width, height, present ? 'home_mode' : null, present ? 'impact' : null);
+        }
+        await capture(page, label, { locale: initial, width, height });
         await closePage(page);
         endCase();
       }

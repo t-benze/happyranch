@@ -1014,7 +1014,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject, SPUU
         // may not exist, causing Process to throw NSFileNoSuchFileError
         // ("The file 'HappyRanch' doesn't exist") when currentDirectoryURL
         // points to a nonexistent path.
-        _ = try? FileManager.default.createDirectory(atPath: daemonHome(), withIntermediateDirectories: true, attributes: nil)
+        try? ensureDaemonHome(daemonHome())
 
         do {
             let handle = try pc.launch(
@@ -1066,7 +1066,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject, SPUU
         // Even though dev mode uses repoRoot() as cwd, the daemon still
         // receives HAPPYRANCH_DAEMON_HOME and needs that directory to exist
         // for its own internal initialization.
-        _ = try? FileManager.default.createDirectory(atPath: daemonHome(), withIntermediateDirectories: true, attributes: nil)
+        try? ensureDaemonHome(daemonHome())
 
         do {
             let handle = try pc.launch(
