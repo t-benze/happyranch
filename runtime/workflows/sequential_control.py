@@ -471,7 +471,7 @@ def validate_control_write(conn: sqlite3.Connection, *, org_slug: str, deadline:
     if reserve_cancellation:
         headroom = read_cancellation_headroom(conn, expected_org_slug=org_slug,
             metadata=selected.metadata, budget=selected.budget)
-        _reserve_generic_cancellation(headroom, selected.budget)
+        _reserve_generic_cancellation(headroom, selected.budget, layout=selected.history.layout)
 
 
 def native_cancel_fence_uncommitted(conn: sqlite3.Connection, db: object, *, org_slug: str,

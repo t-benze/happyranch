@@ -427,20 +427,16 @@ def _cap(ns: dict[str, Any]) -> None:
             result = _measure('unfinished_runs', count, 'start_cap',
                               lambda: _batch(ns, f, 'cap-%04d' % count))
             after = f.conn.execute('SELECT count(*) FROM workflow_seq_runs').fetchone()[0]
-            if count < 4 or not ns['pr2_classic']:
-                assert result['status'] == 'returned' and after == before + 1, ('D33 cap removal', result)
-                ns['s5release'](f)
-                ns['s5hold'](f)
-                from runtime.workflows.sequential_settlement import _page
-                page = _measure('held_runs_without_publication_candidate', count,
-                                'settlement_candidate_page', lambda: _page(f.org, ''))
-                assert page['status'] == 'returned'
-                discovery = _measure('held_runs_without_publication_candidate', count,
-                    'publication_rediscovery', lambda: f.db._workflow_continuation.rediscover(queue=f.queue))
-                assert discovery['status'] == 'returned'
-            else:
-                assert result['status'] == 'refused' and after == before == 3, result
-                assert result['code'] == 'workflow_seq_read_bytes_exhausted', result
+            assert result['status'] == 'returned' and after == before + 1, ('D33 cap removal', result)
+            ns['s5release'](f)
+            ns['s5hold'](f)
+            from runtime.workflows.sequential_settlement import _page
+            page = _measure('held_runs_without_publication_candidate', count,
+                            'settlement_candidate_page', lambda: _page(f.org, ''))
+            assert page['status'] == 'returned'
+            discovery = _measure('held_runs_without_publication_candidate', count,
+                'publication_rediscovery', lambda: f.db._workflow_continuation.rediscover(queue=f.queue))
+            assert discovery['status'] == 'returned'
 
 
 def _pending_filters(ns: dict[str, Any], f: Any) -> dict[str, dict]:

@@ -839,7 +839,7 @@ def admit_batch_uncommitted(conn: sqlite3.Connection, db: Any, *, org_slug: str,
         # Authenticate prospective pins before allocation; eligible run writes
         # validate their own original batch after insertion, not older batches.
         # D33: eligible prospective members each read all original batch pins
-        # and reserve alone; compatibility retains its original summed H.
+        # and reserve alone. Classic checks the largest existing or proposed delta.
         from runtime.workflows.sequential_task_history import read_write_history, read_cancellation_headroom
         selected = read_write_history(conn, expected_org_slug=org_slug, deadline=budget.deadline,
             source_ids=frozenset((source.task_id,)),
@@ -866,7 +866,8 @@ def admit_batch_uncommitted(conn: sqlite3.Connection, db: Any, *, org_slug: str,
             if selected.run_owned:
                 _reserve_generic_cancellation(dict(workflow_seq_runs=all_runs, workflow_seq_visits=all_visits), selected.budget)
         if not selected.run_owned:
-            _reserve_generic_cancellation(dict(workflow_seq_runs=all_runs, workflow_seq_visits=all_visits), budget)
+            _reserve_generic_cancellation(dict(workflow_seq_runs=all_runs, workflow_seq_visits=all_visits),
+                budget, layout=selected.history.layout)
         if owner[0] == 'legacy':
             conn.execute('INSERT INTO workflow_seq_source_wait_sets VALUES (?,?,?,?)',
                 (wait_id, org_slug, source.task_id, source.assigned_agent))

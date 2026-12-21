@@ -55,9 +55,9 @@ async def run_cases(fixture: Callable[..., Any], installed: Callable[..., Any],
             from runtime.workflows import sequential_history as history_owner
             reserve = history_owner._reserve_generic_cancellation
             charges = []
-            def observe_reserve(data: dict, budget: _ReadBudget) -> None:
+            def observe_reserve(data: dict, budget: _ReadBudget, **kwargs: object) -> None:
                 before = budget.consumed
-                reserve(data, budget)
+                reserve(data, budget, **kwargs)
                 charges.append(budget.consumed-before)
             with patch.object(history_owner, '_reserve_generic_cancellation', side_effect=observe_reserve):
                 read_sequential_history(f.conn, expected_org_slug='scratch', reserve_cancellation=True)

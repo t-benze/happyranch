@@ -39,7 +39,7 @@ and physical corruption. `--s6b=all` exports and consumes one private 100-run
 history in order. The two pinned legacy byte checks run separately because
 their aggregates exclude them. The classic pairs use the original input
 layout, with the views check selected directly through S7a. Both cap inputs
-run so that the fourth-run refusal and eligible admission are checked. The allowance-layout
+check fourth-run admission. The allowance-layout
 and chain-ids cases need Git object `bc2a9ef3b60a972b9053115796a61fc2cdddda33`
 (the pre-#2005 reader) locally for their private archives.
 
@@ -114,15 +114,20 @@ in `docs/specs/formal/workspace-cleanup` with `CensusRead.cfg`, module
 D33 cap removal renews `--start2=capacity` (real atomic HTTP batches4/8),
 `--s7a=start_preflight` (eight independent prospective meters and exact replay),
 `--pr2-run=batch-width`, four `--pr2-run=admission-{shared,distinct}-{batch,successive}`
-selectors (eligible widths1..8, every member cancelled independently), and
+selectors (widths 1–8, every member cancelled independently), and
 `--start2=prompt`. Run with the supported prefix
 `WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh`.
-`--pr2-classic` retains compatibility negatives in the same keepers. All original
-per-run/payload/native-journal bounds and constants remain; these are focused
-selectors, not an added per-PR suite. `--s7a=write_headroom` checks four actual
-admitted OWN meters; `--pr2-baseline=cap` keeps the classic fourth-run refusal
-and now continues eligible admission; `--pr2-run=acceptance-unfinished` asserts
-flat TOTAL cost (all nested meters) at1/2/3/8 unfinished.
+Add `--pr2-classic` to exercise classic storage. All original per-run, payload
+and native journal bounds remain. `--s7a=write_headroom` checks four separate
+OWN meters on eligible storage and the largest individual cancellation against
+precharged classic byte, work, row, SQL and deadline limits. `--pr2-baseline=cap`
+checks fourth-run admission. On pending storage, `--s7a=start_preflight`
+also admits three or four members before adding a terminal engine-1 run.
+The original batch replays and publishes at three. At four, replay refuses
+and publication keeps the committed source proofs without queueing visits.
+`--pr2-run=acceptance-unfinished` checks 1, 2, 3
+and 8 unfinished runs. Eligible total cost stays flat. Classic storage still
+charges the scalar scan of unfinished identities.
 `--pr2-layout=plans` retains headroom index/cursor proof and forbids eligible H
 acquisition. `--s6b=history_limits` retains every raw compatibility/sticky-ledger
 check and adds real eligible OWN application. With no supplied history fixture,
@@ -144,7 +149,7 @@ proves atomic refusal, not successful200-run cancellation or live restart.
 No product cap or allowance is patched to seed the population.
 `--s6b=targeted_size5000` retains the point and cascade cost checks
 with four genuinely admitted runs on eligible layouts (classic fixtures retained).
-`--s7a=source_outer_capacity` admits four real eligible runs without a reserve
+`--s7a=source_outer_capacity` admits four runs on either layout without a reserve
 patch, then exhausts the actual remaining validation meter AFTER original proofs;
 its typed refusal preserves those proofs and every business/native/queue row.
 `--sequential=never_launched` retains complete-reader before/Finished-zero observations
@@ -322,7 +327,7 @@ The existing private schema venue accepts
 for the nested/reset meter observer check, `--pr2-baseline=smoke` for one healthy
 input across fourteen operations/readers, `--pr2-baseline=matrix` for the
 three-size dimensional measurements, and `--pr2-baseline=cap` for fourth-run
-admission. Use `--pr2-classic --pr2-baseline=cap` for the fourth-run refusal. The matrix finishes historical runs through the
+admission. Use `--pr2-classic --pr2-baseline=cap` for the classic layout. The matrix finishes historical runs through the
 real writers before starting more; native callbacks and closure observations
 remain synthetic. It does not start a provider or daemon.
 
@@ -397,9 +402,11 @@ unchanged. `--pr2-run=mixed-pins` requires a healthy two-definition original
 batch to admit atomically, retaining native metadata and all original batch pin checks.
 `--pr2-run=mixed-lifecycle` extends it with each run's advance/hold/retry/cancel
 and same-batch versus other-batch definition/settings/receipt damage.
+Classic cancellation refuses damage in an earlier batch of the same source
+without committing effects. Eligible pending cancellation isolates that batch.
+Both layouts isolate another source and accept the restored healthy input.
 `--pr2-run=batch-width` records fixed-width costs at one and eight distinct pins.
-At width eight, only the classic layout expects refusal. The eligible layout
-checks admission of all eight runs and cancellation of one run.
+Both layouts check admission of all eight runs and cancellation of one run.
 
 `--pr2-run=source-forty` finishes and consumes40 real runs through the existing
 private writers, then compares start, advance, native cancellation, source
@@ -880,7 +887,7 @@ stale-selection rejection at the reducer boundary, with zero persisted changes.
 | discovery, eligibility | Full and exact-selected v2 catalog, registration/unsaved/Disabled/Allowed/required-candidate matrix, composer and fresh callback refusal, advisory compose-then-Disable. |
 | audience | Coding source audience refusals and `--start2=audience` (thread/wake/dream/recovery/foreign/native ownership). |
 | setup, invalid_settings | Founder Coding setup, first Save Disabled, explicit admission, operation recovery and role/pin/bounds/CAS negatives. |
-| compose, assignments, admission, batch | Actual CLI compose@2, role/step overrides, authentic thread-origin native admission, mixed identities, second-member rollback and D33 atomic admission at widths four and eight with zero-write refusal on classic layouts. |
+| compose, assignments, admission, batch | Actual CLI compose@2, role/step overrides, authentic thread-origin native admission, mixed identities, second-member rollback and D33 atomic admission at widths four and eight on both layouts. |
 | addressed_output, returned_findings, exhaustion | Addressed immutable document and private recipient, canonical review approval, attributed REQUEST_CHANGES/history/invalidation, authored two-return exhaustion and lower revision1 exhaustion before attempt3. Source later done owns parent release. |
 | callback_bounds | Actual callback parser/actor/SID negatives, native INTEGER result identity and reducer output-result/stale-selection negatives, exact1MiB document/48KiB JSON acceptance through settlement/progression, +1-byte refusal and undeclared REVISE hold. |
 | controls, mixed_return, replay | BLOCK/timeout holds, genuine initiator controls and final return, Coding QA REVISE coexistence, both completion orders and ordinary chain/fanout barriers, later wait-set reuse, original replay after Save/Disable and private reopen. |
@@ -6183,14 +6190,10 @@ counts; read requests also reject traced DML/DDL/COMMIT. Eight-member compositio
 uses explicit partitions, including 131072 request bytes; exact262144/+1 CLI
 response bytes,32/33 notification IDs and deadline/row/work/byte/SQL exhaustion uses test-side bounded controls on existing ledgers. Catalog reuse is
 private reviewed-resource isolation. This does not prove AC1.
-The 1–8 bound is syntax/composition only. Compatibility retains summed
-cancellation reservations; `capacity` keeps its four/eight-member zero-write
-refusals there. Eligible `capacity` now admits atomic batches of four and eight
-under independent OWN reserves, with unchanged genuine finite bounds.
-`admission` keeps the downstream three-member fixture and observes genuine
-pre-result call-budget exhaustion with zero writes on eligible layouts; classic
-retains its 2+2 count refusal. Eligible 2+2 success is owned by `capacity`.
-`related_sources` admits both independent callbacks; classic retains one winner. Public recovery cases drive genuine result/receipt/native writers and
+The 1–8 bound applies to batch size. On both classic and eligible layouts,
+`capacity` admits atomic batches of four and eight. `admission` checks genuine
+pre-result call-budget exhaustion with zero writes. `related_sources` admits
+both independent callbacks. Public recovery cases drive genuine result/receipt/native writers and
 synthetic positive native closure through source done; they prove no provider
 containment, live deployment or genuine pilot.
 Retired Python units and Web Vitest NOT RUN; general integration SKIPPED under
@@ -6431,10 +6434,16 @@ THR-404 group 2 extends the same table with `--s7a=start_admission`,
 real direct @1/@2 admission/replay and the real continuation preflight method:
 persisted graph, different-source corruption isolation, affected earlier
 hash/pin refusal with allocation rollback, original key/body/INTEGER
-result/principal/SID and one-run-per-source refusals. D33 keeps classic
-three/four-run capacity refusal and checks eight independent prospective members
-on eligible layouts, excluding unfinished members on other sources. The
-existing `task_unrelated` case now expects scoped admission success while
+result/principal/SID and one-run-per-source refusals. Both layouts check eight prospective members. Classic reads
+all unfinished identities. The two-existing, two-proposed case prices the
+scan and largest classic delta as task numbers grow from three digits to four,
+including exact fit and one byte short at preflight, allocation, resulting
+validation and replay. Pending fallback keeps the sum with active or terminal
+engine-1 history. Default `--start2=capacity` checks the same fallback at the
+HTTP boundary with four refused and three accepted. Eligible layouts exclude
+other sources. `--start2=related_sources` checks two concurrent two-member
+batches in each writer order and reads the committed groups independently.
+The existing `task_unrelated` case now expects scoped admission success while
 the complete default/full views still refuse the same damage (group 4 adds cancel
 success). Original S5
 `batch_all_or_none`, assignment `independence`, Start2 `admission`/`capacity`,
@@ -6466,15 +6475,23 @@ THR-404 Group A adds `--s7a=source_outer_positive`, `source_outer_negative`,
 `--s7a=` prefix), on Python3.12/3.14. They drive the original @2 source outer
 writer, persisted proof polarity/identity and first-visit queue eligibility;
 same-source earlier-SID/batch/receipt refusal, unrelated-run isolation,
-compatibility all-unfinished H exhaustion, eligible actual remaining-call exhaustion,
+actual exhaustion of the remaining validation budget on both layouts,
 byte-exact replay and post-proof validation rollback
 before publication. Refusal keeps exactly the original result's source-outer rows
 (original bytes, digest, key, identity and polarity); every prior row, every other
 snapshot table and the queue remain unchanged. The injected later-validation
 RuntimeError still propagates; a legitimate retry publishes each first visit
 once from the kept proofs. The source fixture derives the small terminal capture
-from its own receipt. The capacity fixture suppresses reservation only while constructing
-four private unfinished runs, then restores it before the actual settlement.
+from its own receipt. Positive, negative, replay and rollback also cover four
+current members. Replay separately releases one later member alongside three
+earlier ones, including a Held run. It also releases three current runs alongside
+one earlier Held run with its original proof and notice. A synthetic positive
+visit closure then drives startup settlement, periodic sweeps and result replay.
+One transition must create one queued review visit and one pending queue item
+without advancing a sibling. The capacity fixture admits four unfinished
+runs with normal reservations, consumes remaining credit during validation and
+retries publication from the committed proof. A reopened dump checks all other
+tables, including allocators, alongside exact queue membership.
 Native containment/close/release observations are simulated by the existing S5
 fixture; these are not live provider or contended-lock acceptance. S5
 `source_outer_all_runs` and `later_sid_no_batch_settle`, G1–G7b keepers, local CI
@@ -7020,11 +7037,14 @@ D11 admission-bound evidence uses the same venue with
 `--pr2-run=admission-shared-batch`, `--pr2-run=admission-distinct-batch`,
 `--pr2-run=admission-shared-successive` and
 `--pr2-run=admission-distinct-successive`. Each starts from an empty source,
-enumerates widths1..8 using real Start@2 admission, and asserts main's maximum
-of3 for these inputs. Successive cases retain genuinely Held unfinished runs
-across source sessions. Every admitted member is independently cancelled from
-the identical pre-cancel database snapshot; siblings stay unchanged and each
-cancel adds one inbox row. Refused admission changes no row. Distinct cases
+enumerates widths 1 through 8 using real Start@2 admission and requires all
+eight widths to fit on classic and eligible pending. Successive cases retain
+Held runs across source sessions. Widths four and eight also cover released
+batches before and after Hold and queued starts on independent sources.
+Each member is cancelled from the identical pre-cancel database snapshot
+with fresh owners. Siblings stay unchanged, each cancel adds one inbox row
+and replay is inert. Batch widths two, four and eight also check ordered
+admission replay, reordered commands and damaged membership. Distinct cases
 reuse the mixed-pin fixture's exact synthetic definition/settings rows; product
 budgets and the reservation are unchanged. Meter records include every nested
 ledger, so their sum is an operation cost, not a run-owned allowance. These
@@ -7084,7 +7104,8 @@ pointing at an unchanged main archive to compare classic charging. It proves
 missing/wrong/extra layout refusal and genuine finite reference exhaustion.
 The small-meter cases change only test-side fresh allowance capacity, leaving
 caller meters and native constants unchanged; D33 changes eligible application
-to per-addressed reservation, with compatibility summed H retained.
+to per-addressed reservation. Classic checks the largest individual reserve
+and pending compatibility mode still sums reservations.
 Boundary, native exhaustion and maximum callback/identity room cases use real
 product constants. Full schema, retired units and Product E2E are excluded.
 
