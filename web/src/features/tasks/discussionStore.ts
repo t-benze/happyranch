@@ -18,7 +18,12 @@ import { currentTargetIdentity, verifiedRepin } from '@/lib/native/target';
 
 export type DiscussionMode = 'new' | 'existing';
 
-/** The editable form, kept verbatim (agent text as typed, IDs resolved at send). */
+/** Match DiscussionDraft.message (Python str.strip) without changing the submitted text. */
+export function hasDiscussionMessage(text: string): boolean {
+  return /[^\p{White_Space}\u001c-\u001f]/u.test(text);
+}
+
+/** The active fields are kept verbatim (agent text as typed, IDs resolved at send). */
 export interface DiscussionFormDraft {
   mode: DiscussionMode;
   subject: string;
@@ -104,7 +109,12 @@ function subscribe(listener: () => void): () => void {
 export function writePendingDiscussion(pending: PendingDiscussionSend): void {
   const store = storage();
   if (!store) throw new Error('discussion_storage_unavailable');
-  store.setItem(keyFor(pending.scope, pending.command.request_key), JSON.stringify(pending));
+  // Hidden inputs may contain a previously refused subject. Persist only the active destination.
+  const { mode, question, subject, agents, threadId } = pending.form;
+  const form = mode === 'new'
+    ? { mode, question, subject, agents, threadId: null }
+    : { mode, question, subject: '', agents: '', threadId };
+  store.setItem(keyFor(pending.scope, pending.command.request_key), JSON.stringify({ ...pending, form }));
   notify();
 }
 

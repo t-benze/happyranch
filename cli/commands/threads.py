@@ -451,6 +451,12 @@ def cmd_threads_show(args: argparse.Namespace) -> None:
         kind = m["kind"]
         head = f"--- seq {m['seq']} — {identities.display(names, m['speaker'])} · {kind}"
         print(head)
+        if card := m.get("discussion_card"):
+            for role in ("selected", "root"):
+                ref = card[role]
+                if role == "selected" and ref["task_id"] == card["root"]["task_id"]:
+                    continue
+                print(f"  {role}: {ref['task_id']} ({ref['status']}) {ref['href']}")
         if m.get("body_markdown"):
             print(m["body_markdown"])
         elif m.get("decline_reason"):

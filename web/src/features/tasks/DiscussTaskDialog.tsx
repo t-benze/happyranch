@@ -8,21 +8,21 @@
  *   - The exact command and its request key are stored (per desktop target,
  *     org, selected step and request key) before sending and kept until a
  *     receipt proves the outcome. A lost response is recovered by the receipt
- *     read (DiscussionRecovery), never by resending. Cancel performs no request.
+ *     read (DiscussionRecovery), never by resending. Cancel commits nothing.
  *   - The default subject is the task ID only: brief text is never copied
  *     into a thread subject the card itself would withhold.
  *   - A stale preview (409 preview_changed) needs a fresh preview and another
  *     explicit click; a refusal keeps the text and shows the reason.
  *   - A preview showing an existing link, or a direct already_linked refusal,
  *     refreshes the task views and hides Discuss task for the steps it names.
- *   - A definitively refused question is kept for THIS tab only
+ *   - A definitively refused nonblank message is kept for THIS tab only
  *     (refusedDraft.ts, sessionStorage), written after the commit response, and
  *     restored with a notice and Discard when Discuss task reopens for the
  *     step after a reload. Sensitive refusals keep nothing.
  */
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { AlertTriangle, ExternalLink } from 'lucide-react';
+import { ExternalLink } from 'lucide-react';
 import {
   Dialog,
   DialogContent,
@@ -36,14 +36,13 @@ import { Input } from '@/design-system/primitives/Input';
 import { SegmentedControl } from '@/design-system/primitives/SegmentedControl';
 import { FormField } from '@/design-system/patterns/FormField';
 import { IdBadge } from '@/design-system/patterns/IdBadge';
-import { WorkflowTaskStatusBadge } from '@/shared/workflows/WorkflowRunSteps';
 import { MentionTextarea } from '@/design-system/patterns/MentionTextarea';
 import { RecipientsInput } from '@/design-system/patterns/RecipientsInput';
 import { ApiError } from '@/lib/api';
-import type { AgentSummary, DiscussionTaskCard, TaskRecord, ThreadRecord } from '@/lib/api/types';
+import type { AgentSummary, TaskRecord, ThreadRecord } from '@/lib/api/types';
 import { useAgentsList } from '@/hooks/agents';
 import { useIdentityOptions, useReadIdentities } from '@/hooks/identities';
-import { useTaskDiscussion, type DiscussionDraftArgs, type DiscussionPreviewResult } from '@/hooks/tasks';
+import { useTaskDiscussion, useTasksRoutes, type DiscussionDraftArgs, type DiscussionPreviewResult } from '@/hooks/tasks';
 import { useThreadRoutes, useThreadsInfiniteList } from '@/hooks/threads';
 import { useTranslation } from '@/hooks/i18n';
 import { IdentityName } from '@/shared/identities/IdentityName';
@@ -142,7 +141,6 @@ function resolveAgentIds(raw: string, agents: { name: string; addressable_name?:
 }
 
 function draftBody(form: DiscussionFormDraft, agentIds: string[]): DiscussionDraftArgs | null {
-  if (!form.question.trim()) return null;
   if (form.mode === 'new') {
     if (!form.subject.trim() || agentIds.length === 0) return null;
     return { question: form.question, new: { subject: form.subject, agent_ids: agentIds } };
@@ -233,6 +231,7 @@ export function DiscussTaskDialog({ task, onClose, onCommitted, editing, unavail
   const { t, render } = useTranslation();
   const slug = useOrgSlug() ?? '';
   const taskId = task.task_id;
+  const taskRoutes = useTasksRoutes();
   const target = useTargetIdentity();
   const actions = useTaskDiscussion(taskId);
   const readIdentities = useReadIdentities();
@@ -249,7 +248,7 @@ export function DiscussTaskDialog({ task, onClose, onCommitted, editing, unavail
   // An earlier command for this step is still unresolved: no second send until its receipt is known.
   const blocked = records.some((r) => !r.undelivered);
 
-  // This tab's refused, unsent question for the step (read once at open; never
+  // This tab's refused, unsent message for the step (read once at open; never
   // over an edited stored draft or on an already linked tree).
   const [restored, setRestored] = useState<RefusedDraft | null>(() => (
     !editing && target && !isLinked(task) ? readRefusedDraft({ target, slug, taskId }) : null
@@ -329,19 +328,29 @@ export function DiscussTaskDialog({ task, onClose, onCommitted, editing, unavail
 
   // Effect-free preview, debounced and aborted on every draft change.
   useEffect(() => {
-    if (locked || bodyKey === null) {
+    // Never reuse an earlier success after A → B → A or a failed refresh.
+    setPreview(null);
+    setPreviewError(null);
+    if (locked || bodyKey === null || unavailable || recovering) {
       setPreviewLoading(false);
       return;
     }
     const controller = new AbortController();
     setPreviewLoading(true);
-    setPreviewError(null);
     const timer = window.setTimeout(() => {
       actions.preview(JSON.parse(bodyKey) as DiscussionDraftArgs, controller.signal).then(
         (value) => {
           if (controller.signal.aborted) return;
           if (!('audience' in value)) knowWinner(value.thread_id, value.root_id);
-          setPreview({ key: bodyKey, value });
+          // Older services can bind a heading or report to the proof. Hiding
+          // that text here would still publish it on the explicit send.
+          if (value.eligible && (value.selected.label !== value.selected.task_id
+            || value.root.label !== value.root.task_id
+            || (value.outcome.kind === 'inline' && (value.outcome.summary !== null || value.outcome.label !== null)))) {
+            setPreviewError({ kind: 'message', key: 'tasks.discuss.error.legacy' });
+          } else {
+            setPreview({ key: bodyKey, value });
+          }
           setPreviewLoading(false);
         },
         (err: unknown) => {
@@ -359,10 +368,13 @@ export function DiscussTaskDialog({ task, onClose, onCommitted, editing, unavail
       controller.abort();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [actions, bodyKey, locked, refresh]);
+  }, [actions, bodyKey, locked, refresh, unavailable, recovering]);
 
   const shown = preview && preview.key === bodyKey ? preview.value : null;
-  const eligible = shown && shown.eligible ? shown : null;
+  const checked = shown && 'audience' in shown ? shown : null;
+  const eligible = checked?.eligible ? checked : null;
+  const root = checked?.root.task_id ?? task.discussion?.root_id;
+  const guestState = (state: string) => (Object.prototype.hasOwnProperty.call(GUEST_STATE_KEYS, state) ? t(GUEST_STATE_KEYS[state]) : state);
 
   // Expiry is enforced by the server. Locally an expiring preview is refreshed
   // a bounded number of times; a preview already "expired" on arrival means
@@ -411,7 +423,7 @@ export function DiscussTaskDialog({ task, onClose, onCommitted, editing, unavail
   };
 
   // An expired preview (after the automatic renewals) no longer confirms a send.
-  const confirmable = eligible && eligible !== expiredPreview ? eligible : null;
+  const confirmable = !previewLoading && !isLinked(task) && eligible && eligible !== expiredPreview ? eligible : null;
 
   const send = async () => {
     if (submittingRef.current || recoveringRef.current || !confirmable || !body || blocked || unavailable || !target) return;
@@ -524,7 +536,15 @@ export function DiscussTaskDialog({ task, onClose, onCommitted, editing, unavail
         <DialogHeader>
           <DialogTitle>{t('tasks.discuss.title')}</DialogTitle>
           <DialogDescription>
-            {render('tasks.discuss.description', { task: <span className="text-id-task font-mono">{taskId}</span> })}
+            {render('tasks.discuss.description', {
+              task: <Link to={taskRoutes.detail(taskId)} target="_blank" rel="noopener noreferrer"
+                aria-label={t('tasks.discuss.preview.openStep', { task: taskId })}
+                className="text-id-task inline-flex items-center gap-1 font-mono underline">
+                {taskId}<ExternalLink className="size-3" aria-hidden />
+              </Link>,
+            })}
+            {root && <> {t('tasks.discuss.warning.body', { root })}</>}
+            {' '}{t('tasks.discuss.warning.history')}
           </DialogDescription>
         </DialogHeader>
 
@@ -620,27 +640,61 @@ export function DiscussTaskDialog({ task, onClose, onCommitted, editing, unavail
             />
           )}
 
-          <FormField label={t('tasks.discuss.question')} htmlFor={questionId}>
+          {checked && (
+            <div className="text-text-secondary min-w-0 text-xs break-words">
+              {checked.destination.thread_id && <span className="font-mono">{checked.destination.thread_id} · </span>}
+              {t('tasks.discuss.preview.readers')}: {t('tasks.discuss.preview.founder')}
+              {checked.audience.agents.map((agent) => (
+                <span key={agent}>, <IdentityName canonicalId={agent} />
+                  {checked.audience.inactive_agents?.includes(agent) && <> {t('tasks.discuss.preview.inactive')}</>}
+                </span>
+              ))}
+              {checked.audience.guests.filter((g) => g.state !== 'ended').map((g) => (
+                <span key={g.guest_id}>, {t('tasks.discuss.preview.guest', { guest: g.guest_id, state: guestState(g.state) })}</span>
+              ))}
+              {checked.audience.guests.some((g) => g.state === 'ended') && (
+                <p>{t('tasks.discuss.preview.endedGuests')}: {checked.audience.guests.filter((g) => g.state === 'ended').map((g) => g.guest_id).join(', ')}</p>
+              )}
+              {checked.owner_absent && checked.owner_id && (
+                <p className="text-attention-text">{render('tasks.discuss.preview.ownerAbsent', { agent: <IdentityName canonicalId={checked.owner_id} /> })}</p>
+              )}
+              {checked.outcome.kind === 'delayed' && <p>{t('tasks.discuss.outcome.delayed', { root: checked.root.task_id })}</p>}
+            </div>
+          )}
+
+          <FormField label={t('tasks.discuss.message')} htmlFor={questionId}>
             <MentionTextarea
               id={questionId}
               value={current.question}
               onChange={(question) => update({ question })}
               agents={agentOptions}
-              placeholder={t('tasks.discuss.questionPlaceholder')}
               mentionListLabel={t('threads.newThread.mentionList')}
               disabled={locked}
               rows={3}
             />
           </FormField>
 
-          <PreviewPanel
-            preview={shown}
-            loading={previewLoading}
-            incomplete={bodyKey === null}
-            error={previewError ? renderNotice(previewError) : null}
-            clock={clock}
-            onRefresh={refreshPreview}
-          />
+          {previewLoading && <p role="status" className="text-text-muted text-xs">{t('tasks.discuss.preview.loading')}</p>}
+          {previewError && bodyKey && (
+            <div role="alert" className="text-feedback-danger flex flex-wrap items-center gap-2 text-sm break-words">
+              {renderNotice(previewError)}
+              <Button type="button" size="sm" variant="outline" onClick={refreshPreview}>{t('common.retry')}</Button>
+            </div>
+          )}
+          {shown && !shown.eligible && (
+            <p role="alert" className="text-feedback-danger text-sm break-words">
+              {'audience' in shown ? t(INELIGIBLE_KEYS[shown.reason]) : render('tasks.discuss.ineligible.alreadyLinked', {
+                root: shown.root_id,
+                thread: <Link className="underline" to={threadRoutes.detail(shown.thread_id)}>{shown.thread_id}</Link>,
+              })}
+            </p>
+          )}
+          {eligible && clock !== 'ok' && (
+            <div role="status" className="text-text-secondary flex flex-wrap items-center gap-2 text-xs">
+              {clock === 'skewed' ? t('tasks.discuss.preview.clockSkew') : t('tasks.discuss.preview.expired')}
+              <Button type="button" size="sm" variant="outline" onClick={refreshPreview}>{t('tasks.discuss.preview.refresh')}</Button>
+            </div>
+          )}
         </div>
 
         {notice && (
@@ -718,7 +772,7 @@ function ThreadPicker(props: {
           })}
         </ul>
       )}
-      {/* A failed first page or Load more keeps loaded rows, search, selection and the question; Retry repeats the failed read. */}
+      {/* A failed first page or Load more keeps loaded rows, search, selection and the message; Retry repeats the failed read. */}
       {props.error && !props.loading && (
         <div role="alert" className="flex min-w-0 flex-wrap items-center gap-2">
           <p className="text-feedback-danger min-w-0 flex-1 text-xs">{t('tasks.discuss.threadsError')}</p>
@@ -731,179 +785,5 @@ function ThreadPicker(props: {
         </Button>
       )}
     </FormField>
-  );
-}
-
-function TaskLine({ label, card, link }: { label: string; card: DiscussionTaskCard; link?: boolean }): JSX.Element {
-  const { t } = useTranslation();
-  return (
-    <div className="flex min-w-0 flex-col gap-1">
-      <dt className="text-text-muted text-xs">{label}</dt>
-      <dd className="flex min-w-0 flex-wrap items-center gap-2">
-        {link ? (
-          // The server-provided step link opens in a new tab so the draft here is kept.
-          <Link
-            to={card.href}
-            target="_blank"
-            rel="noopener noreferrer"
-            aria-label={t('tasks.discuss.preview.openStep', { task: card.task_id })}
-            className="focus-visible:ring-ring inline-flex min-w-0 items-center gap-1 rounded-sm hover:underline focus-visible:ring-2 focus-visible:outline-none"
-          >
-            <IdBadge id={card.task_id} kind="task" />
-            <ExternalLink className="text-text-muted size-3 shrink-0" aria-hidden />
-          </Link>
-        ) : (
-          <IdBadge id={card.task_id} kind="task" />
-        )}
-        <WorkflowTaskStatusBadge status={card.status} />
-        {card.label !== card.task_id && <span className="text-text-primary min-w-0 break-words">{card.label}</span>}
-      </dd>
-    </div>
-  );
-}
-
-function PreviewPanel(props: {
-  preview: DiscussionPreviewResult | null;
-  loading: boolean;
-  incomplete: boolean;
-  error: React.ReactNode;
-  clock: 'ok' | 'skewed' | 'expired';
-  onRefresh: () => void;
-}): JSX.Element {
-  const { t, render } = useTranslation();
-  const threadRoutes = useThreadRoutes();
-  const box = 'border-border-default bg-surface-raised flex min-w-0 flex-col gap-3 rounded-md border p-3 text-sm';
-  const heading = <h3 className="text-text-secondary text-xs font-semibold tracking-wider uppercase">{t('tasks.discuss.preview.heading')}</h3>;
-  if (props.incomplete) {
-    return <section className={box}>{heading}<p className="text-text-muted">{t('tasks.discuss.preview.incomplete')}</p></section>;
-  }
-  if (props.error) {
-    return (
-      <section className={box}>
-        {heading}
-        <p className="text-feedback-danger break-words">{props.error}</p>
-        <Button type="button" size="sm" variant="outline" className="self-start" onClick={props.onRefresh}>{t('common.retry')}</Button>
-      </section>
-    );
-  }
-  const p = props.preview;
-  if (!p) {
-    return <section className={box} aria-busy>{heading}<p className="text-text-muted">{t('tasks.discuss.preview.loading')}</p></section>;
-  }
-  if (!('audience' in p)) {
-    // Ineligible: the tree already has a destination.
-    return (
-      <section className={box}>
-        {heading}
-        <p className="text-feedback-danger">
-          {render('tasks.discuss.ineligible.alreadyLinked', {
-            root: <span className="font-mono">{p.root_id}</span>,
-            thread: <Link className="underline" to={threadRoutes.detail(p.thread_id)}>{p.thread_id}</Link>,
-          })}
-        </p>
-      </section>
-    );
-  }
-  const destination = p.destination.kind === 'new'
-    ? t('tasks.discuss.preview.newThread', { subject: p.destination.subject })
-    : t('tasks.discuss.preview.existingThread', { thread: p.destination.thread_id ?? '', subject: p.destination.subject });
-  const outcome = p.outcome;
-  const guestState = (state: string) => (Object.prototype.hasOwnProperty.call(GUEST_STATE_KEYS, state) ? t(GUEST_STATE_KEYS[state]) : state);
-  const currentGuests = p.audience.guests.filter((g) => g.state !== 'ended');
-  const endedGuests = p.audience.guests.filter((g) => g.state === 'ended');
-  return (
-    <section className={box} aria-busy={props.loading}>
-      {heading}
-      {p.eligible && props.clock !== 'ok' && (
-        <div className="border-border-default flex min-w-0 flex-wrap items-center gap-2 rounded-md border p-2">
-          <p className="text-text-secondary min-w-0 flex-1 text-xs break-words">
-            {props.clock === 'skewed' ? t('tasks.discuss.preview.clockSkew') : t('tasks.discuss.preview.expired')}
-          </p>
-          <Button type="button" size="sm" variant="outline" onClick={props.onRefresh} loading={props.loading}>
-            {t('tasks.discuss.preview.refresh')}
-          </Button>
-        </div>
-      )}
-      {!p.eligible && (
-        <p role="alert" className="text-feedback-danger break-words">
-          {Object.prototype.hasOwnProperty.call(INELIGIBLE_KEYS, p.reason) ? t(INELIGIBLE_KEYS[p.reason]) : p.reason}
-        </p>
-      )}
-      <dl className="grid min-w-0 gap-3 sm:grid-cols-2">
-        <div className="flex min-w-0 flex-col gap-1">
-          <dt className="text-text-muted text-xs">{t('tasks.discuss.preview.destination')}</dt>
-          <dd className="text-text-primary min-w-0 break-words">{destination}</dd>
-        </div>
-        <div className="flex min-w-0 flex-col gap-1">
-          <dt className="text-text-muted text-xs">{t('tasks.discuss.preview.readers')}</dt>
-          <dd className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-            <span className="text-text-primary">{t('tasks.discuss.preview.founder')}</span>
-            {p.audience.agents.map((agent) => (
-              <span key={agent} className="text-text-primary min-w-0 font-mono text-xs break-words">
-                <IdentityName canonicalId={agent} />
-                {p.audience.inactive_agents?.includes(agent) && <> {t('tasks.discuss.preview.inactive')}</>}
-              </span>
-            ))}
-            {currentGuests.map((g) => (
-              <span key={g.guest_id} className="text-attention-text text-xs">{t('tasks.discuss.preview.guest', { guest: g.guest_id, state: guestState(g.state) })}</span>
-            ))}
-          </dd>
-        </div>
-        {/* Ended seats no longer read the thread: shown apart from current readers. */}
-        {endedGuests.length > 0 && (
-          <div className="flex min-w-0 flex-col gap-1 sm:col-span-2">
-            <dt className="text-text-muted text-xs">{t('tasks.discuss.preview.endedGuests')}</dt>
-            <dd className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-              {endedGuests.map((g) => (
-                <span key={g.guest_id} className="text-text-secondary text-xs">{t('tasks.discuss.preview.guest', { guest: g.guest_id, state: guestState(g.state) })}</span>
-              ))}
-            </dd>
-          </div>
-        )}
-        <TaskLine label={t('tasks.discuss.preview.selected')} card={p.selected} link />
-        <TaskLine label={t('tasks.discuss.preview.root')} card={p.root} />
-      </dl>
-      {p.owner_absent && p.owner_id && (
-        <p className="text-attention-text text-xs">
-          {render('tasks.discuss.preview.ownerAbsent', { agent: <IdentityName canonicalId={p.owner_id} /> })}
-        </p>
-      )}
-      <div className="border-attention-soft bg-attention-soft flex min-w-0 gap-2 rounded-md border p-2.5">
-        <AlertTriangle className="text-attention-text mt-0.5 size-4 shrink-0" aria-hidden />
-        <div className="min-w-0 space-y-1">
-          <p className="text-text-primary font-semibold">{t('tasks.discuss.warning.title')}</p>
-          <p className="text-text-primary break-words">
-            {render('tasks.discuss.warning.body', {
-              root: <span className="font-mono">{p.warning.root_id}</span>,
-              thread: p.destination.kind === 'new'
-                ? t('tasks.discuss.warning.newThread', { subject: p.destination.subject })
-                : <span className="font-mono">{p.destination.thread_id}</span>,
-            })}
-          </p>
-          <p className="text-text-secondary text-xs">{t('tasks.discuss.warning.history')}</p>
-        </div>
-      </div>
-      {outcome.kind === 'inline' ? (
-        <div className="flex min-w-0 flex-col gap-1">
-          <h4 className="text-text-muted text-xs">{t('tasks.discuss.outcome.finishedHeading')}</h4>
-          <p className="flex flex-wrap items-center gap-2">
-            <IdBadge id={p.root.task_id} kind="task" />
-            <WorkflowTaskStatusBadge status={p.root.status} />
-          </p>
-          {outcome.summary !== null ? (
-            <p className="text-text-primary bg-surface-sunken max-h-40 overflow-y-auto rounded-sm p-2 break-words whitespace-pre-wrap">{outcome.summary}</p>
-          ) : (
-            <p className="text-text-muted">{t('tasks.discuss.outcome.summaryUnavailable')}</p>
-          )}
-        </div>
-      ) : (
-        <div className="flex min-w-0 flex-col gap-1">
-          <h4 className="text-text-muted text-xs">{t('tasks.discuss.outcome.delayedHeading')}</h4>
-          <p className="text-text-primary break-words">
-            {render('tasks.discuss.outcome.delayed', { root: <span className="font-mono">{p.root.task_id}</span> })}
-          </p>
-        </div>
-      )}
-    </section>
   );
 }

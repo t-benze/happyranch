@@ -171,11 +171,13 @@ export function MessageBubble(props: MessageBubbleProps): JSX.Element {
         </header>
         {/* min(56ch, 82%) composed from tokens: the wrapper caps at 80%, the
             bubble at max-w-md (28rem ≈ 56ch of 14px body text). */}
-        <div className="flex w-full max-w-4/5 justify-end">
-          <div className="bg-accent-soft text-text-primary min-w-0 max-w-md rounded-lg rounded-tr-sm px-3.75 py-2.5">
-            <Markdown threadMentions body={body ?? ''} mermaidLoadingLabel={props.labels?.mermaidLoading} remoteImageLabel={props.labels?.remoteImage} />
+        {body?.trim() && (
+          <div className="flex w-full max-w-4/5 justify-end">
+            <div className="bg-accent-soft text-text-primary min-w-0 max-w-md rounded-lg rounded-tr-sm px-3.75 py-2.5">
+              <Markdown threadMentions body={body} mermaidLoadingLabel={props.labels?.mermaidLoading} remoteImageLabel={props.labels?.remoteImage} />
+            </div>
           </div>
-        </div>
+        )}
         {attachmentRow}
       </article>
     );

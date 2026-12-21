@@ -4694,7 +4694,9 @@ UNEXECUTED/FOUNDER-WAIVED139429/430, never PASS. No live operation follows.
 ## Founder task discussions (THR-441)
 
 The Founder can [confirm one discussion](web-and-cli.md#task-discussion-api-thr-441)
-for an eligible tree. The question points to the selected step. A separate,
+for an eligible tree. One Founder MESSAGE anchors a card even when the
+optional text is blank. New cards share only selected and root IDs, statuses
+and links with structural metadata. Only authored text routes mentions. A separate,
 permanent link belongs to the structural root. The task projections resolve
 the tree in the same bounded read as origin and Pause. Broken evidence blocks
 linking. A verified native retry takes precedence. Independent successors
@@ -4702,7 +4704,7 @@ start without the predecessor's manual link.
 
 Thread task reads finish native discovery first, then merge manual roots by ID
 in the existing order. A manual entry has `manual: true`, ID, status, owner,
-creation time and null parent. It omits the brief. The question, frozen card
+creation time and null parent. It omits the brief. The message, frozen card
 and [result](contracts/threads-and-naming.md#manual-task-discussions-thr-441)
 have no effect on execution, lineage or access.
 
