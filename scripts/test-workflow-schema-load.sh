@@ -12119,7 +12119,65 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
             if case.startswith('source_outer_'):
                 from runtime.workflows import sequential_initiator
                 from runtime.workflows.sequential_dispatch import _evidence
-                def source_outer_case(f, width, *, prior=False):
+                async def settle_successor(f, member):
+                    from runtime.daemon.__main__ import discover_completed_workflow_handoffs
+                    from runtime.workflows.sequential_settlement import sweep_sequential
+
+                    f.ids = member
+                    run_id = member.run_id
+                    original = s4row(f, 'workflow_seq_runs', run_id)
+                    assert f.dispatcher.queue_admission_allowed(member.visit_task_id)
+                    s4closed(f, member.visit_id, summary=s4bsummary(), terminal='success')
+                    f.confidence_through = f.conn.execute('SELECT id FROM task_results WHERE task_id=?',
+                        (member.visit_task_id,)).fetchone()[0]
+                    f.conn.execute('UPDATE task_results SET confidence_score=80 WHERE id=?', (f.confidence_through,))
+                    f.conn.commit()
+                    before = s5snap(f)
+                    queued = s6queue(f)
+                    state = SimpleNamespace(queue=f.queue, orgs_snapshot=lambda: {'scratch': f.org})
+                    await discover_completed_workflow_handoffs(state)
+                    f.org.orchestrator.attach_thread_queue(None, asyncio.get_running_loop())
+                    with s5reopen(f) as reader:
+                        run = reader.execute('SELECT * FROM workflow_seq_runs WHERE id=?', (run_id,)).fetchone()
+                        assert run['cas'] == original['cas'] + 1 and run['progress'] == 'queued', \
+                            'startup failed to advance the positively closed visit'
+                        [edge] = reader.execute("""
+                            SELECT v.task_id FROM workflow_seq_events e
+                            JOIN workflow_seq_outputs o ON o.visit_id=e.source_visit_id AND o.result_id=e.source_result_id
+                            JOIN workflow_seq_visits v ON v.predecessor_event_id=e.id AND v.run_id=e.run_id
+                            JOIN workflow_seq_outbox b ON b.event_id=e.id AND b.visit_id=v.id AND b.task_id=v.task_id
+                            JOIN tasks t ON t.id=v.task_id AND t.status='pending'
+                            WHERE e.kind='transition' AND e.run_id=? AND e.source_visit_id=? AND e.source_result_id=?
+                                AND o.content_bytes=? AND o.run_id=e.run_id AND b.run_id=e.run_id
+                                AND v.id=? AND v.node_id='review' AND v.selected=1 AND v.state='queued'
+                                AND b.kind='visit_queued'""",
+                            (run_id, member.visit_id, f.confidence_through, b'{"report":"private"}', run['active_visit_id']))
+                        successor = edge[0]
+                        saved = storage_snapshot(reader)
+                    after = s5snap(f)
+                    for table in ('tasks', 'workflow_seq_visits', 'workflow_seq_events', 'workflow_seq_outbox'):
+                        assert len(after[table]) == len(before[table]) + 1, table
+                    for table in ('workflow_seq_inbox', 'workflow_seq_evidence', 'task_results'):
+                        assert after[table] == before[table], table
+                    for sibling in f.batch_ids:
+                        if sibling != member:
+                            row = s4row(f, 'workflow_seq_runs', sibling.run_id)
+                            assert tuple(row.values()) in before['workflow_seq_runs'], 'sibling advanced'
+                    # Rediscovery also wakes the source for the earlier outstanding Held notice.
+                    assert sorted(s6queue(f)) == sorted(queued + [successor, f.source.id]), 'wrong successor publication'
+                    published = tuple(f.queue._queue._queue)
+                    assert f.queue._pending_counts[('scratch', successor)] == 1
+                    await sweep_sequential(f.org, f.queue)
+                    assert s4baccept(f) is None, 'result replay returned another task'
+                    s5release(f)
+                    await sweep_sequential(f.org, f.queue)
+                    with s5reopen(f) as reader:
+                        assert storage_snapshot(reader) == saved and not list(reader.execute('PRAGMA foreign_key_check'))
+                    assert tuple(f.queue._queue._queue) == published, 'duplicate successor or sibling publication'
+                    assert f.queue._pending_counts[('scratch', successor)] == 1
+                    print('PASS S7a one review successor across startup, periodic and replay', flush=True)
+
+                def source_outer_case(f, width, *, prior=False, later_width=1):
                     assert len(f.batch_ids) == width
                     current = list(f.batch_ids)
                     failed = case.endswith('negative')
@@ -12153,7 +12211,8 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                         # outer settlement. Prior proofs/receipts stay original.
                         sid = 'group-a-later-batch'
                         f.source = s6sid(f, sid)
-                        commands = [dict(deepcopy(f.command), operation_key='group-a-later')]
+                        commands = [dict(deepcopy(f.command), operation_key='group-a-later' + (str(i) if later_width > 1 else ''))
+                            for i in range(later_width)]
                         f.value = dict(action='workflow_start', workflows=commands)
                         f.decision = s4bytes(f.value)
                         result = f.conn.execute('INSERT INTO task_results(task_id,agent,session_id,status,decision_json,created_at) VALUES (?,?,?,?,?,?)',
@@ -12294,17 +12353,18 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                         if case == 'source_outer_stale':
                             assert s5snap(f) == before and f.queue._queue.qsize() == queued, 'Group A no-member SID changed state'
                         elif scoped_outer or prior:
-                            assert len(current) == 1
-                            proof = _evidence(f.conn, current[0].run_id, None, 'outer')
-                            assert proof['positive'] is True and proof['result_id'] == f.actor.result_row_id
-                            assert proof['session_id'] == f.source.current_session_id
-                            assert f.queue._queue.qsize() == queued + 1
-                            assert f.dispatcher.queue_admission_allowed(current[0].visit_task_id)
+                            assert len(current) == later_width
+                            for member in current:
+                                proof = _evidence(f.conn, member.run_id, None, 'outer')
+                                assert proof['positive'] is True and proof['result_id'] == f.actor.result_row_id
+                                assert proof['session_id'] == f.source.current_session_id
+                                assert f.dispatcher.queue_admission_allowed(member.visit_task_id)
+                            assert f.queue._queue.qsize() == queued + later_width
                             after = s5snap(f)
                             for table in before:
                                 if table != 'workflow_seq_evidence':
                                     assert after[table] == before[table], (case, table)
-                            earlier_ids = {ids.run_id for ids in f.batch_ids} - {current[0].run_id}
+                            earlier_ids = {ids.run_id for ids in f.batch_ids} - {member.run_id for member in current}
                             assert tuple(row for row in after['workflow_seq_evidence'] if row[1] in earlier_ids) == tuple(
                                 row for row in before['workflow_seq_evidence'] if row[1] in earlier_ids)
                         else:
@@ -12335,6 +12395,13 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 if case == 'source_outer_replay':
                     with s5fixture(width=3) as f:
                         source_outer_case(f, 3, prior=True)
+                    with s5fixture(width=1) as f:
+                        source_outer_case(f, 1, prior=True, later_width=3)
+                        first = f.batch_ids[0].run_id
+                        assert s4row(f, 'workflow_seq_runs', first)['state'] == 'held'
+                        assert _evidence(f.conn, first, None, 'outer')['positive'] is True
+                        assert f.conn.execute('SELECT count(*) FROM workflow_seq_inbox WHERE run_id=?', (first,)).fetchone()[0] == 1
+                        asyncio.run(settle_successor(f, f.batch_ids[2]))
                 continue
 
             if case in ('mixed_candidates', 'mixed_native_candidates', 'mixed_escaped_candidates'):

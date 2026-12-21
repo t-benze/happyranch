@@ -6484,7 +6484,11 @@ RuntimeError still propagates; a legitimate retry publishes each first visit
 once from the kept proofs. The source fixture derives the small terminal capture
 from its own receipt. Positive, negative, replay and rollback also cover four
 current members. Replay separately releases one later member alongside three
-earlier ones, including a Held run. The capacity fixture admits four unfinished
+earlier ones, including a Held run. It also releases three current runs alongside
+one earlier Held run with its original proof and notice. A synthetic positive
+visit closure then drives startup settlement, periodic sweeps and result replay.
+One transition must create one queued review visit and one pending queue item
+without advancing a sibling. The capacity fixture admits four unfinished
 runs with normal reservations, consumes remaining credit during validation and
 retries publication from the committed proof. A reopened dump checks all other
 tables, including allocators, alongside exact queue membership.
