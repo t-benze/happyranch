@@ -665,10 +665,6 @@ def _mixed_pins(ns: dict[str, Any], *, lifecycle: bool = False, width: int = 2, 
             from scripts.workflow_run_baseline import _measure
             admitted = []
             result = _measure('distinct_batch_pins', width, 'start', lambda: admitted.append(admit()))
-            if width == 8 and ns['pr2_classic']:
-                assert result['code'] == 'workflow_seq_read_bytes_exhausted', result
-                assert not admitted and tuple(f.conn.iterdump()) == before
-                return
             assert result['status'] == 'returned', result
             ids = admitted[0]
         else:
@@ -772,7 +768,6 @@ def _admission_bounds(ns: dict[str, Any], mode: str, *, widths: tuple[int, ...] 
             commands, _ = _pin_commands(ns, f, width, distinct=distinct)
             f.conn.commit()
             admitted = []
-            refused = False
             groups = [[command] for command in commands] if successive else [commands]
             for ordinal, group in enumerate(groups):
                 sid = 'bounds-source-%02d' % ordinal
@@ -785,7 +780,6 @@ def _admission_bounds(ns: dict[str, Any], mode: str, *, widths: tuple[int, ...] 
                         decision.decode(), 80, '2026-12-03T00:00:00+00:00')).lastrowid
                 f.conn.commit()
                 actor = RetryClaim.from_task(f.source, result_row_id=result_id)
-                before = tuple(f.conn.iterdump())
                 created = []
                 def start() -> None:
                     captures = prepare_generic_batch(f.org, decision=decision, source=actor)
@@ -794,12 +788,7 @@ def _admission_bounds(ns: dict[str, Any], mode: str, *, widths: tuple[int, ...] 
                             decision=decision, captures=captures, authority=f.org.workflow_authority,
                             remaining=tuple(f.remaining for _ in group)))
                 measured = _measure(mode, width, 'start-%d' % ordinal, start)
-                if measured['status'] != 'returned':
-                    assert ns['pr2_classic'], ('D33 cap removal: eligible admission refused', mode, width, measured)
-                    assert measured['status'] == 'refused' and measured['code'] == 'workflow_seq_read_bytes_exhausted', measured
-                    assert not created and tuple(f.conn.iterdump()) == before, 'refused width leaked allocations'
-                    refused = True
-                    break
+                assert measured['status'] == 'returned', (mode, width, measured)
                 assert len(created) == len(group)
                 admitted.extend(created)
                 if successive:
@@ -809,9 +798,6 @@ def _admission_bounds(ns: dict[str, Any], mode: str, *, widths: tuple[int, ...] 
                     f.compiled = compile_generic_definition(definition[0], source_digest=definition[1])
                     ns['s5release'](f)
                     ns['s5hold'](f)
-            if refused:
-                print('PR2_ADMISSION_BOUND', mode, width, 'refused', 'unfinished=' + str(len(admitted)), flush=True)
-                continue
             assert len(admitted) == width
             assert f.conn.execute("SELECT count(*) FROM workflow_seq_runs WHERE state IN ('running','held')").fetchone()[0] == width
             assert f.conn.execute('SELECT count(DISTINCT definition_id) FROM workflow_seq_runs').fetchone()[0] == (width if distinct else 1)
@@ -839,8 +825,7 @@ def _admission_bounds(ns: dict[str, Any], mode: str, *, widths: tuple[int, ...] 
                     assert {row['id']: dict(row) for row in f.conn.execute('SELECT * FROM workflow_seq_runs WHERE id!=?', (ids.run_id,))} == others
                     assert f.conn.execute('SELECT count(*) FROM workflow_seq_inbox WHERE run_id=?', (ids.run_id,)).fetchone()[0] == prior_inbox + 1
             print('PR2_ADMISSION_BOUND', mode, width, 'admitted; every member cancelled independently', flush=True)
-    # D33 cap removal: compatibility keeps its negative; eligible widths1..8 admit.
-    assert admitted_widths == ([width for width in widths if width <= 3] if ns['pr2_classic'] else list(widths)), (mode, admitted_widths)
+    assert admitted_widths == list(widths), (mode, admitted_widths)
     print('PASS D11 D33 cap removal', mode, admitted_widths, 'every admitted member cancels independently', flush=True)
 
 

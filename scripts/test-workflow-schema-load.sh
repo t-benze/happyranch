@@ -6238,8 +6238,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                         earlier = s5snap(f)
                         s5newsession(f, 's5-additional-batch')
                         f.conn.execute('UPDATE tasks SET block_kind=NULL WHERE id=?', (f.source.id,))
-                        # Three running members fit the unchanged shared 64MiB
-                        # cancellation reservation; four legitimately refuse.
+                        # Exercise a later single-member batch after the original pair.
                         f.value['workflows'] = f.value['workflows'][:1]
                         for command in f.value['workflows']:
                             command['operation_key'] += '-later'
@@ -9188,6 +9187,23 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
         'recovery_reassign', 'recovery_cancel_held', 'recovery_cancel_pristine', 'recovery_cancel_launched', 'recovery_retry_chain', 'recovery_reassign_fanout',
         'capacity', 'settings_race', 'accounting', 'native_bounds', 'crash_reopen', 'pause_cancel', 'related_sources', 'held_consume_start')
 
+    from collections.abc import Iterator
+    from typing import Any
+
+    @contextmanager
+    def exhaust_classic_headroom(meters: list) -> Iterator[None]:
+        """Consume the real validation ledger after its authenticated scalar scan."""
+        from runtime.workflows import sequential_task_history as history
+        from runtime.workflows.sequential_history import _ReadBudget
+        acquire = history.read_cancellation_headroom
+        def bounded(conn: sqlite3.Connection, *, budget: _ReadBudget, **options: Any) -> dict:
+            rows = acquire(conn, budget=budget, **options)
+            budget.reserve(budget.remaining_bytes)
+            meters.append(budget)
+            return rows
+        with patch.object(history, 'read_cancellation_headroom', bounded):
+            yield
+
     async def start2_public(case, *, b_first=True, scope_case=None, capacity_width=8):
         import httpx
         from runtime.daemon.app import create_app
@@ -9470,29 +9486,16 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                             value['workflows'][0]['role_overrides'][0]['principal']='s3_alt'
                             value['workflows'][0]['step_overrides']=[dict(node='develop',model=None,reasoning_effort=None)]
                         if case=='capacity':
-                            from runtime.workflows.sequential_history import _ReadBudget, _reserve_generic_cancellation
-                            probe=_ReadBudget()
-                            assert probe.remaining_bytes==67108864
-                            _reserve_generic_cancellation(dict(workflow_seq_runs=[dict(engine_version=2,state='running',
-                                id='run',source_task_id=f.source.id,source_principal='s3_manager',source_session_id='public-first',
-                                carrier_task_id='carrier',active_visit_id=None)],workflow_seq_visits=[]),probe)
-                            fitting=67108864//probe.consumed
-                            assert fitting==3  # Compatibility primitive is unchanged.
-                            for count in ((4,8) if pr2_classic else ()):
-                                candidate=dict(value,workflows=[dict(value['workflows'][0],operation_key='capacity-'+str(i)) for i in range(count)])
-                                before=inventory()
-                                traced=[]
-                                with f.db.observe_trace(traced.append):
-                                    response,_=await post(candidate,code=409)
-                                assert not any(sql.lstrip().split(' ',1)[0].upper() in ('INSERT','UPDATE','DELETE','REPLACE')
-                                    and 'workflow_publication_leases' not in sql for sql in traced), 'C5 reservation refusal wrote native result/attempt/claim or workflow state'
-                                # The existing authority publisher acquires/releases its required
-                                # transient lease; no result/attempt/claim/member/queue write is allowed.
-                                assert 'workflow_seq_read_bytes_exhausted' in response.text
-                                assert inventory()==before and not f.db._v2_live_attempt_owners and not s6queue(f)
-                            # D33 cap removal: eligible HTTP batch admits 4 and 8 atomically.
-                            fitting = fitting if pr2_classic else capacity_width
+                            fitting = capacity_width
                             value['workflows']=[dict(value['workflows'][0],operation_key='capacity-'+str(i)) for i in range(fitting)]
+                            if pr2_classic:
+                                before, traced, exhausted_meters = inventory(), [], []
+                                with f.db.observe_trace(traced.append), exhaust_classic_headroom(exhausted_meters):
+                                    response,_=await post(value,code=409)
+                                assert 'workflow_seq_read_bytes_exhausted' in response.text and len(exhausted_meters)==1
+                                assert not any(sql.lstrip().split(' ',1)[0].upper() in ('INSERT','UPDATE','DELETE','REPLACE')
+                                    and 'workflow_publication_leases' not in sql for sql in traced), 'preflight exhaustion wrote business state'
+                                assert inventory()==before and not f.db._v2_live_attempt_owners and not s6queue(f)
                         if case=='settings_race': await settings_race(value)
                         if case in ('rollback','accounting'):
                             await faults(value,'first')
@@ -9612,35 +9615,31 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                                 before=inventory();await post(later,code=409);assert inventory()==before
                                 for command in later['workflows']: command['settings']=current_pin
                             before=inventory()
-                            if pr2_classic:
+                            # D33 cap removal: preserve this negative and the
+                            # downstream three-member fixture with a genuine
+                            # exhausted call meter, never pretend count room.
+                            from runtime.workflows import sequential_history as history_owner
+                            original_budget = history_owner._ReadBudget
+                            original_preflight = f.db._workflow_continuation.preflight_start_uncommitted
+                            exhausted_meters = []
+                            class Exhausted(original_budget):
+                                def __init__(self, **kwargs):
+                                    super().__init__(**kwargs)
+                                    self.reserve(self.remaining_bytes)
+                                    exhausted_meters.append(self)
+                            def exhausted_preflight(task_id):
+                                with patch.object(history_owner, '_ReadBudget', Exhausted):
+                                    try:
+                                        return original_preflight(task_id)
+                                    except ValueError as error:
+                                        from runtime.workflows._read_exhaustion import exhausted
+                                        assert exhausted(error), ('D33 cap removal: wrong refusal owner', type(error).__name__)
+                                        raise
+                            with patch.object(f.db._workflow_continuation, 'preflight_start_uncommitted', exhausted_preflight):
                                 response,_=await post(later,code=409)
-                            else:
-                                # D33 cap removal: preserve this negative and the
-                                # downstream three-member fixture with a genuine
-                                # exhausted call meter, never pretend count room.
-                                from runtime.workflows import sequential_history as history_owner
-                                original_budget = history_owner._ReadBudget
-                                original_preflight = f.db._workflow_continuation.preflight_start_uncommitted
-                                exhausted_meters = []
-                                class Exhausted(original_budget):
-                                    def __init__(self, **kwargs):
-                                        super().__init__(**kwargs)
-                                        self.reserve(self.remaining_bytes)
-                                        exhausted_meters.append(self)
-                                def exhausted_preflight(task_id):
-                                    with patch.object(history_owner, '_ReadBudget', Exhausted):
-                                        try:
-                                            return original_preflight(task_id)
-                                        except ValueError as error:
-                                            from runtime.workflows._read_exhaustion import exhausted
-                                            assert exhausted(error), ('D33 cap removal: wrong refusal owner', type(error).__name__)
-                                            raise
-                                with patch.object(f.db._workflow_continuation, 'preflight_start_uncommitted', exhausted_preflight):
-                                    response,_=await post(later,code=409)
-                            expected_code = 'workflow_seq_read_bytes_exhausted' if pr2_classic else 'coding_authority_history_invalid'
+                            expected_code = 'coding_authority_history_invalid'
                             assert response.json()['detail']['code'] == expected_code and inventory()==before, (response.text, inventory()==before)
-                            if not pr2_classic:
-                                assert exhausted_meters and exhausted_meters[0].consumed >= 67108864
+                            assert exhausted_meters and exhausted_meters[0].consumed >= 67108864
                             later['workflows']=later['workflows'][:1]
                             if case=='settings_race': await settings_race(later)
                             if case=='rollback':
@@ -9749,13 +9748,9 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                                 prior_results=f.conn.execute('SELECT count(*) FROM task_results').fetchone()[0]
                                 with patch.object(f.db._workflow_continuation,'callback_admission',rendezvous):
                                     replies=await asyncio.gather(current(),related())
-                                # D33 cap removal: both independent callbacks fit;
-                                # compatibility retains its original one-winner cap.
-                                assert sorted(r.status_code for r in replies)==([200,409] if pr2_classic else [200,200]), [r.text for r in replies]
-                                if pr2_classic:
-                                    assert 'workflow_seq_read_bytes_exhausted' in next(r.text for r in replies if r.status_code==409)
-                                assert f.conn.execute('SELECT count(*) FROM workflow_seq_runs').fetchone()[0]==(3 if pr2_classic else 4)
-                                assert f.conn.execute('SELECT count(*) FROM task_results').fetchone()[0]==prior_results+(1 if pr2_classic else 2)
+                                assert [r.status_code for r in replies]==[200,200], [r.text for r in replies]
+                                assert f.conn.execute('SELECT count(*) FROM workflow_seq_runs').fetchone()[0]==4
+                                assert f.conn.execute('SELECT count(*) FROM task_results').fetchone()[0]==prior_results+2
                                 assert len(arrived)==2 and f.db.get_task(f.source.id).orchestration_step_count==9000
                             else:
                                 await post(later)
@@ -10103,7 +10098,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
             return
         if case in START2_PUBLIC_CASES:
             await start2_public(case)
-            if case == 'capacity' and not pr2_classic:
+            if case == 'capacity':
                 await start2_public(case, capacity_width=4)
             if case.startswith('recovery_'):
                 await start2_public(case,b_first=False)
@@ -10633,7 +10628,8 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                         for text in (text, skill):
                             # D33 cap removal: source instructions state the real limits.
                             assert 'no run-count admission limit' in text
-                            assert 'compatibility' in text.lower() and 'journal' in text
+                            assert 'Classic and eligible pending layouts' in text and 'Each cancellation must fit independently' in text
+                            assert 'Pending compatibility mode' in text and 'journal' in text
                             assert 'atomic' in text and '1–8' in text
                             assert 'three unfinished' not in text
                             assert 'role_overrides' in text
@@ -11810,18 +11806,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                         f.actor = RetryClaim.from_task(f.source, result_row_id=result)
                         f.remaining = GenericLimits(max_visits=24, max_events=64, max_recoveries=0, node_revisions={})
                         f.captures = prepare_generic_batch(f.org, decision=f.decision, source=f.actor)
-                        if case == 'source_outer_capacity' and pr2_classic:
-                            # Retained compatibility count-refusal fixture only.
-                            with patch.object(sequential_history, '_reserve_generic_cancellation'):
-                                later = f.batch()
-                        else:
-                            # D33 cap removal: all four eligible runs really admit.
-                            try:
-                                later = f.batch()
-                            except ValueError as exc:
-                                if case == 'source_outer_capacity' and not pr2_classic:
-                                    raise AssertionError('D33 cap removal: source outer four-run admission refused') from exc
-                                raise
+                        later = f.batch()
                         f.batch_ids = (*f.batch_ids, *later)
                         if case == 'source_outer_earlier':
                             damage(f, 'workflow_seq_events', 'UPDATE workflow_seq_events SET event_digest=? WHERE run_id=?',
@@ -11865,6 +11850,9 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                     def bounded_source(conn, org_slug, budget, **kwargs):
                         # D33 cap removal: actual remaining call capacity is
                         # exhausted after original proofs; no exception is injected.
+                        if pr2_classic:
+                            with exhaust_classic_headroom(exhausted_meters):
+                                return real_validate(conn, org_slug, budget, **kwargs)
                         budget.reserve(budget.remaining_bytes)
                         exhausted_meters.append(budget)
                         return real_validate(conn, org_slug, budget, **kwargs)
@@ -11876,7 +11864,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                                 'warning', side_effect=lambda message, *args: refusal_reports.append(message % args)))
                             if case == 'source_outer_rollback':
                                 stack.enter_context(patch.object(sequential_initiator, '_validate_write', after_proof))
-                            if case == 'source_outer_capacity' and not pr2_classic:
+                            if case == 'source_outer_capacity':
                                 stack.enter_context(patch.object(sequential_initiator, '_validate_write', bounded_source))
                             s5release(f, failed=failed)
                     except (ValueError, RuntimeError) as exc:
@@ -11891,7 +11879,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                             cause = 'call_budget_exhausted' if case == 'source_outer_capacity' else 'history_invalid'
                             assert len(refusal_reports) == 1 and refusal_reports[0].startswith(
                                 'proof_seam_refused cause=' + cause + ' journal_bytes='), ('Group A wrong typed cause', case, refusal_reports)
-                        if case == 'source_outer_capacity' and not pr2_classic:
+                        if case == 'source_outer_capacity':
                             assert len(f.batch_ids) == 3 and f.conn.execute('SELECT count(*) FROM workflow_seq_runs').fetchone()[0] == 4
                             assert exhausted_meters and exhausted_meters[0].consumed >= 67108864, 'D33 cap removal: refusal was not actual call exhaustion'
                         # Independent byte/key oracle for only this original
@@ -12838,7 +12826,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                         s6sid(f, 'g2-next-source-sid')
                         f.source = f.db.get_task(f.source.id)
                         commands = [dict(f.command, operation_key='g2-next-'+str(i))
-                            for i in range((2 if pr2_classic else 8) if defect == 'capacity' else 1)]
+                            for i in range(8 if defect == 'capacity' else 1)]
                         f.value = dict(action='workflow_start', workflows=commands)
                         f.decision = s4bytes(f.value)
                         f.actor = RetryClaim.from_task(f.source)
@@ -12851,9 +12839,9 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                                 ('missing-settings', f.batch_ids[0].run_id))
                         calls, sql = [], []
                         reserve = owner._reserve_generic_cancellation
-                        def observed(data, ledger):
+                        def observed(data: dict, ledger: object, **kwargs: Any) -> None:
                             calls.append((len(data['workflow_seq_runs']), ledger))
-                            return reserve(data, ledger)
+                            return reserve(data, ledger, **kwargs)
                         before = s5snap(f)
                         token = _start_capture.set((f.captures, 0))
                         try:
@@ -12861,19 +12849,18 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                                 with patch.object(owner, '_reserve_generic_cancellation', observed):
                                     f.db._workflow_continuation.preflight_start_uncommitted(f.source.id)
                         except ValueError as exc:
-                            expected = dict(affected_hash='digest', affected_pin='foreign_key', capacity='read_bytes_exhausted', other_source='read_bytes_exhausted')
+                            expected = dict(affected_hash='digest', affected_pin='foreign_key')
                             assert pr2_classic, ('D33 cap removal: eligible refusal', defect, str(exc))
-                            assert pr2_classic or defect not in ('affected_hash', 'affected_pin'), ('new run read earlier batch', defect, str(exc))
                             assert defect in expected and expected[defect] in str(exc), (defect, str(exc))
                         else:
                             # Clause (c): new admission does not replay older runs.
-                            assert defect in ('valid', 'unrelated') or (not pr2_classic and defect in ('affected_hash', 'affected_pin', 'capacity', 'other_source')), 'preflight accepted ' + defect
+                            assert defect in ('valid', 'unrelated', 'capacity', 'other_source') or not pr2_classic, 'preflight accepted ' + defect
                         finally:
                             _start_capture.reset(token)
                         assert s5snap(f) == before, 'preflight changed native/workflow rows'
                         if defect in ('valid', 'unrelated', 'capacity', 'other_source'):
                             if pr2_classic or defect == 'unrelated':
-                                assert len(calls) == 1 and calls[0][0] == (4 if defect in ('capacity', 'other_source') else 3), 'compatibility preflight H lost existing/hypothetical runs'
+                                assert len(calls) == 1 and calls[0][0] == (3 if defect == 'other_source' else 2) + len(commands), 'compatibility preflight H lost existing/hypothetical runs'
                             else:
                                 assert len(calls) == len(commands) and all(count == 1 for count, _ in calls), 'D33 cap removal: prospective reserves combined'
                                 assert len({id(ledger) for _, ledger in calls}) == len(commands), 'D33 cap removal: prospective meters reused'
@@ -12887,18 +12874,17 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                             with f.db.observe_trace(sql.append):
                                 ids = f.batch(remaining=tuple(f.remaining for _ in commands))
                         except ValueError as exc:
-                            expected = dict(affected_hash='digest', affected_pin='foreign_key', capacity='read_bytes_exhausted', other_source='read_bytes_exhausted')
+                            expected = dict(affected_hash='digest', affected_pin='foreign_key')
                             assert pr2_classic, ('D33 cap removal: eligible refusal', defect, str(exc))
-                            assert pr2_classic or defect not in ('affected_hash', 'affected_pin'), ('new batch read earlier batch', defect, str(exc))
                             assert defect in expected and expected[defect] in str(exc), ('batch', defect, str(exc))
                             assert s5snap(f) == before, 'affected/capacity batch refusal leaked allocations'
                         else:
-                            assert defect in ('valid', 'unrelated') or (not pr2_classic and defect in ('affected_hash', 'affected_pin', 'capacity', 'other_source')), 'batch admitted ' + defect
+                            assert defect in ('valid', 'unrelated', 'capacity', 'other_source') or not pr2_classic, 'batch admitted ' + defect
                             assert len(ids) == len(commands) and len(f.conn.execute('SELECT 1 FROM workflow_seq_source_memberships WHERE source_task_id=?',
                                 (f.source.id,)).fetchall()) == 2 + len(commands), 'D33 cap removal: admission lost source memberships'
                             assert s4row(f, 'workflow_seq_runs', ids[0].run_id)['source_result_id'] == result
                             before = s5snap(f)
-                            assert f.batch(remaining=tuple(f.remaining for _ in commands)) == ids and s5snap(f) == before, 'three-run exact batch replay mutated IDs/rows'
+                            assert f.batch(remaining=tuple(f.remaining for _ in commands)) == ids and s5snap(f) == before, 'exact batch replay mutated IDs/rows'
                         if not pr2_classic and defect != 'unrelated':
                             assert not any("engine_version=2 AND state IN ('running','held')" in query for query in sql), 'D33 cap removal: eligible SQL selected org H'
                         print('PASS S7a start_preflight', defect, 'real preflight and direct batch writer; initiator tail group3', flush=True)
@@ -13150,8 +13136,38 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                         consumed_before = selected.budget.consumed
                         _reserve_generic_cancellation(scalar, selected.budget)
                         assert selected.budget.consumed > consumed_before + 48*1048576, 'H replaced charged C ledger'
-                        # Compatibility primitive: summed H and long-identity
-                        # refusals remain unchanged under D33 cap removal.
+                        if pr2_classic:
+                            # An interior member has the largest identity, including
+                            # its multibyte visit SID. Keep prior work on every axis.
+                            from runtime.workflows._read_exhaustion import ReadExhaustion
+                            from runtime.workflows.coding_authority_history import _CALL_ROW_LIMIT
+                            runs = [dict(engine_version=2, state='running', id='r'+str(i), active_visit_id='v'+str(i),
+                                source_task_id='s', source_principal='p', source_session_id='a', carrier_task_id='c')
+                                for i in range(8)]
+                            visits = [dict(id='v'+str(i), task_id='t', principal='q',
+                                session_id='会'*4096 if i == 4 else None) for i in range(8)]
+                            runs[2].update(state='held', active_visit_id=None, source_session_id='b'*8192)
+                            runs[6].update(state='finished', active_visit_id=None, source_session_id='c'*65536)
+                            rows = dict(workflow_seq_runs=runs, workflow_seq_visits=visits)
+                            required = 16*1048576 + 128*(10 + 3*4096)
+                            limit = _ReadBudget()
+                            opening = dict(consumed=limit.remaining_bytes-required, traversed=limit.traversal_limit-4097,
+                                accepted_rows=_CALL_ROW_LIMIT-32, sql_steps=limit.sql_limit-65536)
+                            for field, axis in ((None, None), ('consumed','bytes'), ('traversed','work'),
+                                    ('accepted_rows','rows'), ('sql_steps','sql'), ('deadline','deadline')):
+                                ledger = _ReadBudget(**opening)
+                                if field:
+                                    setattr(ledger, field, 0 if field == 'deadline' else opening[field]+1)
+                                try:
+                                    _reserve_generic_cancellation(rows, ledger, layout=selected.history.layout)
+                                except ValueError as exc:
+                                    cause = exc.__cause__
+                                    assert isinstance(cause, ReadExhaustion) and cause.allowance is ledger and cause.dimension == axis, (field, exc)
+                                else:
+                                    assert axis is None and ledger.remaining_bytes == 0 and ledger.traversed == limit.traversal_limit
+                                    assert ledger.accepted_rows == _CALL_ROW_LIMIT and ledger.sql_steps == limit.sql_limit
+                            print('PASS classic independent cancellation exact limits and exhaustion', flush=True)
+                        # Raw fallback still sums every unfinished reservation.
                         for count, consumed, long_identity, refuses in (
                                 (3,0,False,False), (4,0,False,True),
                                 (3,16*1048576,False,True), (3,0,True,True)):
@@ -14846,15 +14862,12 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                         print('mixed_return', enclosure, 'Coding first' if b_first else 'sibling first', flush=True)
             return
         if case=='batch':
-            # D33 retains summed cancellation reserves only on classic layouts.
             from scripts.workflow_pending_layout_cases import _classic_fixture
             with patch.dict(globals(), {'initialize_fresh_org_database': _classic_fixture}):
-                async with seq_fixture() as classic:
-                    for count in (4,8):
-                        oversized=await dr_compose(classic,count=count)
-                        response=await dr_post(classic,oversized,status=409)
-                        assert 'workflow_seq_read_bytes_exhausted' in response.text,response.text
-                        print('batch classic byte refusal', count, flush=True)
+                for count in (4,8):
+                    async with seq_fixture() as classic:
+                        await dr_start(classic, (classic.primary,) * count)
+                        print('batch admitted classic members', count, flush=True)
             if not pr2_classic:
                 for count in (4,8):
                     async with seq_fixture() as eligible:

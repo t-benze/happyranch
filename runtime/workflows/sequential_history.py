@@ -1086,7 +1086,23 @@ def _legacy_history(conn: sqlite3.Connection, org_slug: str, budget: _ReadBudget
     return retained
 
 
-def _reserve_generic_cancellation(data: dict[str, list[dict]], budget: _ReadBudget) -> None:
+def _cancellation_identities(data: dict[str, list[dict]], budget: _ReadBudget) -> Iterator[int]:
+    visits = {row['id']: row for row in data['workflow_seq_visits']}
+    for run in data['workflow_seq_runs']:
+        budget.check()
+        if run['engine_version'] != 2 or run['state'] not in ('running', 'held'):
+            continue
+        identity = sum(len(run[key].encode('utf8')) for key in (
+            'id', 'source_task_id', 'source_principal', 'source_session_id', 'carrier_task_id'))
+        visit = visits.get(run['active_visit_id'])
+        if visit is not None:
+            identity += sum(len(visit[key].encode('utf8')) for key in (
+                'id', 'task_id', 'principal', 'session_id') if visit[key] is not None)
+        yield identity
+
+
+def _reserve_generic_cancellation(data: dict[str, list[dict]], budget: _ReadBudget, *,
+                                  layout: SequentialLayout | None = None) -> None:
     """Non-cancel commit headroom, charged AFTER the authenticated read.
 
     Per unfinished @2 run, 16 MiB covers the max 1414488-byte native carrier
@@ -1097,18 +1113,19 @@ def _reserve_generic_cancellation(data: dict[str, list[dict]], budget: _ReadBudg
     checks, without assuming small externally assigned task/principal/SIDs.
     History payloads have already been charged in full: their sizes/counts do
     not enter this future delta. Eligible callers pass one addressed run on its
-    fresh OWN meter. Compatibility callers retain the all-unfinished sum.
+    fresh OWN meter. Classic writes authenticate the whole source and
+    scan all unfinished identities. Each cancellation must fit independently
+    after that work. Only identity bytes vary, so the largest delta checks every
+    run on every axis without resetting the meter or adding future operations.
+    Pending-layout fallback and unscoped primitive callers keep the sum.
     """
-    visits = {row['id']: row for row in data['workflow_seq_visits']}
-    for run in data['workflow_seq_runs']:
-        if run['engine_version'] != 2 or run['state'] not in ('running', 'held'):
-            continue
-        identity = sum(len(run[key].encode('utf8')) for key in (
-            'id', 'source_task_id', 'source_principal', 'source_session_id', 'carrier_task_id'))
-        visit = visits.get(run['active_visit_id'])
-        if visit is not None:
-            identity += sum(len(visit[key].encode('utf8')) for key in (
-                'id', 'task_id', 'principal', 'session_id') if visit[key] is not None)
+    identities = _cancellation_identities(data, budget)
+    if layout is not None and not layout.pending:
+        largest = max(identities, default=None)
+        if largest is None:
+            return
+        identities = iter((largest,))
+    for identity in identities:
         budget.reserve(16 * 1048576 + 128 * identity)
         # The finite row/traversal ledgers also retain room for the two events,
         # one control, original proofs and their fixed-shape reconstruction.
@@ -1287,7 +1304,7 @@ def read_sequential_history(conn: sqlite3.Connection, *, expected_org_slug: str,
             retained = _legacy_history(conn, expected_org_slug, budget, data,
                                        retained_budget=retained_budget)
         if reserve_cancellation:
-            _reserve_generic_cancellation(data, budget)
+            _reserve_generic_cancellation(data, budget, layout=layout)
         budget.check()
         ready = bool((definitions or pins) and layout.ownership == 2)
         result = SequentialHistory(layout, 'storage readable' if ready else 'new-engine unavailable',
