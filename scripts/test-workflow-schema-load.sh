@@ -9198,6 +9198,64 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
     from collections.abc import Iterator
     from typing import Any
 
+    def s7fallback_replay(width):
+        from runtime.workflows import sequential_history as history
+        from runtime.workflows._read_exhaustion import ReadExhaustion
+        from scripts.workflow_run_baseline import _batch
+
+        def nonproof(lines):
+            return [line for line in lines if not line.startswith('INSERT INTO "workflow_seq_evidence"')]
+
+        with s5fixture(admitted=False, width=width) as f:
+            # Capture while eligible. Fresh preparation after @1 can already
+            # refuse at four, before the actual replay writer gets a turn.
+            _batch(globals(), f, 'fallback', count=width)
+            captures = prepare_generic_batch(f.org, decision=f.decision, source=f.actor)
+            old = s7legacy(f, terminal=True)
+            with s5reopen(f) as reader:
+                assert old.run_id in read_sequential_history(reader, expected_org_slug='scratch').run_ids
+            reserve = history._reserve_generic_cancellation
+            seen = []
+
+            def observe(data, budget, **kw):
+                assert kw['layout'].pending and budget.consumed > 0
+                assert {r['id'] for r in data['workflow_seq_runs']} == {item.run_id for item in f.batch_ids}
+                seen.append(budget)
+                before = budget.remaining_bytes
+                try:
+                    reserve(data, budget, **kw)
+                except ValueError as exc:
+                    cause = exc.__cause__
+                    assert width == 4 and isinstance(cause, ReadExhaustion) and cause.allowance is budget
+                    assert cause.dimension == 'bytes' and cause.remaining < cause.requested < before
+                    raise
+                assert width == 3 and before - budget.remaining_bytes > 48*1048576
+
+            with patch.object(history, '_reserve_generic_cancellation', observe):
+                before = tuple(f.conn.iterdump())
+                try:
+                    replay = f.batch(captures=captures)
+                except ValueError as exc:
+                    assert width == 4 and str(exc) == 'workflow_seq_read_bytes_exhausted', exc
+                else:
+                    assert width == 3 and replay == f.batch_ids
+                assert len(seen) == (3 if width == 3 else 1)
+                with s5reopen(f) as reader:
+                    assert tuple(reader.iterdump()) == before
+                assert not s6queue(f)
+                seen.clear()
+                s5release(f)
+                assert len(seen) == 1
+                expected = sorted(member.visit_task_id for member in f.batch_ids) if width == 3 else []
+                assert sorted(s6queue(f)) == expected
+                with s5reopen(f) as reader:
+                    proofs = [row[0] for row in reader.execute(
+                        "SELECT run_id FROM workflow_seq_evidence WHERE visit_id IS NULL AND kind='outer'")]
+                    assert sorted(proofs) == sorted(member.run_id for member in f.batch_ids)
+                    assert nonproof(reader.iterdump()) == nonproof(before)
+                print('PASS S7a pending replay and publication after terminal @1', width,
+                    'proofs', len(proofs), 'queued', len(expected), flush=True)
+
     def s7start_reserves(terminal):
         """Measure the writer ledgers around one fresh batch and its replay."""
         from runtime.orchestrator.workflow_continuation import _start_capture
@@ -13111,6 +13169,8 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 s7start_reserves(False)
                 if not pr2_classic:
                     s7start_reserves(True)
+                    for width in (3, 4):
+                        s7fallback_replay(width)
                 from runtime.orchestrator.workflow_continuation import _start_capture
                 from runtime.workflows import sequential_history as owner
                 for defect in ('valid', 'unrelated', 'affected_hash', 'affected_pin', 'capacity', 'other_source'):

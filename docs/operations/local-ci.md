@@ -121,7 +121,11 @@ Add `--pr2-classic` to exercise classic storage. All original per-run, payload
 and native journal bounds remain. `--s7a=write_headroom` checks four separate
 OWN meters on eligible storage and the largest individual cancellation against
 precharged classic byte, work, row, SQL and deadline limits. `--pr2-baseline=cap`
-checks fourth-run admission. `--pr2-run=acceptance-unfinished` checks 1, 2, 3
+checks fourth-run admission. On pending storage, `--s7a=start_preflight`
+also admits three or four members before adding a terminal engine-1 run.
+The original batch replays and publishes at three. At four, replay refuses
+and publication keeps the committed source proofs without queueing visits.
+`--pr2-run=acceptance-unfinished` checks 1, 2, 3
 and 8 unfinished runs. Eligible total cost stays flat. Classic storage still
 charges the scalar scan of unfinished identities.
 `--pr2-layout=plans` retains headroom index/cursor proof and forbids eligible H
