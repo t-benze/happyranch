@@ -6478,8 +6478,12 @@ before publication. Refusal keeps exactly the original result's source-outer row
 snapshot table and the queue remain unchanged. The injected later-validation
 RuntimeError still propagates; a legitimate retry publishes each first visit
 once from the kept proofs. The source fixture derives the small terminal capture
-from its own receipt. The capacity fixture suppresses reservation only while constructing
-four private unfinished runs, then restores it before the actual settlement.
+from its own receipt. Positive, negative, replay and rollback also cover four
+current members. Replay separately releases one later member alongside three
+earlier ones, including a Held run. The capacity fixture admits four unfinished
+runs with normal reservations, consumes remaining credit during validation and
+retries publication from the committed proof. A reopened dump checks all other
+tables, including allocators, alongside exact queue membership.
 Native containment/close/release observations are simulated by the existing S5
 fixture; these are not live provider or contended-lock acceptance. S5
 `source_outer_all_runs` and `later_sid_no_batch_settle`, G1–G7b keepers, local CI

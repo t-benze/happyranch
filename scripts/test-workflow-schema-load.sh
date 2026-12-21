@@ -12052,9 +12052,11 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
             if case.startswith('source_outer_'):
                 from runtime.workflows import sequential_initiator
                 from runtime.workflows.sequential_dispatch import _evidence
-                with s5fixture() as f:
+                def source_outer_case(f, width, *, prior=False):
+                    assert len(f.batch_ids) == width
+                    current = list(f.batch_ids)
                     failed = case.endswith('negative')
-                    if case in ('source_outer_earlier', 'source_outer_receipt', 'source_outer_capacity'):
+                    if prior or case in ('source_outer_earlier', 'source_outer_receipt', 'source_outer_capacity'):
                         s5release(f)
                         if case == 'source_outer_capacity':
                             other = TaskRecord(id='group-a-other-source', assigned_agent='s3_manager', team='engineering',
@@ -12074,7 +12076,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                                     visit_task=TaskRecord(id='group-a-other-visit', parent_task_id='group-a-other-carrier', assigned_agent='s3_author',
                                         team='engineering', task_type='subtask', brief='Other visit'),
                                     original_limits=f.compiled.definition.limits, authority=f.org.workflow_authority, capture=capture)
-                        if case == 'source_outer_receipt':
+                        if prior or case == 'source_outer_receipt':
                             s5hold(f)
                             sid = 'group-a-original-receipt'
                             s5newsession(f, sid)
@@ -12094,6 +12096,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                         f.remaining = GenericLimits(max_visits=24, max_events=64, max_recoveries=0, node_revisions={})
                         f.captures = prepare_generic_batch(f.org, decision=f.decision, source=f.actor)
                         later = f.batch()
+                        current = list(later)
                         f.batch_ids = (*f.batch_ids, *later)
                         if case == 'source_outer_earlier':
                             damage(f, 'workflow_seq_events', 'UPDATE workflow_seq_events SET event_digest=? WHERE run_id=?',
@@ -12105,6 +12108,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                         damage(f, 'workflow_seq_events', 'UPDATE workflow_seq_events SET event_digest=? WHERE run_id=?',
                             ('0'*64, f.batch_ids[1].run_id))
                     elif case == 'source_outer_stale':
+                        current = []
                         f.source = s6sid(f, 'group-a-ordinary-no-batch')
                         damage(f, 'workflow_seq_events', 'UPDATE workflow_seq_events SET event_digest=? WHERE run_id=?',
                             ('0'*64, f.batch_ids[0].run_id))
@@ -12118,7 +12122,16 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                             assert 'digest' in str(exc), (case, str(exc))
                         else:
                             raise AssertionError('Group A unrelated fixture did not damage complete history')
-                    before, queued = s5snap(f), f.queue._queue.qsize()
+                    def inventory():
+                        with s5reopen(f) as reader:
+                            return (tuple(line for line in reader.iterdump()
+                                if not line.startswith('INSERT INTO "workflow_seq_evidence"')),
+                                tuple(map(tuple, reader.execute('PRAGMA foreign_key_check'))))
+
+                    baseline = inventory()
+                    before, queue_before = s5snap(f), s6queue(f)
+                    queued = len(queue_before)
+                    assert type(f.actor.result_row_id) is int
                     expected = dict(source_outer_sibling='digest', source_outer_earlier='digest',
                         source_outer_receipt='digest', source_outer_capacity='read_bytes_exhausted',
                         source_outer_rollback='group-a-after-proof-fault')
@@ -12130,7 +12143,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                         expected.pop(case)
                     real_validate = sequential_initiator._validate_write
                     def after_proof(*args, **kwargs):
-                        assert f.conn.execute("SELECT count(*) FROM workflow_seq_evidence WHERE visit_id IS NULL AND kind='outer'").fetchone()[0] == 2
+                        assert f.conn.execute("SELECT count(*) FROM workflow_seq_evidence WHERE visit_id IS NULL AND kind='outer'").fetchone()[0] == len(current)
                         real_validate(*args, **kwargs)
                         raise RuntimeError('group-a-after-proof-fault')
                     exhausted_meters = []
@@ -12156,7 +12169,32 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                             s5release(f, failed=failed)
                     except (ValueError, RuntimeError) as exc:
                         error = exc
+                    # Independent byte/key oracle for only this original
+                    # result's rows. Earlier batches remain byte-identical.
+                    kept = []
+                    for ids in sorted(current, key=lambda item: item.run_id):
+                        run = s4row(f, 'workflow_seq_runs', ids.run_id)
+                        assert run['source_result_id'] == f.actor.result_row_id
+                        raw = s4bytes(dict(format='workflow-sequential-source-outer@2',
+                            invocation_id='s5-source-invocation-' + f.source.current_session_id,
+                            task_id=f.source.id, principal=f.source.assigned_agent,
+                            session_id=f.source.current_session_id, result_id=f.actor.result_row_id,
+                            positive=not failed, cause='source_outer_unsettled' if failed else None))
+                        key = hashlib.sha256(s4bytes(dict(format='workflow-sequential-evidence-id@1',
+                            run_id=run['id'], visit_id=None, kind='outer'))).hexdigest()
+                        kept.append((key, run['id'], None, 'outer', raw, hashlib.sha256(raw).hexdigest(),
+                            None, None, None, None))
+                    after = s5snap(f)
+                    assert after['workflow_seq_evidence'] == before['workflow_seq_evidence'] + tuple(kept), \
+                        ('Group A lost or changed original proof rows', case)
+                    for table in before:
+                        if table != 'workflow_seq_evidence':
+                            assert after[table] == before[table], ('Group A publication changed native/business rows', case, table)
+                    assert inventory() == baseline, (case, 'changed non-proof rows on reopen')
+                    publish = [] if failed or case in expected else [item.visit_task_id for item in current]
+                    assert sorted(s6queue(f)) == sorted(queue_before + publish), (case, 'wrong source publication', len(current))
                     if case in expected:
+                        assert s6queue(f) == queue_before, 'Group A refused publication changed queue'
                         if case == 'source_outer_rollback':
                             assert type(error) is RuntimeError and str(error) == expected[case], ('Group A wrong refusal', case, error)
                             assert refusal_reports == ['proof_seam_refused cause=unclassified journal_bytes=0'], \
@@ -12169,39 +12207,15 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                         if case == 'source_outer_capacity':
                             assert len(f.batch_ids) == 3 and f.conn.execute('SELECT count(*) FROM workflow_seq_runs').fetchone()[0] == 4
                             assert exhausted_meters and exhausted_meters[0].consumed >= 67108864, 'D33 cap removal: refusal was not actual call exhaustion'
-                        # Independent byte/key oracle for only this original
-                        # result's rows. Earlier batches remain byte-identical.
-                        kept = []
-                        for ids in sorted(f.batch_ids, key=lambda item: item.run_id):
-                            run = s4row(f, 'workflow_seq_runs', ids.run_id)
-                            if run['source_result_id'] != f.actor.result_row_id:
-                                continue
-                            raw = s4bytes(dict(format='workflow-sequential-source-outer@2',
-                                invocation_id='s5-source-invocation-' + f.source.current_session_id,
-                                task_id=f.source.id, principal=f.source.assigned_agent,
-                                session_id=f.source.current_session_id, result_id=f.actor.result_row_id,
-                                positive=not failed, cause='source_outer_unsettled' if failed else None))
-                            key = hashlib.sha256(s4bytes(dict(format='workflow-sequential-evidence-id@1',
-                                run_id=run['id'], visit_id=None, kind='outer'))).hexdigest()
-                            kept.append((key, run['id'], None, 'outer', raw, hashlib.sha256(raw).hexdigest(),
-                                None, None, None, None))
-                        after = s5snap(f)
-                        assert after['workflow_seq_evidence'] == before['workflow_seq_evidence'] + tuple(kept), \
-                            ('Group A lost or changed original proof rows', case)
-                        for table in before:
-                            if table != 'workflow_seq_evidence':
-                                assert after[table] == before[table], ('Group A refusal changed native/business rows', case, table)
-                        assert f.queue._queue.qsize() == queued, 'Group A refused publication entered queue'
-                        if case == 'source_outer_rollback':
-                            assert type(error) is RuntimeError, 'unexpected validation failure must propagate'
+                        if case in ('source_outer_rollback', 'source_outer_capacity'):
                             # Fault remains after proof visibility in later
                             # validation. The original owner can retry it, then
                             # replay with no extra proof or queue insertion.
                             s5release(f, failed=failed)
                             assert s5snap(f) == after, 'retry rewrote kept proofs or business rows'
-                            first_visits = [item.visit_task_id for item in f.batch_ids]
+                            first_visits = [item.visit_task_id for item in current]
                             queued_items = list(f.queue._queue._queue)
-                            assert sorted(item[1] for item in queued_items) == sorted(first_visits), queued_items
+                            assert sorted(item[1] for item in queued_items) == sorted(queue_before + first_visits), queued_items
                             assert f.queue._queue.qsize() == queued + len(first_visits)
                             s5release(f, failed=failed)
                             assert s5snap(f) == after and list(f.queue._queue._queue) == queued_items, \
@@ -12212,8 +12226,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                         assert case not in expected, 'Group A accepted '+case
                         if case == 'source_outer_stale':
                             assert s5snap(f) == before and f.queue._queue.qsize() == queued, 'Group A no-member SID changed state'
-                        elif scoped_outer:
-                            current = [ids for ids in f.batch_ids if s4row(f, 'workflow_seq_runs', ids.run_id)['source_result_id'] == f.actor.result_row_id]
+                        elif scoped_outer or prior:
                             assert len(current) == 1
                             proof = _evidence(f.conn, current[0].run_id, None, 'outer')
                             assert proof['positive'] is True and proof['result_id'] == f.actor.result_row_id
@@ -12232,19 +12245,29 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                             assert all(body['positive'] is (not failed) for body in proofs), 'Group A changed original outer polarity'
                             assert all(body['session_id'] == f.source.current_session_id and body['result_id'] == f.actor.result_row_id
                                 for body in proofs), 'Group A changed original outer identity'
-                            assert f.queue._queue.qsize() == (0 if failed else 2), 'Group A wrong first-visit publication'
+                            assert f.queue._queue.qsize() == (0 if failed else len(current)), 'Group A wrong first-visit publication'
                             assert all(f.dispatcher.queue_admission_allowed(ids.visit_task_id) is (not failed) for ids in f.batch_ids)
-                            if case == 'source_outer_replay':
-                                saved, queued = s5snap(f), f.queue._queue.qsize()
-                                s5release(f)
-                                assert s5snap(f) == saved and f.queue._queue.qsize() == queued, 'Group A exact outer replay changed bytes/effects'
+                        if case == 'source_outer_replay':
+                            saved, items = s5snap(f), s6queue(f)
+                            s5release(f)
+                            assert s5snap(f) == saved and s6queue(f) == items and inventory() == baseline, \
+                                'Group A exact outer replay changed bytes/effects'
                     if case == 'source_outer_sibling' and not pr2_classic:
                         from scripts.workflow_run_write_cases import _refuse_member_cancel
                         _refuse_member_cancel(globals(), f, 1)
                     with s5reopen(f) as reopened:
                         assert tuple(reopened.execute('SELECT run_id,evidence_bytes,evidence_digest FROM workflow_seq_evidence WHERE visit_id IS NULL')) == tuple(
                             f.conn.execute('SELECT run_id,evidence_bytes,evidence_digest FROM workflow_seq_evidence WHERE visit_id IS NULL'))
-                    print('PASS S7a', case, 'original source outer writer/proofs/publication/rollback', flush=True)
+                    print('PASS S7a', case, len(current), 'current of', len(f.batch_ids), 'original source outer writer/proofs/publication/rollback', flush=True)
+
+                with s5fixture() as f:
+                    source_outer_case(f, 2)
+                if case in ('source_outer_positive', 'source_outer_negative', 'source_outer_replay', 'source_outer_rollback'):
+                    with s5fixture(width=4) as f:
+                        source_outer_case(f, 4)
+                if case == 'source_outer_replay':
+                    with s5fixture(width=3) as f:
+                        source_outer_case(f, 3, prior=True)
                 continue
 
             if case in ('mixed_candidates', 'mixed_native_candidates', 'mixed_escaped_candidates'):
