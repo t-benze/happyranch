@@ -398,6 +398,9 @@ unchanged. `--pr2-run=mixed-pins` requires a healthy two-definition original
 batch to admit atomically, retaining native metadata and all original batch pin checks.
 `--pr2-run=mixed-lifecycle` extends it with each run's advance/hold/retry/cancel
 and same-batch versus other-batch definition/settings/receipt damage.
+Classic cancellation refuses damage in an earlier batch of the same source
+without committing effects. Eligible pending cancellation isolates that batch.
+Both layouts isolate another source and accept the restored healthy input.
 `--pr2-run=batch-width` records fixed-width costs at one and eight distinct pins.
 Both layouts check admission of all eight runs and cancellation of one run.
 
@@ -7022,11 +7025,14 @@ D11 admission-bound evidence uses the same venue with
 `--pr2-run=admission-shared-batch`, `--pr2-run=admission-distinct-batch`,
 `--pr2-run=admission-shared-successive` and
 `--pr2-run=admission-distinct-successive`. Each starts from an empty source,
-enumerates widths1..8 using real Start@2 admission, and asserts main's maximum
-of3 for these inputs. Successive cases retain genuinely Held unfinished runs
-across source sessions. Every admitted member is independently cancelled from
-the identical pre-cancel database snapshot; siblings stay unchanged and each
-cancel adds one inbox row. Refused admission changes no row. Distinct cases
+enumerates widths 1 through 8 using real Start@2 admission and requires all
+eight widths to fit on classic and eligible pending. Successive cases retain
+Held runs across source sessions. Widths four and eight also cover released
+batches before and after Hold and queued starts on independent sources.
+Each member is cancelled from the identical pre-cancel database snapshot
+with fresh owners. Siblings stay unchanged, each cancel adds one inbox row
+and replay is inert. Batch widths two, four and eight also check ordered
+admission replay, reordered commands and damaged membership. Distinct cases
 reuse the mixed-pin fixture's exact synthetic definition/settings rows; product
 budgets and the reservation are unchanged. Meter records include every nested
 ledger, so their sum is an operation cost, not a run-owned allowance. These

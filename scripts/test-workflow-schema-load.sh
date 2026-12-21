@@ -10234,7 +10234,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 await asyncio.to_thread(no_count_200, globals())
                 return
             for mode in ('admission-distinct-batch', 'admission-distinct-successive'):
-                _admission_bounds(globals(), mode, widths=(8,))
+                await asyncio.to_thread(_admission_bounds, globals(), mode, widths=(8,))
             return
         if case == 'cancellation_tail':
             from scripts.workflow_cancellation_page_cases import cancellation_page_cases

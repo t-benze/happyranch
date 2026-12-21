@@ -741,27 +741,144 @@ def _mixed_pins(ns: dict[str, Any], *, lifecycle: bool = False, width: int = 2, 
                 cancel(selected.run_id)
             f.compiled, f.actor = original_compiled, original_actor
             _batch(ns, f, 'mixed-other-batch')
+            same_source = f.ids.run_id
+            from scripts.workflow_run_baseline import _source
+            _source(f, 'mixed-independent')
+            _batch(ns, f, 'mixed-independent')
             with sqlite3.connect(':memory:') as other:
                 f.conn.backup(other)
                 for table, column, key_column, key in damages:
                     other.backup(f.conn)
                     _damage(f.conn, table, f'UPDATE {table} SET {column}=? WHERE {key_column}=?', ('0' * 64, key))
                     _refused(lambda: read_sequential_history(f.conn, expected_org_slug='scratch'), 'workflow_seq_digest_invalid')
+                    # Classic validates all batches of the selected source.
+                    # Both layouts must still isolate the independent source.
+                    if ns['pr2_classic']:
+                        damaged = tuple(f.conn.iterdump())
+                        _refused(lambda: cancel(same_source), 'workflow_seq_digest_invalid')
+                        assert tuple(f.conn.iterdump()) == damaged
+                    else:
+                        cancel(same_source)
+                        assert ns['s4row'](f, 'workflow_seq_runs', same_source)['terminal_outcome'] == 'cancelled'
                     cancel(f.ids.run_id)
                     assert ns['s4row'](f, 'workflow_seq_runs', f.ids.run_id)['terminal_outcome'] == 'cancelled'
-                    print('PASS PR2 other batch pin isolated clause c', table, flush=True)
+                    _refused(lambda: read_sequential_history(f.conn, expected_org_slug='scratch'), 'workflow_seq_digest_invalid')
+                    other.backup(f.conn)
+                    cancel(same_source)
+                    assert ns['s4row'](f, 'workflow_seq_runs', same_source)['terminal_outcome'] == 'cancelled'
+                    print('PASS PR2 other batch pin', table, 'classic', ns['pr2_classic'],
+                          'same-source scope, disconnected isolation and healthy retry', flush=True)
+
+
+def _member_definition(f: Any, run_id: str) -> Any:
+    from runtime.workflows.sequential_definition import compile_generic_definition
+    definition = f.conn.execute('SELECT d.definition_bytes,d.source_digest FROM workflow_seq_runs r '
+        'JOIN workflow_seq_definitions d ON d.id=r.definition_id WHERE r.id=?', (run_id,)).fetchone()
+    return compile_generic_definition(definition[0], source_digest=definition[1])
+
+
+def _cancel_population(ns: dict[str, Any], seed: Any, admitted: list, mode: str, state: str) -> None:
+    """Restore both the durable population and fresh process owners for each Stop."""
+    from runtime.workflows.sequential_control import native_cancel_fence_uncommitted
+    from scripts.workflow_run_baseline import _measure
+
+    width = len(admitted)
+    original = ns['s5snap'](seed)
+    assert {row[0] for row in seed.conn.execute('SELECT run_id FROM workflow_seq_source_memberships')} == {
+        ids.run_id for ids in admitted}
+    for index, ids in enumerate(admitted):
+        with ns['s5fixture'](admitted=False, recoveries=2) as f:
+            seed.conn.backup(f.conn)
+            assert ns['s5snap'](f) == original and f.queue._queue.empty()
+            assert not f.dispatcher._queue_live and not f.db._task_pause_store._live
+            f.ids = ids
+            previous = ns['s4row'](f, 'workflow_seq_runs', ids.run_id)
+            assert previous['state'] == state
+            f.source = f.db.get_task(previous['source_task_id'])
+            f.compiled = _member_definition(f, ids.run_id)
+            others = {row['id']: dict(row) for row in f.conn.execute('SELECT * FROM workflow_seq_runs WHERE id!=?', (ids.run_id,))}
+            prior_inbox = f.conn.execute('SELECT count(*) FROM workflow_seq_inbox WHERE run_id=?', (ids.run_id,)).fetchone()[0]
+            bridge = f.db._workflow_continuation
+            bridge.rediscover(queue=f.queue)
+            queued = tuple(f.queue._queue._queue)
+            if state == 'running':
+                expected = {item.visit_task_id for item in admitted} if mode.endswith('-released') else set()
+                assert {item[1] for item in queued} == expected, (mode, width, index)
+            events = []
+            def cancel() -> None:
+                capture = f.org.workflow_authority.capture_admission()
+                with f.org.workflow_authority.admission_writer(capture) as conn:
+                    events.append(native_cancel_fence_uncommitted(conn, f.db, org_slug='scratch', run_id=ids.run_id,
+                        compiled=f.compiled, authority=f.org.workflow_authority, capture=capture,
+                        origin='founder_cancel', deadline=time.monotonic() + 5))
+            measured = _measure(mode, width, 'cancel-' + str(index), cancel)
+            assert measured['status'] == 'returned', measured
+            run = ns['s4row'](f, 'workflow_seq_runs', ids.run_id)
+            assert (run['state'], run['terminal_outcome']) == ('finished', 'cancelled'), run
+            assert run['cas'] == previous['cas'] + 1 and run['last_event_id'] == events[0]
+            assert run['active_visit_id'] is run['held_event_id'] is run['held_node_id'] is None
+            assert ns['s4row'](f, 'workflow_seq_events', events[0])['kind'] == 'cancellation_finished'
+            assert ns['s4row'](f, 'tasks', ids.carrier_task_id)['status'] == 'cancelled'
+            assert {row['id']: dict(row) for row in f.conn.execute('SELECT * FROM workflow_seq_runs WHERE id!=?', (ids.run_id,))} == others
+            assert f.conn.execute('SELECT count(*) FROM workflow_seq_inbox WHERE run_id=?', (ids.run_id,)).fetchone()[0] == prior_inbox + 1
+            notice, = f.conn.execute('SELECT notification_id FROM workflow_seq_inbox WHERE event_id=? AND initiator_task_id=?',
+                (events[0], f.source.id)).fetchall()
+            if f.conn.execute("SELECT 1 FROM sqlite_schema WHERE name='workflow_seq_pending'").fetchone():
+                assert f.conn.execute('SELECT count(*) FROM workflow_seq_pending WHERE initiator_task_id=? AND notification_id=?',
+                    (f.source.id, notice[0])).fetchone()[0] == 1
+            if state == 'running':
+                visit = ns['s4row'](f, 'workflow_seq_visits', ids.visit_id)
+                assert (visit['state'], visit['selected']) == ('cancelled', 0)
+                assert ns['s4row'](f, 'tasks', ids.visit_task_id)['status'] == 'pending'
+            assert tuple(f.queue._queue._queue) == queued
+            assert not f.dispatcher.queue_admission_allowed(ids.visit_task_id)
+            after = ns['s5snap'](f)
+            for table, rows in original.items():
+                if table in ('workflow_seq_events', 'workflow_seq_inbox'):
+                    assert after[table][:-1] == rows, table
+                elif table in ('tasks', 'workflow_seq_runs', 'workflow_seq_visits'):
+                    key = dict(tasks=ids.carrier_task_id, workflow_seq_runs=ids.run_id,
+                               workflow_seq_visits=ids.visit_id if state == 'running' else None)[table]
+                    assert [r for r in rows if r[0] != key] == [r for r in after[table] if r[0] != key], table
+                else:
+                    assert after[table] == rows, table
+            with ns['s5reopen'](f) as reader:
+                assert reader.execute('PRAGMA foreign_key_check').fetchone() is None
+                assert reader.execute('SELECT last_event_id FROM workflow_seq_runs WHERE id=?', (ids.run_id,)).fetchone()[0] == events[0]
+            durable = tuple(f.conn.iterdump())
+            cancel()
+            assert events == [run['last_event_id'], None] and tuple(f.conn.iterdump()) == durable
+            bridge.rediscover(queue=f.queue)
+            assert [item[1] for item in f.queue._queue._queue].count(f.source.id) == 1
+            sid = 'bounds-wake'
+            ns['s5newsession'](f, sid)
+            page = ns['s5page'](f, sid, write=True)
+            assert [item['notification_id'] for item in page['notifications']].count(notice[0]) == 1
+            ns['s5consume'](f, sid, dict(action='workflow_wait', consume_notifications=[notice[0]]), lambda: dict(wait=True))
+            assert f.conn.execute('SELECT count(*) FROM workflow_seq_consumed_notifications WHERE notification_id=?',
+                (notice[0],)).fetchone()[0] == 1
+        if mode.endswith('-released') and index == width // 2:
+            # The direct fence leaves the pending task to its native cascade.
+            from scripts.workflow_journal_cases import _route
+            with ns['s5fixture'](admitted=False, recoveries=2) as f:
+                seed.conn.backup(f.conn)
+                f.ids = ids
+                assert _route(f) is not None
+                assert ns['s4row'](f, 'tasks', ids.visit_task_id)['status'] == 'cancelled'
+                assert not f.dispatcher.queue_admission_allowed(ids.visit_task_id)
+                assert {row['id']: dict(row) for row in f.conn.execute('SELECT * FROM workflow_seq_runs WHERE id!=?', (ids.run_id,))} == others
+    print('PR2_ADMISSION_BOUND', mode, width, 'admitted; every member cancelled independently', flush=True)
 
 
 def _admission_bounds(ns: dict[str, Any], mode: str, *, widths: tuple[int, ...] = tuple(range(1, 9))) -> None:
     """D11: enumerate admitted widths; cancel each member from the same state."""
     from runtime.infrastructure.db.tasks import RetryClaim
-    from runtime.workflows.sequential_definition import compile_generic_definition
     from runtime.workflows.sequential_start import prepare_generic_batch, admit_batch_uncommitted
-    from runtime.workflows.sequential_control import native_cancel_fence_uncommitted
-    from scripts.workflow_run_baseline import _measure
+    from scripts.workflow_run_baseline import _measure, _source
 
     distinct = 'distinct' in mode
-    successive = mode.endswith('successive')
+    independent = mode.endswith('-independent')
+    successive = mode.endswith('successive') or independent
     admitted_widths = []
     for width in widths:
         with ns['s5fixture'](admitted=False, recoveries=2) as f:
@@ -770,6 +887,8 @@ def _admission_bounds(ns: dict[str, Any], mode: str, *, widths: tuple[int, ...] 
             admitted = []
             groups = [[command] for command in commands] if successive else [commands]
             for ordinal, group in enumerate(groups):
+                if independent:
+                    _source(f, 'bounds-owner-%02d' % ordinal)
                 sid = 'bounds-source-%02d' % ordinal
                 ns['s5newsession'](f, sid)
                 f.conn.execute('UPDATE tasks SET block_kind=NULL WHERE id=?', (f.source.id,))
@@ -781,51 +900,62 @@ def _admission_bounds(ns: dict[str, Any], mode: str, *, widths: tuple[int, ...] 
                 f.conn.commit()
                 actor = RetryClaim.from_task(f.source, result_row_id=result_id)
                 created = []
-                def start() -> None:
-                    captures = prepare_generic_batch(f.org, decision=decision, source=actor)
+                captures = ()
+                def write(raw: bytes) -> tuple:
                     with f.org.workflow_authority.admission_writer(captures[0].authority) as conn:
-                        created.extend(admit_batch_uncommitted(conn, f.db, org_slug='scratch', source=actor,
-                            decision=decision, captures=captures, authority=f.org.workflow_authority,
-                            remaining=tuple(f.remaining for _ in group)))
+                        return admit_batch_uncommitted(conn, f.db, org_slug='scratch', source=actor,
+                            decision=raw, captures=captures, authority=f.org.workflow_authority,
+                            remaining=tuple(f.remaining for _ in group))
+                def start() -> None:
+                    nonlocal captures
+                    captures = prepare_generic_batch(f.org, decision=decision, source=actor)
+                    created.extend(write(decision))
                 measured = _measure(mode, width, 'start-%d' % ordinal, start)
                 assert measured['status'] == 'returned', (mode, width, measured)
                 assert len(created) == len(group)
                 admitted.extend(created)
+                if len(group) in (2, 4, 8):
+                    before = tuple(f.conn.iterdump())
+                    assert write(decision) == tuple(created), 'replay changed ordered admission IDs'
+                    reordered = ns['s4bytes'](dict(action='workflow_start', workflows=group[::-1]))
+                    _refused(lambda: write(reordered), 'workflow_seq_batch_result_conflict')
+                    assert tuple(f.conn.iterdump()) == before and f.queue._queue.empty()
+                    with closing(sqlite3.connect(':memory:')) as saved:
+                        f.conn.backup(saved)
+                        _damage(f.conn, 'workflow_seq_source_memberships',
+                            'DELETE FROM workflow_seq_source_memberships WHERE run_id=?', (created[1].run_id,))
+                        damaged = tuple(f.conn.iterdump())
+                        _refused(lambda: write(decision), 'workflow_seq_start_operation_conflict')
+                        assert tuple(f.conn.iterdump()) == damaged and f.queue._queue.empty()
+                        saved.backup(f.conn)
+                    assert tuple(f.conn.iterdump()) == before
+                    print('PR2 exact, reordered and incomplete replay', mode, width, flush=True)
                 if successive:
                     f.ids, f.batch_ids = created[0], tuple(created)
-                    definition = f.conn.execute('SELECT definition_bytes,source_digest FROM workflow_seq_definitions '
-                        'WHERE identity=? AND version=?', (group[0]['definition']['identity'], group[0]['definition']['version'])).fetchone()
-                    f.compiled = compile_generic_definition(definition[0], source_digest=definition[1])
+                    f.compiled = _member_definition(f, f.ids.run_id)
                     ns['s5release'](f)
-                    ns['s5hold'](f)
+                    if not independent:
+                        ns['s5hold'](f)
             assert len(admitted) == width
             assert f.conn.execute("SELECT count(*) FROM workflow_seq_runs WHERE state IN ('running','held')").fetchone()[0] == width
             assert f.conn.execute('SELECT count(DISTINCT definition_id) FROM workflow_seq_runs').fetchone()[0] == (width if distinct else 1)
             assert f.conn.execute('PRAGMA foreign_key_check').fetchone() is None
             admitted_widths.append(width)
-            with sqlite3.connect(':memory:') as saved:
-                f.conn.backup(saved)
-                for ids in admitted:
-                    saved.backup(f.conn)
-                    others = {row['id']: dict(row) for row in f.conn.execute('SELECT * FROM workflow_seq_runs WHERE id!=?', (ids.run_id,))}
-                    prior_inbox = f.conn.execute('SELECT count(*) FROM workflow_seq_inbox WHERE run_id=?', (ids.run_id,)).fetchone()[0]
-                    definition = f.conn.execute('SELECT d.definition_bytes,d.source_digest FROM workflow_seq_runs r '
-                        'JOIN workflow_seq_definitions d ON d.id=r.definition_id WHERE r.id=?', (ids.run_id,)).fetchone()
-                    compiled = compile_generic_definition(definition[0], source_digest=definition[1])
-                    capture = f.org.workflow_authority.capture_admission()
-                    def cancel() -> None:
-                        with f.org.workflow_authority.admission_writer(capture) as conn:
-                            native_cancel_fence_uncommitted(conn, f.db, org_slug='scratch', run_id=ids.run_id,
-                                compiled=compiled, authority=f.org.workflow_authority, capture=capture,
-                                origin='founder_cancel', deadline=time.monotonic() + 5)
-                    measured = _measure(mode, width, 'cancel-' + str(admitted.index(ids)), cancel)
-                    assert measured['status'] == 'returned', measured
-                    run = ns['s4row'](f, 'workflow_seq_runs', ids.run_id)
-                    assert (run['state'], run['terminal_outcome']) == ('finished', 'cancelled'), run
-                    assert {row['id']: dict(row) for row in f.conn.execute('SELECT * FROM workflow_seq_runs WHERE id!=?', (ids.run_id,))} == others
-                    assert f.conn.execute('SELECT count(*) FROM workflow_seq_inbox WHERE run_id=?', (ids.run_id,)).fetchone()[0] == prior_inbox + 1
-            print('PR2_ADMISSION_BOUND', mode, width, 'admitted; every member cancelled independently', flush=True)
+            if independent:
+                _cancel_population(ns, f, admitted, mode + '-released', 'running')
+                continue
+            _cancel_population(ns, f, admitted, mode, 'held' if successive else 'running')
+            if not successive and width in (4, 8):
+                f.batch_ids = tuple(admitted)
+                ns['s5release'](f)
+                _cancel_population(ns, f, admitted, mode + '-released', 'running')
+                for index, ids in enumerate(admitted):
+                    f.compiled = _member_definition(f, ids.run_id)
+                    ns['s5hold'](f, index)
+                _cancel_population(ns, f, admitted, mode + '-held', 'held')
     assert admitted_widths == list(widths), (mode, admitted_widths)
+    if successive and not independent:
+        _admission_bounds(ns, mode + '-independent', widths=tuple(w for w in widths if w in (4, 8)))
     print('PASS D11 D33 cap removal', mode, admitted_widths, 'every admitted member cancels independently', flush=True)
 
 
