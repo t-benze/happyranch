@@ -7684,7 +7684,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 assert s6queue(f).count('s5-parent') == 1
         print('PASS S6a', case, 'real native/result/dependency boundaries; provider FORBIDDEN', flush=True)
 
-    def s7legacy(f):
+    def s7legacy(f, *, terminal=False):
         from runtime.workflows.sequential_definition import compile_definition
         from runtime.workflows.sequential_contracts import Limits
         limits = dict(content_returns=0, max_content_epochs=1, max_visits=1, max_events=4)
@@ -7733,6 +7733,14 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 visit_task=TaskRecord(id='s7-task', parent_task_id='s7-carrier', assigned_agent='s3_author',
                     team='engineering', task_type='subtask', brief='Retained visit'),
                 authority=f.org.workflow_authority, capture=capture)
+        if terminal:
+            from runtime.workflows.sequential_engine import cancel_fence_uncommitted
+            run = s4row(f, 'workflow_seq_runs', ids.run_id)
+            with f.org.workflow_authority.admission_writer(capture) as writer:
+                cancel_fence_uncommitted(writer, f.db, org_slug='scratch', run_id=ids.run_id,
+                    operation_key='s7-stop', expected_cas=run['cas'], compiled=compiled,
+                    authority=f.org.workflow_authority, capture=capture)
+            assert s4row(f, 'workflow_seq_runs', ids.run_id)['state'] == 'cancelled'
         return ids
 
     if pr2_run_case == 'choice':
@@ -9190,6 +9198,202 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
     from collections.abc import Iterator
     from typing import Any
 
+    def s7start_reserves(terminal):
+        """Measure the writer ledgers around one fresh batch and its replay."""
+        from runtime.orchestrator.workflow_continuation import _start_capture
+        from runtime.workflows import sequential_task_history as scoped, sequential_history as history
+        from runtime.workflows._read_exhaustion import ReadExhaustion
+
+        def counters(m):
+            return m.consumed, m.traversed, m.accepted_rows, m.sql_steps
+
+        def size(values):
+            return sum(len(v.encode()) for v in values if isinstance(v, str))
+
+        with s5fixture() as f:
+            if not pr2_classic:
+                s7legacy(f, terminal=terminal)
+            with s5reopen(f) as opened:
+                read_sequential_history(opened, expected_org_slug='scratch')
+            f.db.insert_task(TaskRecord(id='TASK-' + str(998), assigned_agent='s3_manager', team='engineering',
+                task_type='task', status='in_progress', brief='Allocator boundary'))
+            s6sid(f, 'later-会-longer-source')
+            f.source = f.db.get_task(f.source.id)
+            commands = [deepcopy(f.command) for _ in range(2)]
+            commands[0]['operation_key'] = 'next-one'
+            commands[0]['role_overrides'][0]['principal'] = 's3_alt'
+            f.decision = s4bytes(dict(action='workflow_start', workflows=commands))
+            f.actor = RetryClaim.from_task(f.source)
+            f.captures = prepare_generic_batch(f.org, decision=f.decision, source=f.actor)
+            fields = ('id','source_task_id','source_principal','source_session_id','carrier_task_id','active_visit_id')
+            visit_fields = ('id','task_id','principal','session_id')
+            expected = {}
+            for ids in f.batch_ids:
+                r = s4row(f, 'workflow_seq_runs', ids.run_id)
+                v = s4row(f, 'workflow_seq_visits', ids.visit_id)
+                expected[ids.run_id] = (tuple(r[k] for k in fields), tuple(v[k] for k in visit_fields))
+            for index, cmd in enumerate(commands):
+                run = 'seq-run-' + hashlib.sha256(s4bytes(['scratch', 's3_manager', f.source.id, cmd['operation_key']])).hexdigest()
+                visit = 'seq-visit-' + hashlib.sha256(s4bytes([run, '1'])).hexdigest()
+                expected[run] = ((run, f.source.id, 's3_manager', f.source.current_session_id,
+                    'TASK-' + str(999 + 2*index), visit), (visit, 'TASK-' + str(1000 + 2*index),
+                    ('s3_alt','s3_author')[index], None))
+            prices = sorted(16*1048576 + 128*(size(r[:-1])+size(v)) for r,v in expected.values())
+            assert prices[-2] < prices[-1] < 64*1048576 < sum(prices)
+            select, acquire = scoped.read_write_history, scoped.read_cancellation_headroom
+            reserve = history._reserve_generic_cancellation
+            reads, scans, charges = [], [], []
+            # Independent projected lengths include the visit join and the
+            # scalar-only org and state. A selected visit has a nullable SID.
+            def scan_price(items):
+                return sum(512*2 + 128*16 + 3*(size(r)+len('scratchrunning')+len(r[0])+size(v))
+                    for r, v in items)
+            prior_cost = scan_price(expected[ids.run_id] for ids in f.batch_ids)
+            resulting_cost = scan_price(expected.values())
+            short = None
+
+            def selected(conn, **kw):
+                value = select(conn, **kw)
+                assert not value.run_owned and value.history.layout.pending == (not pr2_classic)
+                assert value.budget.deadline == kw['deadline'] and value.budget.consumed > 0
+                reads.append(value)
+                return value
+
+            def scan(conn, *, budget, **kw):
+                replay = reads[-1].budget
+                assert budget.deadline == replay.deadline and budget.consumed > 0
+                outer = budget is not replay
+                if outer:
+                    assert history._sql_budgets.get()[-1][1] is budget
+                cost = prior_cost if outer else resulting_cost
+                if pr2_classic:
+                    # Controlled prior work. Neither the outer nor resulting
+                    # ledger has room for a free scan, reset or summed reserve.
+                    if outer:
+                        replay.reserve(36*1048576 - replay.consumed)
+                    deficit = int(short == ('outer' if outer else 'result'))
+                    budget.reserve(budget.remaining_bytes - cost - prices[-1] + deficit)
+                before = counters(budget)
+                data = acquire(conn, budget=budget, **kw)
+                runs, visits = data['workflow_seq_runs'], data['workflow_seq_visits']
+                assert all(len(row)==9 for row in runs) and all(len(row)==7 for row in visits)
+                assert cost == sum(512 + 128*len(row) + 3*size(row.values()) for row in runs+visits)
+                work = 2 + 13*len(runs) + 10*len(visits)
+                delta = tuple(a-b for a,b in zip(counters(budget), before))
+                assert delta[:3] == (cost, work, len(runs)+len(visits)) and delta[3]%1000 == 0, delta
+                scans.append((budget, outer, counters(budget)))
+                return data
+
+            def charge(data, budget, **kw):
+                meter, outer, opening = scans[-1]
+                assert meter is budget and opening == counters(budget)
+                assert kw['layout'] == reads[-1].history.layout
+                runs, visits = data['workflow_seq_runs'], data['workflow_seq_visits']
+                by_id = {v['id']:tuple(v[k] for k in visit_fields) for v in visits}
+                assert len(runs) == len(visits) == len(by_id) == len(expected)
+                assert {r['id']:(tuple(r[k] for k in fields),by_id[r['active_visit_id']]) for r in runs} == expected
+                charges.append(outer)
+                try:
+                    reserve(data, budget, **kw)
+                except ValueError as exc:
+                    cause = exc.__cause__
+                    assert isinstance(cause, ReadExhaustion) and cause.dimension == 'bytes' and cause.allowance is budget
+                    if pr2_classic:
+                        assert short == ('outer' if outer else 'result')
+                        assert prices[-2] <= cause.remaining == prices[-1]-1 and cause.requested == prices[-1]
+                    else:
+                        assert prices[-1] <= 64*1048576-opening[0] < sum(prices)
+                    raise
+                assert pr2_classic and budget.remaining_bytes == 0, ('incorrect reservation', prices, budget.remaining_bytes)
+                assert tuple(a-b for a,b in zip(counters(budget), opening)) == (prices[-1],4097,32,65536)
+
+            def preflight():
+                token = _start_capture.set((f.captures, 0))
+                try:
+                    with f.org.workflow_authority.admission_writer(f.captures[0].authority):
+                        f.db._workflow_continuation.preflight_start_uncommitted(f.source.id)
+                finally:
+                    _start_capture.reset(token)
+
+            def inventory():
+                with s5reopen(f) as opened:
+                    assert opened.execute('PRAGMA foreign_key_check').fetchone() is None
+                    return tuple(opened.iterdump()), tuple(s6queue(f)), dict(f.db._v2_live_attempt_owners)
+
+            with patch.object(scoped, 'read_write_history', selected), patch.object(
+                    scoped, 'read_cancellation_headroom', scan), patch.object(history, '_reserve_generic_cancellation', charge):
+                for phase in ('preflight', 'allocation'):
+                    if phase == 'allocation':
+                        result = f.conn.execute('INSERT INTO task_results(task_id,agent,session_id,status,decision_json,created_at) '
+                            'VALUES (?,?,?,?,?,?)', (f.source.id, f.source.assigned_agent, f.source.current_session_id,
+                            'completed', f.decision.decode(), f.source.created_at.isoformat())).lastrowid
+                        f.conn.commit()
+                        f.actor = RetryClaim.from_task(f.source, result_row_id=result)
+                    before = inventory()
+                    attempt = preflight if phase == 'preflight' else f.batch
+                    def one_short(target, flags):
+                        nonlocal short
+                        charges.clear()
+                        short = target
+                        try:
+                            attempt()
+                        except ValueError as exc:
+                            assert str(exc) == 'workflow_seq_read_bytes_exhausted', exc
+                        else:
+                            raise AssertionError((phase, target, 'short reserve accepted'))
+                        finally:
+                            short = None
+                        assert charges == flags and before == inventory(), (phase, target, charges)
+                    if pr2_classic:
+                        one_short('outer', [True])
+                        if phase == 'allocation':
+                            one_short('result', [True,False])
+                    charges.clear()
+                    try:
+                        ids = attempt()
+                    except ValueError as exc:
+                        assert not pr2_classic and str(exc) == 'workflow_seq_read_bytes_exhausted', (phase, exc)
+                        assert inventory() == before and charges == [True]
+                    else:
+                        assert pr2_classic
+                        if phase == 'preflight':
+                            assert inventory() == before and charges == [True]
+                        else:
+                            assert charges == [True, False, False] and not s6queue(f)
+                            before = inventory()
+                            one_short('result', [False])
+                            charges.clear()
+                            assert f.batch() == ids and inventory() == before
+                            assert charges == [False,False]
+                    print('PASS S7a', phase, 'classic', pr2_classic, 'terminal @1', terminal,
+                        'outer flags', charges, 'prices', prices, flush=True)
+
+            if pr2_classic:
+                # Full writer uses the acquired rows and cumulative C. Calibrate
+                # its non-reserve cost on identical data, keeping schema and
+                # legacy ownership on their original separate meters.
+                for shortfall in (None, 1, 0):
+                    deadline = time.monotonic() + 5
+                    meters = tuple(history._ReadBudget(deadline=deadline, sql_limit=limit)
+                        for limit in (2000000, 2000000, 2000000, 32000000))
+                    data = meters[2]
+                    if shortfall is not None:
+                        data.reserve(data.remaining_bytes - replay_cost - prices[-1] + shortfall)
+                    try:
+                        with s5reopen(f) as reader:
+                            read_sequential_history(reader, expected_org_slug='scratch', deadline=deadline,
+                                settle_records=False, reserve_cancellation=shortfall is not None, _budgets=meters)
+                    except ValueError as exc:
+                        cause = exc.__cause__
+                        assert shortfall == 1 and isinstance(cause, ReadExhaustion) and cause.allowance is data
+                        assert cause.dimension == 'bytes' and cause.remaining == prices[-1]-1
+                    else:
+                        if shortfall is None:
+                            replay_cost = data.consumed
+                        else:
+                            assert shortfall == 0 and data.remaining_bytes == 0
+                print('PASS S7a full writer replay bytes', replay_cost, 'plus maximum', prices[-1], flush=True)
+
     @contextmanager
     def exhaust_classic_headroom(meters: list) -> Iterator[None]:
         """Consume the real validation ledger after its authenticated scalar scan."""
@@ -9204,7 +9408,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
         with patch.object(history, 'read_cancellation_headroom', bounded):
             yield
 
-    async def start2_public(case, *, b_first=True, scope_case=None, capacity_width=8):
+    async def start2_public(case, *, b_first=True, scope_case=None, capacity_width=8, retained=None, race_first=None):
         import httpx
         from runtime.daemon.app import create_app
         from runtime.daemon.state import DaemonState
@@ -9488,6 +9692,16 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                         if case=='capacity':
                             fitting = capacity_width
                             value['workflows']=[dict(value['workflows'][0],operation_key='capacity-'+str(i)) for i in range(fitting)]
+                            if retained is not None:
+                                s7legacy(f, terminal=retained)
+                                with s5reopen(f) as opened:
+                                    read_sequential_history(opened, expected_org_slug='scratch')
+                                before = inventory()
+                                response, _ = await post(value, code=409)
+                                assert 'workflow_seq_read_bytes_exhausted' in response.text and inventory() == before
+                                fitting = 3
+                                value['workflows'].pop()
+                                print('PASS pending engine1 terminal', retained, 'four HTTP409 before allocation', flush=True)
                             if pr2_classic:
                                 before, traced, exhausted_meters = inventory(), [], []
                                 with f.db.observe_trace(traced.append), exhaust_classic_headroom(exhausted_meters):
@@ -9511,6 +9725,72 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                             await post(value,code=409)
                             assert inventory()==before,'B24 terminal ancestor admitted'
                             f.db.update_task(ancestor.id,status='in_progress')
+                        if race_first is not None:
+                            from contextlib import asynccontextmanager
+                            current = f.source
+                            other = TaskRecord(id='related-source', parent_task_id='s5-parent', assigned_agent='s3_manager',
+                                team='engineering', task_type='task', status='in_progress', current_session_id='related-sid',
+                                brief='Related two-member source')
+                            f.db.insert_task(other)
+                            f.source = other
+                            await sid('related-sid')
+                            f.source = current
+                            order = [current.id, other.id] if race_first else [other.id, current.id]
+                            original = f.db._workflow_continuation.callback_admission
+                            ready, entered = asyncio.Event(), asyncio.Event()
+                            arrivals, commits = set(), []
+                            @asynccontextmanager
+                            async def together(task_id, decision, **kw):
+                                async with original(task_id, decision, **kw):
+                                    arrivals.add(task_id)
+                                    if len(arrivals) == 2:
+                                        ready.set()
+                                    await asyncio.wait_for(ready.wait(), 5)
+                                    if task_id != order[0]:
+                                        await asyncio.wait_for(entered.wait(), 5)
+                                    yield
+                            admit = f.db.admit_task_completion_callback
+                            def traced(**kw):
+                                # Both contenders are ready before writer entry. The
+                                # synchronous owner must never wait for its peer.
+                                statements = []
+                                def record(sql):
+                                    if sql in ('BEGIN IMMEDIATE', 'COMMIT'):
+                                        statements.append(sql)
+                                    elif sql.startswith('INSERT INTO workflow_seq_runs'):
+                                        statements.append('run')
+                                    if sql == 'BEGIN IMMEDIATE':
+                                        entered.set()
+                                with f.db.observe_trace(record) as observation:
+                                    answer = admit(**kw)
+                                assert not observation.failed
+                                insert = statements.index('run')
+                                assert 'BEGIN IMMEDIATE' in statements[:insert] and 'COMMIT' in statements[insert+1:]
+                                commits.append(kw['task_id'])
+                                with s5reopen(f) as reader:
+                                    groups = list(reader.execute('SELECT source_task_id,source_result_id,count(*) '
+                                        'FROM workflow_seq_runs GROUP BY source_result_id ORDER BY source_result_id'))
+                                    assert [row[0] for row in groups] == commits
+                                    assert all(type(row[1]) is int and row[2] == 2 for row in groups)
+                                    assert reader.execute('SELECT count(*) FROM workflow_seq_consumption_receipts').fetchone()[0] == len(commits)
+                                    assert reader.execute('PRAGMA foreign_key_check').fetchone() is None
+                                return answer
+                            with patch.object(f.db._workflow_continuation, 'callback_admission', together), patch.object(
+                                    f.db, 'admit_task_completion_callback', traced):
+                                _, sibling = await asyncio.gather(post(value), client.post(
+                                    '/api/v1/orgs/scratch/tasks/related-source/completion',
+                                    headers=dict(cli, authorization='Bearer synthetic-public'),
+                                    json=dict(session_id='related-sid', agent='s3_manager', status='completed',
+                                        confidence=80, output_summary='Related batch', decision=value)))
+                            assert sibling.status_code == 200 and commits == order, (sibling.text, commits)
+                            assert not s6queue(f) and f.db.get_task(current.id).orchestration_step_count == 9000
+                            with s5reopen(f) as reader:
+                                read_sequential_history(reader, expected_org_slug='scratch')
+                                assert reader.execute('SELECT count(*) FROM task_results').fetchone()[0] == 2
+                                assert reader.execute('SELECT count(DISTINCT carrier_task_id) FROM workflow_seq_runs').fetchone()[0] == 4
+                                assert reader.execute('SELECT count(DISTINCT task_id) FROM workflow_seq_visits').fetchone()[0] == 4
+                            print('PASS Start2 related_sources 2+2 complete groups, current first', race_first, flush=True)
+                            return
                         await post(value)
                         row,report=consume()
                         if case=='accounting':
@@ -10097,9 +10377,15 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
             print('PASS Start2 recovery_input_retired real Coding v3 exhausted correction/refusal/cancel/source done',flush=True)
             return
         if case in START2_PUBLIC_CASES:
+            if case == 'related_sources':
+                for current_first in (True, False):
+                    await start2_public(case, race_first=current_first)
             await start2_public(case)
             if case == 'capacity':
                 await start2_public(case, capacity_width=4)
+                if not pr2_classic:
+                    for terminal in (False, True):
+                        await start2_public(case, capacity_width=4, retained=terminal)
             if case.startswith('recovery_'):
                 await start2_public(case,b_first=False)
             return
@@ -10629,7 +10915,8 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                             # D33 cap removal: source instructions state the real limits.
                             assert 'no run-count admission limit' in text
                             assert 'Classic and eligible pending layouts' in text and 'Each cancellation must fit independently' in text
-                            assert 'Pending compatibility mode' in text and 'journal' in text
+                            assert 'Pending compatibility mode' in text and 'still sums reservations' in text
+                            assert 'native-journal bounds' in text
                             assert 'atomic' in text and '1–8' in text
                             assert 'three unfinished' not in text
                             assert 'role_overrides' in text
@@ -12798,6 +13085,9 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                         assert s5snap(f) == before, '@1 refusal changed native/workflow rows'
                 print('PASS S7a start_legacy original replay and duplicate/source/result/principal/SID refusals', flush=True)
             if case == 'start_preflight':
+                s7start_reserves(False)
+                if not pr2_classic:
+                    s7start_reserves(True)
                 from runtime.orchestrator.workflow_continuation import _start_capture
                 from runtime.workflows import sequential_history as owner
                 for defect in ('valid', 'unrelated', 'affected_hash', 'affected_pin', 'capacity', 'other_source'):
@@ -13166,6 +13456,19 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                                 else:
                                     assert axis is None and ledger.remaining_bytes == 0 and ledger.traversed == limit.traversal_limit
                                     assert ledger.accepted_rows == _CALL_ROW_LIMIT and ledger.sql_steps == limit.sql_limit
+                            # Isolate eligibility from ordering and the byte
+                            # oracle above. A held member has no active visit.
+                            for label, members, width in (
+                                    ('held', [runs[1], runs[2], runs[6]], 5+8192),
+                                    ('cancelling', [runs[6], dict(runs[4], progress='cancelling')], 10+3*4096),
+                                    ('tied', [runs[7], runs[0]], 10),
+                                    ('finished', [runs[6]], 0), ('empty', [], 0)):
+                                ledger = _ReadBudget()
+                                _reserve_generic_cancellation(dict(rows, workflow_seq_runs=members),
+                                    ledger, layout=selected.history.layout)
+                                assert ledger.consumed == (16*1048576 + 128*width if width else 0), label
+                                assert (ledger.traversed, ledger.accepted_rows, ledger.sql_steps) == (
+                                    (4097, 32, 65536) if width else (0, 0, 0)), label
                             print('PASS classic independent cancellation exact limits and exhaustion', flush=True)
                         # Raw fallback still sums every unfinished reservation.
                         for count, consumed, long_identity, refuses in (

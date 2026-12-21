@@ -6428,8 +6428,15 @@ real direct @1/@2 admission/replay and the real continuation preflight method:
 persisted graph, different-source corruption isolation, affected earlier
 hash/pin refusal with allocation rollback, original key/body/INTEGER
 result/principal/SID and one-run-per-source refusals. Both layouts check eight prospective members. Classic reads
-all unfinished identities. Eligible layouts exclude other sources. The
-existing `task_unrelated` case now expects scoped admission success while
+all unfinished identities. The two-existing, two-proposed case prices the
+scan and largest classic delta as task numbers grow from three digits to four,
+including exact fit and one byte short at preflight, allocation, resulting
+validation and replay. Pending fallback keeps the sum with active or terminal
+engine-1 history. Default `--start2=capacity` checks the same fallback at the
+HTTP boundary with four refused and three accepted. Eligible layouts exclude
+other sources. `--start2=related_sources` checks two concurrent two-member
+batches in each writer order and reads the committed groups independently.
+The existing `task_unrelated` case now expects scoped admission success while
 the complete default/full views still refuse the same damage (group 4 adds cancel
 success). Original S5
 `batch_all_or_none`, assignment `independence`, Start2 `admission`/`capacity`,

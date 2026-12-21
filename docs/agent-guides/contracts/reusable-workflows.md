@@ -922,10 +922,11 @@ them. No proof is reconstructed after loss of the original observation.
 
 THR-404 Group A supplies that actual source ID to the existing scoped write
 validator in a separate transaction after the matching-result proofs commit.
-Validation replays every
-same-source run and the entire wait set, including earlier SIDs/batches and
-original consumption receipts, then reserves all-unfinished scalar cancellation
-headroom H on the resulting reader's original ledger and absolute deadline.
+Classic and pending fallback validation replay every same-source run and the
+entire wait set, including earlier SIDs/batches and original consumption
+receipts. The resulting reader charges the scalar scan and H (classic maximum
+or pending fallback sum) against its original ledger and absolute deadline.
+Eligible pending source publication requires no future reserve.
 Affected sibling/receipt damage or capacity exhaustion refuses publication and
 rolls back that transaction, retaining the committed proofs. Disconnected run
 payload damage does not veto this settlement. Positive/negative proof semantics,
@@ -1214,8 +1215,11 @@ The native digest, INTEGER result/task/principal/SID/status and original positiv
 terminal/outer proofs remain mandatory. Start grammar/limits are unchanged.
 Admission now runs full selected source/run history and the selected definition
 identity's complete settings/receipt chain on its resulting uncommitted state.
-Continuation preflight and batch preallocation use all-unfinished scalar H plus
-their hypothetical members, once on each original charged ledger. Original
+On classic and pending fallback, continuation preflight and batch preallocation
+each retain their own prior charges, pay for the scalar scan and include all
+proposed members in H. Affected replay uses a separate meter on the caller's
+deadline. Each resulting admission and replay validation charges affected
+history, scan and H together on its own reader. Original
 key/body/INTEGER result/task/principal/SID replay, one-run-per-source @1 and
 batch uniqueness, assignment/authority, rollback, budgets and deadlines remain.
 THR-404 group 3 scopes initiator dependency observation and delivery/consumption
