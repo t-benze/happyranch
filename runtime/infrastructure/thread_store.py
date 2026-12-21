@@ -33,11 +33,13 @@ class ThreadStore:
         summary: str,
         rendered_transcript: str,
         messages: list | None = None,
+        discussion_cards: dict[int, dict] | None = None,
         guest_labels: dict[str, str] | None = None,
     ) -> Path:
         snapshot = current_snapshot(self._root.parent)
         subject, summary = mask(subject, snapshot), mask(summary, snapshot)
-        transcript_parts = (_transcript_parts(messages, guest_labels=guest_labels, snapshot=snapshot)
+        transcript_parts = (_transcript_parts(messages, guest_labels=guest_labels, snapshot=snapshot,
+                                              discussion_cards=discussion_cards)
                             if messages is not None else [(mask(rendered_transcript, snapshot), False)])
         frontmatter = {
             "thread_id": thread_id,
@@ -75,7 +77,8 @@ def _inline_code(text: str) -> str:
 
 
 def _transcript_parts(messages: list, *, guest_labels: dict[str, str] | None,
-                      snapshot: Snapshot | None) -> list[tuple[str, bool]]:
+                      snapshot: Snapshot | None,
+                      discussion_cards: dict[int, dict] | None = None) -> list[tuple[str, bool]]:
     parts: list[tuple[str, bool]] = [("# Transcript\n", False)]
 
     def prose(text: str) -> str:
@@ -91,6 +94,15 @@ def _transcript_parts(messages: list, *, guest_labels: dict[str, str] | None,
         parts.extend([("\n## Message ", False), (str(m.seq), True), (" — ", False),
                       (speaker, not guest), (" · ", False), (ts, True), ("\n", False)])
         if kind_name == "message":
+            if discussion_cards and (card := discussion_cards.get(m.id)):
+                for role in ("selected", "root"):
+                    ref = card[role]
+                    if role == "selected" and ref["task_id"] == card["root"]["task_id"]:
+                        continue
+                    parts.extend([(f"- {role}: [", False), (ref["task_id"], True),
+                                  ("](", False), (ref["href"], True), (") · ", False),
+                                  (ref["status"], True), ("\n", False)])
+                parts.append(("\n", False))
             parts.append((prose(m.body_markdown or ""), False))
             attachments = getattr(m, "attachments", []) or []
             if attachments:

@@ -6039,6 +6039,9 @@ and `archived`. Manual links carry current `delivery` and any withholding
 `reason`. The native dispatch and origin fields keep their existing meanings.
 Thread tasks include [manual metadata](features-and-invariants.md#founder-task-discussions-thr-441).
 Thread detail and paged messages expose `discussion_card` on the exact Founder MESSAGE.
+Plain `threads show` and archive Markdown include the frozen selected and root
+IDs, statuses and links at that sequence, even without authored text. A shared
+ID appears once as the root. Neither reader copies card headings or summaries.
 Page through its receipt sequence when needed. Delayed SYSTEM messages keep
 `system_payload.kind_tag=task_discussion_result`, `root_id` and `status` with
 a separate message-level `root_href`.

@@ -133,6 +133,8 @@ New cards freeze only selected and root IDs, status and task links, plus
 structural delivery metadata. Labels equal IDs. Inline summary and outcome
 label are null. No heading, report, note or fallback prose enters the card,
 its preview, transcript or prompt. Historical cards keep their frozen fields.
+Archive Markdown uses the frozen references for each Founder message ID in
+that thread. It never rebuilds a card from current task data.
 The runner may compact a card to task references or omit it to fit the budget.
 
 The compatible `question` string may be empty. Whitespace alone gives the
