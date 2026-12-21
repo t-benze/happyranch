@@ -2237,7 +2237,7 @@ function ThreadDetailTranscript({ messages, loading, slug, threadId, nowMs, repl
           if (variant === 'founder') {
             // Founder turn (mockup .mine): right-aligned, no avatar, receipt
             // pills right-aligned under the bubble. A THR-441 task discussion
-            // question carries its frozen card (the exact step it was asked from).
+            // message carries its frozen card even without authored text.
             return (
               <div key={key} className="mt-4.5 min-w-0">
                 {bubble}
@@ -2443,7 +2443,7 @@ function isTaskStatus(value: string): value is TaskStatus {
 }
 
 /**
- * THR-441 frozen discussion card under the Founder question: the selected
+ * THR-441 frozen discussion card on the Founder message: the selected
  * step (opens that exact task), the top-level task and the outcome shared at
  * send time. Card text is display-only and never routes mentions.
  */
@@ -2474,14 +2474,17 @@ function DiscussionCardView({ card }: { card: DiscussionCard }): JSX.Element {
         {line(t('threads.page.discussion.step'), card.selected)}
         {!sameTask && line(t('threads.page.discussion.root'), card.root)}
         {card.outcome.kind === 'inline' ? (
-          <div className="min-w-0">
-            <span className="text-text-muted text-caption">{t('threads.page.discussion.outcome')}</span>
-            {card.outcome.summary !== null ? (
-              <p className="text-text-primary max-h-40 overflow-y-auto break-words whitespace-pre-wrap">{card.outcome.summary}</p>
-            ) : (
-              <p className="text-text-muted">{t('threads.page.discussion.summaryUnavailable')}</p>
-            )}
-          </div>
+          // Historical cards alone have a summary or an explicit unavailable label.
+          (card.outcome.summary !== null || card.outcome.label !== null) && (
+            <div className="min-w-0">
+              <span className="text-text-muted text-caption">{t('threads.page.discussion.outcome')}</span>
+              {card.outcome.summary !== null ? (
+                <p className="text-text-primary max-h-40 overflow-y-auto break-words whitespace-pre-wrap">{card.outcome.summary}</p>
+              ) : (
+                <p className="text-text-muted">{t('threads.page.discussion.summaryUnavailable')}</p>
+              )}
+            </div>
+          )
         ) : (
           <p className="text-text-secondary text-caption">{t('threads.page.discussion.delayed')}</p>
         )}

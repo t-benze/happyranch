@@ -116,34 +116,29 @@ auto-removal behavior.
 ## Manual task discussions (THR-441)
 
 A manual discussion belongs to one structural root. Several roots may share a
-thread. The insert-only record in `task_thread_links` binds the Founder question,
+thread. The insert-only record in `task_thread_links` binds the Founder MESSAGE,
 selected task, audience and request receipt. It leaves dispatch and revisit
 history alone and grants no membership or execution rights. Existing threads
 receive no links during migration.
 
-The [Founder API](../web-and-cli.md#task-discussion-api-thr-441) previews the
-whole tree, destination and exact content before confirmation. New and existing
+The [Founder API](../web-and-cli.md#task-discussion-api-thr-441) checks the
+whole tree, destination and content before explicit submission. New and existing
 destinations use one writer under the teams and DB locks. Only a new thread
-receives initial members. The ordinary Founder arrival handles the exact
-question, turn and REPLY obligations. The link and audits commit with that
+receives initial members. The ordinary Founder arrival handles the optional
+message, turn and REPLY obligations. The link and audits commit with that
 arrival. Thread audits keep the thread ID and `task_discussion_linked` uses
 the real root task ID. Queue publication and thread events follow commit.
 
-The frozen card includes the selected and root IDs, links, statuses and
-screened first nonblank headings. An unsafe, empty or over-160-character
-heading falls back to its ID. Preview and confirmation check the latest
-completion report for the completed root and its assigned agent. The session
-must match when recorded. The terminal note must match the report's
-`output_summary` or the final `done` decision summary. Without a recorded
-task session, only an exact match to `output_summary` qualifies. Only the
-report's `output_summary` can appear on the card, with exact whitespace.
+New cards freeze only selected and root IDs, status and task links, plus
+structural delivery metadata. Labels equal IDs. Inline summary and outcome
+label are null. No heading, report, note or fallback prose enters the card,
+its preview, transcript or prompt. Historical cards keep their frozen fields.
+The runner may compact a card to task references or omit it to fit the budget.
 
-Both headings and summaries undergo org-secret and reserved-header screening.
-Path separators, diagnostic or log markers and fenced blocks also prevent
-sharing. Missing, unverified or screened summaries and failure notes yield
-“Summary not available” with status and link. Only the question enters
-mention routing. The full card remains on the message even if the prompt
-has room for only the IDs, statuses and links or just the question.
+The compatible `question` string may be empty. Whitespace alone gives the
+same bodyless Founder MESSAGE. Otherwise the exact authored text supplies
+mentions. A card never addresses anyone. Without mentions the usual delivery
+to eligible readers applies. The message anchors the receipt in all cases.
 The link grants no dispatch, retry, resolution or additional reader rights.
 
 A link requires an open internal thread with no invited, joined or unresolved
@@ -153,17 +148,17 @@ such reader. A retained participant with an archived definition, committed
 termination cleanup and a later termination audit appears as inactive. Any
 other unresolved participant blocks the link. Preview and confirmation bind
 these classifications to the digest. Only eligible readers can be mentioned,
-receive question obligations or wake. The link records the full roster and
+receive reply obligations or wake. The link records the full roster and
 any inactive IDs in its audience snapshot without changing membership.
 
 Once any link exists, a full-history guest invite returns HTTP 409
 `task_thread_history_refused`. Choose **From now**
 to start after the current tail. A replacement code keeps the original floor
-and is refused with the same code if it would include any linked question or
+and is refused with the same code if it would include any linked message or
 delayed result. Internal agents may still join or leave and see history under
 the usual rules.
 
-The question contains the outcome for a finished root (`inline`). A live root
+The card includes the status and link for a finished root (`inline`). A live root
 starts `pending` and can settle once to `posted` or `withheld`. A from-now
 invitation or an internal participant addition or removal permanently withholds
 pending results in the same transaction (`audience_changed`). Retirement cleanup

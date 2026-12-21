@@ -67,7 +67,7 @@ export function DiscussionRecovery({ scope, records, onEdit, latest }: Props): J
               thread: <Link className="whitespace-nowrap underline" to={threadRoutes.detail(d.threadId)}>{d.threadId}</Link>,
             })}
           </p>
-          <QuestionText text={d.question} />
+          <MessageText text={d.question} />
           <Button type="button" size="sm" variant="ghost" className="self-start" onClick={() => dismissDeliveredDiscussion(d.id)}>
             {t('common.dismiss')}
           </Button>
@@ -80,7 +80,8 @@ export function DiscussionRecovery({ scope, records, onEdit, latest }: Props): J
   );
 }
 
-function QuestionText({ text }: { text: string }): JSX.Element {
+function MessageText({ text }: { text: string }): JSX.Element | null {
+  if (!text.trim()) return null;
   return <p className="text-text-primary bg-surface-sunken rounded-sm p-2 break-words whitespace-pre-wrap">{text}</p>;
 }
 
@@ -146,7 +147,7 @@ function RecoveryItem({ record, onEdit, latest }: {
         ) : (
           <p className="text-text-secondary break-words">{t('tasks.discuss.recovery.destinationUnknown')}</p>
         )}
-        <QuestionText text={record.form.question} />
+        <MessageText text={record.form.question} />
         <div className="flex flex-wrap gap-2">
           {editable && onEdit && (
             <Button type="button" size="sm" variant="outline" onClick={() => onEdit(record)}>
@@ -158,16 +159,18 @@ function RecoveryItem({ record, onEdit, latest }: {
               {t('tasks.discuss.uncertain.check')}
             </Button>
           )}
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            onClick={() => {
-              void navigator.clipboard?.writeText(record.form.question).then(() => { if (aliveRef.current) setCopied(true); }, () => undefined);
-            }}
-          >
-            {copied ? t('tasks.discuss.recovery.copied') : t('tasks.discuss.recovery.copy')}
-          </Button>
+          {record.form.question.trim() && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                void navigator.clipboard?.writeText(record.form.question).then(() => { if (aliveRef.current) setCopied(true); }, () => undefined);
+              }}
+            >
+              {copied ? t('tasks.discuss.recovery.copied') : t('tasks.discuss.recovery.copy')}
+            </Button>
+          )}
           <Button type="button" size="sm" variant="ghost" onClick={discard}>{t('tasks.discuss.recovery.discard')}</Button>
         </div>
       </div>
@@ -181,7 +184,7 @@ function RecoveryItem({ record, onEdit, latest }: {
       {state === 'uncertain' && time && (
         <p className="text-text-secondary text-xs">{t('tasks.discuss.uncertain.until', { time })}</p>
       )}
-      <QuestionText text={record.form.question} />
+      <MessageText text={record.form.question} />
       <Button type="button" size="sm" variant="outline" className="self-start" onClick={() => check(false)} loading={state === 'checking'} disabled={state === 'checking'}>
         {state === 'checking' ? t('tasks.discuss.uncertain.checking') : t('tasks.discuss.uncertain.check')}
       </Button>

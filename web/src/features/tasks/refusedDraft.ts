@@ -1,11 +1,11 @@
 /**
- * THR-441 ui-gaps finding 1: a refused, unsent discussion question survives a
+ * THR-441 ui-gaps finding 1: a refused, unsent discussion message survives a
  * reload of THIS tab.
  *
  * At most one draft per (target, org, selected step) lives in
  * `window.sessionStorage`, so it is never shared with another tab (a
  * duplicated tab gets its own copy). It holds only the active destination's
- * reviewed fields — never a preview digest, request key or command — and is
+ * draft fields — never a preview digest, request key or command — and is
  * not a send: restoring it still needs a fresh preview and an explicit click.
  * There are no locks, listeners or cross-tab coordination. Every operation is
  * synchronous and best-effort: a refused or unavailable storage simply keeps
@@ -34,7 +34,7 @@ function storage(): Storage | null {
   }
 }
 
-/** Only the fields the Founder reviewed for the active destination. */
+/** Only the fields for the active destination. */
 function fromForm(form: DiscussionFormDraft): RefusedDraft | null {
   if (!form.question.trim()) return null;
   if (form.mode === 'new') return { mode: 'new', subject: form.subject, agents: form.agents, question: form.question };
@@ -79,11 +79,12 @@ export function readRefusedDraft(scope: DiscussionScope): RefusedDraft | null {
  */
 export function saveRefusedDraft(scope: DiscussionScope, form: DiscussionFormDraft): boolean {
   const draft = fromForm(form);
+  // A blank refusal has no text to save and must leave another draft intact.
+  if (!draft) return true;
   const store = storage();
-  if (!store) return draft === null;
+  if (!store) return false;
   try {
-    if (draft) store.setItem(keyFor(scope), JSON.stringify(draft));
-    else store.removeItem(keyFor(scope));
+    store.setItem(keyFor(scope), JSON.stringify(draft));
     return true;
   } catch {
     removeRefusedDraft(scope);

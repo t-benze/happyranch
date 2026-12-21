@@ -32,9 +32,8 @@ from runtime.orchestrator.active_authority_policy import (
 )
 from runtime.orchestrator.org_config import OrgConfig, resolve_org_setting_threads
 from runtime.orchestrator.prompt_loader import AgentParseError, list_agents, load_terminated_agent
-from runtime.org_secrets.content import REFUSAL_CODE, refuse, snapshot_for
+from runtime.org_secrets.content import refuse, snapshot_for
 from runtime.org_secrets.matching import Snapshot
-from runtime.org_secrets.names import SecretError
 
 if TYPE_CHECKING:
     from runtime.daemon.org_state import OrgState
@@ -46,15 +45,6 @@ _CLOCK_LOCK = threading.Lock()
 _clock_offset = time.time() - monotonic()
 _KEY = r"^[0-9]{10}\.[A-Za-z0-9_-]{16,96}$"
 _TERMINAL = {"completed", "failed", "cancelled", "superseded"}
-# Reject path separators and diagnostic markers even in an otherwise genuine
-# report. Never redact a substring and present the remainder as the original.
-_UNSHAREABLE = re.compile(
-    r"[/\\]|\b(?:stdout|stderr|terminal_error|traceback|stack trace|agent session failed)\b"
-    r"|^[ \t]*(?:\d{4}-\d\d-\d\d[ T]\d\d:\d\d|\d\d:\d\d:\d\d"
-    r"|\[?(?:DEBUG|INFO|WARN(?:ING)?|ERROR|CRITICAL|FATAL)\b[:\]\s])"
-    r"|\.log\b|\x60{3}",
-    re.IGNORECASE | re.MULTILINE,
-)
 
 
 def _preview_time() -> float:
@@ -85,13 +75,18 @@ class DiscussionDraft(BaseModel):
 
     @model_validator(mode="after")
     def valid_draft(self) -> Self:
-        if not self.question.strip() or (self.new is None) == (self.existing is None):
-            raise ValueError("question_and_one_destination_required")
+        if (self.new is None) == (self.existing is None):
+            raise ValueError("one_destination_required")
         if self.new:
             ids = self.new.agent_ids
             if not self.new.subject.strip() or len(ids) != len(set(ids)) or any(not i.strip() for i in ids):
                 raise ValueError("invalid_destination")
         return self
+
+    @property
+    def message(self) -> str:
+        # Bind the exact wire string in both digests, even for a bodyless send.
+        return self.question if self.question.strip() else ""
 
 
 class DiscussionCommit(DiscussionDraft):
@@ -120,24 +115,8 @@ def _canonical(value: object) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
 
 
-def _screen(snapshot: Snapshot, text: str | None) -> str | None:
-    if not text or not text.strip() or _UNSHAREABLE.search(text):
-        return None
-    try:
-        refuse(snapshot, text)
-        assert_no_reserved_team_policy_header(text, source="discussion")
-    except SecretError as exc:
-        if exc.code != REFUSAL_CODE:
-            raise
-        return None
-    except ActiveAuthorityPolicyError:
-        return None
-    return text
-
-
 def _completion_summary(db: Database, root: TaskRecord) -> str | None:
-    # Only a completed callback can supply an inline summary. A terminal
-    # note alone may be an executor diagnostic or an earlier step's text.
+    # Preserve the existing proof binding only. Never include report text in a card.
     if root.status.value != "completed" or not root.assigned_agent or not root.note:
         return None
     row = db.execute(
@@ -150,7 +129,7 @@ def _completion_summary(db: Database, root: TaskRecord) -> str | None:
     if root.current_session_id and row["session_id"] != root.current_session_id:
         return None
     # run_step stores decision.summary in preference to output_summary.
-    # Check that terminal projection, but only share the report field.
+    # Check that terminal projection before binding the report field.
     summary = row["output_summary"]
     if not isinstance(summary, str):
         return None
@@ -169,12 +148,8 @@ def _completion_summary(db: Database, root: TaskRecord) -> str | None:
     return summary if summary == root.note else None
 
 
-def _card(slug: str, task: TaskRecord, snapshot: Snapshot) -> dict:
-    line = next((s.strip() for s in task.brief.split("\n") if s.strip()), "")
-    title = re.sub(r"^#+\s*", "", line)
-    # Never expand a long, single-line brief into the discussion.
-    label = _screen(snapshot, title) if len(title) <= 160 else None
-    return {"task_id": task.id, "status": task.status.value, "label": label or task.id,
+def _card(slug: str, task: TaskRecord) -> dict:
+    return {"task_id": task.id, "status": task.status.value, "label": task.id,
             "href": task_href(slug, task.id)}
 
 
@@ -258,13 +233,11 @@ def _preview(org: OrgState, selected: str, draft: DiscussionDraft, expires: int,
     for value in (draft.question, destination["subject"]):
         assert_no_reserved_team_policy_header(value, source="discussion")
     finished = root.status.value in _TERMINAL
-    summary = _completion_summary(db, root)
-    safe = _screen(snapshot, summary)
-    outcome = (dict(kind="inline", summary=safe, label=None if safe else "Summary not available")
+    outcome = (dict(kind="inline", summary=None, label=None)
                if finished else dict(kind="delayed", rule="final_status_and_link_if_unchanged_and_open"))
     preview = dict(
         eligible=reason is None, reason=reason, destination=destination, audience=audience,
-        question=draft.question, selected=_card(org.slug, task, snapshot), root=_card(org.slug, root, snapshot),
+        question=draft.message, selected=_card(org.slug, task), root=_card(org.slug, root),
         owner_absent=task.assigned_agent not in agents, owner_id=task.assigned_agent,
         warning={"kind": "permanent_whole_tree", "root_id": root.id, "later_internal_readers": True},
         outcome=outcome,
@@ -285,7 +258,7 @@ def _preview(org: OrgState, selected: str, draft: DiscussionDraft, expires: int,
         (destination["thread_id"],),
     )] if draft.existing else []
     facts = [org.slug, command, path, preview, resumed, membership, root.note if finished else None,
-             summary, expires,
+             _completion_summary(db, root), expires,
              addresses.agents, addresses.founder_only]
     preview["expires_at"] = expires
     preview["preview_digest"] = hmac.digest(_PREVIEW_KEY, _canonical(facts).encode(), "sha256").hex()
@@ -326,7 +299,7 @@ def _insert(db: Database, conn: sqlite3.Connection, selected: str, body: Discuss
         )
     seq, arrivals = db.record_conversational_arrival_in(
         conn, thread_id=thread_id, speaker="founder", kind=ThreadMessageKind.MESSAGE,
-        body_markdown=body.question, recipients=agents, _addresses=addresses,
+        body_markdown=body.message, recipients=agents, _addresses=addresses,
     )
     db._increment_thread_turns_used_uncommitted(thread_id)
     db.insert_audit_log_uncommitted(task_id=thread_id, agent="founder", action="thread_message_sent",
@@ -391,7 +364,7 @@ def _run(org: OrgState, selected: str, body: DiscussionDraft | str) -> tuple[dic
             except AgentParseError:
                 continue
     snapshot = snapshot_for(org.root)
-    subjects, proof = classify_message_addresses(org, parse_mentions(body.question))
+    subjects, proof = classify_message_addresses(org, parse_mentions(body.message))
     if any(s is None or (s.kind == "agent" and s.lifecycle != "active") for s in subjects):
         raise HTTPException(409 if commit else 422, {"code": "preview_changed" if commit else "invalid_body_mention"})
     addresses = MessageAddresses(
@@ -442,10 +415,10 @@ async def discuss(org: OrgState, selected: str, body: DiscussionDraft | str) -> 
         raise HTTPException(503, {"code": "discussion_unavailable"}) from exc
     finally:
         # joined_thread waits for a cancelled request's writer before raising.
-        # A committed question still owns its native wakes after disconnect.
+        # A committed arrival still owns its native wakes after disconnect.
         if tokens is not None:
             for token in tokens:
                 await org.thread_queue.put(ThreadJob(org_slug=org.slug, invocation_token=token))
             await publish_thread_event(org, org.slug, thread_id=result["thread_id"], seq=result["seq"],
-                                       speaker="founder", kind="message", preview=body.question)
+                                       speaker="founder", kind="message", preview=body.message)
     return result
