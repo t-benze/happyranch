@@ -10,6 +10,8 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from typing import Any, Callable, Iterator
 
+from pydantic import Field
+
 from runtime.infrastructure.db._shared import _task_move_admission, _late_database_now as _now, _synchronized
 from runtime.task_attribute_admission import validate_initial_attributes, write_initial_attributes_uncommitted
 from runtime.task_attribute_filters import AttributeFilter, attribute_numeric_range
@@ -20,6 +22,8 @@ from runtime.infrastructure.db.task_reconciliation import (
 )
 from runtime.models import (
     BlockKind,
+    ChainLeg,
+    FanoutChild,
     ScheduleStatus,
     WorkHourStatus,
     DreamStatus,
@@ -238,6 +242,21 @@ class AttachmentCorrectionStopped:
     active_envelope: str | None
     worktree_before: str | None
     worktree_after: str | None
+
+
+class _AttachmentHistoryChild(FanoutChild):
+    then: list[ChainLeg] = Field(default_factory=list)
+
+
+class _AttachmentHistoryDecision(NextStep):
+    """Restore the pre-retirement wire types only for matched correction evidence.
+
+    Step audits omitted ordinary nulls, including nested attachment names.
+    ChainLeg preserves explicit model, effort and attribute fields on both sides.
+    Fresh refusals may contain unparseable legs and never spend a correction.
+    """
+    then: list[ChainLeg] = Field(default_factory=list)
+    children: list[_AttachmentHistoryChild] = Field(default_factory=list)
 
 
 def _attachment_material_digest(row) -> str:
@@ -2296,6 +2315,11 @@ class TasksMixin:
                 return
             updates["updated_at"] = datetime.now(timezone.utc).isoformat()
             set_clause = ", ".join(f"{k} = ?" for k in updates)
+            # Clear legacy state only at a live child's completion transition.
+            # Replays against already-terminal history preserve the original JSON.
+            if updates.get("status") == TaskStatus.COMPLETED.value:
+                set_clause += (", active_chain = CASE WHEN parent_task_id IS NOT NULL "
+                               "AND status IN ('pending', 'in_progress') THEN NULL ELSE active_chain END")
             values = list(updates.values()) + [task_id]
             self._conn.execute(f"UPDATE tasks SET {set_clause} WHERE id = ?", values)
 
@@ -2781,7 +2805,7 @@ class TasksMixin:
         _attachment_emitted_timestamp(row["created_at"])
         try:
             raw = strict_json(row["decision_json"], allow_floats=True)
-            decision = NextStep.model_validate(raw)
+            decision = _AttachmentHistoryDecision.model_validate(raw)
         except (ReconciliationError, ValueError) as exc:
             raise ValueError("attachment accepted decision evidence is invalid") from exc
         _attachment_history_require(decision.action in {"delegate", "fanout"})
@@ -2793,7 +2817,7 @@ class TasksMixin:
             # the existing parser's parallel alias/default interpretation.
             _attachment_history_require(before_audit_id is None or audit["id"] < before_audit_id)
             try:
-                audited_decision = NextStep.model_validate(payload["decision"])
+                audited_decision = _AttachmentHistoryDecision.model_validate(payload["decision"])
             except ValueError as exc:
                 raise ValueError("attachment initial step evidence is invalid") from exc
             _attachment_history_require(audit["agent"] == "orchestrator"
@@ -2978,7 +3002,6 @@ class TasksMixin:
         """Inventory every map under the caller's writer, before allocation.
 
         Only omission becomes {}. PR3 owns all value/definition validation.
-        Future maps are proposals: this read neither admits nor freezes them.
         """
         errors: dict[str, list[str]] = {}
         values: dict[str, dict] = {}
@@ -3006,7 +3029,6 @@ class TasksMixin:
         self, parent_id: str, children: list | Callable[[], dict], *, parent_note: str = "",
         active_fanout_json: str | None = None,
         children_attachments: list[list[dict] | None] | None = None,
-        carrier_chains: list[dict] | None = None,
         uploaded_by: str = "orchestrator",
         expected_claim: RetryClaim,
         attribute_targets: list[tuple[str, Any]] | None = None,
@@ -3015,11 +3037,7 @@ class TasksMixin:
         IN_PROGRESS(DELEGATED) under a single explicit SQL transaction.
 
         All child inserts, parent status/block_kind/active_fanout update,
-        note write, attachment links/audit rows, and pipeline carrier chain
-        materialization (active_chain + first leg insert) happen in one
-        transaction. On any exception the transaction rolls back — no partial
-        children, no orphan rows, no orphan attachment links, no orphan
-        carrier state.
+        note, attachment links and audits commit together or roll back together.
 
         Same cancel-race semantics as try_delegate (single-child): if the
         parent is cancelled or already terminal at the time of the guarded
@@ -3029,13 +3047,7 @@ class TasksMixin:
         same length as ``children``; each element is either a list of
         attachment param dicts for that child, or None/empty.
 
-        When ``carrier_chains`` is provided, it must be a list of dicts with
-        keys ``child_index`` (int), ``active_chain_json`` (str), and
-        ``first_leg`` (dict with keys: id, team, brief, assigned_agent,
-        status, session_timeout_seconds, task_type). The first leg is
-        inserted as a child of the carrier within the same transaction.
-
-        Committed carries direct child/carrier IDs. InvalidLineage and
+        Committed carries direct child IDs. InvalidLineage and
         LostClaim carry no writes; the original claim is checked before
         lineage. BEGIN IMMEDIATE precedes both authoritative rereads.
 
@@ -3054,7 +3066,6 @@ class TasksMixin:
                 children = batch["children"]
                 parent_note = batch["parent_note"]
                 active_fanout_json = batch["active_fanout_json"]
-                carrier_chains = batch["carrier_chains"]
             refusal = self._retry_spawn_check(
                 parent_id, children, expected_claim,
 
@@ -3108,55 +3119,6 @@ class TasksMixin:
                     self._insert_task_attachments_txn(
                         child.id, child_atts, uploaded_by,
                     )
-            # Materialize pipeline carrier chains within the same transaction.
-            # active_chain on the carrier + first leg insert as child of carrier
-            # are atomic with the fanout spawn — no partial carrier state.
-            if carrier_chains:
-                for cc in carrier_chains:
-                    ci = cc["child_index"]
-                    cid = children[ci].id
-                    self._conn.execute(
-                        "UPDATE tasks SET active_chain = ? WHERE id = ?",
-                        (json.dumps({**json.loads(cc["active_chain_json"]), "current_child_id": cc["first_leg"]["id"]}), cid),
-                    )
-                    fl = cc["first_leg"]
-                    self._conn.execute(
-                        """INSERT INTO tasks (id, status, assigned_agent, team, brief,
-                           revision_count, created_at, updated_at, completed_at,
-                           parent_task_id, revisit_of_task_id, dispatched_from_thread_id,
-                           block_kind, note,
-                           orchestration_step_count, session_timeout_seconds,
-                           model_override, reasoning_effort_override, override_source, task_type,
-                           active_fanout)
-                           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                        (
-                            fl["id"],
-                            fl["status"].value if isinstance(fl["status"], TaskStatus) else fl["status"],
-                            fl["assigned_agent"],
-                            fl["team"],
-                            fl["brief"],
-                            fl.get("revision_count", 0),
-                            fl.get("created_at", now),
-                            fl.get("updated_at", now),
-                            None,
-                            cid,
-                            None,
-                            None,
-                            None,
-                            None,
-                            fl.get("orchestration_step_count", 0),
-                            fl.get("session_timeout_seconds", 0),
-                            fl.get("model_override"), fl.get("reasoning_effort_override"), fl.get("override_source"),
-                            fl.get("task_type", "subtask"),
-                            None,
-                        ),
-                    )
-                    self._insert_task_owner_uncommitted(fl["id"])
-                    if attribute_values is not None:
-                        write_initial_attributes_uncommitted(self, fl["id"],
-                            attribute_values[f"children[{ci}].first_leg.attributes"],
-                            actor_id=expected_claim.assigned_agent, actor_kind="agent")
-                    self._record_task_overrides_uncommitted(children[ci].model_copy(update={"id": fl["id"]}))
             self._conn.execute(
                 """UPDATE tasks
                    SET status = ?, block_kind = ?, note = ?, active_fanout = ?, updated_at = ?
@@ -3176,14 +3138,13 @@ class TasksMixin:
         self, parent_id: str, child: TaskRecord | Callable[[], TaskRecord], *,
         parent_note: str | Callable[[TaskRecord], str],
         attachments: list[dict] | None = None,
-        active_chain_json: str | None = None,
         uploaded_by: str = "orchestrator",
         expected_claim: RetryClaim,
         revision_delta: int = 0,
         revision_cap: int = 0,
         attribute_targets: list[tuple[str, Any]] | None = None,
     ) -> SpawnOutcome:
-        """Commit the child, attachments, chain and ordinary revision atomically.
+        """Commit the child, attachments and ordinary revision atomically.
 
         BEGIN IMMEDIATE under RLock precedes original claim, callback binding,
         lineage and worker-of-record rereads. LostClaim takes precedence over
@@ -3251,13 +3212,6 @@ class TasksMixin:
             if attachments:
                 self._insert_task_attachments_txn(
                     child.id, attachments, uploaded_by,
-                )
-            # Write active_chain within the same transaction so a crash or
-            # write failure rolls back child + parent + chain atomically.
-            if active_chain_json is not None:
-                self._conn.execute(
-                    "UPDATE tasks SET active_chain = ? WHERE id = ?",
-                    (json.dumps({**json.loads(active_chain_json), "current_child_id": child.id}), parent_id),
                 )
             now = datetime.now(timezone.utc).isoformat()
             self._conn.execute(
@@ -3663,38 +3617,9 @@ class TasksMixin:
             raise
 
     @_synchronized
-    def try_clear_chain(
-        self, parent_id: str, expected_active_chain_json: str, *,
-        attributes_refusal: str | None = None,
-        expected_owner: TaskRecord | None = None,
-        expected_outer_owner: TaskRecord | None = None,
-    ) -> bool:
-        """Clear the exact chain; attribute refusal/failure commits with it.
-
-        A carrier never exposes a committed cleared-but-live refusal state.
-        The caller alone runs terminal effects and the outer barrier after commit.
-        Default callers keep their existing chain-clear behavior.
-        """
+    def try_clear_chain(self, parent_id: str, expected_active_chain_json: str) -> bool:
+        """Release only the exact legacy chain on a still-delegated owner."""
         with self._task_owner_mutation(parent_id):
-            current = self.get_task(parent_id)
-            if attributes_refusal is not None:
-                if (current is None or expected_owner is None
-                        or RetryClaim.from_task(current) != RetryClaim.from_task(expected_owner)
-                        or current.task_type != expected_owner.task_type
-                        or current.parent_task_id != expected_owner.parent_task_id):
-                    return False
-                if expected_outer_owner is not None:
-                    from runtime.orchestrator.fanout import FanoutState
-                    outer = self.get_task(expected_outer_owner.id)
-                    if (outer is None or current.task_type != "subtask"
-                            or current.parent_task_id != outer.id
-                            or RetryClaim.from_task(outer) != RetryClaim.from_task(expected_outer_owner)
-                            or outer.status != TaskStatus.IN_PROGRESS
-                            or outer.block_kind != BlockKind.DELEGATED or outer.cancelled_at is not None
-                            or outer.active_fanout is None
-                            or current.id not in FanoutState.child_ids(outer.active_fanout)):
-                        return False
-                    self._guard_coding_task_mutation_uncommitted(outer.id)
             cursor = self._conn.execute(
                 """UPDATE tasks SET active_chain = NULL, updated_at = ?
                    WHERE id = ? AND status = ? AND block_kind = ?
@@ -3708,131 +3633,8 @@ class TasksMixin:
             if cursor.rowcount != 1:
                 self._conn.rollback()
                 return False
-            if attributes_refusal is not None:
-                if expected_outer_owner is None:
-                    self._insert_task_result(task_id=parent_id, agent=current.assigned_agent,
-                        session_id="", status="completed", confidence_score=0,
-                        output_summary=attributes_refusal, risks_flagged=[])
-                self.insert_audit_log_uncommitted(parent_id, "orchestrator", "orchestration_step", {
-                    "step_number": current.orchestration_step_count,
-                    "decision": {"action": "feedback", "reason": attributes_refusal},
-                })
-                if expected_outer_owner is not None:
-                    self._conn.execute("UPDATE tasks SET active_fanout = NULL WHERE id = ?", (parent_id,))
-                    self.update_task_uncommitted(parent_id, status=TaskStatus.FAILED, block_kind=None,
-                        note=attributes_refusal, completed_at=datetime.now(timezone.utc).isoformat())
-                else:
-                    self.update_task_uncommitted(parent_id, note=attributes_refusal)
             self._conn.commit()
             return True
-
-    @_task_move_admission
-    @_synchronized
-    def try_advance_chain(
-        self,
-        parent_id: str,
-        active_chain_json: str,
-        next_child: TaskRecord | Callable[[], TaskRecord],
-        *,
-        expected_active_chain_json: str,
-        attachments: list[dict] | None = None,
-        uploaded_by: str = "orchestrator",
-        attribute_targets: list[tuple[str, Any]] | None = None,
-        attributes_actor_id: str | None = None,
-    ) -> bool | None:
-        """Atomically update parent active_chain + insert next child +
-        attachment links/audit in a single explicit transaction.
-
-        Replaces the prior two-step pattern (update_task_active_chain +
-        insert_task_with_attachments) with a single transaction so a crash
-        or child/link/audit write failure rolls back the chain advance.
-
-        Returns True on success (parent chain advanced, child exists,
-        attachments linked), False on write failure, or None when
-        the parent is no longer uncancelled/in_progress/delegated with the
-        expected prior chain. Both unsuccessful outcomes roll back all writes;
-        a lost race must not trigger parent wake or terminal changes.
-        AttributeValidationError propagates its keyed refusal after rollback.
-        """
-        try:
-            self._conn.execute("BEGIN IMMEDIATE")
-            parent = self.get_task(parent_id)
-            if (parent is None or parent.status != TaskStatus.IN_PROGRESS
-                    or parent.block_kind != BlockKind.DELEGATED or parent.cancelled_at is not None
-                    or parent.active_chain != expected_active_chain_json):
-                self._conn.rollback()
-                return None
-            attribute_values = (self._validate_decision_attributes(attribute_targets, attributes_actor_id)
-                                if attribute_targets is not None else None)
-            if callable(next_child):
-                next_child = next_child()
-            cursor = self._conn.execute(
-                """UPDATE tasks SET active_chain = ?
-                   WHERE id = ? AND status = ? AND block_kind = ?
-                   AND cancelled_at IS NULL AND active_chain = ?""",
-                (
-                    json.dumps({**json.loads(active_chain_json), "current_child_id": next_child.id}), parent_id, TaskStatus.IN_PROGRESS.value,
-                    BlockKind.DELEGATED.value, expected_active_chain_json,
-                ),
-            )
-            if cursor.rowcount != 1:
-                self._conn.rollback()
-                return None
-            self._conn.execute(
-                """INSERT INTO tasks (id, status, assigned_agent, team, brief,
-                   revision_count, created_at, updated_at, completed_at, parent_task_id,
-                   revisit_of_task_id, dispatched_from_thread_id,
-                   block_kind, note,
-                   orchestration_step_count, session_timeout_seconds,
-                   model_override, reasoning_effort_override, override_source, task_type, active_fanout,
-                   current_session_id, zombie_flagged_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                (
-                    next_child.id,
-                    next_child.status.value,
-                    next_child.assigned_agent,
-                    next_child.team,
-                    next_child.brief,
-                    next_child.revision_count,
-                    next_child.created_at.isoformat(),
-                    next_child.updated_at.isoformat(),
-                    next_child.completed_at.isoformat() if next_child.completed_at else None,
-                    next_child.parent_task_id,
-                    next_child.revisit_of_task_id,
-                    next_child.dispatched_from_thread_id,
-                    next_child.block_kind.value if next_child.block_kind else None,
-                    next_child.note,
-                    next_child.orchestration_step_count,
-                    next_child.session_timeout_seconds,
-                    next_child.model_override, next_child.reasoning_effort_override, next_child.override_source,
-                    next_child.task_type,
-                    next_child.active_fanout,
-                    next_child.current_session_id,
-                    next_child.zombie_flagged_at.isoformat() if next_child.zombie_flagged_at else None,
-                ),
-            )
-            self._insert_task_owner_uncommitted(next_child.id)
-            if attribute_values is not None:
-                write_initial_attributes_uncommitted(self, next_child.id,
-                    next(iter(attribute_values.values())),
-                    actor_id=attributes_actor_id, actor_kind="agent")
-            else:
-                write_initial_attributes_uncommitted(self, next_child.id, {},
-                    actor_id="daemon", actor_kind="system")
-            self._record_task_overrides_uncommitted(next_child)
-            if attachments:
-                self._insert_task_attachments_txn(
-                    next_child.id, attachments, uploaded_by,
-                )
-            self._conn.commit()
-            return True
-        except BaseException as exc:
-            from runtime.orchestrator.team_move import DeferredTeamMove
-            if not isinstance(exc, Exception) or isinstance(exc, (DeferredTeamMove, AttributeValidationError)):
-                self._conn.rollback()
-                raise
-            self._conn.rollback()
-            return False
 
     @_synchronized
     def increment_revision_count(self, task_id: str) -> None:
@@ -4613,7 +4415,8 @@ class TasksMixin:
         """
         cursor = self._conn.execute(
             """UPDATE tasks SET status=?, block_kind=NULL, note=?,
-               final_output_dir=?, completed_at=?
+               final_output_dir=?, completed_at=?,
+               active_chain=CASE WHEN parent_task_id IS NOT NULL THEN NULL ELSE active_chain END
                WHERE id=? AND assigned_agent=? AND current_session_id=?
                  AND cancelled_at IS NULL AND status=?
                  AND EXISTS (
@@ -5145,9 +4948,6 @@ class TasksMixin:
     ):
         """Return the most-recent task_results row for the given task as a
         CompletionReport, or None if no row exists.
-
-        Used by the chain-advance logic in run_step to read the just-completed
-        child's verdict without requiring the caller to know agent/session_id.
 
         THR-211: when ``agent`` AND ``session_id`` are both provided the lookup
         is scoped to the exact ``(task_id, agent, session_id)`` fingerprint

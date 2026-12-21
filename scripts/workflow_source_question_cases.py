@@ -5,8 +5,7 @@ import json
 from typing import Any
 
 from runtime.infrastructure.db.tasks import RetryClaim, Committed
-from runtime.models import TaskRecord, ChainLeg
-from runtime.orchestrator.chain import ChainState
+from runtime.models import TaskRecord
 from runtime.workflows.sequential_history import _ReadBudget, _sql_budget
 
 
@@ -18,14 +17,13 @@ def _chain_ids(ns: dict[str, Any]) -> None:
         _batch(ns, f, 'before-chain')
         _finish(ns, f)
         f.db.update_task(f.source.id, block_kind=None)
-        chain = ChainState(0, None, [ChainLeg(agent='s3_reviewer', prompt='Second')], 0)
-        legacy = chain.serialize()
-        assert 'current_child_id' not in json.loads(legacy)
-        assert ChainState.deserialize(legacy).serialize() == legacy
+        legacy = json.dumps(dict(step_index=0, step_audit_id=0,
+            legs=[dict(agent='s3_reviewer', prompt='Second')]))
         child = TaskRecord(id='ordinary-first', parent_task_id=f.source.id,
             assigned_agent='s3_developer', team='engineering', task_type='subtask', brief='First')
         assert isinstance(f.db.try_delegate(f.source.id, child, parent_note='chain',
-            active_chain_json=legacy, expected_claim=RetryClaim.from_task(f.db.get_task(f.source.id))), Committed)
+            expected_claim=RetryClaim.from_task(f.db.get_task(f.source.id))), Committed)
+        f.db.update_task_active_chain(f.source.id, legacy)
         def check(stage: str) -> None:
             with f.db.coherent_read_view() as conn:
                 task = dict(conn.execute('SELECT * FROM tasks WHERE id=?', (f.source.id,)).fetchone())
@@ -45,55 +43,16 @@ def _chain_ids(ns: dict[str, Any]) -> None:
         for status in ('completed', 'failed', 'cancelled'):
             f.db.update_task(child.id, status=status)
             check('first ' + status + ' unconsumed')
-        old = f.db.get_task(f.source.id).active_chain
-        f.db.update_task(f.source.id, block_kind='delegated')
-        second = child.model_copy(update={'id': 'ordinary-second', 'status': 'pending'})
-        # A real TaskRecord normalizes status; retain the genuine next-child shape.
-        second = TaskRecord(id=second.id, parent_task_id=f.source.id,
+        second = TaskRecord(id='ordinary-second', parent_task_id=f.source.id,
             assigned_agent='s3_reviewer', team='engineering', task_type='subtask', brief='Second')
-        chain = ChainState.deserialize(old)
-        chain.step_index = 1
-        assert f.db.try_advance_chain(f.source.id, chain.serialize(), second, expected_active_chain_json=old)
+        f.db.insert_task(second)
         check('second live')
         f.db.update_task(second.id, status='completed')
         check('last finished')
-        # Unchanged-main ChainState ignores unknown keys and drops them when
-        # advancing. Load its exact blob, never a test-side reimplementation.
-        import os
-        root = os.environ.get('PR2_OLD_READER_ROOT')
-        if root:
-            import subprocess, sys
-            before = f.db.get_task(f.source.id).active_chain
-            legacy_program = """
-import sys
-from runtime.infrastructure.database import Database
-from runtime.orchestrator.chain import ChainState, compute_advance_action
-from runtime.models import TaskRecord, CompletionReport
-from datetime import datetime, timezone
-from pathlib import Path
-db=Database(Path(sys.argv[1]))
-db._task_ownership_org="scratch"
-raw=db.get_task(sys.argv[2]).active_chain
-chain=ChainState.deserialize(raw)
-assert 'current_child_id' not in chain.serialize()
-chain.step_index=0
-action=compute_advance_action(chain=chain, report=CompletionReport(task_id='old',agent='s3_developer',status='completed',confidence=90,output_summary='old code advancement'))
-assert action.kind=='advance'
-chain.step_index=action.next_step_index
-child=TaskRecord(id='old-main-next',parent_task_id=sys.argv[2],assigned_agent='s3_reviewer',team='engineering',task_type='subtask',brief='Old next')
-assert db.try_advance_chain(sys.argv[2],chain.serialize(),child,expected_active_chain_json=raw)
-assert 'current_child_id' not in db.get_task(sys.argv[2]).active_chain
-db.close()
-"""
-            result = subprocess.run([sys.executable, '-c', legacy_program, str(f.db.db_path), f.source.id],
-                cwd=root, env={**os.environ, 'PYTHONPATH': root}, capture_output=True, text=True)
-            assert result.returncode == 0, (result.stdout, result.stderr)
-            with f.db.coherent_read_view() as conn:
-                task = dict(conn.execute('SELECT * FROM tasks WHERE id=?', (f.source.id,)).fetchone())
-                assert chain_join_ids(conn, task, _ReadBudget(), narrow=True) == ['old-main-next']
-            f.db.update_task_active_chain(f.source.id, before)
-            second = f.db.get_task('old-main-next')
-            print('PASS unchanged-main advance drops key; new fallback reads actual next child', flush=True)
+        # Pre-pointer rows use the historical newest-ordinary-child query.
+        with f.db.coherent_read_view() as conn:
+            task = {'id': f.source.id, 'active_chain': legacy}
+            assert chain_join_ids(conn, task, _ReadBudget(), narrow=True) == [second.id]
         for bad in ('missing-task', 's5-parent', f.ids.carrier_task_id, 7):
             raw = json.loads(f.db.get_task(f.source.id).active_chain)
             raw['current_child_id'] = bad

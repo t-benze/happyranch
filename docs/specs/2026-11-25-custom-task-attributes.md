@@ -363,28 +363,17 @@ are reserved for serial PR6 follow-up; PR3 makes no `web/` edit.
 
 Implementation follows the accepted TASK-19186 v2 design (SHA-256
 `7c38a41b5a6e3be3352e55e4a3ad540edc34e210c5e6e1e5d4f5138de9a4b9ee`),
-including EM R1 raw/presence-preserving parsing, R2 atomic carrier refusal and R3
-implicit-first inventory and Inline Delegation Chains pointer. See the
+with the THR-437 retirement of carrier and future-leg admission. See the
 [shipping handoff contract](../agent-guides/contracts/task-orchestration.md#manager-task-attribute-handoffs-thr-390-pr4).
 
-NextStep, FanoutChild and ChainLeg preserve raw optional attributes until owned
-admission. The existing delegate, fanout and then writers validate all maps under
+NextStep and FanoutChild preserve raw optional attributes until owned
+admission. The delegate and fanout writers validate all maps under
 BEGIN IMMEDIATE before lazy task allocation and reuse
 `validate_initial_attributes`/`write_initial_attributes_uncommitted`; they own the
 single final commit/whole-operation rollback. Attachment-carrying children share
-the same writer. Fanout admission includes all nested saved maps and separate
-empty implicit-first maps before any allocation. A child/carrier owns only its
-map; first executable carrier legs are empty. No inheritance or retry carry.
-
-New saved chains record trusted deciding-agent provenance. Future maps validate
-without freezing/reserving definitions, then revalidate current definitions at
-creation. When an old unmarked/no-map chain allocates its next child, that new
-child records empty admission as `daemon` / `system` in the chain transaction;
-parent and predecessor admission/history remain unchanged. Explicit maps missing
-provenance refuse. A refused normal then leg records durable
-feedback with chain clear; a refused carrier leg commits feedback/reason, clear
-and FAILED together, followed by existing terminal effects/outer sibling barrier.
-Current ownership/cancel/exact-chain/native workflow checks remain authoritative.
+the same writer. Each child owns only its map. No inheritance or retry carry.
+THR-437 retired future-leg creation, including its attribute admission.
+Existing task values, provenance and history remain unchanged.
 PR1880 terminal readers and manager-branch barrier remain unchanged.
 
 Focused evidence uses the existing standalone attributes command in
@@ -477,13 +466,12 @@ match plain creation; invalid input leaves the pending token and all task,
 thread, attribute and audit rows unchanged. No attribute name has special logic.
 
 The explicit-map creation routes are plain POST, delegate, each fanout child,
-each then-leg, and thread dispatch. System creation records `{}` through the
+and thread dispatch. System creation records `{}` through the
 same writer, inside the existing creation transaction, as `daemon` / `system`:
 workspace cleanup; schedule and work-hours completion tasks; orchestrator roots;
 knowledge distillation; escalation/manager supersession successors; sequential
 workflow carriers, initial/next/replacement visits (both retained and generic
-engines); newly allocated next legs of legacy unmarked/no-map manager chains.
-Explicit saved maps without trusted provenance still refuse. Task ownership is
+engines). Task ownership is
 inserted before admission; commit still precedes enqueue, and failure rolls back
 the creation. No values/defaults are inherited, including in orgs with no
 definitions or different keys. Dream/wake/schedule source records are not task

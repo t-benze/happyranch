@@ -32,32 +32,26 @@ def build_capabilities_prompt(
     """
     if reviewer_configuration_state == "none":
         reviewer_notice = ("No reviewer configured. Configure reviewer agents in Settings if needed. "
-                           "Explicit expect_verdict and your team's required review process still apply.\n")
+                           "Follow your team's required review process.\n")
     elif reviewer_configuration_state == "missing":
         reviewer_notice = ("Configured reviewer unavailable: " + ", ".join(missing_reviewer_agents or [])
-                           + ". Repair reviewer configuration in Settings before delegation or advancement.\n")
+                           + ". Repair reviewer configuration in Settings before delegation.\n")
     elif reviewer_configuration_state == "invalid":
-        reviewer_notice = "Reviewer configuration invalid. Repair it in Settings before delegation or advancement.\n"
+        reviewer_notice = "Reviewer configuration invalid. Repair it in Settings before delegation.\n"
     else:
         reviewer_notice = (
             "Configured reviewer agents: " + ", ".join(repr(a) for a in reviewer_agents or [])
-            + '. Every reviewer leg MUST declare expect_verdict: "APPROVE"; omission is a HARD REJECT '
-            'before any child spawns. Only explicit APPROVE advances downstream; REQUEST_CHANGES, REVISE, '
-            'BLOCK, PASS and missing verdict never advance.\n'
+            + ". Follow your team's required review process.\n"
         )
 
     attributes_guidance = (
-        "Optional `attributes` is a native JSON object on delegate, each fanout/parallel child, "
-        "and each then leg. Discover current keys/rubrics with `happyranch attributes list/show`. "
-        "Supply each task's OWN values; omission/{} means empty admission, null/non-objects refuse. "
-        "No parent, sibling, carrier or linked-retry values are inherited; re-supply retry values. "
-        "All child and saved-leg maps validate before any child allocation; one bad map rejects "
-        "the whole decision with keyed feedback. Saved legs revalidate current definitions at creation; "
-        "refusal creates no leg and wakes the owning manager. The original deciding agent is the actor. "
-        "A pipeline child's map belongs to its carrier; its implicit first executable leg has empty "
-        "attributes, and each later leg uses its own map. Example: "
-        '`{"action":"delegate","agent":"<target_agent_id>","prompt":"...","attributes":{"effort":4},'
-        '"then":[{"agent":"<next_agent_id>","prompt":"...","attributes":{"effort":2}}]}`.\n'
+        "Optional attributes are a native JSON object on a delegate or each fanout/parallel child. "
+        "Discover current definitions with `happyranch attributes list/show`. "
+        "Supply each task's own values. Omission or {} means empty admission. Null and non-objects refuse. "
+        "No parent, sibling or linked-retry values are inherited. Re-supply retry values. "
+        "All maps validate before allocation. One bad map rejects the whole decision with keyed feedback. "
+        "The original deciding agent is the actor. Example "
+        '`{"action":"delegate","agent":"<target_agent_id>","prompt":"...","attributes":{"effort":4}}`.\n'
     )
 
     pretty = manager_name.replace("_", " ").title()  # "content_manager" -> "Content Manager"
@@ -173,27 +167,15 @@ def build_capabilities_prompt(
         "FAILED same-agent child of this parent or a predecessor root accepted",
         "by the bounded recorded-supersession verifier. No deploy/restart or",
         "live ancestry reconciliation is required by this operating rule.\n",
-        "Or, to declare a multi-leg workflow chain (auto-advances without consuming",
-        "orchestration steps):",
-        "",
-        "```json",
-        '{"action": "delegate", "agent": "dev_agent", "prompt": "Build it",',
-        ' "then": [',
-        '   {"agent": "senior_dev",  "prompt": "Code-review the PR.",  "expect_verdict": "APPROVE"},',
-        '   {"agent": "qa_engineer", "prompt": "QA the PR.",            "expect_verdict": "PASS"}',
-        ' ]}',
-        "```",
-        "",
-        "Each leg in `then` has `agent`, `prompt`, and optional `expect_verdict`, `model`, `reasoning_effort`, `attributes`.",
+        "Use a Coding workflow run for code changes. For sequential delegation,",
+        "send the next decision when you wake.",
         attributes_guidance,
-        "`delegate` and each fanout/parallel child (including nested then legs) also accept",
+        "`delegate` and each fanout/parallel child also accept",
         "optional `model` / `reasoning_effort`, validated for the TARGET agent's current CLI.",
         "Unset uses the target's defaults; your task override is never inherited.",
         "Invalid choices anywhere reject the whole decision before any child and return",
-        "feedback naming the leg, reason and valid options. Correct it next session.",
+        "feedback naming the target, reason and valid options. Correct it next session.",
         "Linked retries carry omitted model/effort fields; explicit null clears each independently.",
-        "The orchestrator auto-advances on verdict match; mismatches, blocked subtasks,",
-        "or final-leg matches wake you. Full shape: the **start-task** skill.\n",
         "### Reviewer configuration\n",
         reviewer_notice,
         "**done** -- Task is complete (or you handled it yourself):",
@@ -241,8 +223,7 @@ def build_capabilities_prompt(
         "after join, never a fan-out child.\n"
         "- Integration model (a): each mutating child opens its own PR; "
         "the parent join summarizes outcomes.\n"
-        "- Each child may optionally carry `then` / `expect_verdict` (pipeline carrier), "
-        "and `model` / `reasoning_effort` for its first leg; nested legs choose independently.\n"
+        "- Each child can specify its own model and reasoning_effort.\n"
         "- Apply the fresh-work default above; choose linked continuation only "
         "for partial work or a possibly running attempt. Installed retry-link "
         "checks (THR-078) remain: a FAILED same-agent child under "
@@ -255,7 +236,7 @@ def build_capabilities_prompt(
         "A missing or invalid required `revisit_of_task_id` on ANY child rejects the "
         "WHOLE fanout fail-closed before any child is spawned.\n"
         "- Children targeted at a **team manager** are decision-capable "
-        "(mutating fan-out): they can return delegate-chain decisions that "
+        "(mutating fan-out): they can return delegate decisions that "
         "spawn implementation subtrees inside their branch.\n"
         "- Children targeted at regular **workers** remain read-only "
         "(they complete with a summary; their structured decisions are ignored).\n",

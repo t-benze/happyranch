@@ -1331,10 +1331,8 @@ class CompletionBody(BaseModel):
     # malformed attempt can be reduced to a digest-only durable diagnostic;
     # raw invalid content is never persisted.
     manager_self_evaluation: object | None = None
-    # Worker-reported outcome label for inline delegation chains. Free string;
-    # per-team vocabulary (APPROVE, PASS, REQUEST_CHANGES, etc.) defined in
-    # each team's workflow KB entry. Omit when the task is not part of a chain
-    # or when the worker has no verdict to report.
+    # Workflow roles define when to report a verdict and which labels apply
+    # (for example, APPROVE or REQUEST_CHANGES for review, PASS or REVISE for QA).
     verdict: str | None = None
     risks_flagged: list[str] = []
     dependencies: list[str] = []

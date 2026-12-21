@@ -139,9 +139,7 @@ class TaskRecord(BaseModel):
     dispatched_from_thread_id: str | None = None
     block_kind: BlockKind | None = None
     blocked_on_job_ids: str | None = None
-    # In-flight inline delegation chain (JSON-serialized ChainState). NULL when no
-    # chain is active on this parent. See docs/specs/2026-05-30-inline-
-    # delegation-chain-design.md.
+    # Historical inline delegation JSON. Only legacy in-flight owners clear it.
     active_chain: str | None = None
     # In-flight fan-out metadata (JSON-serialized FanoutState). NULL when no
     # fan-out is active on this parent. Set atomically with child spawns;
@@ -202,18 +200,12 @@ class TaskAttachmentRef(BaseModel):
 
 
 class ChainLeg(BaseModel):
-    """One leg of an inline delegation chain. The manager declares legs 2..N in
-    NextStep.then; the first leg is the existing delegate payload (agent +
-    prompt + optional expect_verdict).
-    """
+    """Read historical inline delegation data for ordinary workflow dependencies."""
     agent: str
     prompt: str
     expect_verdict: str | None = None
     model: str | None = None
     reasoning_effort: str | None = None
-    # THR-109: per-leg task attachments. Only referenced when this leg is
-    # auto-advanced and the orchestrator spawns the next child task.
-    # Keys must have been pre-uploaded via `happyranch tasks attach-upload`.
     attachments: list[TaskAttachmentRef] | None = None
 
     # Raw material must reach owned admission, including explicit null/non-objects.
@@ -237,20 +229,13 @@ class ChainLeg(BaseModel):
 
 
 class FanoutChild(BaseModel):
-    """One fanout/parallel target.
-
-    A nonempty ``then`` or a non-null ``expect_verdict`` makes this child a
-    pipeline carrier. Its first leg runs the supplied agent and prompt.
-    """
+    """One direct fanout/parallel target. Retired fields survive parsing for feedback."""
     agent: str
     prompt: str
-    then: list[ChainLeg] = Field(default_factory=list)
+    then: list[Any] = Field(default_factory=list)
     expect_verdict: str | None = None
     model: str | None = None
     reasoning_effort: str | None = None
-    # THR-109: per-child task attachments. A pipeline carrier owns its
-    # declared refs; its spawned first leg receives them only through
-    # normal ancestor inheritance, never a duplicate link/claim.
     attachments: list[TaskAttachmentRef] | None = None
     # THR-078: mandatory lineage link when this fan-out child retries a
     # FAILED sibling assigned to the same agent.
@@ -318,10 +303,11 @@ class NextStep(BaseModel):
     consume_notifications: list[str] | None = None
     agent: str | None = None
     prompt: str | None = None
+    # Preserve the old wire defaults. Dispatch refuses chains before child allocation.
     expect_verdict: str | None = None
     model: str | None = None
     reasoning_effort: str | None = None
-    then: list[ChainLeg] = Field(default_factory=list)
+    then: list[Any] = Field(default_factory=list)
     children: list[FanoutChild] = Field(default_factory=list)
     width_cap_ack: int | None = None
     # A delegate retry links to the failed child's task ID for lineage tracking.
@@ -418,6 +404,12 @@ class NextStep(BaseModel):
     rationale: str | None = None
     attestation: ManagerSupersessionAttestation | None = None
 
+    def has_retired_chain_fields(self) -> bool:
+        """Include children even when the selected action ignores them."""
+        return bool(self.then) or self.expect_verdict is not None or any(
+            child.then or child.expect_verdict is not None for child in self.children
+        )
+
     @model_validator(mode="before")
     @classmethod
     def _supersede_is_a_closed_payload(cls, value: object) -> object:
@@ -491,8 +483,7 @@ class CompletionReport(BaseModel):
     output_summary: str
     # Optional structured outcome for review/QA-type workers (APPROVE, PASS,
     # REQUEST_CHANGES, etc.). Free-string; per-team vocabulary lives in each
-    # team's workflow KB entry. Used by inline delegation chains to gate
-    # auto-advance.
+    # team's workflow KB entry.
     verdict: str | None = None
     # Task-owner-only: structured next-step decision. Subtask agents leave this None.
     # Separating the decision from the prose summary eliminates the

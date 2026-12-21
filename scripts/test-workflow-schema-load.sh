@@ -6228,9 +6228,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                     raise AssertionError(case + ': supported native assessment refused: ' + str(exc)) from exc
                 assert len(ids) == 2
         elif case == 'source_with_ordinary_deps':
-            from runtime.orchestrator.chain import ChainState
             from runtime.orchestrator.fanout import FanoutState
-            from runtime.models import ChainLeg
             for kind, earlier_batch in product(('chain', 'fanout'), (False, True)):
                 with s5fixture(admitted=earlier_batch) as f:
                     if earlier_batch:
@@ -6253,9 +6251,9 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                         assigned_agent='s3_developer', team='engineering', task_type='subtask',
                         status='in_progress', brief='Ordinary outstanding dependency')
                     f.db.insert_task(child)
-                    chain = ChainState(step_index=0, first_leg_expect_verdict=None,
-                        legs=[ChainLeg(agent='s3_reviewer', prompt='Review ordinary work')],
-                        step_audit_id=0 if earlier_batch else 1).serialize()
+                    chain = json.dumps(dict(step_index=0, first_leg_expect_verdict=None,
+                        legs=[dict(agent='s3_reviewer', prompt='Review ordinary work')],
+                        step_audit_id=0 if earlier_batch else 1))
                     details = [] if earlier_batch else [dict(agent=child.assigned_agent, prompt=child.brief)]
                     fanout = FanoutState(children_ids=[child.id], children_details=details,
                         width=1, manager_agent=f.source.assigned_agent).serialize()
@@ -7116,10 +7114,9 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 _enqueue_parent_if_waiting(f.org.orchestrator, child.id)
                 if case == 'chain_preserved':
                     ids = f.db.get_children(f.source.id)
-                    assert len(ids) == 4, 'live workflow carriers prevented ordinary chain advance'
-                    new_leg = f.db.get_task(ids[-1])
-                    assert new_leg.id not in {member.carrier_task_id for member in f.batch_ids}
-                    assert s6queue(f) == [new_leg.id], 'ordinary chain published a workflow carrier or enclosing parent'
+                    assert len(ids) == 3 and child.id in ids, 'retired chain allocated another child'
+                    assert f.db.get_task(source.id).active_chain is None
+                    assert s6queue(f) == [source.id], 'legacy join did not publish the owner'
                 else:
                     assert s6queue(f) == [], 'unfinished ordinary sibling released fanout join'
                     f.db.update_task(sibling.id, status='completed')
@@ -7478,10 +7475,8 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                         assert s6queue(f) == [p.id], label + ': terminal join did not publish once'
                     else:
                         children = f.db.get_children(p.id)
-                        assert len(children) == 3 and s6queue(f) == [children[-1]], label + ': chain did not advance once'
-                        next_leg = f.db.get_task(children[-1])
-                        assert next_leg.assigned_agent == 's3_review' and next_leg.brief.startswith('After manager terminal'), label
-                        assert json.loads(f.db.get_task(p.id).active_chain)['step_index'] == 2, label
+                        assert len(children) == 2 and s6queue(f) == [p.id], label + ': legacy wake'
+                        assert f.db.get_task(p.id).active_chain is None, label
                     print('PASS S6a manager work', label, flush=True)
         elif case == 'ordinary_done_lag':
             with s6fixture() as f:
@@ -7528,8 +7523,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                     assert _child_landed_terminal_report(f.org.orchestrator, f.db.get_task(child.id)) is None
                     _enqueue_parent_if_waiting(f.org.orchestrator, child.id)
                     assert s6queue(f) == [], 'unacceptable exact report used foreign success'
-                # Only a genuine missing fingerprint permits the retained
-                # unscoped legacy chain gate; it is not a modern-row fallback.
+                # Terminal legacy children release their parent without a verdict gate.
                 f.db.update_task(child.id, status='completed', current_session_id=None)
                 chain = s4bytes(dict(legs=[dict(agent='s3_review', prompt='legacy next leg')],
                     step_index=0, step_audit_id=1)).decode()
@@ -7538,7 +7532,8 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 f.db.insert_task_result(task_id=child.id, agent='historical', session_id='historical',
                     status='completed', output_summary='Historical legacy done', confidence_score=80, verdict='APPROVE')
                 _enqueue_parent_if_waiting(f.org.orchestrator, child.id)
-                assert len(f.db.get_children(p.id)) == 2 and len(s6queue(f)) == 1
+                assert f.db.get_children(p.id) == [child.id] and s6queue(f) == [p.id]
+                assert f.db.get_task(p.id).active_chain is None
         elif case == 'blocked_job_wait_passthrough':
             from runtime.models import JobRecord
             # Native outcomes must reach the ordinary consumer even with an
@@ -20851,7 +20846,7 @@ for sentinel in (False, True):
                 case = tag+'-'+action+('-then' if in_then else '-first')
                 startup_expect(not db.get_children(parent) and db.next_task_id() == before
                     and db.get_task(parent).status == TaskStatus.PENDING
-                    and any('HARD REJECT' in row['output_summary'] for row in rows), case+'-omission-zero-children')
+                    and any('then_retired' in row['output_summary'] for row in rows), case+'-retired-zero-children')
                 queued = list(orch._queue._queue._queue)
                 startup_expect(all(db.get_task(item[1]).parent_task_id is None for item in queued), case+'-no-child-queue')
 
@@ -20866,29 +20861,25 @@ for raw, saved, verdict in product(
         reviewer_steps._enqueue_parent_if_waiting(orch, 'TASK-102')
         parent = db.get_task('TASK-101')
         tag = (('L2a' if saved == 'ordinary' else 'L2b') if raw == '[]' else 'L4-'+reviewer+'-'+saved)+'-'+str(verdict)
-        if verdict == 'APPROVE':
-            startup_expect(len(db.get_children(parent.id)) == 2 and db.next_task_id() != before,
-                           tag+'-advances-once')
-            reviewer_steps._enqueue_parent_if_waiting(orch, 'TASK-102')
-            startup_expect(len(db.get_children(parent.id)) == 2, tag+'-duplicate-no-advance')
-        else:
-            startup_expect(db.get_children(parent.id) == ['TASK-102'] and db.next_task_id() == before
-                and parent.active_chain is None and db._conn.execute('SELECT count(*) FROM task_attachments').fetchone()[0] == before_links,
-                tag+'-zero-downstream-ids-links')
-            target = 'TASK-101' if saved == 'ordinary' else 'TASK-100'
-            queued = list(orch._queue._queue._queue)
-            startup_expect([item[1] for item in queued] == [target], tag+'-wake-or-fanin-tail')
-            if saved == 'carrier':
-                startup_expect(parent.status == TaskStatus.FAILED, tag+'-carrier-failed')
+        reviewer_steps._enqueue_parent_if_waiting(orch, 'TASK-102')
+        startup_expect(db.get_children(parent.id) == ['TASK-102'] and db.next_task_id() == before
+            and parent.active_chain is None and db._conn.execute('SELECT count(*) FROM task_attachments').fetchone()[0] == before_links,
+            tag+'-zero-downstream-ids-links')
+        target = 'TASK-101' if saved == 'ordinary' else 'TASK-100'
+        queued = list(orch._queue._queue._queue)
+        startup_expect([item[1] for item in queued] == [target], tag+'-wake-or-fanin-tail')
+        if saved == 'carrier':
+            startup_expect(parent.status == TaskStatus.FAILED, tag+'-carrier-failed')
 
-# Marked none retains ordinary advancement and explicit saved expectations.
-for expectation, verdict, advances in ((None, None, True), ('APPROVE', 'PASS', False)):
+# No reviewer setting or saved expectation re-enables advancement.
+for expectation, verdict in ((None, None), ('APPROVE', 'PASS')):
     for saved in ('ordinary','carrier'):
         with literal_reviewer_fixture(raw='[]', marker='{"version":2}', saved=saved,
                                       verdict=verdict, expectation=expectation) as (state, original):
             reviewer_steps._enqueue_parent_if_waiting(state.orchestrator, 'TASK-102')
-            startup_expect(len(state.db.get_children('TASK-101')) == (2 if advances else 1),
-                           'L3-none-'+saved+'-'+str(expectation)+'-explicit-expectations-retained')
+            startup_expect(state.db.get_children('TASK-101') == ['TASK-102']
+                           and state.db.get_task('TASK-101').active_chain is None,
+                           'L3-none-'+saved+'-'+str(expectation)+'-retired')
 
 for raw, marker in (('["code_reviewer"]', None), ('[]', '{"version":2}')):
     with literal_reviewer_fixture(raw=raw, marker=marker) as (state, original):
@@ -20898,8 +20889,9 @@ for raw, marker in (('["code_reviewer"]', None), ('[]', '{"version":2}')):
 with literal_reviewer_fixture(raw='[]', marker='{"version":2}') as (state, original):
     for action in ('delegate', 'fanout'):
         parent, before = submit_reviewer_decision(state, action)
-        startup_expect(bool(state.db.get_children(parent)) and state.db.next_task_id() != before,
-                       'L3-none-'+action+'-omitted-expectation-admitted')
+        startup_expect(not state.db.get_children(parent) and state.db.next_task_id() == before
+                       and any('then_retired' in row['output_summary'] for row in state.db.get_task_results(parent)),
+                       'L3-none-'+action+'-retired')
 
 for slug, raw, timestamp in (( 'happyranch', '["code_reviewer"]', '2026-08-24T08:41:47.100629+00:00'),
                         ( 'danze', '["senior_dev"]', '2026-11-05T11:14:11.056269+00:00'),
@@ -20917,8 +20909,8 @@ for slug, raw, timestamp in (( 'happyranch', '["code_reviewer"]', '2026-08-24T08
             for action in ('delegate', 'fanout'):
                 parent, before = submit_reviewer_decision(state, action, reviewer=json.loads(raw)[0])
                 startup_expect(not db.get_children(parent) and db.next_task_id() == before
-                    and any('HARD REJECT' in row['output_summary'] for row in db.get_task_results(parent)),
-                    'L4-'+slug+'-'+raw+'-'+str(sentinel)+'-'+action+'-omission-preserved')
+                    and any('then_retired' in row['output_summary'] for row in db.get_task_results(parent)),
+                    'L4-'+slug+'-'+raw+'-'+str(sentinel)+'-'+action+'-retirement-preserved')
 
 for sentinel in (False, True):
     for config, expected in ((None, ['code_reviewer']), ('', ['code_reviewer']), ('reviewer_agents: [other]\n', ['other']),
@@ -20955,7 +20947,7 @@ for raw in ('["ghost"]', '["code_reviewer","ghost"]'):
         else:
             startup_expect(False, 'L6-stale-authority-refusal-'+raw)
         for action in ('delegate','fanout'):
-            parent,before = submit_reviewer_decision(state,action)
+            parent,before = submit_reviewer_decision(state,action,downstream=False)
             startup_expect(not state.db.get_children(parent) and state.db.next_task_id() == before
                 and 'reviewer configuration unavailable' in (state.db.get_task(parent).note or ''),
                 'L6-stale-'+action+'-zero-child-allocation-'+raw)

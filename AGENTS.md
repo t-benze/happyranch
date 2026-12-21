@@ -24,7 +24,7 @@ current-source and status conventions live in `docs/agent-guides/contracts/READM
 | Settings, daemon startup, test modes, runtime config | `docs/agent-guides/runtime-and-configuration.md` |
 | Admission, host supervision/reaping, cleanup recovery, startup/boot or DB locking | [Protected core and restart QA](docs/agent-guides/protected-core.md) |
 | Executor behavior, workspace bootstrap, allow rules | `docs/agent-guides/agent-executors-and-permissions.md` |
-| Orchestrator decisions, task state, agent files, teams, chains, failure-recovery, task/subtask terminology | `docs/agent-guides/orchestrator-contracts.md` |
+| Orchestrator decisions, task state, agent files, teams, fanout, legacy chains, failure-recovery, task/subtask terminology | `docs/agent-guides/orchestrator-contracts.md` |
 | Web app, OpenAPI pinning, CLI behavior, agent callbacks | `docs/agent-guides/web-and-cli.md` |
 | KB, learnings, artifacts, revisit, threads, jobs | `docs/agent-guides/features-and-invariants.md` |
 | Task output folder: what to write, size, citing, retention | `docs/agent-guides/task-output-practice.md` |

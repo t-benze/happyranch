@@ -197,8 +197,8 @@ def cancelled(c: Controller, value: dict, parent: dict, worker: dict, result: di
     p, w = tasks[parent["task"]], tasks[worker["task"]]
     # The finite operation identity, not a declared count, selects the old rows.
     d = c.e07['admission']['checkpoint'] == 'D'
-    require(len(tasks) == (22 if d else 21) and len(tables["task_results"]) == (30 if d else 29)
-            and sum(t["status"] == "completed" for t in tasks.values()) == (20 if d else 19), "E07 exact final alpha population")
+    require(len(tasks) == (21 if d else 20) and len(tables["task_results"]) == (30 if d else 29)
+            and sum(t["status"] == "completed" for t in tasks.values()) == (19 if d else 18), "E07 exact final alpha population")
     for t, start in ((p,parent), (w,worker)):
         require(t["status"] == "cancelled" and t["block_kind"] is None
                 and t["note"] == "cancelled by founder: E07_CANCEL_TREE"

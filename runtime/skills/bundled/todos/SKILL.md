@@ -21,7 +21,7 @@ Other store failures return closed 503. See [org secrets](../../../../docs/agent
 
 Fresh prompts may show current Name · ID for this turn. Use the permanent ID
 from the injected parameters for callback agent/composer/speaker, task/session/
-invocation proofs, configuration and delegate/then/fanout targets. A name is
+invocation proofs, configuration and delegate/fanout targets. A name is
 human-addressing/presentation data, never actor authority. Human destination
 arguments and @mentions accept current names or IDs; former names refuse with
 the current name and do not forward. Founder is a separate human; recipient

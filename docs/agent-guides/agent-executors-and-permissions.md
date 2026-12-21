@@ -701,7 +701,7 @@ When `model` is **unset** (the default for all existing agents), the executor la
 
 **Model shapes (THR-422).** The shared `validate_reasoning_selection` checks a
 coarse shape even without effort. It covers task submission, thread dispatch,
-delegate/fanout/then selections, workflows, saved task overrides at launch, and
+delegate and fanout/parallel selections, workflows, saved task overrides at launch, and
 set-model/manage-agent pinned-model saves through their existing calls. It does
 not maintain a model catalog or check native model/account availability.
 

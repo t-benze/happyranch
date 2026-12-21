@@ -184,7 +184,6 @@ def validate_fanout_decision(
     Checks:
     - child count is between 2 and MAX_FANOUT_WIDTH
     - width_cap_ack matches actual child count
-    - each nested then leg has an agent and prompt
     """
     n = len(decision.children)
     if n == 0:
@@ -200,12 +199,6 @@ def validate_fanout_decision(
             f"width_cap_ack ({decision.width_cap_ack}) does not match "
             f"actual child count ({n})"
         )
-    for i, child in enumerate(decision.children):
-        for j, leg in enumerate(child.then):
-            if not leg.agent:
-                return f"fanout child {i + 1}, then leg {j + 1}: missing agent"
-            if not leg.prompt:
-                return f"fanout child {i + 1}, then leg {j + 1}: missing prompt"
     return None
 
 
