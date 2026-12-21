@@ -1160,6 +1160,10 @@ receipts and an owned native process-group backend (no service installation).
 It exercises prepared-only closure/normal continuation, registered task worktrees,
 linked-repository admin locks, proof/repository refusals,
 atomic rollback/no same-boot retry, and candidate-local grown-history exhaustion.
+The focused `PreparationStartupTests.test_prepared_child_cleanup` case replays
+an interrupted Git child through the cleanup store with synthetic native
+observations. It checks same-sweep and prior receipts, refusal on conflicting
+evidence before retirement, and unchanged database contents after release.
 It starts no task executor, serving daemon or retired unit/integration suite.
 
 ## Focused native terminal observation regression
@@ -6318,7 +6322,7 @@ Lint and Web Lint (Node 24); no CI trigger/check or Product E2E change follows.
 | F1 / atomicity | Fault only the optional specific-cause label on an authentic-shaped closed tuple; persist fallback Held/inbox and replay after restoring classification. SQL refusal between deferred inbox and Held rolls back both; retry commits exactly one pair |
 | P0 | Original synchronous pre-reservation frame; no reservation/journal/effects/launch entered; explicit not-created intent/closed facts |
 | P1 | Original clean prepared invocation; unsuccessful return and actual queue_started → _run_agent → run_step_impl throws at AgentDef resolution/executor construction, real safe outer cleanup, observed close/release removal, one causal initiator inbox; actual cleanup failure and sticky unknown remain fenced |
-| P2 | No complete original scratch certificate is currently available: unproved P2 stays U, never a positive receipt or inferred compensation proof |
+| P2 | After source release the restart reader accepts a single unsettled preparation with its matching unknown journal. Missing, conflicting or duplicate evidence refuses. Dispatch and closure remain blocked. |
 | U0 | Actual original reservation call interrupted before preparation certainty; same unresolved journal/invocation retained |
 | U1/U2 | Controlled original-frame false returns/throws after preparation effects remain unknown; actual integrity/scratch failed-return wiring is NOT RUN in this fixture |
 | U3/U4 | Entered launch writer and committed possible-launch retain unknown; no positive receipt from a failed commit or absent PID |

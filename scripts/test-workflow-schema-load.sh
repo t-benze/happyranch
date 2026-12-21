@@ -5088,9 +5088,11 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 from runtime.orchestrator import run_step as worker
                 worker_rows = ('P1-throw', 'P1-executor-throw', 'P1-cleanup-unknown', 'P1-sticky-unknown')
                 for boundary in ('P0', 'P1-return', *worker_rows, 'U0', 'U1-return', 'U1-throw', 'P2-unproved', 'U2-return', 'U3', 'U4', 'close-fails', 'release-fails', 'receipt-fails'):
-                    with (s5fixture() if boundary in worker_rows else s4fixture()) as f:
+                    # Source outer evidence exercises full native replay on startup.
+                    with_source = boundary in worker_rows or boundary == 'P2-unproved'
+                    with (s5fixture() if with_source else s4fixture()) as f:
                         f.org.orchestrator._main_loop = asyncio.get_running_loop()
-                        if boundary in worker_rows:
+                        if with_source:
                             await asyncio.to_thread(s5release, f)
                         task = f.db.get_task(f.ids.visit_task_id)
                         dispatcher = f.org.workflow_sequential_dispatch
@@ -5220,6 +5222,55 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                             assert f.conn.execute("SELECT count(*) FROM workflow_seq_events WHERE kind='held'").fetchone()[0] == 0
                             assert f.conn.execute('SELECT count(*) FROM workflow_seq_inbox').fetchone()[0] == 0
                             assert any(e['id'] == inv.identity and e['phase'] == 'unknown' and e['context']['execution_unknown'] for e in native['journal']['entries'])
+                            if boundary == 'P2-unproved':
+                                from runtime.workflows.sequential_business_hold import generic_closed_visit
+                                from runtime.workflows.sequential_refusals import HistoryRefusal
+                                visit = s4row(f, 'workflow_seq_visits', f.ids.visit_id)
+                                def restart_read() -> None:
+                                    history = read_sequential_history(f.conn, expected_org_slug='scratch', startup=True)
+                                    assert run['id'] in history.run_ids
+                                restart_read()
+                                assert not dispatcher.queue_admission_allowed(task.id)
+                                try:
+                                    generic_closed_visit(f.conn, run=run, visit=visit, budget=seq_history._ReadBudget())
+                                except HistoryRefusal as exc:
+                                    assert exc.code == 'launch_failure_unsettled', exc
+                                else:
+                                    raise AssertionError('history validation authorized closure')
+                                assert s4snap(f) == before
+                                root_id = inv.store.root_uncommitted(task.id)['id']
+                                for fault in ('missing', 'wrong_session', 'wrong_task', 'intent', 'duplicate'):
+                                    f.conn.execute('SAVEPOINT damaged_fence')
+                                    try:
+                                        if fault in ('missing', 'wrong_session'):
+                                            entries = deepcopy(native['journal'])
+                                            if fault == 'missing':
+                                                entries['entries'].clear()
+                                            else:
+                                                entries['entries'][0]['session_id'] = 'foreign-session'
+                                            f.conn.execute('UPDATE task_pause_controls SET admission_journal_json=? WHERE root_task_id=?',
+                                                (json.dumps(entries), root_id))
+                                        elif fault == 'wrong_task':
+                                            f.conn.execute("UPDATE tasks SET brief='another brief' WHERE id=?", (task.id,))
+                                        elif fault == 'intent':
+                                            f.conn.execute("UPDATE audit_log SET payload=? WHERE action='workflow_seq_native_launch_failure'",
+                                                (seq_history._bytes(dict(receipts[0], stage='intent')).decode(),))
+                                        else:
+                                            f.conn.execute("INSERT INTO audit_log(task_id,agent,action,payload,timestamp) "
+                                                "SELECT task_id,agent,action,payload,timestamp FROM audit_log "
+                                                "WHERE action='workflow_seq_native_launch_failure'")
+                                        try:
+                                            restart_read()
+                                        except HistoryRefusal as exc:
+                                            assert exc.code in ('launch_failure_unsettled', 'launch_failure_native_conflict',
+                                                'launch_failure_conflict'), (fault, exc)
+                                        else:
+                                            raise AssertionError(('accepted damaged fence', fault))
+                                    finally:
+                                        f.conn.execute('ROLLBACK TO damaged_fence')
+                                        f.conn.execute('RELEASE damaged_fence')
+                                restart_read()
+                                assert not dispatcher.queue_admission_allowed(task.id) and s4snap(f) == before
                         print('PASS U1 original boundary', boundary, 'five delivery checks; native receipts/no growth; provider NOT RUN', flush=True)
         elif case == 'terminal_fallback':
             with s4fixture() as f:

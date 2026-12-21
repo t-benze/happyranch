@@ -1,7 +1,8 @@
 """Prior-boot task closure, bounded evidence and existing failure handoff.
 
-Legacy v1 spool owners have no task ID. Only a captured exact launch boundary
-can supply that ID; unit names, native telemetry and absent PIDs cannot.
+Legacy v1 spool owners have no task ID. Started tasks require a captured
+launch boundary. Only a preparation closure can identify an unlaunched
+ordinary task's Git child. Unit names and absent PIDs alone authorize neither.
 """
 from __future__ import annotations
 
@@ -12,6 +13,7 @@ from dataclasses import dataclass
 from datetime import datetime
 import hashlib
 import json
+import sqlite3
 import time
 from pathlib import Path
 from typing import Annotated, Any, Callable, Iterator, Literal
@@ -60,28 +62,34 @@ class TaskProducerClosure(BaseModel):
 
     @model_validator(mode="after")
     def proof(self) -> TaskProducerClosure:
-        t, o = self.target, self.observation
-        survivors = tuple(p for p in self.remembered_processes if p not in t.original_processes)
-        if (self.owner.thread_id is not None or self.owner.invocation_id is not None
-                or self.descriptor_digest != cleanup_target_digest(t)
-                or o.unit != t.unit or not o.quiescent or not o.boot_id
-                or len(set(self.remembered_processes)) != len(self.remembered_processes)
-                or not set(t.original_processes) <= set(self.remembered_processes)
-                or tuple(p.original for p in o.original_checks) != t.original_processes
-                or tuple(p.original for p in o.survivor_checks) != survivors):
+        if self.descriptor_digest != cleanup_target_digest(self.target):
             raise ValueError("incomplete task native proof")
-        absent = o.unit_result == "not_found" and o.cgroup_result == "absent"
-        if t.invocation_id is None and not absent:
-            raise ValueError("unbound task target is not absent")
-        if not absent and (o.boot_id != t.boot_id or o.invocation_id != t.invocation_id
-                or o.control_group != t.expected_cgroup or o.cgroup_result == "present"
-                and (o.cgroup_device, o.cgroup_inode) != (t.cgroup_device, t.cgroup_inode)):
-            raise ValueError("changed task target")
+        _check_native(self.owner, self.target, self.remembered_processes, self.observation)
         return self
 
     @property
     def key(self) -> tuple[str, str, str]:
         return self.task_id, self.owner.attempt_id, self.cleanup_record_id
+
+
+def _check_native(owner: CleanupOwner, t: CleanupTarget, remembered: tuple[CleanupIdentity, ...],
+                  o: CleanupObservation) -> None:
+    """Both started executors and prepared repository children need complete host proof."""
+    survivors = tuple(p for p in remembered if p not in t.original_processes)
+    if (owner.thread_id is not None or owner.invocation_id is not None
+            or o.unit != t.unit or not o.quiescent or not o.boot_id
+            or len(set(remembered)) != len(remembered)
+            or not set(t.original_processes) <= set(remembered)
+            or tuple(p.original for p in o.original_checks) != t.original_processes
+            or tuple(p.original for p in o.survivor_checks) != survivors):
+        raise ValueError("incomplete task native proof")
+    absent = o.unit_result == "not_found" and o.cgroup_result == "absent"
+    if t.invocation_id is None and not absent:
+        raise ValueError("unbound task target is not absent")
+    if not absent and (o.boot_id != t.boot_id or o.invocation_id != t.invocation_id
+            or o.control_group != t.expected_cgroup or o.cgroup_result == "present"
+            and (o.cgroup_device, o.cgroup_inode) != (t.cgroup_device, t.cgroup_inode)):
+        raise ValueError("changed task target")
 
 
 def _decode(raw: Any, model: type[BaseModel]) -> Any:
@@ -235,7 +243,7 @@ class TaskCleanupPublisher:
             with self.db._lock:
                 self._cutoff = self.db._conn.execute("SELECT MAX(id) FROM audit_log").fetchone()[0] or 0
 
-    def _previous(self, owner: CleanupOwner) -> tuple[int, str, StartedBoundary, str] | Literal[False] | None:
+    def _previous(self, owner: CleanupOwner) -> tuple[int, str, StartedBoundary, str] | Literal[False, "no_session"] | None:
         if self._cutoff is None:
             return None
         owner_key = (owner.agent_id, owner.session_id, owner.preparation_id, owner.attempt_id)
@@ -247,7 +255,7 @@ class TaskCleanupPublisher:
             if len(tasks) != 1:
                 if self._scanning is not None and self._scanning[1:] == owner_key:
                     self._scanning = None
-                return False
+                return False if tasks else "no_session"
             key = (tasks[0]["id"], *owner_key)
             if key in self.previous:
                 self.previous.move_to_end(key)
@@ -374,6 +382,23 @@ class TaskCleanupPublisher:
             return None  # A bounded task-history page is still pending.
         if captured is False:
             return False
+        if captured == "no_session":
+            # A Git child may have started before its task session was committed.
+            # Never turn an absent session into a started producer or a task failure.
+            from runtime.daemon.preparation_recovery import startup_child_closed
+            from runtime.infrastructure.memory_collection import CensusReadUnavailable
+            from runtime.infrastructure.task_pause_controls import PauseControlError
+            if (not record.remembered_complete or record.latest_observation != observation
+                    or record.phase not in ("publish_pending", "retiring") or record.prelaunch_closed
+                    or self.org.orchestrator._db is not self.db
+                    or o.runtime != self.runtime or o.org != self.org.slug or o.database != self.database):
+                return False
+            try:
+                _check_native(o, record.target, record.remembered_processes, observation)
+                return startup_child_closed(self.org.orchestrator, record, self._cutoff)
+            except (ValueError, TypeError, KeyError, RecursionError, sqlite3.Error, OSError,
+                    CensusReadUnavailable, PauseControlError):
+                return False
         boundary_id, task_id, _, boundary_digest = captured
         with self.db._lock:
             task = self._current(task_id, record, boundary_id, boundary_digest)
