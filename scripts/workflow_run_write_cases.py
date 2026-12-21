@@ -458,7 +458,7 @@ def _choice_cases(ns: dict[str, Any]) -> None:
         capture = f.org.workflow_authority.capture_admission()
         for transaction in range(2):
             statements: list[str] = []
-            with f.db.observe_trace(statements.append), f.org.workflow_authority.admission_writer(capture) as conn:
+            with f.db.observe_trace(statements.append) as observation, f.org.workflow_authority.admission_writer(capture) as conn:
                 for ids in f.batch_ids:
                     validate_control_write(conn, org_slug='scratch', deadline=time.monotonic() + 5,
                         run_ids=frozenset((ids.run_id,)))
@@ -467,6 +467,7 @@ def _choice_cases(ns: dict[str, Any]) -> None:
                         compiled=f.compiled, authority=f.org.workflow_authority, capture=capture,
                         origin='founder_cancel', deadline=time.monotonic() + 5)
                 assert questions(statements) == (1, 1), questions(statements)
+            assert not observation.failed
             print('PASS PR2 read choice transaction', transaction, 'questions=1/1', flush=True)
 
     # The native completion callback owns its own Database transaction, rather
@@ -478,8 +479,7 @@ def _choice_cases(ns: dict[str, Any]) -> None:
         decision = dict(action='workflow_control', workflow=ns['s4command'](f, 'cancel'),
             consume_notifications=[row['notification_id'] for row in page['notifications']])
         statements = []
-        with f.db.observe_trace(statements.append):
-            result = ns['s6callback'](f, sid, decision)
+        result = ns['s6callback'](f, sid, decision, trace=statements.append)
         assert questions(statements) == (1, 1), questions(statements)
         assert f.conn.execute('SELECT 1 FROM workflow_seq_consumption_receipts WHERE result_id=?',
             (result['id'],)).fetchone()
@@ -507,10 +507,11 @@ def _choice_cases(ns: dict[str, Any]) -> None:
             f.org.orchestrator._host_supervisor = HostSessionSupervisor(backend=PassthroughBackend(),
                 policy=canary_policy(), publisher=lambda receipt: None)
             async with f.db._workflow_continuation.callback_admission(f.source.id, f.value, status='completed'):
-                with f.db.observe_trace(statements.append):
+                with f.db.observe_trace(statements.append) as observation:
                     assert f.db.admit_task_completion_callback(task_id=f.source.id, agent=f.source.assigned_agent,
                         session_id=sid, output_summary='Private choice Start2 callback', confidence_score=80,
                         status='completed', decision_json=ns['s4bytes'](f.value).decode())
+                assert not observation.failed
             return f.db.get_latest_task_result(f.source.id, f.source.assigned_agent, sid)
         with patch.dict(release.STAGED_GENERIC, {(f.compiled.pin.identity, 1): entry}), patch.object(
                 release, 'GENERIC_CATALOG', {(f.compiled.pin.identity, 1): entry}), patch.object(

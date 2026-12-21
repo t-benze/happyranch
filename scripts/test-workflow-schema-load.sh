@@ -765,11 +765,13 @@ def storage_snapshot(conn):
         for kind, table, _, _ in schema:
             if kind == 'table':
                 quoted = '"' + table.replace('"', '""') + '"'
-                # Clause (a): the new key-only work list has no rowid. All old
-                # tables retain the exact original rowid + typed-cell snapshot.
-                query = ('SELECT * FROM ' + quoted + ' ORDER BY initiator_task_id,notification_id'
-                         if table == 'workflow_seq_pending' else
-                         'SELECT _rowid_,* FROM ' + quoted + ' ORDER BY _rowid_')
+                # Order WITHOUT ROWID tables by their complete primary keys.
+                if table == 'workflow_seq_pending':
+                    query = 'SELECT * FROM ' + quoted + ' ORDER BY initiator_task_id,notification_id'
+                elif table == 'task_thread_links':
+                    query = 'SELECT * FROM ' + quoted + ' ORDER BY root_task_id'
+                else:
+                    query = 'SELECT _rowid_,* FROM ' + quoted + ' ORDER BY _rowid_'
                 rows = tuple(tuple((type(value).__name__, value) for value in row)
                              for row in cursor.execute(query))
                 tables[table] = (len(rows), rows)
@@ -6536,7 +6538,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
         f.conn.commit()
         return f.db.get_task(f.source.id)
 
-    def s6callback(f, sid, decision, *, status='completed', waiting_on_job_ids=None):
+    def s6callback(f, sid, decision, *, status='completed', waiting_on_job_ids=None, trace=None):
         kwargs = dict(task_id=f.source.id, agent=f.source.assigned_agent,
             session_id=sid, output_summary='Private S6a callback', confidence_score=80,
             status=status, waiting_on_job_ids=waiting_on_job_ids,
@@ -6557,7 +6559,14 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
         f.s6_last_kwargs = kwargs
         async def admit():
             async with f.db._workflow_continuation.callback_admission(f.source.id, decision, status=status):
-                return f.db.admit_task_completion_callback(**kwargs)
+                # Publication joins a worker taking the same lock. Release the
+                # trace with the synchronous writer, before leaving admission.
+                if trace is None:
+                    return f.db.admit_task_completion_callback(**kwargs)
+                with f.db.observe_trace(trace) as observation:
+                    result = f.db.admit_task_completion_callback(**kwargs)
+                assert not observation.failed
+                return result
         import asyncio
         assert asyncio.run(admit()), 'S6a native callback refused'
         return f.db.get_latest_task_result(f.source.id, f.source.assigned_agent, sid)
