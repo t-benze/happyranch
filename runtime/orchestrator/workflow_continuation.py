@@ -339,7 +339,8 @@ class WorkflowContinuation:
                 if selected.run_owned:
                     _reserve_generic_cancellation(dict(workflow_seq_runs=runs, workflow_seq_visits=visits), selected.budget)
             if not selected.run_owned:
-                _reserve_generic_cancellation(dict(workflow_seq_runs=runs, workflow_seq_visits=visits), budget)
+                _reserve_generic_cancellation(dict(workflow_seq_runs=runs, workflow_seq_visits=visits),
+                    budget, layout=selected.history.layout)
 
     def callback_uncommitted(self, *, task_id: str, agent: str, session_id: str,
                              result_id: int) -> bool:

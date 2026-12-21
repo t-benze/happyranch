@@ -308,7 +308,7 @@ def validate_selected_run_uncommitted(conn: sqlite3.Connection, *, org_slug: str
             _generic_admission_history(conn, org_slug=org_slug, run=run, compiled=compiled, settings=setting,
                 snapshot=snapshot, data=generic, budget=budget,
                 targeted_ownership=use_run_read_set(conn, 'workflow_seq_pending' in metadata, budget))
-            # Eligible OWN replay/reserve; compatibility keeps source closure and summed H.
+            # Eligible OWN replay/reserve. Classic keeps source closure and independent reserves.
             # Original admission replay and native checks above remain mandatory.
             from runtime.workflows.sequential_control import validate_control_write
             validate_control_write(conn, org_slug=org_slug, deadline=budget.deadline,

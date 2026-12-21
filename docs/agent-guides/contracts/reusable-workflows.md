@@ -205,8 +205,9 @@ still refuse a cancel whole, with proofs and all rows preserved; only original
 clean closure can make that retry fit, and unknown entries may prevent it forever.
 Flat source questions and the per-run history allowance are delivered on the
 eligible pending layout. Eligible run-owned writers now use independent OWN
-reads and unchanged reserves; no run-count admission limit applies. Compatibility
-keeps summed H and its cap. No budget or reservation constant changes.
+reads and unchanged reserves. Classic writers check cancellations independently
+after their existing reads. Neither path sets a run-count admission limit.
+Pending compatibility mode still sums reserves. All budget constants stay fixed.
 Fresh initialization creates the pending layout. Existing classic orgs stay
 on the classic layout. There is currently no supported upgrade path to pending.
 
@@ -390,9 +391,8 @@ and take precedence over completeness. Composer omission is invalid input.
 Omission/value/null and omitted/empty
 consumption remain distinct. The
 [workflows skill](../../../runtime/skills/bundled/workflows/SKILL.md#discover-and-compose-a-start)
-owns the compose-file and final-completion procedure. Eligible orgs have no
-run-count admission limit. Compatibility orgs retain summed cancellation
-reservations and their cap. Atomic 1–8 batches retain unchanged per-run, payload
+owns the compose-file and final-completion procedure. Classic and eligible pending layouts have no
+run-count admission limit. Pending compatibility mode sums reservations. Atomic 1–8 batches retain unchanged per-run, payload
 and native-journal bounds; genuine exhaustion refuses all-or-none. No client actor/root/remaining
 field grants authority. The input rejects singular/plural mixtures, duplicate
 keys, fallback files and automatic re-pins. Browser, foreign, recovery, worker, carrier, visit and
@@ -875,7 +875,7 @@ one to eight Start@2 commands, without a public parser, route or run_step mount.
 Discovery resolves all executor/assignment pairs outside SQL ownership. The
 single authority writer validates every member and the genuine source
 principal/SID/INTEGER result, aggregate wider-goal remaining limits and existing
-per-addressed cancellation reservations before allocation (summed H in compatibility). Any refusal or allocation
+cancellation reservations before allocation under the layout rules below. Any refusal or allocation
 failure rolls back the whole batch. The caller supplies the original remaining
 allowance; a new batch/key/session grants no allowance. The unchanged finite per-call, per-run, payload and native-journal bounds can
 still refuse a syntactically valid batch; no eligible run-count limit applies.
@@ -1164,9 +1164,16 @@ admission validates each resulting OWN read. The batch commits all or none;
 exact-key replay follows the same independent rule. Source-session writers reserve
 nothing. Proofs, cancel and finish never require growth room, and Finished runs
 reserve zero. Per-run allowance and genuine payload/native-journal refusals remain.
-Compatibility (old layout, any engine-1 including Finished, retained/unsupported
-operational families) keeps the unchanged summed H path and cap. Its scalar reader
-still includes cancelling identities and validates their active selected visit.
+
+Classic storage (THR-336) keeps full affected-source replay and the charged
+scalar scan of every unfinished @2 run, including cancelling runs. It validates
+selected visits and includes proposed members before allocation. Each individual
+cancellation must fit after the same work. The byte cost varies with source and
+visit identity lengths. Work, rows and SQL steps are fixed per cancellation,
+so reserving the largest single delta checks every member on every axis.
+A genuine history, identity, work, row, SQL or deadline exhaustion still refuses
+the write. Pending layouts falling back because of engine-1 history (including
+Finished) or retained or unsupported operational families still sum reservations.
 `workflow_seq_headroom_runs` remains installed; eligible writers never select org H.
 No meter, parser, run, reservation or read_cancellation_headroom constant changes.
 Focused keepers retain compatibility raw H and index/cursor behavior, while
@@ -1511,8 +1518,9 @@ startup observations settle transient record/run bytes, acquired rows and work,
 retaining complete table rows, native Coding sources/audit objects,
 compiled pins, callback caches and queued audit keys. Certificates import those
 settled totals once; preexisting caller credit is never reset. Writer readers
-keep cumulative charging; compatibility keeps summed cancellation headroom,
-while eligible writers use per-addressed fresh OWN meters.
+keep cumulative charging. Classic writers reserve the largest individual
+cancellation, eligible writers use fresh OWN meters per run and pending
+compatibility mode sums reservations.
 Exhausted record-settling ledgers remain unusable and retain the original typed cause.
 No limit is raised; all associations end with the unpublished load, including BaseException exits.
 Full FK and parts 2–7 checks and original L/A/B/C and logical limits remain unchanged.
@@ -3582,7 +3590,7 @@ five-second deadline for a family request. Unrelated damage is no longer found
 by that cancel, and a multi-run request can hold the writer longer than five
 seconds. Eligible run fences now replay the addressed run and its own batch;
 source-session page/receipt writers and current-result publication are bounded.
-Eligible source questions use indexed membership/page custody; journal data is acquired once per stored version per call. The compatibility unfinished-run cap, native journal bounds and compatibility
+Eligible source questions use indexed membership/page custody; journal data is acquired once per stored version per call. Native journal bounds and compatibility
 readers remain unchanged. Member-only capture uses the same selected-task owner
 lookup for exactly its carrier and visits, excluding the source, siblings and
 ordinary descendants from its captured native set.
@@ -4401,7 +4409,7 @@ The pending-only `workflow_seq_headroom_runs(engine_version)` partial index
 for Running and Held rows supports the headroom reader's actual rowid keyset
 order, including the empty terminal page after the last unfinished run. Finished
 history is excluded by the index. The index and selected-row checks remain;
-eligible writers never acquire org H, while compatibility keeps its summed reservation. It follows the same installation rule.
+eligible writers never acquire org H. Pending compatibility mode sums reservations. It follows the same installation rule.
 Task-leading indexes on controls, outbox, evidence, outputs and consumption
 receipts also bound SQLite's implicit reverse foreign-key checks when admission
 inserts a native task with deferred foreign keys. They preserve every foreign
@@ -4446,7 +4454,8 @@ Proof ingress and cancel never check the allowance. Source delivery,
 consumption and receipts are outside it. Shared root-journal charges are excluded
 from all four own-history counters, with their existing refusal behavior kept.
 The cancellation constants are unchanged. D33 uses each eligible run’s fresh
-OWN meter; compatibility retains the org-wide sum.
+OWN meter. Classic uses the largest individual reserve. Pending compatibility
+mode retains the org-wide sum.
 
 The unchanged cancel room is 16 MiB + 128 identity copies, 4097 work (including
 the reservation step), 32 rows and 65536 SQL steps. Separate hold room is

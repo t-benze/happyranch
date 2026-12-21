@@ -144,7 +144,7 @@ full --pr2-classic --s7a=settings_corruption
 full --pr2-classic --pr2-layout=metadata-limit
 full --pr2-classic --fresh-catalog=registration
 full --pr2-classic --s7a=views_compatibility
-# The eligible cap case admits the fourth run. Only classic asserts refusal.
+# Verify fourth-run admission on classic storage too.
 full --pr2-classic --pr2-baseline=cap
 
 # On-demand measurements, pending notification checks and private fixtures.
