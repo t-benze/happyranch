@@ -20,6 +20,7 @@ import type { TaskDiscussion } from '@/lib/api/types';
 import {
   clearPendingDiscussion,
   dismissDeliveredDiscussion,
+  hasDiscussionMessage,
   resolveDiscussion,
   showDiscussion,
   useDeliveredDiscussions,
@@ -81,7 +82,7 @@ export function DiscussionRecovery({ scope, records, onEdit, latest }: Props): J
 }
 
 function MessageText({ text }: { text: string }): JSX.Element | null {
-  if (!text.trim()) return null;
+  if (!hasDiscussionMessage(text)) return null;
   return <p className="text-text-primary bg-surface-sunken rounded-sm p-2 break-words whitespace-pre-wrap">{text}</p>;
 }
 
@@ -159,7 +160,7 @@ function RecoveryItem({ record, onEdit, latest }: {
               {t('tasks.discuss.uncertain.check')}
             </Button>
           )}
-          {record.form.question.trim() && (
+          {hasDiscussionMessage(record.form.question) && (
             <Button
               type="button"
               size="sm"

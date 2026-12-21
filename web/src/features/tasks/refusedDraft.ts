@@ -12,7 +12,7 @@
  * nothing. This is separate from the pending-command store
  * (`discussionStore.ts`).
  */
-import type { DiscussionFormDraft, DiscussionScope } from './discussionStore';
+import { hasDiscussionMessage, type DiscussionFormDraft, type DiscussionScope } from './discussionStore';
 
 export type RefusedDraft =
   | { mode: 'new'; subject: string; agents: string; question: string }
@@ -36,7 +36,7 @@ function storage(): Storage | null {
 
 /** Only the fields for the active destination. */
 function fromForm(form: DiscussionFormDraft): RefusedDraft | null {
-  if (!form.question.trim()) return null;
+  if (!hasDiscussionMessage(form.question)) return null;
   if (form.mode === 'new') return { mode: 'new', subject: form.subject, agents: form.agents, question: form.question };
   return form.threadId ? { mode: 'existing', threadId: form.threadId, question: form.question } : null;
 }
@@ -47,7 +47,7 @@ function parse(raw: string | null): RefusedDraft | null {
   if (!raw) return null;
   try {
     const v = JSON.parse(raw) as Record<string, unknown> | null;
-    if (!v || !str(v.question) || !v.question.trim()) return null;
+    if (!v || !str(v.question) || !hasDiscussionMessage(v.question)) return null;
     if (v.mode === 'new' && str(v.subject) && str(v.agents)) {
       return { mode: 'new', subject: v.subject, agents: v.agents, question: v.question };
     }

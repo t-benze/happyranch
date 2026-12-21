@@ -6127,7 +6127,13 @@ defines the disclosure and delivery rules.
 - **Recovery.** Before sending, the exact command is stored in `localStorage`
   under its stable target identity (`browser` or desktop `kind:id`), org,
   selected step and request key, so tabs never overwrite each other and
-  another Host never sees or resolves it. A definitive refusal (a 4xx other
+  another Host never sees or resolves it. Pending and undelivered forms retain
+  only the active destination’s inputs. Switching to an existing thread leaves
+  the stored subject and agents empty. A new thread stores a null thread ID.
+  Recovery and refused drafts use the server’s whitespace rules, including
+  U+0085 and U+001C–U+001F. Blank messages have no text block or Copy action.
+  The command keeps the exact input for proof and receipt matching.
+  A definitive refusal (a 4xx other
   than 408 or 499, or a coded 503) clears only that record, keeps the text and
   shows the reason. `preview_changed` and `already_linked` require a fresh
   preview. A blank refusal leaves any other saved text intact.
