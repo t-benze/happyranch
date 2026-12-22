@@ -31,6 +31,7 @@ class Admission:
     speaker: str
     remaining: int
     replies: tuple[Reply, ...]
+    nominating_reply_id: str | None = None
 
 
 class SubthreadAttempt:
@@ -47,6 +48,8 @@ class SubthreadAttempt:
         require(g.speaker in audience and g.phase in ("opening", "follow_up", "summary"))
         require(type(g.replies) is tuple and len(g.replies) <= len(g.invitees) + 2)
         require(all(type(r) is Reply for r in g.replies))
+        if g.phase != "follow_up":
+            require(g.nominating_reply_id is None)
         if g.phase == "opening":
             require(g.speaker in g.invitees and len(g.replies) <= g.invitees.index(g.speaker))
             # Declines may leave gaps, never repeated or reordered openings.
@@ -55,7 +58,17 @@ class SubthreadAttempt:
         elif g.phase == "summary":
             require(g.speaker == scope.lead)
         else:
-            require(g.replies and g.speaker != g.replies[-1].speaker and g.remaining < 2)
+            # The owner selects the winning nomination. Another opening can
+            # follow it, including one from the selected target.
+            require(g.replies and g.remaining < 2)
+            require(g.nominating_reply_id is not None and identifier(g.nominating_reply_id))
+            if g.remaining == 0:
+                # Only the first follow-up can nominate a second one.
+                require(len(g.replies) >= 2 and g.replies[-1].id == g.nominating_reply_id)
+            openings = g.replies if g.remaining else g.replies[:-1]
+            ordered = iter(g.invitees)
+            require(all(r.speaker in ordered for r in openings))
+            require(any(r.id == g.nominating_reply_id and r.speaker != g.speaker for r in g.replies))
         ids = set()
         replies = []
         for r in g.replies:

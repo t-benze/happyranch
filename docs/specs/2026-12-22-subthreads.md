@@ -18,7 +18,12 @@ audience needs a fresh review. Use permanent IDs throughout.
 Admission binds the reviewed digest, discussion and unique attempt to
 the exact question, selected audience, phase, speaker, remaining allowance
 and ordered committed replies. Only the owner can establish completeness,
-ordering, live approval and outstanding turn identity. Never deserialize
+ordering, live approval and outstanding turn identity. For a follow-up the
+owner supplies the winning nominating reply ID and remaining allowance
+after debit. The target must differ from that reply's author. The first
+nomination can precede later openings, including the target's opening.
+Only the first follow-up can nominate the second. The nomination ID stays
+private and does not enter the rendered input. Never deserialize
 either evidence object from tool arguments. Keep the objects private and
 serialize access. A cursor is meaningful only to its issuing live pager.
 An owner must discard stale attempts, including after removal and re-addition.
@@ -36,6 +41,8 @@ source before slicing and the rendered data before release.
 Only open, unlinked Founder-native parents without forwards or guest
 seats qualify here. Require matching start and send evidence. An internal
 message also needs a matching consumed REPLY on that exact sequence.
+A separate task dispatch on the same invocation does not change reply
+origin. Ignore retired addressing metadata throughout capture and replay.
 Skip task sends, bootstrap and task follow-up responses, cards, guest
 content, declines, non-message rows and empty bodies. Mixed messages
 contribute only their stored nonblank text. Unprovable ordinary authorship,
@@ -51,8 +58,9 @@ positions, 16384 parent audit rows, 64 KiB per relevant audit payload and
 4 MiB of relevant audit JSON. Allow 96 KiB per scanned non-task message and
 1 MiB total text before filtering blanks. The lock acquisition and SQL
 scan share a one-second deadline. Content checking has a three-second
-release deadline. Deadlines reject late results and cannot interrupt a
-blocked OS operation. Run off the event loop under the owner's gate.
+release deadline shared by store lookup, mutex acquisition and file locking.
+Deadlines reject late results and cannot interrupt a blocked OS operation.
+Run off the event loop under the owner's gate.
 
 Each preview or attempt has 300 seconds, 128 page requests including
 refusals, and 8 MiB cumulative encoded responses. Pages contain up to

@@ -4,9 +4,11 @@
 
 [The S1 read contract](../../specs/2026-12-22-subthreads.md) covers only an
 in-process projection and child input. Opening setup fixes the parent cutoff.
-Ordinary sends and parent session resume continue unchanged. Neither an
-invitation nor a page cursor grants parent access. No route, executor, skill
-or product exposure exists for these private readers.
+Ordinary sends and parent session resume continue unchanged. A verified
+conversational reply remains eligible after a self-dispatch on that turn.
+Follow-up targets must differ from the author of the winning nomination.
+Neither an invitation nor a page cursor grants parent access. No route,
+executor, skill or product exposure exists for these private readers.
 
 ## Private-file message publication (P5-A)
 

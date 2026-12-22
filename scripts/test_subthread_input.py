@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -87,7 +88,7 @@ def state(org: Any) -> tuple:
                           "thread_reply_delivery_state", "tasks", "session_token_usage", "audit_log")))
 
 
-async def parent_run(org: Any, client: Any, parent: str, seq: int) -> dict:
+async def parent_run(org: Any, client: Any, parent: str, seq: int, *, dispatch: bool = False) -> dict:
     job = await asyncio.wait_for(org.thread_queue.get(), 2)
     token = job.invocation_token
     loop = asyncio.get_running_loop()
@@ -101,6 +102,12 @@ async def parent_run(org: Any, client: Any, parent: str, seq: int) -> dict:
             owner.retry_schedule("provider", ())
             owner.before_selflaunch()
             kwargs["on_started"](424242)
+            if dispatch:
+                request = post(client, f"/{parent}/dispatch", thread_id=parent, dispatcher=LEAD,
+                               invocation_token=token, brief="task-only brief")
+                task = asyncio.run_coroutine_threadsafe(request, loop).result(5)
+                assert task["system_message_seq"] == 2
+                assert org.db.get_invocation_any_status(token).dispatched_task_id == task["task_id"]
             action = "reply" if seq == 1 else "decline"
             body = {"body_markdown": "internal"} if seq == 1 else {}
             callback = post(client, f"/{parent}/{action}", thread_id=parent, speaker=LEAD,
@@ -119,7 +126,7 @@ async def parent_run(org: Any, client: Any, parent: str, seq: int) -> dict:
             org_state=org, invocation_token=token, settings=Settings()), 15)
     org.thread_queue.acknowledge_once(job)
     assert org.db.get_thread_session(parent, LEAD) == (SID, seq)
-    assert org.db.get_thread_max_message_seq(parent) == max(2, seq)
+    assert org.db.get_thread_max_message_seq(parent) == (3 if dispatch else max(2, seq))
     assert org.db.get_reply_delivery_state(parent, LEAD).acknowledged_through_seq == seq
     call, = calls
     return call
@@ -180,7 +187,7 @@ async def test_parent_and_children(venue: Any, excluded: int) -> None:
     for history, rows, child, prefix in ((old, expected, "child", (a,)),
                                          (fresh, new, "peer", (peer,))):
         turn = attempt(history, discussion=child, phase="follow_up", speaker=LEAD,
-                       remaining=1, replies=prefix)
+                       remaining=1, replies=prefix, nominating_reply_id=prefix[0].id)
         verify(turn, rows, "follow_up", LEAD, list(prefix))
     verify(attempt(old, phase="summary", speaker=LEAD, remaining=1, replies=(a, lead)),
            expected, "summary", LEAD, [a, lead])
@@ -191,6 +198,76 @@ async def test_parent_and_children(venue: Any, excluded: int) -> None:
     assert state(org) == before
     await post(client, f"/{parent}/send", body_markdown="next")
     assert (await parent_run(org, client, parent, 20))["resume_session_id"] == SID
+
+
+async def test_retired_addressing(venue: Any) -> None:
+    org, client = venue
+    parent = await compose(client)
+    await post(client, f"/{parent}/send", body_markdown="second")
+    history = SubthreadHistory(org, lambda: rights(parent))
+    org.db.execute("UPDATE thread_messages SET addressed_to_json=? WHERE thread_id=?",
+                   ('["worker"]', parent))
+    org.db.commit()
+    expected = [(1, "founder", "first"), (2, "founder", "second")]
+    assert read_all(history) == expected
+    assert read_all(SubthreadHistory(org, lambda: rights(parent))) == expected
+
+
+async def test_reply_after_dispatch(venue: Any) -> None:
+    org, client = venue
+    parent = await compose(client)
+    await parent_run(org, client, parent, 1, dispatch=True)
+    before = state(org)
+    history = SubthreadHistory(org, lambda: rights(parent))
+    assert read_all(history) == [(1, "founder", "first"), (3, LEAD, "internal")]
+    assert state(org) == before
+
+
+async def test_content_deadline(venue: Any) -> None:
+    org, client = venue
+    parent = await compose(client)
+    history = SubthreadHistory(org, lambda: rights(parent))
+    # A timeout on the outer future must fail the test, then release and join.
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with store_for(org.root)._mutex:
+            pending = pool.submit(history.page)
+            with pytest.raises(Unavailable):
+                pending.result(timeout=5)
+    assert read_all(history) == [(1, "founder", "first")]
+
+
+@pytest.mark.parametrize(("target", "source", "allowed"), [
+    ("other", "a", True), ("keeper", "a", False), (LEAD, "missing", False), (LEAD, None, False),
+])
+async def test_opening_nomination(venue: Any, target: str, source: str | None, allowed: bool) -> None:
+    org, client = venue
+    parent = await compose(client)
+    history = SubthreadHistory(org, lambda: rights(parent))
+    replies = (Reply("child", "a", "keeper", "first answer"), Reply("child", "b", "other", "second answer"))
+
+    def render() -> bytes:
+        return attempt(history, invitees=("keeper", "other"), phase="follow_up", speaker=target,
+                       remaining=1, replies=replies, nominating_reply_id=source).render()
+
+    if allowed:
+        data = json.loads(render())
+        assert data["speaker"] == target and [r["id"] for r in data["replies"]] == ["a", "b"]
+    else:
+        with pytest.raises(Unavailable):
+            render()
+
+
+async def test_second_nomination(venue: Any) -> None:
+    org, client = venue
+    parent = await compose(client)
+    history = SubthreadHistory(org, lambda: rights(parent))
+    prefix = (Reply("child", "a", "keeper", "first"), Reply("child", "l", LEAD, "follow-up"))
+    with pytest.raises(Unavailable):
+        attempt(history, phase="follow_up", speaker="other", invitees=("keeper", "other"),
+                remaining=0, replies=prefix, nominating_reply_id="a").render()
+    turn = attempt(history, phase="follow_up", speaker="keeper", remaining=0,
+                   replies=prefix, nominating_reply_id="l")
+    assert json.loads(turn.render())["speaker"] == "keeper"
 
 
 async def test_scale_and_limits(venue: Any) -> None:
@@ -317,12 +394,14 @@ async def test_continuations_and_assembly(venue: Any) -> None:
     for phase in ("opening", "follow_up", "summary"):
         prefix = [] if phase == "opening" else [dict(id="r", speaker="keeper", text="answer")]
         speaker = "keeper" if not prefix else LEAD
+        remaining = 1 if phase == "follow_up" else 0
         mandatory = dict(question="", discussion="child", lead=LEAD, invitees=["keeper"],
-                         speaker=speaker, phase=phase, remaining=0, replies=prefix, history=[], omitted=1)
+                         speaker=speaker, phase=phase, remaining=remaining, replies=prefix, history=[], omitted=1)
         size = len(json.dumps(mandatory, separators=(",", ":")).encode())
         for delta in (-1, 0, 1):
             question = '"\n' * 50000 + "z" * (524288 - size - 200000 + delta)
-            child = attempt(history, phase=phase, speaker=speaker, remaining=0, question=question,
+            child = attempt(history, phase=phase, speaker=speaker, remaining=remaining, question=question,
+                            nominating_reply_id="r" if phase == "follow_up" else None,
                             replies=tuple(Reply("child", **r) for r in prefix))
             if delta > 0:
                 with pytest.raises(ValueError, match="prompt_too_large"):

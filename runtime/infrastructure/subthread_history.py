@@ -15,6 +15,7 @@ from time import monotonic
 from typing import TYPE_CHECKING, Any
 
 from runtime.org_secrets.content import refuse
+from runtime.org_secrets.matching import Snapshot
 from runtime.org_secrets.names import SecretError
 from runtime.org_secrets.store import store_for
 
@@ -84,12 +85,11 @@ FROM audit_log INDEXED BY idx_audit_log_task_id WHERE task_id=? LIMIT ?
 _MESSAGES = """
 SELECT m.seq, substr(CAST(m.speaker AS BLOB),1,129),
        m.kind='message', m.sent_from_task_id IS NOT NULL,
-       m.system_payload_json IS NOT NULL OR m.decline_reason IS NOT NULL
-           OR m.addressed_to_json IS NOT NULL,
+       m.system_payload_json IS NOT NULL OR m.decline_reason IS NOT NULL,
        CASE WHEN m.kind='message' AND m.sent_from_task_id IS NULL
             THEN substr(CAST(m.body_markdown AS BLOB),1,?) END,
        i.id IS NOT NULL, i.agent_name=m.speaker AND i.status='consumed'
-           AND i.consumed_at IS NOT NULL AND i.dispatched_task_id IS NULL,
+           AND i.consumed_at IS NOT NULL,
        i.purpose='reply', i.purpose IN ('task_followup','bootstrap')
 FROM thread_messages AS m INDEXED BY idx_thread_messages_thread_seq
 LEFT JOIN thread_invocations AS i INDEXED BY idx_thread_invocations_reply_message
@@ -247,8 +247,11 @@ class SubthreadHistory:
     def _check_content(self, extra: object) -> None:
         deadline = monotonic() + 3
         try:
-            snapshot = store_for(self._org.root, deadline=deadline).content_snapshot()
-            require(snapshot.availability == "available")
+            # Bound both store lookup and the per-org mutex/file lease.
+            # current_values raises on unreadable records. Only matching uses this snapshot.
+            store = store_for(self._org.root, deadline=deadline)
+            values = store.current_values(deadline=deadline)
+            snapshot = Snapshot(0, "available", tuple(v.encode() for v in values.values()))
             refuse(snapshot, self._snapshot.rows, extra)
         except SecretError:
             raise Unavailable() from None
