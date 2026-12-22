@@ -84,10 +84,10 @@ def _binding(record: HostCleanupRecord, visit: dict, run: dict, request: str, ge
         target=_digest(record.target.model_dump(mode='json')), generation=generation)
 
 
-def _append(conn: sqlite3.Connection, visit: dict, action: str, value: dict) -> None:
+def _append(conn: sqlite3.Connection, visit: dict, action: str, value: dict) -> int:
     raw = _bytes(value)
     _require(len(raw) <= 1024, _CONFLICT)
-    _insert(conn, visit, action, raw.decode())
+    return _insert(conn, visit, action, raw.decode())
 
 
 def bind_attempt(invocation: Any, record: HostCleanupRecord, running: Any) -> None:
@@ -125,16 +125,25 @@ def publish_result(org: Any, task_id: str, record: HostCleanupRecord, *,
             if run.get('engine_version', 1) != 2:
                 return
             if failure is None:
-                _require(record.phase == 'retiring' and not record.causes and not record.prelaunch_closed
-                    and record.latest_observation is not None and record.latest_observation.quiescent, _CONFLICT)
-                generation, code = record.generation, 'clean'
-                request = _request(visit, record.owner.preparation_id)
+                clean = record.task_clean
+                _require(clean is not None and clean.task_id == task_id and record.remembered_complete
+                    and record.original_observation is not None and record.original_observation.quiescent, _CONFLICT)
+                generation, code, request = clean.generation, 'clean', clean.request_id
             else:
                 _require(failure in record.causes and failure.task_id == task_id, _CONFLICT)
                 generation, code, request = failure.generation, failure.code, failure.request_id
             binding, bound, result = _read(conn, run, visit, budget)
             budget.reserve(32 * MAX_RECORD_BYTES)
-            _require(bound == _binding(record, visit, run, request, generation - 1), _CONFLICT)
+            expected = _binding(record, visit, run, request, generation - 1)
+            # Recovery advances this generation only after acknowledgment.
+            # Never replace evidence removed after a successful recovery.
+            _require(bool(result) or generation == record.generation, _CONFLICT)
+            if not bound and record.binding_pending:
+                # Only an interrupted original bind permits a late link.
+                # Preserve the original fence, including absence at that cut.
+                binding = _append(conn, visit, _BOUND, expected)
+                bound = expected
+            _require(bound == expected, _CONFLICT)
             if result:
                 _require(result['code'] == code, _CONFLICT)
             else:

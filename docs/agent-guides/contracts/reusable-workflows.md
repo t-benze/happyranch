@@ -877,6 +877,13 @@ The same terminal transaction and notice apply. The shutdown payload in that
 case also pins the failure audit ID, category and digest. The expiry audit
 action covers both causes. A later native result cannot rewrite the event.
 
+If the original host binding write was interrupted, recovery can append the
+missing binding and finish together from that native attempt. This leaves
+the earlier cancellation fence unchanged. A binding missing without that
+interruption, or a finish missing after recovery advanced the generation,
+blocks publication. Replayed clean evidence alone cannot confirm shutdown.
+The remaining closure and job requirements and the deadline still apply.
+
 For a linked fence the cancellation tail also checks for expiry while proofs
 are missing. At 60,000,000 microseconds or later, the finish writer can record
 **Shutdown unconfirmed**. It compares elapsed time on the same identified boot

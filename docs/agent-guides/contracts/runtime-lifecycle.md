@@ -60,6 +60,17 @@ quiescent sample cannot supersede that cause. Business publication runs
 after releasing the cleanup I/O lock. The cancellation tail can recover
 an acknowledged failure if the terminal transaction rolls back.
 
+For a matching sequential clean finish, the native record retains the
+original observation and a version 1 `task_clean` identity until retirement.
+It binds the task, generation, request and handle. Verify the original
+process checks, boot, unit and cgroup identity or verified absence. Only
+the original bound finish can write this evidence. If org publication fails,
+the supervisor transfers the record to recovery on return. Recovery retries
+the original finish before advancing the generation. A fresh probe remains
+necessary for recovery to release custody. The optional `binding_pending`
+flag records an interrupted original org bind. Both extensions stay within
+the 32 KiB record cap and require compatible readers.
+
 If `HostCleanupRecovery.bind` fails, it retains the generation returned by
 `note_measurement_failure("cleanup_binding_unavailable", cause_id=record_id)`.
 After `finished` proves quiescence with complete remembered-identity coverage,

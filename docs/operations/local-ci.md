@@ -6770,7 +6770,11 @@ Synthetic Linux attempts in the same selector exercise the original bound
 handle, a missing finish receipt, loss between native and org publication,
 a fresh cleanup service observing a later clean target, and interrupted wake
 publication. The original teardown exception must still fail the run before
-expiry. Both history readers check the failed attempt on reopen. These
+expiry. Both history readers check the failed attempt on reopen. Interrupting
+both binding and finish must recover the original result once. Returning
+during a failed clean publication must retain the original record. Altered
+process checks, invocation or cgroup identity and deletion of an acknowledged
+binding must fail closed. These
 exercise the writer directly and give no independent scheduling evidence. `targeted_source`
 also checks EXPLAIN on the actual current-result/SID statement: existing run
 source/result and native task/agent/result indexes must both be used.

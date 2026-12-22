@@ -8001,7 +8001,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                     assert ids.run_id in read_sequential_history(reopened, expected_org_slug='scratch').run_ids
                 print('PASS T1 committed once, no replacement upper', manager, fault, flush=True)
 
-    def s6bteardown(manager, *, lost=False, clean=False):
+    def s6bteardown(manager, *, lost=False, clean=False, missed_bind=False, stripped=False):
         from dataclasses import replace
         from types import SimpleNamespace
         from runtime.orchestrator.host_supervisor import AdmissionRequest
@@ -8030,7 +8030,10 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
             with patch.object(native.backend, 'prepare_cleanup_target', return_value=absent), patch.object(
                     native.backend, 'cleanup_target', return_value=target):
                 armed = recovery.arm(request, PendingHandle(running.backend, running.token, logical), invocation)
-                bound = recovery.bind(armed, running)
+                with ExitStack() as interruptions:
+                    if missed_bind:
+                        interruptions.enter_context(patch.object(f.dispatcher, '_writer', side_effect=sqlite3.OperationalError('busy')))
+                    bound = recovery.bind(armed, running)
             if manager:
                 s6land(f, 's6b-failure', dict(action='workflow_control', workflow=s4command(f, 'cancel')))
             else:
@@ -8038,11 +8041,57 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
             pending = s4row(f, 'workflow_seq_runs', ids.run_id)
             assert pending['progress'] == 'cancelling'
             fence = json.loads(s4row(f, 'workflow_seq_events', pending['last_event_id'])['event_bytes'])
-            assert fence['cancel_clock']['host']['receipt'] > 0
+            if missed_bind:
+                assert 'host' not in fence['cancel_clock']
+            else:
+                assert fence['cancel_clock']['host']['receipt'] > 0
+            if stripped:
+                with f.conn:
+                    assert f.conn.execute("DELETE FROM audit_log WHERE action='sequential_host_bound'").rowcount == 1
+                recovery.finished(bound, None, running=running, teardown_raised=True)
+                recovery.returned(bound)
+                recovery.turn()
+                assert not f.conn.execute("SELECT 1 FROM audit_log WHERE action IN "
+                    "('sequential_host_bound','sequential_host_finish')").fetchall(), 'T2 rebuilt stripped binding'
+                assert recovery.store.read(bound.record_id).phase == 'unresolved'
+                print('PASS T2 stripped binding refuses recovery', flush=True)
+                return
             if clean:
                 receipt = native.backend.finish(running, 'cancelled', 1.0)
                 assert receipt.quiescent and not receipt.survivors
-                recovery.finished(bound, receipt, running=running)
+                with ExitStack() as interruptions:
+                    if lost:
+                        interruptions.enter_context(patch.object(f.dispatcher, '_writer', side_effect=sqlite3.OperationalError('busy')))
+                    recovery.finished(bound, receipt, running=running)
+                    recovery.returned(bound)
+                if lost:
+                    assert not f.conn.execute("SELECT 1 FROM audit_log WHERE action='sequential_host_finish'").fetchall()
+                    saved = recovery.store.read(bound.record_id)
+                    assert saved.phase == 'retiring' and saved.owner == bound.owner
+                    assert saved.task_clean.task_id == task.id and saved.binding_pending is missed_bind
+                    from runtime.infrastructure.host_cleanup_store import HostCleanupError, HostCleanupRecord
+                    for change in (dict(original_checks=()), dict(invocation_id='b'*32),
+                                   dict(cgroup_inode=target.cgroup_inode + 1)):
+                        damage = json.loads(saved.to_bytes())
+                        damage['original_observation'].update(change)
+                        try:
+                            HostCleanupRecord.parse(s4bytes(damage))
+                        except HostCleanupError:
+                            pass
+                        else:
+                            raise AssertionError('T2 accepted changed native cleanup identity')
+                    asyncio.run(recovery.close())
+                    with HostCleanupServiceTests().service(native) as reopened:
+                        reopened.recovery.bind_orgs(state, None)
+                        reopened.recovery.turn()
+                        reopened.clock[0] += 60
+                        reopened.recovery.turn()
+                    finishes = f.conn.execute("SELECT payload FROM audit_log WHERE action='sequential_host_finish'").fetchall()
+                    assert len(finishes) == 1, 'T2 missing or repeated original clean receipt'
+                    recovered = json.loads(finishes[0][0])
+                    assert recovered['code'] == 'clean' and recovered['generation'] == bound.generation + 1
+                    assert recovered['record'] == bound.record_id and recovered['request'] == logical
+                    print('PASS T2 clean finish survived interrupted org write and return', missed_bind, flush=True)
                 identity = dict(token=running.token, request_id=logical, backend=running.backend)
                 handle = hashlib.sha256(s4bytes(identity)).hexdigest()
                 s4closed(f, ids.visit_id, native_status='cancelled', terminal='cancelled', preserve_session=True,
@@ -8077,7 +8126,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                     reopened.recovery.bind_orgs(state, None)
                     reopened.recovery.turn()
                     after = reopened.recovery.store.read(saved.record_id)
-                    assert after.latest_observation.quiescent and after.causes == saved.causes
+                    assert after.latest_observation is not None and after.latest_observation.quiescent and after.causes == saved.causes
                     reopened.clock[0] += 60
                     reopened.recovery.turn()
             elif manager:
@@ -8396,6 +8445,10 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 assert s5snap(f) == before
                 s6bclock_checkpoint(f, launched)
                 print('PASS targeted restart three admitted runs: proved/pristine finish, prepared unknown retained, duplicate sweep unchanged', flush=True)
+            s6bteardown(False, stripped=True)
+            s6bteardown(False, missed_bind=True, lost=True)
+            s6bteardown(False, clean=True, lost=True)
+            s6bteardown(False, clean=True, lost=True, missed_bind=True)
             s6bteardown(False, clean=True)
             s6bteardown(False, lost=True)
             for manager in (False, True):

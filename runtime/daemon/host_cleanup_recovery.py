@@ -18,7 +18,7 @@ import uuid
 from runtime.cleanup_guidance import DISCOVERY_GUIDANCE
 from runtime.infrastructure.host_cleanup_store import (
     CleanupCause, CleanupOwner, DirectoryFailure, DiscoveryReason, HostCleanupError,
-    HostCleanupPending, HostCleanupRecord, HostCleanupStore, TaskTeardownFailure,
+    HostCleanupPending, HostCleanupRecord, HostCleanupStore, TaskCleanFinish, TaskTeardownFailure,
 )
 from runtime.org_secrets.output import logging_snapshot, mask
 from runtime.orchestrator.host_supervisor import AdmissionScope, ScopeProof, cleanup_scope
@@ -92,6 +92,7 @@ class HostCleanupRecovery:
         # record lifecycle so a proven-quiescent retirement can compare-clear it
         # (#2047). A later bump of that cause refuses the clear (fail closed).
         self._bind_failures: dict[str, int] = {}
+        self._pending_bindings: set[str] = set()
         self._prefer_pending = True
         self._closed = False
         self._task = None
@@ -421,6 +422,7 @@ class HostCleanupRecovery:
                     except Exception:
                         # Evidence loss cannot turn an already launched task into
                         # a launch refusal or bypass its actual finish owner.
+                        self._pending_bindings.add(record.record_id)
                         logger.warning("Sequential host binding evidence unavailable")
                 with self._lock:
                     self._live[record.record_id] = bound
@@ -451,6 +453,11 @@ class HostCleanupRecovery:
             changes: dict[str, Any] = {"generation": current.generation + 1}
             if clean:
                 changes.update(phase="retiring", latest_observation=observation)
+                if task_id is not None and running is not None and current == record:
+                    proof = TaskCleanFinish.observe(current, running, receipt, task_id)
+                    if proof is not None:
+                        changes.update(task_clean=proof, original_observation=observation,
+                                       binding_pending=current.record_id in self._pending_bindings)
             else:
                 code = "cleanup_incomplete" if observation is not None and not observation.quiescent else "cleanup_exception"
                 cause = CleanupCause(code=code, generation=current.generation + 1)
@@ -459,6 +466,7 @@ class HostCleanupRecovery:
                     failure = TaskTeardownFailure.observe(current, running, receipt,
                         teardown_raised=teardown_raised)
                     if failure is not None:
+                        changes["binding_pending"] = current.record_id in self._pending_bindings
                         causes += (failure.model_copy(update={"task_id": task_id}),)
                 changes.update(phase="unresolved", causes=causes,
                                original_observation=observation, latest_observation=observation)
@@ -490,22 +498,26 @@ class HostCleanupRecovery:
 
             if task_id is not None:
                 try:
-                    self._publish_attempt(after, next_record, clean_task=task_id if clean else None)
+                    self._publish_attempt(after, next_record)
                 except Exception:
+                    if next_record.task_clean is not None:
+                        # returned() must transfer custody to recovery instead
+                        # of unlinking the only durable copy of this finish.
+                        self.accountant.note_measurement_failure("cleanup_publication_unavailable",
+                            cause_id=current.record_id, scope=AdmissionScope(), owner=current.owner, revision=next_record)
                     logger.warning("Sequential finish publication pending")
 
-    def _publish_attempt(self, after: ExitStack, record: HostCleanupRecord, *,
-                         clean_task: str | None = None) -> None:
+    def _publish_attempt(self, after: ExitStack, record: HostCleanupRecord) -> None:
         failure = next((c for c in record.causes if isinstance(c, TaskTeardownFailure)), None)
-        task_id = failure.task_id if failure is not None else clean_task
-        if task_id is None:
+        proof = failure or record.task_clean
+        if proof is None or proof.task_id is None:
             return
         org = self._orgs().get(record.owner.org) if self._orgs else None
         if (org is None or record.owner.runtime != self.store.runtime
                 or self.store.read(record.record_id) != record):
             raise HostCleanupError("sequential attempt unavailable")
         from runtime.workflows.sequential_cancel_teardown import publish_result
-        pending = publish_result(org, task_id, record, failure=failure)
+        pending = publish_result(org, proof.task_id, record, failure=failure)
         if pending is not None:
             # No authority capture, wake or business CAS under cleanup I/O.
             after.callback(self._finish_failure, org, *pending)
@@ -550,6 +562,7 @@ class HostCleanupRecovery:
     def returned(self, record: HostCleanupRecord, *, no_launch: bool = False) -> None:
         """The supervisor terminal tail settled; uncertain producer proof stays pending."""
         with self._io:
+            self._pending_bindings.discard(record.record_id)
             with self._lock:
                 current = self._live.get(record.record_id)
                 bind_generation = self._bind_failures.get(record.record_id)
@@ -863,7 +876,7 @@ class HostCleanupRecovery:
             if self._observed.pop(key, None) != record:
                 prior = ()
             try:
-                # Retry the immutable first failure before any later observation
+                # Retry the immutable original finish before any later observation
                 # can advance the record to retirement.
                 self._publish_attempt(after, record)
                 if not record.remembered_complete:
