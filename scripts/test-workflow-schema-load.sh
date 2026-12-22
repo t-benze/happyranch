@@ -8619,7 +8619,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                     reject_damage('missing observation')
             print('PASS T1 confirmation, delayed publication and replay', manager, offset, flush=True)
 
-    def s6bexpiry(manager, offset):
+    def s6bexpiry(manager, offset, *, scheduled=False):
         from runtime.workflows import sequential_cancel_clock as clocks, sequential_initiator as inbox
         from runtime.workflows.sequential_cancellation_tail import drain_source_cancellations
         from runtime.workflows.sequential_run_validation import validate_selected_run_uncommitted
@@ -8637,24 +8637,70 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 # A same-boot wall jump must neither hasten nor postpone expiry.
                 wall = (120000000 if delta < 60000000 else -120000000) if anchor['boot'] else delta
                 return dict(anchor, elapsed_us=anchor['elapsed_us']+delta, utc_us=anchor['utc_us']+wall)
-            with patch.object(clocks, '_sample', return_value=at(59999999)):
-                drain_source_cancellations(f.org, f.source.id)
-                assert s5snap(f) == before, 'T1 expired before D'
-            with patch.object(clocks, '_sample', return_value=at(60000000+offset)):
-                wake = inbox.wake_uncommitted
-                def interrupt(*args, **kwargs):
-                    assert wake(*args, **kwargs)
-                    raise RuntimeError('M1 after inbox')
-                with patch.object(inbox, 'wake_uncommitted', interrupt):
-                    try:
-                        drain_source_cancellations(f.org, f.source.id)
-                    except RuntimeError as exc:
-                        assert str(exc) == 'M1 after inbox'
-                    else:
-                        raise AssertionError('T1 expired cancellation did not reach terminal transaction')
-                assert s5snap(f) == before, 'M1 partial terminal write'
-                assert not f.conn.execute("SELECT 1 FROM audit_log WHERE action='sequential_cancel_expired'").fetchall()
-                drain_source_cancellations(f.org, f.source.id)
+            if scheduled:
+                import asyncio
+                from runtime.daemon.cancellation_deadlines import cancellation_deadlines
+                async def recover_due():
+                    # No lifespan here. Run the actual scheduled loop without a queue,
+                    # default executor, live session or any direct cancellation drain.
+                    state = SimpleNamespace(orgs_snapshot=lambda: {'scratch': f.org})
+                    attempts = []
+                    wake = inbox.wake_uncommitted
+                    def lose_first(*args, **kwargs):
+                        result = wake(*args, **kwargs)
+                        assert result
+                        attempts.append(time.monotonic())
+                        if len(attempts) == 1:
+                            raise RuntimeError('lost first deadline publication')
+                        return result
+                    loop = asyncio.get_running_loop()
+                    submit = loop.run_in_executor
+                    def isolated(pool, *args):
+                        assert pool is not None, 'L1 used default executor'
+                        return submit(pool, *args)
+                    with patch.object(loop, 'run_in_executor', isolated), patch.object(
+                            inbox, 'wake_uncommitted', lose_first), patch.object(clocks, '_sample', return_value=at(60000000)):
+                        runner = asyncio.create_task(cancellation_deadlines(state))
+                        try:
+                            limit = time.monotonic()+5
+                            with s5reopen(f) as other:
+                                other.rollback()  # observe each committed snapshot independently
+                                while time.monotonic() < limit:
+                                    if runner.done():
+                                        runner.result()
+                                        raise AssertionError('L2 timer exited')
+                                    if other.execute("SELECT terminal_outcome FROM workflow_seq_runs WHERE id=?",
+                                            (ids.run_id,)).fetchone()[0] == 'failed':
+                                        break
+                                    await asyncio.sleep(.02)
+                                else:
+                                    raise AssertionError(('L2 no scheduled expiry after rollback', attempts))
+                        finally:
+                            runner.cancel()
+                            await asyncio.gather(runner, return_exceptions=True)
+                        assert runner.cancelled() and not f.org._runner_tasks
+                        assert len(attempts) == 2, attempts
+                        print('PASS L1 L2 scheduled expiry after rollback', manager, attempts[1]-attempts[0], flush=True)
+                asyncio.run(recover_due())
+            else:
+                with patch.object(clocks, '_sample', return_value=at(59999999)):
+                    drain_source_cancellations(f.org, f.source.id)
+                    assert s5snap(f) == before, 'T1 expired before D'
+                with patch.object(clocks, '_sample', return_value=at(60000000+offset)):
+                    wake = inbox.wake_uncommitted
+                    def interrupt(*args, **kwargs):
+                        assert wake(*args, **kwargs)
+                        raise RuntimeError('M1 after inbox')
+                    with patch.object(inbox, 'wake_uncommitted', interrupt):
+                        try:
+                            drain_source_cancellations(f.org, f.source.id)
+                        except RuntimeError as exc:
+                            assert str(exc) == 'M1 after inbox'
+                        else:
+                            raise AssertionError('T1 expired cancellation did not reach terminal transaction')
+                    assert s5snap(f) == before, 'M1 partial terminal write'
+                    assert not f.conn.execute("SELECT 1 FROM audit_log WHERE action='sequential_cancel_expired'").fetchall()
+                    drain_source_cancellations(f.org, f.source.id)
             run = s4row(f, 'workflow_seq_runs', ids.run_id)
             assert (run['state'], run['terminal_outcome'], run['active_visit_id'], run['cas'],
                 run['event_count']) == ('finished', 'failed', None, pending['cas']+1, pending['event_count']+1)
@@ -8748,6 +8794,10 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 {'parity': parity_cases, 'mislinked': mislinked_cases, 'cost': cost_cases}[
                     case.removeprefix('targeted_discovery_')](globals())
         elif case == 'targeted_restart':
+            from scripts.workflow_pending_layout_cases import _classic_fixture
+            s6bexpiry(False, 0, scheduled=True)
+            with patch.dict(globals(), {'initialize_fresh_org_database': _classic_fixture}):
+                s6bexpiry(True, 0, scheduled=True)
             from runtime.workflows.sequential_settlement import settle_closed_visits
             with s6fixture() as f:
                 s6badditional(f)

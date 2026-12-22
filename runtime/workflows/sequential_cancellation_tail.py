@@ -25,14 +25,11 @@ def drain_source_cancellations(org: Any, source_task_id: str, *, settlement: boo
     expiry. The finish writer authenticates the resulting history. This path
     cannot accept results or allocate replacement work.
     """
-    from runtime.workflows.sequential_cancel_clock import expiry_observation, observe_confirmation, prepare_clock
+    from runtime.workflows.sequential_cancel_clock import prepare_clock
     prepare_clock()
     from runtime.workflows.sequential_refusals import observe_refusals
     with observe_refusals(org.db, 'cancellation_tail', source_task_id=source_task_id):
-        from runtime.workflows.sequential_definition import compile_generic_definition
-        from runtime.workflows.sequential_initiator import finish_cancel_and_wake_uncommitted
-
-        from runtime.workflows.sequential_refusals import rollback_refusals, capture_admission
+        from runtime.workflows.sequential_refusals import rollback_refusals
         reader = org.db.coherent_read_view()
         if settlement:
             reader = rollback_refusals(org.db, reader)
@@ -71,37 +68,47 @@ def drain_source_cancellations(org: Any, source_task_id: str, *, settlement: boo
                         "source_task_id=? AND state IN ('running','held') AND engine_version=2 "
                         "AND state='running' AND progress='cancelling'", (source_task_id,), columns=('id',))
         for observed in runs:
-            observe_confirmation(org.workflow_sequential_dispatch, observed['id'], settlement=settlement)
-            capture = (capture_admission(org.workflow_authority) if settlement else
-                org.workflow_authority.capture_admission())
-            writer = org.workflow_authority.admission_writer(capture)
-            if settlement:
-                writer = rollback_refusals(org.db, writer)
-            with writer as conn:
-                # No discovery/run SQL scope encloses another run's finish.
-                # Start counters and the deadline only after this writer owns its locks.
-                budget = _ReadBudget()
-                with _sql_budget(conn, budget):
-                    run = _engine_rows(conn, 'workflow_seq_runs', budget, 'id=?', (observed['id'],))[0]
-                    if run['state'] != 'running' or run['progress'] != 'cancelling':
-                        continue
-                    visit = _engine_rows(conn, 'workflow_seq_visits', budget, 'id=?', (run['active_visit_id'],))[0]
-                    confirmation, expiry = expiry_observation(conn, run, visit, budget)
-                    if confirmation is None and expiry is None:
-                        proofs = _engine_rows(conn, 'workflow_seq_evidence', budget,
-                            "run_id=? AND visit_id=? AND kind IN ('terminal','outer')", (run['id'], visit['id']))
-                        if len(proofs) != 2:
-                            from runtime.workflows.sequential_jobs import no_launch_closure
-                            if no_launch_closure(conn, run, visit, budget) is None:
-                                continue
-                        from runtime.workflows.sequential_jobs import job_drain_ready
-                        if not job_drain_ready(conn, run, visit, budget, db=org.db):
-                            continue
-                    pin = _engine_rows(conn, 'workflow_seq_definitions', budget, 'id=?', (run['definition_id'],))[0]
-                    compiled = compile_generic_definition(pin['definition_bytes'], source_digest=pin['source_digest'])
-                    finish_cancel_and_wake_uncommitted(conn, org.db, org_slug=org.slug, run=run,
-                        compiled=compiled, authority=org.workflow_authority, capture=capture)
-                    budget.check()
+            settle_cancellation(org, observed['id'], settlement=settlement)
+
+
+def settle_cancellation(org: Any, run_id: str, *, settlement: bool) -> None:
+    """Recheck one hint under the existing proof and business writers."""
+    from runtime.workflows.sequential_cancel_clock import expiry_observation, observe_confirmation
+    from runtime.workflows.sequential_definition import compile_generic_definition
+    from runtime.workflows.sequential_initiator import finish_cancel_and_wake_uncommitted
+    from runtime.workflows.sequential_refusals import rollback_refusals, capture_admission
+
+    observe_confirmation(org.workflow_sequential_dispatch, run_id, settlement=settlement)
+    capture = (capture_admission(org.workflow_authority) if settlement else
+        org.workflow_authority.capture_admission())
+    writer = org.workflow_authority.admission_writer(capture)
+    if settlement:
+        writer = rollback_refusals(org.db, writer)
+    with writer as conn:
+        # No discovery/run SQL scope encloses another run's finish.
+        # Start counters and the deadline only after this writer owns its locks.
+        budget = _ReadBudget()
+        with _sql_budget(conn, budget):
+            run = _engine_rows(conn, 'workflow_seq_runs', budget, 'id=?', (run_id,))[0]
+            if run['state'] != 'running' or run['progress'] != 'cancelling':
+                return
+            visit = _engine_rows(conn, 'workflow_seq_visits', budget, 'id=?', (run['active_visit_id'],))[0]
+            confirmation, expiry = expiry_observation(conn, run, visit, budget)
+            if confirmation is None and expiry is None:
+                proofs = _engine_rows(conn, 'workflow_seq_evidence', budget,
+                    "run_id=? AND visit_id=? AND kind IN ('terminal','outer')", (run['id'], visit['id']))
+                if len(proofs) != 2:
+                    from runtime.workflows.sequential_jobs import no_launch_closure
+                    if no_launch_closure(conn, run, visit, budget) is None:
+                        return
+                from runtime.workflows.sequential_jobs import job_drain_ready
+                if not job_drain_ready(conn, run, visit, budget, db=org.db):
+                    return
+            pin = _engine_rows(conn, 'workflow_seq_definitions', budget, 'id=?', (run['definition_id'],))[0]
+            compiled = compile_generic_definition(pin['definition_bytes'], source_digest=pin['source_digest'])
+            finish_cancel_and_wake_uncommitted(conn, org.db, org_slug=org.slug, run=run,
+                compiled=compiled, authority=org.workflow_authority, capture=capture)
+            budget.check()
 
 
 @dataclass(frozen=True)

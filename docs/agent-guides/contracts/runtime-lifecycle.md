@@ -1834,6 +1834,15 @@ keeps teardown incomplete; cancellation clears no Pause journal or tracker.
 Existing callback/evidence/advance/queue/launch guards refuse fresh effects after
 the fence; only an already committed exact native callback can drain unchanged.
 
+The daemon lifespan starts a separate cancellation deadline loop. It uses
+two dedicated worker threads, at most one page per attached org in flight
+and the existing org runner admission and startup validation gates. Closing
+runner admission prevents new work. Cancellation joins the submitted work
+before dropping its runner registration or closing databases. The loop
+does not use the default executor, queue workers or host seats. It does
+not invoke Stop or authorize native release. The committed manager inbox
+still needs a separate delivery opportunity.
+
 **Historical U3e-1a settings veto — superseded by U9 Option A.** The following
 paragraph preserves the original venue limitation and evidence, not a current
 newest-generation continuation requirement:

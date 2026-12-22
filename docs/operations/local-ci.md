@@ -6760,7 +6760,13 @@ not a live daemon restart. It records uncontended writer-entry-through-COMMIT
 time on a fresh SQLite fixture with warm process/authority. Additional Founder
 and manager cases use controlled ticks around the 60-second deadline to check
 the cancellation tail, rollback after inbox insertion, exact recipient,
-carrier outcome and damaged expiry receipt. The restart sweep runs after the
+carrier outcome and damaged expiry receipt. The scheduled cases run the
+deadline loop without a default executor or queue. On pending and frozen
+classic layouts, interrupt the first terminal transaction after inbox
+insertion and require a later scheduled attempt to commit one failure and
+one notice. An independent reader checks the outcome before the loop joins.
+This synthetic check excludes daemon lifespan and live Stop.
+The restart sweep runs after the
 deadline with proof present at the fence. Later closure cases compare the
 last timely tick with equality and one tick late, interrupt notice publication
 and check both readers against a missing or altered confirmation.

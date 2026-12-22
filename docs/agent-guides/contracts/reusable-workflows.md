@@ -917,6 +917,18 @@ interruption, or a finish missing after recovery advanced the generation,
 blocks publication. Replayed clean evidence alone cannot confirm shutdown.
 The remaining closure and job requirements and the deadline still apply.
 
+Deadline discovery runs separately from the closed-visit sweep, including
+when the original owner is still live. A pass freezes an upper rowid and
+examines at most 32 keys per page. Pending layouts walk the engine-2
+unfinished index `workflow_seq_headroom_runs`. Classic layouts walk bounded
+rowid ranges including finished rows. The reader closes before any writer.
+A page supplies candidate IDs only. Each cancellation rechecks the committed
+fence and original evidence under the same writers as source rediscovery.
+A refused candidate leaves later keys eligible. After the last page the
+next pass begins from the start, including arrivals behind the cursor.
+A busy or unavailable store can delay a decision without changing its
+original deadline.
+
 For a linked fence the cancellation tail also checks for expiry while proofs
 are missing. At 60,000,000 microseconds or later, the finish writer can record
 **Shutdown unconfirmed**. It compares elapsed time on the same identified boot
