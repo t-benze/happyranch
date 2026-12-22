@@ -2814,7 +2814,18 @@ if sys.argv[1:] in ([], ['--assignments']):
             return SimpleNamespace(**{**vars(f), 'source': task, 'batch': batch})
         t = source('retry', ('held', 'queued', 'other'))
         u = source('start', ('fresh',))
-        t.batch_ids = t.batch()
+        # Two entries share a workspace. Each repeated lookup charges the
+        # same writer ledger and can replay all of that agent's cancellations.
+        sql = []
+        f.conn.set_trace_callback(sql.append)
+        try:
+            t.batch_ids = t.batch()
+        finally:
+            f.conn.set_trace_callback(None)
+        probes = [stmt for stmt in sql if 'idx_cleanup_tasks_agent_created_id' in stmt]
+        counts = [sum("'" + agent + "'" in stmt for stmt in probes) for agent in (f.agent, 's3_alt')]
+        assert counts == [1, 1], ('H2 workspace probes per agent', counts)
+        print('PASS H2 workspace probes per agent', counts, flush=True)
         s5release(t)
         s5hold(t)
         sid = 'c4-later'
@@ -4464,7 +4475,8 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
 
     def s4capacity(case):
         if case == 'capacity_running_cancel':
-            for resumed in (False, True):
+            from runtime.workflows import sequential_cancel_clock as clocks
+            for resumed, expired in product((False, True), repeat=2):
                 with s4fixture() as f:
                     visit = f.ids.visit_id
                     if resumed:
@@ -4481,16 +4493,38 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                     assert s4snap(f)['tasks'] == before['tasks'] and s4snap(f)['workflow_seq_node_counters'] == before['workflow_seq_node_counters']
                     s4stored_event(f, json.loads(receipt)['event_id'], 4095, 'control')
                     s4refuses(f, lambda: s4finish(f), 'business_hold_proof_invalid')
-                    s4outer(f, visit)
-                    finished = s4finish(f)
-                    s4stored_event(f, finished, 4096, 'cancellation_finished')
+                    if expired:
+                        task_id = s4row(f, 'workflow_seq_visits', visit)['task_id']
+                        anchor, = f.conn.execute("SELECT payload FROM audit_log WHERE task_id=? "
+                            "AND action='sequential_cancel_observed'", (task_id,))
+                        upper = json.loads(anchor[0])['upper']
+                        due = dict(upper, utc_us=upper['utc_us']+60000000, elapsed_us=upper['elapsed_us']+60000000)
+                        with patch.object(clocks, '_sample', return_value=due):
+                            finished = s4finish(f)
+                        body = s4stored_event(f, finished, 4096, 'cancellation_finished')
+                        shutdown = body['shutdown']
+                        assert shutdown['observed'] == due and shutdown['reason'] == 'Shutdown unconfirmed'
+                        assert shutdown['fence'] == json.loads(receipt)['event_id'] and 'closure' not in body
+                        row, = f.conn.execute("SELECT id,payload FROM audit_log WHERE task_id=? "
+                            "AND action='sequential_cancel_expired'", (task_id,))
+                        assert dict(json.loads(row[1]), receipt=row[0]) == shutdown
+                    else:
+                        s4outer(f, visit)
+                        finished = s4finish(f)
+                        s4stored_event(f, finished, 4096, 'cancellation_finished')
                     run = s4row(f, 'workflow_seq_runs', f.ids.run_id)
-                    assert (run['event_count'], run['cas'], run['state'], run['terminal_outcome'], run['active_visit_id']) == (4096, 4095, 'finished', 'cancelled', None), case + ': positive-closure finish failed at 4096'
+                    outcome = 'failed' if expired else 'cancelled'
+                    assert (run['event_count'], run['cas'], run['state'], run['terminal_outcome'], run['active_visit_id']) == (
+                        4096, 4095, 'finished', outcome, None), (case, 'wrong final slot', resumed, outcome, run['terminal_outcome'])
                     assert s4row(f, 'workflow_seq_visits', visit)['selected'] == 0
                     assert len(s4snap(f)['workflow_seq_events']) == len(before['workflow_seq_events']) + 2
                     assert len(s4snap(f)['workflow_seq_controls']) == len(before['workflow_seq_controls']) + 1
                     after = s4snap(f)
                     assert s4apply(f, value) == receipt and s4snap(f) == after, case + ': final-slot replay changed rows/bytes'
+                    if expired:
+                        assert list(f.conn.execute("SELECT id,payload FROM audit_log WHERE task_id=? "
+                            "AND action='sequential_cancel_expired'", (task_id,))) == [row]
+                    print('PASS H2 event 4096', outcome, 'resumed', resumed, flush=True)
         elif case in ('capacity_held_cancel', 'capacity_running_refusal'):
             count = 4095 if case == 'capacity_held_cancel' else 4094
             with s4fixture() as f:

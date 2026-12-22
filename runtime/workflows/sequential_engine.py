@@ -674,6 +674,8 @@ def _admit_generic_uncommitted(conn: sqlite3.Connection, db: Database, *, org_sl
             settings_row=settings_row, start=start, source=source, carrier_task=carrier_task,
             visit_task=visit_task, original_limits=original_limits, authority=authority,
             capture=capture, assignments=assignments, budget=budget)
+        from runtime.workflows.sequential_cancel_clock import require_workspace
+        require_workspace(conn, org_slug, prepared['entry']['principal'], budget)
         ids = _write_generic_admission(conn, db, prepared)
     validate_selected_run_uncommitted(conn, org_slug=org_slug, run_id=ids.run_id, scope='admission')
     return ids
@@ -737,8 +739,6 @@ def _prepare_generic_admission(conn: sqlite3.Connection, db: Database, *, org_sl
                  and task.dispatched_from_thread_id is None and task.zombie_flagged_at is None
                  and task.task_type == 'subtask', 'native_task_not_pristine')
         _require(not _native_rows(conn, 'tasks', ('id',), (('text',),), task.id, budget), 'native_identity_conflict')
-    from runtime.workflows.sequential_cancel_clock import require_workspace
-    require_workspace(conn, org_slug, entry['principal'], budget)
     run_id = _identity('run', org_slug, source.assigned_agent, source.task_id, command.operation_key)
     ids = AdmissionIds(run_id, carrier_task.id, _identity('visit', run_id, '1'), visit_task.id,
                        _identity('event', run_id, '1'), _identity('outbox', run_id, '1'))

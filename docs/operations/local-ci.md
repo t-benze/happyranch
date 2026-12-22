@@ -6556,7 +6556,10 @@ S4a capacity cursor fixtures retain their explicit missing-prefix isolation
 against that validator; they still prove storage capacity only, never a full
 4094-event history. Keepers include cancel_never_held, cancel_resumed_running,
 cancel_replay_finished, stale_hold_event, control_state_action_matrix and the
-capacity_running_cancel/held_cancel/running_refusal boundaries. Prior G1-G3
+capacity_running_cancel/held_cancel/running_refusal boundaries. For first
+and resumed visits, `--s4a=capacity_running_cancel` checks both positive
+closure and expiry at equality in slot 4096, including the linked shutdown
+receipt and exact control replay. Prior G1-G3
 selectors and real result/authority keepers remain. The [goal-end pass](#goal-end-workflow-schema-pass) stays
 deferred to the final serial head. No required CI check or E2E trigger is added.
 
@@ -6682,7 +6685,9 @@ to test workspace exclusion. Independent sources exercise the Start
 batch writer, a later-session retry callback and queue admission before
 expiry, after shutdown failure, after late close and after observed
 drain. It checks rollback, an unrelated agent, missing audits and a
-damaged drain. This case uses synthetic native evidence and no provider.
+damaged drain. It traces a three-member Start with two agents to check
+one indexed workspace probe per agent within the batch writer.
+This case uses synthetic native evidence and no provider.
 It does not exercise public Start, daemon restart or owned execution.
 
 PR1 targeted-cancel baseline extends that same S6b venue with

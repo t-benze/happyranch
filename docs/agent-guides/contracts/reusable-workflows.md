@@ -888,7 +888,9 @@ Engine-2 visits for the same permanent agent share one org workspace.
 During cancellation and unresolved shutdown failure, a fresh Start that
 assigns its entry there or a control that allocates a replacement there
 refuses with `cancellation_cleanup_pending`. The writer rolls back the
-request, including other members of a fresh batch. Exact committed
+request, including other members of a fresh batch. Before allocating any
+member, the writer checks each distinct entry workspace once against the
+shared read budget. Each new request checks again. Exact committed
 replay keeps its existing checks. A queued visit must also pass the
 workspace check at launch. A different agent's workspace remains eligible
 under its own checks. After verified drain, a fresh explicit request must
