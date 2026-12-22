@@ -8671,19 +8671,29 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                     finally:
                         other.rollback()
                 f.conn.execute('PRAGMA busy_timeout=0')
-                # Observe every commit sample, including replay. The publication
-                # tail may independently read today's clock to check for expiry.
-                observe = clocks.expiry_observation
-                def due_read(*args):
-                    with patch.object(clocks, '_sample', original):
-                        return observe(*args)
-                with patch.object(clocks, '_sample', interfere), patch.object(clocks, 'expiry_observation', due_read), patch.object(
-                        clocks.CancellationClock, 'after_commit', release):
+                # Both publication writers can read the clock after the two
+                # commit samples. Neither may supply a replacement upper.
+                publication_reads = []
+                def publication_sample(boot):
+                    publication_reads.append((len(samples), f.db._lock._is_owned() and f.conn.in_transaction))
+                    return original(boot)
+                def publication_reader(read):
+                    def checked(*args, **kwargs):
+                        with patch.object(clocks, '_sample', publication_sample):
+                            return read(*args, **kwargs)
+                    return checked
+                with (patch.object(clocks, '_sample', interfere),
+                      patch.object(clocks, 'observe_confirmation', publication_reader(clocks.observe_confirmation)),
+                      patch.object(clocks, 'expiry_observation', publication_reader(clocks.expiry_observation)),
+                      patch.object(clocks.CancellationClock, 'after_commit', release)):
                     if manager:
                         s6land(f, 's6b-clock-loss', dict(action='workflow_control', workflow=s4command(f, 'cancel')))
                     else:
                         assert s6bcancel(f, ids.visit_task_id)['ok']
                 assert len(samples) == 2 and not f.conn.in_transaction
+                assert all(read == (2, True) for read in publication_reads), publication_reads
+                if not manager:
+                    assert publication_reads, 'Founder missed cancellation publication'
                 assert f.db.get_task(ids.visit_task_id).status == 'cancelled'
                 assert s4row(f, 'workflow_seq_runs', ids.run_id)['progress'] == 'cancelling'
                 if manager:
