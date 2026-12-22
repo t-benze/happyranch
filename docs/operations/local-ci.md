@@ -6651,6 +6651,13 @@ THR-404 group 7b extends the existing `--s6b=cancel_source_all_runs`,
 `--s6b=source_failed` and `--s6b=unknown_effect_kept` private cases on Python 3.14
 and 3.12. Run, for example,
 `WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --s6b=cancel_source_all_runs`.
+The same selector checks concurrent Founder Stop delivery and both manager
+publishers with a blocked synthetic control. `--s6b=source_failed` checks
+terminal-source rediscovery under that stall. `--s6b=targeted_restart`
+holds Stop across scheduled expiry and queue publication, including a
+disconnected Founder caller. These private checks use controlled clocks and
+do not establish real process containment or worker admission.
+
 Assertions cover exact live task/audit deltas with disconnected corruption,
 selected source/target proof corruption with exact rollback, terminal-source
 cause preservation, required complete fallback for uncertain native control

@@ -5,7 +5,9 @@ stay unsettled. Only the original settle_live finally supplies observations.
 """
 from __future__ import annotations
 
+import logging
 import sqlite3
+from concurrent.futures import Future
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -96,6 +98,8 @@ class CancelOwners:
     targeted: bool = False
     jobs: dict = field(default_factory=dict)
     job_drain_future: Any = None
+    pending_stops: int = 0
+    dispatched: bool = False
 
     @classmethod
     def capture(cls, org: Any, conn: sqlite3.Connection, tasks: dict, history: Any,
@@ -220,7 +224,7 @@ class CancelOwners:
     @property
     def incomplete(self) -> bool:
         from runtime.workflows.sequential_jobs import jobs_drained
-        return (self.unknown or len(self.observations) != len(self.originals) or not all(self.observations.values())
+        return (self.unknown or bool(self.pending_stops) or len(self.observations) != len(self.originals) or not all(self.observations.values())
             or not jobs_drained(self.org, self.jobs))
 
     def attach(self, transitions: Any, captures: Any) -> None:
@@ -284,18 +288,65 @@ class CancelOwners:
             self.observations[invocation.identity] = positive
         self._drain()
 
+    def dispatch_stops(self, controls: list) -> list[Future]:
+        """Dispatch only the originals from this committed capture, once."""
+        from runtime.orchestrator.host_supervisor import CancellationToken
+        from runtime.workflows.sequential_jobs import start_job_drain
+
+        with self.org.db._lock:
+            _check(self.committed and not self.sealed and not self.dispatched)
+            self.dispatched = True
+            self.pending_stops = len(controls)
+        # Latch every wired token before a saturated pool can delay delivery
+        # past a contained launch or retry gate. signal() performs no I/O.
+        for _, _, control in controls:
+            token = getattr(control, '__self__', None)
+            if isinstance(token, CancellationToken) and control == token.cancel:
+                token.signal()
+        futures = []
+        for _, _, control in controls:
+            try:
+                future = self.org._workflow_stops.submit(self._stop, control)
+            except Exception as exc:
+                logging.getLogger(__name__).warning('workflow_stop_unavailable reason=%s', type(exc).__name__)
+                self._stop_returned(False)
+                future = Future()
+                future.set_result(False)
+            futures.append(future)
+        # Job retirement must progress even while a host Stop is blocked.
+        start_job_drain(self)
+        return futures
+
+    def _stop(self, control: Any) -> bool:
+        delivered = False
+        try:
+            control()
+            delivered = True
+        except Exception as exc:
+            logging.getLogger(__name__).warning('workflow_stop_uncertain reason=%s', type(exc).__name__)
+        finally:
+            self._stop_returned(delivered)
+        return delivered
+
+    def _stop_returned(self, delivered: bool) -> None:
+        with self.org.db._lock:
+            self.unknown |= not delivered
+            self.pending_stops -= 1
+        self._drain()
+
     def seal(self, *, failed: bool) -> None:
         with self.org.db._lock:
             _check(self.committed and not self.sealed)
             self.unknown |= failed
             self.sealed = True
         from runtime.workflows.sequential_jobs import start_job_drain
-        start_job_drain(self)
+        if not self.dispatched:
+            start_job_drain(self)
         self._drain()
 
     def _drain(self) -> None:
         with self.org.db._lock:
-            if self.consumed or not self.sealed:
+            if self.consumed or not self.sealed or self.pending_stops:
                 return
             if not self.unknown and all(self.observations.values()) and len(self.observations) < len(self.originals):
                 return  # The original invocation, not a retry, retains delivery.

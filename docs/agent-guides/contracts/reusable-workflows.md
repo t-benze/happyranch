@@ -3868,6 +3868,18 @@ keeps them UNSETTLED. Journal-only originals, prepared/unknown/missing controls,
 unsettled outers and lost originals remain incomplete. No invocation is
 fabricated and no native ownership is cleared to force settlement.
 
+For engine-2 cancellation the callback and result consumer share one locked
+take. The winner, Founder route or terminal-source publisher passes the
+original controls to the org's four Stop workers after COMMIT. Wired tokens
+latch before queueing. A blocked control leaves the other workers, deadline
+and notice services independent. Job drain starts without waiting for Stop.
+Manager publication and terminal-source discovery return after dispatch.
+The Founder response still waits for the ordered list of successful control
+calls in `killed`. Disconnect cannot cancel an accepted control. A return,
+dispatch error or lost publisher alone proves neither teardown nor release.
+An in-flight control prevents org detach and root batch retirement. Shutdown
+joins submitted controls before closing the org database.
+
 The ephemeral `CancelOwners` handoff retains the original root captures through
 COMMIT and original native close/release/family callbacks. One positive of many
 cannot deliver safe disposition. Only all captured owners positive permits the

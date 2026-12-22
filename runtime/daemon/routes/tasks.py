@@ -2921,6 +2921,7 @@ async def cancel_task(
     root_transitions = _RootWorktreeTransitions()
     root_tail_failed = False
     mixed_owners = None
+    workflow_stops = []
     try:
         from runtime.infrastructure.audit_logger import AuditLogger
         from runtime.orchestrator.run_step import _kill_jobs_for_terminating_task
@@ -2981,6 +2982,12 @@ async def cancel_task(
             prior_block_kinds = cancellation['block_kinds']
             controls_to_invoke = cancellation['controls']
             mixed_owners = cancellation['owners']
+            if cancellation['engine_two'] and controls_to_invoke:
+                # Transfer every original before the first postcommit await.
+                # A disconnected request cannot cancel a queued sibling.
+                futures = mixed_owners.dispatch_stops(controls_to_invoke)
+                workflow_stops = list(zip(controls_to_invoke, futures, strict=True))
+                controls_to_invoke = []
         elif sequential:
             from runtime.workflows.authority import WorkflowAuthorityError
             from runtime.workflows.sequential_cancel import cancel_selected
@@ -3148,6 +3155,11 @@ async def cancel_task(
                 task = org.db.get_task(tid)
                 if mixed_owners is None and not root_transitions and task is not None and task.parent_task_id is not None:
                     await _await_terminal_task_worktree(org.orchestrator, tid)
+
+        # Preserve the response's ordered list of successful deliveries.
+        for (tid, agent, _), future in workflow_stops:
+            if await asyncio.shield(asyncio.wrap_future(future)):
+                killed.append({"task_id": tid, "agent": agent})
 
         return {
             "ok": True,

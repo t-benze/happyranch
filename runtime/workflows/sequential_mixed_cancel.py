@@ -231,7 +231,7 @@ def _cancel_targeted(org: Any, conn: sqlite3.Connection, selection: Any, *, task
     return dict(tasks=sorted(live), prior={key: TaskStatus(row['status']) for key, row in live.items()},
         block_kinds={key: BlockKind(row['block_kind']) if row['block_kind'] else None for key, row in live.items()},
         controls=controls, teardown_incomplete=owners.incomplete, owners=owners,
-        sequential_tasks=sorted(key for key in live if kinds[key] in _KINDS))
+        engine_two=True, sequential_tasks=sorted(key for key in live if kinds[key] in _KINDS))
 
 
 def _cancel_captured(org: Any, task_id: str, *, cascade: bool, actor: str, rationale: str,
@@ -377,6 +377,7 @@ def _cancel_captured(org: Any, task_id: str, *, cascade: bool, actor: str, ratio
     return dict(tasks=sorted(live), prior={key: TaskStatus(row['status']) for key, row in live.items()},
         block_kinds={key: BlockKind(row['block_kind']) if row['block_kind'] else None
                      for key, row in live.items()}, controls=controls, teardown_incomplete=owners.incomplete, owners=owners,
+        engine_two=2 in run_versions.values(),
         sequential_tasks=sorted(key for key, kind, _, _ in history.owners if key in live and kind in _KINDS))
 
 
@@ -425,8 +426,7 @@ def fence_terminal_source(org: Any, task_id: str, *, settlement: bool = False) -
             rationale='initiator_terminal', transitions=_RootWorktreeTransitions(), capture=capture, budget=budget, source_terminal=True, settlement=settlement)
     failed = False
     try:
-        for _, _, control in result['controls']:
-            control()
+        result['owners'].dispatch_stops(result['controls'])
     except BaseException:
         failed = True
         raise

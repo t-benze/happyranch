@@ -652,8 +652,7 @@ class WorkflowContinuation:
         if cancellation is not None:
             failed = False
             try:
-                for _, _, control in cancellation['controls']:
-                    control()
+                cancellation['owners'].dispatch_stops(cancellation['controls'])
             except BaseException:
                 failed = True
                 raise

@@ -7892,6 +7892,82 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
     from runtime.daemon.routes.tasks import cancel_task as founder_cancel_task, CancelBody
     from runtime.workflows.sequential_initiator import finish_cancel_and_wake_uncommitted
 
+    def s6bstop(f, path):
+        import asyncio
+        from threading import Event, Lock
+        from runtime.daemon.org_state import _OrgBusyError
+        entered, release, returned = Event(), Event(), Event()
+        attempts, stalled, lock = [], [], Lock()
+        def stop(key):
+            with lock:
+                attempts.append(key)
+                first = len(attempts) == 1
+            if first:
+                entered.set()
+                if not release.wait(3):
+                    stalled.append(path)
+                returned.set()
+            else:
+                release.set()
+        selected = {}
+        for index in range(2 if path == 'founder' else 1):
+            ids = s6blaunch(f, index)
+            visit = s4row(f, 'workflow_seq_visits', ids.visit_id)
+            key, principal, sid = visit['task_id'], visit['principal'], visit['session_id']
+            selected[key] = principal
+            f.org.sessions.set_active(key, principal, sid, org_slug='scratch')
+            f.org.sessions.set_cancel_control(key, principal, sid, lambda key=key: stop(key))
+        bridge = f.org.orchestrator._workflow_continuation
+        try:
+            if path == 'founder':
+                reply = s6bcancel(f)
+                assert len(reply['killed']) == 2 and {item['task_id']:item['agent'] for item in reply['killed']} == selected
+            elif path == 'source':
+                f.conn.execute("UPDATE tasks SET status='failed',completed_at=?,block_kind=NULL WHERE id=?",
+                    ('2026-11-20T00:00:00+00:00', f.source.id))
+                f.conn.commit()
+                bridge.rediscover(queue=f.queue)
+                bridge.rediscover(queue=f.queue)
+            else:
+                decision = dict(action='workflow_control', workflow=s4command(f, 'cancel'))
+                callback = f.db._workflow_continuation
+                publish = callback._publish_cancellation
+                def consume(result):
+                    report = completion_report_from_result_row(f.source.id, result, fallback_agent=f.source.assigned_agent)
+                    _consume_completion_report(f.org.orchestrator, f.source.id, report, result_row_id=result['id'])
+                def delivery(result_id):
+                    assert result_id in bridge._cancel_publications and not attempts
+                    if path == 'consumer':
+                        result = f.db.get_latest_task_result(f.source.id, f.source.assigned_agent, 's6b-stop-control')
+                        assert result['id'] == result_id
+                        consume(result)
+                        assert result_id not in bridge._cancel_publications
+                    publish(result_id)
+                with patch.object(callback, '_publish_cancellation', delivery):
+                    result = s6land(f, 's6b-stop-control', decision)
+                assert not bridge._cancel_publications
+                consume(result)
+            assert entered.wait(3), ('L1 missed original', path)
+            assert not stalled, ('L1 publisher or sibling blocked on Stop', stalled)
+            assert sorted(attempts) == sorted(selected)
+            if path != 'founder':
+                assert not returned.is_set() and not release.is_set()
+                try:
+                    f.org._assert_runners_idle()
+                except _OrgBusyError as exc:
+                    assert 'workflow_stops_in_flight' in str(exc)
+                else:
+                    raise AssertionError('L1 permitted detach during Stop')
+                assert f.db.get_task(f.ids.visit_task_id).status == 'cancelled'
+                assert not returned.is_set()
+        finally:
+            release.set()
+            if entered.is_set():
+                assert returned.wait(5)
+        asyncio.run(f.org._workflow_stops.drain())
+        assert sorted(attempts) == sorted(selected)
+        print('PASS L1 original Stop and independent publication', path, flush=True)
+
     def s6bcancel(f, target=None):
         import asyncio
         return asyncio.run(founder_cancel_task(target or f.source.id, CancelBody(rationale='private S6b stop'), f.org))
@@ -8630,17 +8706,47 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                     reject_damage('missing observation')
             print('PASS T1 confirmation, delayed publication and replay', manager, offset, flush=True)
 
-    def s6bexpiry(manager, offset, *, scheduled=False, correction=None):
+    def s6bexpiry(manager, offset, *, scheduled=False, correction=None, stalled=False):
         from runtime.workflows import sequential_cancel_clock as clocks, sequential_initiator as inbox
         from runtime.workflows.sequential_cancellation_tail import drain_source_cancellations
         from runtime.workflows.sequential_run_validation import validate_selected_run_uncommitted
-        with s6fixture(hold=False, width=1 if correction == 'empty' else 2) as f:
+        with s6fixture(hold=False, width=1 if correction == 'empty' else 2) as f, ExitStack() as owned:
             ids = f.ids = s6blaunch(f, 0)
+            if stalled:
+                import asyncio
+                from threading import Event
+                entered, release, finished = Event(), Event(), Event()
+                def blocked_stop():
+                    entered.set()
+                    release.wait(20)
+                    finished.set()
+                visit = s4row(f, 'workflow_seq_visits', ids.visit_id)
+                binding = (ids.visit_task_id, visit['principal'], visit['session_id'])
+                f.org.sessions.set_active(*binding, org_slug='scratch')
+                f.org.sessions.set_cancel_control(*binding, blocked_stop)
+                owned.callback(lambda: asyncio.run(f.org._workflow_stops.drain()))
+                owned.callback(release.set)
+                async def disconnect():
+                    request = asyncio.create_task(founder_cancel_task(ids.carrier_task_id, CancelBody(), f.org))
+                    try:
+                        async with asyncio.timeout(5):
+                            while not entered.is_set():
+                                if request.done():
+                                    raise AssertionError(('Founder returned before control', request.result()))
+                                await asyncio.sleep(.01)
+                    finally:
+                        request.cancel()
+                        await asyncio.gather(request, return_exceptions=True)
+                    assert request.cancelled() and not finished.is_set()
             start = time.time_ns() // 1000
             if manager:
                 s6land(f, 's6b-expiry', dict(action='workflow_control', workflow=s4command(f, 'cancel')))
+            elif stalled:
+                asyncio.run(disconnect())
             else:
                 assert s6bcancel(f, ids.carrier_task_id)['ok']
+            if stalled:
+                assert entered.wait(3) and not finished.is_set()
             anchor = json.loads(s6bclock(f, ids, start)[1])['upper']
             if correction:
                 sid = 's6b-' + correction
@@ -8751,6 +8857,12 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                             'M2 missing scheduled notification retry', attempts)
                         assert s6queue(f) == [f.source.id], 'M2 lost or duplicated queue item'
                 asyncio.run(retry_notice())
+                if stalled:
+                    assert not release.is_set() and not finished.is_set(), 'L1 Stop returned before expiry and publication'
+                    release.set()
+                    asyncio.run(f.org._workflow_stops.drain())
+                    assert finished.is_set()
+                    print('PASS L1 expiry and queue while Stop held manager=', manager, flush=True)
                 assert s5snap(f) == committed, 'M2 publication consumed or altered notice'
                 print('PASS L2 M2 scheduled notice retry and queue coalescing', manager, flush=True)
             else:
@@ -8907,6 +9019,8 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 with patch.dict(globals(), {'initialize_fresh_org_database': _classic_fixture}):
                     s6bexpiry(True, 0, correction=correction)
             s6bexpiry(False, 0, scheduled=True)
+            for manager in (False, True):
+                s6bexpiry(manager, 0, scheduled=True, stalled=True)
             with patch.dict(globals(), {'initialize_fresh_org_database': _classic_fixture}):
                 s6bexpiry(True, 0, scheduled=True)
             from runtime.workflows.sequential_settlement import settle_closed_visits
@@ -9623,6 +9737,9 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                                 assert current == prior, ('selection changed unstamped task', aliases.get(key))
             print('PASS S6b ' + case + ' literal route answer/stamps/fences/controls and rollback', flush=True)
         elif case == 'cancel_source_all_runs':
+            for origin in ('founder', 'manager', 'consumer'):
+                with s6fixture(hold=False) as f:
+                    s6bstop(f, origin)
             with s6fixture() as f:
                 old = s7legacy(f)
                 s6bdamage(f, 'workflow_seq_events',
@@ -9753,11 +9870,13 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 sibling = s4row(f, 'workflow_seq_runs', f.batch_ids[1].run_id)
                 parent = f.db.get_task('s5-parent')
                 stops = []
+                delivered = Event()
                 def original_stop():
                     assert not f.conn.in_transaction and not f.org.db_lock.locked()
                     assert not f.db._lock._is_owned()
                     assert s4row(f, 'workflow_seq_runs', ids.run_id)['progress'] == 'cancelling'
                     stops.append('original-stop')
+                    delivered.set()
                 f.org.sessions.set_active(visit['task_id'], visit['principal'], visit['session_id'], org_slug='scratch')
                 f.org.sessions.set_cancel_control(visit['task_id'], visit['principal'], visit['session_id'], original_stop)
                 bridge = f.org.orchestrator._workflow_continuation
@@ -9832,6 +9951,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                         assert not worker.is_alive() and not failures, failures
                     return result, committed_clock
                 result, committed_clock = asyncio.run(consumer_before_callback_exit())
+                assert delivered.wait(3), 'L1 consumer miss stranded Stop'
                 control = f.conn.execute('SELECT receipt_bytes FROM workflow_seq_controls WHERE run_id=?', (ids.run_id,)).fetchone()[0]
                 assert stops == ['original-stop'], 'S6b R2 F2: early result consumer stranded the original Stop'
                 assert not bridge._cancel_publications, case + ': stranded cancellation handoff'
@@ -10010,6 +10130,8 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                         f.conn.commit()
                         assert replay == saved and s5snap(f) == before, case + ': exact receipt replay advanced'
         elif case == 'source_failed':
+            with s6fixture(hold=False) as f:
+                s6bstop(f, 'source')
             with s6fixture() as f:
                 old=s7legacy(f)
                 s6bdamage(f,'workflow_seq_events','UPDATE workflow_seq_events SET event_digest=? WHERE run_id=?',('0'*64,old.run_id))
