@@ -18,12 +18,12 @@ import uuid
 from runtime.cleanup_guidance import DISCOVERY_GUIDANCE
 from runtime.infrastructure.host_cleanup_store import (
     CleanupCause, CleanupOwner, DirectoryFailure, DiscoveryReason, HostCleanupError,
-    HostCleanupPending, HostCleanupRecord, HostCleanupStore,
+    HostCleanupPending, HostCleanupRecord, HostCleanupStore, TaskTeardownFailure,
 )
 from runtime.org_secrets.output import logging_snapshot, mask
 from runtime.orchestrator.host_supervisor import AdmissionScope, ScopeProof, cleanup_scope
 from runtime.platform.linux_systemd import LinuxSystemdBackend
-from runtime.platform.session_backend import CleanupIdentity, BackendPrepareError, CleanupObservation, CleanupStatus, CleanupTarget, PendingHandle
+from runtime.platform.session_backend import CleanupIdentity, BackendPrepareError, CleanupObservation, CleanupStatus, CleanupTarget, PendingHandle, RunningHandle
 
 BACKOFF = (1.0, 2.0, 5.0, 10.0, 30.0, 60.0)
 logger = logging.getLogger(__name__)
@@ -421,7 +421,8 @@ class HostCleanupRecovery:
                     self._bind_failures[record.record_id] = generation
                 raise
 
-    def finished(self, record: HostCleanupRecord, receipt: Any, *, failed: bool = False) -> None:
+    def finished(self, record: HostCleanupRecord, receipt: Any, *, failed: bool = False,
+                 running: RunningHandle | None = None, teardown_raised: bool = False) -> None:
         """Latch uncertainty before persistence; original WHY is immutable."""
         with self._io:
             with self._lock:
@@ -431,7 +432,7 @@ class HostCleanupRecovery:
             if not current.remembered_complete:
                 return  # A later receipt cannot replace lost identity coverage.
             observation = receipt.cleanup_observation if receipt is not None else None
-            clean = (not failed and receipt is not None and receipt.quiescent
+            clean = (not failed and not teardown_raised and receipt is not None and receipt.quiescent
                      and receipt.cleanup_status != CleanupStatus.INCOMPLETE)
             changes: dict[str, Any] = {"generation": current.generation + 1}
             if clean:
@@ -439,7 +440,13 @@ class HostCleanupRecovery:
             else:
                 code = "cleanup_incomplete" if observation is not None and not observation.quiescent else "cleanup_exception"
                 cause = CleanupCause(code=code, generation=current.generation + 1)
-                changes.update(phase="unresolved", causes=current.causes + (cause,),
+                causes = current.causes + (cause,)
+                if running is not None and current == record:
+                    failure = TaskTeardownFailure.observe(current, running, receipt,
+                        teardown_raised=teardown_raised)
+                    if failure is not None:
+                        causes += (failure,)
+                changes.update(phase="unresolved", causes=causes,
                                original_observation=observation, latest_observation=observation)
                 self.accountant.note_measurement_failure(code, cause_id=record.record_id,
                                                          generation=current.generation + 1, scope=cleanup_scope(current, observation),

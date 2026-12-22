@@ -645,3 +645,78 @@ def test_human_failed_recovery_history_accepts_native_observations(tmp_path, mon
         assert rows(db)[:3] == evidence, 'recovery reads must preserve native audit rows and payloads'
     finally:
         db.close()
+
+
+@pytest.mark.parametrize('case', ['exception', 'survivors', 'measurement', 'query', 'replacement', 'foreign', 'principal'])
+def test_task_teardown_cause(case, monkeypatch):
+    """T2. A bound original finish owns at most one durable failure observation."""
+    from concurrent.futures import ThreadPoolExecutor
+    from hashlib import sha256
+    from runtime.infrastructure.host_cleanup_store import CleanupOwner, HostCleanupError, HostCleanupRecord, HostCleanupStore
+    from runtime.orchestrator.host_supervisor import _AttemptContext
+    from runtime.platform.process_census import ProcessObservation
+    from scripts.test_thread_startup_release import HostCleanupObservationTests, HostCleanupServiceTests
+
+    fixture = HostCleanupServiceTests()
+    with HostCleanupObservationTests().native() as native, fixture.service(native) as service:
+        recovery = service.recovery
+        owner = CleanupOwner(runtime=str(native.root), org='synthetic', database=str(native.root / 'org.db'),
+            agent_id='worker', session_id='sess-original', preparation_id='prep', attempt_id='attempt')
+        record = fixture.record(native, owner=owner, bound_only=True)
+        recovery._live[record.record_id] = record
+        logical_id = 'a' * 64
+        handle = replace(native.running, invocation_kind='task',
+                         request_id='b' * 64 if case == 'foreign' else logical_id)
+        agent = 'other' if case == 'principal' else owner.agent_id
+        ctx = _AttemptContext(logical_id, 0, time.monotonic, move_identity=(owner.org, agent, logical_id))
+        ctx._cleanup_record = record
+        ctx.bind_running(handle, 1.0)
+        ctx.freeze_terminal(TerminalReason.CANCELLED)
+        if case == 'measurement':
+            ctx.note_sample_error()
+        if case == 'query':
+            native.error = 'timeout'
+        if case in ('survivors', 'replacement'):
+            native.processes[456] = ProcessObservation(456, 1, 456, '22', state='S')
+            (native.cg / 'cgroup.procs').write_text('456\n')
+            (native.cg / 'cgroup.events').write_text('populated 1\n')
+            if case == 'replacement':
+                native.generation = 'b' * 32
+
+        finish = native.backend.finish
+        calls = []
+
+        def backend_finish(*args, **kwargs):
+            calls.append(args[0])
+            if case in ('exception', 'foreign', 'principal'):
+                raise RuntimeError('synthetic teardown exception')
+            return finish(*args, **kwargs)
+
+        monkeypatch.setattr(native.backend, 'finish', backend_finish)
+        start = threading.Barrier(2, timeout=5)
+
+        def reconcile():
+            start.wait()
+            service.supervisor._finish_and_reconcile(ctx)
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = [pool.submit(reconcile) for _ in range(2)]
+            for result in results:
+                result.result(timeout=10)
+        assert calls == [handle]
+        saved = HostCleanupStore(native.root, native.root).read(record.record_id)
+        assert (saved.owner, saved.target, saved.phase) == (owner, record.target, 'unresolved')
+        assert saved.generation == record.generation + 1, 'one backend finish published twice'
+        facts = [c for c in saved.causes if c.code.startswith('task_teardown_')]
+        if case in ('exception', 'survivors'):
+            assert [c.code for c in facts] == ['task_teardown_' + case]
+            fact = facts[0]
+            assert fact.version == 1 and fact.generation == saved.generation
+            assert fact.request_id == logical_id
+            identity = dict(backend=handle.backend, request_id=logical_id, token=handle.token)
+            assert fact.handle_digest == sha256(json.dumps(identity, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+            corrupt = saved.to_bytes().replace(fact.handle_digest.encode(), b'0' * 64)
+            with pytest.raises(HostCleanupError):
+                HostCleanupRecord.parse(corrupt)
+        else:
+            assert not facts, 'uncertainty or foreign identity cannot be teardown proof'

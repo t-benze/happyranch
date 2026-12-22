@@ -2200,6 +2200,14 @@ PYTHONPATH=$PWD uv run --frozen pytest scripts/test_scoped_admission.py -v --tb=
 PYTHONPATH=$PWD uv run --frozen pytest scripts/test_host_supervisor_outcomes.py -v --tb=short
 ```
 
+The supervisor selection also races two callers of the same finish in
+`test_task_teardown_cause`. It reads the private Linux cleanup record after
+an exception, confirmed survivor, sampling or query failure, generation
+replacement or request/agent mismatch. It checks damaged handle digests on
+reopen. The synthetic backend uses temporary cgroup files and substituted
+process and systemd observations. This covers original cause persistence
+only. It does not exercise workflow delivery or real systemd.
+
 These commands add no required CI lane and do not restore retired Python or Web
 unit suites. Native containment and restart-on-copy QA remain separate evidence;
 this synthetic venue does not establish either. Apply the test-authoring gate to

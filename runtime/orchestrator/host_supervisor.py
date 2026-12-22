@@ -1598,7 +1598,7 @@ class _AttemptContext:
         self,
         accountant: "ResidueAccountant",
         capabilities: Sequence[Capability],
-        publisher: Callable[[Receipt], None],
+        publisher: Callable[[Receipt | None], None],
     ) -> None:
         """Attempt residue accounting/publication once; wait for settlement.
 
@@ -1620,6 +1620,10 @@ class _AttemptContext:
         try:
             receipt = self._receipt
             if receipt is None:
+                # Run and Stop can both observe the same exception. Publish it
+                # under the same one-shot owner as a successful finish.
+                if self.cleanup_error() is not None:
+                    publisher(None)
                 return
             cleanup_record = getattr(self, "_cleanup_record", None)
             cause_id = cleanup_record.record_id if cleanup_record is not None else "legacy"
@@ -2390,31 +2394,30 @@ class HostSessionSupervisor:
             # the backend already abandoned partial state.
             return
         ctx.finish_once(self._backend)
-        def publish(receipt: Receipt) -> None:
+
+        def publish(receipt: Receipt | None) -> None:
             record = getattr(ctx, "_cleanup_record", None)
+            if receipt is None:
+                self._residue.note_measurement_failure("cleanup_failed",
+                    cause_id=record.record_id if record else "legacy", scope=AdmissionScope(),
+                    owner=record.owner if record else None, revision=record)
             if record is not None:
+                running = ctx.running()
+                if running is not None and (running.request_id != ctx._logical_id or
+                        ctx._move_identity != (record.owner.org, record.owner.agent_id, running.request_id)):
+                    running = None
                 try:
-                    self._cleanup_recovery.finished(record, receipt, failed=ctx.sample_failed())
+                    self._cleanup_recovery.finished(record, receipt, running=running,
+                        failed=ctx.sample_failed(), teardown_raised=ctx.cleanup_error() is not None)
                 except Exception:
                     self._residue.note_measurement_failure("cleanup_publication_unavailable", cause_id=record.record_id,
                         scope=AdmissionScope(), owner=record.owner, revision=record)
-                    raise
-            self._publisher(receipt)
+                    if receipt is not None:
+                        raise
+            if receipt is not None:
+                self._publisher(receipt)
 
         ctx.finalize_once(self._residue, self._backend_capabilities(), publish)
-        if ctx.cleanup_error() is not None:
-            # Teardown raised: the primary terminal reason is preserved in
-            # the outcome; the lease is still released exactly once, and
-            # missing verification tightens admission (fail-closed).
-            record = getattr(ctx, "_cleanup_record", None)
-            self._residue.note_measurement_failure("cleanup_failed", cause_id=record.record_id if record else "legacy",
-                scope=AdmissionScope(), owner=record.owner if record else None, revision=record)
-            if record is not None:
-                try:
-                    self._cleanup_recovery.finished(record, None, failed=True)
-                except Exception:
-                    self._residue.note_measurement_failure("cleanup_publication_unavailable", cause_id=record.record_id,
-                        scope=AdmissionScope(), owner=record.owner, revision=record)
 
     def reconcile_legacy_sample(self, generation: int) -> bool:
         """Explicit exact-target legacy reconciliation; no guessed record linkage."""

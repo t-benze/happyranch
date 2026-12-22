@@ -38,6 +38,19 @@ binding and pending child request; it never invents a provider attempt.
 Each independent cleanup/sampling cause retains its own generation. Fresh native
 proof clears only covered generations through the scoped re-probe path.
 
+The original finish owner publishes a backend exception once, even if Stop
+and the running body both wait for the same result. A Linux task with a bound
+target and matching hashed request may carry a version 1
+`task_teardown_exception` or `task_teardown_survivors` cause beside its
+existing admission cause. The former requires the original finish to raise
+without a receipt. The latter requires a matching live identity in the final
+incomplete observation and the receipt. A later probe cannot create either
+cause. Measurement failure, missing data and the older `cleanup_exception`
+category alone remain inconclusive. The native cause binds the request and
+handle digest to that generation. It grants no signal, release or terminal
+authority. Use a compatible reader while these records exist, since older
+closed readers reject unknown causes and hold admission.
+
 If `HostCleanupRecovery.bind` fails, it retains the generation returned by
 `note_measurement_failure("cleanup_binding_unavailable", cause_id=record_id)`.
 After `finished` proves quiescence with complete remembered-identity coverage,
