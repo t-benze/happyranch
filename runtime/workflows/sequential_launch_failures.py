@@ -238,8 +238,13 @@ def _record_failure(invocation: Any, reason: str) -> None:
     authority = org.workflow_authority
     capture = authority.capture_admission()
     store = invocation.store
-    with authority._admission_ownership(capture), store.writer(invocation.task.id) as (root, row):
-        conn = store.db._conn
+    with store.db._lock:
+        root_id = store.root_uncommitted(invocation.task.id)['id']
+    # Keep the Pause root stable through the dispatcher's admission write.
+    with authority._admission_ownership(capture), store.gate(root_id), dispatcher._writer() as conn:
+        root = store.root_uncommitted(invocation.task.id)
+        _require(root['id'] == root_id, 'launch_failure_native_conflict')
+        row = store.row_uncommitted(root_id)
         run, visit, compiled = dispatcher._entry(conn, invocation.task.id)
         _require(not history(conn, run, visit, _ReadBudget()) and invocation.agent == visit['principal']
             and org.sessions.get_by_session(invocation.session_id) is None, 'launch_failure_conflict')
@@ -406,10 +411,9 @@ def settle_failure(invocation: Any, *, cleanup: Any, failed: bool, prepare_frame
             _retained(invocation, body)
             return True
         # Authenticate the already committed intent before native removal.
-        with invocation.store.writer(invocation.task.id) as (_, row):
-            conn = invocation.store.db._conn
-            current_run, current_visit, _ = dispatcher._entry(conn, invocation.task.id)
-            prior = history(conn, current_run, current_visit, _ReadBudget())
+        with invocation.store.writer(invocation.task.id) as (_, row), dispatcher._reader() as reader:
+            current_run, current_visit, _ = dispatcher._entry(reader, invocation.task.id)
+            prior = history(reader, current_run, current_visit, _ReadBudget())
             _require(current_run['state'] == 'held' and current_run['held_event_id'] == run['held_event_id']
                 and len(prior) == 1 and prior[0][1] == body, 'launch_failure_conflict')
             intent_id = prior[0][0]
