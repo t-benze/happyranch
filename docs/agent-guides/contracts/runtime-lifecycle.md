@@ -51,6 +51,15 @@ handle digest to that generation. It grants no signal, release or terminal
 authority. Use a compatible reader while these records exist, since older
 closed readers reject unknown causes and hold admission.
 
+For a bound sequential task the failure cause can also carry its real
+`task_id`. This routes recovery to the step's original binding. The
+publisher compares the runtime, org database, principal, session, attempt,
+request, record, original generation and target before acknowledging a
+failure. Recovery reads the original cause before probing again. A later
+quiescent sample cannot supersede that cause. Business publication runs
+after releasing the cleanup I/O lock. The cancellation tail can recover
+an acknowledged failure if the terminal transaction rolls back.
+
 If `HostCleanupRecovery.bind` fails, it retains the generation returned by
 `note_measurement_failure("cleanup_binding_unavailable", cause_id=record_id)`.
 After `finished` proves quiescence with complete remembered-identity coverage,

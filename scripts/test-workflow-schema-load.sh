@@ -3559,7 +3559,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
             with ExitStack() as f.cursor_patches:
                 yield f
 
-    def s4closed(f, visit_id, *, summary=None, terminal='timeout', positive=True, native_status=None, classification=None, preserve_session=False, callback_status='completed'):
+    def s4closed(f, visit_id, *, summary=None, terminal='timeout', positive=True, native_status=None, classification=None, preserve_session=False, callback_status='completed', host_attempt=None):
         visit = s4row(f, 'workflow_seq_visits', visit_id)
         sid = visit['session_id'] if preserve_session else 'private-session-' + str(visit['ordinal'])
         if getattr(f, 'maximum_identities', False):
@@ -3576,10 +3576,13 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 result_id=result, status=callback_status, carrier_digest=hashlib.sha256(summary.encode('utf8')).hexdigest())
         common = dict(task_id=visit['task_id'], principal=visit['principal'], session_id=sid)
         invocation = 'private-invocation-' + str(visit['ordinal'])
+        logical, handle = visit['task_id'], '1' * 64
+        if host_attempt is not None:
+            invocation, logical, handle = host_attempt
         _evidence(f.conn, f.ids.run_id, visit_id, 'terminal', dict(format='workflow-sequential-terminal@1',
             invocation_id=invocation, **common, classification=classification or ('success' if callback else 'unknown'),
-            request=dict(org='scratch', logical_id=visit['task_id'], agent_id=visit['principal'], retry_attempt=0),
-            handle_digest='1' * 64, receipt=dict(backend='linux-systemd-cgroup-v2', terminal_reason=terminal,
+            request=dict(org='scratch', logical_id=logical, agent_id=visit['principal'], retry_attempt=0),
+            handle_digest=handle, receipt=dict(backend='linux-systemd-cgroup-v2', terminal_reason=terminal,
                 cleanup_status='clean', quiescent=True, survivors=[]), callback=callback))
         if positive:
             _evidence(f.conn, f.ids.run_id, visit_id, 'outer', dict(format='workflow-sequential-outer@1',
@@ -7998,6 +8001,116 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                     assert ids.run_id in read_sequential_history(reopened, expected_org_slug='scratch').run_ids
                 print('PASS T1 committed once, no replacement upper', manager, fault, flush=True)
 
+    def s6bteardown(manager, *, lost=False, clean=False):
+        from dataclasses import replace
+        from types import SimpleNamespace
+        from runtime.orchestrator.host_supervisor import AdmissionRequest
+        from runtime.platform.session_backend import PendingHandle
+        from runtime.workflows import sequential_initiator as inbox
+        from runtime.workflows.sequential_cancellation_tail import drain_source_cancellations
+        from runtime.workflows.sequential_refusals import HistoryRefusal
+        from runtime.workflows.sequential_run_validation import validate_selected_run_uncommitted
+        from scripts.test_thread_startup_release import HostCleanupObservationTests, HostCleanupServiceTests
+        host = HostCleanupObservationTests()
+        with s6fixture(hold=False) as f, host.native() as native, HostCleanupServiceTests().service(native) as service:
+            ids = f.ids = s6blaunch(f, 0)
+            task = f.db.get_task(ids.visit_task_id)
+            invocation = TaskInvocation(f.org.orchestrator, task, task.assigned_agent,
+                task.current_session_id, owner='sequential', workflow_dispatcher=f.dispatcher)
+            logical = hashlib.sha256(s4bytes(dict(visit_id=ids.visit_id, invocation_id=invocation.identity))).hexdigest()
+            invocation.draft_request_key = logical
+            request = AdmissionRequest(f.org.slug, 'task', logical, 'synthetic', agent_id=invocation.agent)
+            running = replace(native.running, request_id=logical, invocation_kind='task')
+            target = host.target(native)
+            absent = target.model_copy(update=dict(invocation_id=None, cgroup_device=None,
+                cgroup_inode=None, original_processes=(), prelaunch_absent=True))
+            recovery = service.recovery
+            state = SimpleNamespace(orgs_snapshot=lambda: {f.org.slug: f.org}, workflow_setup_roots={f.org.slug})
+            recovery.bind_orgs(state, None)
+            with patch.object(native.backend, 'prepare_cleanup_target', return_value=absent), patch.object(
+                    native.backend, 'cleanup_target', return_value=target):
+                armed = recovery.arm(request, PendingHandle(running.backend, running.token, logical), invocation)
+                bound = recovery.bind(armed, running)
+            if manager:
+                s6land(f, 's6b-failure', dict(action='workflow_control', workflow=s4command(f, 'cancel')))
+            else:
+                assert s6bcancel(f, ids.carrier_task_id)['ok']
+            pending = s4row(f, 'workflow_seq_runs', ids.run_id)
+            assert pending['progress'] == 'cancelling'
+            fence = json.loads(s4row(f, 'workflow_seq_events', pending['last_event_id'])['event_bytes'])
+            assert fence['cancel_clock']['host']['receipt'] > 0
+            if clean:
+                receipt = native.backend.finish(running, 'cancelled', 1.0)
+                assert receipt.quiescent and not receipt.survivors
+                recovery.finished(bound, receipt, running=running)
+                identity = dict(token=running.token, request_id=logical, backend=running.backend)
+                handle = hashlib.sha256(s4bytes(identity)).hexdigest()
+                s4closed(f, ids.visit_id, native_status='cancelled', terminal='cancelled', preserve_session=True,
+                    host_attempt=(invocation.identity, logical, handle))
+                drain_source_cancellations(f.org, f.source.id)
+                assert s4row(f, 'workflow_seq_runs', ids.run_id)['terminal_outcome'] == 'cancelled'
+                with s5reopen(f) as conn:
+                    assert ids.run_id in read_sequential_history(conn, expected_org_slug='scratch').run_ids
+                    assert conn.execute("DELETE FROM audit_log WHERE action='sequential_host_finish'").rowcount == 1
+                    try:
+                        read_sequential_history(conn, expected_org_slug='scratch')
+                    except HistoryRefusal:
+                        pass
+                    else:
+                        raise AssertionError('T2 accepted missing original native finish')
+                print('PASS T2 matching clean handle plus original closure and stripped finish refusal', flush=True)
+                return
+            with ExitStack() as interruptions:
+                if lost:
+                    interruptions.enter_context(patch.object(f.dispatcher, '_writer', side_effect=sqlite3.OperationalError('busy')))
+                elif manager:
+                    interruptions.enter_context(patch.object(inbox, 'wake_uncommitted', side_effect=RuntimeError('lost wake')))
+                recovery.finished(bound, None, running=running, teardown_raised=True)
+            saved = recovery.store.read(bound.record_id)
+            assert saved.phase == 'unresolved' and saved.owner == bound.owner
+            assert any(c.code == 'task_teardown_exception' for c in saved.causes)
+            if lost:
+                assert s4row(f, 'workflow_seq_runs', ids.run_id) == pending
+                assert not f.conn.execute("SELECT 1 FROM audit_log WHERE action='sequential_host_finish'").fetchall()
+                asyncio.run(recovery.close())
+                with HostCleanupServiceTests().service(native) as reopened:
+                    reopened.recovery.bind_orgs(state, None)
+                    reopened.recovery.turn()
+                    after = reopened.recovery.store.read(saved.record_id)
+                    assert after.latest_observation.quiescent and after.causes == saved.causes
+                    reopened.clock[0] += 60
+                    reopened.recovery.turn()
+            elif manager:
+                assert s4row(f, 'workflow_seq_runs', ids.run_id) == pending
+                drain_source_cancellations(f.org, f.source.id)
+            run = s4row(f, 'workflow_seq_runs', ids.run_id)
+            assert (run['terminal_outcome'], run['cas']) == ('failed', pending['cas'] + 1), 'T2 first teardown lost'
+            event = json.loads(s4row(f, 'workflow_seq_events', run['last_event_id'])['event_bytes'])
+            failure = event['shutdown']['failure']
+            assert failure['code'] == 'task_teardown_exception'
+            assert f.conn.execute('SELECT count(*) FROM workflow_seq_inbox WHERE run_id=?',(run['id'],)).fetchone()[0] == 1
+            with s5reopen(f) as conn:
+                def selected():
+                    validate_selected_run_uncommitted(conn, org_slug='scratch', run_id=run['id'], scope='cancel')
+                def full():
+                    assert run['id'] in read_sequential_history(conn, expected_org_slug='scratch').run_ids
+                selected()
+                full()
+                proof = json.loads(conn.execute("SELECT payload FROM audit_log WHERE id=? AND task_id=?",
+                    (failure['receipt'], task.id)).fetchone()[0])
+                assert proof['record'] == bound.record_id and proof['attempt'] == invocation.refusal_attempt_id
+                assert proof['generation'] == saved.generation and proof['request'] == logical
+                proof['attempt'] = '0'*32
+                conn.execute("UPDATE audit_log SET payload=? WHERE id=?", (s4bytes(proof).decode(), failure['receipt']))
+                for read in (selected, full):
+                    try:
+                        read()
+                    except HistoryRefusal:
+                        pass
+                    else:
+                        raise AssertionError('T2 accepted substituted attempt')
+            print('PASS T2 native failure before D, no outer, matching original attempt', manager, lost, flush=True)
+
     def s6bconfirmation(manager, offset):
         from runtime.workflows import sequential_cancel_clock as clocks, sequential_initiator as inbox
         from runtime.workflows.sequential_cancellation_tail import drain_source_cancellations
@@ -8283,7 +8396,10 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 assert s5snap(f) == before
                 s6bclock_checkpoint(f, launched)
                 print('PASS targeted restart three admitted runs: proved/pristine finish, prepared unknown retained, duplicate sweep unchanged', flush=True)
+            s6bteardown(False, clean=True)
+            s6bteardown(False, lost=True)
             for manager in (False, True):
+                s6bteardown(manager)
                 s6bclock_loss(manager)
                 for offset in (-1, 0, 1):
                     s6bconfirmation(manager, offset)

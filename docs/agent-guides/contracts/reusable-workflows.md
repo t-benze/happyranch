@@ -865,6 +865,18 @@ The terminal event references the confirmation, and replay validates it
 against the original closure and job rows. A delayed or interrupted notice
 cannot erase a committed timely observation.
 
+For Linux engine-2 tasks, `sequential_host_bound` records the visit and
+session identity, attempt, request and digests of the original handle and
+target on the real step. A fence that observes this binding pins its audit
+ID and digest. The matching `sequential_host_finish` records the original
+generation's result. Each receipt is limited to 1024 bytes. For a bound
+attempt, confirmation also requires a clean original finish and matching
+terminal or closed-wait handle. A confirmed teardown exception or surviving
+process from the original native record can fail the run before the deadline.
+The same terminal transaction and notice apply. The shutdown payload in that
+case also pins the failure audit ID, category and digest. The expiry audit
+action covers both causes. A later native result cannot rewrite the event.
+
 For a linked fence the cancellation tail also checks for expiry while proofs
 are missing. At 60,000,000 microseconds or later, the finish writer can record
 **Shutdown unconfirmed**. It compares elapsed time on the same identified boot

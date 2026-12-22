@@ -6766,8 +6766,12 @@ last timely tick with equality and one tick late, interrupt notice publication
 and check both readers against a missing or altered confirmation.
 Before closure the same readers must reject removal of the 33rd job or
 changes to its principal or creation time for either cancellation writer.
-These exercise the writer directly
-and give no independent scheduling evidence. `targeted_source`
+Synthetic Linux attempts in the same selector exercise the original bound
+handle, a missing finish receipt, loss between native and org publication,
+a fresh cleanup service observing a later clean target, and interrupted wake
+publication. The original teardown exception must still fail the run before
+expiry. Both history readers check the failed attempt on reopen. These
+exercise the writer directly and give no independent scheduling evidence. `targeted_source`
 also checks EXPLAIN on the actual current-result/SID statement: existing run
 source/result and native task/agent/result indexes must both be used.
 `--s7a=mixed_fallback` retains its selected-source native registrar refusals,

@@ -8,7 +8,7 @@ from __future__ import annotations
 import asyncio
 from collections import deque
 import logging
-from contextlib import closing
+from contextlib import ExitStack, closing
 from pathlib import Path
 import threading
 import time
@@ -73,6 +73,7 @@ class HostCleanupRecovery:
         self._io = threading.Lock()
         self._live: dict[str, HostCleanupRecord] = {}
         self._producers: dict[str, Any] = {}
+        self._orgs: Callable[[], dict] | None = None
         self._records: dict[str, HostCleanupRecord] = {}
         # Disk snapshots never supply current-boot native proof. Retain only
         # exact generations observed and published by this coordinator.
@@ -231,6 +232,7 @@ class HostCleanupRecovery:
                 checked_records=checked)
 
         self.publish_evidence = publish
+        self._orgs = state.orgs_snapshot
 
         def retired(record: HostCleanupRecord) -> None:
             if record.owner.thread_id is None:
@@ -339,6 +341,8 @@ class HostCleanupRecovery:
                 if hasattr(native, "note_cleanup_record"):
                     native.note_cleanup_record(record)
                     self._producers[record_id] = native
+                elif request.invocation_kind == "task" and getattr(native, "owner", None) == "sequential":
+                    self._producers[record_id] = native
                 self.accountant.handle_successful_reprobe(cause_id=record_id, generation=generation)
                 return record
             except BaseException:
@@ -408,8 +412,16 @@ class HostCleanupRecovery:
                                                    "phase": "bound", "target": target})
                 self.store.publish(bound, expected=record)
                 native = self._producers.get(record.record_id)
-                if native is not None:
+                if native is not None and hasattr(native, "note_cleanup_record"):
                     native.note_cleanup_record(bound)
+                elif native is not None:
+                    try:
+                        from runtime.workflows.sequential_cancel_teardown import bind_attempt
+                        bind_attempt(native, bound, running)
+                    except Exception:
+                        # Evidence loss cannot turn an already launched task into
+                        # a launch refusal or bypass its actual finish owner.
+                        logger.warning("Sequential host binding evidence unavailable")
                 with self._lock:
                     self._live[record.record_id] = bound
                 return bound
@@ -424,13 +436,15 @@ class HostCleanupRecovery:
     def finished(self, record: HostCleanupRecord, receipt: Any, *, failed: bool = False,
                  running: RunningHandle | None = None, teardown_raised: bool = False) -> None:
         """Latch uncertainty before persistence; original WHY is immutable."""
-        with self._io:
+        with ExitStack() as after, self._io:
             with self._lock:
                 current = self._live.get(record.record_id)
             if current is None:
                 return
             if not current.remembered_complete:
                 return  # A later receipt cannot replace lost identity coverage.
+            native = self._producers.get(record.record_id)
+            task_id = native.task.id if getattr(native, "owner", None) == "sequential" else None
             observation = receipt.cleanup_observation if receipt is not None else None
             clean = (not failed and not teardown_raised and receipt is not None and receipt.quiescent
                      and receipt.cleanup_status != CleanupStatus.INCOMPLETE)
@@ -445,7 +459,7 @@ class HostCleanupRecovery:
                     failure = TaskTeardownFailure.observe(current, running, receipt,
                         teardown_raised=teardown_raised)
                     if failure is not None:
-                        causes += (failure,)
+                        causes += (failure.model_copy(update={"task_id": task_id}),)
                 changes.update(phase="unresolved", causes=causes,
                                original_observation=observation, latest_observation=observation)
                 self.accountant.note_measurement_failure(code, cause_id=record.record_id,
@@ -473,6 +487,37 @@ class HostCleanupRecovery:
                 tokens = self._scope_tokens(record.record_id)
                 if any(tokens):
                     self._narrow(next_record, self._inspect(next_record), tokens)
+
+            if task_id is not None:
+                try:
+                    self._publish_attempt(after, next_record, clean_task=task_id if clean else None)
+                except Exception:
+                    logger.warning("Sequential finish publication pending")
+
+    def _publish_attempt(self, after: ExitStack, record: HostCleanupRecord, *,
+                         clean_task: str | None = None) -> None:
+        failure = next((c for c in record.causes if isinstance(c, TaskTeardownFailure)), None)
+        task_id = failure.task_id if failure is not None else clean_task
+        if task_id is None:
+            return
+        org = self._orgs().get(record.owner.org) if self._orgs else None
+        if (org is None or record.owner.runtime != self.store.runtime
+                or self.store.read(record.record_id) != record):
+            raise HostCleanupError("sequential attempt unavailable")
+        from runtime.workflows.sequential_cancel_teardown import publish_result
+        pending = publish_result(org, task_id, record, failure=failure)
+        if pending is not None:
+            # No authority capture, wake or business CAS under cleanup I/O.
+            after.callback(self._finish_failure, org, *pending)
+
+    @staticmethod
+    def _finish_failure(org: Any, run: dict, compiled: Any) -> None:
+        try:
+            from runtime.workflows.sequential_cancel_teardown import finish_failure
+            finish_failure(org, run, compiled)
+        except Exception:
+            # The cancellation tail can rediscover the committed failure.
+            logger.warning("Sequential failure notification pending")
 
     def _scope_tokens(self, record_id: str) -> tuple:
         return tuple(self.accountant.cause_snapshot(key) for key in (record_id, "sample:" + record_id))
@@ -727,7 +772,7 @@ class HostCleanupRecovery:
 
     def turn(self) -> None:
         """One advancing inventory page and at most one exact native check."""
-        with self._io:
+        with ExitStack() as after, self._io:
             if self._closed:
                 return
             if self._capture_task_boundaries is not None:
@@ -818,6 +863,9 @@ class HostCleanupRecovery:
             if self._observed.pop(key, None) != record:
                 prior = ()
             try:
+                # Retry the immutable first failure before any later observation
+                # can advance the record to retirement.
+                self._publish_attempt(after, record)
                 if not record.remembered_complete:
                     self._inspect(record)
                     return  # Keep retrying, but missing identities remain UNKNOWN.

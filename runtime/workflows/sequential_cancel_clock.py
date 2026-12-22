@@ -85,7 +85,14 @@ def _closure_digest(conn: sqlite3.Connection, db: object, run: dict, visit: dict
               require_job_drain(conn, run, visit, budget, db=db))
     proof = generic_closed_visit(conn, run=run, visit=visit, budget=budget, cancellation=True)
     budget.reserve(4096)
-    return _digest([proof, census])
+    return _positive_digest(conn, run, visit, budget, proof, census)
+
+
+def _positive_digest(conn: sqlite3.Connection, run: dict, visit: dict, budget: _ReadBudget,
+                     proof: dict, census: object) -> str:
+    from runtime.workflows.sequential_cancel_teardown import positive_witness
+    witness = positive_witness(conn, run, visit, budget)
+    return _digest([proof, census] if witness is None else [proof, census, witness])
 
 
 @dataclass
@@ -104,6 +111,10 @@ class CancellationClock:
         from runtime.workflows.sequential_jobs import job_membership
         value['jobs'] = job_membership(self.conn, visit, budget)
         link = dict(version=1, batch=self.batch, jobs=value['jobs'])
+        from runtime.workflows.sequential_cancel_teardown import binding_at_fence
+        binding = binding_at_fence(self.conn, run, visit, budget)
+        if binding:
+            link['host'] = value['host'] = binding
         complete = _complete(self.conn, db, run, visit, budget)
         if complete is not None:
             link['proof'] = value['proof'] = complete
@@ -186,8 +197,8 @@ def validate_clock(conn: sqlite3.Connection, run: dict, visit: dict, event: str,
         _require(not receipts, _CONFLICT)
         return None
     link = body['cancel_clock']
-    _require(type(link) is dict and link.keys() - {'proof'} == {'version', 'batch', 'intent', 'jobs'}
-        and all(type(v) is int and 0 < v < 2**63 for k, v in link.items() if k not in ('proof', 'jobs'))
+    _require(type(link) is dict and link.keys() - {'proof', 'host'} == {'version', 'batch', 'intent', 'jobs'}
+        and all(type(v) is int and 0 < v < 2**63 for k, v in link.items() if k not in ('proof', 'jobs', 'host'))
         and link['version'] == 1 and link['batch'] < link['intent'], _CONFLICT)
     budget.reserve(4096)
     with closing(conn.execute(
@@ -213,6 +224,11 @@ def validate_clock(conn: sqlite3.Connection, run: dict, visit: dict, event: str,
     from runtime.workflows.sequential_jobs import job_membership
     expected['jobs'] = job_membership(conn, visit, budget)
     _require(link['jobs'] == expected['jobs'], _CONFLICT)
+    from runtime.workflows.sequential_cancel_teardown import binding_at_fence
+    binding = binding_at_fence(conn, run, visit, budget, before=link['intent'])
+    _require(('host' in link) == bool(binding) and _bytes(link.get('host')) == _bytes(binding), _CONFLICT)
+    if binding:
+        expected['host'] = binding
     if 'proof' in link:
         _require(type(link['proof']) is str and len(link['proof']) == 64 and _CONFIRMED not in receipts, _CONFLICT)
         expected['proof'] = link['proof']
@@ -249,7 +265,8 @@ def validate_clock(conn: sqlite3.Connection, run: dict, visit: dict, event: str,
         from runtime.workflows.sequential_jobs import drained_jobs
         _require(bool(visit['session_id']), _CONFLICT)
         proof = generic_closed_visit(conn, run=run, visit=visit, budget=budget, cancellation=True)
-        _require(result['confirmed']['proof'] == _digest([proof, drained_jobs(conn, visit, budget)]), _CONFLICT)
+        _require(result['confirmed']['proof'] == _positive_digest(
+            conn, run, visit, budget, proof, drained_jobs(conn, visit, budget)), _CONFLICT)
     return result
 
 
@@ -334,9 +351,11 @@ def expiry_observation(conn: sqlite3.Connection, run: dict, visit: dict, budget:
         return None, None
     if 'confirmed' in bracket:
         return bracket['confirmed'], None
+    from runtime.workflows.sequential_cancel_teardown import failure_witness
+    failure = failure_witness(conn, run, visit, budget)
     anchor = bracket['upper'] or bracket['lower']
     observed = _sample(_boot)
-    if not _due(anchor, observed):
+    if failure is None and not _due(anchor, observed):
         if db is None or visit['session_id'] is None:
             return None, None
         # Direct finish must propagate the original closure refusal. The
@@ -345,8 +364,11 @@ def expiry_observation(conn: sqlite3.Connection, run: dict, visit: dict, budget:
         observed = _sample(_boot)
         if not _due(anchor, observed):
             return _confirm(conn, visit, fence, bracket, observed, proof, budget), None
-    return None, dict(version=1, fence=fence['id'], prior=fence['event_digest'], clock=_digest(bracket),
+    value = dict(version=1, fence=fence['id'], prior=fence['event_digest'], clock=_digest(bracket),
         uncertain=bracket['upper'] is None, observed=observed, reason=SHUTDOWN_REASON)
+    if failure is not None:
+        value['failure'] = failure
+    return None, value
 
 
 def record_expiry(conn: sqlite3.Connection, run: dict, visit: dict, observation: dict,
@@ -363,7 +385,7 @@ def record_expiry(conn: sqlite3.Connection, run: dict, visit: dict, observation:
 
 def validate_expiry(conn: sqlite3.Connection, run: dict, visit: dict, event: dict,
                     body: dict, budget: _ReadBudget) -> str:
-    """Authenticate the expiry and return the exact pre-finish carrier state."""
+    """Authenticate expiry or definitive failure and return the original carrier state."""
     value = body['shutdown']
     _require(type(value) is dict and type(value.get('fence')) is str
         and type(value.get('receipt')) is int and 0 < value['receipt'] < 2**63
@@ -371,11 +393,19 @@ def validate_expiry(conn: sqlite3.Connection, run: dict, visit: dict, event: dic
         and _sample_valid(value.get('observed')), _CONFLICT)
     fence, bracket = _fence(conn, run, visit, value['fence'], budget)
     _require(bool(bracket) and 'confirmed' not in bracket and fence['sequence'] + 1 == event['sequence']
-        and _due(bracket['upper'] or bracket['lower'], value['observed']), _CONFLICT)
+        and fence['id'] == value['fence'], _CONFLICT)
+    from runtime.workflows.sequential_cancel_teardown import failure_witness
+    failure = failure_witness(conn, run, visit, budget)
+    if failure is None or failure['receipt'] >= value['receipt']:
+        # A later teardown may change custody, never the earlier business event.
+        _require(_due(bracket['upper'] or bracket['lower'], value['observed']), _CONFLICT)
+        failure = None
     budget.reserve(16384)
     expected = dict(version=1, fence=fence['id'], prior=fence['event_digest'], clock=_digest(bracket),
         uncertain=bracket['upper'] is None, observed=value['observed'], reason=SHUTDOWN_REASON,
         carrier=value['carrier'])
+    if failure is not None:
+        expected['failure'] = failure
     _require(_bytes(value) == _bytes(dict(expected, receipt=value['receipt'])), _CONFLICT)
     with closing(conn.execute(
             "SELECT id,agent=?,payload=? FROM main.audit_log INDEXED BY idx_audit_log_task_id "

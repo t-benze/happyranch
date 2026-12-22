@@ -103,6 +103,7 @@ class TaskTeardownFailure(BaseModel):
     version: int = Field(ge=1, le=1)
     code: Literal["task_teardown_exception", "task_teardown_survivors"]
     generation: int = Field(ge=2)
+    task_id: str | None = Field(default=None, min_length=1, max_length=128)
     request_id: str = Field(pattern=r"^[0-9a-f]{64}$")
     handle_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
 
