@@ -96,8 +96,10 @@ budget. One database stall of up to five seconds (the in-process lock or SQLite
 writer lock), together with the worst legal kill time, leaves time for original end/closure records and launch with incomplete
 repositories false/stale. A ten-second-or-longer command-end stall or an unproven
 end still refuses; intermediate or repeated stalls close only with complete proof.
-If the prompt warns a repo is stale, fetch and read `origin/<branch>`
-explicitly; never reset the primary checkout.
+Refresh results and workspace readiness do not verify source. For requested
+source, follow **make-worktree** when available and use the verified full
+commit ID even after a successful pull. Never read from a shared tracking
+ref or switch or reset the primary. Stop and report missing prerequisites.
 
 ## Error handling
 
