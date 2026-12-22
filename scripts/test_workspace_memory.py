@@ -13,6 +13,7 @@ from runtime.orchestrator.workspace_adapters import (
     CodexWorkspaceAdapter,
     PersistentWorkspaceSetup,
     _memory_bootstrap_section,
+    format_repo_refresh_note,
 )
 
 
@@ -187,6 +188,16 @@ def test_legacy_flat_memory_is_bounded_without_changing_file(tmp_path: Path) -> 
     assert not (tmp_path / "memory").exists()
 
 
+def test_repository_refresh_note_reports_outcomes_without_source_proof() -> None:
+    assert "no results" in format_repo_refresh_note({})
+    assert "succeeded for alpha" in format_repo_refresh_note({"alpha": True})
+    mixed = format_repo_refresh_note({"gamma": False, "alpha": True, "beta": False})
+    assert "succeeded for alpha" in mixed
+    assert "possibly stale: beta, gamma" in mixed
+    for results in ({}, {"alpha": True}, {"beta": False}):
+        assert "does not verify source" in format_repo_refresh_note(results)
+
+
 @pytest.mark.parametrize("context", ["task", "thread", "wake", "schedule", "dream",
                                      "task-codex", "task-opencode", "task-pi"])
 @pytest.mark.parametrize("case", ["stale", "unchanged", "render-failure", "write-failure", "missing", "broken-link"])
@@ -324,6 +335,12 @@ async def test_session_spawn_instruction_refresh(tmp_path: Path, monkeypatch: py
             assert len(observed) == 1
             assert "## System Prompt\n\nSynthetic role." in observed[0]
             assert "STALE full inline memory index" not in observed[0]
+            guidance = observed[0].split("## Available Repositories\n", 1)[1].split("\n## ", 1)[0]
+            assert "Ordinary work needs no repository action" in guidance
+            assert "AgentDef.repos" in guidance and "literal and effective origin" in guidance
+            assert "verified full commit ID" in guidance and "recheck" in guidance
+            assert "guarded worktree" in guidance and "stop" in guidance
+            assert "fast-forward-pulls existing" not in guidance
             assert os.readlink(link) == "AGENTS.md"
             if case == "unchanged":
                 assert (pair.read_bytes(), pair.stat().st_mtime_ns, link.lstat().st_mtime_ns) == before

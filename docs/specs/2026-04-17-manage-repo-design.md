@@ -102,8 +102,10 @@ budget. One database stall of up to five seconds (the in-process lock or SQLite
 writer lock), together with the worst legal kill time, leaves time for original end/closure records and launch with incomplete
 repositories false/stale. A ten-second-or-longer command-end stall or an unproven
 end still refuses; intermediate or repeated stalls close only with complete proof.
-Agents warned of stale source fetch and read `origin/<branch>` explicitly
-and never reset the primary checkout. Refresh observations, runner/unload/runtime
+For requested source, follow [make-worktree](../../runtime/skills/bundled/make-worktree/SKILL.md#setup)
+and use the verified full commit ID regardless of refresh status. Never rely
+on a tracking ref or switch or reset the primary. Stop and report missing
+prerequisites. Refresh observations, runner/unload/runtime
 replacement fencing and shutdown lifetime details already live in
 [the lifecycle contract](../agent-guides/contracts/runtime-lifecycle.md).
 They are implementation context, not additional repo-mutation steps.

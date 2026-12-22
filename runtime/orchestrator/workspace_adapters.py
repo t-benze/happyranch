@@ -3629,15 +3629,15 @@ async def refresh_workspace_repos_async(workspace: Path, *, preparation=None, ho
 
 def format_repo_refresh_note(results: dict[str, bool]) -> str:
     """Render the session-visible status for a fail-open repo refresh."""
-    if not results:
-        return "Repository freshness at session start: no cloned repositories were refreshed."
-    stale_repos = sorted(name for name, fresh in results.items() if not fresh)
-    if stale_repos:
-        return (
-            "Repository freshness at session start: "
-            f"{', '.join(stale_repos)} did not fast-forward cleanly; their code may be stale."
-        )
-    return "Repository freshness at session start: all cloned repositories fast-forwarded cleanly."
+    succeeded = sorted(name for name, ok in results.items() if ok)
+    stale = sorted(name for name, ok in results.items() if not ok)
+    notes = []
+    if succeeded:
+        notes.append(f"Session refresh succeeded for {', '.join(succeeded)}")
+    if stale:
+        notes.append(f"Session refresh incomplete, possibly stale: {', '.join(stale)}")
+    status = ". ".join(notes) or "Session refresh returned no results"
+    return f"{status}. Refresh does not verify source."
 
 
 # ── Canonical instruction pair (THR-262 Slice B / founder seq59) ──────
@@ -4206,11 +4206,6 @@ class ClaudeWorkspaceAdapter:
             system_prompt,
             workspace=workspace,
             include_start_task=True,
-            repo_refresh_note=(
-                "repositories cloned under `repos/`. The daemon fast-forward-"
-                "refreshes each cloned repo at session spawn, before your "
-                "session starts."
-            ),
             callback_note=(
                 "The `--from-file` form is mandatory here — multi-line `happyranch` "
                 "invocations are blocked by the `Bash(happyranch:*)` permission rule."
@@ -4231,7 +4226,6 @@ class ClaudeWorkspaceAdapter:
         *,
         workspace: Path,
         include_start_task: bool,
-        repo_refresh_note: str,
         callback_note: str,
         workflow_section: list[str],
         skills_dir: str,
@@ -4241,13 +4235,20 @@ class ClaudeWorkspaceAdapter:
             "## System Prompt\n",
             system_prompt.strip() + "\n",
             "## Available Repositories\n",
-            f"See the `repos` list in your authoritative `org/agents/{agent_name}.md` "
-            "frontmatter (`AgentDef.repos`) — bootstrap paths (enrollment/init/"
-            "manage-repo) provision missing clones, while session spawn only "
-            "fast-forward-pulls existing",
-            repo_refresh_note + " Refresh is best effort. Use make-worktree to "
-            "verify the requested full commit before source reads or guarded "
-            "checkout. Immutable file reads need no worktree.\n",
+            "Ordinary work needs no repository action. Session launch attempts a best-effort "
+            "fast-forward of existing clones under `repos/`. Leave provisioning to explicit init, "
+            "enrollment or manage-repo. Never provision implicitly or pull, switch "
+            "or reset the primary checkout.\n",
+            f"For requested source, use only an authorized key in `org/agents/{agent_name}.md` "
+            "(`AgentDef.repos`). Follow **make-worktree** when available. Match the clone path and "
+            "literal and effective origin URLs to that entry. Verify the requested full ref or exact pin. "
+            "Use the verified full commit ID at each read, diff or checkout. An exact commit "
+            "alone cannot establish the current tip. For a tip claim, match the advertised full ref and "
+            "recheck at use and handoff. Never rely on shared refs, primary files, a successful "
+            "pull or workspace readiness.\n",
+            "File-only reads need no checkout. Edits require a guarded worktree. If the clone, "
+            "authority, proof, required skill or tool is missing, stop dependent work and "
+            "report what is missing.\n",
             *_memory_bootstrap_section(workspace),
             "## Knowledge Base (shared across agents)\n",
             "Path: `<runtime>/orgs/<slug>/kb/`. Read: everyone. Write: any agent (via `--from-file`).",
@@ -4364,11 +4365,6 @@ class CodexWorkspaceAdapter:
             system_prompt,
             workspace=workspace,
             include_start_task=True,
-            repo_refresh_note=(
-                "repositories cloned under `repos/`. The daemon fast-forward-"
-                "refreshes each cloned repo at session spawn, before your "
-                "session starts."
-            ),
             callback_note=(
                 "Use the `--from-file` form to keep the callback contract stable "
                 "across executors and avoid shell quoting issues."

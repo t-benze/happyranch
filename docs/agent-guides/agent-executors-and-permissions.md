@@ -854,10 +854,17 @@ skill starts in the assigned workspace and locates the guard under
 exists. It is a narrow, non-permission tool with no DB, API, schema, audit,
 auth, notification, or sandbox footprint.
 
-Launch refresh remains best effort. Follow [make-worktree](../../runtime/skills/bundled/make-worktree/SKILL.md#setup)
-to check the authorized key, configured and effective origin and requested
-ref or exact pin independently. Use verified full commit IDs for file-only
-reads, checkout and diff endpoints. Each owner checks actual bytes, HEAD
+All four adapters include **Available Repositories** even without repo
+skills. Ordinary work needs no source action. Launch refresh is best effort.
+Neither readiness nor a successful pull verifies a revision. A physical
+`.git` directory or gitfile can enable repo skills even in an unrelated
+clone. Only `AgentDef.repos` supplies the authorized key and URL.
+
+For requested source follow [make-worktree](../../runtime/skills/bundled/make-worktree/SKILL.md#setup)
+when available. Verify the literal and effective origin and the requested
+full ref or exact pin. Use verified full commit IDs for file-only reads
+(no checkout), checkout and diff endpoints. Edits require a guarded worktree.
+Stop dependent work and report missing prerequisites. Each owner checks actual bytes, HEAD
 and current claims again at handoff. Review and QA set up attached before
 detaching at the selected PR head. The guard alone cannot prove freshness.
 
