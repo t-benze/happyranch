@@ -274,6 +274,14 @@ def generic_closed_visit(conn: sqlite3.Connection, *, run: dict, visit: dict, bu
         ('text', 'null'), ('integer', 'null')), visit['task_id'], budget)
     _require(len(native) == 1 and native[0][:2] == (visit['principal'], visit['session_id']), 'hold_native_conflict')
     if visit['session_id'] is None:
+        if native[0][2] == 'failed':
+            from runtime.workflows.sequential_launch_failures import closed_proof
+            _require(visit['state'] == 'held' and native[0][3] is not None and native[0][4] is None
+                and not conn.execute('SELECT 1 FROM task_results WHERE task_id=? LIMIT 1',
+                    (visit['task_id'],)).fetchone(), 'hold_native_conflict')
+            failure = closed_proof(conn, run, visit, budget)
+            _require(failure is not None, 'launch_failure_unsettled')
+            return failure
         _require(visit['state'] in ('queued', 'held', 'cancelled')
                  and native[0][2] in ('pending', 'cancelled') and native[0][3:] == (None, None), 'hold_unsettled')
         _require(conn.execute('SELECT 1 FROM task_results WHERE task_id=? LIMIT 1', (visit['task_id'],)).fetchone() is None,
@@ -385,6 +393,11 @@ def generic_hold_cause(conn: sqlite3.Connection, *, run: dict, visit: dict, comp
                        saved_cause: str | None = None, allowance_exhausted: bool = False) -> tuple[str, dict]:
     from runtime.platform.session_backend import TerminalReason
     from runtime.workflows.sequential_definition import SequentialContractError, parse_generic_callback
+    if visit['session_id'] is None and conn.execute(
+            "SELECT 1 FROM tasks WHERE id=? AND status='failed'", (visit['task_id'],)).fetchone():
+        from runtime.workflows.sequential_launch_failures import failure_proof
+        _require(not (launch_refused or unavailable or allowance_exhausted), 'launch_failure_conflict')
+        return 'launch_failed_before_start', failure_proof(conn, run, visit, budget)
     proof = generic_closed_visit(conn, run=run, visit=visit, budget=budget)
     if allowance_exhausted or saved_cause == 'history_allowance_exhausted':
         _require(not unavailable and not launch_refused, 'hold_allowance_unsettled')
@@ -498,7 +511,8 @@ def hold_generic_uncommitted(conn: sqlite3.Connection, db: object, *, org_slug: 
                                          budget=budget, unavailable=unavailable, launch_refused=launch_refused,
                                          allowance_exhausted=allowance_exhausted)
         event_id = _append_event(conn, run, kind='held', operation_key='hold-' + visit_id,
-            payload=dict(visit_id=visit_id, node=visit['node_id'], cause=cause, closure=proof), budget=budget,
+            payload=dict(visit_id=visit_id, node=visit['node_id'], cause=cause,
+                **({'failure': proof} if proof['kind'] == 'launch_failure_observed' else {'closure': proof})), budget=budget,
             resulting_state='held',
             source_visit=visit_id, source_result=proof['result_id'])
         conn.execute("UPDATE workflow_seq_visits SET state='held',selected=0 WHERE id=? AND selected=1", (visit_id,))

@@ -166,6 +166,10 @@ def _settle_candidate(org: Any, row: dict, capture: Any) -> str | None:
             if closure['kind'] == 'job_wait_continuation_no_launch':
                 return dispatcher._accept_generic_uncommitted(conn, run_id=run['id'], visit_id=visit['id'], capture=capture)
             return visit['task_id'] if ready(dispatcher, conn, run, visit) is not None else None
+        if visit['session_id'] is None and row['failure'] is not None and run['progress'] == 'queued':
+            from runtime.workflows.sequential_launch_failures import recover_preparation
+            if recover_preparation(conn, dispatcher, run, visit, compiled, capture):
+                return None  # The original journal still fences cleanup and control.
         _require_no_obligation(conn, visit['task_id'])
         if run['progress'] == 'cancelling':
             from runtime.workflows.sequential_initiator import finish_cancel_and_wake_uncommitted

@@ -1583,6 +1583,15 @@ predicates, including blocked/failed callbacks after clean host exit. Their
 original closure bytes and ownership checks still apply. New events prioritize
 negative callback status; replay neither relabels nor rewrites saved events.
 
+An engine-2 original precommit failure on the selected, unbound visit
+commits Failed and a safe reason before outer compensation. The same writer
+records the native obligation, the Held event with a failure reference and
+the member's addressed initiator notice. The failure reference identifies
+the daemon as cleanup owner. It grants no closure. Scratch manifest refusal
+is recorded before discard and skill integrity refusal before generic task
+mutation. A later cleanup failure preserves the original reason. An admitted,
+possibly launched or commit-entered attempt remains outside this path.
+
 Before any native removal, the **original invocation** may record a bounded
 `workflow_seq_native_launch_failure` intent (`workflow-sequential-native-launch-failure@1`,
 existing task audit scope). P0 requires that reservation/journal/effects/launch
@@ -1590,8 +1599,9 @@ were never entered, with explicit not-created facts. P1 requires committed clean
 preparation, no effects/COMMIT/possible launch, positive safe outer cleanup and
 original close/removal plus `release_task(failed=False)` removal. One closed
 receipt references the committed intent and the original tuple/fingerprint. It is
-no-launch proof, never terminal-process evidence. Receipt-backed business Hold
-leaves the native pending/unbound task truthful. A single-use local disposition
+no-launch proof, never terminal-process evidence. Closure preserves Failed,
+the original event and spent allowances. Historical closed visits with a
+pending unbound task retain their original projection. A single-use local disposition
 prevents a later failed tail from re-closing that owner.
 For an observed original P1 exception, sequential dispatch hands execution
 failure to the original tail without first marking outer teardown incomplete.
@@ -1688,8 +1698,10 @@ It traverses engine-v2 running runs in keyset pages of 32, including selected
 terminal native tasks omitted from ordinary recovery and unbound queued visits
 with original no-launch receipts. Progress text does not select candidates.
 Each candidate uses current authority, the original ownership tuple and the U1
-closure/history/atomic Held-inbox writer. Conflicting live invocation or persisted
-native journal obligations refuse; unknown is never cleared. Cancelling runs
+closure/history/atomic Held-inbox writer. The exact legacy queued preparation
+failure described above can commit Failed and the causal Held notice while
+the original unknown journal continues to block release. A conflicting live
+invocation fences repair. Every closure writer still requires positive evidence. Cancelling runs
 use the existing cancellation finish writer. One refusal rolls back that
 candidate and does not prevent later candidates, publication or observation.
 Cursors only aid traversal; restart rechecks the same durable history. Original
