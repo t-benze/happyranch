@@ -695,7 +695,7 @@ def terminal_job_drain(dispatcher: Any, invocation: Any) -> None:
     future.add_done_callback(finished)
 
 
-def cancel_recheck(org: Any, task_id: str) -> None:
+def _observe_job_drain(org: Any, task_id: str) -> str | None:
     from runtime.workflows.recovery import classify_task
     if classify_task(org.db, task_id, org_slug=org.slug).kind != 'seq_visit':
         return
@@ -707,10 +707,25 @@ def cancel_recheck(org: Any, task_id: str) -> None:
                 or run['progress'] != 'cancelling' or visit['state'] != 'running'):
             return
     from runtime.workflows.sequential_cancel_clock import observe_confirmation
-    from runtime.workflows.sequential_cancellation_tail import drain_source_cancellations
     # Observe this job's own member even if it is beyond the current source page.
     observe_confirmation(dispatcher, run['id'], settlement=True)
-    drain_source_cancellations(org, run['source_task_id'], settlement=True)
+    return run['source_task_id']
+
+
+def committed_job_drain(org: Any, task_id: str) -> None:
+    """Observe under the original DB lock. Never undo a committed job on loss."""
+    try:
+        _observe_job_drain(org, task_id)
+    except Exception:
+        import logging
+        logging.getLogger(__name__).warning('Job drain observation unavailable for %s', task_id)
+
+
+def cancel_recheck(org: Any, task_id: str) -> None:
+    from runtime.workflows.sequential_cancellation_tail import drain_source_cancellations
+    source = _observe_job_drain(org, task_id)
+    if source is not None:
+        drain_source_cancellations(org, source, settlement=True)
 
 
 def job_terminal(org: Any, job_id: str) -> None:
@@ -720,13 +735,42 @@ def job_terminal(org: Any, job_id: str) -> None:
     if record is None or record.status.value not in TERMINAL or classify_task(
             org.db, record.task_id, org_slug=org.slug).kind != 'seq_visit':
         return
+    _schedule_job_recheck(org, record.task_id)
+
+
+def retire_cancelled_job(owner: Any, original: Any) -> None:
+    """The original completed runner, never a status hint, owns removal."""
+    from runtime.daemon.jobs_runner import _REGISTRATION_LOCK, _RUNNER_TASKS
+    org = owner.org
+
+    def retire() -> None:
+        with original.db._lock:
+            with _REGISTRATION_LOCK:
+                if (org.db is not original.db or original.cancel_owner is not owner
+                        or owner.jobs[original.job_id]['registration'] is not original
+                        or not original.task.done() or not original.released
+                        or _RUNNER_TASKS.get(original.key) is not original):
+                    return
+                del _RUNNER_TASKS[original.key]
+                original.cancel_owner = None
+            committed_job_drain(org, original.task_id)
+        # A concurrent Stop handoff may already have checked the still
+        # registered job. Do not dispose the root under either lock.
+        owner._drain()
+
+    _schedule_job_recheck(org, original.task_id, retire=retire)
+
+
+def _schedule_job_recheck(org: Any, task_id: str, *, retire: Any = None) -> None:
     db = org.db
 
     async def deliver() -> None:
         from runtime.infrastructure.async_work import joined_thread
         with org._runner_lifetime() as admitted:
             if admitted and org.db is db:
-                await joined_thread(cancel_recheck, org, record.task_id)
+                if retire is not None:
+                    await joined_thread(retire)
+                await joined_thread(cancel_recheck, org, task_id)
     loop = org.orchestrator._main_loop
     if loop is None or not loop.is_running():
         return

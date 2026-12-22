@@ -8160,6 +8160,98 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                         raise AssertionError('T2 accepted substituted attempt')
             print('PASS T2 native failure before D, no outer, matching original attempt', manager, lost, flush=True)
 
+    def s6bjob_commit(running, offset, *, lost=False):
+        from threading import Event
+        from runtime.daemon import jobs_runner
+        from runtime.daemon.routes import jobs as route
+        from runtime.daemon.routes.tasks import cancel_task, CancelBody
+        from runtime.workflows import sequential_cancel_clock as clocks, sequential_jobs as jobs
+        from runtime.workflows.sequential_cancel_owners import CancelOwners
+        with visit_job_fixture() as f, ExitStack() as stack:
+            visit_job_queue(f)
+            jid = visit_job_submit(f)['id']
+            key = f.db, jid
+            entered, proceed = Event(), Event()
+            reject = route._reject_pending_visit_job
+            def gate(*args, **kwargs):
+                entered.set()
+                assert proceed.wait(10)
+                return reject(*args, **kwargs)
+            if running:
+                saved = stack.enter_context(visit_job_controlled(f, jid))
+                entered = saved['signalled']
+            else:
+                stack.enter_context(patch.object(route, '_reject_pending_visit_job', gate))
+            visit_job_report(f, [jid])
+            visit_job_close(f)
+            owners = []
+            capture = CancelOwners.capture.__func__
+            def observed(cls, *args, **kwargs):
+                owner = capture(cls, *args, **kwargs)
+                owners.append(owner)
+                return owner
+            start = time.time_ns() // 1000
+            with patch.object(CancelOwners, 'capture', classmethod(observed)):
+                f.call(cancel_task(f.task_id, CancelBody(), f.org))
+            assert entered.wait(3)
+            anchor = json.loads(s6bclock(f, f.ids, start)[1])['upper']
+            def at(delta):
+                return dict(anchor, elapsed_us=anchor['elapsed_us']+delta, utc_us=anchor['utc_us']+delta)
+            tick = 60000000 + offset
+            confirmed = "SELECT payload FROM audit_log WHERE task_id=? AND action='sequential_cancel_confirmed'"
+            status = 'failed' if running else 'rejected'
+            unlocks = []
+            release = f.db._lock.release
+            def unlock():
+                nonlocal tick
+                if f.db._lock._depth == 1 and key not in jobs_runner._RUNNER_TASKS and not unlocks:
+                    with s5reopen(f) as other:
+                        if other.execute('SELECT status FROM jobs WHERE id=?', (jid,)).fetchone()[0] == status:
+                            unlocks.append(other.execute(confirmed, (f.task_id,)).fetchall())
+                release()
+                if unlocks and not f.db._lock._is_owned():
+                    tick = 60000002
+            attempts = []
+            confirm = clocks._confirm
+            def witness(*args, **kwargs):
+                with s5reopen(f) as other:
+                    assert other.execute('SELECT status FROM jobs WHERE id=?', (jid,)).fetchone()[0] == status
+                    assert not other.execute(confirmed, (f.task_id,)).fetchall()
+                assert key not in jobs_runner._RUNNER_TASKS
+                if running:
+                    assert saved['registration'].task.done() and saved['registration'].released
+                result = confirm(*args, **kwargs)
+                attempts.append(tick)
+                if lost:
+                    raise sqlite3.OperationalError('interrupt final job witness before commit')
+                return result
+            stack.enter_context(patch.object(clocks, '_confirm', witness))
+            recheck = jobs.cancel_recheck
+            with patch.object(jobs, 'cancel_recheck', return_value=None), patch.object(f.db._lock, 'release', unlock), \
+                    patch.object(clocks, '_sample', side_effect=lambda boot: at(tick)):
+                if running:
+                    f.loop.call_soon_threadsafe(saved['finish'].set)
+                else:
+                    proceed.set()
+                for owner in owners:
+                    owner.job_drain_future.result(12)
+                for future in tuple(getattr(f.org, '_sequential_job_wakes', ())):
+                    future.result(12)
+                assert key not in jobs_runner._RUNNER_TASKS
+                tick = 60000003
+                recheck(f.org, f.task_id)
+            with s5reopen(f) as other:
+                assert other.execute('SELECT status FROM jobs WHERE id=?', (jid,)).fetchone()[0] == status
+                outcome = other.execute('SELECT terminal_outcome FROM workflow_seq_runs WHERE id=?', (f.ids.run_id,)).fetchone()[0]
+                assert attempts == ([59999999] if offset < 0 else []), ('T1 postcommit observation', running, offset, attempts)
+                timely = offset < 0 and not lost
+                assert outcome == ('cancelled' if timely else 'failed'), ('T1 final job', running, offset, outcome)
+                rows = other.execute(confirmed, (f.task_id,)).fetchall()
+                assert len(unlocks) == 1 and [tuple(row) for row in unlocks[0]] == [tuple(row) for row in rows]
+                assert [json.loads(row[0])['observed'] for row in rows] == ([at(59999999)] if timely else [])
+                assert f.ids.run_id in read_sequential_history(other, expected_org_slug='scratch').run_ids
+            print('PASS T1 final job before delayed recheck', running, offset, lost, flush=True)
+
     def s6bouter_commit(wait, offset):
         from runtime.daemon.routes.tasks import cancel_task, CancelBody
         from runtime.platform.session_backend import TerminalReason
@@ -8511,9 +8603,11 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 assert s5snap(f) == before
                 s6bclock_checkpoint(f, launched)
                 print('PASS targeted restart three admitted runs: proved/pristine finish, prepared unknown retained, duplicate sweep unchanged', flush=True)
+            s6bjob_commit(False, -1, lost=True)
             for wait in (False, True):
                 for offset in (-1, 0, 1):
                     s6bouter_commit(wait, offset)
+                    s6bjob_commit(wait, offset)
             s6bteardown(False, stripped=True)
             s6bteardown(False, missed_bind=True, lost=True)
             s6bteardown(False, clean=True, lost=True)

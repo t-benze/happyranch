@@ -227,6 +227,10 @@ class CancelOwners:
         """Publish only to the captured originals; rollback removes this handoff."""
         self.transitions = transitions
         captures.callback(self._rollback)
+        for saved in self.jobs.values():
+            original = saved['registration']
+            if saved['valid'] and original is not None and original.cancel_owner is None:
+                original.cancel_owner = self
         for _, invocation in self.originals.values():
             owners = getattr(invocation, '_sequential_cancel_owners', ())
             _check(len(owners) < 16)
@@ -234,6 +238,10 @@ class CancelOwners:
 
     def _rollback(self) -> None:
         if not self.committed:
+            for saved in self.jobs.values():
+                original = saved['registration']
+                if saved['valid'] and original is not None and original.cancel_owner is self:
+                    original.cancel_owner = None
             for _, invocation in self.originals.values():
                 invocation._sequential_cancel_owners = tuple(owner for owner in
                     getattr(invocation, '_sequential_cancel_owners', ()) if owner is not self)

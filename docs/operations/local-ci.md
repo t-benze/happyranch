@@ -6770,6 +6770,11 @@ the wait and outer proof writers respectively. A second SQLite connection
 checks visibility across COMMIT. Controlled ticks at the proof boundary and
 first unlock distinguish delayed proof from delayed confirmation persistence.
 An expired member must retain incomplete teardown through owner settlement.
+With the wait already closed, pending rejection or a controlled running
+job can supply the last proof. The test delays rechecks until after expiry
+and checks the job and confirmation on a second connection at first unlock.
+Interrupting the confirmation transaction must preserve the committed job
+and require a new observation at the actual readback time.
 Before closure the same readers must reject removal of the 33rd job or
 changes to its principal or creation time for either cancellation writer.
 Synthetic Linux attempts in the same selector exercise the original bound

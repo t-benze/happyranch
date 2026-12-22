@@ -871,8 +871,17 @@ separate confirmation transaction for that member. It reads the committed
 proof and checks the remaining obligations before sampling time. A proof
 commit at the deadline misses the cutoff. A timely observation can survive
 a later confirmation commit. Losing the observation before it commits
-requires a fresh check at the actual observation time. Job drain and source
-publication run outside this lock scope.
+requires a fresh check at the actual observation time.
+
+For a pending visit job, the rejection writer checks for confirmation after
+the job and journal changes commit, before unlocking. For a running job
+captured by cancellation, the original runner must release its output and
+process ownership and finish. Its completion callback keeps the registration
+until a worker can remove that exact registration and check confirmation
+under the same org database lock. A failed observation leaves the original
+job outcome intact. The registry mutex covers only the identity check and
+removal. Stop, waiting for runners, root disposal and source publication
+remain outside the confirmation lock scope.
 
 For Linux engine-2 tasks, `sequential_host_bound` records the visit and
 session identity, attempt, request and digests of the original handle and
