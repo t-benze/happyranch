@@ -6672,6 +6672,11 @@ overlay and a later manager control whose selected task was left live.
 They check the original proxy time, real recovery stamp, single notice,
 unchanged fence bytes, refusal of conflicting audit attribution before
 recovery and rejection of changed source evidence on reopen.
+Failed-source rediscovery exercises the original carrier overlay when
+the step has terminal evidence but still lacks outer release. The test
+checks that the source and step stay unchanged. A control result with
+no time zone must expire on first recovery. Undated terminal and outer
+evidence must be observed strictly before the deadline to qualify.
 It also expires a cancelled visit before
 terminal proof and between terminal and outer proof, checks rejection of a
 damaged event chain and compares the failure and notice across late native
