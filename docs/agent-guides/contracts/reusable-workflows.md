@@ -952,8 +952,13 @@ is derived from the stored terminal event and warns the manager to report the
 blocker, continue unrelated work and await verified release and normal approval
 for conflicting use. This business outcome grants no native clearance.
 An original cancellation owner returning after failure must authenticate the
-shutdown event and its linked evidence. Its finalizer keeps the root teardown
-incomplete even when the original outer proof has since arrived.
+shutdown event, its predecessor and the linked step receipts. The original
+visit may record a late positive terminal receipt and then its native outer
+proof after deselection. Both writers recheck the fenced task, principal,
+session and invocation. Only the genuine terminal receipt can fill the
+cancelled step’s missing completion time. Neither writer changes the failed
+run, accepts a result or sends another notice. Its finalizer keeps root
+teardown incomplete even when the original outer proof has since arrived.
 Member finish and its
 addressed inbox obligation commit together; full affected run/source validation
 uses the original reader budgets and operation deadline. THR-404 group 4 scopes

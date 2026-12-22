@@ -121,6 +121,29 @@ class CancelledOwnerDisposition:
     settled: bool
 
 
+def shutdown_visit(conn: sqlite3.Connection, run: dict, visit_id: str | None, budget: _ReadBudget) -> dict:
+    """Authenticate the original visit after failure removed active selection."""
+    run_id = run['id']
+    _require((run['engine_version'], run['state'], run['terminal_outcome'], run['active_visit_id']) ==
+             (2, 'finished', 'failed', None), 'cancelled_owner_stop_required')
+    from runtime.workflows.sequential_cancel_clock import validate_expiry
+    from runtime.workflows.sequential_history import _decode, _hashed
+    events = _engine_rows(conn, 'workflow_seq_events', budget, 'id=? AND run_id=?',
+                          (run['last_event_id'], run_id))
+    _require(len(events) == 1 and events[0]['kind'] == 'cancellation_finished',
+             'cancelled_owner_stop_required')
+    event = events[0]
+    body = _decode(_hashed(event['event_bytes'], event['event_digest']), budget)
+    _require('shutdown' in body and type(body.get('visit_id')) is str
+             and (visit_id is None or body['visit_id'] == visit_id), 'cancelled_owner_stop_required')
+    stopped = _engine_rows(conn, 'workflow_seq_visits', budget, 'id=? AND run_id=?',
+                           (body['visit_id'], run_id))
+    _require(len(stopped) == 1 and stopped[0]['state'] == 'cancelled' and stopped[0]['selected'] == 0,
+             'cancelled_owner_stop_required')
+    validate_expiry(conn, run, stopped[0], event, body, budget)
+    return stopped[0]
+
+
 def _selected(conn: sqlite3.Connection, org: Any, invocation: Any, budget: _ReadBudget,
               retained_budget: _Budget, *, targeted: bool = True) -> tuple[str, str, bool]:
     native = None
@@ -148,21 +171,7 @@ def _selected(conn: sqlite3.Connection, org: Any, invocation: Any, budget: _Read
         generic = run.get('engine_version', 1) == 2
         shutdown = generic and (run['state'], run['terminal_outcome']) == ('finished', 'failed')
         if shutdown:
-            from runtime.workflows.sequential_cancel_clock import validate_expiry
-            from runtime.workflows.sequential_history import _decode, _hashed
-            events = _engine_rows(conn, 'workflow_seq_events', budget, 'id=? AND run_id=?',
-                                  (run['last_event_id'], run_id))
-            _require(len(events) == 1 and events[0]['kind'] == 'cancellation_finished',
-                     'cancelled_owner_stop_required')
-            event = events[0]
-            body = _decode(_hashed(event['event_bytes'], event['event_digest']), budget)
-            _require('shutdown' in body and type(body.get('visit_id')) is str
-                     and (kind != 'seq_visit' or body['visit_id'] == owner_id), 'cancelled_owner_stop_required')
-            stopped = _engine_rows(conn, 'workflow_seq_visits', budget, 'id=? AND run_id=?',
-                                   (body['visit_id'], run_id))
-            _require(len(stopped) == 1 and stopped[0]['state'] == 'cancelled' and stopped[0]['selected'] == 0,
-                     'cancelled_owner_stop_required')
-            validate_expiry(conn, run, stopped[0], event, body, budget)
+            shutdown_visit(conn, run, owner_id if kind == 'seq_visit' else None, budget)
         else:
             _require(run['state'] == 'cancelled' or (generic and (run['progress'] == 'cancelling' or
                      (run['state'], run['terminal_outcome']) == ('finished', 'cancelled'))),

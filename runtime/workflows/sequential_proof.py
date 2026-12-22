@@ -58,6 +58,41 @@ def _visit(conn: Any, dispatcher: Any, invocation: Any, *, require_active: bool 
     return run, visit
 
 
+def _proof_visit(conn: Any, dispatcher: Any, invocation: Any, *, outer: bool = False) -> tuple[dict, dict] | None:
+    """Only the original proof writers can follow a deselected shutdown visit."""
+    from runtime.workflows.sequential_dispatch import _check
+    selected = _visit(conn, dispatcher, invocation, require_active=False)
+    if selected is None:
+        _check(not outer)  # Engine 1 has its own outer writer.
+        return None
+    run, visit = selected
+    if (run['state'] == 'running' and run['active_visit_id'] == visit['id']
+            and visit['state'] == 'running' and visit['selected'] == 1):
+        return selected
+    if run['state'] != 'finished' or visit['state'] != 'cancelled' or visit['selected'] != 0:
+        _check(outer)
+        return None
+    from runtime.workflows.sequential_cancellation_tail import shutdown_visit
+    from runtime.workflows.sequential_history import _ReadBudget, _sql_budget
+    budget = _ReadBudget()
+    with _sql_budget(conn, budget):
+        run.update(_row(conn, 'workflow_seq_runs', 'id', run['id'],
+            ('terminal_outcome', 'last_event_id', 'cas', 'event_count')))
+        if run['terminal_outcome'] != 'failed':
+            _check(outer)
+            return None
+        visit = shutdown_visit(conn, run, visit['id'], budget)
+        task = _row(conn, 'tasks', 'id', invocation.task.id,
+            ('parent_task_id', 'assigned_agent', 'current_session_id', 'status', 'cancelled_at'))
+        _check(task['parent_task_id'] == run['carrier_task_id'] and task['status'] == 'cancelled'
+            and task['cancelled_at'] is not None and visit['task_id'] == invocation.task.id
+            and (task['assigned_agent'], task['current_session_id']) ==
+                (visit['principal'], visit['session_id']) == (invocation.agent, invocation.session_id)
+            and bool(invocation.session_id) and invocation.draft_request_key ==
+                hashlib.sha256(_bytes(dict(visit_id=visit['id'], invocation_id=invocation.identity))).hexdigest())
+    return run, visit
+
+
 def _callback(conn: Any, visit: dict) -> dict | None:
     from runtime.workflows.sequential_dispatch import CARRIER_LIMIT, _RESULT_COLUMNS, _check
     if visit.get('engine_version', 1) == 2:
@@ -119,7 +154,7 @@ def terminal_proof(dispatcher: Any, invocation: Any, outcome: Any, *, expected_r
     _check(invocation is not None)
     _check(dispatcher._invocation(invocation.task.id, invocation.session_id) is invocation)
     with dispatcher._reader() as conn:
-        selected = _visit(conn, dispatcher, invocation)
+        selected = _proof_visit(conn, dispatcher, invocation)
     if selected is None:
         return False
     if outcome is None:
@@ -147,9 +182,11 @@ def terminal_proof(dispatcher: Any, invocation: Any, outcome: Any, *, expected_r
     _check(running.token is not None and running.request_id == request.logical_id
         and request.org == dispatcher.org.slug and request.agent_id == invocation.agent and request.retry_attempt == 0)
     with dispatcher._writer() as conn:
-        selected = _visit(conn, dispatcher, invocation)
+        selected = _proof_visit(conn, dispatcher, invocation)
         _check(selected is not None)
         run, visit = selected
+        if run['state'] == 'finished':
+            _check(request.logical_id == invocation.draft_request_key)
         callback = _callback(conn, visit)
         classification = ('success' if receipt['terminal_reason'] == 'success' and callback is not None
             and callback['status'] == 'completed' else 'failed' if callback is not None and callback['status'] == 'failed'
@@ -172,7 +209,7 @@ def terminal_proof(dispatcher: Any, invocation: Any, outcome: Any, *, expected_r
         conn.execute("UPDATE tasks SET status=CASE WHEN status='cancelled' THEN status ELSE ? END,"
             'completed_at=COALESCE(completed_at,?),updated_at=?,block_kind=NULL WHERE id=?',
             ('completed' if classification == 'success' else 'failed', now, now, invocation.task.id))
-        if run['progress'] != 'cancelling':
+        if run['state'] == 'running' and run['progress'] != 'cancelling':
             conn.execute("UPDATE workflow_seq_runs SET progress='result_pending_settlement' WHERE id=?", (run['id'],))
     return True
 
@@ -181,12 +218,10 @@ def outer_proof(dispatcher: Any, invocation: Any, native_entry: dict, tracker_cl
     """Called only after the existing positive original close/release predicate."""
     from runtime.workflows.sequential_dispatch import _check
     with dispatcher._writer() as conn:
-        selected = _visit(conn, dispatcher, invocation, require_active=False)
-        _check(selected is not None)
-        run, visit = selected
-        if (run['state'] != 'running' or run['active_visit_id'] != visit['id']
-                or visit['state'] != 'running' or visit['selected'] != 1):
+        selected = _proof_visit(conn, dispatcher, invocation, outer=True)
+        if selected is None:
             return None
+        run, visit = selected
         terminal = _proof_evidence(conn, run['id'], visit['id'], 'terminal')
         if terminal is None:
             return None
@@ -198,7 +233,8 @@ def outer_proof(dispatcher: Any, invocation: Any, native_entry: dict, tracker_cl
             session_id=invocation.session_id, callback=terminal['callback'], positive=True,
             tracker_clear=tracker_clear, native_phase=native_entry['phase'], close_removed=True,
             release_removed=True, release_owner=invocation.identity, execution_unknown=False))
-        return run, visit
+        # The proof is durable, but no business publication follows failure.
+        return (run, visit) if run['state'] == 'running' else None
 
 
 def source_outer_proofs(dispatcher: Any, invocation: Any, *, failed: bool, cleanup: Any,

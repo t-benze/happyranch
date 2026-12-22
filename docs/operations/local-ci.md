@@ -6655,8 +6655,11 @@ The same selector checks concurrent Founder Stop delivery and both manager
 publishers with a blocked synthetic control. `--s6b=source_failed` checks
 terminal-source rediscovery under that stall. `--s6b=targeted_restart`
 holds Stop across scheduled expiry and queue publication, including a
-disconnected Founder caller. These private checks use controlled clocks and
-do not establish real process containment or worker admission.
+disconnected Founder caller. It also expires a cancelled visit before
+terminal proof and between terminal and outer proof, checks rejection of a
+damaged event chain and compares the failure and notice across late native
+closure and replay. These private checks use controlled clocks and do not
+establish real process containment, resource release or worker admission.
 
 Assertions cover exact live task/audit deltas with disconnected corruption,
 selected source/target proof corruption with exact rollback, terminal-source

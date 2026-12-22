@@ -386,14 +386,28 @@ def record_expiry(conn: sqlite3.Connection, run: dict, visit: dict, observation:
 def validate_expiry(conn: sqlite3.Connection, run: dict, visit: dict, event: dict,
                     body: dict, budget: _ReadBudget) -> str:
     """Authenticate expiry or definitive failure and return the original carrier state."""
-    value = body['shutdown']
+    from runtime.workflows.sequential_engine import _identity
+    value = body.get('shutdown')
     _require(type(value) is dict and type(value.get('fence')) is str
         and type(value.get('receipt')) is int and 0 < value['receipt'] < 2**63
         and value.get('carrier') in ('cancelled', 'pending')
         and _sample_valid(value.get('observed')), _CONFLICT)
     fence, bracket = _fence(conn, run, visit, value['fence'], budget)
-    _require(bool(bracket) and 'confirmed' not in bracket and fence['sequence'] + 1 == event['sequence']
-        and fence['id'] == value['fence'], _CONFLICT)
+    # Late original proofs have no enclosing business replay. Verify the
+    # final event against its actual predecessor before accepting that link.
+    _require(type(fence['sequence']) is int and type(run['cas']) is int
+        and type(body.get('sequence')) is int, _CONFLICT)
+    sequence = fence['sequence'] + 1
+    operation = 'cancel-finished-' + str(run['cas'] - 1)
+    _require(bool(bracket) and 'confirmed' not in bracket and fence['id'] == value['fence']
+        and event['id'] == run['last_event_id'] == _identity('event', run['id'], str(sequence))
+        and sequence == event['sequence'] == run['event_count']
+        and event['operation_key'] == operation and event['prior_digest'] == fence['event_digest']
+        and event['engine_version'] == 2 and event['kind'] == 'cancellation_finished'
+        and event['source_visit_id'] is None and event['source_result_id'] is None
+        and body == dict(format='workflow-sequential-storage-event@2', kind=event['kind'], run_id=run['id'],
+                         sequence=sequence, operation_key=operation, prior_digest=fence['event_digest'],
+                         visit_id=visit['id'], shutdown=value), _CONFLICT)
     from runtime.workflows.sequential_cancel_teardown import failure_witness
     failure = failure_witness(conn, run, visit, budget)
     if failure is None or failure['receipt'] >= value['receipt']:

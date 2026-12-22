@@ -8554,6 +8554,74 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 assert f.ids.run_id in read_sequential_history(other, expected_org_slug='scratch').run_ids
             print('PASS T1 final job before delayed recheck', running, offset, lost, finalizing, missed, flush=True)
 
+    def s6blate_close(*, terminal_first):
+        from runtime.daemon.routes.tasks import cancel_task, CancelBody
+        from runtime.platform.session_backend import TerminalReason
+        from runtime.workflows import sequential_cancel_clock as clocks
+        from runtime.workflows.sequential_cancellation_tail import drain_source_cancellations
+        from runtime.workflows.sequential_run_validation import validate_selected_run_uncommitted
+        with visit_job_fixture() as f:
+            visit_job_queue(f)
+            start = time.time_ns() // 1000
+            f.call(cancel_task(f.task_id, CancelBody(), f.org))
+            anchor = json.loads(s6bclock(f, f.ids, start)[1])['upper']
+            due = dict(anchor, utc_us=anchor['utc_us']+60000000, elapsed_us=anchor['elapsed_us']+60000000)
+            frozen = []
+            def business(conn):
+                return [list(map(tuple, conn.execute('SELECT * FROM '+table+' ORDER BY rowid')))
+                    for table in ('workflow_seq_runs', 'workflow_seq_visits', 'workflow_seq_events',
+                                  'workflow_seq_inbox', 'task_results')]
+            def expire():
+                with patch.object(clocks, '_sample', return_value=due):
+                    drain_source_cancellations(f.org, f.source.id)
+                run = s4row(f, 'workflow_seq_runs', f.ids.run_id)
+                assert (run['terminal_outcome'], run['active_visit_id']) == ('failed', None)
+                with s5reopen(f) as other:
+                    frozen.extend(business(other))
+                    assert len(frozen[3]) == 1
+                assert (f.db.get_task(f.task_id).completed_at is not None) == terminal_first
+            original = f.dispatcher.terminal_proof_first
+            def publish(*args, **kwargs):
+                if not terminal_first:
+                    from runtime.workflows.sequential_refusals import HistoryRefusal
+                    run = s4row(f, 'workflow_seq_runs', f.ids.run_id)
+                    event = s4row(f, 'workflow_seq_events', run['last_event_id'])
+                    def prior(value):
+                        s6bdamage(f, 'workflow_seq_events',
+                            'UPDATE workflow_seq_events SET prior_digest=? WHERE id=?', (value, event['id']))
+                    prior('0'*64)
+                    try:
+                        original(*args, **kwargs)
+                    except HistoryRefusal as exc:
+                        assert exc.code == 'cancellation_clock_conflict', str(exc)
+                    else:
+                        raise AssertionError('C2 late terminal accepted broken shutdown chain')
+                    finally:
+                        prior(event['prior_digest'])
+                    assert f.db.get_task(f.task_id).completed_at is None
+                    assert not f.conn.execute('SELECT 1 FROM workflow_seq_evidence WHERE visit_id=?',
+                        (f.ids.visit_id,)).fetchall()
+                result = original(*args, **kwargs)
+                if terminal_first:
+                    expire()
+                return result
+            if not terminal_first:
+                expire()
+            with patch.object(f.dispatcher, 'terminal_proof_first', publish):
+                visit_job_close(f, terminal_reason=TerminalReason.CANCELLED)
+            with s5reopen(f) as other:
+                assert business(other) == frozen, 'C2 late cleanup changed failure or notice'
+                assert other.execute("SELECT status,completed_at IS NOT NULL FROM tasks WHERE id=?",
+                    (f.task_id,)).fetchone()[:] == ('cancelled', 1)
+                proofs = other.execute('SELECT kind,evidence_bytes FROM workflow_seq_evidence WHERE visit_id=? '
+                    'ORDER BY kind', (f.ids.visit_id,)).fetchall()
+                assert [(k, json.loads(raw)['invocation_id']) for k, raw in proofs] == [
+                    (k, f.invocation.identity) for k in ('outer', 'terminal')], 'C2 lost original proof after failure'
+                assert not other.execute("SELECT 1 FROM audit_log WHERE action='sequential_cancel_confirmed'").fetchall()
+                validate_selected_run_uncommitted(other, org_slug='scratch', run_id=f.ids.run_id, scope='cancel')
+                assert f.ids.run_id in read_sequential_history(other, expected_org_slug='scratch').run_ids
+            print('PASS C2 original close after failure terminal_first=', terminal_first, flush=True)
+
     def s6bouter_commit(wait, offset):
         from runtime.daemon.routes.tasks import cancel_task, CancelBody
         from runtime.platform.session_backend import TerminalReason
@@ -9013,6 +9081,8 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 {'parity': parity_cases, 'mislinked': mislinked_cases, 'cost': cost_cases}[
                     case.removeprefix('targeted_discovery_')](globals())
         elif case == 'targeted_restart':
+            s6blate_close(terminal_first=False)
+            s6blate_close(terminal_first=True)
             from scripts.workflow_pending_layout_cases import _classic_fixture
             for correction in ('empty', 'older'):
                 s6bexpiry(False, 0, correction=correction)
