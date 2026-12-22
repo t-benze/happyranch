@@ -6764,6 +6764,12 @@ carrier outcome and damaged expiry receipt. The restart sweep runs after the
 deadline with proof present at the fence. Later closure cases compare the
 last timely tick with equality and one tick late, interrupt notice publication
 and check both readers against a missing or altered confirmation.
+The same selector uses the private visit-job fixture with a completed job
+and an accepted wait. A clean close and a contained execution failure drive
+the wait and outer proof writers respectively. A second SQLite connection
+checks visibility across COMMIT. Controlled ticks at the proof boundary and
+first unlock distinguish delayed proof from delayed confirmation persistence.
+An expired member must retain incomplete teardown through owner settlement.
 Before closure the same readers must reject removal of the 33rd job or
 changes to its principal or creation time for either cancellation writer.
 Synthetic Linux attempts in the same selector exercise the original bound

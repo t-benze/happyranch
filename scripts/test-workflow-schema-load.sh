@@ -8160,6 +8160,72 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                         raise AssertionError('T2 accepted substituted attempt')
             print('PASS T2 native failure before D, no outer, matching original attempt', manager, lost, flush=True)
 
+    def s6bouter_commit(wait, offset):
+        from runtime.daemon.routes.tasks import cancel_task, CancelBody
+        from runtime.platform.session_backend import TerminalReason
+        from runtime.workflows import sequential_cancel_clock as clocks
+        with visit_job_fixture() as f:
+            visit_job_queue(f)
+            jid = visit_job_submit(f)['id']
+            visit_job_finish(f, jid)
+            visit_job_report(f, [jid])
+            start = time.time_ns() // 1000
+            f.call(cancel_task(f.task_id, CancelBody(), f.org))
+            for future in tuple(getattr(f.org, '_sequential_job_wakes', ())):
+                future.result(12)
+            anchor = json.loads(s6bclock(f, f.ids, start)[1])['upper']
+            def at(delta):
+                return dict(anchor, elapsed_us=anchor['elapsed_us']+delta, utc_us=anchor['utc_us']+delta)
+            proof = ("SELECT count(*) FROM audit_log WHERE task_id=? AND action='workflow_sequential_job_wait_closed'"
+                     if wait else "SELECT count(*) FROM workflow_seq_evidence WHERE visit_id=? AND kind='outer'")
+            confirmed = "SELECT payload FROM audit_log WHERE task_id=? AND action='sequential_cancel_confirmed'"
+            args = (f.task_id,)
+            subject = args if wait else (f.ids.visit_id,)
+            tick = 59999998
+            writer = f.dispatcher._writer
+            release = f.db._lock.release
+            committed, unlocked = [], []
+            @contextmanager
+            def delayed():
+                nonlocal tick
+                with writer() as conn:
+                    yield conn
+                    if not committed and conn.execute(proof, subject).fetchone()[0]:
+                        with s5reopen(f) as other:
+                            assert not other.execute(proof, subject).fetchone()[0]
+                            assert not other.execute(confirmed, args).fetchall()
+                        assert not conn.execute(confirmed, args).fetchall(), 'T1 premature proof observation'
+                        committed.append('proof')
+                        tick = 60000000 + offset
+                    elif committed and not unlocked and conn.execute(confirmed, args).fetchall():
+                        # Persisting an earlier observation may itself cross D.
+                        with s5reopen(f) as other:
+                            assert other.execute(proof, subject).fetchone()[0] == 1
+                            assert not other.execute(confirmed, args).fetchall()
+                        tick = 60000002
+            def unlock():
+                nonlocal tick
+                release()
+                if committed and not unlocked and not f.db._lock._is_owned():
+                    unlocked.append(tick)
+                    tick = 60000003
+            with patch.object(f.dispatcher, '_writer', delayed), patch.object(f.db._lock, 'release', unlock), \
+                    patch.object(clocks, '_sample', side_effect=lambda boot: at(tick)):
+                visit_job_close(f, terminal_reason=TerminalReason.SUCCESS if wait else TerminalReason.FAILURE)
+            assert committed == ['proof'] and unlocked == [60000002 if offset < 0 else 60000000 + offset]
+            if offset >= 0:
+                owners = f.invocation._sequential_cancel_owners
+                assert owners and all(owner.observations[f.invocation.identity] is False and owner.incomplete
+                                      for owner in owners), 'T1 premature owner release after expiry'
+            with s5reopen(f) as other:
+                assert other.execute(proof, subject).fetchone()[0] == 1
+                rows = other.execute(confirmed, args).fetchall()
+                outcome = other.execute('SELECT terminal_outcome FROM workflow_seq_runs WHERE id=?', (f.ids.run_id,)).fetchone()[0]
+                assert outcome == ('cancelled' if offset < 0 else 'failed'), ('T1 outer COMMIT', wait, offset, outcome)
+                assert [json.loads(row[0])['observed'] for row in rows] == ([at(59999999)] if offset < 0 else [])
+                assert f.ids.run_id in read_sequential_history(other, expected_org_slug='scratch').run_ids
+            print('PASS T1 outer COMMIT and first unlock', wait, offset, flush=True)
+
     def s6bconfirmation(manager, offset):
         from runtime.workflows import sequential_cancel_clock as clocks, sequential_initiator as inbox
         from runtime.workflows.sequential_cancellation_tail import drain_source_cancellations
@@ -8445,6 +8511,9 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 assert s5snap(f) == before
                 s6bclock_checkpoint(f, launched)
                 print('PASS targeted restart three admitted runs: proved/pristine finish, prepared unknown retained, duplicate sweep unchanged', flush=True)
+            for wait in (False, True):
+                for offset in (-1, 0, 1):
+                    s6bouter_commit(wait, offset)
             s6bteardown(False, stripped=True)
             s6bteardown(False, missed_bind=True, lost=True)
             s6bteardown(False, clean=True, lost=True)

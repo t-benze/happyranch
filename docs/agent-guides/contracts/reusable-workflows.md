@@ -865,6 +865,15 @@ The terminal event references the confirmation, and replay validates it
 against the original closure and job rows. A delayed or interrupted notice
 cannot erase a committed timely observation.
 
+When the original outer proof or a closed job wait lands during cancellation,
+the dispatcher retains the org database lock across proof COMMIT and a
+separate confirmation transaction for that member. It reads the committed
+proof and checks the remaining obligations before sampling time. A proof
+commit at the deadline misses the cutoff. A timely observation can survive
+a later confirmation commit. Losing the observation before it commits
+requires a fresh check at the actual observation time. Job drain and source
+publication run outside this lock scope.
+
 For Linux engine-2 tasks, `sequential_host_bound` records the visit and
 session identity, attempt, request and digests of the original handle and
 target on the real step. A fence that observes this binding pins its audit
@@ -896,6 +905,9 @@ stays cancelled. A pending member carrier fails. The addressed inbox entry
 is derived from the stored terminal event and warns the manager to report the
 blocker, continue unrelated work and await verified release and normal approval
 for conflicting use. This business outcome grants no native clearance.
+An original cancellation owner returning after failure must authenticate the
+shutdown event and its linked evidence. Its finalizer keeps the root teardown
+incomplete even when the original outer proof has since arrived.
 Member finish and its
 addressed inbox obligation commit together; full affected run/source validation
 uses the original reader budgets and operation deadline. THR-404 group 4 scopes

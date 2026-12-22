@@ -115,7 +115,7 @@ class CancelledOwnerDisposition:
 
 
 def _selected(conn: sqlite3.Connection, org: Any, invocation: Any, budget: _ReadBudget,
-              retained_budget: _Budget, *, targeted: bool = True) -> tuple[str, str]:
+              retained_budget: _Budget, *, targeted: bool = True) -> tuple[str, str, bool]:
     native = None
     if targeted:
         from runtime.workflows.sequential_cancel_selection import planning_scope, select_original
@@ -136,11 +136,30 @@ def _selected(conn: sqlite3.Connection, org: Any, invocation: Any, budget: _Read
     _, kind, owner_id, run_id = owners[0]
     with _sql_budget(conn, budget):
         runs = _engine_rows(conn, 'workflow_seq_runs', budget, 'id=?', (run_id,))
-        _require(len(runs) == 1 and (runs[0]['state'] == 'cancelled' or
-            (runs[0].get('engine_version', 1) == 2 and (runs[0]['progress'] == 'cancelling' or
-             (runs[0]['state'], runs[0]['terminal_outcome']) == ('finished', 'cancelled')))),
-            'cancelled_owner_stop_required')
+        _require(len(runs) == 1, 'cancelled_owner_stop_required')
         run = runs[0]
+        generic = run.get('engine_version', 1) == 2
+        shutdown = generic and (run['state'], run['terminal_outcome']) == ('finished', 'failed')
+        if shutdown:
+            from runtime.workflows.sequential_cancel_clock import validate_expiry
+            from runtime.workflows.sequential_history import _decode, _hashed
+            events = _engine_rows(conn, 'workflow_seq_events', budget, 'id=? AND run_id=?',
+                                  (run['last_event_id'], run_id))
+            _require(len(events) == 1 and events[0]['kind'] == 'cancellation_finished',
+                     'cancelled_owner_stop_required')
+            event = events[0]
+            body = _decode(_hashed(event['event_bytes'], event['event_digest']), budget)
+            _require('shutdown' in body and type(body.get('visit_id')) is str
+                     and (kind != 'seq_visit' or body['visit_id'] == owner_id), 'cancelled_owner_stop_required')
+            stopped = _engine_rows(conn, 'workflow_seq_visits', budget, 'id=? AND run_id=?',
+                                   (body['visit_id'], run_id))
+            _require(len(stopped) == 1 and stopped[0]['state'] == 'cancelled' and stopped[0]['selected'] == 0,
+                     'cancelled_owner_stop_required')
+            validate_expiry(conn, run, stopped[0], event, body, budget)
+        else:
+            _require(run['state'] == 'cancelled' or (generic and (run['progress'] == 'cancelling' or
+                     (run['state'], run['terminal_outcome']) == ('finished', 'cancelled'))),
+                     'cancelled_owner_stop_required')
         if kind == 'seq_source_waiting':
             expected = (run['source_task_id'], run['source_principal'], run['source_session_id'])
             _require(invocation.owner in ('ordinary', 'v2') and owner_id == run_id,
@@ -168,7 +187,7 @@ def _selected(conn: sqlite3.Connection, org: Any, invocation: Any, budget: _Read
     while rows[root][columns.index('parent_task_id')] is not None:
         budget.step()
         root = rows[root][columns.index('parent_task_id')]
-    return run_id, root
+    return run_id, root, shutdown
 
 
 def cancelled_owner_disposition_uncommitted(conn: sqlite3.Connection, org: Any, invocation: Any, *,
@@ -195,7 +214,7 @@ def cancelled_owner_disposition_uncommitted(conn: sqlite3.Connection, org: Any, 
              and org.workflow_sequential_dispatch is org.orchestrator._workflow_sequential_dispatch
              and org.sessions is org.orchestrator._sessions and type(failed) is bool,
              'cancelled_owner_snapshot_required')
-    run_id, root = _selected(conn, org, invocation, budget, retained_budget, targeted=targeted)
+    run_id, root, shutdown = _selected(conn, org, invocation, budget, retained_budget, targeted=targeted)
 
     def disposition(settled: bool) -> CancelledOwnerDisposition:
         budget.check()
@@ -293,4 +312,5 @@ def cancelled_owner_disposition_uncommitted(conn: sqlite3.Connection, org: Any, 
             or org.sessions.iter_task_cancel_controls(invocation.task.id)
             or org.sessions.iter_task_pids(invocation.task.id)):
         return disposition(False)
-    return disposition(True)
+    # A failed shutdown needs separate durable cleanup before root disposal.
+    return disposition(not shutdown)

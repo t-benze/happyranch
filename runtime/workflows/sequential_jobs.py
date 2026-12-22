@@ -859,23 +859,30 @@ def outer_wait(dispatcher: Any, invocation: Any, *, failed: bool, cleanup: Any,
             or receipt['terminal_reason'] not in ('success', 'cancelled') or receipt['quiescent'] is not True
             or receipt['survivors'] or receipt['cleanup_status'] not in ('clean', 'term', 'kill')):
         return True
-    with dispatcher._writer() as conn:
-        run, visit, _ = dispatcher._entry(conn, invocation.task.id)
-        row = _row(conn, visit, invocation.session_id)
-        _require(row is not None and row['id'] == identity and accepted_wait(conn, run, visit, row) is not None
-            and (native_entry['id'], native_entry['task_id'], native_entry['agent'], native_entry['session_id'], native_entry['owner'])
-                == (invocation.identity, invocation.task.id, invocation.agent, invocation.session_id, 'sequential')
-            and running.request_id == request.logical_id, 'job_wait_native_owner_conflict')
-        _append(conn, CLOSED, dict(format='workflow-sequential-job-wait-closed@1', **_pins(run, visit, invocation.session_id),
-            wait_result_id=identity, result_digest=_digest(row), invocation_id=invocation.identity,
-            request=capture['request'], receipt=receipt,
-            handle_digest=_digest(dict(token=running.token, request_id=running.request_id, backend=running.backend)),
-            positive=True, tracker_clear=True, native_phase=native_entry['phase'], close_removed=True,
-            release_removed=True, execution_unknown=False))
-        if run['state'] == 'running' and run['progress'] == 'executing' and visit['state'] == 'running':
-            conn.execute("UPDATE tasks SET block_kind='blocked_on_job',blocked_on_job_ids=?,executor_pid=NULL "
-                "WHERE id=? AND status='in_progress' AND current_session_id=? AND cancelled_at IS NULL",
-                (row['waiting_on_job_ids'], invocation.task.id, invocation.session_id))
+    from runtime.workflows.sequential_cancel_clock import observe_confirmation, prepare_clock
+    prepare_clock()
+    # The closed wait can be the last proof. Observe this member under
+    # the same lock even when the next source page will not include it.
+    with dispatcher.org.db._lock:
+        with dispatcher._writer() as conn:
+            run, visit, _ = dispatcher._entry(conn, invocation.task.id)
+            row = _row(conn, visit, invocation.session_id)
+            _require(row is not None and row['id'] == identity and accepted_wait(conn, run, visit, row) is not None
+                and (native_entry['id'], native_entry['task_id'], native_entry['agent'], native_entry['session_id'], native_entry['owner'])
+                    == (invocation.identity, invocation.task.id, invocation.agent, invocation.session_id, 'sequential')
+                and running.request_id == request.logical_id, 'job_wait_native_owner_conflict')
+            _append(conn, CLOSED, dict(format='workflow-sequential-job-wait-closed@1', **_pins(run, visit, invocation.session_id),
+                wait_result_id=identity, result_digest=_digest(row), invocation_id=invocation.identity,
+                request=capture['request'], receipt=receipt,
+                handle_digest=_digest(dict(token=running.token, request_id=running.request_id, backend=running.backend)),
+                positive=True, tracker_clear=True, native_phase=native_entry['phase'], close_removed=True,
+                release_removed=True, execution_unknown=False))
+            if run['state'] == 'running' and run['progress'] == 'executing' and visit['state'] == 'running':
+                conn.execute("UPDATE tasks SET block_kind='blocked_on_job',blocked_on_job_ids=?,executor_pid=NULL "
+                    "WHERE id=? AND status='in_progress' AND current_session_id=? AND cancelled_at IS NULL",
+                    (row['waiting_on_job_ids'], invocation.task.id, invocation.session_id))
+        if run['state'] == 'running' and run['progress'] == 'cancelling':
+            observe_confirmation(dispatcher, run['id'], settlement=True)
     if run['state'] == 'running' and run['progress'] == 'cancelling':
         from runtime.workflows.sequential_cancellation_tail import drain_source_cancellations
         drain_source_cancellations(dispatcher.org, run['source_task_id'], settlement=True)

@@ -1495,20 +1495,34 @@ class SequentialDispatcher:
     def _generic_outer_settled(self, invocation: Any, run: dict, visit: dict, compiled: Any,
                                native_entry: dict, tracker_clear: bool) -> None:
         from runtime.workflows.sequential_proof import outer_proof
-        selected = outer_proof(self, invocation, native_entry, tracker_clear)
-        if selected is None:
-            return
+        from runtime.workflows.sequential_cancel_clock import observe_confirmation, prepare_clock
         from runtime.workflows.sequential_jobs import terminal_job_drain
-        terminal_job_drain(self, invocation)
         from runtime.workflows.sequential_refusals import RolledBackRefusal, report, rollback_refusals, capture_admission
         from runtime.workflows.sequential_refusals import observe_refusals
-        with observe_refusals(self.org.db, 'proof_seam', run_id=selected[0]['id']):
-            try:
-                # The fence may refuse, but cannot roll back either original proof.
+        prepare_clock()
+        selected = None
+        try:
+            # Keep other org publishers out until committed proof has been
+            # inspected in its own successor transaction. Never roll back
+            # original proof with the observation or wait here for job I/O.
+            with self.org.db._lock:
+                selected = outer_proof(self, invocation, native_entry, tracker_clear)
+                if selected is None:
+                    return
                 run, visit = selected
                 if run['progress'] == 'cancelling':
-                    from runtime.workflows.sequential_cancel_clock import observe_confirmation
                     observe_confirmation(self, run['id'], settlement=True)
+        except RolledBackRefusal as exc:
+            if selected is None:
+                raise  # Never contain a failure from original proof ingress.
+            report(exc, db=self.org.db, run_ids=(run['id'],))
+            return
+        finally:
+            if selected is not None:
+                terminal_job_drain(self, invocation)
+        with observe_refusals(self.org.db, 'proof_seam', run_id=run['id']):
+            try:
+                # The fence may refuse, but cannot roll back either original proof.
                 from runtime.workflows.sequential_mixed_cancel import fence_terminal_source
                 fence_terminal_source(self.org, run['source_task_id'], settlement=True)
                 with rollback_refusals(self.org.db, self._reader()) as conn:
