@@ -923,6 +923,7 @@ class _SelectionWrite:
     name: str
     interval: Any
     admission: Any = None
+    invalidated: bool = False
     committed: bool = False
     failure: Exception | None = None
 
@@ -971,6 +972,8 @@ class _SelectionWrite:
         idle = not db.in_transaction
         try:
             with self.interval.canonical_change():
+                if path.read_bytes() != original:
+                    raise RuntimeError("selection replacement ownership lost")
                 _replace_definition(path, proposed)
         except Exception as exc:
             if not self.entry_unchanged(path, original, was_idle=idle):
@@ -988,11 +991,14 @@ class _SelectionWrite:
         if path.read_bytes() != proposed:
             raise RuntimeError("selection rollback ownership lost")
         with self.interval.canonical_change():
+            if path.read_bytes() != proposed:
+                raise RuntimeError("selection rollback ownership lost")
             _replace_definition(path, original)
         if path.read_bytes() != original:
             raise RuntimeError("selection restoration failed")
 
     def invalidate(self, scope: str, actor: str, reason: str) -> None:
+        self.invalidated = True
         rows = self.org.db._reset_thread_sessions_for_agent_uncommitted(self.name)
         if rows:
             self.org.db.insert_audit_log_uncommitted(
@@ -1059,7 +1065,7 @@ async def _selection_writer(
     if change.admission is not None and not interval.native_disposition.uncertain:
         admission = change.admission
         with org.db._lock:
-            if change.committed:
+            if change.committed and change.invalidated:
                 for owner in admission.live.values():
                     if owner.inv.agent_name == consumer and owner.selection_started:
                         owner.selection_stale = True
@@ -1075,7 +1081,7 @@ async def _selection_writer(
 async def _finish_selection_update(
     change: _SelectionWrite, path: Path, original: bytes, proposed: bytes,
     workspace: Path, reconcile: Callable[[], None] | None,
-    journal: _BootstrapRollbackJournal | None, scope: str, actor: str, reason: str,
+    journal: _BootstrapRollbackJournal | None, scope: str, actor: str, reason: str | None,
 ) -> None:
     """Drain workspace writes and any compensation inside the selection fence."""
     org = change.org
@@ -1084,6 +1090,10 @@ async def _finish_selection_update(
             await asyncio.to_thread(reconcile)
         if path.read_bytes() != proposed:
             raise RuntimeError("selection changed during reconciliation")
+        if reason is None:
+            # Unchanged selection. The ordinary manager audit follows publication.
+            change.committed = True
+            return
         with change.transaction():
             change.invalidate(scope, actor, reason)
             AuditLogger(org.db).log_agent_managed(
@@ -1093,7 +1103,9 @@ async def _finish_selection_update(
     except Exception as exc:
         async with org.teams_lock:
             change.restore(path, original, proposed)
-        if journal is not None:
+        if reconcile is not None:
+            if journal is None:
+                raise  # No proof of workspace restoration on this legacy path.
             errors = await asyncio.to_thread(journal.restore, workspace)
             if errors or path.read_bytes() != original:
                 raise RuntimeError("selection workspace compensation failed") from exc
@@ -1279,39 +1291,47 @@ async def manage_agent(slug: str, body: ManageAgentBody, org: OrgDep) -> dict:
 
                             reconcile = update_config
 
-                    if session_changed and reconcile is not None:
-                        if _bootstrap_legacy_migration_unsupported(workspace) or _bootstrap_unsupported_owned_paths(workspace):
-                            raise HTTPException(status_code=400, detail={"code": "executor_bootstrap_failed"})
-                        journal = _BootstrapRollbackJournal.capture(workspace)
-                        if journal.uncapturable():
+                    if reconcile is not None:
+                        # Keep the existing validation boundary for selection changes.
+                        # Legacy unchanged writes can still run, but cannot certify
+                        # compensation without a complete bounded snapshot.
+                        if not (_bootstrap_legacy_migration_unsupported(workspace)
+                                or _bootstrap_unsupported_owned_paths(workspace)):
+                            journal = _BootstrapRollbackJournal.capture(workspace)
+                            if journal.uncapturable():
+                                journal = None
+                        if session_changed and journal is None:
                             raise HTTPException(status_code=400, detail={"code": "executor_bootstrap_failed"})
 
                     active_path = paths.agents_dir / f"{body.name}.md"
                     from runtime.orchestrator.agent_def import render_agent_text
                     updated_bytes = render_agent_text(updated).encode("utf-8")
-                    if session_changed:
-                        change.begin()
+                    change.begin()
                 if not change.replace_definition(active_path, original_bytes, updated_bytes):
                     return {}  # _selection_writer raises after settlement
 
-            if session_changed:
+            if session_changed or reconcile is not None:
+                reason = None
+                if session_changed:
+                    reason = "executor_switch" if executor_changed else "model_provider_change"
                 await _finish_consumer_write(_finish_selection_update(
                     change, active_path, original_bytes, updated_bytes, workspace, reconcile,
-                    journal, scope_id, manager_name,
-                    "executor_switch" if executor_changed else "model_provider_change",
+                    journal, scope_id, manager_name, reason,
                 ))
-            elif reconcile is not None:
-                try:
-                    await _finish_consumer_write(asyncio.to_thread(reconcile))
-                except HTTPException:
-                    async with org.teams_lock:
-                        if active_path.read_bytes() == updated_bytes:
-                            change.restore(active_path, original_bytes, updated_bytes)
-                    raise
         if not session_changed:
-            audit.log_agent_managed(
-                scope_id=scope_id, action="update", name=body.name, source=source, actor=manager_name,
-            )
+            # This audit is separate from the already published update. An
+            # aborted INSERT must not leave its implicit transaction open.
+            with org.db._lock:
+                if org.db.in_transaction:
+                    raise RuntimeError("manager audit transaction already active")
+                try:
+                    audit.log_agent_managed(
+                        scope_id=scope_id, action="update", name=body.name, source=source, actor=manager_name,
+                    )
+                except BaseException:
+                    if org.db.in_transaction:
+                        org.db.rollback()
+                    raise
         return {"ok": True}
 
     elif body.action == ManageAgentAction.terminate:
@@ -2336,6 +2356,21 @@ class _BootstrapRollbackJournal:
                             exc,
                         )
                     )
+        if not errors:
+            # Verify the declared surface as a whole before certifying rollback.
+            # New nonempty directories may contain separately owned skill links.
+            actual = self.capture(workspace)
+            operation = _BootstrapCompensationOperation
+            for rel, original in self._files.items():
+                if rel not in actual._files or actual._files[rel] != original:
+                    failure = operation.REMOVE_NEW_FILE if original is None else operation.RESTORE_FILE
+                    errors.append(_BootstrapCompensationFailure(failure, rel))
+            for rel, link in self._links.items():
+                if actual._links.get(rel) != link:
+                    errors.append(_BootstrapCompensationFailure(operation.RESTORE_LINK, rel))
+            for rel, directory_state in self._dirs.items():
+                if actual._dirs.get(rel) != directory_state:
+                    errors.append(_BootstrapCompensationFailure(operation.RESTORE_DIRECTORY, rel))
         return errors
 
 
@@ -2735,8 +2770,8 @@ async def set_agent_executor(
         # writer interval. Teams precedes DB, matching other dual-lock writers.
         # No workspace RLock is held across the materialization await below.
         with authority_change.validation():
-            existing = prompt_loader.load_agent(paths, agent_name)
-            if existing is None:
+            snapshot = prompt_loader.load_agent_snapshot(paths, agent_name)
+            if snapshot is None:
                 raise HTTPException(
                     status_code=404,
                     detail={"code": "agent_not_found", "agent": agent_name},
@@ -2749,6 +2784,8 @@ async def set_agent_executor(
             workspace = paths.workspaces_dir / agent_name
             has_workspace = workspace.exists()
 
+            existing, _, original_bytes = snapshot
+            active_path = paths.agents_dir / f"{agent_name}.md"
             before_org = existing.executor
             agent_definition(org.root, existing)
             before_ws = load_agent_config(workspace).get("executor") if has_workspace else None
@@ -2870,7 +2907,12 @@ async def set_agent_executor(
                         },
                     )
 
-        async def finish_write(existing: AgentDef) -> dict:
+            change.begin()
+
+        bootstrapped = False
+
+        async def prepare() -> bytes:
+            nonlocal bootstrapped
             # ── Step 1: Materialize the six-context canonical union FIRST ──
             # This MUST complete successfully before any frontmatter is persisted.
             # On failure, the previous executor is preserved and a named HTTP
@@ -2897,13 +2939,12 @@ async def set_agent_executor(
 
             # Refresh after materialization as a final canonical-state check,
             # retaining the existing executor/model conflict detection.
-            fresh = prompt_loader.load_agent(paths, agent_name)
+            fresh = prompt_loader.load_agent_snapshot(paths, agent_name)
             if fresh is None:
                 raise HTTPException(status_code=404, detail={"code": "agent_not_found", "agent": agent_name})
-            if fresh.executor != existing.executor or fresh.model != existing.model or fresh.reasoning_effort != existing.reasoning_effort or fresh.model_provider != existing.model_provider:
+            if fresh[2] != original_bytes:
                 raise HTTPException(status_code=409, detail={"code": "executor_switch_conflict", "agent": agent_name})
-            agent_definition(org.root, fresh)
-            existing = fresh
+            agent_definition(org.root, fresh[0])
 
             # ── Step 2: Bootstrap persistent workspace files ──
             # Run AFTER successful union but BEFORE frontmatter/audit persistence.
@@ -2939,15 +2980,15 @@ async def set_agent_executor(
                         body.executor, agent_name, logged_error,
                     )
                     # ── Bounded rollback compensation ──
-                    # 1. Remove ONLY declared bootstrap-owned artifacts newly created
-                    #    by this bootstrap attempt.
-                    # 2. Restore any pre-existing declared bootstrap-owned files
-                    #    whose contents (or absence/presence/type) changed.
-                    # Canonical skill links and all non-owned workspace content are
-                    # preserved exactly. Errors during cleanup are surfaced, not
-                    # suppressed.
-                    errors = rollback_journal.restore(workspace)
+                    try:
+                        if active_path.read_bytes() != original_bytes:
+                            raise HTTPException(status_code=409, detail={"code": "executor_switch_conflict"}) from e
+                        errors = rollback_journal.restore(workspace)
+                    except Exception:
+                        authority_change.native_disposition.uncertain = True
+                        raise
                     if errors:
+                        authority_change.native_disposition.uncertain = True
                         _logger.error(
                             "Executor switch bootstrap cleanup errors: %s",
                             "; ".join(error.raw_diagnostic() for error in errors),
@@ -2986,16 +3027,14 @@ async def set_agent_executor(
                         },
                     )
 
-            # ── Step 3: Persist the new executor frontmatter ──
-            # Only reached if union materialization AND bootstrap both succeeded
-            # (or no workspace exists).
-            # Final supported-route compare/mutate boundary, still under teams_lock.
-            # Atomic replace provides durable bytes; the fresh read prevents a
-            # stale whole-definition write among ASGI writers.
-            latest = prompt_loader.load_agent(paths, agent_name)
-            if latest is None:
+                bootstrapped = True
+
+            # Prepare the new frontmatter from the same canonical revision.
+            snapshot = prompt_loader.load_agent_snapshot(paths, agent_name)
+            if snapshot is None:
                 raise HTTPException(status_code=404, detail={"code": "agent_not_found", "agent": agent_name})
-            if latest.executor != existing.executor or latest.model != existing.model or latest.reasoning_effort != existing.reasoning_effort or latest.model_provider != existing.model_provider:
+            latest, _, current_bytes = snapshot
+            if current_bytes != original_bytes:
                 raise HTTPException(status_code=409, detail={"code": "executor_switch_conflict", "agent": agent_name})
             updated = AgentDef(
                 name=latest.name, team=latest.team, role=latest.role,
@@ -3008,15 +3047,32 @@ async def set_agent_executor(
                 model_provider=None if body.executor.lower() != latest.executor.lower() else latest.model_provider,
             )
             from runtime.orchestrator.agent_def import render_agent_text
-            active_path = paths.agents_dir / f"{agent_name}.md"
-            original_bytes = active_path.read_bytes()
-            proposed_bytes = render_agent_text(updated).encode("utf-8")
-            if body.executor.lower() != before_org.lower():
-                change.begin()
-            failure_code = "executor_switch_failed"
+            return render_agent_text(updated).encode("utf-8")
+
+        async def finish_write() -> dict:
             idle = not org.db.in_transaction
             try:
+                proposed_bytes = await prepare()
+            except Exception as exc:
+                # Preparation has no publication segment. A failed final read or
+                # render still owns bootstrap effects, just like a failed write.
+                if bootstrapped:
+                    if active_path.read_bytes() != original_bytes:
+                        raise
+                    if rollback_journal.restore(workspace):
+                        authority_change.native_disposition.uncertain = True
+                if not change.entry_unchanged(active_path, original_bytes, was_idle=idle):
+                    raise
+                change.failure = exc
+                return {}
+
+            failure_code = "executor_switch_failed"
+            replacing = False
+            try:
                 with authority_change.canonical_change():
+                    if active_path.read_bytes() != original_bytes:
+                        raise HTTPException(status_code=409, detail={"code": "executor_switch_conflict"})
+                    replacing = True
                     _replace_definition(active_path, proposed_bytes)
 
                 after_ws = before_ws
@@ -3094,10 +3150,11 @@ async def set_agent_executor(
                 return result
             except Exception as exc:
                 logging.getLogger(__name__).exception("Executor switch failed for %s", agent_name)
-                if active_path.read_bytes() not in (proposed_bytes, original_bytes):
+                current = active_path.read_bytes()
+                if current != original_bytes and (not replacing or current != proposed_bytes):
                     authority_change.native_disposition.uncertain = True
                     raise HTTPException(status_code=409, detail={"code": "executor_switch_conflict"}) from exc
-                if authority_change.fenced and active_path.read_bytes() == proposed_bytes:
+                if replacing and current == proposed_bytes:
                     change.restore(active_path, original_bytes, proposed_bytes)
                 errors = rollback_journal.restore(workspace) if has_workspace else []
                 # An entered segment publishes on consumer exit. A refused
@@ -3118,7 +3175,7 @@ async def set_agent_executor(
                 change.failure = error
                 return {}
 
-        return await _finish_consumer_write(finish_write(existing))
+        return await _finish_consumer_write(finish_write())
 
 
 # ---------------------------------------------------------------------------
@@ -3172,8 +3229,7 @@ async def set_agent_model(
                 active_path = paths.agents_dir / f"{agent_name}.md"
                 proposed_bytes = render_agent_text(updated).encode("utf-8")
                 changed = existing.model_provider != selected_provider
-                if changed:
-                    change.begin()
+                change.begin()
             if not change.replace_definition(active_path, original_bytes, proposed_bytes):
                 return {}  # _selection_writer raises after settlement
             try:

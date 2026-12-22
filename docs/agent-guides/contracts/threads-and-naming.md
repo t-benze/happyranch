@@ -7,7 +7,13 @@ An actual model provider change resets all thread pairs for the agent. Record
 in the reset transaction when there are matches. A combined executor switch uses
 `executor_switch` once. Preserve unrelated pairs. In-flight preparations that
 have begun selection are fenced at commit, save, clear and eviction, including
-A → B → A. During a pending change no new selection can start. Founder and manager
+A → B → A. Every executor switch, founder model PUT and manager update
+excludes new selection and session mutation from its first owned write through
+publication and native settlement. This includes unchanged and sparse saves.
+A successful unchanged save preserves live selections, sessions and watermarks.
+An unchanged manager update drains reconciliation before publication and writes
+its separate managed audit afterwards. A failure of that audit can leave the
+published definition in place. Founder and manager
 selection changes commit the reset and both applicable audits together.
 After the existing access, team, revision and expected-executor checks, an
 unresolved selection blocks executor switches, founder model saves and manager
@@ -15,7 +21,9 @@ updates, even identical or sparse requests. Check before bootstrap or replacemen
 All three writers can lose a lease or journal receipt before observing the fence.
 On refused entry, require an idle connection before and after, no namespace
 lease, ready authority with no unresolved journal, unchanged definition bytes
-and successful restoration of any captured bootstrap changes. A writer that
+and successful restoration of any captured bootstrap changes. This applies
+even before canonical entry, including a failure to reread or render the
+definition after workspace setup. Leave a newer definition untouched. A writer that
 entered the mutation publishes its own journal on exit. Release pending only
 after successful writer settlement.
 A failed reset transaction acquisition requires an idle connection before and after
