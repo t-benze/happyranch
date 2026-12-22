@@ -939,8 +939,11 @@ def _generic_control_replay(conn: sqlite3.Connection, *, org_slug: str, run: dic
                                                  unavailable=body['cause'] == 'assignee_unavailable',
                                                  launch_refused=body['cause'] == 'launch_refused',
                                                  saved_cause=body['cause'])
-            closed_visits.add(visit['id'])
-            _require((body['cause'], body['closure'], event['source_visit_id'], event['source_result_id']) ==
+            observed = proof['kind'] == 'launch_failure_observed'
+            if not observed:
+                closed_visits.add(visit['id'])
+            _require(('closure' not in body if observed else 'failure' not in body)
+                and (body['cause'], body.get('failure' if observed else 'closure'), event['source_visit_id'], event['source_result_id']) ==
                 (cause, proof, visit['id'], proof['result_id']), 'generic_hold_proof_conflict')
             current.update(state='held', progress=None, active_visit_id=None, held_node_id=visit['node_id'], held_event_id=event['id'], hold_cause=cause)
         elif event['kind'] in ('cancelled', 'cancellation_finished') and 'origin' in body:
@@ -1186,6 +1189,13 @@ def _generic_native_history(conn: sqlite3.Connection, run: dict, visits: list[di
         _require(len({row['kind'] for row in proofs}) == len(proofs), 'generic_evidence_conflict')
         if visit['session_id'] is None:
             from runtime.workflows.sequential_refusals import HistoryRefusal
+            if native[0][2] == 'failed' and visit['state'] == 'held':
+                from runtime.workflows.sequential_launch_failures import failure_proof
+                _require(not proofs and visit['selected'] == 0, 'generic_native_session_conflict')
+                failure_proof(conn, run, visit, budget)
+                if run['state'] != 'held' or visit['ordinal'] != run['visit_count']:
+                    generic_closed_visit(conn, run=run, visit=visit, budget=budget)
+                continue
             try:
                 generic_closed_visit(conn, run=run, visit=visit, budget=budget)
             except HistoryRefusal as exc:

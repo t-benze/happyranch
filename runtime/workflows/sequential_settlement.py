@@ -9,6 +9,7 @@ import asyncio
 import hashlib
 import logging
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import StrEnum
@@ -39,6 +40,7 @@ class _Observation:
 @dataclass
 class _Discovery:
     settlement_cursor: str = ''
+    cleanup_cursor: str = ''
     observation_cursor: str = ''
     observations: dict[str, _Observation] = field(default_factory=dict)
     prune_cursor: str = ''
@@ -148,11 +150,31 @@ def _require_no_obligation(conn: Any, task_id: str) -> None:
             current = parent[0]
 
 
+@contextmanager
+def _candidate_writer(org: Any, row: dict, capture: Any):
+    authority = org.workflow_authority
+    if row['session_id'] is not None or row['failure'] is None:
+        with authority.admission_writer(capture) as conn:
+            yield conn
+        return
+    # An unbound failure may change a pending native task. Serialize that
+    # decision with preparation, including registrations after discovery.
+    task = row['task_id']
+    store = org.db._task_pause_store
+    with org.db._lock:
+        root = store.root_uncommitted(task)['id']
+    with authority._admission_ownership(capture), store.gate(root), org.orchestrator._team_moves.gate:
+        with authority._admission_transaction() as conn:
+            authority._validate_admission_uncommitted(conn, capture)
+            _require(store.root_uncommitted(task)['id'] == root, 'settlement_selection_changed')
+            yield conn
+
+
 def _settle_candidate(org: Any, row: dict, capture: Any) -> str | None:
     dispatcher = org.workflow_sequential_dispatch
     if _live_owner(org, row):
         return None
-    with org.workflow_authority.admission_writer(capture) as conn:
+    with _candidate_writer(org, row, capture) as conn:
         run, visit, compiled = dispatcher._entry(conn, row['task_id'])
         _require((run['id'], visit['id']) == (row['run_id'], row['visit_id']),
             'settlement_selection_changed')
@@ -166,6 +188,10 @@ def _settle_candidate(org: Any, row: dict, capture: Any) -> str | None:
             if closure['kind'] == 'job_wait_continuation_no_launch':
                 return dispatcher._accept_generic_uncommitted(conn, run_id=run['id'], visit_id=visit['id'], capture=capture)
             return visit['task_id'] if ready(dispatcher, conn, run, visit) is not None else None
+        if row['session_id'] is None and visit['session_id'] is None and row['failure'] is not None and run['progress'] == 'queued':
+            from runtime.workflows.sequential_launch_failures import recover_preparation
+            if recover_preparation(conn, dispatcher, run, visit, compiled, capture):
+                return None  # The original journal still fences cleanup and control.
         _require_no_obligation(conn, visit['task_id'])
         if run['progress'] == 'cancelling':
             from runtime.workflows.sequential_initiator import finish_cancel_and_wake_uncommitted
@@ -301,6 +327,11 @@ async def _sweep_sequential(org: Any, queue: Any, *, publish: bool) -> None:
         await settle_closed_visits(org, queue)
     except Exception as exc:
         logger.warning('sweep_failed org=%s reason=%s', org.slug, type(exc).__name__)
+    try:
+        from runtime.workflows.sequential_launch_cleanup import sweep
+        await sweep(org, _state(org), PAGE_SIZE)
+    except Exception as exc:
+        logger.warning('launch_cleanup_discovery_failed org=%s reason=%s', org.slug, type(exc).__name__)
     if publish:
         try:
             await joined_thread(org.orchestrator._workflow_continuation.rediscover, queue=queue)

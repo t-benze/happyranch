@@ -94,18 +94,18 @@ def require_preparation_fence(conn: sqlite3.Connection, run: dict, visit: dict, 
 
 
 def _check_native_owner(conn: sqlite3.Connection, visit: dict, budget: _ReadBudget,
-                        fact: dict, *, unsettled: bool) -> None:
+                        fact: dict, *, unsettled: bool | None) -> None:
     from runtime.workflows.sequential_engine import _engine_rows
     native = _engine_rows(conn, 'tasks', budget, 'id=?', (visit['task_id'],))
-    _require(len(native) == 1 and native[0]['status'] in ('pending', 'cancelled'), 'launch_failure_native_conflict')
+    _require(len(native) == 1 and native[0]['status'] in ('pending', 'cancelled', 'failed'), 'launch_failure_native_conflict')
     task = native[0]
     original = dict(status='pending', block_kind=task['block_kind'], count=task['orchestration_step_count'],
         session_id=task['current_session_id'], agent=task['assigned_agent'], fanout=task['active_fanout'],
         jobs=task['blocked_on_job_ids'], parent=task['parent_task_id'], brief_digest=hashlib.sha256(task['brief'].encode('utf8')).hexdigest())
     _require(fact['native_fingerprint_digest'] == _digest(original), 'launch_failure_native_conflict')
-    if unsettled:
-        _require(task['status'] == 'pending' and task['current_session_id'] is None
-            and task['executor_pid'] is None and task['completed_at'] is None and task['cancelled_at'] is None
+    if unsettled or task['status'] == 'failed':
+        _require(task['status'] in ('pending', 'failed') and task['current_session_id'] is None
+            and task['executor_pid'] is None and (task['completed_at'] is None) == (task['status'] == 'pending') and task['cancelled_at'] is None
             and task['block_kind'] is None and task['orchestration_step_count'] == 0,
             'launch_failure_native_conflict')
     from runtime.infrastructure.task_pause_controls import MAX_JOURNAL_BYTES, decode_journal
@@ -134,20 +134,21 @@ def _check_native_owner(conn: sqlite3.Connection, visit: dict, budget: _ReadBudg
         if journal is not None:
             for entry in journal['entries']:
                 if entry['task_id'] != visit['task_id']:
-                    if unsettled:
+                    if unsettled is not False:
                         _require(entry['id'] != fact['invocation_id']
                             and entry['session_id'] != fact['prospective_session_id'], 'launch_failure_native_conflict')
                     continue
-                _require(unsettled and not matched and parent[0] is None and entry['root_task_id'] == current
+                _require(unsettled is not False and not matched and parent[0] is None and entry['root_task_id'] == current
                     and entry['org'] == fact['org'] and entry['owner'] == 'sequential'
                     and entry['id'] == fact['invocation_id'] and entry['session_id'] == fact['prospective_session_id']
                     and entry['agent'] == fact['principal'] and entry['fingerprint'] == original
-                    and entry['phase'] == 'unknown' and entry['context'] == {'execution_unknown': True}
+                    and ((entry['phase'] == 'unknown' and entry['context'] == {'execution_unknown': True})
+                        or (unsettled is None and entry['phase'] == 'prepared' and not entry['context']))
                     and entry['started_at'] is None and entry['captured_generation'] is None,
                     'launch_failure_unsettled')
                 matched = True
         current = parent[0]
-    _require(matched == unsettled, 'launch_failure_unsettled')
+    _require(unsettled is None or matched == unsettled, 'launch_failure_unsettled')
 
 
 def _append(conn: sqlite3.Connection, body: dict) -> int:
@@ -156,7 +157,131 @@ def _append(conn: sqlite3.Connection, body: dict) -> int:
          datetime.now(timezone.utc).isoformat())).lastrowid
 
 
-def observe_failure(invocation: Any) -> None:
+REASONS = {
+    'launch': 'Workflow step failed before executor launch.',
+    'preparation': 'Workflow step preparation failed before executor launch.',
+    'scratch': 'Task scratch containment refused executor launch.',
+    'integrity': 'Workspace skill integrity validation refused executor launch.',
+}
+
+
+def failure_proof(conn: sqlite3.Connection, run: dict, visit: dict, budget: _ReadBudget) -> dict:
+    """Bind the immutable negative observation, never a release certificate."""
+    facts = history(conn, run, visit, budget)
+    _require(bool(facts), 'launch_failure_invalid')
+    identity, first, digest = facts[0]
+    _require((first['stage'], first['boundary']) in (
+            ('intent', 'before_reservation'), ('intent', 'before_preparation_effects'),
+            ('unsettled', 'preparation_effects'), ('unsettled', 'preparation_uncertain')),
+        'launch_failure_unsettled')
+    _require(visit['state'] in ('queued', 'held')
+        and visit['session_id'] is None and visit['result_id'] is None
+        and not conn.execute('SELECT 1 FROM task_results WHERE task_id=? LIMIT 1',
+            (visit['task_id'],)).fetchone(), 'launch_failure_native_conflict')
+    note = conn.execute("SELECT CASE WHEN length(CAST(note AS BLOB))<=128 THEN note END "
+        "FROM tasks WHERE id=? AND status='failed' AND parent_task_id=? AND assigned_agent=?",
+        (visit['task_id'], run['carrier_task_id'], visit['principal'])).fetchone()
+    _require(note is not None and note[0] in REASONS.values(), 'launch_failure_native_conflict')
+    stage = facts[-1][1]['stage']
+    if stage == 'closed':
+        closed_proof(conn, run, visit, budget)
+    else:
+        # Intent can survive either side of native removal. Neither side
+        # authorizes reuse. An unsettled owner still owes its exact journal.
+        _check_native_owner(conn, visit, budget, first, unsettled=True if stage == 'unsettled' else None)
+    return dict(kind='launch_failure_observed', result_id=None, receipt_id=identity,
+        receipt_digest=digest, reason=note[0], cleanup_owner='daemon')
+
+
+def _fail_uncommitted(dispatcher: Any, conn: sqlite3.Connection, run: dict, visit: dict,
+                      compiled: Any, capture: Any, reason: str) -> None:
+    from runtime.workflows.sequential_dispatch import _cancelled
+    from runtime.workflows.sequential_initiator import hold_and_wake_uncommitted
+    org = dispatcher.org
+    _require(run['engine_version'] == 2 and run['state'] == 'running' and run['progress'] == 'queued'
+        and run['active_visit_id'] == visit['id'] and visit['selected'] == 1 and visit['state'] == 'queued'
+        and visit['session_id'] is None and visit['result_id'] is None and not _cancelled(conn, run, visit)
+        and org.sessions.get_active(visit['task_id'], visit['principal']) is None, 'launch_failure_conflict')
+    now = datetime.now(timezone.utc).isoformat()
+    changed = conn.execute("UPDATE tasks SET status='failed',note=?,completed_at=?,updated_at=? "
+        "WHERE id=? AND status='pending' AND block_kind IS NULL AND current_session_id IS NULL "
+        "AND executor_pid IS NULL AND completed_at IS NULL AND cancelled_at IS NULL "
+        "AND orchestration_step_count=0 AND assigned_agent=? AND parent_task_id=?",
+        (REASONS[reason], now, now, visit['task_id'], visit['principal'], run['carrier_task_id']))
+    _require(changed.rowcount == 1, 'launch_failure_native_conflict')
+    hold_and_wake_uncommitted(conn, org.db, org_slug=org.slug, run_id=run['id'],
+        visit_id=visit['id'], expected_cas=run['cas'], compiled=compiled,
+        authority=org.workflow_authority, capture=capture)
+
+
+def recover_preparation(conn: sqlite3.Connection, dispatcher: Any, run: dict, visit: dict,
+                        compiled: Any, capture: Any) -> bool:
+    budget = _ReadBudget()
+    facts = history(conn, run, visit, budget)
+    if len(facts) != 1 or facts[0][1]['stage'] != 'unsettled':
+        return False
+    require_preparation_fence(conn, run, visit, budget)
+    fact = facts[0][1]
+    store = dispatcher.org.db._task_pause_store
+    task = visit['task_id']
+    _require(not store.live_for_task(task) and fact['invocation_id'] not in store._live
+        and task not in dispatcher._launch_failure_owners and not dispatcher._queue_live.get(task)
+        and fact['invocation_id'] not in dispatcher.org.orchestrator._team_moves._reservations,
+        'launch_failure_native_conflict')
+    row = store.row_uncommitted(store.root_uncommitted(visit['task_id'])['id'])
+    entry, = [e for e in row['journal']['entries'] if e['task_id'] == visit['task_id']]
+    _require(entry['generation'] == row['generation'] and not entry['owner_identity'] and not entry['retry']
+        and dispatcher.org.sessions.get_by_session(fact['prospective_session_id']) is None,
+        'launch_failure_native_conflict')
+    _fail_uncommitted(dispatcher, conn, run, visit, compiled, capture, 'preparation')
+    return True
+
+
+def _record_failure(invocation: Any, reason: str, *, reconcile: bool = False) -> None:
+    dispatcher = invocation.workflow_dispatcher
+    org = dispatcher.org
+    authority = org.workflow_authority
+    capture = authority.capture_admission()
+    store = invocation.store
+    with store.db._lock:
+        root_id = store.root_uncommitted(invocation.task.id)['id']
+    # Keep the Pause root stable through the dispatcher's admission write.
+    with authority._admission_ownership(capture), store.gate(root_id), dispatcher._writer() as conn:
+        root = store.root_uncommitted(invocation.task.id)
+        _require(root['id'] == root_id, 'launch_failure_native_conflict')
+        row = store.row_uncommitted(root_id)
+        run, visit, compiled = dispatcher._entry(conn, invocation.task.id)
+        _require(dispatcher._launch_failure_owners.get(invocation.task.id) is invocation
+            and invocation.agent == visit['principal'] and org.sessions.get_by_session(invocation.session_id) is None
+            and org.sessions.get_active(invocation.task.id, invocation.agent) is None
+            and not (invocation.move_reservation and invocation.move_reservation.possible_launch),
+            'launch_failure_conflict')
+        body = _body(invocation, run, visit, 'intent')
+        _require(body['boundary'] not in ('possible_launch', 'launch_commit'), 'launch_failure_conflict')
+        if invocation.prepare_complete:
+            entry = invocation._entry(row)
+            _require(entry['generation'] == row['generation'] and entry['task_id'] == invocation.task.id
+                and entry['session_id'] == invocation.session_id and entry['owner'] == 'sequential'
+                and entry['phase'] in ('prepared', 'unknown'), 'launch_failure_native_conflict')
+        if body['boundary'] in ('preparation_effects', 'preparation_uncertain'):
+            body['stage'] = 'unsettled'
+        budget = _ReadBudget()
+        prior = history(conn, run, visit, budget)
+        if prior:
+            # A lost COMMIT reply must not append another intent or wake.
+            from runtime.workflows.sequential_initiator import launch_hold
+            _require(reconcile and len(prior) == 1 and prior[0][1] == body, 'launch_failure_conflict')
+            hold = launch_hold(conn, run, budget)
+            _require(hold is not None and hold['visit_id'] == visit['id']
+                and hold['reason'] == REASONS[reason] and not hold['released'], 'launch_failure_conflict')
+            return
+        if body['stage'] == 'unsettled':
+            _retain_journal(invocation, root, row)
+        _append(conn, body)
+        _fail_uncommitted(dispatcher, conn, run, visit, compiled, capture, reason)
+
+
+def observe_failure(invocation: Any, *, reason: str | None = None) -> None:
     """Latch the actual original frame, including failed ExecutorResult returns."""
     if invocation.owner != 'sequential':
         return
@@ -174,7 +299,32 @@ def observe_failure(invocation: Any) -> None:
     except (ValueError, sqlite3.DatabaseError):
         pass  # Unavailable ownership cannot become ordinary or a positive claim.
     invocation.sequential_failure = True
-    invocation.workflow_dispatcher._launch_failure_owners[invocation.task.id] = invocation
+    dispatcher._launch_failure_owners[invocation.task.id] = invocation
+    reservation = invocation.move_reservation
+    if (hasattr(invocation, 'sequential_job_wait') or invocation.commit_entered
+            or invocation.launch_observed or invocation.admitted
+            or reservation is not None and reservation.possible_launch
+            or getattr(invocation, 'sequential_failure_attempted', False)):
+        return
+    invocation.sequential_failure_attempted = True
+    original_reason = reason or ('preparation' if invocation.preparation_effects_entered else 'launch')
+    try:
+        try:
+            _record_failure(invocation, original_reason)
+        except (sqlite3.OperationalError, OSError):
+            # One synchronous reconciliation while this frame still owns the
+            # observation. Only a fresh, still-selected pending tuple can write.
+            _record_failure(invocation, original_reason, reconcile=True)
+        invocation.sequential_failure_recorded = True
+        continuation = getattr(invocation.orch, '_workflow_continuation', None)
+        if continuation is not None:
+            continuation.settled(invocation.task.id)
+    except Exception as exc:
+        # Preserve the original exception and retain ownership on storage or
+        # publication failure. Never run a second, less constrained transition.
+        import logging
+        logging.getLogger(__name__).warning('launch failure publication unavailable task=%s cause=%s',
+                                            invocation.task.id, type(exc).__name__)
 
 
 def fenced(dispatcher: Any, conn: sqlite3.Connection, run: dict, visit: dict, invocation: Any = None) -> bool:
@@ -202,6 +352,24 @@ def _body(invocation: Any, run: dict, visit: dict, stage: str) -> dict:
         invocation_id=invocation.identity, boundary=boundary, native_fingerprint_digest=_digest(fingerprint(invocation.task)))
 
 
+def _retain_journal(invocation: Any, root: dict, row: dict | None) -> None:
+    row = row or invocation.store.ensure_uncommitted(root['id'])
+    entries = row['journal']['entries']
+    entry = next((e for e in entries if e['id'] == invocation.identity), None)
+    if entry is None:
+        from runtime.orchestrator.task_pause import fingerprint
+        entry = dict(id=invocation.identity, org=invocation.store.org_slug, root_task_id=root['id'],
+            task_id=invocation.task.id, agent=invocation.agent, session_id=invocation.session_id,
+            owner='sequential', owner_identity={}, fingerprint=fingerprint(invocation.task),
+            generation=row['generation'], phase='unknown', retry={}, context={}, started_at=None,
+            captured_generation=None)
+        entries.append(entry)
+    entry['phase'] = 'unknown'
+    entry['context']['execution_unknown'] = True
+    entry['started_at'] = entry['captured_generation'] = None
+    invocation.store.save_journal_uncommitted(row)
+
+
 def _retained(invocation: Any, body: dict) -> None:
     """One durable original unresolved obligation, never an adoptable owner."""
     invocation.sequential_failure_retained = True
@@ -209,21 +377,7 @@ def _retained(invocation: Any, body: dict) -> None:
     if reservation is not None:
         reservation.failed_cleanup()
     with invocation.store.writer(invocation.task.id) as (root, row):
-        row = row or invocation.store.ensure_uncommitted(root['id'])
-        entries = row['journal']['entries']
-        entry = next((e for e in entries if e['id'] == invocation.identity), None)
-        if entry is None:
-            from runtime.orchestrator.task_pause import fingerprint
-            entry = dict(id=invocation.identity, org=invocation.store.org_slug, root_task_id=root['id'],
-                task_id=invocation.task.id, agent=invocation.agent, session_id=invocation.session_id,
-                owner='sequential', owner_identity={}, fingerprint=fingerprint(invocation.task),
-                generation=row['generation'], phase='unknown', retry={}, context={}, started_at=None,
-                captured_generation=None)
-            entries.append(entry)
-        entry['phase'] = 'unknown'
-        entry['context']['execution_unknown'] = True
-        entry['started_at'] = entry['captured_generation'] = None
-        invocation.store.save_journal_uncommitted(row)
+        _retain_journal(invocation, root, row)
         run, visit, _ = invocation.workflow_dispatcher._entry(invocation.store.db._conn, invocation.task.id)
         prior = history(invocation.store.db._conn, run, visit, _ReadBudget())
         if not prior or len(prior) == 1 and prior[0][1]['stage'] == 'intent':
@@ -268,8 +422,9 @@ def settle_failure(invocation: Any, *, cleanup: Any, failed: bool, prepare_frame
     reservation = invocation.move_reservation
     positive = (not invocation.commit_entered and not invocation.preparation_effects_entered
         and not invocation.launch_observed and not invocation.admitted and not invocation.unsettled
-        and visit['session_id'] is None and visit['selected'] == 1 and run['state'] == 'running'
-        and run['progress'] == 'queued' and run['active_visit_id'] == visit['id']
+        and getattr(invocation, 'sequential_failure_recorded', False)
+        and visit['session_id'] is None and visit['selected'] == 0 and run['state'] == 'held'
+        and visit['state'] == 'held' and run['held_node_id'] == visit['node_id']
         and dispatcher.org.sessions.get_active(invocation.task.id, invocation.agent) is None)
     p0 = not invocation.reserve_entered and not invocation.journal_entered and reservation is None and prepare_frame
     p1 = (invocation.prepare_complete and reservation is not None and not reservation.cleanup_failed
@@ -280,20 +435,18 @@ def settle_failure(invocation: Any, *, cleanup: Any, failed: bool, prepare_frame
         if not positive:
             _retained(invocation, body)
             return True
-        # The original native writer owns intent before any native removal.
-        with invocation.store.writer(invocation.task.id) as (_, row):
-            conn = invocation.store.db._conn
-            current_run, current_visit, _ = dispatcher._entry(conn, invocation.task.id)
-            _require(current_run['state'] == 'running' and current_run['progress'] == 'queued'
-                and current_run['active_visit_id'] == current_visit['id'] and current_visit['selected'] == 1
-                and current_visit['session_id'] is None and current_visit['result_id'] is None
-                and not history(conn, current_run, current_visit, _ReadBudget()), 'launch_failure_conflict')
+        # Authenticate the already committed intent before native removal.
+        with invocation.store.writer(invocation.task.id) as (_, row), dispatcher._reader() as reader:
+            current_run, current_visit, _ = dispatcher._entry(reader, invocation.task.id)
+            prior = history(reader, current_run, current_visit, _ReadBudget())
+            _require(current_run['state'] == 'held' and current_run['held_event_id'] == run['held_event_id']
+                and len(prior) == 1 and prior[0][1] == body, 'launch_failure_conflict')
+            intent_id = prior[0][0]
             digests = []
             if p1:
                 entry = invocation._entry(row)
                 _require(entry['phase'] == 'prepared' and not entry['context'].get('execution_unknown'), 'launch_failure_unsettled')
                 digests = [_digest(entry)]
-            intent_id = _append(conn, body)
         disposition = dict(disposition='not_created' if p0 else 'removed', invocation_id=invocation.identity,
             task_id=invocation.task.id, principal=invocation.agent, prospective_session_id=invocation.session_id)
         if p1:
@@ -320,7 +473,6 @@ def settle_failure(invocation: Any, *, cleanup: Any, failed: bool, prepare_frame
         invocation.sequential_failure_closed = True
         invocation.store.remove_live(invocation)
         dispatcher._launch_failure_owners.pop(invocation.task.id, None)
-        dispatcher._advance_generic(run['id'], visit_id=visit['id'])
         continuation = getattr(invocation.orch, '_workflow_continuation', None)
         if continuation is not None:
             continuation.settled(invocation.task.id)

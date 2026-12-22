@@ -60,10 +60,10 @@ def audits(org: Any) -> list[tuple]:
 
 
 def seed(org: Any, scratch: Path, *, linked: bool = False, children: list[Any] | None = None,
-         job_wait: bool = False) -> tuple[TaskInvocation, Path]:
+         job_wait: bool = False, backend: Any = None) -> tuple[TaskInvocation, Path]:
     """Interrupt the real refresh worker before its original caller's completion.
 
-    Native process-group backend runs owned children only (no systemd/service).
+    Default process-group cases use no service. Private Linux supplies its qualified backend.
     The fault drops subsequent emissions after an actual committed started row;
     the original supervisor still disposes/reaps the gate child for test hygiene.
     No receipt, PID, phase or executor/session-start evidence is fabricated.
@@ -89,7 +89,7 @@ def seed(org: Any, scratch: Path, *, linked: bool = False, children: list[Any] |
     org.db._memory_collection_context = SimpleNamespace(db=org.db, memory_collection=observer)
     owner = TaskInvocation(org.orchestrator, org.db.get_task('TASK-stuck'), 'worker', 'reserved-new-sid')
     owner.prepare()
-    supervisor = build_default_host_supervisor(backend=MacOSProcessGroupBackend())
+    supervisor = build_default_host_supervisor(backend=MacOSProcessGroupBackend() if backend is None else backend)
     original = adapters._RepoPreparationEvidence.emit
     interrupted = False
     def emit(evidence: Any, phase: str, **facts: Any) -> int:
@@ -128,6 +128,302 @@ def seed(org: Any, scratch: Path, *, linked: bool = False, children: list[Any] |
     org.orchestrator._team_moves._reservations.clear()
     observer.boot_id = 'next-daemon-boot'
     return owner, workspace / 'repos' / 'sample'
+
+
+@contextmanager
+def retained_refresh(org: Any, workspace: Path, invocation: TaskInvocation, *, resistant: bool):
+    """Overlap one real controlled Git request with the original caller's failure.
+
+    The Linux test process adopts only its orphaned fixture descendant and
+    waits for that exact PID. The supervisor retains its own direct Popen.
+    """
+    import ctypes
+    import signal
+    from runtime.orchestrator import orchestrator
+    from runtime.workflows.sequential_settlement import sweep_sequential
+
+    prctl = ctypes.CDLL(None, use_errno=True).prctl
+    previous = ctypes.c_int()
+    assert prctl(37, ctypes.byref(previous), 0, 0, 0) == 0  # PR_GET_CHILD_SUBREAPER
+    allowed = ('PATH', 'TMPDIR', 'TMP', 'TEMP', 'HAPPYRANCH_DAEMON_HOME', 'SQLITE_TMPDIR', 'LANG', 'LC_ALL')
+    private = {name: os.environ[name] for name in allowed if name in os.environ}
+    with patch.dict(os.environ, private, clear=True), tempfile.TemporaryDirectory() as temp, git_environment(Path(temp)):
+        root = Path(temp)
+        generated, _, _ = stale_clone(root)
+        (generated / 'repos').rename(workspace / 'repos')
+        (root / 'target').symlink_to(workspace / 'repos' / 'sample', target_is_directory=True)
+        helper = root / 'git'
+        helper.write_text("""#!/usr/bin/env python3
+import os, signal, time
+from pathlib import Path
+root = Path(__file__).parent
+if Path.cwd() != (root / 'target').resolve():
+    raise SystemExit(97)
+signal.alarm(25)
+role = 'parent' if os.fork() else 'child'
+def stop(*args):
+    (root / (role + '-term')).touch()
+    if not (root / 'resist').exists():
+        os._exit(0)
+signal.signal(signal.SIGTERM, stop)
+(root / (role + '-pid')).write_text(str(os.getpid()))
+(root / (role + '-ready')).touch()
+while not (root / 'teardown').exists():
+    time.sleep(.02)
+""")
+        helper.chmod(0o700)
+        if resistant:
+            (root / 'resist').touch()
+        observer = CollectionObserver(org=org.slug, root=org.root, db=org.db)
+        org.db._memory_collection_context = SimpleNamespace(db=org.db, memory_collection=observer)
+        backend = MacOSProcessGroupBackend()
+        supervisor = build_default_host_supervisor(backend=backend)
+        report = supervisor.probe()
+        assert report.healthy and report.backend == 'macos-process-group', 'group probe failed'
+        signals = []
+        signal_group = backend._signal_owned_group
+        roles = ('parent', 'child')
+        def ready():
+            return all((root / (role + '-ready')).exists() for role in roles)
+
+        def pid(role):
+            return int((root / (role + '-pid')).read_text())
+
+        def live(process):
+            fields = Path(f'/proc/{process}/stat').read_text().rsplit(')', 1)[1].split()
+            assert fields[0] != 'Z'
+            return int(fields[2]), fields[19]  # process group and kernel start ticks
+
+        def trace(session, sig):
+            if ready() and session.pgid == pid('parent'):
+                signals.append((sig, time.monotonic(), live(pid('child'))))
+            signal_group(session, sig)
+
+        fault = RuntimeError('controlled failure at refresh caller')
+        skipped = []
+        debug = adapters.logger.debug
+
+        def trace_skip(message, *args, **kwargs):
+            if isinstance(message, str) and message.startswith('repo refresh skipped: '):
+                error = sys.exception()
+                trace = error.__traceback__ if error else None
+                while trace and trace.tb_next:
+                    trace = trace.tb_next
+                site = (trace.tb_frame.f_code.co_name, trace.tb_lineno) if trace else None
+                skipped.append((message, type(error).__name__, site))
+            debug(message, *args, **kwargs)
+
+        def overlap(path, **kwargs):
+            assert path == workspace and kwargs['preparation'] is invocation
+            kwargs['host_supervisor'] = supervisor
+            os.environ['PATH'] = str(root) + os.pathsep + os.environ['PATH']
+            workers.append(pool.submit(adapters.refresh_workspace_repos, path, **kwargs))
+            deadline = time.monotonic() + 8
+            while not ready() and not workers[0].done() and time.monotonic() < deadline:
+                time.sleep(.01)
+            if not ready():
+                result = type(workers[0].exception()).__name__ if workers[0].done() else 'pending'
+                raise AssertionError(('Git fixture not ready', resistant, result, skipped,
+                                      [e['phase'] for e in events()]))
+            started = events()[-1]
+            assert started['phase'] == 'started' and started['pid'] == pid('parent')
+            raise fault
+
+        def events():
+            with org.db._lock:
+                return [r['event'] for r in org.db.repository_preparation_history_uncommitted(invocation.task.id)]
+
+        def reap():
+            deadline = time.monotonic() + 3
+            while time.monotonic() < deadline:
+                child, status = os.waitpid(pid('child'), os.WNOHANG)
+                if child:
+                    return os.waitstatus_to_exitcode(status)
+                time.sleep(.01)
+            raise AssertionError('descendant still alive')
+
+        async def verify(queue):
+            nonlocal reaped
+            import asyncio
+            from dataclasses import replace
+            assert ready(), ('helper did not launch', [e['phase'] for e in events()])
+            started = events()[-1]
+            assert started['phase'] == 'started' and started['pid'] == pid('parent')
+            evidence = invocation._repository_preparations[started['obligation']]
+            handle = evidence.children[started['request_ref']]
+            assert handle.process is not None and handle.process.pid == started['pid']
+            before = [live(pid(role)) for role in roles]
+            assert all(group == started['pid'] != canary.pid for group, birth in before)
+            # A stale reservation must not even latch a stop.
+            reservation = invocation.move_reservation
+            with patch.dict(reservation.coordinator._reservations, {invocation.identity: object()}):
+                await sweep_sequential(org, queue, publish=False)
+            assert not evidence.cancellation.cancelled and not signals
+            # The same PID with a different creation identity is not the
+            # recorded child, even with the same opaque request and token.
+            stale = replace(handle, start_identity='different-birth')
+            with patch.dict(evidence.children, {started['request_ref']: stale}), patch.object(
+                    evidence, 'active_request', (stale, evidence.cancellation)):
+                await sweep_sequential(org, queue, publish=False)
+            await asyncio.sleep(.1)
+            assert not evidence.cancellation.cancelled and not signals
+            assert before == [live(pid(role)) for role in roles]
+            await sweep_sequential(org, queue, publish=False)
+            assert evidence.cancellation.cancelled, 'daemon did not request original opaque stop'
+            error = await asyncio.to_thread(workers[0].exception, 6)
+            expected = -signal.SIGKILL if resistant else 0
+            assert handle.process.returncode == expected, handle.process.returncode
+            status = await asyncio.to_thread(reap)
+            reaped = True
+            assert status == expected
+            assert all((root / (role + '-term')).exists() for role in roles)
+            assert [s[0] for s in signals] == ([signal.SIGTERM, signal.SIGKILL] if resistant else [signal.SIGTERM])
+            if resistant:
+                assert signals[1][1] - signals[0][1] >= .9 and signals[1][2] == before[1]
+            assert not any(Path(f'/proc/{pid(role)}').exists() for role in roles)
+            try:
+                os.killpg(started['pid'], 0)
+            except ProcessLookupError:
+                pass
+            else:
+                raise AssertionError('containment not empty')
+            assert live(canary.pid) == foreign and (other / 'marker').read_bytes() == b'unchanged'
+            history = events()
+            print('S4b retained Git pair reaped', resistant, 'phases', [e['phase'] for e in history],
+                  'worker error', type(error).__name__, flush=True)
+            assert [e['phase'] for e in history[-3:]] == ['consumed', 'finished', 'worker_returned']
+            assert history[-3]['returncode'] == expected and history[-2]['complete'] and history[-1]['complete']
+            assert history[-2]['receipt']['quiescent'] and not history[-2]['receipt']['survivors']
+            assert not evidence.closed and not invocation._repository_worker_active
+            assert invocation._repository_lease_releases_attempted
+            assert invocation._repository_lease_release_error is None
+            assert reservation.repository_obligations[evidence.obligation] is False
+            assert canary.poll() is None
+
+        workers = []
+        other = root / 'unrelated'
+        other.mkdir()
+        (other / 'marker').write_bytes(b'unchanged')
+        reaped = False
+        with subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(35)'], cwd=other,
+                              start_new_session=True) as canary:
+            try:
+                foreign = live(canary.pid)
+                assert prctl(36, 1, 0, 0, 0) == 0  # PR_SET_CHILD_SUBREAPER
+                with ThreadPoolExecutor(max_workers=1) as pool, patch.object(
+                        orchestrator, 'refresh_workspace_repos', overlap), patch.object(
+                        adapters.logger, 'debug', trace_skip), patch.object(
+                        backend, '_signal_owned_group', trace):
+                    try:
+                        yield verify, fault
+                    finally:
+                        (root / 'teardown').touch()
+            finally:
+                canary.terminate()
+                canary.wait(timeout=3)
+                try:
+                    if not reaped and (root / 'child-ready').exists():
+                        reap()
+                finally:
+                    assert prctl(36, previous.value, 0, 0, 0) == 0
+
+
+def qualify_private_preparation(task: str) -> None:
+    """Exclusive synthetic use of the protected Linux venue, without a capture."""
+    import fcntl
+    import re
+    import uuid
+    from scripts.qa import runtime_copy as qa
+
+    qa.require(re.fullmatch(r'TASK-[0-9]+', task) is not None, 'invalid_task')
+    target = qa.qa_target(Path.home() / '.happyranch-qa' / (task + '-preparation'))
+    parent = os.open(target.parent, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY)
+    try:
+        fcntl.flock(parent, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        qa.require(os.fstat(parent).st_uid == os.getuid() and not os.fstat(parent).st_mode & 0o002,
+                   'unsafe_qa_parent')
+        qa.require(not os.listdir(parent), 'competing_or_retained_tree')
+        free = qa.target_free_bytes(target)
+        qa.require(free >= 1024**3, 'insufficient_target_space')
+        target.mkdir(mode=0o700)
+        info = target.stat()
+        identity = (info.st_dev, info.st_ino)
+        launched = False
+        result = dict(target_free_bytes_before=free)
+        try:
+            home, control, results = target / 'home', target / 'control', target / 'results'
+            for directory in (home, control, results, home / 'host-cleanup', home / 'runtime'):
+                directory.mkdir(mode=0o700)
+            private = Path.home() / '.preparation-test'
+            active = str(private / 'runtime')
+            qa.write_json(home / 'runtimes.yaml', dict(active=active, registered=[active]))
+            qa.write_json(home / 'executors.json', {})
+            unit = 'hrqa-' + uuid.uuid4().hex + '.scope'
+            user_run = '/run/user/' + str(os.getuid())
+            manifest_path = control / 'manifest.json'
+            qa.write_json(manifest_path, dict(
+                unit=unit, live=str(private), copy=str(home), user_home=str(Path.home()),
+                source=str(Path(__file__).resolve().parents[1]), results=str(results),
+                copy_identity=[home.stat().st_dev, home.stat().st_ino], home_mode=0o700,
+                python_roots=sorted({sys.prefix, sys.base_prefix}), adapter_mounts=[],
+                host_pid=os.getpid(), namespaces={name: os.readlink('/proc/self/ns/' + name)
+                    for name in ('pid', 'user', 'cgroup', 'ipc', 'net', 'uts')},
+                sockets={name: qa.socket_identity(user_run + '/' + name) for name in ('bus', 'systemd/private')}))
+            qa.require(os.listdir(parent) == [target.name] and os.path.samestat(os.fstat(parent), target.parent.stat())
+                       and os.path.samestat(info, target.lstat()) and info.st_uid == os.getuid()
+                       and not info.st_mode & 0o077, 'unverified_exclusive_tree')
+            launcher = ['/usr/bin/env', '-i', 'PATH=/usr/bin:/bin', 'HOME=' + str(Path.home()),
+                        'XDG_RUNTIME_DIR=' + user_run, 'LANG=C.UTF-8']
+            launched = True
+            launch = qa.private_command([*launcher, 'systemd-run', '--user', '--scope', '--unit=' + unit,
+                '--property=Delegate=cpu memory pids', '--', sys.executable, str(Path(qa.__file__).resolve()),
+                '_venue_preparation', str(manifest_path)], results / 'launch.private.log',
+                timeout=440, manifest_path=manifest_path)
+            result['venue_exit_code'] = launch.returncode
+            for name, fields in (
+                ('launch.private', ('scope_child_reaped',)),
+                ('bwrap-launch.private', ('bwrap_reaped', 'bwrap_exit_code', 'refusal')),
+                ('setup-stage.private', ('stage',)),
+                ('observations', ('failure', 'failure_errno', 'controller_setup_phase', 'preflight',
+                                  'daemon_reaped', 'private_manager_reaped', 'private_bus_reaped',
+                                  'preparation_child_reaped'))):
+                path = results / (name + '.json')
+                if path.is_file():
+                    data = json.loads(path.read_text())
+                    result.update({key: data[key] for key in fields if key in data})
+            cgroup = json.loads(manifest_path.read_text()).get('cgroup')
+            qa.require(cgroup and Path(cgroup).name == unit, 'delegation_unconfirmed')
+            deadline = time.monotonic() + 2
+            while Path(cgroup).exists() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            result['owned_cgroup_absent'] = not Path(cgroup).exists()
+            show = qa.command([*launcher, 'systemctl', '--user', 'show', unit, '-p', 'LoadState', '-p', 'ActiveState'])
+            result['owned_scope_inactive'] = ('ActiveState=inactive' in show.stdout
+                and (show.returncode == 0 or 'LoadState=not-found' in show.stdout))
+            qa.require(launch.returncode == 0 and result.get('preparation_child_reaped') is True,
+                       'private_preparation_unproved')
+        finally:
+            qa.teardown_runtime_tree(target, identity, launched, False, result)
+            print(json.dumps(result, sort_keys=True), flush=True)
+        qa.require(result['runtime_tree_deleted'], 'teardown_unproved')
+    finally:
+        os.close(parent)
+
+
+async def private_preparation(backend: Any) -> None:
+    """Run only after the protected private manager and native backend gates."""
+    import asyncio
+    from runtime.platform.linux_systemd import LinuxSystemdBackend
+    if not isinstance(backend, LinuxSystemdBackend):
+        raise RuntimeError('private_linux_required')
+    with tempfile.TemporaryDirectory() as temp:
+        scratch = Path(temp).resolve()
+        with git_environment(scratch):
+            async with fixture(scratch / 'org') as (org, _):
+                children: list[Any] = []
+                await asyncio.to_thread(seed, org, scratch, children=children, backend=backend)
+                child, = children
+                assert child.process is not None and child.process.returncode is not None
 
 
 @contextmanager
@@ -538,4 +834,7 @@ finally:
 
 
 if __name__ == '__main__':
-    unittest.main()
+    if len(sys.argv) == 3 and sys.argv[1] == '--private-preparation':
+        qualify_private_preparation(sys.argv[2])
+    else:
+        unittest.main()

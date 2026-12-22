@@ -2439,6 +2439,13 @@ def _repo_check_closure_uncommitted(owner: Any, evidence: Any, body: dict) -> No
 def _repo_record_uncommitted(owner: Any, evidence: Any, body: dict) -> int:
     if hasattr(owner, "orch"):
         from runtime.orchestrator.launch_refusals import _current
+        if (owner.owner == "sequential" and getattr(owner, "sequential_failure_recorded", False)
+                and body["phase"] in {"consumed", "finished", "worker_returned"}):
+            # The native task is now Failed. Only the existing request's
+            # finishing receipts can cross that boundary, never a closure.
+            from runtime.workflows.sequential_launch_cleanup import require_worker_receipt
+            require_worker_receipt(owner, evidence, body)
+            return evidence.db.append_repository_preparation_uncommitted(body)
         # The original returned worker may finish its own receipt stream under
         # hold. All fresh preparation/command admission still checks the hold.
         if not (body["phase"] in {"worker_returned", "outer_closed", "closed"}
@@ -2528,6 +2535,7 @@ class _RepoPreparationEvidence:
         self.closed = False
         self.last_receipt = None
         self.pending = set()
+        self.active_request = None
         self.children = {}  # Original opaque handles/Popen objects stay private and owner-bound.
         self.opening_attempted = False
         self.finishing = False
@@ -2718,6 +2726,7 @@ def _repo_refresh_child(
             if process is None or running.request_id != request_id or running.root_pid != process.pid:
                 raise RuntimeError("repository_preparation_handle_unavailable")
             evidence.children[request_id] = running
+            evidence.active_request = (running, child_token)
             outcome.started = True
             evidence.emit("started", command=kind, request_ref=request_id,
                 handle_ref=hashlib.sha256(running.token.encode()).hexdigest(),
@@ -2873,6 +2882,7 @@ def _repo_refresh_child(
         outcome.fail(exc)
         evidence.uncertain = True
     finally:
+        evidence.active_request = None
         # Only the ORIGINAL command may retire its attachment after genuine
         # settlement/no-admission. Unknown children retain the original owner.
         if parent_abort is not None and (outcome.tree_quiescent

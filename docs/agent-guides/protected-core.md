@@ -79,6 +79,7 @@ The host supervisor listed above also owns host session supervision.
 | `runtime/daemon/lifetime_lock.py` | Holds daemon-home exclusion through process exit and supplies conservative previous-boot proof. |
 | `runtime/daemon/__main__.py` | Acquires the lifetime lock, builds state, runs startup sweeps and publishes serving/startup completion. |
 | `runtime/workflows/sequential_settlement.py` | Owns startup and periodic DB discovery, closed-visit settlement, publication and offloading; runs before workers and on every reaper sweep, where regressions can cause startup stalls or DB-lock freezes. |
+| `runtime/workflows/sequential_launch_cleanup.py` | Pages unfinished runs during those sweeps and checks the original failed launch and retained worker before requesting a stop. |
 | `scripts/daemon.sh` | Starts and stops the daemon and confirms lifetime-lock release without unlinking the lock. |
 
 ### DB locking

@@ -922,7 +922,11 @@ def release_live(invocation: TaskInvocation, *, failed: bool = False) -> None:
     if getattr(invocation, 'sequential_failure_settled', False):
         return
     with invocation.store.db._lock:
-        invocation.store.remove_live(invocation)
+        # A failed preparation can still have a live Git worker during
+        # the outer batch. Keep its registration until settle_failure.
+        if not (invocation.owner == "sequential" and invocation.preparation_effects_entered
+                and getattr(invocation, "sequential_failure_recorded", False)):
+            invocation.store.remove_live(invocation)
         from runtime.orchestrator.team_move import _task_tail
         tail = _task_tail.get()
         if tail is not None:

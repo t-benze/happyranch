@@ -1049,6 +1049,13 @@ class Orchestrator:
                     task_id=task_id,
                 )
         except _IntegrityError:
+            if (pause_invocation is not None and pause_invocation.owner == 'sequential'
+                    and not hasattr(pause_invocation, 'sequential_job_wait')):
+                from runtime.workflows.sequential_launch_failures import observe_failure
+                observe_failure(pause_invocation, reason='integrity')
+                if getattr(pause_invocation, 'sequential_failure', False):
+                    return ExecutorResult(success=False, duration_seconds=0, session_id=session_id,
+                        error="Workspace skill integrity validation refused executor launch."), None
             from runtime.orchestrator.run_step import _capture_root_worktree_transition, _RootWorktreeTransitions, _root_worktree_batch
             root_transitions = _RootWorktreeTransitions()
             # Integrity failure is terminal — no executor launch.
@@ -1523,6 +1530,9 @@ class Orchestrator:
                     creation=scratch_creation,
                 )
             except TaskScratchError as exc:
+                if pause_invocation is not None and pause_invocation.owner == 'sequential':
+                    from runtime.workflows.sequential_launch_failures import observe_failure
+                    observe_failure(pause_invocation, reason='scratch')
                 from runtime.workflows.recovery import SEQUENTIAL_HELD_KINDS, classify_task
                 # Sequential rows belong to their workflow writer; the existing
                 # audit records this refusal without a forbidden generic mutation.
