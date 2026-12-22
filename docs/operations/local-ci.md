@@ -7437,6 +7437,11 @@ retired Python unit suite is added. It starts no daemon/provider or cleanup.
 standalone synthetic-org ASGI/SQLite fixture, without daemon lifespan or provider
 launches. It observes manager own-team refusal, active roster/identity publication,
 removed approve/reject routes and retained setup failure with duplicate refusal.
+Separate private Git cases exercise ordered init events and CLI output,
+fast-forward and divergence, offline repair, invalid readiness, manager
+enrollment and add after save. They compare returned failures with escaping
+errors, check actual workspace inputs and reopen SQLite to match each live
+writer to its active and terminal audit rows.
 It is separate from the retired Python unit suite and the skipped integration suite.
 
 `uv run --frozen python -B -m scripts.test_legacy_agent_promotion` drives the
