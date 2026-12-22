@@ -6,11 +6,13 @@ VARIABLES due, lost, posted, index, snapshot, clean
 core == <<generation, writer, selected, stale, pair, attempts, bad>>
 reply == <<due, lost>>
 memory == <<posted, index, snapshot>>
-vars == <<core, reply, memory, clean>>
+VARIABLE phase
+vars == <<core, reply, memory, clean, phase>>
 
 \* generation is a history variable, not stored by the implementation.
 \* Two edits cover A -> B -> A. 3 denotes no owner or no saved pair.
-Init == /\ clean = FALSE
+Init == /\ phase = "free"
+        /\ clean = FALSE
         /\ due = FALSE /\ lost = FALSE
         /\ posted = 0 /\ index = 0 /\ snapshot = 2
         /\ generation = 0 /\ writer = "idle" /\ selected = 3
@@ -92,23 +94,41 @@ Finish == /\ writer = "committed" /\ writer' = "idle"
           /\ stale' = (selected # 3)
           /\ UNCHANGED <<generation, selected, pair, attempts, bad>>
 Allowed == selected # 3 /\ writer = "idle" /\ (~Guard \/ ~stale)
-Launch == /\ ~due /\ Allowed /\ attempts < 2 /\ attempts' = attempts + 1
+Launch == /\ phase = "free" /\ ~due /\ Allowed /\ attempts < 2 /\ attempts' = attempts + 1
           /\ bad' = (bad \/ selected # generation)
           /\ UNCHANGED <<generation, writer, selected, pair, stale>>
-Complete == /\ due /\ Allowed /\ attempts > 0 /\ pair' \in {selected,3}
+Complete == /\ phase = "worker" /\ due /\ Allowed /\ attempts > 0 /\ pair' \in {selected,3}
             /\ bad' = (bad \/ selected # generation)
             /\ UNCHANGED <<generation, writer, selected, attempts, stale>>
 Release == /\ selected # 3 /\ selected' = 3 /\ stale' = FALSE
            /\ attempts' = 0 /\ UNCHANGED <<generation, writer, pair, bad>>
 \* The live pair owner owes an outcome until it is applied or disqualified.
-Returned == /\ selected # 3 /\ attempts > 0 /\ ~due
-            /\ due' = TRUE /\ UNCHANGED <<core, lost, memory>>
+Returned == /\ selected # 3 /\ attempts > 0 /\ ~due /\ phase = "free"
+            /\ due' = TRUE /\ phase' = "worker" /\ UNCHANGED <<core, lost, memory>>
 Revoked == stale \/ writer \in {"uncertain","held"}
+Transient == ~Revoked /\ writer # "idle"
+\* A returned lookup waits outside the pool. Writer exit wakes this exact waiter.
+Wait == /\ phase = "worker" /\ Transient /\ phase' = "waiting"
+        /\ UNCHANGED <<core, reply, memory>>
+Retry == /\ phase = "awake" /\ phase' = "worker"
+         /\ UNCHANGED <<core, reply, memory>>
+Replacement == /\ phase = "awake" /\ Transient
+               /\ Escape = "split" /\ lost' = TRUE
+               /\ UNCHANGED <<core, due, memory, phase>>
+BlockLoop == /\ phase = "worker" /\ Transient /\ Escape = "block"
+             /\ phase' = "blocked" /\ UNCHANGED <<core, reply, memory>>
+Refuse == /\ phase = "worker" /\ Revoked /\ phase' = "returning"
+          /\ due' = FALSE /\ UNCHANGED <<core, lost, memory>>
+Join == /\ phase \in {"returning","cancelled"} /\ phase' = "free"
+        /\ UNCHANGED <<core, reply, memory>>
 Retire == /\ Release
-          /\ ~due \/ Revoked \/ (Escape = "completion" /\ writer = "publishing")
-          /\ lost' = (lost \/ (due /\ ~Revoked)) /\ due' = FALSE
+          /\ phase = "free" \/ (Escape = "completion" /\ due /\ writer = "publishing")
+          /\ lost' = (lost \/ (due /\ ~Revoked)) /\ due' = FALSE /\ phase' = "free"
           /\ UNCHANGED memory
-Abort == /\ due /\ due' = FALSE /\ UNCHANGED <<core, lost, memory>>
+Abort == /\ due \/ phase = "returning"
+         /\ due' = FALSE
+         /\ phase' = IF phase \in {"worker","returning"} THEN "cancelled" ELSE "free"
+         /\ UNCHANGED <<core, lost, memory>>
 
 \* One independently committed memory entry. 2 denotes no captured index.
 Post == /\ posted = 0 /\ (snapshot = 2 \/ Escape = "index")
@@ -126,9 +146,13 @@ WithIndex == /\ WriterStep /\ UNCHANGED <<posted, reply>>
              /\ index' = IF snapshot # 2 /\ writer \in {"undo","restoring"}
                             /\ writer' = "settling" THEN snapshot ELSE index
 
-Step == WithIndex \/ Post \/ Returned \/ Retire \/ Abort
-        \/ ((Read \/ Launch) /\ UNCHANGED <<reply, memory>>)
-        \/ (Complete /\ due' = FALSE /\ UNCHANGED <<lost, memory>>)
+Advance == /\ WithIndex
+           /\ phase' = IF phase = "waiting" /\ writer' \in {"idle","uncertain"}
+                      THEN "awake" ELSE phase
+Step == Advance \/ (Post /\ UNCHANGED phase) \/ Returned \/ Retire \/ Abort
+        \/ Wait \/ Retry \/ Replacement \/ BlockLoop \/ Refuse \/ Join
+        \/ ((Read \/ Launch) /\ UNCHANGED <<reply, memory, phase>>)
+        \/ (Complete /\ due' = FALSE /\ phase' = "returning" /\ UNCHANGED <<lost, memory>>)
 Next == /\ Step
         /\ clean' = (CleanExit \/ Settle)
 Spec == Init /\ [][Next]_vars
@@ -144,9 +168,15 @@ Rank == CASE writer \in {"idle","held"} -> 0
           [] writer \in {"entered","pending"} -> 5
           [] writer \in {"same","leasing"} -> 6
           [] writer = "workspace" -> 7
-Drainable == /\ (due /\ writer = "idle" /\ ~stale) => ENABLED Complete
-             /\ (due /\ Revoked) => ENABLED Retire
-             /\ writer \notin {"idle","held"} => ENABLED (WithIndex /\ Rank' < Rank)
+LoopFree == phase # "blocked"
+Custody == /\ phase # "free" => selected # 3
+           /\ due = (phase \in {"worker","waiting","awake"})
+Drainable == /\ writer \notin {"idle","held"} => ENABLED (Advance /\ Rank' < Rank)
+             /\ phase = "waiting" => writer \notin {"idle","held","uncertain"}
+             /\ phase = "awake" => ENABLED Retry
+             /\ phase = "worker" => ENABLED (Complete \/ Refuse \/ Wait)
+             /\ phase \in {"returning","cancelled"} => ENABLED Join
+             /\ (selected # 3 /\ phase = "free") => ENABLED Retire
 Safe == ~bad /\ pair \in {generation,3}
 Fenced == /\ writer # "idle" => ~(ENABLED Launch \/ ENABLED Complete \/ ENABLED Read \/ ENABLED Bootstrap)
           /\ writer \notin {"idle","workspace"} => ~(ENABLED Enter \/ ENABLED SameSelection)

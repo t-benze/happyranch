@@ -498,22 +498,22 @@ class ThreadPreparation:
             except Exception:
                 logger.exception("Thread cleanup attribution persistence failed; retaining unknown owner")
 
-    async def wait_for_selection(self) -> None:
-        """Keep the pair owner until concurrent selection writes settle.
-
-        A replacement writer may win before wakeup. A signalled entry still
-        present means uncertain settlement, so let the locked mutation refuse.
-        """
-        while True:
-            with self.admission.db._lock:
-                settled = self.admission.selection_changes.get(self.inv.agent_name)
-                if self.selection_stale or settled is None or settled.is_set():
-                    return
-            await settled.wait()
+    def session_attempt(
+        self, operation: Callable[[], None], waited: asyncio.Event | None,
+    ) -> asyncio.Event | None:
+        """Arbitrate and run the guarded operation in one DB critical section."""
+        with self.admission.db._lock:
+            writer = self.admission.selection_changes.get(self.inv.agent_name)
+            if writer is not None and writer is not waited and not self.selection_stale:
+                return writer
+            # A previously signalled writer still installed is a terminal fence.
+            # save_session and eviction_uncommitted refuse it just like staleness.
+            operation()
+            return None
 
     def save_session(
         self, *, agent_session_id: str | None, last_resumed_seq: int,
-        expected_session_id: str | None = None,
+        expected_pair: tuple[str | None, int], expected_status: ThreadInvocationStatus,
     ) -> bool:
         # Abort A/S and session saves/clears arbitrate on the SAME DB RLock.
         with self.admission.db._lock:
@@ -521,17 +521,18 @@ class ThreadPreparation:
             if (self.selection_stale or self.inv.agent_name in self.admission.selection_changes
                     or self.admission.live.get(self.inv.id) is not self or not self.owner_live
                     or self.admission.controls.get(self.inv.id) is not self.abort_control
-                    or self.abort_control.token.cancelled or inv is None or inv.id != self.inv.id
+                    or self.abort_control.token.cancelled or self.abort_control.failure is not None
+                    or inv is None or inv.status is not expected_status
+                    or (inv.id, inv.thread_id, inv.agent_name, inv.invocation_token) !=
+                    (self.inv.id, self.inv.thread_id, self.identity.agent_id, self.inv.invocation_token)
+                    or self.claimed and inv.session_id != self.session_id
                     or inv.status not in {ThreadInvocationStatus.PENDING,
-                        ThreadInvocationStatus.CONSUMED, ThreadInvocationStatus.DECLINED}):
+                        ThreadInvocationStatus.CONSUMED, ThreadInvocationStatus.DECLINED}
+                    or self.admission.db.get_thread_session(inv.thread_id, inv.agent_name) != expected_pair):
                 return False
-            if agent_session_id is None:
-                # Only a still-pending nudge can clear the exact pair read by
-                # this runner. A callback or a new pointer may have won the wait.
-                if (inv.status is not ThreadInvocationStatus.PENDING or not expected_session_id
-                        or self.admission.db.get_thread_session(self.inv.thread_id, self.inv.agent_name)
-                        != (expected_session_id, last_resumed_seq)):
-                    return False
+            if agent_session_id is None and (inv.status is not ThreadInvocationStatus.PENDING
+                    or not expected_pair[0] or expected_pair[1] != last_resumed_seq):
+                return False
             self.admission.db.update_thread_session(self.inv.thread_id, self.inv.agent_name,
                 agent_session_id=agent_session_id, last_resumed_seq=last_resumed_seq)
             return True

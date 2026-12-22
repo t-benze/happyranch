@@ -11,15 +11,20 @@ A → B → A. Every executor switch, founder model PUT and manager update
 excludes new selection and session mutation from its first owned write through
 publication and native settlement. This includes unchanged and sparse saves.
 A successful unchanged save or proven rollback preserves live selections.
-The original runner keeps the pair guard while it waits for a pending writer
-outside synchronous locks. On wake it checks for another writer. It revalidates
-ownership, selection, abort control and invocation status under the DB lock
-before saving a completed turn, clearing after a second pending result or
-recording eviction. The nudge clear requires a still-pending invocation and
-the exact session ID and watermark originally read by the runner.
-The eviction transaction still compares the attempted ID
-before clearing it and precedes fallback. An uncertain writer wakes waiters
-but keeps the fence, so no completion can mutate the pair through that hold.
+The runner retains the pair guard through the original worker's return,
+including repeated cancellation. Each worker acquires the DB lock off the
+event loop and either returns a transient writer to wait for or performs the
+guarded operation under that same lock. The loop waits outside all synchronous
+locks and submits a new attempt after wake. A successor writer can win again.
+A signalled writer still installed means uncertainty and fences the mutation.
+
+Saving, clearing and eviction require the original live owner, selection,
+abort control, invocation and expected session ID **and** watermark. A first
+save can start from an empty pair. A nudge clear requires a still-pending
+invocation. The authentic eviction observation and conditional stale-ID
+clear commit together before fallback admission. Fallback saves compare
+against the cleared ID and retained watermark. A reuse audit describes the
+completed resume independently of whether its pair update won.
 
 Manager updates and executor switches hold the async writer, teams and DB locks
 in that order from before workspace capture through drained reconciliation and

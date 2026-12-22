@@ -1288,6 +1288,22 @@ async def _await_invocation_worker(
             org_state._release_native_task(native_owner)
 
 
+async def _settle_session(org_state: Any, owner: Any, operation: Callable[[], None]) -> None:
+    """Keep the runner and pair guard through original return and writer wake."""
+    waited = None
+    while True:
+        writer = await _await_invocation_worker(
+            org_state, owner, lambda: owner.session_attempt(operation, waited), native=False,
+        )
+        if writer is None:
+            return
+        # Calls are serial. Only a successfully joined, effect-free lookup can
+        # be discarded. Successive writers must not exhaust the worker inventory.
+        owner._invocation_workers.pop()
+        await writer.wait()
+        waited = writer
+
+
 async def run_invocation(
     *, org_state, invocation_token: str, settings: Settings,
     host_supervisor: HostSessionSupervisor | None = None,
@@ -1797,6 +1813,7 @@ async def _run_invocation_owned(
 
         prompt_messages = [m for m in messages if m.seq > last_seq] if can_resume else messages
         prompt = _initial_prompt(prompt_messages)
+        expected_pair = (stored_sid, last_seq)
         resume_sid = stored_sid if can_resume else None
         shown_seqs = [m.seq for m in prompt_messages]
 
@@ -1810,10 +1827,10 @@ async def _run_invocation_owned(
                 # The fresh nudge also failed its callback contract. Clear the
                 # stored pointer through the same abort/owner-guarded writer;
                 # neither unacknowledged attempt advances the resume frontier.
-                await move_owner.wait_for_selection()
-                move_owner.save_session(
-                    agent_session_id=None, last_resumed_seq=last_seq, expected_session_id=stored_sid,
-                )
+                await _settle_session(org_state, move_owner, lambda: move_owner.save_session(
+                    agent_session_id=None, last_resumed_seq=last_seq, expected_pair=expected_pair,
+                    expected_status=ThreadInvocationStatus.PENDING,
+                ))
             selected = category or _qualifying_breaker_failure(result)
             if claim is None or selected is None:
                 _settle_or_fail_reply(
@@ -2204,17 +2221,24 @@ async def _run_invocation_owned(
                 # untouched — the next wake re-attempts the same range from
                 # a full prompt instead of a doomed resume against a stale
                 # provider session.
-                await move_owner.wait_for_selection()
-                audit.log_agent_session_evicted_fallback(
-                    inv.thread_id, agent_name=inv.agent_name, executor=executor_name,
-                    stale_session_id=resume_sid,
-                    error=str(getattr(result, "error", "") or ""),
-                    _move_owner=move_owner,
-                )
+                def evict() -> None:
+                    if org_state.db.get_thread_session(inv.thread_id, inv.agent_name) != expected_pair:
+                        raise DeferredTeamMove("thread_selection_changed")
+                    audit.log_agent_session_evicted_fallback(
+                        inv.thread_id, agent_name=inv.agent_name, executor=executor_name,
+                        stale_session_id=resume_sid,
+                        error=str(getattr(result, "error", "") or ""),
+                        _move_owner=move_owner,
+                    )
+
+                await _settle_session(org_state, move_owner, evict)
+                expected_pair = (None, last_seq)
                 # Only after durable invalidation: phase persistence and its
                 # fallible hold check may defer. Re-entry cannot retain the
                 # known-evicted pointer, even if fallback never launches.
-                move_owner.start_phase("fallback")
+                await _await_invocation_worker(
+                    org_state, move_owner, lambda: move_owner.start_phase("fallback"), native=False,
+                )
                 # Re-apply the guardrail for the fallback prompt too.
                 escalation_note2 = _maybe_unresolved_escalations_note(
                     messages=messages,
@@ -2293,17 +2317,20 @@ async def _run_invocation_owned(
             if resume_capable and result.success and getattr(result, "agent_session_id", None):
                 new_watermark = max(shown_seqs) if shown_seqs else last_seq
                 new_watermark = max(new_watermark, last_seq)
-                await move_owner.wait_for_selection()
-                move_owner.save_session(
-                    agent_session_id=result.agent_session_id,
-                    last_resumed_seq=new_watermark,
-                )
-                if resume_sid:
-                    audit.log_agent_session_reused(
-                        inv.thread_id, agent_name=inv.agent_name, executor=executor_name,
-                        agent_session_id=result.agent_session_id,
-                        triggering_seq=inv.triggering_seq,
+
+                def save_turn() -> None:
+                    move_owner.save_session(
+                        agent_session_id=result.agent_session_id, last_resumed_seq=new_watermark,
+                        expected_pair=expected_pair, expected_status=after.status,
                     )
+                    if resume_sid:
+                        audit.log_agent_session_reused(
+                            inv.thread_id, agent_name=inv.agent_name, executor=executor_name,
+                            agent_session_id=result.agent_session_id,
+                            triggering_seq=inv.triggering_seq,
+                        )
+
+                await _settle_session(org_state, move_owner, save_turn)
             if after.status is ThreadInvocationStatus.DECLINED:
                 await _publish_invocation_event(
                     org_state, thread_id=inv.thread_id, agent_name=inv.agent_name,
@@ -2412,11 +2439,10 @@ async def _run_invocation_owned(
                         and getattr(retry_result, "agent_session_id", None)):
                     new_watermark = max(shown_seqs) if shown_seqs else last_seq
                     new_watermark = max(new_watermark, last_seq)
-                    await move_owner.wait_for_selection()
-                    move_owner.save_session(
-                        agent_session_id=retry_result.agent_session_id,
-                        last_resumed_seq=new_watermark,
-                    )
+                    await _settle_session(org_state, move_owner, lambda: move_owner.save_session(
+                        agent_session_id=retry_result.agent_session_id, last_resumed_seq=new_watermark,
+                        expected_pair=expected_pair, expected_status=after.status,
+                    ))
                 if after.status is ThreadInvocationStatus.DECLINED:
                     await _publish_invocation_event(
                         org_state, thread_id=inv.thread_id,
