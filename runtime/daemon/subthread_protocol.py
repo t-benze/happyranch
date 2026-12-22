@@ -171,6 +171,7 @@ class Conversation:
         self.expected = expected
         self.reserve = reserve
         self.thread = self.turn = None
+        self.submitted = False
         self.thread_event = self.turn_event = None
         self.requests = set()
         self.resolved = set()
@@ -209,22 +210,21 @@ class Conversation:
                 and p.get("supportedResultFormat") in (None, "structuredContent"))
         call = p["callId"]
         require(identifier(call) and call not in self.calls and call not in self.finished)
-        cursor = self._arguments(p)
-        if call in self.open:
-            require(self.open[call] == ("dynamicToolCall", cursor))
+        args = self._arguments(p)
+        require(self.open.get(call) == ("dynamicToolCall", args))
         self.requests.add(key)
-        self.calls[call] = cursor
+        self.calls[call] = args
         self.pending = key, call
-        return cursor
+        return args.get("cursor")
 
     @staticmethod
-    def _arguments(p: dict) -> str | None:
+    def _arguments(p: dict) -> dict:
         require(p["tool"] == "history_page" and p.get("namespace") is None)
         args = p["arguments"]
         require(type(args) is dict and set(args) <= {"cursor"})
         cursor = args.get("cursor")
         require(cursor is None or (type(cursor) is str and re.fullmatch("[0-9a-f]{32}", cursor)))
-        return cursor
+        return args
 
     def notify(self, frame: dict, waiting: str | None) -> None:
         require(set(frame) <= {"method", "params", "emittedAtMs"})
@@ -249,8 +249,13 @@ class Conversation:
         if method == "thread/readState/changed":
             return
         if method == "thread/status/changed":
-            require(p["status"] == {"type": "idle"} or
-                    (not self.done and p["status"] == {"type": "active", "activeFlags": []}))
+            # Active can precede the turn acknowledgment, but never the last
+            # submission byte. Idle ends a turn even if completion is delayed.
+            if p["status"] == {"type": "idle"}:
+                require(not self.submitted or self.final is not None)
+            else:
+                require(p["status"] == {"type": "active", "activeFlags": []}
+                        and self.submitted and self.final is None)
             return
         if method == "turn/started":
             require((self.turn or waiting == "turn") and not self.turn_event and not self.final)
@@ -294,19 +299,20 @@ class Conversation:
         require(identifier(key) and key not in self.finished and kind in (
             "userMessage", "reasoning", "dynamicToolCall", "agentMessage"))
         require(kind == "dynamicToolCall" or key not in self.calls)
-        cursor = self._arguments(item) if kind == "dynamicToolCall" else None
+        args = self._arguments(item) if kind == "dynamicToolCall" else None
         if method == "item/started":
             require(key not in self.open and key not in self.calls)
             if kind == "dynamicToolCall":
                 require(item["status"] == "inProgress")
-            self.open[key] = kind, cursor
+                require(all(kind_name != "dynamicToolCall" for kind_name, _ in self.open.values()))
+            self.open[key] = kind, args
             return
         require(self.pending is None or key != self.pending[1])
         if key in self.open:
-            require(self.open.pop(key) == (kind, cursor))
+            require(self.open.pop(key) == (kind, args))
         self.finished.add(key)
         if kind == "dynamicToolCall":
-            require(key in self.calls and self.calls[key] == cursor
+            require(key in self.calls and self.calls[key] == args
                     and item["status"] == "completed" and item["success"] is True)
         elif kind == "agentMessage":
             require(set(item) <= {"type", "id", "text", "phase", "moderation", "delivery", "questions",

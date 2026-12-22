@@ -125,7 +125,7 @@ class Peer:
         self.event(method="thread/started", params=dict(thread=self.thread))
         self.event(id=self.hooks(), result={"data": [self.inventory]})
 
-    def begin(self, reject=False, pressure=False):
+    def begin(self, reject=False, pressure=False, active_before_ack=False):
         self.launch()
         if pressure:
             assert select.select([self.reader], [], [], 3)[0]
@@ -142,12 +142,25 @@ class Peer:
             self.event(id=request["id"], error={"code": -1, "message": "private-canary"})
         else:
             turn = dict(id=self.turn, status="inProgress", items=[], error=None)
+            if active_before_ack:
+                self.status("active")
             self.event(id=request["id"], result=dict(turn=turn))
             self.event(method="turn/started", params=dict(threadId=self.sid, turn=turn))
         return text["text"].encode()
 
     def notify(self, method, **fields):
         self.event(method=method, params=dict(threadId=self.sid, turnId=self.turn, **fields))
+
+    def status(self, kind):
+        status = dict(type=kind)
+        if kind == "active":
+            status["activeFlags"] = []
+        self.event(method="thread/status/changed", params=dict(threadId=self.sid, status=status))
+
+    def announce(self, key="call_0", **args):
+        item = dict(type="dynamicToolCall", id=key, tool="history_page", arguments=args, namespace=None)
+        self.notify("item/started", item=dict(item, status="inProgress"))
+        return item
 
     def call(self, n=0, **changes):
         p = dict(threadId=self.sid, turnId=self.turn, tool="history_page", callId=f"call_{n}",
@@ -156,7 +169,13 @@ class Peer:
         self.event(method="item/tool/call", id=n, params=p)
 
     def page(self, n=0, **changes):
+        announcement = self.announce(f"call_{n}", **changes.get("arguments", {"cursor": None}))
         self.call(n, **changes)
+        data = self.response(n)
+        self.notify("item/completed", item=dict(announcement, status="completed", success=True))
+        return data
+
+    def response(self, n):
         response = self.read()
         item, = response["result"]["contentItems"]
         assert response == dict(id=n, result=dict(success=True, contentItems=[dict(type="inputText", text=item["text"])]))
@@ -413,6 +432,8 @@ async def test_tools(venue):
     ):
         def refused(p):
             p.begin()
+            if isinstance(invalid, dict) or invalid in ("bool", "duplicate"):
+                p.announce(cursor=None)
             if isinstance(invalid, dict):
                 p.call(**invalid)
             elif invalid == "approval":
@@ -427,11 +448,13 @@ async def test_tools(venue):
                 assert token
                 if invalid == "replay":
                     assert json.loads(p.page(1, arguments=dict(cursor=token)))["end"]
+                    p.announce("call_2", cursor=token)
                     p.call(2, arguments=dict(cursor=token))
                 elif invalid == "incomplete":
                     p.final(FINISH)
                     p.complete()
                 else:
+                    p.announce("another", cursor=token)
                     p.call(0 if invalid == "same-rpc" else 1, arguments=dict(cursor=token),
                            callId="call_0" if invalid == "same-call" else "another")
 
@@ -527,15 +550,16 @@ async def test_interleaving(venue):
         def events(p):
             p.thread["source"] = "vscode"
             p.timestamped = total == 42
-            p.begin()
-            p.event(method="thread/status/changed", params=dict(threadId=p.sid, status=dict(type="active", activeFlags=[])))
+            p.begin(active_before_ack=bool(total))
+            if not total:
+                p.status("active")
             settings = {k: p.start[k] for k in ("model", "modelProvider", "cwd", "approvalPolicy",
                                                 "approvalsReviewer", "activePermissionProfile")}
             p.event(method="thread/settings/updated", params=dict(threadId=p.sid, threadSettings=dict(
                 settings, effort="high", environments=[], sandboxPolicy=p.start["sandbox"])))
-            item = dict(type="dynamicToolCall", id="call_0", tool="history_page", arguments={}, namespace=None)
-            p.notify("item/started", item=dict(item, status="inProgress"))
-            assert json.loads(p.page(arguments={}))["end"]
+            item = p.announce()
+            p.call(arguments={})
+            assert json.loads(p.response(0))["end"]
             p.event(method="serverRequest/resolved", params=dict(threadId=p.sid, requestId=0))
             p.notify("item/completed", item=dict(item, status="completed", success=True))
             p.notify("item/completed", item=dict(type="agentMessage", phase="commentary", id="c", text="later"))
@@ -546,8 +570,11 @@ async def test_interleaving(venue):
                               cachedInputTokens=0, reasoningOutputTokens=0)
                 p.notify("thread/tokenUsage/updated", tokenUsage=dict(total=counts, last=counts))
             p.final(dict(answer=None, reason=None, target=None))
+            if total:
+                p.status("idle")
             p.complete()
-            p.event(method="thread/status/changed", params=dict(threadId=p.sid, status=dict(type="idle")))
+            if not total:
+                p.status("idle")
 
         outcome = Peer(Owner(history)).run(events)
         assert type(outcome.candidate).__name__ == "Decline" and outcome.usage == total
@@ -569,7 +596,62 @@ async def test_notification_envelope(venue):
         assert peer.run(malformed, expect_close=True).candidate is None and not peer.extra, fields
 
 
-@pytest.mark.parametrize("closure", ["serverRequest/resolved", "item/completed"])
+@pytest.mark.parametrize("case", ["bare", "wrong-id", "wrong-cursor", "ambiguous", "idle"])
+async def test_page_announcement(venue, case):
+    peer = Peer(Owner(await sample(venue)))
+
+    def mismatched(p):
+        p.begin()
+        with p.owner.lock:
+            p.status("active")
+            if case == "idle":
+                p.status("idle")
+            if case != "bare":
+                p.announce(cursor="a" * 32 if case == "wrong-cursor" else None)
+            if case == "ambiguous":
+                p.announce("other", cursor=None)
+            p.call(callId="other" if case == "wrong-id" else "call_0")
+
+    outcome = peer.run(mismatched, expect_close=True)
+    assert not peer.extra
+    assert outcome.candidate is None and outcome.uncertain
+
+
+@pytest.mark.parametrize("point", ["hooks", "partial", "early-idle", "reactivate"])
+async def test_turn_status(venue, point):
+    peer = Peer(Owner(await sample(venue), question="Q" * 400000 if point == "partial" else QUESTION))
+
+    def inconsistent(p):
+        if point == "hooks":
+            p.event(id=p.negotiate(), result=p.start)
+            hooks = p.hooks()
+            with p.owner.lock:
+                p.status("active")
+                p.event(id=hooks, result={"data": [p.inventory]})
+        elif point == "partial":
+            p.launch()
+            assert select.select([p.reader], [], [], 3)[0]
+            with p.owner.lock:
+                p.status("active")
+                prefix = os.read(p.reader.fileno(), 524288)
+                assert prefix.startswith(b'{"method":"turn/start"') and b"\n" not in prefix
+        else:
+            p.begin()
+            with p.owner.lock:
+                p.status("active")
+                if point == "early-idle":
+                    p.status("idle")
+                p.final(FINISH)
+                if point == "reactivate":
+                    p.status("idle")
+                    p.status("active")
+                p.complete()
+
+    outcome = peer.run(inconsistent, expect_close=True)
+    assert not peer.extra and outcome.candidate is None
+
+
+@pytest.mark.parametrize("closure", ["serverRequest/resolved", "item/completed", "idle"])
 @pytest.mark.parametrize("partial", [False, True])
 async def test_early_page_closure(venue, closure, partial):
     history = await sample(venue, "😀" * 24000)
@@ -577,15 +659,17 @@ async def test_early_page_closure(venue, closure, partial):
 
     def close_early(p):
         p.begin()
-        item = dict(type="dynamicToolCall", id="call_0", tool="history_page", arguments={"cursor": None})
-        p.notify("item/started", item=dict(item, status="inProgress"))
+        p.status("active")
+        item = p.announce(cursor=None)
         if partial:
             p.call()
             assert select.select([p.reader], [], [], 3)[0]
         with p.owner.lock:
             if not partial:
                 p.call()
-            if closure == "serverRequest/resolved":
+            if closure == "idle":
+                p.status("idle")
+            elif closure == "serverRequest/resolved":
                 p.event(method=closure, params=dict(threadId=p.sid, requestId=0))
             else:
                 p.notify(closure, item=dict(item, status="completed", success=True))
@@ -615,6 +699,7 @@ async def test_pressure(venue):
             elif mode in ("prompt", "page", "stalled-reader"):
                 if mode == "page":
                     p.begin()
+                    p.announce(cursor=None)
                     p.call()
                 else:
                     p.launch()
@@ -788,6 +873,7 @@ async def test_content(venue):
                         store_for(org.root).mutate("replace", "TEST_ONLY", "private-canary", str(uuid4()))
                     p.complete()
                 return
+            p.announce(cursor=None)
             with p.owner.lock:
                 if point == "body":
                     org.db.execute("UPDATE thread_messages SET body_markdown='edited' WHERE thread_id=?", (parent,))

@@ -135,11 +135,23 @@ confirm hooks/list on its loaded ID before sending any scoped content.
 Startup effort may be null. Always send assigned turn effort. Send the
 rendered JSON as the only text. The single history_page function accepts
 only a cursor. Null or omitted starts at the beginning. Require explicit
-end once reading begins. Only reply to the correlated call.
+end once reading begins. Require a single open `dynamicToolCall` from
+`item/started` with the same ID, function and exact arguments as the
+RPC. Omitted and null namespaces both denote the standalone function.
+Reject a bare RPC or overlapping announcements before reading a page.
+
 Notifications may carry an `emittedAtMs` signed 64-bit integer. Use pipe
-order for correlation. If `serverRequest/resolved` names the pending RPC
-or `item/completed` closes its dynamic call before the response line is
-fully written, refuse the exchange and discard any unsent bytes.
+order for correlation. The fresh thread may report active only after the
+full turn request has left the host, including before its acknowledgment.
+Once submitted, idle is premature until the released final. Idle may then
+arrive on either side of turn completion. Activity cannot restart.
+
+Process queued notifications before reading a page and before each write
+fragment. If status contradicts that sequence, `serverRequest/resolved`
+names the pending RPC or `item/completed` closes its dynamic call before
+the response line is fully written, refuse and discard any unsent bytes.
+The last readiness check observes queued input. The two pipes provide
+no atomic ordering for a concurrent peer write after that check.
 
 One released final_answer followed by matching successful completion can
 yield an unpublished candidate. A repeated summary item must agree. Reject

@@ -150,8 +150,7 @@ class Prepared:
                     self.dialog.notify(frame, None)
                     continue
                 cursor = self.dialog.tool(frame)
-                with self._gate():
-                    self._verify()
+                with io.release():
                     page = self.attempt.page(cursor)
                     self._verify(page)
                     self.dialog.more = not decode(page)["end"]
@@ -253,27 +252,36 @@ class _Pipes:
                 return None
             self._wait()
 
+    @contextmanager
+    def release(self, *extra: object, writing: bool = False):
+        """Classify queued events before a page read or a single write fragment."""
+        poll = select.poll()
+        poll.register(self.out, select.POLLIN)
+        while True:
+            while (event := self._line()) is not None:
+                self.dialog.notify(event, None)
+                require(not self.dialog.final)
+            if self.buffer:
+                self._wait()
+                continue
+            if writing and (not self._wait(writing=True) or self.buffer):
+                continue
+            with self.prepared._gate():
+                self.prepared._verify(*extra)
+                require(monotonic() < min(self.idle, self.prepared.deadline))
+                if not poll.poll(0):
+                    yield
+                    return
+            # Input arrived during verification. Never wait inside the gate.
+            self._wait()
+
     def send(self, frame: dict) -> None:
         data = encode(frame) + b"\n"
         require(len(data) <= FRAME)
         self._charge(len(data))
         view = memoryview(data)
         while view:
-            writable = self._wait(not self.buffer)
-            while (event := self._line()) is not None:
-                self.dialog.notify(event, None)
-                require(not self.dialog.final)
-            if not writable or self.buffer:
-                continue
-            with self.prepared._gate():
-                self.prepared._verify(frame, data)
-                # A premature response or second request queued during verification
-                # must be classified before any more bytes leave this process.
-                poll = select.poll()
-                poll.register(self.out, select.POLLIN)
-                if poll.poll(0):
-                    continue
-                require(monotonic() < min(self.idle, self.prepared.deadline))
+            with self.release(frame, data, writing=True):
                 try:
                     written = os.write(self.writer, view)
                 except BlockingIOError:
@@ -284,6 +292,8 @@ class _Pipes:
 
     def request(self, frame: dict) -> None:
         self.send(frame)
+        if frame["method"] == "turn/start":
+            self.dialog.submitted = True
         while True:
             reply = self.receive()
             if "id" in reply:
