@@ -582,9 +582,9 @@ def observe_drain(org: Any, run_id: str) -> None:
     # Skip completed observations and missing originals before taking
     # the writer, including while Stop is stuck without an outer. This lookup
     # can suppress work only. A reader relying on a receipt must replay it.
-    with org.db.coherent_read_view() as conn:
+    with org.db.coherent_read_view() as reader:
         lookup = _ReadBudget()
-        with _sql_budget(conn, lookup), closing(conn.execute(
+        with _sql_budget(reader, lookup), closing(reader.execute(
                 "SELECT 1 FROM workflow_seq_runs r JOIN workflow_seq_visits v "
                 "ON v.run_id=r.id AND v.ordinal=r.visit_count WHERE r.id=? AND v.session_id IS NOT NULL "
                 "AND NOT EXISTS (SELECT 1 FROM main.audit_log INDEXED BY idx_audit_log_task_id "

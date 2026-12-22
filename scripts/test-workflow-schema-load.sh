@@ -2916,7 +2916,8 @@ if sys.argv[1:] in ([], ['--assignments']):
             print('PASS C3 retained job committed before observation, original journal retained', automatic, flush=True)
 
     def visit_job_retries(f, mode):
-        from threading import Event
+        from threading import Barrier, Event
+        from runtime.workflows import sequential_cancel_cleanup as cleanup
         from runtime.daemon import cancellation_deadlines as service
         from runtime.daemon.routes.tasks import cancel_task, CancelBody
         from runtime.orchestrator.host_supervisor import CancellationToken
@@ -2965,8 +2966,22 @@ if sys.argv[1:] in ([], ['--assignments']):
                     await asyncio.sleep(.01)
             scans = 0
             owned = service._owned_turn
+            race = mode == 'exhaust'
+            loser = Event()
             async def monitor(org, pool, cursor, worker):
-                nonlocal scans
+                nonlocal scans, race
+                if race and worker is cleanup.retry:
+                    # Duplicate the first scheduled offer before either writer
+                    # acquires the claim. Keep the winner inside invoke.
+                    race = False
+                    ready = Barrier(2, timeout=3)
+                    def contender(target, run_id):
+                        ready.wait()
+                        worker(target, run_id)
+                        loser.set()
+                    await asyncio.gather(owned(org, pool, cursor, contender),
+                                         owned(org, pool, cursor, contender))
+                    return
                 result = await owned(org, pool, cursor, worker)
                 if worker is service._cleanup_turn:
                     scans += 1
@@ -2998,11 +3013,17 @@ if sys.argv[1:] in ([], ['--assignments']):
                             await scanned()
                             assert len(calls) == slot and audits(reader)[-1][1]['state'] == 'returned', 'C1 early retry'
                         tick += 1
+                        if slot == 1 and mode == 'exhaust':
+                            await until(loser.is_set, 'C1 competing writer did not retire')
+                            assert len(audits(reader)) == 1, 'C1 duplicate committed claim'
                         await until(lambda: len(calls) > slot, 'C1 missed due original control')
                         claim = calls[slot][-1][1]
                         assert claim['state'] == 'claimed' and claim['slot'] == slot and claim['event'] == final
                         assert claim['observed'] == sample(None), 'C1 claimed before due'
                         if slot == 1:
+                            if mode == 'exhaust':
+                                assert len(calls) == 2 and audits(reader) == calls[1], (
+                                    'C1 duplicate claim while original active', calls, audits(reader))
                             tick += 9999999
                             await scanned()
                             assert audits(reader) == calls[1], 'C1 early watchdog'

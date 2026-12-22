@@ -147,9 +147,9 @@ def _append(conn: sqlite3.Connection, visit: dict, value: dict) -> dict:
 
 def discover(org: Any, run_id: str) -> bool:
     """Cheap negative check, including after restart. Only the writer can change custody."""
-    with org.db.coherent_read_view() as conn:
+    with org.db.coherent_read_view() as reader:
         budget = _ReadBudget()
-        with _sql_budget(conn, budget), closing(conn.execute(
+        with _sql_budget(reader, budget), closing(reader.execute(
                 "SELECT v.task_id,v.principal,v.session_id,r.last_event_id FROM workflow_seq_runs r "
                 "JOIN workflow_seq_visits v ON v.run_id=r.id AND v.ordinal=r.visit_count "
                 "WHERE r.id=? AND v.session_id IS NOT NULL AND EXISTS (SELECT 1 FROM main.audit_log "
@@ -165,7 +165,7 @@ def discover(org: Any, run_id: str) -> bool:
             if row is None:
                 return False
             visit = dict(task_id=row[0], principal=row[1], session_id=row[2])
-            last = history(conn, visit, row[3], budget) or _origin(conn, visit, budget)
+            last = history(reader, visit, row[3], budget) or _origin(reader, visit, budget)
             if not last or not _due(last, clock._sample(clock._boot)):
                 return False
             if last['state'] == 'returned':

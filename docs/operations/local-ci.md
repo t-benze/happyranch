@@ -6818,7 +6818,9 @@ duplicate receipt or oversized payload. These are private scheduler
 checks without daemon lifespan or a real backend.
 The V22 synthetic token also exercises a failed initial delivery. Observe
 the committed claim from inside each of six cleanup calls, check all delay
-boundaries and hold the first call through the watchdog. A changed tracker
+boundaries and hold the first call through the watchdog. Race two workers
+for the first scheduled retry. One must return without spending a slot
+while the other is inside the original control. A changed tracker
 control must see no call. A lost return must block drain across scheduler
 restart even after late positive closure. Both history readers must refuse
 a missing intermediate return.
