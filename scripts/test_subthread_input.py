@@ -213,6 +213,48 @@ async def test_retired_addressing(venue: Any) -> None:
     assert read_all(SubthreadHistory(org, lambda: rights(parent))) == expected
 
 
+@pytest.mark.parametrize("fresh", [False, True])
+async def test_audited_parent_rename(venue: Any, fresh: bool) -> None:
+    org, client = venue
+    parent = await compose(client)
+    old = SubthreadHistory(org, lambda: rights(parent))
+    await post(client, f"/{parent}/rename", subject="中間")
+    await post(client, f"/{parent}/send", body_markdown="later")
+    await post(client, f"/{parent}/rename", subject="final")
+    before = state(org)
+    expected = [(1, "founder", "first"), (2, "founder", "later")]
+    if fresh:
+        assert read_all(SubthreadHistory(org, lambda: rights(parent))) == expected
+    else:
+        assert read_all(old) == expected[:1]
+    assert state(org) == before
+
+
+async def test_broken_parent_rename(venue: Any) -> None:
+    org, client = venue
+    parent = await compose(client)
+    # A matching original and current title must not mask a broken chain.
+    await post(client, f"/{parent}/rename", subject="middle")
+    await post(client, f"/{parent}/rename", subject="private")
+    intact = SubthreadHistory(org, lambda: rights(parent))
+    assert read_all(intact) == [(1, "founder", "first")]
+    db = org.db
+    last = db.execute("SELECT max(id) FROM audit_log WHERE task_id=? AND action='thread_renamed'",
+                      (parent,)).fetchone()[0]
+    for actor, previous, current in (
+        ("other", "middle", "private"),
+        ("founder", "wrong", "private"),
+        ("founder", "middle", "wrong"),
+    ):
+        db.execute("UPDATE audit_log SET agent=?, payload=? WHERE id=?",
+                   (actor, json.dumps(dict(old_subject=previous, new_subject=current)), last))
+        db.commit()
+        with pytest.raises(Unavailable):
+            SubthreadHistory(org, lambda: rights(parent))
+        with pytest.raises(Unavailable):
+            attempt(intact).render()
+
+
 async def test_reply_after_dispatch(venue: Any) -> None:
     org, client = venue
     parent = await compose(client)

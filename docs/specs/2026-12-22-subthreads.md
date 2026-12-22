@@ -39,7 +39,11 @@ It checks current secret content outside SQLite, including the complete
 source before slicing and the rendered data before release.
 
 Only open, unlinked Founder-native parents without forwards or guest
-seats qualify here. Require matching start and send evidence. An internal
+seats qualify here. Require matching start and send evidence. Follow Founder
+renames from the starting subject in audit ID order within the same audit
+budgets. Each old subject must match the preceding value and the final
+subject must match the parent. A valid rename preserves the reviewed
+cutoff and digest. Subjects never enter the child input. An internal
 message also needs a matching consumed REPLY on that exact sequence.
 A separate task dispatch on the same invocation does not change reply
 origin. Ignore retired addressing metadata throughout capture and replay.

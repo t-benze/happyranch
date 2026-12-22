@@ -76,11 +76,11 @@ class _Projection:
 # Limit before filtering audit actions. Otherwise a long run of irrelevant
 # actions for this parent can hide an unbounded scan behind a small LIMIT.
 _AUDIT = """
-SELECT CASE WHEN action IN ('thread_started','thread_message_sent') THEN action END,
+SELECT CASE WHEN action IN ('thread_started','thread_message_sent','thread_renamed') THEN action END,
        CASE WHEN length(CAST(agent AS BLOB)) <= 128 THEN agent END,
-       CASE WHEN action IN ('thread_started','thread_message_sent')
+       CASE WHEN action IN ('thread_started','thread_message_sent','thread_renamed')
                  AND length(CAST(payload AS BLOB)) <= 65536 THEN payload END
-FROM audit_log INDEXED BY idx_audit_log_task_id WHERE task_id=? LIMIT ?
+FROM audit_log INDEXED BY idx_audit_log_task_id WHERE task_id=? ORDER BY id LIMIT ?
 """
 _MESSAGES = """
 SELECT m.seq, substr(CAST(m.speaker AS BLOB),1,129),
@@ -108,7 +108,7 @@ def _read(db: Database, scope: Rights, cutoff: int | None) -> _Projection:
     deadline = monotonic() + 1
     parent = scope.parent
     sends: dict[int, str] = {}
-    started = False
+    audited_subject: str | None = None
     rows = []
     size = audit_bytes = 0
     # Reject nested transactions, including same-thread uncommitted state.
@@ -153,20 +153,30 @@ def _read(db: Database, scope: Rights, cutoff: int | None) -> _Projection:
                     data = json.loads(raw, object_pairs_hook=_unique)
                     require(type(data) is dict)
                     if action == "thread_started":
-                        require(not started and actor == data.get("composed_by") == "founder"
-                                and data["subject"].encode() == subject
+                        require(audited_subject is None and actor == data.get("composed_by") == "founder"
+                                and type(data["subject"]) is str and data["subject"].strip()
                                 and data["forwarded_from_id"] is None
                                 and data["composed_from_task_id"] is None
                                 and data.get("composed_from_dream_id") is None
                                 and type(data["initial_recipients"]) is list)
-                        started = True
+                        audited_subject = data["subject"]
+                    elif action == "thread_renamed":
+                        # Presentation changes leave the message cutoff alone.
+                        # Follow every committed transition, even a rename back.
+                        new = data["new_subject"]
+                        require(actor == "founder" and audited_subject is not None
+                                and data["old_subject"] == audited_subject
+                                and type(new) is str and new and new.strip() == new
+                                and new != audited_subject)
+                        audited_subject = new
                     else:
                         seq = data["seq"]
                         require(type(seq) is int and seq > 0)
                         if seq <= cutoff:
                             require(seq not in sends and data["kind"] == "message")
                             sends[seq] = actor
-            require(started and sends.get(1) == "founder")
+            require(audited_subject is not None and audited_subject.encode() == subject
+                    and sends.get(1) == "founder")
             with closing(c.execute(_MESSAGES, (ROW + 1, parent, cutoff, SCAN + 1))) as messages:
                 seen = 0
                 for message in messages:
