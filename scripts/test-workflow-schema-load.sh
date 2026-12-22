@@ -8005,6 +8005,14 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
         from runtime.workflows.sequential_run_validation import validate_selected_run_uncommitted
         with s6fixture(hold=False) as f:
             ids = f.ids = s6blaunch(f, 0)
+            if offset < 0:
+                from runtime.models import JobRecord
+                agent = f.db.get_task(ids.visit_task_id).assigned_agent
+                for ordinal in range(1, 34):
+                    f.db.insert_job(JobRecord(id=f'JOB-{ordinal:03}', task_id=ids.visit_task_id,
+                        agent_name=agent, title='Synthetic completed job', rationale='Private row only',
+                        script_text='exit 0', interpreter='bash', status='completed',
+                        created_at='2026-11-20T00:00:00+00:00'))
             start = time.time_ns() // 1000
             if manager:
                 s6land(f, 's6b-confirmation', dict(action='workflow_control', workflow=s4command(f, 'cancel')))
@@ -8013,6 +8021,21 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
             anchor = json.loads(s6bclock(f, ids, start)[1])['upper']
             def at(delta):
                 return dict(anchor, elapsed_us=anchor['elapsed_us']+delta, utc_us=anchor['utc_us']+delta)
+            if offset < 0:
+                for damage in ("DELETE FROM jobs", "UPDATE jobs SET agent_name='decoy'",
+                               "UPDATE jobs SET created_at='2026-11-21T00:00:00+00:00'"):
+                    with s5reopen(f) as conn:
+                        assert conn.execute(damage + " WHERE id='JOB-033'").rowcount == 1
+                        for read in (lambda: validate_selected_run_uncommitted(conn, org_slug='scratch',
+                                         run_id=ids.run_id, scope='cancel'),
+                                     lambda: read_sequential_history(conn, expected_org_slug='scratch')):
+                            try:
+                                read()
+                            except HistoryRefusal as exc:
+                                assert exc.code == 'cancellation_clock_conflict', exc.code
+                            else:
+                                raise AssertionError('H1 accepted changed job membership before proof: ' + damage)
+                print('PASS H1 original job 33 deletion and substitution refused before proof', manager, flush=True)
             pending = s4row(f, 'workflow_seq_runs', ids.run_id)
             s4closed(f, ids.visit_id, native_status='cancelled', terminal='cancelled', preserve_session=True)
             if offset < 0:

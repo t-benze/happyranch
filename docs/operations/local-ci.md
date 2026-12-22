@@ -6756,6 +6756,8 @@ carrier outcome and damaged expiry receipt. The restart sweep runs after the
 deadline with proof present at the fence. Later closure cases compare the
 last timely tick with equality and one tick late, interrupt notice publication
 and check both readers against a missing or altered confirmation.
+Before closure the same readers must reject removal of the 33rd job or
+changes to its principal or creation time for either cancellation writer.
 These exercise the writer directly
 and give no independent scheduling evidence. `targeted_source`
 also checks EXPLAIN on the actual current-result/SID statement: existing run

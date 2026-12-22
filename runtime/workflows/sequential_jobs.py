@@ -432,6 +432,30 @@ def no_launch_closure(conn: sqlite3.Connection, run: dict, visit: dict,
         closed_id=closed_id, closed_digest=_digest(closed))
 
 
+def job_membership(conn: sqlite3.Connection, visit: dict, budget: _ReadBudget) -> str:
+    """Pin immutable identities before Stop. Status and registration can still change."""
+    digest = hashlib.sha256()
+    count = 0
+    # Stream in task-index order without sorting or materializing job payloads.
+    # Rowid supplies order only and is never retained as an owner identity.
+    with closing(conn.execute(
+            "SELECT CASE WHEN typeof(id)='text' AND length(CAST(id AS BLOB)) BETWEEN 1 AND 512 THEN id END, "
+            "agent_name=?, CASE WHEN typeof(created_at)='text' AND length(CAST(created_at AS BLOB)) "
+            "BETWEEN 1 AND 128 THEN created_at END FROM jobs INDEXED BY jobs_task_id_idx "
+            "WHERE task_id=? ORDER BY rowid", (visit['principal'], visit['task_id']))) as rows:
+        while True:
+            budget.reserve(4096)
+            row = rows.fetchone()
+            if row is None:
+                break
+            budget.candidate()
+            jid, owner, created = row
+            _require(jid is not None and owner == 1 and created is not None, 'cancellation_clock_conflict')
+            digest.update(_bytes([jid, created]))
+            count += 1
+    return _digest([count, digest.hexdigest()])
+
+
 def drained_jobs(conn: sqlite3.Connection, visit: dict, budget: _ReadBudget, *, db: Any = None) -> str:
     """Digest the original terminal census. A live publisher also checks registration."""
     digest = hashlib.sha256()

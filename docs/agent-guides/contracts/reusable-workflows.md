@@ -828,6 +828,11 @@ observation supplies it.
 New deferred engine-2 fences carry a versioned `cancel_clock` link. A
 `sequential_cancel_intent` audit row on the step binds the event and
 original visit identity to one `sequential_cancel_clock` row for the batch.
+The link and intent pin the count and digest of that step's job IDs and
+creation times in task index order. Each job must still belong to the
+original principal. Replay checks membership even before closure, so losing a
+row cannot make the remaining jobs appear fully drained. Status, runner
+registration and journal clearance are checked separately at confirmation.
 The writer samples UTC and elapsed microseconds immediately before its last
 clock write and again on successful COMMIT, before unlocking or dispatch.
 On Linux the elapsed sample uses the boot clock with its boot identity when
