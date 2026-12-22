@@ -111,6 +111,8 @@ export function createTaskRunGroupingFixture(seed, org) {
       const old = details.find(d => d.run.run_number === 3);
       old.run.state = 'held';
       const visit = old.detail.visits[0];
+      old.run.active_visit_id = visit.id;
+      visit.selected = true;
       visit.state = 'held';
       tasks.get(visit.task_id).status = 'completed';
       old.detail.holds = [{ visit_id: visit.id, cause, next_owner: 'accountable_manager', action }];

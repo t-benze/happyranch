@@ -7285,11 +7285,15 @@ disconnected corruption, reverse ownership and pending callback damage.
 deadline expires and checks both fresh follow-ups. `--pr3=views_task_pages`
 targets 65 ordinary linked runs and `--pr3=views_dense` targets 32 escaped
 16 KiB requests. The page cases report serialized bytes, closing charge,
-projection work, replay count and selected key plans. They also damage the
-first unseen event, check the layout-specific refusal boundary, restore it
-and replay the same cursor. Run each with and
-without `--pr2-classic` in the same synthetic venue. Record writer exhaustion
-separately from a read refusal. An unreached width remains unverified.
+projection work, replay count and selected key plans. On pending storage they
+damage the first unseen event, check refusal on the next page, restore it
+and replay the emitted cursor. Repeat both cases with `--pr2-classic`.
+Before writer refusal, compare the old and new reads on clean prefixes
+through 14 ordinary or 2 dense starts. Check a constructed continuation
+after the first real key, damage that key and verify recovery. The next
+admission must exhaust retained traversal after allocation and roll back
+workflow rows while preserving the saved native decision. Report unreachable
+classic widths as unverified. Writer exhaustion proves no read limit.
 For other short focused runs select `--pr3=views_cursor`, `views_boundary`,
 `views_cost`, or `views_compatibility` individually. The boundary uses 33 real
 finished admissions, checks 32/33, cursor replay, fresh inserts and act-local damage.

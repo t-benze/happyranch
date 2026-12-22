@@ -116,9 +116,82 @@ def _charged(f, get, path: str, *, expire: bool = False, **kwargs) -> dict:
     return body
 
 
-def _task_pages(ns: dict, get, *, dense: bool) -> None:
-    from runtime.workflows._read_exhaustion import exhausted
+def _classic_writer_boundary(ns, f, count: int) -> None:
+    """The native result commits before the writer. Only workflow allocation rolls back."""
+    from runtime.workflows import sequential_start as start
+    from runtime.workflows._read_exhaustion import ReadExhaustion
+    from runtime.workflows.coding_authority_history import CodingAuthorityHistoryError, _Budget
 
+    def inventory():
+        return tuple(line for line in f.conn.iterdump() if line.startswith((
+            'INSERT INTO "workflow_seq_', 'INSERT INTO "workflow_task_ownership"',
+            'INSERT INTO "tasks"', 'INSERT INTO "task_results"')))
+
+    admit = start.admit_batch_uncommitted
+    validate = start.validate_selected_run_uncommitted
+    saved, allocated = [], []
+
+    def before(conn, db, **kwargs):
+        assert conn.in_transaction
+        saved.append(inventory())
+        assert any(row.startswith('INSERT INTO "workflow_seq_runs"') for row in saved[0])
+        return admit(conn, db, **kwargs)
+
+    def after(conn, **kwargs):
+        assert kwargs['scope'] == 'admission' and conn.in_transaction
+        allocated.append(conn.execute('SELECT source_result_id FROM workflow_seq_runs WHERE id=?',
+                                      (kwargs['run_id'],)).fetchone()[0])
+        return validate(conn, **kwargs)
+
+    tag = 'task-page-%03d' % count
+    with (patch.object(start, 'admit_batch_uncommitted', before),
+          patch.object(start, 'validate_selected_run_uncommitted', after)):
+        try:
+            _batch(ns, f, tag)
+        except CodingAuthorityHistoryError as exc:
+            cause = exc.__cause__
+            assert isinstance(cause, ReadExhaustion) and type(cause.allowance) is _Budget
+            assert str(exc) == cause.code == 'coding_authority_history_invalid'
+            assert (cause.dimension, cause.requested, cause.remaining) == ('work', 1, 0)
+            assert cause.allowance.traversal_limit == 32768 and cause.allowance.traversed == 32769
+        else:
+            raise AssertionError('classic writer boundary moved, recheck reachable widths')
+    assert not f.conn.in_transaction and saved == [inventory()], 'partial workflow allocation'
+    decision, = f.conn.execute('SELECT id,decision_json FROM task_results WHERE task_id=? AND session_id=?',
+                               (f.source.id, 'baseline-source-session-' + tag))
+    assert allocated == [decision[0]] and decision[1] == f.decision.decode()
+    print('PASS classic admission', count, 'work 32769/32768, allocation rolled back, native result saved', flush=True)
+
+
+def _classic_continuation(f, get, root, page, opened):
+    keys = [row['binding']['run_id'] for row in page['entries']]
+    assert len(keys) >= 2 and page['next_cursor'] is None
+    # This is a valid constructed cursor after a real key, never an emitted cursor.
+    params = dict(cursor=_token('task', task=f.source.id, after=keys[0]))
+    summaries, detail = root+'/summaries', root+'/runs/'+keys[-1]
+    following = _charged(f, get, summaries, params=params)
+    assert following == dict(page, entries=page['entries'][1:]), 'classic continuation repeated boundary'
+    old = get(f, root, params=params)
+    assert [row['id'] for row in old['runs']] == keys[1:] and old['next_cursor'] is None
+    # The excluded key remains part of the classic source proof, even for direct open.
+    event, digest = f.conn.execute('SELECT id,event_digest FROM workflow_seq_events WHERE run_id=? AND sequence=1',
+                                   (keys[0],)).fetchone()
+    damage = 'UPDATE workflow_seq_events SET event_digest=? WHERE id=?'
+    _damage(f.conn, 'workflow_seq_events', damage, ('0'*64, event))
+    try:
+        for path, query in ((summaries, {}), (summaries, params), (detail, {})):
+            assert get(f, path, params=query, expected=409)['detail']['code'] == 'history_unverified'
+    finally:
+        _damage(f.conn, 'workflow_seq_events', damage, (digest, event))
+    assert _charged(f, get, summaries) == page
+    assert _charged(f, get, summaries, params=params) == following
+    assert _charged(f, get, detail) == opened
+    print('PASS classic constructed continuation, excluded key damage and restoration', flush=True)
+
+
+def _task_pages(ns: dict, get, *, dense: bool) -> None:
+    classic = ns['pr2_classic']
+    prefix = 2 if dense else 14
     with ns['s5fixture'](admitted=False) as f:
         root = '/tasks/'+f.source.id+'/sequential-workflows'
         summaries = root+'/summaries'
@@ -133,6 +206,9 @@ def _task_pages(ns: dict, get, *, dense: bool) -> None:
             keys = sorted(row[0] for row in f.conn.execute(
                 'SELECT id FROM workflow_seq_runs WHERE source_task_id=?', (f.source.id,)))
             assert keys == sorted(expected)
+            if classic:
+                old = get(f, root)
+                assert [row['id'] for row in old['runs']] == keys and old['next_cursor'] is None
             found, widths, params = [], [], {}
             while True:
                 body = _charged(f, get, summaries, params=params)
@@ -177,19 +253,22 @@ def _task_pages(ns: dict, get, *, dense: bool) -> None:
                 opened = _charged(f, get, root+'/runs/'+keys[-1])
                 assert opened['binding'] == selected
                 assert opened['history'] == get(f, PATH+'/'+keys[-1])
+                if classic:
+                    assert opened['history']['run'] == old['runs'][-1]
+                    if len(keys) == prefix:
+                        _classic_continuation(f, get, root, body, opened)
 
         drain()
         for count in range(1, total+1):
-            try:
-                run = _batch(ns, f, 'task-page-%03d' % count)
-                _finish(ns, f)
-            except ValueError as exc:
-                if not exhausted(exc):
-                    raise
-                print('UNVERIFIED writer allowance', count, type(exc).__name__, flush=True)
-                raise
+            if classic and count == prefix + 1:
+                _classic_writer_boundary(ns, f, count)
+                print('UNVERIFIED classic widths', [n for n in (31, 32, 33, 65) if n <= total],
+                      'dense' if dense else 'ordinary', flush=True)
+                return
+            run = _batch(ns, f, 'task-page-%03d' % count)
+            _finish(ns, f)
             expected[run.run_id] = f.command['request']
-            if count in (1, 2, 31, 32, 33, 65):
+            if count in (1, 2, 31, 32, 33, 65) or (classic and count == prefix):
                 drain()
         print('PASS task pages', total, 'dense' if dense else 'ordinary', flush=True)
 
