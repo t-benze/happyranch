@@ -835,6 +835,9 @@ def _generic_control_replay(conn: sqlite3.Connection, *, org_slug: str, run: dic
     current['progress'] = 'executing' if first['session_id'] else 'queued'
     from runtime.workflows.sequential_replay_checkpoint import restore, suspend
     decision_ref = None
+    clock_digest = continuation.get('clock') if continuation is not None else None
+    budget.work(len(controls))
+    cancellations = {row['event_id'] for row in controls if row['action'] == 'cancel'}
     if continuation is not None:
         (current, seen_visits, seen_events, seen_controls, prior, selections,
          findings, revision_rows, closed_visits, decision_ref) = restore(
@@ -849,14 +852,16 @@ def _generic_control_replay(conn: sqlite3.Connection, *, org_slug: str, run: dic
             and body['operation_key'] == event['operation_key'] and body['prior_digest'] == prior
             and _bytes(body) == event['event_bytes'], 'generic_event_conflict')
         prior = event['event_digest']
-        if 'cancel_clock' in body:
+        deferred = event['kind'] == 'cancelled' or (
+            event['kind'] == 'control' and event['id'] in cancellations)
+        _require(deferred or 'cancel_clock' not in body, 'cancellation_clock_conflict')
+        if deferred:
             from runtime.workflows.sequential_cancel_clock import validate_clock
-            _require(event['kind'] == 'cancelled' or (event['kind'] == 'control' and
-                any(row['event_id'] == event['id'] and row['action'] == 'cancel' for row in controls)),
-                'cancellation_clock_conflict')
             active = next((v for v in seen_visits if v['id'] == current['active_visit_id']), None)
             _require(active is not None, 'cancellation_clock_conflict')
-            validate_clock(conn, current, active, event['id'], body, budget)
+            bracket = validate_clock(conn, current, active, event['id'], body, budget)
+            if checkpoint and bracket is not None:
+                clock_digest = hashlib.sha256(_bytes(bracket)).hexdigest()
         if event['sequence'] == 1:
             _require(body == dict(format='workflow-sequential-storage-event@2', kind='admitted', run_id=run['id'],
                 sequence=1, operation_key=start.operation_key, prior_digest='0' * 64,
@@ -1063,7 +1068,7 @@ def _generic_control_replay(conn: sqlite3.Connection, *, org_slug: str, run: dic
             current.update(cas=current['cas'] + 1, event_count=current['event_count'] + 1, last_event_id=event['id'])
         seen_events.append(event)
     saved = (suspend(current, seen_visits, seen_events, seen_controls, prior,
-                     revision_rows, closed_visits, decision_ref) if checkpoint else None)
+                     revision_rows, closed_visits, decision_ref, clock_digest) if checkpoint else None)
     if saved is not None:
         budget.reserve(24 * len(_bytes(saved)) + 512)
         budget.work(len(seen_visits) + len(seen_events) + len(seen_controls))

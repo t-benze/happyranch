@@ -832,8 +832,12 @@ The writer samples UTC and elapsed microseconds immediately before its last
 clock write and again on successful COMMIT, before unlocking or dispatch.
 On Linux the elapsed sample uses the boot clock with its boot identity when
 available. Without that identity, elapsed time cannot establish continuity
-across a restart. The writer fills the upper observation once by comparing
-the original lower record under the same database lock. A missing upper
+across a restart. Under the same database lock the writer compares the
+committed lower record and appends one `sequential_cancel_observed` row on
+the anchor step, binding the batch ID and lower digest. It never rewrites
+the committed lower. Replay checks the step's indexed intent even when an
+event lacks the link. A suspended audit pins the bracket digest and verifies
+the original fence and receipts again on resume. A missing upper
 observation leaves only the conservative lower bound. Replay cannot start a
 fresh interval. Neither sample proves shutdown or authorizes resource release.
 Immediate finishes and older events retain their original formats.

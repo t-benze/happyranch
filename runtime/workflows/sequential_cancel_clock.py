@@ -17,6 +17,7 @@ from uuid import UUID
 from runtime.workflows.sequential_history import _ReadBudget, _bytes, _decode, _require
 
 _CLOCK = 'sequential_cancel_clock'
+_OBSERVED = 'sequential_cancel_observed'
 _INTENT = 'sequential_cancel_intent'
 _CONFLICT = 'cancellation_clock_conflict'
 _boot: str | None = None
@@ -49,8 +50,9 @@ def _intent(run: dict, visit: dict, event: str, body: dict, batch: int, anchor: 
 
 
 def _insert(conn: sqlite3.Connection, visit: dict, action: str, payload: str) -> int:
-    return conn.execute('INSERT INTO main.audit_log(task_id,agent,action,payload,timestamp) VALUES (?,?,?,?,?)',
-        (visit['task_id'], visit['principal'], action, payload, datetime.now(timezone.utc).isoformat())).lastrowid
+    with closing(conn.execute('INSERT INTO main.audit_log(task_id,agent,action,payload,timestamp) VALUES (?,?,?,?,?)',
+            (visit['task_id'], visit['principal'], action, payload, datetime.now(timezone.utc).isoformat()))) as row:
+        return row.lastrowid
 
 
 @dataclass
@@ -69,79 +71,122 @@ class CancellationClock:
         intent = _insert(self.conn, visit, _INTENT, _bytes(value).decode())
         return dict(version=1, batch=self.batch, intent=intent)
 
-    def _write(self, prior: str, value: dict) -> str:
-        raw = _bytes(value).decode()
-        changed = self.conn.execute('UPDATE main.audit_log SET payload=? WHERE id=? AND action=? AND payload=?',
-            (raw, self.batch, _CLOCK, prior))
-        _require(changed.rowcount == 1, _CONFLICT)
-        return raw
-
-    def before_commit(self) -> tuple[str, dict] | None:
-        """Persist the lower bound as the writer's last transactional update."""
+    def before_commit(self) -> dict | None:
+        """Seal the private placeholder in the original writer's last update."""
         if self.batch is None:
             return None
-        value = dict(version=1, lower=_sample(_boot), upper=None)
-        return self._write('{}', value), value
+        value = dict(version=1, lower=_sample(_boot))
+        with closing(self.conn.execute(
+                "UPDATE main.audit_log SET payload=? WHERE id=? AND action=? AND payload='{}'",
+                (_bytes(value).decode(), self.batch, _CLOCK))) as changed:
+            _require(changed.rowcount == 1, _CONFLICT)
+        return value
 
-    def after_commit(self, bracket: tuple[str, dict] | None) -> None:
-        """Called only by the original writer, still under Database._lock."""
+    def after_commit(self, bracket: dict | None) -> None:
+        """Append once under the original DB lock. Never re-sample on recovery."""
         if bracket is None:
             return
-        prior, value = bracket
-        # Do not turn a lost second observation into a refused cancellation.
-        # No recovery code may retry this CAS with its own later timestamp.
         try:
-            value['upper'] = _sample(value['lower']['boot'])
-            self.conn.execute('BEGIN IMMEDIATE')
-            self._write(prior, value)
+            upper = _sample(bracket['lower']['boot'])
+            value = dict(version=1, batch=self.batch, lower=_digest(bracket), upper=upper)
+            self.conn.execute('BEGIN IMMEDIATE').close()
+            # Compare the exact committed lower. Never overwrite committed audit
+            # history, even when an earlier observation has an unknown outcome.
+            with closing(self.conn.execute(
+                    "INSERT INTO main.audit_log(task_id,agent,action,payload,timestamp) "
+                    "SELECT task_id,agent,?,?,? FROM main.audit_log AS original "
+                    "WHERE id=? AND action=? AND payload=? AND NOT EXISTS ("
+                    "SELECT 1 FROM main.audit_log AS prior INDEXED BY idx_audit_log_task_id "
+                    "WHERE prior.task_id=original.task_id AND prior.id>original.id AND prior.action=?)",
+                    (_OBSERVED, _bytes(value).decode(), datetime.now(timezone.utc).isoformat(),
+                     self.batch, _CLOCK, _bytes(bracket).decode(), _OBSERVED))) as appended:
+                _require(appended.rowcount == 1, _CONFLICT)
             self.conn.commit()
         except (sqlite3.Error, ValueError, OSError):
-            self.conn.rollback()
+            # The caller already committed the fence/result. A lost observation
+            # leaves the lower bound authoritative, never a new cancellation.
+            if self.conn.in_transaction:
+                self.conn.rollback()
 
 
-def _read(conn: sqlite3.Connection, key: int, action: str, budget: _ReadBudget) -> tuple:
-    # Qualify the same table as both writers. Withhold overlong or non-text
-    # values before Python materialization, including on damaged audit rows.
-    budget.reserve(8192)
+def _receipts(conn: sqlite3.Connection, task: str, budget: _ReadBudget) -> dict:
+    """One intent per step. Only a batch anchor also has a lower and optional upper."""
+    budget.reserve(1024)
+    records = {}
     with closing(conn.execute(
-        "SELECT task_id,agent,payload FROM main.audit_log WHERE id=? AND action=? "
-        "AND typeof(task_id)='text' AND length(CAST(task_id AS BLOB))<=1024 "
-        "AND typeof(agent)='text' AND length(CAST(agent AS BLOB))<=1024 "
-        "AND typeof(payload)='text' AND length(CAST(payload AS BLOB))<=1024", (key, action))) as cursor:
-        row = cursor.fetchone()
-    budget.candidate()
-    _require(row is not None, _CONFLICT)
-    task, principal, payload = row
-    return task, principal, payload.encode()
+            "SELECT id, action, "
+            "CASE WHEN typeof(agent)='text' AND length(CAST(agent AS BLOB))<=1024 THEN agent END, "
+            "CASE WHEN typeof(payload)='text' AND length(CAST(payload AS BLOB))<=1024 THEN payload END "
+            "FROM main.audit_log INDEXED BY idx_audit_log_task_id "
+            "WHERE task_id=? AND action IN (?,?,?) LIMIT 4",
+            (task, _INTENT, _CLOCK, _OBSERVED))) as cursor:
+        while True:
+            budget.reserve(8192)
+            row = cursor.fetchone()
+            if row is None:
+                break
+            budget.candidate()
+            key, action, agent, payload = row
+            _require(action not in records and agent is not None and payload is not None, _CONFLICT)
+            records[action] = (key, agent, payload.encode())
+    return records
+
+
+def _sample_valid(sample: object) -> bool:
+    return (type(sample) is dict and sample.keys() == {'utc_us', 'elapsed_us', 'boot'}
+        and all(type(sample[k]) is int and 0 <= sample[k] < 2**63 for k in ('utc_us', 'elapsed_us'))
+        and (sample['boot'] is None or (type(sample['boot']) is str and len(sample['boot']) == 32
+            and all(c in '0123456789abcdef' for c in sample['boot']))))
 
 
 def validate_clock(conn: sqlite3.Connection, run: dict, visit: dict, event: str,
-                   body: dict, budget: _ReadBudget) -> dict:
-    """Authenticate addressed records in the caller's existing replay budget."""
+                   body: dict, budget: _ReadBudget) -> dict | None:
+    """Check both directions, including apparently legacy deferred events."""
+    receipts = _receipts(conn, visit['task_id'], budget)
+    if 'cancel_clock' not in body:
+        _require(not receipts, _CONFLICT)
+        return None
     link = body['cancel_clock']
     _require(type(link) is dict and link.keys() == {'version', 'batch', 'intent'}
         and all(type(v) is int and 0 < v < 2**63 for v in link.values())
         and link['version'] == 1 and link['batch'] < link['intent'], _CONFLICT)
-    task, principal, raw = _read(conn, link['intent'], _INTENT, budget)
-    _require((task, principal) == (visit['task_id'], visit['principal']), _CONFLICT)
-    anchor, agent, clock = _read(conn, link['batch'], _CLOCK, budget)
+    budget.reserve(4096)
+    with closing(conn.execute(
+            "SELECT task_id FROM main.audit_log WHERE id=? AND action=? "
+            "AND typeof(task_id)='text' AND length(CAST(task_id AS BLOB))<=1024",
+            (link['batch'], _CLOCK))) as cursor:
+        row = cursor.fetchone()
+    budget.candidate()
+    _require(row is not None, _CONFLICT)
+    anchor = row[0]
+    batch = receipts
+    if anchor != visit['task_id']:
+        _require(receipts.keys() == {_INTENT}, _CONFLICT)
+        batch = _receipts(conn, anchor, budget)
+    _require(_CLOCK in batch and _INTENT in batch, _CONFLICT)
+    key, agent, clock = batch[_CLOCK]
+    # The anchor placeholder and first intent are consecutive AUTOINCREMENT
+    # inserts in one writer transaction, before any event or task mutation.
+    _require(key == link['batch'] and batch[_INTENT][:2] == (key + 1, agent), _CONFLICT)
     unsigned = {k: v for k, v in body.items() if k != 'cancel_clock'}
     budget.reserve(2 * len(_bytes(unsigned)))
-    _require(raw == _bytes(_intent(run, visit, event, unsigned, link['batch'], _digest([anchor, agent]))), _CONFLICT)
+    expected = _intent(run, visit, event, unsigned, key, _digest([anchor, agent]))
+    _require(receipts.get(_INTENT) == (link['intent'], visit['principal'], _bytes(expected)), _CONFLICT)
     if clock == b'{}':
-        # Only the original uncommitted batch can still be collecting members.
         from runtime.workflows.sequential_run_read_set import cancellation_clock
-        _require(cancellation_clock(conn).batch == link['batch'], _CONFLICT)
+        _require(cancellation_clock(conn).batch == key and _OBSERVED not in batch, _CONFLICT)
         return {}
     bracket = _decode(clock, budget)
-    _require(bracket.keys() == {'version', 'lower', 'upper'} and _bytes(bracket) == clock
-        and type(bracket['version']) is int and bracket['version'] == 1, _CONFLICT)
-    lower, upper = bracket['lower'], bracket['upper']
-    for sample in (lower,) if upper is None else (lower, upper):
-        _require(type(sample) is dict and sample.keys() == {'utc_us', 'elapsed_us', 'boot'}
-            and all(type(sample[k]) is int and 0 <= sample[k] < 2**63 for k in ('utc_us', 'elapsed_us'))
-            and (sample['boot'] is None or (type(sample['boot']) is str and len(sample['boot']) == 32
-                and all(c in '0123456789abcdef' for c in sample['boot']))), _CONFLICT)
-    _require(upper is None or (upper['boot'] == lower['boot']
-        and upper['elapsed_us'] >= lower['elapsed_us']), _CONFLICT)
-    return bracket
+    _require(type(bracket) is dict and bracket.keys() == {'version', 'lower'} and _bytes(bracket) == clock
+        and type(bracket['version']) is int and bracket['version'] == 1 and _sample_valid(bracket['lower']), _CONFLICT)
+    lower = bracket['lower']
+    upper = None
+    if _OBSERVED in batch:
+        observed, principal, raw = batch[_OBSERVED]
+        witness = _decode(raw, budget)
+        _require(type(witness) is dict and observed > link['intent'] and principal == agent, _CONFLICT)
+        upper = witness.get('upper')
+        _require(_sample_valid(upper) and upper['boot'] == lower['boot']
+            and upper['elapsed_us'] >= lower['elapsed_us']
+            and raw == _bytes(dict(version=1, batch=key, lower=_digest(bracket), upper=upper)), _CONFLICT)
+    return dict(bracket, upper=upper)

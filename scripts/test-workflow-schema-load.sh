@@ -7879,12 +7879,142 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
             step = conn.execute("SELECT task_id,payload FROM audit_log WHERE id=? AND action='sequential_cancel_intent'",
                 (link['intent'],)).fetchone()
             assert step[0] == ids.visit_task_id and json.loads(step[1])['event'] == event[0]
-            clock = conn.execute("SELECT payload FROM audit_log WHERE id=? AND action='sequential_cancel_clock'",
+            clock = conn.execute("SELECT task_id,agent,payload FROM audit_log WHERE id=? AND action='sequential_cancel_clock'",
                 (link['batch'],)).fetchone()
-            bracket = json.loads(clock[0])
+            bracket = json.loads(clock[2])
+            assert set(bracket) == {'version', 'lower'}, 'T1 lower audit rewritten after commit'
+            uppers = conn.execute("SELECT id,agent,payload FROM audit_log WHERE task_id=? AND action='sequential_cancel_observed'",
+                (clock[0],)).fetchall()
+            assert len(uppers) == 1 and uppers[0][0] > link['intent'] and uppers[0][1] == clock[1]
+            witness = json.loads(uppers[0][2])
+            assert witness == dict(version=1, batch=link['batch'], lower=hashlib.sha256(clock[2].encode()).hexdigest(),
+                                   upper=witness['upper'])
+            bracket['upper'] = witness['upper']
             assert before <= bracket['lower']['utc_us'] <= bracket['upper']['utc_us'] <= time.time_ns() // 1000
             assert bracket['lower']['elapsed_us'] <= bracket['upper']['elapsed_us']
-            return link['batch'], clock[0]
+            return link['batch'], s4bytes(bracket)
+
+    def s6bclock_damage(f, ids):
+        from runtime.workflows.sequential_refusals import HistoryRefusal
+        from runtime.workflows.sequential_run_validation import validate_selected_run_uncommitted
+        event = f.conn.execute('SELECT id,event_bytes FROM workflow_seq_events WHERE run_id=? ORDER BY sequence DESC LIMIT 1',
+            (ids.run_id,)).fetchone()
+        body = json.loads(event[1])
+        link = body.pop('cancel_clock')
+        upper = f.conn.execute("SELECT id,payload FROM audit_log WHERE action='sequential_cancel_observed' "
+            "AND task_id=(SELECT task_id FROM audit_log WHERE id=?)", (link['batch'],)).fetchone()
+        for fault in ('missing', 'duplicate', 'oversize', 'mismatch', 'stripped', 'lost_intent'):
+            with s5reopen(f) as conn:
+                if fault == 'missing':
+                    conn.execute('DELETE FROM audit_log WHERE id=?', (upper[0],))
+                elif fault == 'duplicate':
+                    conn.execute('INSERT INTO audit_log(task_id,agent,action,payload,timestamp) '
+                        'SELECT task_id,agent,action,payload,timestamp FROM audit_log WHERE id=?', (upper[0],))
+                elif fault == 'oversize':
+                    conn.execute('UPDATE audit_log SET payload=? WHERE id=?', ('x'*1025, upper[0]))
+                elif fault == 'mismatch':
+                    raw = s4bytes(dict(json.loads(upper[1]), batch=link['batch']+1))
+                    conn.execute('UPDATE audit_log SET payload=? WHERE id=?', (raw.decode(), upper[0]))
+                elif fault == 'stripped':
+                    guards = conn.execute("SELECT name,sql FROM sqlite_schema WHERE type='trigger' AND tbl_name='workflow_seq_events'").fetchall()
+                    for name, _ in guards:
+                        conn.execute('DROP TRIGGER "' + name + '"')
+                    raw = s4bytes(body)
+                    conn.execute('UPDATE workflow_seq_events SET event_bytes=?,event_digest=? WHERE id=?',
+                        (raw, hashlib.sha256(raw).hexdigest(), event[0]))
+                    for _, ddl in guards:
+                        conn.execute(ddl)
+                else:
+                    conn.execute('DELETE FROM audit_log WHERE id=?', (link['intent'],))
+                for read in (lambda: validate_selected_run_uncommitted(conn, org_slug='scratch', run_id=ids.run_id, scope='cancel'),
+                             lambda: read_sequential_history(conn, expected_org_slug='scratch')):
+                    try:
+                        read()
+                    except HistoryRefusal as exc:
+                        assert fault != 'missing' and exc.code == 'cancellation_clock_conflict', (fault, exc.code)
+                    else:
+                        assert fault == 'missing', 'H1 damaged clock accepted: ' + fault
+        print('PASS H1 selected/full lower-only, duplicate, oversize, mismatch, stripped marker, missing intent', flush=True)
+
+    def s6bclock_loss(manager):
+        from runtime.workflows import sequential_cancel_clock as clocks
+        for fault in ('busy', 'sample'):
+            with s6fixture(hold=False) as f, s5reopen(f) as other:
+                ids = f.ids = s6blaunch(f, 0)
+                original = clocks._sample
+                samples = []
+                def interfere(boot):
+                    samples.append(original(boot))
+                    assert f.db._lock._is_owned()
+                    if len(samples) == 2:
+                        assert not f.conn.in_transaction
+                        other.rollback()
+                        other.execute('BEGIN IMMEDIATE')
+                        lower = other.execute("SELECT payload FROM audit_log WHERE action='sequential_cancel_clock'").fetchone()
+                        assert json.loads(lower[0]) == dict(version=1, lower=samples[0])
+                        if fault == 'sample':
+                            other.rollback()
+                            raise OSError('lost observation')
+                    return samples[-1]
+                # Release the competing writer before any normal publication.
+                append = clocks.CancellationClock.after_commit
+                def release(clock, bracket):
+                    try:
+                        append(clock, bracket)
+                    finally:
+                        other.rollback()
+                f.conn.execute('PRAGMA busy_timeout=0')
+                with patch.object(clocks, '_sample', interfere), patch.object(clocks.CancellationClock, 'after_commit', release):
+                    if manager:
+                        s6land(f, 's6b-clock-loss', dict(action='workflow_control', workflow=s4command(f, 'cancel')))
+                    else:
+                        assert s6bcancel(f, ids.visit_task_id)['ok']
+                assert len(samples) == 2 and not f.conn.in_transaction
+                assert f.db.get_task(ids.visit_task_id).status == 'cancelled'
+                assert s4row(f, 'workflow_seq_runs', ids.run_id)['progress'] == 'cancelling'
+                if manager:
+                    assert f.db.admit_task_completion_callback(**f.s6_last_kwargs)
+                else:
+                    # A5 reissue on a stamped step retains the existing 409.
+                    from fastapi import HTTPException
+                    try:
+                        s6bcancel(f, ids.visit_task_id)
+                    except HTTPException as exc:
+                        assert exc.status_code == 409 and exc.detail['code'] == 'sequential_cancellation_reconciliation_required'
+                    else:
+                        raise AssertionError('A5 duplicate step cancellation accepted')
+                with s5reopen(f) as reopened:
+                    rows = reopened.execute("SELECT action,payload FROM audit_log WHERE action IN "
+                        "('sequential_cancel_clock','sequential_cancel_observed','sequential_cancel_intent') ORDER BY id").fetchall()
+                    assert [r[0] for r in rows] == ['sequential_cancel_clock', 'sequential_cancel_intent']
+                    assert json.loads(rows[0][1]) == dict(version=1, lower=samples[0])
+                    assert ids.run_id in read_sequential_history(reopened, expected_org_slug='scratch').run_ids
+                print('PASS T1 committed once, no replacement upper', manager, fault, flush=True)
+
+    def s6bclock_checkpoint(f, ids):
+        from runtime.workflows import sequential_logical_audit as audit
+        key = f.conn.execute('SELECT rowid FROM workflow_seq_runs WHERE id=?', (ids.run_id,)).fetchone()[0]
+        def page(position):
+            with s5reopen(f) as conn, patch.object(audit, 'PAGE_ROWS', 2):
+                conn.row_factory = None
+                conn.execute('PRAGMA query_only=ON')
+                return audit.check_page(conn, 'scratch', 'events', position)
+        _, saved, count = page(dict(after=key-1, high=key, marks=[]))
+        assert count == 2 and saved['marks'][0]['sequence'] == 2
+        assert page(saved)[2] == 1
+        row = f.conn.execute("SELECT id,payload FROM audit_log WHERE action='sequential_cancel_observed'").fetchone()
+        altered = json.loads(row[1])
+        altered['upper']['utc_us'] += 1
+        s6bdamage(f, 'audit_log', 'UPDATE audit_log SET payload=? WHERE id=?', (s4bytes(altered).decode(), row[0]))
+        try:
+            page(saved)
+        except audit.PageFailure as exc:
+            assert exc.reason == 'logical_page_invalid', exc.reason
+        else:
+            raise AssertionError('H1 audit resumed with changed cancellation witness')
+        s6bdamage(f, 'audit_log', 'UPDATE audit_log SET payload=? WHERE id=?', (row[1], row[0]))
+        assert page(saved)[2] == 1
+        print('PASS H1 checkpoint rereads original bracket across snapshots', flush=True)
 
     def s6bdamage(f, table, sql, args):
         # Corruption stays in synthetic storage. Restore canonical guards before
@@ -7949,6 +8079,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 batch = s6bclock(f, launched, before_clock)
                 assert batch == s6bclock(f, f.batch_ids[2], before_clock)
                 assert json.loads(batch[1]) == dict(version=1, lower=observations[0][3], upper=observations[1][3])
+                s6bclock_damage(f, launched)
                 assert len(holds) == 1
                 print('TARGETED_WRITER_HOLD ' + json.dumps(dict(runs=3, seconds=holds[0],
                     protocol='fresh private SQLite fixture; warm process/authority; uncontended; writer entry through COMMIT')), flush=True)
@@ -7976,7 +8107,10 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 before = s5snap(f)
                 asyncio.run(settle_closed_visits(f.org, f.queue))
                 assert s5snap(f) == before
+                s6bclock_checkpoint(f, launched)
                 print('PASS targeted restart three admitted runs: proved/pristine finish, prepared unknown retained, duplicate sweep unchanged', flush=True)
+            for manager in (False, True):
+                s6bclock_loss(manager)
         elif case == 'targeted_member':
             from runtime.workflows.sequential_cancel_owners import capture_member_cancel
             with s6fixture(hold=False) as f:
@@ -8840,6 +8974,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 bridge.publish_result(result['id'], f.source.id)
                 assert stops == ['original-stop'] and s5snap(f) == before, case + ': exact replay issued another Stop'
                 assert s6bclock(f, ids, before_clock) == committed_clock
+                s6bclock_damage(f, ids)
                 assert f.conn.execute('SELECT receipt_bytes FROM workflow_seq_controls WHERE run_id=?', (ids.run_id,)).fetchone()[0] == control
             for prepared in (False, True):
                 with s6fixture(hold=False) as f:
