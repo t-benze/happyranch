@@ -9,11 +9,13 @@ import logging
 import sqlite3
 from concurrent.futures import Future
 from dataclasses import dataclass, field
+from functools import partial
 from typing import Any
 
 from runtime.infrastructure.task_pause_controls import decode_journal
 from runtime.workflows.coding_authority_history import _Budget
 from runtime.workflows.sequential_cancel import _check
+from runtime.workflows.sequential_cancel_clock import InitialStop
 from runtime.workflows.sequential_engine import SequentialRefusal, _engine_rows
 from runtime.workflows.sequential_history import _ReadBudget, _sql_budget
 
@@ -78,6 +80,7 @@ def capture_member_cancel(org: Any, conn: sqlite3.Connection, run_id: str, captu
             controls, pending = active_controls(owners, history, tasks,
                 run['carrier_task_id'], targeted=False)
         # Capture owns uncertainty; a known live original awaits observation.
+        owners.plan_stops(conn, controls, history, budget)
         owners.attach(_RootWorktreeTransitions(), captures)
         budget.check()
         return dict(controls=controls, owners=owners, native_pending=pending)
@@ -100,6 +103,39 @@ class CancelOwners:
     job_drain_future: Any = None
     pending_stops: int = 0
     dispatched: bool = False
+    stops: dict[str, InitialStop] = field(default_factory=dict)
+
+    def plan_stops(self, conn: sqlite3.Connection, controls: list, history: Any, budget: _ReadBudget) -> None:
+        """Only deferred engine-2 fences consume these transaction-local plans."""
+        if not controls:
+            return
+        from runtime.workflows.sequential_run_read_set import cancellation_clock
+        clock = cancellation_clock(conn)
+        budget.reserve(128 * len(history.owners))
+        visits = set()
+        for key, kind, _, _ in history.owners:
+            budget.step()
+            if kind == 'seq_visit':
+                visits.add(key)
+        bound = {}
+        for identity, (kind, inv) in self.originals.items():
+            budget.step()
+            if kind == 'seq_visit' and getattr(inv, 'cancel_control', None) is not None:
+                budget.reserve(512)
+                bound[inv.task.id, inv.agent, id(inv.cancel_control)] = (identity, inv.session_id)
+        for key, principal, control in controls:
+            budget.step()
+            if key in visits:
+                budget.reserve(1024)
+                _check(key not in clock.stops)
+                original = bound.get((key, principal, id(control)))
+                if original is None:
+                    tracker = self.org.sessions
+                    sid = tracker.get_active(key, principal)
+                    if tracker.get_cancel_control(key, principal) is not control:
+                        sid = None
+                    original = (None, sid)
+                clock.stops[key] = self.stops[key] = InitialStop(key, principal, control, *original)
 
     @classmethod
     def capture(cls, org: Any, conn: sqlite3.Connection, tasks: dict, history: Any,
@@ -295,6 +331,10 @@ class CancelOwners:
 
         with self.org.db._lock:
             _check(self.committed and not self.sealed and not self.dispatched)
+            for key, principal, control in controls:
+                stop = self.stops.get(key)
+                if stop is not None:
+                    _check(stop.principal == principal and stop.control is control)
             self.dispatched = True
             self.pending_stops = len(controls)
         # Latch every wired token before a saturated pool can delay delivery
@@ -304,9 +344,10 @@ class CancelOwners:
             if isinstance(token, CancellationToken) and control == token.cancel:
                 token.signal()
         futures = []
-        for _, _, control in controls:
+        for key, _, control in controls:
             try:
-                future = self.org._workflow_stops.submit(self._stop, control)
+                stop = self.stops.get(key)
+                future = self.org._workflow_stops.submit(partial(self._stop, stop), control)
             except Exception as exc:
                 logging.getLogger(__name__).warning('workflow_stop_unavailable reason=%s', type(exc).__name__)
                 self._stop_returned(False)
@@ -317,7 +358,7 @@ class CancelOwners:
         start_job_drain(self)
         return futures
 
-    def _stop(self, control: Any) -> bool:
+    def _stop(self, stop: InitialStop | None, control: Any) -> bool:
         delivered = False
         try:
             control()
@@ -325,7 +366,16 @@ class CancelOwners:
         except Exception as exc:
             logging.getLogger(__name__).warning('workflow_stop_uncertain reason=%s', type(exc).__name__)
         finally:
-            self._stop_returned(delivered)
+            try:
+                if stop is not None and stop.receipt is not None:
+                    stop.returned(self.org.workflow_sequential_dispatch, delivered)
+            except Exception as exc:
+                # Lost receipt leaves a spent take with unknown retirement.
+                logging.getLogger(__name__).warning('workflow_stop_return_unavailable reason=%s', type(exc).__name__)
+                with self.org.db._lock:
+                    self.unknown = True
+            finally:
+                self._stop_returned(delivered)
         return delivered
 
     def _stop_returned(self, delivered: bool) -> None:

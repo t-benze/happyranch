@@ -7898,7 +7898,14 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
         from runtime.daemon.org_state import _OrgBusyError
         entered, release, returned = Event(), Event(), Event()
         attempts, stalled, lock = [], [], Lock()
+        observed = {}
+        def records(conn, key):
+            return [tuple(row) for row in conn.execute(
+                "SELECT id,agent,action,payload FROM audit_log WHERE task_id=? AND action IN "
+                "('sequential_cancel_stop_taken','sequential_cancel_stop_returned') ORDER BY id", (key,))]
         def stop(key):
+            with s5reopen(f) as other:
+                observed[key] = records(other, key)
             with lock:
                 attempts.append(key)
                 first = len(attempts) == 1
@@ -7907,10 +7914,20 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 if not release.wait(3):
                     stalled.append(path)
                 returned.set()
+                if path == 'prepared':
+                    raise OSError('synthetic delivery failure')
             else:
                 release.set()
         selected = {}
         for index in range(2 if path == 'founder' else 1):
+            if path == 'prepared':
+                task = f.db.get_task(f.ids.visit_task_id)
+                invocation = TaskInvocation(f.org.orchestrator, task, task.assigned_agent,
+                    's6b-prepared-stop', owner='sequential', workflow_dispatcher=f.dispatcher)
+                invocation.prepare()
+                invocation.cancel_control = lambda: stop(task.id)
+                selected[task.id] = task.assigned_agent
+                continue
             ids = s6blaunch(f, index)
             visit = s4row(f, 'workflow_seq_visits', ids.visit_id)
             key, principal, sid = visit['task_id'], visit['principal'], visit['session_id']
@@ -7966,6 +7983,41 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 assert returned.wait(5)
         asyncio.run(f.org._workflow_stops.drain())
         assert sorted(attempts) == sorted(selected)
+        from runtime.workflows.sequential_refusals import HistoryRefusal
+        from runtime.workflows.sequential_run_validation import validate_selected_run_uncommitted
+        for key, principal in selected.items():
+            before = observed[key]
+            assert len(before) == 1 and before[0][1:3] == (principal, 'sequential_cancel_stop_taken'), (
+                'C1 no unique committed take at original Stop', path, key, before)
+            with s5reopen(f) as other:
+                after = records(other, key)
+                assert len(after) == 2 and after[:1] == before and after[1][1:3] == (
+                    principal, 'sequential_cancel_stop_returned'), ('C1 missing original return', path)
+                take, end = (json.loads(row[3]) for row in after)
+                assert end['take'] == before[0][0]
+                assert end['result'] == ('exception' if path == 'prepared' else 'returned')
+                run_id = next(ids.run_id for ids in f.batch_ids if ids.visit_task_id == key)
+                event = other.execute('SELECT event_bytes FROM workflow_seq_events WHERE run_id=? '
+                    'ORDER BY sequence DESC LIMIT 1', (run_id,)).fetchone()
+                link = json.loads(event[0])['cancel_clock']
+                assert link['stop'] == before[0][0] and take['intent'] == link['intent']
+                if path == 'prepared':
+                    expected = hashlib.sha256(s4bytes([invocation.identity, invocation.session_id])).hexdigest()
+                    assert take.get('invocation') == expected == link['invocation'], 'C1 prepared Stop lost original identity'
+                    assert f.db.get_task(key).current_session_id is None
+                def replay():
+                    validate_selected_run_uncommitted(other, org_slug='scratch', run_id=run_id, scope='cancel')
+                replay()
+                read_sequential_history(other, expected_org_slug='scratch')
+                other.execute('DELETE FROM audit_log WHERE id=?', (before[0][0],))
+                for read in (replay, lambda: read_sequential_history(other, expected_org_slug='scratch')):
+                    try:
+                        read()
+                    except HistoryRefusal as exc:
+                        assert exc.code == 'cancellation_clock_conflict', exc.code
+                    else:
+                        raise AssertionError('C1 missing original Stop take accepted')
+        print('PASS C1 committed initial take, original return and replay', path, flush=True)
         print('PASS L1 original Stop and independent publication', path, flush=True)
 
     def s6bcancel(f, target=None):
@@ -9807,7 +9859,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                                 assert current == prior, ('selection changed unstamped task', aliases.get(key))
             print('PASS S6b ' + case + ' literal route answer/stamps/fences/controls and rollback', flush=True)
         elif case == 'cancel_source_all_runs':
-            for origin in ('founder', 'manager', 'consumer'):
+            for origin in ('prepared', 'founder', 'manager', 'consumer'):
                 with s6fixture(hold=False) as f:
                     s6bstop(f, origin)
             with s6fixture() as f:
@@ -10022,6 +10074,12 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                     return result, committed_clock
                 result, committed_clock = asyncio.run(consumer_before_callback_exit())
                 assert delivered.wait(3), 'L1 consumer miss stranded Stop'
+                # The worker now commits a separate return audit after the
+                # control fires. Join before the fixture reuses its connection.
+                with f.org._workflow_stops._lock:
+                    pending = tuple(f.org._workflow_stops._pending)
+                for future in pending:
+                    assert future.result(timeout=3)
                 control = f.conn.execute('SELECT receipt_bytes FROM workflow_seq_controls WHERE run_id=?', (ids.run_id,)).fetchone()[0]
                 assert stops == ['original-stop'], 'S6b R2 F2: early result consumer stranded the original Stop'
                 assert not bridge._cancel_publications, case + ': stranded cancellation handoff'

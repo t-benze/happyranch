@@ -6,7 +6,7 @@ Neither clock observation is native shutdown evidence.
 from __future__ import annotations
 
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import hashlib
 from pathlib import Path
@@ -15,12 +15,14 @@ import time
 from typing import Any
 from uuid import UUID
 
-from runtime.workflows.sequential_history import _ReadBudget, _bytes, _decode, _require
+from runtime.workflows.sequential_history import _ReadBudget, _bytes, _decode, _require, _sql_budget
 
 _CLOCK = 'sequential_cancel_clock'
 _OBSERVED = 'sequential_cancel_observed'
 _CONFIRMED = 'sequential_cancel_confirmed'
 _INTENT = 'sequential_cancel_intent'
+_TAKEN = 'sequential_cancel_stop_taken'
+_RETURNED = 'sequential_cancel_stop_returned'
 _CONFLICT = 'cancellation_clock_conflict'
 _boot: str | None = None
 
@@ -96,10 +98,47 @@ def _positive_digest(conn: sqlite3.Connection, run: dict, visit: dict, budget: _
 
 
 @dataclass
+class InitialStop:
+    """One original opaque control. Only the linked audit facts survive a crash."""
+    task_id: str
+    principal: str
+    control: Any = field(repr=False)
+    identity: str | None
+    session: str | None = field(repr=False)
+    receipt: tuple[int, str, bytes] | None = None
+
+    def take(self, conn: sqlite3.Connection, visit: dict, link: dict, target: str) -> None:
+        _require(self.receipt is None and self.task_id == visit['task_id']
+            and self.principal == visit['principal'] and bool(self.session)
+            and (self.session == visit['session_id'] or (self.identity is not None and visit['session_id'] is None)), _CONFLICT)
+        value = dict(version=1, intent=link['intent'], target=target)
+        if self.identity is not None:
+            link['invocation'] = value['invocation'] = _digest([self.identity, self.session])
+        raw = _bytes(value)
+        ordinal = _insert(conn, visit, _TAKEN, raw.decode())
+        self.receipt = (ordinal, self.principal, raw)
+        link['stop'] = ordinal
+
+    def returned(self, dispatcher: Any, delivered: bool) -> None:
+        """Record call retirement only. Even a normal return cannot prove teardown."""
+        with dispatcher._writer() as conn:
+            budget = _ReadBudget()
+            with _sql_budget(conn, budget):
+                records = _receipts(conn, self.task_id, budget)
+                _require(self.receipt is not None and records.get(_TAKEN) == self.receipt
+                    and _RETURNED not in records, _CONFLICT)
+                budget.reserve(4096)
+                value = dict(version=1, take=self.receipt[0], observed=_sample(_boot),
+                             result='returned' if delivered else 'exception')
+                _insert(conn, dict(task_id=self.task_id, principal=self.principal), _RETURNED, _bytes(value).decode())
+
+
+@dataclass
 class CancellationClock:
     conn: sqlite3.Connection
     batch: int | None = None
     anchor: str | None = None
+    stops: dict[str, InitialStop] = field(default_factory=dict)
 
     def link(self, db: object, run: dict, visit: dict, event: str, body: dict, budget: _ReadBudget) -> dict:
         _require(self.conn.in_transaction, _CONFLICT)
@@ -119,6 +158,10 @@ class CancellationClock:
         if complete is not None:
             link['proof'] = value['proof'] = complete
         link['intent'] = _insert(self.conn, visit, _INTENT, _bytes(value).decode())
+        stop = self.stops.get(visit['task_id'])
+        if stop is not None:
+            budget.reserve(8192)
+            stop.take(self.conn, visit, link, _digest(value))
         return link
 
     def before_commit(self) -> dict | None:
@@ -168,8 +211,8 @@ def _receipts(conn: sqlite3.Connection, task: str, budget: _ReadBudget) -> dict:
             "CASE WHEN typeof(agent)='text' AND length(CAST(agent AS BLOB))<=1024 THEN agent END, "
             "CASE WHEN typeof(payload)='text' AND length(CAST(payload AS BLOB))<=1024 THEN payload END "
             "FROM main.audit_log INDEXED BY idx_audit_log_task_id "
-            "WHERE task_id=? AND action IN (?,?,?,?) LIMIT 5",
-            (task, _INTENT, _CLOCK, _OBSERVED, _CONFIRMED))) as cursor:
+            "WHERE task_id=? AND action IN (?,?,?,?,?,?) LIMIT 7",
+            (task, _INTENT, _CLOCK, _OBSERVED, _CONFIRMED, _TAKEN, _RETURNED))) as cursor:
         while True:
             budget.reserve(8192)
             row = cursor.fetchone()
@@ -197,8 +240,8 @@ def validate_clock(conn: sqlite3.Connection, run: dict, visit: dict, event: str,
         _require(not receipts, _CONFLICT)
         return None
     link = body['cancel_clock']
-    _require(type(link) is dict and link.keys() - {'proof', 'host'} == {'version', 'batch', 'intent', 'jobs'}
-        and all(type(v) is int and 0 < v < 2**63 for k, v in link.items() if k not in ('proof', 'jobs', 'host'))
+    _require(type(link) is dict and link.keys() - {'proof', 'host', 'stop', 'invocation'} == {'version', 'batch', 'intent', 'jobs'}
+        and all(type(v) is int and 0 < v < 2**63 for k, v in link.items() if k not in ('proof', 'jobs', 'host', 'invocation'))
         and link['version'] == 1 and link['batch'] < link['intent'], _CONFLICT)
     budget.reserve(4096)
     with closing(conn.execute(
@@ -211,7 +254,7 @@ def validate_clock(conn: sqlite3.Connection, run: dict, visit: dict, event: str,
     anchor = row[0]
     batch = receipts
     if anchor != visit['task_id']:
-        _require(receipts.keys() - {_CONFIRMED} == {_INTENT}, _CONFLICT)
+        _require(receipts.keys() - {_CONFIRMED, _TAKEN, _RETURNED} == {_INTENT}, _CONFLICT)
         batch = _receipts(conn, anchor, budget)
     _require(_CLOCK in batch and _INTENT in batch, _CONFLICT)
     key, agent, clock = batch[_CLOCK]
@@ -233,6 +276,26 @@ def validate_clock(conn: sqlite3.Connection, run: dict, visit: dict, event: str,
         _require(type(link['proof']) is str and len(link['proof']) == 64 and _CONFIRMED not in receipts, _CONFLICT)
         expected['proof'] = link['proof']
     _require(receipts.get(_INTENT) == (link['intent'], visit['principal'], _bytes(expected)), _CONFLICT)
+    if 'stop' in link:
+        take = link['stop']
+        budget.reserve(8192)
+        target = dict(version=1, intent=link['intent'], target=_digest(expected))
+        if 'invocation' in link:
+            identity = link['invocation']
+            _require(type(identity) is str and len(identity) == 64
+                and all(c in '0123456789abcdef' for c in identity), _CONFLICT)
+            target['invocation'] = identity
+        else:
+            _require(bool(visit['session_id']), _CONFLICT)
+        _require(take == link['intent'] + 1 and receipts.get(_TAKEN) == (take, visit['principal'], _bytes(target)), _CONFLICT)
+        if _RETURNED in receipts:
+            ordinal, principal, raw = receipts[_RETURNED]
+            end = _decode(raw, budget)
+            _require(ordinal > take and principal == visit['principal'] and type(end) is dict
+                and _sample_valid(end.get('observed')) and end.get('result') in ('returned', 'exception')
+                and raw == _bytes(dict(version=1, take=take, observed=end['observed'], result=end['result'])), _CONFLICT)
+    else:
+        _require('invocation' not in link and _TAKEN not in receipts and _RETURNED not in receipts, _CONFLICT)
     if clock == b'{}':
         from runtime.workflows.sequential_run_read_set import cancellation_clock
         _require(cancellation_clock(conn).batch == key and _OBSERVED not in batch, _CONFLICT)
@@ -302,7 +365,6 @@ def _witness(event: str, link: dict, bracket: dict, observed: dict, proof: str) 
 def observe_confirmation(dispatcher: Any, run_id: str, *, settlement: bool = False) -> None:
     """Commit a timely observation separately from finish, after original proof COMMIT."""
     from runtime.workflows.sequential_engine import _engine_rows
-    from runtime.workflows.sequential_history import _sql_budget
     prepare_clock()
     writer = dispatcher._writer()
     if settlement:

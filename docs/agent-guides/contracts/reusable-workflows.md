@@ -834,6 +834,23 @@ creation times in task index order. Each job must still belong to the
 original principal. Replay checks membership even before closure, so losing a
 row cannot make the remaining jobs appear fully drained. Status, runner
 registration and journal clearance are checked separately at confirmation.
+
+When a deferred visit has an original Stop control, the fence also spends
+the initial delivery in the same transaction. The event links one
+`sequential_cancel_stop_taken` audit on the step to the original intent.
+A tracker control must match the bound session. An original invocation
+can own a prepared control before binding. Its invocation and session
+digest then pins that owner without assigning a session to the step.
+Rollback discards the take. A committed take survives a lost handoff and
+cannot be replayed as a second initial Stop.
+
+After the call ends, the worker records a separate
+`sequential_cancel_stop_returned` audit against that take. It distinguishes
+a normal return from a delivery exception. Neither proves termination or
+a definitive backend failure. A missing return leaves retirement unknown.
+The worker retains the attachment through the audit attempt. Replay
+checks both links and refuses duplicate or mismatched records.
+
 The writer samples UTC and elapsed microseconds immediately before its last
 clock write and again on successful COMMIT, before unlocking or dispatch.
 On Linux the elapsed sample uses the boot clock with its boot identity when

@@ -6653,7 +6653,12 @@ and 3.12. Run, for example,
 `WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --s6b=cancel_source_all_runs`.
 The same selector checks concurrent Founder Stop delivery and both manager
 publishers with a blocked synthetic control. `--s6b=source_failed` checks
-terminal-source rediscovery under that stall. `--s6b=targeted_restart`
+terminal-source rediscovery under that stall. Both selectors read the
+committed initial take from inside the original control, check the separate
+return after the worker exits and remove the take in a private transaction
+to check full and selected replay refusal. The manager cases include an
+unbound prepared invocation whose control raises a delivery exception.
+`--s6b=targeted_restart`
 holds Stop across scheduled expiry and queue publication, including a
 disconnected Founder caller. It also expires a cancelled visit before
 terminal proof and between terminal and outer proof, checks rejection of a

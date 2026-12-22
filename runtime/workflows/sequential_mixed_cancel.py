@@ -171,6 +171,7 @@ def _cancel_targeted(org: Any, conn: sqlite3.Connection, selection: Any, *, task
         owners = CancelOwners.capture(org, conn, selected, history, budget, saved=None,
             retained_cancelled=any(run['terminal_outcome'] == 'cancelled' or run['progress'] == 'cancelling'
                 for run in runs.values()), targeted=True)
+        owners.plan_stops(conn, controls, history, budget)
         _unchanged(conn, history, budget)
     # There is no enclosing task-walk progress hook or deadline here. A later
     # fence cannot spend the allowance of an earlier or a subsequent fence.
@@ -332,6 +333,7 @@ def _cancel_captured(org: Any, task_id: str, *, cascade: bool, actor: str, ratio
                         from runtime.workflows.sequential_cancel_owners import CancelOwners
                         owners = CancelOwners.capture(org, conn, selected, history, budget, saved=saved,
                             retained_cancelled=retained_cancelled)
+                        owners.plan_stops(conn, controls, history, budget)
                         _unchanged(conn, history, budget)
                 lookup.close()  # Reset read-only composition before any mutation.
                 for run, compiled, key, native_pending in fresh:
