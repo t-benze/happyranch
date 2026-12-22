@@ -1,5 +1,13 @@
 # Threads, routing and naming contracts
 
+## Sub-threads private history (THR-447)
+
+[The S1 read contract](../../specs/2026-12-22-subthreads.md) covers only an
+in-process projection and child input. Opening setup fixes the parent cutoff.
+Ordinary sends and parent session resume continue unchanged. Neither an
+invitation nor a page cursor grants parent access. No route, executor, skill
+or product exposure exists for these private readers.
+
 ## Private-file message publication (P5-A)
 
 The four JSON compose, compose-as-agent, reply and send bodies accept the closed

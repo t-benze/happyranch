@@ -7646,3 +7646,16 @@ engineering management. Never infer absence from an inspect error, remove
 dependent storage on uncertainty, extend expiry or assume tmpfs survival.
 No temporary host scripts are generated. Missing receipts or a partial upload
 leave qualification incomplete.
+
+## Private Sub-threads history and input
+
+From a guarded checkout after `uv sync --frozen`, use a fresh task-private
+temporary directory and the frozen interpreter. No daemon lifespan, listener,
+provider, browser or integration suite runs here.
+
+```sh
+env -i HOME="$TMPDIR" TMPDIR="$TMPDIR" PATH="$PWD/.venv/bin:/usr/bin:/bin" .venv/bin/python -B -m pytest scripts/test_subthread_input.py -q --tb=short -p no:cacheprovider
+```
+
+This exercises the [private read contract](../specs/2026-12-22-subthreads.md)
+including a real ordinary parent queue and decline with synthetic provider I/O.
