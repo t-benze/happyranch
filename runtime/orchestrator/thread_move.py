@@ -498,7 +498,23 @@ class ThreadPreparation:
             except Exception:
                 logger.exception("Thread cleanup attribution persistence failed; retaining unknown owner")
 
-    def save_session(self, *, agent_session_id: str | None, last_resumed_seq: int) -> bool:
+    async def wait_for_selection(self) -> None:
+        """Keep the pair owner until concurrent selection writes settle.
+
+        A replacement writer may win before wakeup. A signalled entry still
+        present means uncertain settlement, so let the locked mutation refuse.
+        """
+        while True:
+            with self.admission.db._lock:
+                settled = self.admission.selection_changes.get(self.inv.agent_name)
+                if self.selection_stale or settled is None or settled.is_set():
+                    return
+            await settled.wait()
+
+    def save_session(
+        self, *, agent_session_id: str | None, last_resumed_seq: int,
+        expected_session_id: str | None = None,
+    ) -> bool:
         # Abort A/S and session saves/clears arbitrate on the SAME DB RLock.
         with self.admission.db._lock:
             inv = self.admission.db.get_invocation_any_status(self.inv.invocation_token)
@@ -509,6 +525,13 @@ class ThreadPreparation:
                     or inv.status not in {ThreadInvocationStatus.PENDING,
                         ThreadInvocationStatus.CONSUMED, ThreadInvocationStatus.DECLINED}):
                 return False
+            if agent_session_id is None:
+                # Only a still-pending nudge can clear the exact pair read by
+                # this runner. A callback or a new pointer may have won the wait.
+                if (inv.status is not ThreadInvocationStatus.PENDING or not expected_session_id
+                        or self.admission.db.get_thread_session(self.inv.thread_id, self.inv.agent_name)
+                        != (expected_session_id, last_resumed_seq)):
+                    return False
             self.admission.db.update_thread_session(self.inv.thread_id, self.inv.agent_name,
                 agent_session_id=agent_session_id, last_resumed_seq=last_resumed_seq)
             return True
@@ -624,7 +647,7 @@ class ThreadMoveAdmission:
         self.move, self.db = move, move.store.db
         self.store = ThreadAdmissionStore(self.db, move.store.org_slug)
         self.live: dict[int, ThreadPreparation] = {}
-        self.selection_changes: set[str] = set()
+        self.selection_changes: dict[str, asyncio.Event] = {}
         self.controls: dict[int, _ThreadAbortControl] = {}
         self.captured: dict[str, frozenset[tuple[int, str, str]]] = {}
         self.cleanup_runtime: str | None = None
@@ -1280,9 +1303,12 @@ class ThreadMoveAdmission:
         inv = self.db.get_invocation_any_status(owner.inv.invocation_token)
         state = self.store.read_uncommitted(owner.inv)
         if (owner.admission is not self or self.live.get(owner.inv.id) is not owner
+                or self.controls.get(owner.inv.id) is not owner.abort_control
+                or owner.abort_control.token.cancelled
                 or not owner.owner_live or not owner.claimed or owner.attempt_open
+                or inv is None or inv.status is not ThreadInvocationStatus.PENDING
                 or (owner.inv.thread_id, owner.identity.agent_id) != (thread_id, agent_id)
-                or inv is None or (inv.id, inv.thread_id, inv.agent_name, inv.session_id) !=
+                or (inv.id, inv.thread_id, inv.agent_name, inv.session_id) !=
                 (owner.inv.id, thread_id, agent_id, owner.session_id)
                 or state != owner.state or state is None or state.phase != "initial"
                 or not state.attempts or state.attempts[-1].phase != "initial"

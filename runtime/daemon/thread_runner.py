@@ -1802,7 +1802,7 @@ async def _run_invocation_owned(
 
         audit = AuditLogger(org_state.db)
 
-        def _settle_failure(
+        async def _settle_failure(
             result: ExecutorResult | None, *, status: ThreadInvocationStatus,
             reason: str, category: str | None = None,
         ) -> None:
@@ -1810,7 +1810,10 @@ async def _run_invocation_owned(
                 # The fresh nudge also failed its callback contract. Clear the
                 # stored pointer through the same abort/owner-guarded writer;
                 # neither unacknowledged attempt advances the resume frontier.
-                move_owner.save_session(agent_session_id=None, last_resumed_seq=last_seq)
+                await move_owner.wait_for_selection()
+                move_owner.save_session(
+                    agent_session_id=None, last_resumed_seq=last_seq, expected_session_id=stored_sid,
+                )
             selected = category or _qualifying_breaker_failure(result)
             if claim is None or selected is None:
                 _settle_or_fail_reply(
@@ -2156,7 +2159,7 @@ async def _run_invocation_owned(
             if result is None or result.failure_category != "prompt_too_large":
                 return False
             reason = result.error or "prompt_too_large: mandatory context exceeds limit"
-            _settle_failure(result, status=ThreadInvocationStatus.FAILED, reason=reason)
+            await _settle_failure(result, status=ThreadInvocationStatus.FAILED, reason=reason)
             audit.log_thread_invocation_failed(
                 inv.thread_id, agent=inv.agent_name, token=invocation_token,
                 purpose=inv.purpose.value, reason=reason,
@@ -2201,6 +2204,7 @@ async def _run_invocation_owned(
                 # untouched — the next wake re-attempts the same range from
                 # a full prompt instead of a doomed resume against a stale
                 # provider session.
+                await move_owner.wait_for_selection()
                 audit.log_agent_session_evicted_fallback(
                     inv.thread_id, agent_name=inv.agent_name, executor=executor_name,
                     stale_session_id=resume_sid,
@@ -2289,6 +2293,7 @@ async def _run_invocation_owned(
             if resume_capable and result.success and getattr(result, "agent_session_id", None):
                 new_watermark = max(shown_seqs) if shown_seqs else last_seq
                 new_watermark = max(new_watermark, last_seq)
+                await move_owner.wait_for_selection()
                 move_owner.save_session(
                     agent_session_id=result.agent_session_id,
                     last_resumed_seq=new_watermark,
@@ -2407,6 +2412,7 @@ async def _run_invocation_owned(
                         and getattr(retry_result, "agent_session_id", None)):
                     new_watermark = max(shown_seqs) if shown_seqs else last_seq
                     new_watermark = max(new_watermark, last_seq)
+                    await move_owner.wait_for_selection()
                     move_owner.save_session(
                         agent_session_id=retry_result.agent_session_id,
                         last_resumed_seq=new_watermark,
@@ -2450,7 +2456,7 @@ async def _run_invocation_owned(
                         reason = f"{reason} — {detail}"
                     status = ThreadInvocationStatus.FAILED
 
-            _settle_failure(
+            await _settle_failure(
                 retry_result,
                 status=status,
                 reason=reason,
@@ -2489,7 +2495,7 @@ async def _run_invocation_owned(
                 reason = f"{reason} — {detail}"
             status = ThreadInvocationStatus.FAILED
 
-        _settle_failure(result, status=status, reason=reason,
+        await _settle_failure(result, status=status, reason=reason,
             category="post_launch_contract" if move_owner.state.phase == "nudge" and result.success else None)
         # Spec §6: silent decline — no thread_messages row, no turns_used increment.
         # The invocation row status (timeout/failed) and decline_reason are the record.

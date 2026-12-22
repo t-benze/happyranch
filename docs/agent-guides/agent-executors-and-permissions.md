@@ -1600,9 +1600,10 @@ It reconciles the `.md` frontmatter (atomic rewrite) and the executor
 bootstrap (``ensure_workspace_ready`` with the new provider). An unregistered
 executor is rejected with the list of registered profiles.
 
-The route rereads the canonical definition after materialization. A concurrent
-executor or model winner returns `409 executor_switch_conflict`; unrelated
-fresh fields are retained, and a disappeared canonical definition returns 404.
+The route compares the complete canonical revision after materialization
+and again after bootstrap. Any byte change, including a model provider change
+or an unrelated field edit, returns `409 executor_switch_conflict`. The newer
+definition is preserved. A missing definition at either reread returns 404.
 
 A successful harness change clears the agent's stored thread provider session
 IDs and resume watermarks exactly once. The reset, invalidation audit and final

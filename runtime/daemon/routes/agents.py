@@ -12,7 +12,7 @@ import re
 import shutil
 import tempfile
 from contextlib import asynccontextmanager, contextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from enum import StrEnum
 from functools import partial
@@ -905,14 +905,29 @@ async def _finish_active_agent(org: OrgState, paths: OrgPaths, agent: AgentDef,
         raise HTTPException(status_code=500, detail=incomplete)
 
 
+class _DefinitionRefused(Exception):
+    """The staging file was never created or was removed before replacement."""
+
+
 def _replace_definition(path: Path, contents: bytes) -> None:
-    fd, tmp = tempfile.mkstemp(prefix=f".{path.stem}.", suffix=".md", dir=path.parent)
+    try:
+        fd, tmp = tempfile.mkstemp(prefix=f".{path.stem}.", suffix=".md", dir=path.parent)
+    except OSError as exc:
+        raise _DefinitionRefused from exc
     try:
         with os.fdopen(fd, "wb") as fh:
             fh.write(contents)
         os.replace(tmp, path)
-    finally:
+    except OSError as exc:
+        # A missing source can mean replacement succeeded without a receipt.
+        # Only successful removal of the still-staged file proves refusal.
+        Path(tmp).unlink()
+        if os.path.lexists(tmp):
+            raise
+        raise _DefinitionRefused from exc
+    except BaseException:
         Path(tmp).unlink(missing_ok=True)
+        raise
 
 
 @dataclass
@@ -923,6 +938,7 @@ class _SelectionWrite:
     name: str
     interval: Any
     admission: Any = None
+    settled: asyncio.Event = field(default_factory=asyncio.Event)
     invalidated: bool = False
     committed: bool = False
     failure: Exception | None = None
@@ -943,12 +959,12 @@ class _SelectionWrite:
         with self.org.db._lock:
             if self.name in admission.selection_changes:
                 raise HTTPException(status_code=409, detail={"code": "executor_switch_conflict"})
-            admission.selection_changes.add(self.name)
+            admission.selection_changes[self.name] = self.settled
             self.admission = admission
 
-    def entry_unchanged(self, path: Path, original: bytes, *, was_idle: bool) -> bool:
+    def entry_unchanged(self, path: Path, original: bytes, *, was_idle: bool, refused: bool = False) -> bool:
         """Prove a refused first segment left no publication or file effect."""
-        if not was_idle or self.interval.fenced or self.interval.native_disposition.uncertain:
+        if not was_idle or self.interval.fenced != refused or self.interval.native_disposition.uncertain:
             return False
         # Acquisition and journal preparation can commit before either receipt
         # reaches canonical_change. Readiness alone does not exclude a live lease.
@@ -961,7 +977,16 @@ class _SelectionWrite:
                     (authority.namespace,),
                 ).fetchone() is not None:
                     return False
-            authority.verify_admission_ready()
+            if refused:
+                # The exact staging exception crossed both context exits.
+                # Its owned fence still needs publication on writer exit.
+                profiles = getattr(self.interval, "profiles", None)
+                if profiles is not None and (
+                    profiles._dependency_mirror_snapshot(self.org) != self.interval.initial_mirror
+                ):
+                    return False
+            else:
+                authority.verify_admission_ready()
             return path.read_bytes() == original
         except Exception:
             return False
@@ -975,6 +1000,15 @@ class _SelectionWrite:
                 if path.read_bytes() != original:
                     raise RuntimeError("selection replacement ownership lost")
                 _replace_definition(path, proposed)
+        except _DefinitionRefused as exc:
+            # Propagate through profile rollback and lease release first.
+            # Any different exit error must retain the writer fence.
+            if not isinstance(exc.__cause__, OSError) or not self.entry_unchanged(
+                path, original, was_idle=idle, refused=True,
+            ):
+                raise
+            self.failure = exc.__cause__
+            return False
         except Exception as exc:
             if not self.entry_unchanged(path, original, was_idle=idle):
                 raise
@@ -1050,26 +1084,33 @@ async def _selection_writer(
 ) -> AsyncIterator[_SelectionWrite]:
     """Release session use only after the native writer has settled."""
     cancelled = None
-    async with _consumer_writer_interval(
-        org, publisher=publisher, consumer=consumer, executor=executor, preserve=preserve,
-    ) as interval:
-        change = _SelectionWrite(org, consumer, interval)
-        try:
-            yield change
-        except asyncio.CancelledError as exc:
-            # _finish_consumer_write drained both the operation and compensation.
-            if not change.committed and change.failure is None:
-                raise
-            cancelled = exc
+    change = None
+    try:
+        async with _consumer_writer_interval(
+            org, publisher=publisher, consumer=consumer, executor=executor, preserve=preserve,
+        ) as interval:
+            change = _SelectionWrite(org, consumer, interval)
+            try:
+                yield change
+            except asyncio.CancelledError as exc:
+                # _finish_consumer_write drained both the operation and compensation.
+                if not change.committed and change.failure is None:
+                    raise
+                cancelled = exc
 
-    if change.admission is not None and not interval.native_disposition.uncertain:
-        admission = change.admission
-        with org.db._lock:
-            if change.committed and change.invalidated:
-                for owner in admission.live.values():
-                    if owner.inv.agent_name == consumer and owner.selection_started:
-                        owner.selection_stale = True
-            admission.selection_changes.remove(consumer)
+        if change.admission is not None and not interval.native_disposition.uncertain:
+            admission = change.admission
+            with org.db._lock:
+                if change.committed and change.invalidated:
+                    for owner in admission.live.values():
+                        if owner.inv.agent_name == consumer and owner.selection_started:
+                            owner.selection_stale = True
+                del admission.selection_changes[consumer]
+    finally:
+        # Wake completion owners even on failed publication or native exit.
+        # In that case the signalled entry remains a terminal fence.
+        if change is not None:
+            change.settled.set()
     if cancelled is not None:
         raise cancelled from change.failure
     if change.failure is not None:
@@ -1101,8 +1142,8 @@ async def _finish_selection_update(
                 actor=actor, uncommitted=True,
             )
     except Exception as exc:
-        async with org.teams_lock:
-            change.restore(path, original, proposed)
+        # The manager retains both coroutine locks through compensation.
+        change.restore(path, original, proposed)
         if reconcile is not None:
             if journal is None:
                 raise  # No proof of workspace restoration on this legacy path.
@@ -1193,7 +1234,9 @@ async def manage_agent(slug: str, body: ManageAgentBody, org: OrgDep) -> dict:
             executor=body.executor, preserve=body.executor is None,
         ) as change:
             authority_change = change.interval
-            async with org.teams_lock:
+            # Match executor switch and exclude memory/index writers from
+            # capture through the last drained workspace write or rollback.
+            async with org.teams_lock, org.db_lock:
                 with authority_change.validation():
                     loaded = prompt_loader.load_agent_snapshot(paths, body.name)
                     if loaded is None:
@@ -1310,14 +1353,14 @@ async def manage_agent(slug: str, body: ManageAgentBody, org: OrgDep) -> dict:
                 if not change.replace_definition(active_path, original_bytes, updated_bytes):
                     return {}  # _selection_writer raises after settlement
 
-            if session_changed or reconcile is not None:
-                reason = None
-                if session_changed:
-                    reason = "executor_switch" if executor_changed else "model_provider_change"
-                await _finish_consumer_write(_finish_selection_update(
-                    change, active_path, original_bytes, updated_bytes, workspace, reconcile,
-                    journal, scope_id, manager_name, reason,
-                ))
+                if session_changed or reconcile is not None:
+                    reason = None
+                    if session_changed:
+                        reason = "executor_switch" if executor_changed else "model_provider_change"
+                    await _finish_consumer_write(_finish_selection_update(
+                        change, active_path, original_bytes, updated_bytes, workspace, reconcile,
+                        journal, scope_id, manager_name, reason,
+                    ))
         if not session_changed:
             # This audit is separate from the already published update. An
             # aborted INSERT must not leave its implicit transaction open.
@@ -2938,7 +2981,7 @@ async def set_agent_executor(
                     )
 
             # Refresh after materialization as a final canonical-state check,
-            # retaining the existing executor/model conflict detection.
+            # comparing the entire revision, including unrelated fields.
             fresh = prompt_loader.load_agent_snapshot(paths, agent_name)
             if fresh is None:
                 raise HTTPException(status_code=404, detail={"code": "agent_not_found", "agent": agent_name})
@@ -3068,12 +3111,14 @@ async def set_agent_executor(
 
             failure_code = "executor_switch_failed"
             replacing = False
+            replaced = False
             try:
                 with authority_change.canonical_change():
                     if active_path.read_bytes() != original_bytes:
                         raise HTTPException(status_code=409, detail={"code": "executor_switch_conflict"})
                     replacing = True
                     _replace_definition(active_path, proposed_bytes)
+                replaced = True
 
                 after_ws = before_ws
                 stale_files: list[str] = []
@@ -3154,7 +3199,13 @@ async def set_agent_executor(
                 if current != original_bytes and (not replacing or current != proposed_bytes):
                     authority_change.native_disposition.uncertain = True
                     raise HTTPException(status_code=409, detail={"code": "executor_switch_conflict"}) from exc
-                if replacing and current == proposed_bytes:
+                if isinstance(exc, _DefinitionRefused):
+                    if not change.entry_unchanged(active_path, original_bytes, was_idle=idle, refused=True):
+                        authority_change.native_disposition.uncertain = True
+                elif authority_change.fenced and not replaced:
+                    # No normal segment exit and no proven staging refusal.
+                    authority_change.native_disposition.uncertain = True
+                if not isinstance(exc, _DefinitionRefused) and replacing and current == proposed_bytes:
                     change.restore(active_path, original_bytes, proposed_bytes)
                 errors = rollback_journal.restore(workspace) if has_workspace else []
                 # An entered segment publishes on consumer exit. A refused

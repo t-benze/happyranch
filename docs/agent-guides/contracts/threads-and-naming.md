@@ -10,7 +10,22 @@ have begun selection are fenced at commit, save, clear and eviction, including
 A → B → A. Every executor switch, founder model PUT and manager update
 excludes new selection and session mutation from its first owned write through
 publication and native settlement. This includes unchanged and sparse saves.
-A successful unchanged save preserves live selections, sessions and watermarks.
+A successful unchanged save or proven rollback preserves live selections.
+The original runner keeps the pair guard while it waits for a pending writer
+outside synchronous locks. On wake it checks for another writer. It revalidates
+ownership, selection, abort control and invocation status under the DB lock
+before saving a completed turn, clearing after a second pending result or
+recording eviction. The nudge clear requires a still-pending invocation and
+the exact session ID and watermark originally read by the runner.
+The eviction transaction still compares the attempted ID
+before clearing it and precedes fallback. An uncertain writer wakes waiters
+but keeps the fence, so no completion can mutate the pair through that hold.
+
+Manager updates and executor switches hold the async writer, teams and DB locks
+in that order from before workspace capture through drained reconciliation and
+compensation. A concurrent memory POST either precedes capture or writes its
+entry and index after compensation. Physical workspace locks stay local to
+synchronous work.
 An unchanged manager update drains reconciliation before publication and writes
 its separate managed audit afterwards. A failure of that audit can leave the
 published definition in place. Founder and manager
@@ -24,8 +39,12 @@ lease, ready authority with no unresolved journal, unchanged definition bytes
 and successful restoration of any captured bootstrap changes. This applies
 even before canonical entry, including a failure to reread or render the
 definition after workspace setup. Leave a newer definition untouched. A writer that
-entered the mutation publishes its own journal on exit. Release pending only
-after successful writer settlement.
+entered the mutation publishes its own journal on exit. If staging fails before
+replacement, propagate the refusal through dependency rollback and lease
+release. Verify the original bytes, restored profile mirror, idle database and
+absent lease. Only the owned fence may remain for publication. Defer the
+original error through normal settlement. Equal bytes alone cannot establish
+a clean refusal. Release pending only after successful writer settlement.
 A failed reset transaction acquisition requires an idle connection before and after
 the attempt. After acquisition, a precommit failure requires a confirmed
 rollback. The writer restores the definition it still owns and any captured
