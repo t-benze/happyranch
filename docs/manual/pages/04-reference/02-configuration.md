@@ -52,7 +52,7 @@ repos:
 
 `executor` is a registered executor profile name. Built-in profiles are `claude`, `codex`, `opencode`, and `pi`; a custom profile is valid only when its explicit `command_adapter_id: custom-adapter:<id>` binding resolves to a registered, conformance-passed, founder-approved adapter. If omitted, `executor` defaults to `claude`.
 
-Repos are cloned into the agent's workspace (`repos/<name>/`) by `happyranch init-agent`, active creation/enrollment, and `manage-repo add/update`. Session launch attempts a best-effort fast-forward of existing clones (`git pull --ff-only`). It leaves missing clones for explicit provisioning.
+Repos are cloned into the agent's workspace (`repos/<name>/`) by `happyranch init-agent`, active creation/enrollment, and `manage-repo add/update`. Session launch attempts a best-effort fast-forward of existing clones. It leaves missing clones for explicit provisioning.
 
 A ready workspace or successful refresh does not verify source. For requested source, agents check the authorized key, literal and effective origin, and full ref or exact pin as described in `make-worktree`. They use verified full commit IDs, recheck current tips and report missing prerequisites. File reads need no checkout. Edits require a guarded worktree.
 
