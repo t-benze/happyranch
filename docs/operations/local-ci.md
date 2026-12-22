@@ -6816,6 +6816,12 @@ leaves the failure and inbox unchanged. A blocked Stop delays the receipt
 until its return. Full and selected replay must reject a changed proof,
 duplicate receipt or oversized payload. These are private scheduler
 checks without daemon lifespan or a real backend.
+The V22 synthetic token also exercises a failed initial delivery. Observe
+the committed claim from inside each of six cleanup calls, check all delay
+boundaries and hold the first call through the watchdog. A changed tracker
+control must see no call. A lost return must block drain across scheduler
+restart even after late positive closure. Both history readers must refuse
+a missing intermediate return.
 A refusal after capture must detach the cancellation owner, preserve the
 original registration and roll back the task and workflow changes.
 Interrupting the confirmation transaction must preserve the committed job

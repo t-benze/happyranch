@@ -5,14 +5,14 @@ Neither clock observation is native shutdown evidence.
 """
 from __future__ import annotations
 
-from contextlib import closing
+from contextlib import closing, contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import hashlib
 from pathlib import Path
 import sqlite3
 import time
-from typing import Any
+from typing import Any, Iterator
 from uuid import UUID
 
 from runtime.workflows.sequential_history import _ReadBudget, _bytes, _decode, _require, _sql_budget
@@ -107,11 +107,17 @@ class InitialStop:
     identity: str | None
     session: str | None = field(repr=False)
     receipt: tuple[int, str, bytes] | None = None
+    attempt: Any = field(default=None, repr=False)
+    spent: int = 0
 
     def take(self, conn: sqlite3.Connection, visit: dict, link: dict, target: str) -> None:
         _require(self.receipt is None and self.task_id == visit['task_id']
             and self.principal == visit['principal'] and bool(self.session)
             and (self.session == visit['session_id'] or (self.identity is not None and visit['session_id'] is None)), _CONFLICT)
+        from runtime.orchestrator.host_supervisor import CancellationToken
+        token = getattr(self.control, '__self__', None)
+        if isinstance(token, CancellationToken) and self.control == token.cancel:
+            self.attempt = token.current_control()
         value = dict(version=1, intent=link['intent'], target=target)
         if self.identity is not None:
             link['invocation'] = value['invocation'] = _digest([self.identity, self.session])
@@ -494,6 +500,8 @@ def validate_expiry(conn: sqlite3.Connection, run: dict, visit: dict, event: dic
         if cursor.fetchone() is not None:
             budget.candidate()
             _require(False, _CONFLICT)
+    from runtime.workflows.sequential_cancel_cleanup import history
+    chain = history(conn, visit, run['last_event_id'], budget)
     saved = _drain_row(conn, visit, budget)
     if saved is not None:
         from runtime.workflows.sequential_business_hold import generic_closed_visit
@@ -502,7 +510,7 @@ def validate_expiry(conn: sqlite3.Connection, run: dict, visit: dict, event: dic
         _require(bool(visit['session_id']), _CONFLICT)
         proof = generic_closed_visit(conn, run=run, visit=visit, budget=budget, cancellation=True)
         digest = _positive_digest(conn, run, visit, budget, proof, drained_jobs(conn, visit, budget))
-        expected = _drain_record(conn, run, visit, digest, budget, before=saved[0])
+        expected = _drain_record(conn, run, visit, digest, budget, chain, before=saved[0])
         _require(saved[0] > value['receipt'] and expected is not None and saved[1] == expected, _CONFLICT)
     return value['carrier']
 
@@ -523,7 +531,7 @@ def _drain_row(conn: sqlite3.Connection, visit: dict, budget: _ReadBudget) -> tu
 
 
 def _drain_record(conn: sqlite3.Connection, run: dict, visit: dict, proof: str, budget: _ReadBudget,
-                  *, before: int = 2**63) -> str | None:
+                  chain: dict | None, *, before: int = 2**63) -> str | None:
     records = _receipts(conn, visit['task_id'], budget)
     _require(_INTENT in records, _CONFLICT)
     retired = None
@@ -534,16 +542,42 @@ def _drain_record(conn: sqlite3.Connection, run: dict, visit: dict, proof: str, 
         _require(ordinal < before, _CONFLICT)
         retired = dict(receipt=ordinal, digest=hashlib.sha256(raw).hexdigest())
     budget.reserve(8192)
-    raw = _bytes(dict(version=1, run=run['id'], visit=visit['id'], event=run['last_event_id'],
-                      intent=records[_INTENT][0], retired=retired, proof=proof))
+    value = dict(version=1, run=run['id'], visit=visit['id'], event=run['last_event_id'],
+                 intent=records[_INTENT][0], retired=retired, proof=proof)
+    if chain:
+        _require(chain['id'] < before, _CONFLICT)
+        if chain['state'] != 'returned':
+            return None
+        value['cleanup'] = _digest(chain)
+    raw = _bytes(value)
     _require(len(raw) <= 1024, _CONFLICT)
     return raw.decode()
 
 
-def observe_drain(org: Any, run_id: str) -> None:
-    """Witness committed originals only. No grant, signal or business transition."""
+@contextmanager
+def cleanup_writer(org: Any, run_id: str) -> Iterator[tuple[sqlite3.Connection, dict, dict, _ReadBudget]]:
+    """Authenticate the failed visit before observation or active cleanup."""
     from runtime.workflows.sequential_engine import _engine_rows
     from runtime.workflows.sequential_run_validation import validate_selected_run_uncommitted
+    with org.workflow_sequential_dispatch._writer() as conn:
+        budget = validate_selected_run_uncommitted(conn, org_slug=org.slug, run_id=run_id, scope='cancel')
+        with _sql_budget(conn, budget):
+            runs = _engine_rows(conn, 'workflow_seq_runs', budget,
+                "id=? AND org_slug=? AND engine_version=2 AND state='finished' AND terminal_outcome='failed' "
+                "AND EXISTS (SELECT 1 FROM workflow_seq_events e WHERE e.id=workflow_seq_runs.last_event_id "
+                "AND e.kind='cancellation_finished')", (run_id, org.slug))
+            _require(len(runs) == 1, _CONFLICT)
+            run = runs[0]
+            # Selected replay authenticated the final event, original visit,
+            # fence and expiry in this same writer snapshot.
+            visits = _engine_rows(conn, 'workflow_seq_visits', budget,
+                "run_id=? AND ordinal=? AND state='cancelled' AND selected=0", (run_id, run['visit_count']))
+            _require(len(visits) == 1, _CONFLICT)
+            yield conn, run, visits[0], budget
+
+
+def observe_drain(org: Any, run_id: str) -> None:
+    """Witness committed originals only. No grant, signal or business transition."""
     from runtime.workflows.sequential_jobs import CLOSED
     # Skip completed observations and missing originals before taking
     # the writer, including while Stop is stuck without an outer. This lookup
@@ -563,25 +597,13 @@ def observe_drain(org: Any, run_id: str) -> None:
             lookup.candidate()
             if rows.fetchone() is None:
                 return
-    with org.workflow_sequential_dispatch._writer() as conn:
-        budget = validate_selected_run_uncommitted(conn, org_slug=org.slug, run_id=run_id, scope='cancel')
-        with _sql_budget(conn, budget):
-            runs = _engine_rows(conn, 'workflow_seq_runs', budget,
-                "id=? AND org_slug=? AND engine_version=2 AND state='finished' AND terminal_outcome='failed' "
-                "AND EXISTS (SELECT 1 FROM workflow_seq_events e WHERE e.id=workflow_seq_runs.last_event_id "
-                "AND e.kind='cancellation_finished')", (run_id, org.slug))
-            _require(len(runs) == 1, _CONFLICT)
-            run = runs[0]
-            # Selected replay authenticated the final event, original visit,
-            # fence and expiry in this same writer snapshot.
-            visits = _engine_rows(conn, 'workflow_seq_visits', budget,
-                "run_id=? AND ordinal=? AND state='cancelled' AND selected=0", (run_id, run['visit_count']))
-            _require(len(visits) == 1, _CONFLICT)
-            visit = visits[0]
-            if _drain_row(conn, visit, budget) is not None:
-                return
-            proof = _complete(conn, org.db, run, visit, budget)
-            if proof is not None:
-                raw = _drain_record(conn, run, visit, proof, budget)
-                if raw is not None:
-                    _insert(conn, visit, _DRAINED, raw)
+    with cleanup_writer(org, run_id) as (conn, run, visit, budget):
+        if _drain_row(conn, visit, budget) is not None:
+            return
+        proof = _complete(conn, org.db, run, visit, budget)
+        if proof is not None:
+            from runtime.workflows.sequential_cancel_cleanup import history
+            chain = history(conn, visit, run['last_event_id'], budget)
+            raw = _drain_record(conn, run, visit, proof, budget, chain)
+            if raw is not None:
+                _insert(conn, visit, _DRAINED, raw)

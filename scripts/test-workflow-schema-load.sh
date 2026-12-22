@@ -2915,11 +2915,172 @@ if sys.argv[1:] in ([], ['--assignments']):
             visit_job_custody(f, retained=True)
             print('PASS C3 retained job committed before observation, original journal retained', automatic, flush=True)
 
+    def visit_job_retries(f, mode):
+        from threading import Event
+        from runtime.daemon import cancellation_deadlines as service
+        from runtime.daemon.routes.tasks import cancel_task, CancelBody
+        from runtime.orchestrator.host_supervisor import CancellationToken
+        from runtime.platform.session_backend import TerminalReason
+        from runtime.workflows import sequential_cancel_clock as clocks
+        from runtime.workflows.sequential_run_validation import validate_selected_run_uncommitted
+        from runtime.workflows.sequential_refusals import HistoryRefusal
+        calls, decoy = [], []
+        resume, lost = Event(), Event()
+        insert = clocks._insert
+        def interrupt(conn, visit, action, raw):
+            key = insert(conn, visit, action, raw)
+            if mode == 'lost' and action == 'sequential_cancel_cleanup' and json.loads(raw)['state'] == 'returned':
+                lost.set()
+                raise OSError('synthetic loss before return commit')
+            return key
+        def audits(conn):
+            return [(key, json.loads(raw)) for key, raw in conn.execute(
+                "SELECT id,payload FROM audit_log WHERE task_id=? AND agent=? "
+                "AND action='sequential_cancel_cleanup' ORDER BY id", (f.task_id, f.agent))]
+        def invoke():
+            with s5reopen(f) as reader:
+                calls.append(audits(reader))
+            if len(calls) == 2:
+                assert resume.wait(10)
+            raise OSError('synthetic undelivered Stop')
+        token = CancellationToken()
+        assert not token.register(SimpleNamespace(invoke=invoke))
+        f.invocation.cancel_control = token.cancel
+        f.org.sessions.set_cancel_control(f.task_id, f.agent, f.sid, token.cancel)
+        f.call(cancel_task(f.task_id, CancelBody(), f.org))
+        assert calls == [[]]
+        with s5reopen(f) as reader:
+            origin = json.loads(reader.execute("SELECT payload FROM audit_log WHERE task_id=? "
+                "AND action='sequential_cancel_observed'", (f.task_id,)).fetchone()[0])['upper']
+        tick = 60000000
+        def sample(boot):
+            return dict(origin, utc_us=origin['utc_us']+tick, elapsed_us=origin['elapsed_us']+tick)
+        async def exercise():
+            nonlocal tick
+            state = SimpleNamespace(orgs_snapshot=lambda: {f.org.slug:f.org})
+            async def until(condition, message):
+                limit = time.monotonic()+3
+                while not condition():
+                    assert time.monotonic() < limit, (message, tick, calls, audits(reader))
+                    await asyncio.sleep(.01)
+            scans = 0
+            owned = service._owned_turn
+            async def monitor(org, pool, cursor, worker):
+                nonlocal scans
+                result = await owned(org, pool, cursor, worker)
+                if worker is service._cleanup_turn:
+                    scans += 1
+                return result
+            async def scanned():
+                prior = scans
+                await until(lambda: scans >= prior+2, 'C1 no scheduled cleanup')
+            with patch.object(service, '_owned_turn', monitor), s5reopen(f) as reader:
+                reader.rollback()
+                runner = asyncio.create_task(service.cancellation_deadlines(state))
+                try:
+                    def failed():
+                        return reader.execute("SELECT last_event_id FROM workflow_seq_runs WHERE id=? "
+                            "AND terminal_outcome='failed'", (f.ids.run_id,)).fetchone()
+                    await until(failed, 'C1 expiry missing')
+                    final = failed()[0]
+                    tick += 999999
+                    await scanned()
+                    assert not audits(reader), 'C1 early attempt'
+                    if mode == 'replace':
+                        f.org.sessions.set_cancel_control(f.task_id, f.agent, f.sid, lambda: decoy.append(1))
+                        tick += 1
+                        await scanned()
+                        assert not audits(reader) and not decoy and len(calls) == 1, 'C1 targeted replacement'
+                        return
+                    for slot, delay in enumerate((1,2,5,10,30,60), 1):
+                        if slot > 1:
+                            tick += delay*1000000-1
+                            await scanned()
+                            assert len(calls) == slot and audits(reader)[-1][1]['state'] == 'returned', 'C1 early retry'
+                        tick += 1
+                        await until(lambda: len(calls) > slot, 'C1 missed due original control')
+                        claim = calls[slot][-1][1]
+                        assert claim['state'] == 'claimed' and claim['slot'] == slot and claim['event'] == final
+                        assert claim['observed'] == sample(None), 'C1 claimed before due'
+                        if slot == 1:
+                            tick += 9999999
+                            await scanned()
+                            assert audits(reader) == calls[1], 'C1 early watchdog'
+                            tick += 1
+                            await until(lambda: audits(reader)[-1][1]['state'] == 'overdue', 'C1 watchdog missing')
+                            tick += 120000000
+                            await scanned()
+                            assert len(calls) == 2 and len(audits(reader)) == 2, 'C1 took over stuck cleanup'
+                            resume.set()
+                            if mode == 'lost':
+                                await until(lost.is_set, 'C1 return loss not exercised')
+                                return
+                        await until(lambda: audits(reader)[-1][1]['state'] == 'returned', 'C1 missing return')
+                        end = audits(reader)[-1][1]
+                        assert end['result'] == 'exception' and end['claim'] == claim['claim']
+                    tick += 600000000
+                    await scanned()
+                    assert len(calls) == 7 and len(audits(reader)) == 13 and failed()[0] == final, 'C1 seventh retry'
+                finally:
+                    resume.set()
+                    runner.cancel()
+                    await asyncio.gather(runner, return_exceptions=True)
+                    assert runner.cancelled()
+        with patch.object(f.org.orchestrator, '_queue', None), patch.object(clocks, '_sample', sample):
+            with patch.object(clocks, '_insert', interrupt):
+                f.call(exercise())
+        if mode == 'lost':
+            visit_job_close(f, terminal_reason=TerminalReason.CANCELLED)
+            tick += 600000000
+            async def restart():
+                state = SimpleNamespace(orgs_snapshot=lambda: {f.org.slug:f.org})
+                done = asyncio.Event()
+                owned = service._owned_turn
+                async def observe(org, pool, cursor, worker):
+                    result = await owned(org, pool, cursor, worker)
+                    if worker is service._cleanup_turn:
+                        done.set()
+                    return result
+                with patch.object(service, '_owned_turn', observe):
+                    runner = asyncio.create_task(service.cancellation_deadlines(state))
+                    try:
+                        await asyncio.wait_for(done.wait(), 3)
+                    finally:
+                        runner.cancel()
+                        await asyncio.gather(runner, return_exceptions=True)
+                        assert runner.cancelled()
+            with patch.object(clocks, '_sample', sample):
+                f.call(restart())
+            with s5reopen(f) as reader:
+                assert len(calls) == 2 and len(audits(reader)) == 2 and audits(reader)[-1][1]['state'] == 'overdue'
+                assert reader.execute("SELECT 1 FROM audit_log WHERE task_id=? AND action='sequential_cancel_drained'",
+                    (f.task_id,)).fetchone() is None, 'C1 certified lost cleanup return'
+                read_sequential_history(reader, expected_org_slug=f.org.slug)
+        if mode == 'exhaust':
+            visit_job_close(f, terminal_reason=TerminalReason.CANCELLED)
+            with s5reopen(f) as reader:
+                def selected():
+                    validate_selected_run_uncommitted(reader, org_slug=f.org.slug, run_id=f.ids.run_id, scope='cancel')
+                reads = (selected, lambda: read_sequential_history(reader, expected_org_slug=f.org.slug))
+                for read in reads:
+                    read()
+                reader.execute('DELETE FROM audit_log WHERE id=?', (audits(reader)[2][0],))
+                for read in reads:
+                    try:
+                        read()
+                    except HistoryRefusal:
+                        continue
+                    raise AssertionError('C1 accepted missing prior retirement')
+        print('PASS C1 scheduled original control', mode)
+
     def visit_job_case(case):
         from fastapi import HTTPException
         if case == 'V22':
             from runtime.daemon.routes.tasks import cancel_task, CancelBody
             from threading import Event
+            for mode in ('replace', 'lost', 'exhaust'):
+                with visit_job_fixture() as f:
+                    visit_job_retries(f, mode)
             for stalled in (False, True):
                 with visit_job_fixture() as f:
                     visit_job_queue(f)

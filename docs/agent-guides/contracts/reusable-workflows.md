@@ -851,6 +851,22 @@ a definitive backend failure. A missing return leaves retirement unknown.
 The worker retains the attachment through the audit attempt. Replay
 checks both links and refuses duplicate or mismatched records.
 
+After shutdown failure a still-bound original visit can receive up to six
+cleanup calls through the same opaque attempt. The first is due one second
+after the recorded failure. Later delays are 2, 5, 10, 30 and 60 seconds
+from the previous call's retirement. The initial Stop must have returned.
+The live invocation, tracker session, token and original control must still
+match. A changed control or lost registration cannot authorize a call.
+
+Each call first commits a `sequential_cancel_cleanup` claim on the step.
+These bounded records link the failure, target, initial take and return,
+previous record, slot and unique claim. A returned call records its result
+separately. At ten seconds a watchdog may record overdue status once.
+A missing return holds custody even after restart. No elapsed interval
+authorizes takeover. Replay checks the chain and a later drain receipt
+binds its retired tail. A sixth return ends active attempts. Passive
+observation can still establish late drain.
+
 After a shutdown failure, a separate observer can append a single
 `sequential_cancel_drained` receipt to the original step. It checks the
 failed event and fence in the same writer transaction as the observation.

@@ -1856,6 +1856,14 @@ finished members without an in-memory handoff. An existing step drain
 receipt suppresses repeat work. This observer never takes over a Stop,
 signals a process or releases native custody.
 
+The observer offers due visit controls to a separate two-worker pool.
+Excess work stays on disk for rediscovery. Each worker keeps runner
+admission through the return write and releases the database lock before
+invoking the original attempt. The supervisor still owns exactly-once
+teardown. A blocked call retains its slot through watchdog expiry and
+shutdown joins it. No retry can follow a token to a replacement attempt
+or reconstruct a control from process metadata.
+
 **Historical U3e-1a settings veto — superseded by U9 Option A.** The following
 paragraph preserves the original venue limitation and evidence, not a current
 newest-generation continuation requirement:

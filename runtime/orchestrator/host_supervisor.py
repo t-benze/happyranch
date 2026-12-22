@@ -210,6 +210,11 @@ class CancellationToken:
             control.invoke()
         return fired
 
+    def current_control(self) -> "_OpaqueCancelControl | None":
+        """Capture one attempt. A cleanup retry must never follow a rebind."""
+        with self._lock:
+            return self._control
+
     def set_waker(self, waker: Callable[[], None]) -> None:
         """Wake the blocking admission wait when cancellation fires."""
         with self._lock:

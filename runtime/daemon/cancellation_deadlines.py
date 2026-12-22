@@ -79,8 +79,10 @@ def _turn(org: Any, cursor: _Cursor) -> _Cursor:
     return following
 
 
-def _cleanup_turn(org: Any, cursor: _Cursor) -> _Cursor:
+def _cleanup_turn(org: Any, cursor: _Cursor) -> tuple[_Cursor, list[str]]:
+    from runtime.workflows.sequential_cancel_cleanup import discover
     from runtime.workflows.sequential_cancel_clock import observe_drain
+    due = []
     ids, following = _page(org, cursor, cleanup=True)
     for run_id in ids:
         if org._runner_admission_closed:
@@ -88,9 +90,11 @@ def _cleanup_turn(org: Any, cursor: _Cursor) -> _Cursor:
         try:
             with observe_refusals(org.db, 'cancellation_cleanup', run_id=run_id):
                 observe_drain(org, run_id)
+                if discover(org, run_id):
+                    due.append(run_id)
         except Exception:
             continue  # Retain unknown custody and advance to the next key.
-    return following
+    return following, due
 
 
 _NoticeKey = tuple[str, str] | tuple[int]
@@ -184,10 +188,11 @@ def _notice_turn(org: Any, cursor: _NoticeCursor) -> _NoticeCursor:
 
 
 _Position = TypeVar('_Position')
+_Result = TypeVar('_Result')
 
 
 async def _owned_turn(org: Any, pool: ThreadPoolExecutor, cursor: _Position | None,
-                      turn: Callable[[Any, _Position | None], _Position | None]) -> _Position | None:
+                      turn: Callable[[Any, _Position | None], _Result]) -> _Result | None:
     with org._runner_lifetime() as admitted:
         if not admitted or reason(org.db):
             return None
@@ -212,10 +217,46 @@ async def cancellation_deadlines(state: Any) -> None:
     async with asyncio.TaskGroup() as lanes:
         lanes.create_task(_serve(state, 'deadline', _turn))
         lanes.create_task(_serve(state, 'notice', _notice_turn))
-        lanes.create_task(_serve(state, 'cleanup', _cleanup_turn))
+        lanes.create_task(_cleanup_service(state))
 
 
-async def _serve(state: Any, name: str, turn: Callable[[Any, _Position | None], _Position | None]) -> None:
+async def _cleanup_service(state: Any) -> None:
+    """At most two active calls, no executor backlog. Overflow stays on disk."""
+    from runtime.workflows.sequential_cancel_cleanup import retry
+
+    active: dict[tuple[int, str], asyncio.Task] = {}
+    with ThreadPoolExecutor(max_workers=_WORKERS, thread_name_prefix='cancel-control') as pool:
+        def offer(org: Any, ids: list[str]) -> None:
+            for key, task in list(active.items()):
+                if task.done():
+                    del active[key]
+                    try:
+                        task.result()
+                    except (Exception, asyncio.CancelledError) as exc:
+                        _LOG.warning('cancellation_retry_deferred reason=%s', type(exc).__name__)
+            for run_id in ids:
+                if len(active) == _WORKERS:
+                    break
+                key = (id(org), run_id)
+                if key not in active:
+                    active[key] = asyncio.create_task(_owned_turn(org, pool, run_id, retry))
+        try:
+            await _serve(state, 'cleanup', _cleanup_turn, offer=offer)
+        finally:
+            await _join(active)
+
+
+async def _join(running: dict) -> None:
+    join = asyncio.gather(*running.values(), return_exceptions=True)
+    while not join.done():
+        try:
+            await asyncio.shield(join)
+        except asyncio.CancelledError:
+            continue
+
+
+async def _serve(state: Any, name: str, turn: Callable[[Any, _Position | None], Any],
+                 *, offer: Callable[[Any, list[str]], None] | None = None) -> None:
     """At most one page per attachment in flight in this pool."""
     loop = asyncio.get_running_loop()
     running: dict[int, asyncio.Task] = {}
@@ -230,6 +271,10 @@ async def _serve(state: Any, name: str, turn: Callable[[Any, _Position | None], 
                         following = None
                         try:
                             following = task.result()
+                            if offer is not None and following is not None:
+                                following, ids = following
+                                if key in attached:
+                                    offer(attached[key], ids)
                         except (Exception, asyncio.CancelledError) as exc:
                             _LOG.warning('cancellation_%s_deferred reason=%s', name, type(exc).__name__)
                         turns[key] = (loop.time() + (0 if following else .5), following)
@@ -247,9 +292,4 @@ async def _serve(state: Any, name: str, turn: Callable[[Any, _Position | None], 
         finally:
             # Keep org admission until the same futures retire, even when
             # shutdown also cancels the registered runner tasks directly.
-            join = asyncio.gather(*running.values(), return_exceptions=True)
-            while not join.done():
-                try:
-                    await asyncio.shield(join)
-                except asyncio.CancelledError:
-                    continue
+            await _join(running)
