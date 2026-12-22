@@ -1,7 +1,7 @@
 """Private pre-launch selection for a supervised sub-thread attempt."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import re
 import subprocess
 
@@ -15,7 +15,23 @@ from runtime.orchestrator.executor_registry import (
 from runtime.orchestrator.executors import CodexExecutor, _callee_env, _resolve_binary
 from runtime.orchestrator.prompt_loader import load_agent
 from runtime.orchestrator.team_move import PermanentAgentIdentity
+from runtime.org_secrets.diagnostics import SessionEnvironment
+from runtime.org_secrets.session import check_environment_budget
 from runtime.platform.session_backend import LaunchSpec
+
+
+@dataclass(frozen=True)
+class _ChildLaunchSpec(LaunchSpec):
+    """Final grant refresh uses dataclasses.replace, so enforce this on both builds."""
+
+    env: SessionEnvironment | None = field(default=None, repr=False)
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.env, SessionEnvironment):
+            raise ValueError("missing child session environment")
+        # --stdio alone still resolves the user's persisted remote-control state.
+        self.env["CODEX_INTERNAL_APP_SERVER_REMOTE_CONTROL_DISABLED"] = "1"
+        check_environment_budget(self.env)
 
 
 @dataclass(frozen=True, repr=False)
@@ -76,7 +92,7 @@ def build_child_launch(
     argv = executor._adapter.child_stdio_argv(
         cli_path=_resolve_binary(profile), sandbox_mode=executor._sandbox_mode,
     )
-    spec = LaunchSpec(
+    spec = _ChildLaunchSpec(
         argv=argv, cwd=str(workspace),
         env=_callee_env(org_slug=slug, workspace=workspace, session_id=session_id),
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=False,

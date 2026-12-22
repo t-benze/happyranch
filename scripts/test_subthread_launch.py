@@ -57,6 +57,7 @@ def exercise(root: Path) -> None:
     assign()
     assign("invitee", extra="model: private-next\nreasoning_effort: X_high-2\n")
     settings.builtin_model_aliases = {"codex": ["private-next"]}
+    remote_off = "CODEX_INTERNAL_APP_SERVER_REMOTE_CONTROL_DISABLED"
     ambient = dict(os.environ)
     workspace = paths.workspaces_dir / "lead"
     parent = "prior-parent-session"
@@ -71,9 +72,13 @@ def exercise(root: Path) -> None:
 
     def expect(spec: LaunchSpec, who: PermanentAgentIdentity, sid: str, binary: str,
                mode: str = "workspace-write", value: str = "apple-bound") -> None:
+        from runtime.orchestrator.subthread_launch import _ChildLaunchSpec
+
         cwd = paths.workspaces_dir / who.agent_id
         cache = cwd / ".happyranch/cache"
-        check.assertIs(type(spec), LaunchSpec)
+        check.assertIsInstance(spec, LaunchSpec)
+        check.assertIs(type(spec), _ChildLaunchSpec)
+        check.assertTrue(value not in repr(spec), "private environment")
         check.assertTrue(spec.argv == (
             binary, "-c", f'sandbox_mode="{mode}"', "-c",
             "sandbox_workspace_write.network_access=true", "app-server", "--stdio",
@@ -85,7 +90,7 @@ def exercise(root: Path) -> None:
         check.assertTrue(spec.env.org_root == paths.root and spec.env.secret_values == (value,),
                          "org and value custody")
         check.assertTrue(spec.env == {
-            **ambient, "HAPPYRANCH_ORG_SLUG": "orchard", "HAPPYRANCH_RUNTIME_SESSION_ID": sid,
+            **ambient, remote_off: "1", "HAPPYRANCH_ORG_SLUG": "orchard", "HAPPYRANCH_RUNTIME_SESSION_ID": sid,
             "FRUIT_NOTE": value, "PWD": str(cwd), "PYTHONDONTWRITEBYTECODE": "1",
             "XDG_CACHE_HOME": str(cache / "xdg"), "UV_CACHE_DIR": str(cache / "uv"),
             "PIP_CACHE_DIR": str(cache / "pip"), "npm_config_cache": str(cache / "npm"),
@@ -104,6 +109,7 @@ def exercise(root: Path) -> None:
         ]
         check.assertTrue(spec.argv == tuple(expected), "ordinary argv")
         check.assertIs(spec.text, True)
+        check.assertTrue(remote_off not in spec.env, "ordinary transport environment")
         check.assertEqual((spec.stdin, spec.stdout, spec.stderr), pipes)
         with patch.object(executors, "_run_command") as transport:
             executor.run(**inputs)
@@ -119,8 +125,25 @@ def exercise(root: Path) -> None:
             build()
         binaries.set_binary("codex", first)
         sid = f"sess-{uuid4().hex}"
-        expect(build(sid=sid).spec, lead, sid, first)
-        ordinary(None)
+        # Only the data fields consumed by refresh, no admission or grant.
+        context = SimpleNamespace(state=SimpleNamespace(kind="thread"))
+        with patch.dict(os.environ, {remote_off: "0"}):
+            opening = build(sid=sid).spec
+            renewed = refresh_session_spec(opening, context)
+            check.assertEqual((opening.env.get(remote_off) == "1", renewed.env.get(remote_off) == "1"),
+                              (True, True), "remote control disabled at build and refresh")
+            check.assertTrue(os.environ[remote_off] == "0", "ambient transport unchanged")
+        expect(opening, lead, sid, first)
+        expect(renewed, lead, sid, first)
+        # With no ambient marker, the ordinary environment alone fits exactly.
+        limit = sum(len(os.fsencode(k)) + len(os.fsencode(v)) + 10
+                    for k, v in opening.env.items() if k != remote_off)
+        with patch.object(os, "sysconf", return_value=2 * limit):
+            ordinary(None)
+            for attempt in (build, lambda: refresh_session_spec(opening, context)):
+                with check.assertRaisesRegex(EnvironmentBudgetRefused, "environment_budget_exceeded"):
+                    attempt()
+        print("child remote control disabled and budgeted at build and refresh OK")
         files = {}
         for name, body in (("AGENTS.md", "ambient instructions"), ("history", marker),
                            ("saved-session", parent), (".happyranch/cache/previous", "foreign-provider-history")):
@@ -148,8 +171,6 @@ def exercise(root: Path) -> None:
         ordinary(parent)
         print("opening, directed lead, summary and ordinary fresh/resume OK")
 
-        # Only the data fields consumed by refresh, no admission or grant.
-        context = SimpleNamespace(state=SimpleNamespace(kind="thread"))
         store.mutate("replace", "FRUIT_NOTE", "plum-bound", str(uuid4()))
         refreshed = refresh_session_spec(child.spec, context)
         expect(refreshed, lead, sid, second, value="plum-bound")
@@ -222,6 +243,7 @@ def exercise(root: Path) -> None:
                 build()
         binaries.set_binary("pi", first)
         pi = build_executor("pi", settings, paths).build_launch_spec(workspace=workspace, prompt=marker)
+        check.assertTrue(remote_off not in pi.env, "other executor transport environment")
         check.assertTrue(pi.text and pi.argv == (first, "-p", "--mode", "json"))
         assign()
         with patch("runtime.adapters.get_first_party_adapter", return_value=None):

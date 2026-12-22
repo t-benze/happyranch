@@ -33,6 +33,16 @@ Keep the exact validated model for `thread/start` and reasoning effort for
 `turn/start` alongside the spec. Unset means inherit and verify the effective
 default. No prompt, parent session, resume selector or scoped input is supplied.
 
+The private LaunchSpec subclass sets
+`CODEX_INTERNAL_APP_SERVER_REMOTE_CONTROL_DISABLED=1` on the fresh session
+environment at construction and again when final grant refresh replaces it.
+Both paths check the resulting environment budget. On the pinned build,
+[`--stdio` alone can still resolve saved remote control](https://github.com/openai/codex/blob/def35dcf1e9d26e96d542cbe87d9db15d088cb6b/codex-rs/cli/src/main.rs#L1449-L1462).
+The [startup marker](https://github.com/openai/codex/blob/def35dcf1e9d26e96d542cbe87d9db15d088cb6b/codex-rs/app-server-transport/src/transport/remote_control/mod.rs#L89-L100)
+selects process-local disabled startup without changing saved settings.
+Preserve the concrete spec through refresh and verify this behavior on the
+actual build before use.
+
 The owner must preserve preparation, skill and repository checks, admission,
 diagnostic custody and final environment refresh. Keep the spec private.
 The normal session environment contains org secrets and launchers overlay
