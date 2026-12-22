@@ -362,7 +362,8 @@ class WorkflowContinuation:
             # Ordinary decisions never acknowledge the stored delivery page.
             # Done and new dispatch still recheck dependencies under this fence.
             if parsed.action in ('done', 'delegate', 'fanout', 'parallel'):
-                state = observe_dependencies(conn, self.db, task_id, check_shutdown=parsed.action == 'done')
+                with self.db.coherent_read_view() as view:
+                    state = observe_dependencies(view, self.db, task_id, check_shutdown=parsed.action == 'done')
                 _require(state is not None, 'workflow_dependencies_unavailable')
                 if parsed.action == 'done':
                     _require(not state['has_unfinished'] and not state['ordinary_outstanding'],
