@@ -6721,6 +6721,175 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
             with patch.object(f.org.orchestrator, '_run_agent', side_effect=AssertionError('provider launch forbidden')):
                 yield f
 
+    def launch_wait_case(layout, *, action='retry', mixed=False, release_first=False, consume_empty=False,
+                         damaged=False, restart=False):
+        from fastapi import HTTPException
+        from runtime.daemon.routes.tasks import CompletionBody, submit_completion
+        from runtime.orchestrator.host_supervisor import AdmissionRequest, SessionOutcome
+        from runtime.orchestrator.task_pause import release_live, settle_live
+        from runtime.orchestrator.workflow_continuation import WorkflowContinuation
+        from runtime.platform.session_backend import CleanupStatus, Receipt, TerminalReason
+        from runtime.workflows.sequential_launch_failures import observe_failure
+
+        with s6fixture(hold=False, width=2 if mixed else 1, recoveries=1, layout=layout) as f, ExitStack() as stack:
+            orch = f.org.orchestrator
+            a = f.batch_ids[0]
+            step = f.db.get_task(a.visit_task_id)
+            owner = TaskInvocation(orch, step, step.assigned_agent, 'private-original',
+                owner='sequential', workflow_dispatcher=f.dispatcher)
+            owner.prepare()
+            observe_failure(owner)
+            if mixed:
+                s5hold(f, 1)
+                f.ids = a
+
+            def admit(sid):
+                bridge = WorkflowContinuation(f.org)
+                for _ in range(3):
+                    bridge.rediscover()
+                assert s6queue(f) == [f.source.id], s6queue(f)
+                f.queue._queue.get_nowait()
+                source = f.db.get_task(f.source.id)
+                inv = TaskInvocation(orch, source, source.assigned_agent, sid)
+                inv.publish_binding = lambda: f.org.sessions._set_active_locked(source.id, inv.agent, sid, org_slug=f.org.slug, recovery=False)
+                inv.prepare()
+                assert inv.commit()
+                f.source = f.db.get_task(source.id)
+                assert f.source.current_session_id == sid
+                prompt = json.loads(bridge.prompt_context(f.source).split('\n')[-1])
+                return inv, prompt
+
+            def submit(inv, value, *, refuse=False):
+                body = CompletionBody(session_id=inv.session_id, agent=inv.agent, status='completed',
+                    confidence=80, output_summary='Private preparation wait', decision=value)
+                before = tuple(f.conn.iterdump())
+                try:
+                    asyncio.run(submit_completion(f.source.id, body, f.org))
+                except HTTPException as exc:
+                    if not refuse:
+                        raise
+                    assert exc.status_code == 409 and exc.detail['code'] == 'workflow_seq_initiator_consume_unhandled_hold', exc.detail
+                    assert tuple(f.conn.iterdump()) == before
+                    return
+                assert not refuse, 'unrelated or released hold was swallowed'
+                row = f.db.get_latest_task_result(f.source.id, inv.agent, inv.session_id)
+                report = completion_report_from_result_row(f.source.id, row, fallback_agent=inv.agent)
+                _consume_completion_report(orch, f.source.id, report, result_row_id=row['id'])
+                request = AdmissionRequest(org=f.org.slug, invocation_kind='task', logical_id=f.source.id,
+                    executor_profile='synthetic-native', enqueued_at=1.0, agent_id=inv.agent, retry_attempt=0)
+                receipt = Receipt(backend='linux-systemd-cgroup-v2', terminal_reason='success',
+                    cleanup_status=CleanupStatus.CLEAN, cleanup_duration_seconds=0, quiescent=True, wall_time_seconds=0)
+                inv.host_terminal(SessionOutcome(request=request, attempt=0, receipt=receipt,
+                    terminal_reason=TerminalReason.SUCCESS, cleanup_error=None))
+                release_live(inv)
+                assert f.org.sessions.get_active(f.source.id, inv.agent) is None
+
+            def discharge():
+                with patch.object(orch._workflow_continuation, 'settled', return_value=None):
+                    settle_live(owner, cleanup=SimpleNamespace(kind='safe', processes=[]))
+                assert owner.sequential_failure_closed
+                assert f.db.get_task(step.id).status == 'failed'
+
+            inv, context = admit('private-wait')
+            notices = {n['run_id']: n['notification_id'] for n in context['page']['notifications']}
+            assert len(notices) == 1 + mixed
+            wait = dict(action='workflow_wait', run_ids=[a.run_id], consume_notifications=[notices[a.run_id]])
+            if mixed:
+                submit(inv, dict(wait, run_ids=[f.batch_ids[1].run_id]), refuse=True)
+                submit(inv, dict(action='workflow_wait', run_ids=[a.run_id]), refuse=True)
+            if release_first:
+                discharge()
+                submit(inv, wait, refuse=True)
+                return
+            if consume_empty:
+                wait['consume_notifications'] = []
+            submit(inv, wait)
+            assert f.db.get_task(f.source.id).block_kind == 'delegated'
+            assert [r[0] for r in f.conn.execute('SELECT notification_id FROM workflow_seq_consumed_notifications')] == wait['consume_notifications']
+            assert f.conn.execute('SELECT count(*) FROM workflow_seq_consumption_receipts').fetchone()[0] == 1
+            held = next(r for r in context['runs'] if r['run_id'] == a.run_id)
+            assert held['cleanup']['owner'] == 'daemon' and held['controls'] == {}
+            assert held['wait'] == dict(action='workflow_wait', run_ids=[a.run_id], consume_notifications=[notices[a.run_id]])
+            for _ in range(3):
+                WorkflowContinuation(f.org).rediscover()
+            if mixed:
+                assert s6queue(f) == [f.source.id]
+                return
+            assert not s6queue(f) and not ready(orch, f.db.get_task(f.source.id))
+            if restart:
+                # Lost reply after the original manager committed the wait.
+                def duplicate_effect():
+                    raise AssertionError('wait replay repeated a committed effect')
+
+                before = tuple(f.conn.iterdump())
+                with s5reopen(f) as reader:
+                    saved = reader.execute('SELECT result_id,receipt_bytes FROM workflow_seq_consumption_receipts').fetchone()
+                    replay = consume_decision_uncommitted(reader, initiator_task_id=f.source.id,
+                        principal=f.source.assigned_agent, session_id=inv.session_id, result_id=saved[0],
+                        decision=s4bytes(wait), apply=duplicate_effect)
+                    assert replay == saved[1] and reader.total_changes == 0
+                assert tuple(f.conn.iterdump()) == before
+            discharge()
+            assert not s6queue(f)
+            if damaged:
+                from runtime.workflows.sequential_refusals import HistoryRefusal
+                changed = f.conn.execute("UPDATE task_results SET decision_json=? WHERE task_id=? AND session_id=?",
+                    (s4bytes(dict(wait, consume_notifications=[])).decode(), f.source.id, inv.session_id))
+                assert changed.rowcount == 1
+                f.conn.commit()
+                assert not ready(orch, f.db.get_task(f.source.id)), 'release trusted a mismatched wait receipt'
+                try:
+                    observation(f.db, f.source.id)
+                except HistoryRefusal as exc:
+                    assert exc.code == 'initiator_decision_conflict', exc.code
+                    assert str(exc) == 'workflow_seq_initiator_decision_conflict', str(exc)
+                    print('PASS S6a damaged wait refused', layout, exc, flush=True)
+                else:
+                    raise AssertionError('damaged wait receipt did not refuse discovery')
+                return
+            if restart:
+                f.org.close()
+                f.org = OrgState.load(slug='scratch', root=f.root, settings=Settings())
+                stack.callback(f.org.close)
+                coordinator = ProfileCoordinator(daemon_home=f.root.parents[2], orgs={'scratch': f.org})
+                f.org._profile_coordinator = f.org.workflow_authority._profile_coordinator = coordinator
+                coordinator.reconcile_startup()
+                orch = f.org.orchestrator
+                stack.enter_context(patch.object(orch, '_run_agent', side_effect=AssertionError('provider launch forbidden')))
+                f.db, f.conn = f.org.db, f.org.db._conn
+                f.queue = orch._queue = TaskQueue()
+                f.source = f.db.get_task(f.source.id)
+                assert f.source.block_kind == 'delegated' and f.db.get_task(step.id).status == 'failed'
+            inv, context = admit('private-release')
+            assert context['page']['notifications'] == [] and len(context['runs']) == 1
+            view = context['runs'][0]
+            assert view['run_id'] == a.run_id and view['step_task_id'] == step.id and view['visit_id'] == a.visit_id
+            assert view['held_event_id'] == held['held_event_id'] and view['cas'] == held['cas']
+            assert 'cleanup' not in view and 'wait' not in view
+            command = dict(view['controls'][action]['command'], operation_key='explicit-' + action, reason='Verified release')
+            if action == 'rebrief':
+                command['supplement'] = 'Same goal after release'
+            if action == 'reassign':
+                command['target_agent_id'] = 's3_alt'
+            submit(inv, dict(action='workflow_control', workflow=command, consume_notifications=[]))
+            run = s4row(f, 'workflow_seq_runs', a.run_id)
+            assert run['state'] == 'running' and run['active_visit_id'] != a.visit_id
+            successor = s4row(f, 'workflow_seq_visits', run['active_visit_id'])
+            assert successor['principal'] == ('s3_alt' if action == 'reassign' else step.assigned_agent)
+            assert successor['task_id'] != step.id and s6queue(f) == [successor['task_id']]
+            assert f.conn.execute('SELECT count(*) FROM workflow_seq_inbox').fetchone()[0] == 1
+            s4closed(f, run['active_visit_id'], summary=s4bsummary('finish'), terminal='success')
+            s4baccept(f, run['active_visit_id'])
+            run = s4row(f, 'workflow_seq_runs', a.run_id)
+            assert run['state'] == 'finished' and run['terminal_outcome'] == 'completed'
+            assert f.conn.execute('SELECT count(*) FROM workflow_seq_visits').fetchone()[0] == 2
+            assert f.db.get_task(step.id).status == 'failed'
+            assert (run['visit_count'], run['recovery_count']) == (2, 1)
+            assert f.db.get_task(a.carrier_task_id).status == 'completed'
+            assert not observation(f.db, f.source.id)['has_unfinished']
+            print('PASS S6a release after acknowledged launch failure', layout, action,
+                'replay + OrgState.load' if restart else 'live', flush=True)
+
     for case in (S6A_CASES if s6a_case or not sys.argv[1:] else ()):
         if s6a_case not in (None, 'all', case):
             continue
@@ -6805,6 +6974,15 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                         assert s4row(f,'workflow_seq_runs',b.run_id)['state'] == 'running'
                         assert f.conn.execute('SELECT count(*) FROM task_results WHERE session_id=?', (sid,)).fetchone()[0] == 1
                         assert f.conn.execute('SELECT notification_id FROM workflow_seq_consumed_notifications').fetchone()[0] == notice
+            if case == 'held_consume_wait':
+                for layout in ('J', 'F'):
+                    launch_wait_case(layout, damaged=True)
+                    launch_wait_case(layout, restart=True)
+                    for action in ('retry', 'rebrief', 'reassign'):
+                        launch_wait_case(layout, action=action)
+                    launch_wait_case(layout, release_first=True)
+                    launch_wait_case(layout, mixed=True)
+                    launch_wait_case(layout, mixed=True, consume_empty=True)
         elif case == 'held_consume_mixed':
             for variant in ('explicit', 'omitted', 'nonheld_first', 'own_only'):
                 with s6fixture(width=3 if variant=='nonheld_first' else 2) as f:

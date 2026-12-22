@@ -21,6 +21,85 @@ TABLES = ('workflow_seq_source_wait_sets', 'workflow_seq_source_memberships',
     'workflow_seq_consumption_receipts', 'workflow_seq_consumed_notifications')
 
 
+def launch_hold(conn: sqlite3.Connection, run: dict, budget: _ReadBudget) -> dict | None:
+    """Read the current failure and its independent release in one snapshot."""
+    if run['state'] != 'held':
+        return None
+    events = _rows(conn, 'workflow_seq_events', budget, 'id=? AND run_id=?',
+        (run['held_event_id'], run['id']))
+    _require(len(events) == 1, 'initiator_delivery_conflict')
+    event = events[0]
+    body = _decode(_hashed(event['event_bytes'], event['event_digest']), budget)
+    if event['kind'] != 'held' or 'failure' not in body:
+        return None
+    from runtime.workflows.sequential_launch_failures import failure_proof, history
+    visits = _rows(conn, 'workflow_seq_visits', budget, 'id=? AND run_id=?',
+        (event['source_visit_id'], run['id']))
+    _require(len(visits) == 1, 'initiator_wake_visit_conflict')
+    visit = visits[0]
+    proof = failure_proof(conn, run, visit, budget)
+    _require(event['id'] == run['last_event_id'] and event['source_result_id'] is None
+        and body['run_id'] == run['id'] and body['cause'] == 'launch_failed_before_start'
+        and body['failure'] == proof and visit['state'] == 'held' and not visit['selected']
+        and body['visit_id'] == visit['id'] and body['node'] == visit['node_id'] == run['held_node_id'],
+        'initiator_wake_visit_conflict')
+    return dict(visit_id=visit['id'], step_task_id=visit['task_id'], assignee=visit['principal'],
+        reason=proof['reason'], released=history(conn, run, visit, budget)[-1][1]['stage'] == 'closed')
+
+
+def _released_wait(conn: sqlite3.Connection, source: str, wait_id: str,
+                   budget: _ReadBudget, metadata: dict, *, narrow: bool) -> dict | None:
+    """A consumed failure stays actionable after release until its hold moves.
+
+    Select independently of the first unfinished page. The SQL filter is
+    discovery only. Authenticate membership, event and closure before wake.
+    """
+    from runtime.workflows.sequential_source_questions import member_runs
+    from runtime.workflows.sequential_launch_failures import ACTION
+    index = 'INDEXED BY workflow_seq_unfinished_source' if narrow else ''
+    budget.step()
+    candidate = conn.execute(f"""
+        SELECT CASE WHEN length(CAST(r.id AS BLOB)) BETWEEN 1 AND 128 THEN r.id END
+        FROM workflow_seq_runs r {index}
+        CROSS JOIN workflow_seq_inbox i ON i.event_id=r.held_event_id AND i.run_id=r.id
+        CROSS JOIN workflow_seq_consumed_notifications c ON c.initiator_task_id=r.source_task_id
+            AND c.notification_id=i.notification_id
+        CROSS JOIN workflow_seq_events e ON e.id=r.held_event_id AND e.kind='held' AND e.run_id=r.id
+        CROSS JOIN workflow_seq_visits v ON v.id=e.source_visit_id AND v.run_id=r.id AND v.session_id IS NULL
+        CROSS JOIN tasks t ON t.id=v.task_id AND t.status='failed'
+        WHERE r.source_task_id=? AND r.state IN ('running','held') AND r.state='held'
+            AND i.initiator_task_id=r.source_task_id AND i.initiator_principal=r.source_principal
+            AND EXISTS (SELECT 1 FROM audit_log WHERE task_id=v.task_id AND action=?
+                AND instr(CASE WHEN length(CAST(payload AS BLOB))<=8192 THEN payload END, '"stage":"closed"'))
+        LIMIT 1""", (source, ACTION)).fetchone()
+    if candidate is None:
+        return None
+    _require(type(candidate[0]) is str, 'initiator_membership_conflict')
+    selected = member_runs(conn, source, wait_id, (candidate[0],), budget)
+    _require(len(selected) == 1, 'initiator_membership_conflict')
+    run = _rows(conn, 'workflow_seq_runs', budget, 'id=?', (candidate[0],))[0]
+    launch = launch_hold(conn, run, budget)
+    _require(launch and launch['released'], 'initiator_wake_visit_conflict')
+    # The join is only a hint. Authenticate the original acknowledgment
+    # even when the manager's current delivery page belongs to a later SID.
+    consumed = _rows(conn, 'workflow_seq_consumed_notifications', budget,
+        'initiator_task_id=? AND notification_id=?', (source, _id('wake', run['held_event_id'])))
+    _require(len(consumed) == 1, 'initiator_consumption_conflict')
+    receipts = _rows(conn, 'workflow_seq_consumption_receipts', budget,
+        'id=? AND initiator_task_id=? AND session_id=? AND principal=?',
+        (consumed[0]['receipt_id'], source, consumed[0]['session_id'], run['source_principal']))
+    _require(len(receipts) == 1, 'initiator_receipt_conflict')
+    receipt = receipts[0]
+    if narrow:  # Classic histories were validated in full by validate_control_write.
+        from runtime.workflows.sequential_source_history import validate_session
+        validate_session(conn, metadata, run['org_slug'], source, receipt['session_id'],
+            budget, result_id=receipt['result_id'])
+    decision = native_decision(_hashed(receipt['decision_bytes'], receipt['decision_digest']), budget)
+    _require(decision.get('action') == 'workflow_wait' and run['id'] in decision['run_ids'],
+        'initiator_receipt_conflict')
+    return selected[0]
+
+
 def observe_dependencies(conn: sqlite3.Connection, db: Any, task_id: str, *,
                          addressed_run_ids: tuple[str, ...] = (),
                          unfinished_after: int = 0) -> dict | None:
@@ -137,6 +216,11 @@ def observe_dependencies(conn: sqlite3.Connection, db: Any, task_id: str, *,
         if not narrow:
             unfinished_exists = bool(unfinished)
             next_after = None
+        released = _released_wait(conn, task_id, owner[1], budget, metadata, narrow=narrow) if unfinished_exists else None
+        if released and released['id'] not in unfinished:
+            runs.append(released)
+            unfinished.append(released['id'])
+            carriers.add(released['carrier_task_id'])
         final_result = None
         if not unfinished_exists and not ordinary and task['current_session_id']:
             from runtime.workflows.sequential_engine import _engine_rows
@@ -156,7 +240,8 @@ def observe_dependencies(conn: sqlite3.Connection, db: Any, task_id: str, *,
                     final_result = results[0]['id']
         return dict(run_ids=list(dict.fromkeys(run['id'] for run in [*runs, *addressed])), unfinished_runs=unfinished,
             has_unfinished=unfinished_exists, next_unfinished_after=next_after, source_paged=narrow,
-            ordinary_outstanding=ordinary, pending=pending or final_result is not None,
+            ordinary_outstanding=ordinary, pending=pending or released is not None or final_result is not None,
+            released_wait=released['id'] if released else None,
             ordinary_join_outstanding=task['active_chain'] is not None or any(
                 child['id'] in join_ids and child['status'] not in terminal for child in children),
             continuation_result_id=final_result, carrier_task_ids=sorted(carriers),
@@ -372,6 +457,17 @@ def consume_decision_uncommitted(conn: sqlite3.Connection, *, initiator_task_id:
             if body['kind'] == 'held':
                 runs = _rows(conn, 'workflow_seq_runs', budget, 'id=?', (notice['run_id'],))
                 _require(len(runs) == 1, 'initiator_membership_conflict')
+                if (value.get('action') == 'workflow_wait' and notice['run_id'] in value['run_ids']
+                        and notice['event_id'] == runs[0]['held_event_id']
+                        and body['event_id'] == notice['event_id'] and body['run_id'] == notice['run_id']
+                        and body['cause'] == 'launch_failed_before_start'
+                        and body['notification_id'] == key == _id('wake', notice['event_id'])
+                        and body['initiator_task_id'] == initiator_task_id == runs[0]['source_task_id']
+                        and body['initiator_agent_id'] == principal == runs[0]['source_principal']):
+                    launch = launch_hold(conn, runs[0], budget)
+                    if (launch and not launch['released'] and launch['visit_id'] == body['visit_id']
+                            and launch['step_task_id'] == body['step_task_id']):
+                        continue
                 _require(runs[0]['state'] != 'held' or (value.get('action') == 'workflow_control'
                     and value.get('workflow', {}).get('run_id') == notice['run_id']),
                     'initiator_consume_unhandled_hold')
