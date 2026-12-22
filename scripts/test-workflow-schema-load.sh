@@ -5740,7 +5740,13 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
 
     @contextmanager
     def s5reopen(f):
-        path = f.conn.execute('PRAGMA database_list').fetchone()[2]
+        # A job drain can still own the org connection. Even a PRAGMA on
+        # that handle races the writer. Respect alternate mixed_default inputs.
+        if f.conn is f.db._conn:
+            path = f.db.path
+        else:
+            with closing(f.conn.execute('PRAGMA database_list')) as databases:
+                path = databases.fetchone()[2]
         with closing(sqlite3.connect(path)) as reopened:
             reopened.row_factory = sqlite3.Row
             reopened.execute('PRAGMA foreign_keys=ON')
@@ -8322,7 +8328,12 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
         from runtime.daemon.routes.tasks import cancel_task, CancelBody
         from runtime.workflows import sequential_cancel_clock as clocks, sequential_jobs as jobs
         from runtime.workflows.sequential_cancel_owners import CancelOwners
-        with visit_job_fixture() as f, ExitStack() as stack:
+        import faulthandler
+        with ExitStack() as stack:
+            # Report thread locations on a stall, without changing any wait.
+            faulthandler.dump_traceback_later(60)
+            stack.callback(faulthandler.cancel_dump_traceback_later)
+            f = stack.enter_context(visit_job_fixture())
             visit_job_queue(f)
             jid = visit_job_submit(f)['id']
             key = f.db, jid
