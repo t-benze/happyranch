@@ -19,6 +19,7 @@ from runtime.workflows.sequential_history import _ReadBudget, _bytes, _decode, _
 
 _CLOCK = 'sequential_cancel_clock'
 _OBSERVED = 'sequential_cancel_observed'
+_ELAPSED = 'sequential_cancel_elapsed'
 _CONFIRMED = 'sequential_cancel_confirmed'
 _INTENT = 'sequential_cancel_intent'
 _TAKEN = 'sequential_cancel_stop_taken'
@@ -244,7 +245,11 @@ def validate_clock(conn: sqlite3.Connection, run: dict, visit: dict, event: str,
     """Check both directions, including apparently legacy deferred events."""
     receipts = _receipts(conn, visit['task_id'], budget)
     if 'cancel_clock' not in body:
-        _require(not receipts, _CONFLICT)
+        with closing(conn.execute(
+                "SELECT 1 FROM main.audit_log INDEXED BY idx_audit_log_task_id "
+                "WHERE task_id=? AND action=? LIMIT 1", (visit['task_id'], _ELAPSED))) as rows:
+            budget.candidate()
+            _require(not receipts and rows.fetchone() is None, _CONFLICT)
         return None
     link = body['cancel_clock']
     _require(type(link) is dict and link.keys() - {'proof', 'host', 'stop', 'invocation'} == {'version', 'batch', 'intent', 'jobs'}
@@ -321,11 +326,13 @@ def validate_clock(conn: sqlite3.Connection, run: dict, visit: dict, event: str,
             and upper['elapsed_us'] >= lower['elapsed_us']
             and raw == _bytes(dict(version=1, batch=key, lower=_digest(bracket), upper=upper)), _CONFLICT)
     result = dict(bracket, upper=upper)
+    _restore_elapsed(conn, visit, link, result, max(link['intent'], batch.get(_OBSERVED, (0,))[0]), budget)
     if _CONFIRMED in receipts:
         ordinal, principal, raw = receipts[_CONFIRMED]
         value = _decode(raw, budget)
         _require(type(value) is dict and principal == visit['principal'] and ordinal > max(link['intent'], batch.get(_OBSERVED, (0,))[0])
-            and _sample_valid(value.get('observed')) and not _due(upper or lower, value['observed']), _CONFLICT)
+            and ordinal > result.get('elapsed', {}).get('receipt', 0)
+            and _sample_valid(value.get('observed')) and not _due(result, value['observed']), _CONFLICT)
         _require(raw == _bytes(_witness(event, link, result, value['observed'], value.get('proof'))), _CONFLICT)
         result['confirmed'] = dict(receipt=ordinal, proof=value['proof'], digest=_digest(value))
     elif 'proof' in link:
@@ -345,12 +352,72 @@ SHUTDOWN_REASON = 'Shutdown unconfirmed'
 _INTERVAL_US = 60_000_000
 
 
-def _due(anchor: dict, observed: dict) -> bool:
-    # A same-boot elapsed reading includes suspend. Never let a wall-clock
-    # adjustment extend (or shorten) this interval. Lost continuity with a
-    # regressed clock cannot establish any remaining grace.
-    clock = 'elapsed_us' if anchor['boot'] and anchor['boot'] == observed['boot'] else 'utc_us'
-    return not 0 <= observed[clock] - anchor[clock] < _INTERVAL_US
+def _spent(bracket: dict, observed: dict) -> int:
+    anchor = bracket['upper'] or bracket['lower']
+    last = bracket.get('elapsed')
+    prior = last['observed'] if last else anchor
+    spent = last['spent_us'] if last else 0
+    if spent == _INTERVAL_US:
+        return spent
+    if prior['boot'] and prior['boot'] == observed['boot']:
+        # The continuous boot clock includes suspend. A wall correction in
+        # either direction cannot change this boot's remaining interval.
+        delta = observed['elapsed_us'] - prior['elapsed_us']
+        return spent + delta if delta >= 0 else _INTERVAL_US
+    delta = observed['utc_us'] - prior['utc_us']
+    total = observed['utc_us'] - anchor['utc_us']
+    if min(delta, total) < 0:
+        return _INTERVAL_US
+    # On a different identified boot even a slow wall clock cannot erase
+    # time since that boot started. Count downtime once, never add it twice.
+    if prior['boot'] and observed['boot']:
+        delta = max(delta, observed['elapsed_us'])
+    return max(total, spent + delta)
+
+
+def _due(bracket: dict, observed: dict) -> bool:
+    return _spent(bracket, observed) >= _INTERVAL_US
+
+
+def _checkpoint(bracket: dict, intent: int, observed: dict) -> dict | None:
+    last = bracket.get('elapsed')
+    prior = last['observed'] if last else bracket['upper'] or bracket['lower']
+    spent = min(_INTERVAL_US, _spent(bracket, observed))
+    if last and last['spent_us'] == _INTERVAL_US:
+        return None
+    # One sample per elapsed second, plus boot changes. Keep the exact
+    # microseconds, including the first reading of each new boot.
+    if (observed['boot'] == prior['boot']
+            and spent // 1000000 == (last['spent_us'] if last else 0) // 1000000):
+        return None
+    count = last['count'] + 1 if last else 1
+    _require(count <= 120, _CONFLICT)
+    return dict(version=1, intent=intent, previous=_digest(bracket), count=count,
+                observed=observed, spent_us=spent)
+
+
+def _restore_elapsed(conn: sqlite3.Connection, visit: dict, link: dict, bracket: dict,
+                     after: int, budget: _ReadBudget) -> None:
+    """Fold the step's ordered audit chain into the replay and decision digest."""
+    with closing(conn.execute(
+            "SELECT id,agent=?,CASE WHEN typeof(payload)='text' AND length(CAST(payload AS BLOB)) "
+            "BETWEEN 1 AND 512 THEN payload END FROM main.audit_log INDEXED BY idx_audit_log_task_id "
+            "WHERE task_id=? AND action=? ORDER BY id LIMIT 121",
+            (visit['principal'], visit['task_id'], _ELAPSED))) as rows:
+        while True:
+            budget.reserve(2048)
+            row = rows.fetchone()
+            if row is None:
+                return
+            budget.candidate()
+            ordinal, owner, raw = row
+            _require('proof' not in link and ordinal > after and owner == 1 and raw is not None, _CONFLICT)
+            value = _decode(raw.encode(), budget)
+            _require(type(value) is dict and _sample_valid(value.get('observed')), _CONFLICT)
+            expected = _checkpoint(bracket, link['intent'], value['observed'])
+            _require(expected is not None and _bytes(expected) == raw.encode(), _CONFLICT)
+            bracket['elapsed'] = dict(expected, receipt=ordinal)
+            after = ordinal
 
 
 def _fence(conn: sqlite3.Connection, run: dict, visit: dict, key: str,
@@ -370,7 +437,7 @@ def _witness(event: str, link: dict, bracket: dict, observed: dict, proof: str) 
 
 
 def observe_confirmation(dispatcher: Any, run_id: str, *, settlement: bool = False) -> None:
-    """Commit a timely observation separately from finish, after original proof COMMIT."""
+    """Persist elapsed time or committed closure separately from terminal publication."""
     from runtime.workflows.sequential_engine import _engine_rows
     prepare_clock()
     writer = dispatcher._writer()
@@ -390,15 +457,20 @@ def observe_confirmation(dispatcher: Any, run_id: str, *, settlement: bool = Fal
             _require(len(visits) == 1 and visits[0]['selected'] == 1, _CONFLICT)
             visit = visits[0]
             fence, bracket = _fence(conn, run, visit, run['last_event_id'], budget)
-            if not bracket or 'confirmed' in bracket:
+            if not bracket or 'confirmed' in bracket or bracket.get('elapsed', {}).get('spent_us') == _INTERVAL_US:
                 return
             proof = _complete(conn, dispatcher.org.db, run, visit, budget)
-            if proof is None:
-                return
             observed = _sample(_boot)
-            if _due(bracket['upper'] or bracket['lower'], observed):
-                return
-            _confirm(conn, visit, fence, bracket, observed, proof, budget)
+            if proof is not None and not _due(bracket, observed):
+                _confirm(conn, visit, fence, bracket, observed, proof, budget)
+            else:
+                # Persist elapsed time under the same serialization as the
+                # positive witness, independently of terminal publication.
+                link = _decode(fence['event_bytes'], budget)['cancel_clock']
+                checkpoint = _checkpoint(bracket, link['intent'], observed)
+                if checkpoint is not None:
+                    budget.reserve(2048)
+                    _insert(conn, visit, _ELAPSED, _bytes(checkpoint).decode())
             budget.check()
 
 
@@ -422,16 +494,16 @@ def expiry_observation(conn: sqlite3.Connection, run: dict, visit: dict, budget:
         return bracket['confirmed'], None
     from runtime.workflows.sequential_cancel_teardown import failure_witness
     failure = failure_witness(conn, run, visit, budget)
-    anchor = bracket['upper'] or bracket['lower']
-    observed = _sample(_boot)
-    if failure is None and not _due(anchor, observed):
+    last = bracket.get('elapsed')
+    observed = last['observed'] if last and last['spent_us'] == _INTERVAL_US else _sample(_boot)
+    if failure is None and not _due(bracket, observed):
         if db is None or visit['session_id'] is None:
             return None, None
         # Direct finish must propagate the original closure refusal. The
         # preliminary time check only allows inspection, never confirmation.
         proof = _closure_digest(conn, db, run, visit, budget)
         observed = _sample(_boot)
-        if not _due(anchor, observed):
+        if not _due(bracket, observed):
             return _confirm(conn, visit, fence, bracket, observed, proof, budget), None
     value = dict(version=1, fence=fence['id'], prior=fence['event_digest'], clock=_digest(bracket),
         uncertain=bracket['upper'] is None, observed=observed, reason=SHUTDOWN_REASON)
@@ -479,9 +551,13 @@ def validate_expiry(conn: sqlite3.Connection, run: dict, visit: dict, event: dic
                          visit_id=visit['id'], shutdown=value), _CONFLICT)
     from runtime.workflows.sequential_cancel_teardown import failure_witness
     failure = failure_witness(conn, run, visit, budget)
+    last = bracket.get('elapsed')
+    if last:
+        _require(last['receipt'] < value['receipt'] and (
+            last['spent_us'] < _INTERVAL_US or last['observed'] == value['observed']), _CONFLICT)
     if failure is None or failure['receipt'] >= value['receipt']:
         # A later teardown may change custody, never the earlier business event.
-        _require(_due(bracket['upper'] or bracket['lower'], value['observed']), _CONFLICT)
+        _require(_due(bracket, value['observed']), _CONFLICT)
         failure = None
     budget.reserve(16384)
     expected = dict(version=1, fence=fence['id'], prior=fence['event_digest'], clock=_digest(bracket),

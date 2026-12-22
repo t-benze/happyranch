@@ -9328,7 +9328,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                     reject_damage('missing observation')
             print('PASS T1 confirmation, delayed publication and replay', manager, offset, flush=True)
 
-    def s6bexpiry(manager, offset, *, scheduled=False, correction=None, stalled=False):
+    def s6bexpiry(manager, offset, *, scheduled=False, correction=None, stalled=False, reboot=None):
         from runtime.workflows import sequential_cancel_clock as clocks, sequential_initiator as inbox
         from runtime.workflows.sequential_cancellation_tail import drain_source_cancellations
         from runtime.workflows.sequential_run_validation import validate_selected_run_uncommitted
@@ -9361,6 +9361,9 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                         await asyncio.gather(request, return_exceptions=True)
                     assert request.cancelled() and not finished.is_set()
             start = time.time_ns() // 1000
+            if reboot:
+                owned.enter_context(patch.object(clocks, '_sample', side_effect=lambda boot:
+                    dict(boot='1'*32, elapsed_us=time.monotonic_ns()//1000, utc_us=time.time_ns()//1000)))
             if manager:
                 s6land(f, 's6b-expiry', dict(action='workflow_control', workflow=s4command(f, 'cancel')))
             elif stalled:
@@ -9399,7 +9402,74 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 # A same-boot wall jump must neither hasten nor postpone expiry.
                 wall = (120000000 if delta < 60000000 else -120000000) if anchor['boot'] else delta
                 return dict(anchor, elapsed_us=anchor['elapsed_us']+delta, utc_us=anchor['utc_us']+wall)
-            if scheduled:
+            if reboot:
+                # Forty seconds spent on the original boot. Wall time either
+                # progresses normally or loses 30 seconds while still running.
+                wall = 40000000 if reboot == 'rollback' else 10000000
+                prior = dict(anchor, elapsed_us=anchor['elapsed_us']+40000000, utc_us=anchor['utc_us']+wall)
+                with patch.object(clocks, '_sample', return_value=prior):
+                    for _ in range(2):
+                        drain_source_cancellations(f.org, f.source.id)
+                assert s5snap(f) == before
+                readings = ("SELECT id,payload FROM audit_log WHERE task_id=? "
+                    "AND action='sequential_cancel_elapsed' ORDER BY id")
+                with s5reopen(f) as conn:
+                    assert ids.run_id in read_sequential_history(conn, expected_org_slug='scratch').run_ids
+                    samples = conn.execute(readings, (ids.visit_task_id,)).fetchall()
+                    assert len(samples) == 1 and json.loads(samples[0][1])['spent_us'] == 40000000
+                # No in-memory timing information on reattachment. UTC is
+                # past the fence but behind the last reading in the first case.
+                f.dispatcher = SequentialDispatcher(f.org)
+                f.org.workflow_sequential_dispatch = f.dispatcher
+                f.org.orchestrator._workflow_sequential_dispatch = f.dispatcher
+                def rebooted(uptime, utc):
+                    return dict(boot='2'*32, elapsed_us=uptime, utc_us=anchor['utc_us']+utc)
+                if reboot == 'carry':
+                    # 10 s of downtime, then same new boot with wall time frozen.
+                    with patch.object(clocks, '_sample', return_value=rebooted(2000000, 20000000)):
+                        drain_source_cancellations(f.org, f.source.id)
+                    with patch.object(clocks, '_sample', return_value=rebooted(11999999, 20000000)):
+                        drain_source_cancellations(f.org, f.source.id)
+                    assert s5snap(f) == before, 'T4 expired before carried D'
+                    due = rebooted(12000000, 20000000)
+                else:
+                    due = rebooted(2000000, 30000000)
+                    # Roll back terminal publication, then restore a plausible
+                    # wall clock. A committed due observation must survive.
+                    wake = inbox.wake_uncommitted
+                    def rollback_notice(*args, **kwargs):
+                        assert wake(*args, **kwargs)
+                        raise RuntimeError('T4 interrupted notice')
+                    with patch.object(clocks, '_sample', return_value=due), patch.object(
+                            inbox, 'wake_uncommitted', rollback_notice):
+                        try:
+                            drain_source_cancellations(f.org, f.source.id)
+                        except RuntimeError as exc:
+                            assert str(exc) == 'T4 interrupted notice'
+                        else:
+                            raise AssertionError('T4 rollback missed expiry')
+                    assert s5snap(f) == before
+                    due = rebooted(3000000, 41000000)
+                with patch.object(clocks, '_sample', return_value=due):
+                    drain_source_cancellations(f.org, f.source.id)
+                assert s4row(f, 'workflow_seq_runs', ids.run_id)['terminal_outcome'] == 'failed', (
+                    'T4 restarted cancellation gained time', manager, reboot)
+                with s5reopen(f) as conn:
+                    from runtime.workflows.sequential_refusals import HistoryRefusal
+                    samples = conn.execute(readings, (ids.visit_task_id,)).fetchall()
+                    assert [json.loads(row[1])['spent_us'] for row in samples] == (
+                        [40000000, 50000000, 59999999, 60000000] if reboot == 'carry' else [40000000, 60000000])
+                    assert conn.execute("DELETE FROM audit_log WHERE id=?", (samples[0][0],)).rowcount == 1
+                    for read in (lambda: validate_selected_run_uncommitted(conn, org_slug='scratch', run_id=ids.run_id, scope='cancel'),
+                                 lambda: read_sequential_history(conn, expected_org_slug='scratch')):
+                        try:
+                            read()
+                        except HistoryRefusal as exc:
+                            assert exc.code == 'cancellation_clock_conflict', exc.code
+                        else:
+                            raise AssertionError('T4 removed elapsed predecessor accepted')
+                print('PASS T4 cross-boot expiry', manager, reboot, flush=True)
+            elif scheduled:
                 import asyncio
                 from runtime.daemon.cancellation_deadlines import cancellation_deadlines
                 async def recover_due():
@@ -9635,6 +9705,9 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 {'parity': parity_cases, 'mislinked': mislinked_cases, 'cost': cost_cases}[
                     case.removeprefix('targeted_discovery_')](globals())
         elif case == 'targeted_restart':
+            for manager in (False, True):
+                for reboot in ('rollback', 'carry'):
+                    s6bexpiry(manager, 0, reboot=reboot)
             s6blate_close(terminal_first=False)
             s6blate_close(terminal_first=True)
             from scripts.workflow_pending_layout_cases import _classic_fixture

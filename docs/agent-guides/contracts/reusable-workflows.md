@@ -1005,8 +1005,26 @@ recipient or acknowledge a notice.
 For a linked fence the cancellation tail also checks for expiry while proofs
 are missing. At 60,000,000 microseconds or later, the finish writer can record
 **Shutdown unconfirmed**. It compares elapsed time on the same identified boot
-and UTC otherwise. A regressed comparison clock gives no extra time. The
-versioned `shutdown` payload of `cancellation_finished` references the fence
+and UTC otherwise. A regressed comparison clock gives no extra time.
+
+For an unresolved step, the observation writer appends
+`sequential_cancel_elapsed` to the step audit when the elapsed whole second
+changes, on a boot change and at expiry. It retains the exact microsecond
+reading, caps accumulated time at 60 seconds and links each observation to
+the intent and previous clock digest. The chain has a 120-record limit
+including boot changes. Replay checks the order, actor, time arithmetic
+and digest before using the last observation. A committed expiry observation
+survives rollback of the terminal event and notice. It grants no cleanup
+authority.
+
+After a boot change, use the greater of time since the original UTC anchor
+and the saved elapsed time plus UTC time since the saved reading. A new
+identified boot's uptime also sets a lower bound on that last interval.
+A wall reading earlier than the anchor or the saved reading without boot
+continuity makes the step due immediately. Once the new boot is recorded,
+use its elapsed clock for subsequent readings on that boot.
+
+The versioned `shutdown` payload of `cancellation_finished` references the fence
 and a bounded `sequential_cancel_expired` audit on the step. It contains no
 positive closure. The run fails, the visit stays cancelled, and the step
 receives no synthetic completion timestamp. A previously cancelled carrier

@@ -6663,7 +6663,11 @@ to check full and selected replay refusal. The manager cases include an
 unbound prepared invocation whose control raises a delivery exception.
 `--s6b=targeted_restart`
 holds Stop across scheduled expiry and queue publication, including a
-disconnected Founder caller. It also expires a cancelled visit before
+disconnected Founder caller. Both cancellation writers use controlled
+boot changes to check rollback after 40 seconds, retry after interrupted
+notice publication, elapsed time carried through downtime, one tick before
+expiry and equality. The fixture reopens SQLite and checks missing elapsed
+history in full and selected replay. It also expires a cancelled visit before
 terminal proof and between terminal and outer proof, checks rejection of a
 damaged event chain and compares the failure and notice across late native
 closure and replay. These private checks use controlled clocks and do not
