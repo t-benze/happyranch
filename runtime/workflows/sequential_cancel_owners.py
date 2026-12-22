@@ -251,8 +251,11 @@ class CancelOwners:
                         original.cancel_owner = None
                         # The completion callback may already have handed off
                         # retirement to this now rolled-back cancellation.
-                        if original.released and original.task.done() and _RUNNER_TASKS.get(original.key) is original:
-                            del _RUNNER_TASKS[original.key]
+                        pending = getattr(original.db, '_cancelled_job_retirements', {})
+                        if pending.get(original) is self:
+                            del pending[original]
+                            if _RUNNER_TASKS.get(original.key) is original:
+                                del _RUNNER_TASKS[original.key]
             for _, invocation in self.originals.values():
                 invocation._sequential_cancel_owners = tuple(owner for owner in
                     getattr(invocation, '_sequential_cancel_owners', ()) if owner is not self)

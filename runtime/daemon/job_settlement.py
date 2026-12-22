@@ -168,9 +168,14 @@ def _commit_retained_job(org: Any, record: JobRecord, identity: dict, *,
     db, slug, root, home = attachment
     store = db._task_pause_store
     reason = 'prior_boot_process_dead' if identity['source'] == 'audit_prior_boot' else 'orphaned_process_dead'
+
+    def committed():
+        from runtime.workflows.sequential_jobs import committed_job_drain
+        committed_job_drain(org, record.task_id)
+
     # The existing root/DB terminal writer serializes against finalizers and
     # Pause. Unknown producer/journal/hold evidence is deliberately untouched.
-    with store.writer(record.task_id):
+    with store.writer(record.task_id, committed=None if automatic else committed):
         _require_job_attachment(db, slug)
         if org.db is not db or org.slug != slug or org.root != root:
             raise refusal
@@ -285,7 +290,12 @@ def recover_dead_retained_job(org: Any, record: JobRecord, *, admission_deadline
             with jobs_runner._retained_job_registration_slot(db, record.id) as admitted:
                 if not admitted:
                     return None
-                return _commit_retained_job(org, record, proof, refusal=refusal, automatic=True, attachment=attachment)
+                reason = _commit_retained_job(org, record, proof, refusal=refusal, automatic=True, attachment=attachment)
+            # The reservation itself blocks confirmation. Observe only after
+            # removing it, still under the same root and DB locks.
+            from runtime.workflows.sequential_jobs import committed_job_drain
+            committed_job_drain(org, record.task_id)
+            return reason
         finally:
             db._lock.release()
     except (HTTPException, DeferredTeamMove, PauseControlError):

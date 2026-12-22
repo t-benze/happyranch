@@ -762,27 +762,30 @@ def job_terminal(org: Any, job_id: str) -> None:
     _schedule_job_recheck(org, record.task_id)
 
 
-def retire_cancelled_job(owner: Any, original: Any) -> None:
-    """The original completed runner, never a status hint, owns removal."""
+def _retire_original(owner: Any, original: Any) -> bool:
+    """Only a released registration handed off by its own done callback."""
     from runtime.daemon.jobs_runner import _REGISTRATION_LOCK, _RUNNER_TASKS
     org = owner.org
+    with original.db._lock:
+        with _REGISTRATION_LOCK:
+            pending = getattr(original.db, '_cancelled_job_retirements', {})
+            if (org.db is not original.db or original.cancel_owner is not owner
+                    or owner.jobs[original.job_id]['registration'] is not original
+                    or not original.released or pending.get(original) is not owner
+                    or _RUNNER_TASKS.get(original.key) is not original):
+                return False
+            del pending[original]
+            del _RUNNER_TASKS[original.key]
+            original.cancel_owner = None
+        committed_job_drain(org, original.task_id)
+    # A concurrent Stop handoff may already have checked the still
+    # registered job. Do not dispose the root under either lock.
+    owner._drain()
+    return True
 
-    def retire() -> None:
-        with original.db._lock:
-            with _REGISTRATION_LOCK:
-                if (org.db is not original.db or original.cancel_owner is not owner
-                        or owner.jobs[original.job_id]['registration'] is not original
-                        or not original.task.done() or not original.released
-                        or _RUNNER_TASKS.get(original.key) is not original):
-                    return
-                del _RUNNER_TASKS[original.key]
-                original.cancel_owner = None
-            committed_job_drain(org, original.task_id)
-        # A concurrent Stop handoff may already have checked the still
-        # registered job. Do not dispose the root under either lock.
-        owner._drain()
 
-    _schedule_job_recheck(org, original.task_id, retire=retire)
+def retire_cancelled_job(owner: Any, original: Any) -> None:
+    _schedule_job_recheck(owner.org, original.task_id, retire=lambda: _retire_original(owner, original))
 
 
 def _schedule_job_recheck(org: Any, task_id: str, *, retire: Any = None) -> None:
@@ -792,8 +795,8 @@ def _schedule_job_recheck(org: Any, task_id: str, *, retire: Any = None) -> None
         from runtime.infrastructure.async_work import joined_thread
         with org._runner_lifetime() as admitted:
             if admitted and org.db is db:
-                if retire is not None:
-                    await joined_thread(retire)
+                if retire is not None and not await joined_thread(retire):
+                    return
                 await joined_thread(cancel_recheck, org, task_id)
     loop = org.orchestrator._main_loop
     if loop is None or not loop.is_running():

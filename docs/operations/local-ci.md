@@ -6776,6 +6776,11 @@ and checks the job and confirmation on a second connection at first unlock.
 The reverse order holds the original runner in terminal publication across
 cancellation. Its completed row alone cannot confirm shutdown. Retirement
 must supply the last proof without a signal at each deadline boundary.
+The lost-wake variant also suppresses that handoff and exercises consecutive
+job recovery passes. The separate Linux `--visit-jobs=V22` prior-boot fixture
+uses a synthetic audit witness. Manual Stop and automatic recovery each leave one
+original-actor job failure visible before unlock and after reservation release.
+The retained journal must still prevent confirmation and visit resumption.
 A refusal after capture must detach the cancellation owner, preserve the
 original registration and roll back the task and workflow changes.
 Interrupting the confirmation transaction must preserve the committed job

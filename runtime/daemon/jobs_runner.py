@@ -17,6 +17,7 @@ import shutil
 import signal
 import sys
 import threading
+from collections import OrderedDict
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -587,6 +588,13 @@ def _install_runner_task(job_id: str, task: asyncio.Task, *, db: Any, org_slug: 
                     owner = r.cancel_owner
                     if owner is None:
                         del _RUNNER_TASKS[key]
+                    else:
+                        # The callback itself witnesses completion. Preserve that
+                        # exact handoff if the off-loop wake is lost.
+                        pending = getattr(db, '_cancelled_job_retirements', None)
+                        if pending is None:
+                            pending = db._cancelled_job_retirements = OrderedDict()
+                        pending[r] = owner
                 if owner is not None:
                     # A captured job can supply the final cancellation proof.
                     # Keep it registered until the off-loop observer owns the DB.

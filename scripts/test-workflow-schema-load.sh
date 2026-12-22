@@ -2742,8 +2742,76 @@ if sys.argv[1:] in ([], ['--assignments']):
                 teams_path.write_bytes(original_teams)
                 f.org.teams = f.org.orchestrator._teams = f.org.workflow_authority._teams = original_registry
 
+    def visit_job_retained_cancel(automatic):
+        from runtime.daemon import jobs_runner
+        from runtime.daemon.job_recovery import JobRecovery
+        from runtime.daemon.routes import jobs as route
+        from runtime.daemon.routes.tasks import cancel_task, CancelBody
+        from runtime.workflows import sequential_jobs as jobs
+        with visit_job_fixture() as f:
+            queue = visit_job_queue(f)
+            jid = visit_job_submit(f)['id']
+            prepared = route._prepare_job_run(f.org, job_id=jid, cwd_override=None, timeout_override=None,
+                trigger='agent', trigger_actor=f.agent, submit_session_id=f.sid)
+            assert isinstance(prepared, tuple)
+            (f.root / 'jobs').mkdir(exist_ok=True)
+            f.db.insert_audit_log(f.task_id, f.agent, 'task_scratch_report',
+                {'boot_id': '00000000-0000-0000-0000-000000000001'})
+            visit_job_report(f, [jid])
+            visit_job_close(f)
+            from runtime.workflows.sequential_cancel_owners import CancelOwners
+            owners = []
+            seal = CancelOwners.seal
+            def sealed(owner, **kwargs):
+                seal(owner, **kwargs)
+                owners.append(owner)
+            with patch.object(CancelOwners, 'seal', sealed):
+                f.call(cancel_task(f.task_id, CancelBody(), f.org))
+            assert len(owners) == 1
+            owners[0].job_drain_future.result(12)
+            journal = 'SELECT admission_journal_json FROM task_pause_controls WHERE root_task_id=?'
+            with s5reopen(f) as other:
+                before = other.execute(journal, (f.pause_root,)).fetchone()[0]
+            assert any(e['owner_identity'].get('job_id') == jid and e['phase'] == 'possible_launch'
+                for e in json.loads(before)['entries'])
+            observation = jobs.committed_job_drain
+            seen = []
+            def observe(org, task_id):
+                with s5reopen(f) as other:
+                    seen.append((org is f.org, task_id, f.db._lock._is_owned(),
+                        (f.db, jid) in jobs_runner._RETAINED_SETTLEMENTS,
+                        other.execute('SELECT status FROM jobs WHERE id=?', (jid,)).fetchone()[0]))
+                return observation(org, task_id)
+            state = SimpleNamespace(orgs_snapshot=lambda: {f.org.slug: f.org})
+            recovery = JobRecovery()
+            with patch.object(jobs, 'committed_job_drain', observe), patch('os.killpg') as signal:
+                if automatic:
+                    f.call(recovery.run_pass(state))
+                else:
+                    assert f.call(route.stop_job(f.org.slug, jid, f.org, has_bearer=True)) == {'ok': True, 'id': jid}
+                f.call(recovery.run_pass(state))
+                signal.assert_not_called()
+            with s5reopen(f) as other:
+                result = tuple(other.execute('SELECT status,reason,exit_code,duration_ms FROM jobs WHERE id=?',
+                    (jid,)).fetchone())
+                assert result == ('failed', 'prior_boot_process_dead', None, None), (automatic, result)
+                assert [row[0] for row in other.execute("SELECT agent FROM audit_log WHERE task_id=? AND "
+                    "action='job_run_failed'", (f.task_id,))] == [f.agent]
+                assert other.execute(journal, (f.pause_root,)).fetchone()[0] == before
+                assert not other.execute("SELECT 1 FROM audit_log WHERE task_id=? AND "
+                    "action IN ('sequential_cancel_confirmed','workflow_sequential_job_wait_resumed')",
+                    (f.task_id,)).fetchall()
+                assert other.execute('SELECT progress FROM workflow_seq_runs WHERE id=?',
+                    (f.ids.run_id,)).fetchone()[0] == 'cancelling'
+            assert queue._queue.empty()
+            assert seen == [(True, f.task_id, True, False, 'failed')], ('C3 retained job observation', automatic, seen)
+            print('PASS C3 retained job committed before observation, original journal retained', automatic, flush=True)
+
     def visit_job_case(case):
         from fastapi import HTTPException
+        if case == 'V22':
+            for automatic in (True, False):
+                visit_job_retained_cancel(automatic)
         with visit_job_fixture(document=case == 'V02') as f:
             before = tuple(f.conn.execute('SELECT cas,visit_count,event_count FROM workflow_seq_runs').fetchone())
             if case in ('V01', 'V02'):
@@ -8160,7 +8228,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                         raise AssertionError('T2 accepted substituted attempt')
             print('PASS T2 native failure before D, no outer, matching original attempt', manager, lost, flush=True)
 
-    def s6bjob_commit(running, offset, *, lost=False, finalizing=False):
+    def s6bjob_commit(running, offset, *, lost=False, finalizing=False, missed=False):
         from threading import Event
         from runtime.daemon import jobs_runner
         from runtime.daemon.routes import jobs as route
@@ -8271,10 +8339,23 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
             with patch.object(jobs, 'cancel_recheck', return_value=None), patch.object(f.db._lock, 'release', unlock), \
                     patch.object(clocks, '_sample', side_effect=lambda boot: at(tick)):
                 if finalizing:
+                    if missed:
+                        # Lose the off-loop handoff, including the ordinary terminal hint.
+                        stack.enter_context(patch.object(jobs, '_schedule_job_recheck', return_value=None))
                     async def finish_runner():
                         resume.set()
                         await asyncio.shield(saved['registration'].task)
                     f.call(finish_runner())
+                    if missed:
+                        from runtime.daemon.job_recovery import JobRecovery
+                        for owner in owners:
+                            owner.job_drain_future.result(12)
+                        assert jobs_runner._RUNNER_TASKS[key] is saved['registration']
+                        state = SimpleNamespace(orgs_snapshot=lambda: {f.org.slug: f.org})
+                        recovery = JobRecovery()
+                        f.call(recovery.run_pass(state))
+                        assert key not in jobs_runner._RUNNER_TASKS, 'C3 lost retirement stranded original registration'
+                        f.call(recovery.run_pass(state))
                     assert not saved['signals']
                 elif running:
                     f.loop.call_soon_threadsafe(saved['finish'].set)
@@ -8297,7 +8378,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 assert len(unlocks) == 1 and [tuple(row) for row in unlocks[0]] == [tuple(row) for row in rows]
                 assert [json.loads(row[0])['observed'] for row in rows] == ([at(59999999)] if timely else [])
                 assert f.ids.run_id in read_sequential_history(other, expected_org_slug='scratch').run_ids
-            print('PASS T1 final job before delayed recheck', running, offset, lost, finalizing, flush=True)
+            print('PASS T1 final job before delayed recheck', running, offset, lost, finalizing, missed, flush=True)
 
     def s6bouter_commit(wait, offset):
         from runtime.daemon.routes.tasks import cancel_task, CancelBody
@@ -8652,6 +8733,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 print('PASS targeted restart three admitted runs: proved/pristine finish, prepared unknown retained, duplicate sweep unchanged', flush=True)
             for offset in (-1, 0, 1):
                 s6bjob_commit(True, offset, finalizing=True)
+                s6bjob_commit(True, offset, finalizing=True, missed=True)
             s6bjob_commit(False, -1, lost=True)
             for wait in (False, True):
                 for offset in (-1, 0, 1):

@@ -881,9 +881,13 @@ even if the terminal row committed before cancellation. Such a runner is
 observed only and receives no signal. The registration stays in place
 until a worker can remove that exact registration and check confirmation
 under the same org database lock. A failed observation leaves the original
-job outcome intact. The registry mutex covers only the identity check and
-removal. Stop, waiting for runners, root disposal and source publication
-remain outside the confirmation lock scope.
+job outcome intact. The completion callback keeps one reference per
+released registration on the original database. If its wake is lost,
+[automatic job recovery](jobs-and-cleanup.md#automatic-retained-job-settlement)
+can finish that same handoff. Rollback detaches it. The registry mutex
+covers only the identity checks and registry changes. Stop, waiting for
+runners, root disposal and source publication remain outside the
+confirmation lock scope.
 
 For Linux engine-2 tasks, `sequential_host_bound` records the visit and
 session identity, attempt, request and digests of the original handle and

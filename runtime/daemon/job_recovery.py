@@ -40,6 +40,7 @@ class _Cursor:
     waiter: str = ''
     lane: int = 0
     waiter_first: bool = False
+    retirement_first: bool = False
 
 
 class JobRecovery:
@@ -126,12 +127,25 @@ class JobRecovery:
                 # Alternate which independent lane owns the first opportunity;
                 # a slow positive candidate cannot starve durable waiter retries.
                 failure_logged = False
-                for lane in (('waiter', 'running') if waiter_first else ('running', 'waiter')):
+                lanes: tuple[str, ...] = ('waiter', 'running') if waiter_first else ('running', 'waiter')
+                with jobs_runner._REGISTRATION_LOCK:
+                    if getattr(db, '_cancelled_job_retirements', None):
+                        # Alternate with both ordinary first opportunities.
+                        cursor.retirement_first = not cursor.retirement_first
+                        if cursor.retirement_first:
+                            lanes = ('retire', *lanes)
+                            cursor.waiter_first = waiter_first
+                        else:
+                            lanes = (*lanes, 'retire')
+                for lane in lanes:
                     seen: set[str] = set()
-                    for _ in range(2 if lane == 'waiter' else 4):
+                    for _ in range({'waiter': 2, 'running': 4, 'retire': 1}[lane]):
                         if time.monotonic() >= deadline or jobs_runner._JOBS_SHUTTING_DOWN:
                             break
                         try:
+                            if lane == 'retire':
+                                await self._retire_one(org)
+                                continue
                             if lane == 'waiter':
                                 await joined_thread(self._retry_waiter, org, cursor)
                                 continue
@@ -144,6 +158,21 @@ class JobRecovery:
                             if not failure_logged:
                                 logger.exception('Job recovery %s unavailable in org %s', lane, slug)
                                 failure_logged = True
+
+    @staticmethod
+    async def _retire_one(org: Any) -> None:
+        # Only the original done callback can enqueue a released registration.
+        # No asyncio task inspection or scan of unrelated live registrations.
+        from runtime.workflows.sequential_jobs import _retire_original, cancel_recheck
+        with jobs_runner._REGISTRATION_LOCK:
+            pending = getattr(org.db, '_cancelled_job_retirements', None)
+            if not pending:
+                return
+            original = next(iter(pending))
+            owner = pending[original]
+            pending.move_to_end(original)
+        if owner.org is org and await joined_thread(_retire_original, owner, original):
+            await joined_thread(cancel_recheck, org, original.task_id)
 
     def _retry_waiter(self, org: Any, cursor: _Cursor) -> None:
         rows = self._waiter_page(org.db, cursor.waiter)

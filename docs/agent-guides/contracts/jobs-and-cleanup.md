@@ -1132,6 +1132,18 @@ retain their own limits. Native work is joined before database close. An exact-j
 reservation fences the native writer; loop installation never waits on its
 proof, history or SQLite work, and unrelated job registrations remain independent.
 
+For a cancelled sequential step, both retained writers also check for
+shutdown confirmation after the job commit, before releasing the DB lock.
+Automatic recovery first releases its registration reservation. Any remaining
+Pause journal entry for the step still prevents confirmation.
+
+If a released runner's completion wake was lost, each admitted org can
+also retire one such registration per pass under the same admission deadline.
+When pending, this work alternates first opportunity with the existing
+running and waiter lanes. The runner's own completion callback supplies
+the exact registration and cancellation owner. This check never scans
+or takes over live runners and issues no signals.
+
 Persisted terminal-job waiters are reconsidered independently of notifications;
 invalid/empty/non-list/non-string or oversized job lists and nonterminal jobs
 are filtered quietly. Retries use the existing `enqueue_if_absent` boundary and
