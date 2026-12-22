@@ -130,6 +130,200 @@ def seed(org: Any, scratch: Path, *, linked: bool = False, children: list[Any] |
     return owner, workspace / 'repos' / 'sample'
 
 
+@contextmanager
+def retained_refresh(org: Any, workspace: Path, invocation: TaskInvocation, *, resistant: bool):
+    """Overlap one real controlled Git request with the original caller's failure.
+
+    The Linux test process adopts only its orphaned fixture descendant and
+    waits for that exact PID. The supervisor retains its own direct Popen.
+    """
+    import ctypes
+    import signal
+    from runtime.orchestrator import orchestrator
+    from runtime.workflows.sequential_settlement import sweep_sequential
+
+    prctl = ctypes.CDLL(None, use_errno=True).prctl
+    previous = ctypes.c_int()
+    assert prctl(37, ctypes.byref(previous), 0, 0, 0) == 0  # PR_GET_CHILD_SUBREAPER
+    allowed = ('PATH', 'TMPDIR', 'TMP', 'TEMP', 'HAPPYRANCH_DAEMON_HOME', 'SQLITE_TMPDIR', 'LANG', 'LC_ALL')
+    private = {name: os.environ[name] for name in allowed if name in os.environ}
+    with patch.dict(os.environ, private, clear=True), tempfile.TemporaryDirectory() as temp, git_environment(Path(temp)):
+        root = Path(temp)
+        generated, _, _ = stale_clone(root)
+        (generated / 'repos').rename(workspace / 'repos')
+        (root / 'target').symlink_to(workspace / 'repos' / 'sample', target_is_directory=True)
+        helper = root / 'git'
+        helper.write_text("""#!/usr/bin/env python3
+import os, signal, time
+from pathlib import Path
+root = Path(__file__).parent
+if Path.cwd() != (root / 'target').resolve():
+    raise SystemExit(97)
+signal.alarm(25)
+role = 'parent' if os.fork() else 'child'
+def stop(*args):
+    (root / (role + '-term')).touch()
+    if not (root / 'resist').exists():
+        os._exit(0)
+signal.signal(signal.SIGTERM, stop)
+(root / (role + '-pid')).write_text(str(os.getpid()))
+(root / (role + '-ready')).touch()
+while not (root / 'teardown').exists():
+    time.sleep(.02)
+""")
+        helper.chmod(0o700)
+        if resistant:
+            (root / 'resist').touch()
+        observer = CollectionObserver(org=org.slug, root=org.root, db=org.db)
+        org.db._memory_collection_context = SimpleNamespace(db=org.db, memory_collection=observer)
+        backend = MacOSProcessGroupBackend()
+        supervisor = build_default_host_supervisor(backend=backend)
+        report = supervisor.probe()
+        assert report.healthy and report.backend == 'macos-process-group', 'group probe failed'
+        signals = []
+        signal_group = backend._signal_owned_group
+        roles = ('parent', 'child')
+        def ready():
+            return all((root / (role + '-ready')).exists() for role in roles)
+
+        def pid(role):
+            return int((root / (role + '-pid')).read_text())
+
+        def live(process):
+            fields = Path(f'/proc/{process}/stat').read_text().rsplit(')', 1)[1].split()
+            assert fields[0] != 'Z'
+            return int(fields[2]), fields[19]  # process group and kernel start ticks
+
+        def trace(session, sig):
+            if ready() and session.pgid == pid('parent'):
+                signals.append((sig, time.monotonic(), live(pid('child'))))
+            signal_group(session, sig)
+
+        fault = RuntimeError('controlled failure at refresh caller')
+        skipped = []
+        debug = adapters.logger.debug
+
+        def trace_skip(message, *args, **kwargs):
+            if isinstance(message, str) and message.startswith('repo refresh skipped: '):
+                error = sys.exception()
+                skipped.append((message, type(error).__name__))
+            debug(message, *args, **kwargs)
+
+        def overlap(path, **kwargs):
+            assert path == workspace and kwargs['preparation'] is invocation
+            kwargs['host_supervisor'] = supervisor
+            os.environ['PATH'] = str(root) + os.pathsep + os.environ['PATH']
+            workers.append(pool.submit(adapters.refresh_workspace_repos, path, **kwargs))
+            deadline = time.monotonic() + 8
+            while not ready() and not workers[0].done() and time.monotonic() < deadline:
+                time.sleep(.01)
+            if not ready():
+                result = type(workers[0].exception()).__name__ if workers[0].done() else 'pending'
+                raise AssertionError(('Git fixture not ready', resistant, result, skipped,
+                                      [e['phase'] for e in events()]))
+            started = events()[-1]
+            assert started['phase'] == 'started' and started['pid'] == pid('parent')
+            raise fault
+
+        def events():
+            with org.db._lock:
+                return [r['event'] for r in org.db.repository_preparation_history_uncommitted(invocation.task.id)]
+
+        def reap():
+            deadline = time.monotonic() + 3
+            while time.monotonic() < deadline:
+                child, status = os.waitpid(pid('child'), os.WNOHANG)
+                if child:
+                    return os.waitstatus_to_exitcode(status)
+                time.sleep(.01)
+            raise AssertionError('descendant still alive')
+
+        async def verify(queue):
+            nonlocal reaped
+            import asyncio
+            from dataclasses import replace
+            assert ready(), ('helper did not launch', [e['phase'] for e in events()])
+            started = events()[-1]
+            assert started['phase'] == 'started' and started['pid'] == pid('parent')
+            evidence = invocation._repository_preparations[started['obligation']]
+            handle = evidence.children[started['request_ref']]
+            assert handle.process is not None and handle.process.pid == started['pid']
+            before = [live(pid(role)) for role in roles]
+            assert all(group == started['pid'] != canary.pid for group, birth in before)
+            # A stale reservation must not even latch a stop.
+            reservation = invocation.move_reservation
+            with patch.dict(reservation.coordinator._reservations, {invocation.identity: object()}):
+                await sweep_sequential(org, queue, publish=False)
+            assert not evidence.cancellation.cancelled and not signals
+            # The same PID with a different creation identity is not the
+            # recorded child, even with the same opaque request and token.
+            stale = replace(handle, start_identity='different-birth')
+            with patch.dict(evidence.children, {started['request_ref']: stale}), patch.object(
+                    evidence, 'active_request', (stale, evidence.cancellation)):
+                await sweep_sequential(org, queue, publish=False)
+            await asyncio.sleep(.1)
+            assert not evidence.cancellation.cancelled and not signals
+            assert before == [live(pid(role)) for role in roles]
+            await sweep_sequential(org, queue, publish=False)
+            assert evidence.cancellation.cancelled, 'daemon did not request original opaque stop'
+            error = await asyncio.to_thread(workers[0].exception, 6)
+            expected = -signal.SIGKILL if resistant else 0
+            assert handle.process.returncode == expected, handle.process.returncode
+            status = await asyncio.to_thread(reap)
+            reaped = True
+            assert status == expected
+            assert all((root / (role + '-term')).exists() for role in roles)
+            assert [s[0] for s in signals] == ([signal.SIGTERM, signal.SIGKILL] if resistant else [signal.SIGTERM])
+            if resistant:
+                assert signals[1][1] - signals[0][1] >= .9 and signals[1][2] == before[1]
+            assert not any(Path(f'/proc/{pid(role)}').exists() for role in roles)
+            try:
+                os.killpg(started['pid'], 0)
+            except ProcessLookupError:
+                pass
+            else:
+                raise AssertionError('containment not empty')
+            assert live(canary.pid) == foreign and (other / 'marker').read_bytes() == b'unchanged'
+            history = events()
+            print('S4b retained Git pair reaped', resistant, 'phases', [e['phase'] for e in history],
+                  'worker error', type(error).__name__, flush=True)
+            assert [e['phase'] for e in history[-3:]] == ['consumed', 'finished', 'worker_returned']
+            assert history[-3]['returncode'] == expected and history[-2]['complete'] and history[-1]['complete']
+            assert history[-2]['receipt']['quiescent'] and not history[-2]['receipt']['survivors']
+            assert not evidence.closed and not invocation._repository_worker_active
+            assert invocation._repository_lease_releases_attempted
+            assert invocation._repository_lease_release_error is None
+            assert reservation.repository_obligations[evidence.obligation] is False
+            assert canary.poll() is None
+
+        workers = []
+        other = root / 'unrelated'
+        other.mkdir()
+        (other / 'marker').write_bytes(b'unchanged')
+        reaped = False
+        with subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(35)'], cwd=other,
+                              start_new_session=True) as canary:
+            try:
+                foreign = live(canary.pid)
+                assert prctl(36, 1, 0, 0, 0) == 0  # PR_SET_CHILD_SUBREAPER
+                with ThreadPoolExecutor(max_workers=1) as pool, patch.object(
+                        orchestrator, 'refresh_workspace_repos', overlap), patch.object(
+                        adapters.logger, 'debug', trace_skip), patch.object(
+                        backend, '_signal_owned_group', trace):
+                    try:
+                        yield verify, fault
+                    finally:
+                        (root / 'teardown').touch()
+            finally:
+                canary.terminate()
+                canary.wait(timeout=3)
+                try:
+                    if not reaped and (root / 'child-ready').exists():
+                        reap()
+                finally:
+                    assert prctl(36, previous.value, 0, 0, 0) == 0
+
+
 def qualify_private_preparation(task: str) -> None:
     """Exclusive synthetic use of the protected Linux venue, without a capture."""
     import fcntl

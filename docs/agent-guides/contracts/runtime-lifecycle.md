@@ -1634,6 +1634,11 @@ even if interrupted before the effect. Restart reads those deadlines again.
 
 For an exact live repository request the daemon latches its original worker's
 cancellation token after commit. That worker owns opaque containment and reaping.
+The failed preparation remains registered through the outer batch. Its
+original worker can still append `consumed`, `finished` and `worker_returned`
+for its started request under the same native gates. These receipts record
+child and worker outcomes only. The unknown journal and outstanding
+reservation still prevent admission and repository closure.
 A missing original owner or unverified preparation stays unresolved. The
 checks neither certify discharge nor grant another execution, send another
 failure notification or modify the original launch evidence.

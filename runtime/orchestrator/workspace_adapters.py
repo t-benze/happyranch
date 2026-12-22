@@ -2439,6 +2439,13 @@ def _repo_check_closure_uncommitted(owner: Any, evidence: Any, body: dict) -> No
 def _repo_record_uncommitted(owner: Any, evidence: Any, body: dict) -> int:
     if hasattr(owner, "orch"):
         from runtime.orchestrator.launch_refusals import _current
+        if (owner.owner == "sequential" and getattr(owner, "sequential_failure_recorded", False)
+                and body["phase"] in {"consumed", "finished", "worker_returned"}):
+            # The native task is now Failed. Only the existing request's
+            # finishing receipts can cross that boundary, never a closure.
+            from runtime.workflows.sequential_launch_cleanup import require_worker_receipt
+            require_worker_receipt(owner, evidence, body)
+            return evidence.db.append_repository_preparation_uncommitted(body)
         # The original returned worker may finish its own receipt stream under
         # hold. All fresh preparation/command admission still checks the hold.
         if not (body["phase"] in {"worker_returned", "outer_closed", "closed"}

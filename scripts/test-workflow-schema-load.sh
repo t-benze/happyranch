@@ -16569,6 +16569,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
         import threading
         from runtime.orchestrator import orchestrator, run_step
         from runtime.orchestrator.task_scratch import ScratchRootCreation
+        git_pair = kind in ('cooperative', 'resistant')
         async with seq_fixture(launch=True) as f:
             run = await queued_run(f)
             task_id = f.ids.visit_task_id
@@ -16597,15 +16598,16 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 finally:
                     discard(creation, **kwargs)
             def outer_fault(*args, **kwargs):
-                if kind == 'integrity':
+                if kind == 'integrity' or git_pair:
                     entered.set()
-                    assert release.wait(15)
+                    assert release.wait(30 if git_pair else 15)
                 raise RuntimeError('private outer fault')
             def read_failure():
                 with s5reopen(f) as reader:
                     native = reader.execute('SELECT status,note,current_session_id,assigned_agent,orchestration_step_count '
                         'FROM tasks WHERE id=?', (task_id,)).fetchone()
                     reason = ('Task scratch containment refused executor launch.' if kind == 'scratch'
+                        else 'Workflow step preparation failed before executor launch.' if git_pair
                         else 'Workspace skill integrity validation refused executor launch.')
                     assert tuple(native) == ('failed', reason, None, task.assigned_agent, 0), (kind, tuple(native))
                     held = reader.execute("SELECT held_node_id,active_visit_id FROM workflow_seq_runs "
@@ -16651,6 +16653,10 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                         manifest.parent.mkdir(parents=True, exist_ok=True)
                         manifest.write_text('{private invalid manifest')
                         faults.enter_context(patch.object(ScratchRootCreation, 'discard_if_unstarted', gated_discard))
+                    elif git_pair:
+                        from scripts.test_preparation_startup import retained_refresh
+                        verify, caller_fault = faults.enter_context(retained_refresh(f.org, workspace, owner['invocation'],
+                            resistant=kind == 'resistant'))
                     else:
                         materialize = orchestrator.materialize_workspace_skills
                         def invalid_input(*args, **kwargs):
@@ -16670,9 +16676,17 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                             print('S4b first transaction', cut, snapshots, flush=True)
                         await asyncio.to_thread(read_failure)
                         assert s6queue(f).count(f.source.id) == 1
+                        if git_pair:
+                            await verify(f.queue)
                     finally:
                         release.set()
-                        await work
+                        try:
+                            await work
+                        except RuntimeError as exc:
+                            if not git_pair or exc is not caller_fault:
+                                raise
+                        else:
+                            assert not git_pair, 'original refresh failure did not propagate'
                     provider.assert_not_called()
             finally:
                 await asyncio.to_thread(f.dispatcher.queue_finished, task_id, owner)
@@ -16795,13 +16809,16 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
 
     # Both the S5 batch and released Coding helpers must be defined first.
     if original_failure_rows is not None:
+        if sys.platform == 'linux':
+            for kind in ('cooperative', 'resistant'):
+                asyncio.run(original_worker_failure(kind))
         asyncio.run(original_legacy_failure())
         asyncio.run(original_failure_rows())
         for kind in ('scratch', 'integrity'):
             asyncio.run(original_worker_failure(kind))
         for cut in ('rollback', 'lost-reply'):
             asyncio.run(original_worker_failure('scratch', cut))
-        print('PASS S4b nonrender_launch_failure real private production boundary; native multi-process NOT RUN', flush=True)
+        print('PASS S4b nonrender_launch_failure real private production boundary; Linux restart with lost handles NOT RUN', flush=True)
 
     if start2_case:
         for case in (START2_CASES if start2_case == 'all' else (start2_case,)):

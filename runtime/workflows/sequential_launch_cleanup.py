@@ -68,48 +68,125 @@ def _claim(cause: dict, index: int, now: int, issue: str) -> dict:
     return dict(cause, attempt=index+1, at=now, due=None if delay is None else now+delay*1000, issue=issue)
 
 
-def _retained_stops(org: Any, fact: dict, invocation: Any) -> list[Any]:
-    """Only signal an original Git worker's own request. No PID-based fallback."""
-    reservation = invocation.move_reservation
+def _original_owner(org: Any, fact: dict, invocation: Any, row: dict) -> None:
+    """Recheck the live and durable owners under the native gates."""
     task = fact['task_id']
+    store = org.db._task_pause_store
+    dispatcher = org.workflow_sequential_dispatch
+    owners = store._live_tasks.get(task, {})
+    queued = dispatcher._queue_live.get(task, {})
+    _require(dispatcher._launch_failure_owners.get(task) is invocation
+        and store._live.get(fact['invocation_id']) is invocation
+        and len(owners) == 1 and owners.get(fact['invocation_id']) is invocation
+        and (not queued or len(queued) == 1 and next(iter(queued.values()))['invocation'] is invocation)
+        and org.sessions.get_active(task, fact['principal']) is None
+        and org.sessions.get_by_session(fact['prospective_session_id']) is None,
+        'launch_failure_native_conflict')
+    entry = invocation._entry(row)
+    _require(entry['generation'] == row['generation'] and not entry['owner_identity'] and not entry['retry']
+        and entry['phase'] == 'unknown' and fact['boundary'] == 'preparation_effects'
+        and fact['stage'] == 'unsettled', 'launch_failure_native_conflict')
+    reservation = invocation.move_reservation
     _require(invocation.owner == 'sequential' and invocation.workflow_dispatcher is org.workflow_sequential_dispatch
         and invocation.store is org.db._task_pause_store and invocation.task.id == task
         and invocation.agent == fact['principal'] and invocation.session_id == fact['prospective_session_id']
         and invocation.identity == fact['invocation_id'] and not invocation.admitted
         and not invocation.launch_observed and not invocation.commit_entered and not invocation.attempt_committed
         and getattr(invocation, 'sequential_failure_recorded', False), 'launch_failure_native_conflict')
-    if not invocation._repository_worker_active or not invocation._repository_preparations:
-        return []
     _require(reservation is not None and reservation.owner_live and not reservation.possible_launch
         and reservation.identity.org_slug == org.slug and reservation.coordinator is invocation.orch._team_moves
         and reservation.coordinator._reservations.get(invocation.identity) is reservation
         and (reservation.owner_id, reservation.task_id, reservation.session_id, reservation.identity.agent_id)
             == (invocation.identity, task, invocation.session_id, invocation.agent), 'launch_failure_native_conflict')
-    records = org.db.repository_preparation_history_uncommitted(task)
-    latest = {r['event']['obligation']: r['event'] for r in records}
+    task_record = org.db.get_task(task)
+    _require(task_record is not None and reservation.coordinator._task_execution_agent_uncommitted(task_record)
+        == invocation.agent, 'launch_failure_native_conflict')
+
+
+def _original_child(invocation: Any, evidence: Any, started: dict) -> Any:
+    key, request = started['obligation'], started['request_ref']
+    reservation = invocation.move_reservation
+    db = invocation.store.db
+    binding = started['owner']
+    child = evidence.children.get(request)
+    _require(evidence.owner is invocation and evidence.db is db and evidence.obligation == key
+        and invocation._repository_preparations.get(key) is evidence
+        and reservation.repository_evidence.get(key) is evidence and reservation.repository_obligations.get(key) is False
+        and not evidence.closed and evidence.binding == binding and started['repository'] == evidence.repository
+        and (binding['kind'], binding['org'], binding['agent'], binding['session_id'], binding['invocation_id'],
+             binding['attempt_id'], binding['boot_id']) == ('task', invocation.store.org_slug, invocation.agent,
+             invocation.session_id, invocation.identity, invocation.refusal_attempt_id,
+             db._memory_collection_context.memory_collection.boot_id)
+        and child is not None and child.invocation_kind == 'repository_preparation' and child.request_id == request
+        and child.process is not None and child.process.pid == child.root_pid == started['pid']
+        and child.start_identity and hashlib.sha256(child.start_identity.encode()).hexdigest() == started['start_pin']
+        and hashlib.sha256(child.token.encode()).hexdigest() == started['handle_ref'], 'launch_failure_native_conflict')
+    return child
+
+
+def _retained_stops(org: Any, fact: dict, invocation: Any, row: dict) -> list[Any]:
+    """Only signal an original Git worker's own request. No PID-based fallback."""
+    _original_owner(org, fact, invocation, row)
+    if not invocation._repository_worker_active or not invocation._repository_preparations:
+        return []
+    records = org.db.repository_preparation_history_uncommitted(fact['task_id'])
+    latest = {r['event']['obligation']: r for r in records}
     stops = []
     for key, evidence in invocation._repository_preparations.items():
-        event = latest.get(key)
-        if event is None or event['phase'] != 'started':
+        record = latest.get(key)
+        if record is None or record['event']['phase'] != 'started':
             continue
-        binding = event['owner']
+        event = record['event']
         request = event['request_ref']
-        child = evidence.children.get(request)
+        child = _original_child(invocation, evidence, event)
         control = evidence.active_request
-        _require(evidence.owner is invocation and evidence.db is org.db and evidence.obligation == key
-            and reservation.repository_evidence.get(key) is evidence and reservation.repository_obligations.get(key) is False
-            and not evidence.closed and not evidence.worker_returned and not evidence.uncertain
+        _require(record['id'] == evidence.last_receipt and not evidence.worker_returned and not evidence.uncertain
             and evidence.pending == {request} and evidence.sequence == event['sequence']+1
-            and evidence.binding == binding and event['repository'] == evidence.repository
-            and (binding['kind'], binding['org'], binding['agent'], binding['session_id'], binding['invocation_id'],
-                 binding['attempt_id'], binding['boot_id']) == ('task', org.slug, invocation.agent, invocation.session_id,
-                 invocation.identity, invocation.refusal_attempt_id, org.db._memory_collection_context.memory_collection.boot_id)
-            and child is not None and control is not None and control[0] is child and control[1] is evidence.cancellation
-            and child.invocation_kind == 'repository_preparation' and child.request_id == request and child.process is not None and child.process.pid == child.root_pid == event['pid']
-            and child.start_identity and hashlib.sha256(child.start_identity.encode()).hexdigest() == event['start_pin']
-            and hashlib.sha256(child.token.encode()).hexdigest() == event['handle_ref'], 'launch_failure_native_conflict')
+            and control is not None and control[0] is child and control[1] is evidence.cancellation,
+            'launch_failure_native_conflict')
         stops.append(control[1])
     return stops
+
+
+def require_worker_receipt(invocation: Any, evidence: Any, body: dict) -> None:
+    """Finishing facts only. The repository writer already owns the SQL meter."""
+    from runtime.workflows.sequential_engine import _engine_rows
+    dispatcher = invocation.workflow_dispatcher
+    org = dispatcher.org
+    task = invocation.task.id
+    budget = _ReadBudget()
+    with dispatcher._reader() as conn:
+        visit, = _engine_rows(conn, 'workflow_seq_visits', budget, 'task_id=?', (task,))
+        run, = _engine_rows(conn, 'workflow_seq_runs', budget, 'id=?', (visit['run_id'],))
+        hold = launch_hold(conn, run, budget)
+        _require(run['engine_version'] == 2 and run['org_slug'] == org.slug and hold is not None
+            and not hold['released'] and hold['visit_id'] == visit['id'], 'launch_failure_native_conflict')
+        (_, fact, _), = history(conn, run, visit, budget)
+        store = invocation.store
+        _original_owner(org, fact, invocation, store.row_uncommitted(store.root_uncommitted(task)['id']))
+        stream = [r for r in org.db.repository_preparation_history_uncommitted(task)
+                  if r['event']['obligation'] == evidence.obligation]
+        phase = body['phase']
+        previous = {'consumed': 'started', 'finished': 'consumed', 'worker_returned': 'finished'}
+        _require(stream and stream[-1]['id'] == evidence.last_receipt
+            and stream[-1]['event']['phase'] == previous[phase] and evidence.finishing
+            and len(stream) == evidence.sequence == body['sequence'] and body['obligation'] == evidence.obligation
+            and getattr(invocation, '_repository_completion_active', False), 'launch_failure_native_conflict')
+        started = next(r['event'] for r in reversed(stream) if r['event']['phase'] == 'started')
+        child = _original_child(invocation, evidence, started)
+        returned = phase == 'worker_returned'
+        _require(evidence.worker_returned is returned and invocation._repository_worker_active is not returned
+            and child.process.returncode is not None and child.process.returncode ==
+                (stream[-1]['event']['returncode'] if returned else body['returncode']),
+            'launch_failure_native_conflict')
+        if returned:
+            _require(evidence.active_request is None and not evidence.pending, 'launch_failure_native_conflict')
+        else:
+            control = evidence.active_request
+            _require(control is not None and control[0] is child and control[1] is evidence.cancellation
+                and body['request_ref'] == started['request_ref'] and evidence.pending == {body['request_ref']},
+                'launch_failure_native_conflict')
+        budget.check()
 
 
 def _due(org: Any, task: str) -> bool:
@@ -179,7 +256,7 @@ def _probe(org: Any, run_id: str, task: str) -> None:
                 _require(entry['generation'] == row['generation'] and not entry['owner_identity'] and not entry['retry'],
                     'launch_failure_native_conflict')
                 if fact['boundary'] == 'preparation_effects' and entry['phase'] == 'unknown':
-                    stops.extend(_retained_stops(org, fact, invocation))
+                    stops.extend(_retained_stops(org, fact, invocation, row))
                 issue = 'repository_stop_pending' if stops else 'preparation_unverified'
             claim = _claim(cause, len(prior), now, issue)
             conn.execute('INSERT INTO audit_log(task_id,agent,action,payload,timestamp) VALUES (?,?,?,?,?)',

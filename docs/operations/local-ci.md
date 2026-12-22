@@ -6373,6 +6373,7 @@ Lint and Web Lint (Node 24); no CI trigger/check or Product E2E change follows.
 | P2 | After source release the restart reader accepts a single unsettled preparation with its matching unknown journal. Missing, conflicting or duplicate evidence refuses. Dispatch and closure remain blocked. |
 | U0 | Actual original reservation call interrupted before preparation certainty; same unresolved journal/invocation retained |
 | U1/U2 | Original-frame false returns and throws after preparation effects retain cleanup ownership. The worker observes Failed and one addressed Held notice before scratch discard or integrity cleanup, including first-save rollback and lost reply at scratch refusal |
+| U1 retained Git worker (Linux) | The cooperative and resistant cases overlap a failed refresh caller with a private Git helper and descendant. Check reservation transfer, TERM, grace and escalation, reaping, empty group, unaffected canary and committed worker receipts. Same-process group coverage only. No restart or release proof. |
 | U3/U4 | Entered launch writer and committed possible-launch retain unknown; no positive receipt from a failed commit or absent PID |
 | Failed P finishing | Inject close, release and final receipt-storage failures. Failed and Held persist without a release certificate |
 | Redelivery | Every finite row observes five cycles with no new SID/reservation/preparation/launch/result/Held/inbox or receipt growth after first disposition |
