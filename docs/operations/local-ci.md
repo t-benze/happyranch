@@ -1167,6 +1167,10 @@ receipts and an owned native process-group backend (no service installation).
 It exercises prepared-only closure/normal continuation, registered task worktrees,
 linked-repository admin locks, proof/repository refusals,
 atomic rollback/no same-boot retry, and candidate-local grown-history exhaustion.
+The focused `PreparationStartupTests.test_prepared_child_cleanup` case replays
+an interrupted Git child through the cleanup store with synthetic native
+observations. It checks same-sweep and prior receipts, refusal on conflicting
+evidence before retirement, and unchanged database contents after release.
 It starts no task executor, serving daemon or retired unit/integration suite.
 
 ## Focused native terminal observation regression
@@ -1420,6 +1424,12 @@ Armed-generation file-fsync and post-replace directory-fsync keepers exercise bo
 uncertain durable outcomes. Ordinary retries settle only with genuine no-launch
 acknowledgement and new native absence; unreadable queries and failed abandon
 keep the global block, including after reconstruction.
+
+For #1981 the service selection also exercises repeated unsafe-home turns,
+ordered inventory faults, pending age, page bounds and final descriptor trust.
+It checks masked warnings at the service boundary. The projection selection
+covers public, authenticated and stored observations via the standalone fixtures.
+Task recovery injects discovery generation races before prior-boot publication.
 An event-controlled real cancel/finalizer race holds receipt publication (including
 publisher failure) and observes no early producer/control/lease retirement.
 Shipping app lifespan holds native recovery I/O while the real org DB remains
@@ -1461,6 +1471,22 @@ It starts no live daemon, provider or general integration.
 ```bash
 uv run --frozen python -B -m unittest scripts.test_thread_startup_release.HostCleanupRecoveryTests -v
 ```
+
+For #1981, select the three queue cases from the same standalone class.
+
+```bash
+uv run --frozen python -B -m unittest scripts.test_thread_startup_release.HostCleanupRecoveryTests.test_discovery_queue scripts.test_thread_startup_release.HostCleanupRecoveryTests.test_discovery_arm scripts.test_thread_startup_release.HostCleanupRecoveryTests.test_discovery_breadth -v
+```
+
+Each case runs in a fresh private child with a restricted environment. The
+first two use real task and thread producers and callback routes through
+in-process ASGI. They observe the same two tickets across denial and recovery
+twice. The thread provider checks the committed claim and range on a separate
+read-only SQLite connection before submitting its only reply. The first case
+uses finite POSIX processes. The second uses controlled Linux scope and census
+observations, including refusal before launch. The last checks six admission
+leases across two orgs. These checks start no listener or external provider.
+Real systemd launch and restart evidence remain with independent copy QA.
 
 For #2210, run the synthetic startup and shutdown cases together:
 
@@ -1509,6 +1535,14 @@ trigger or required check. Static lint does not establish behavioral acceptance.
 ```sh
 uv run --frozen python -B -m unittest scripts.test_daemon_lock scripts.test_job_shutdown -v
 ```
+
+For first creation alone, run
+`uv run --frozen python -B -m unittest scripts.test_daemon_lock.DaemonHomeTests -v`.
+Disposable children observe mkdir before its caller resumes under masks
+002, 000, 022 and 077. The shell fixture samples the selected directory
+before append and exits at settings or the controlled daemon child. A
+separate creator wins the leaf race before the helper retries. These checks
+do not start a serving daemon or exercise the native Mac app.
 
 These standalone checks use real flock descriptors and owned subprocesses,
 including SIGKILL release, duplicate main refusal without startup writes, the
@@ -6325,7 +6359,7 @@ Lint and Web Lint (Node 24); no CI trigger/check or Product E2E change follows.
 | F1 / atomicity | Fault only the optional specific-cause label on an authentic-shaped closed tuple; persist fallback Held/inbox and replay after restoring classification. SQL refusal between deferred inbox and Held rolls back both; retry commits exactly one pair |
 | P0 | Original synchronous pre-reservation frame; no reservation/journal/effects/launch entered; explicit not-created intent/closed facts |
 | P1 | Original clean prepared invocation; unsuccessful return and actual queue_started → _run_agent → run_step_impl throws at AgentDef resolution/executor construction, real safe outer cleanup, observed close/release removal, one causal initiator inbox; actual cleanup failure and sticky unknown remain fenced |
-| P2 | No complete original scratch certificate is currently available: unproved P2 stays U, never a positive receipt or inferred compensation proof |
+| P2 | After source release the restart reader accepts a single unsettled preparation with its matching unknown journal. Missing, conflicting or duplicate evidence refuses. Dispatch and closure remain blocked. |
 | U0 | Actual original reservation call interrupted before preparation certainty; same unresolved journal/invocation retained |
 | U1/U2 | Controlled original-frame false returns/throws after preparation effects remain unknown; actual integrity/scratch failed-return wiring is NOT RUN in this fixture |
 | U3/U4 | Entered launch writer and committed possible-launch retain unknown; no positive receipt from a failed commit or absent PID |
@@ -6802,6 +6836,15 @@ Existing built-SPA/CDP evidence, from `web/`:
 npm run build:local -- --outDir <absolute-task-scratch>/dist-local
 node scripts/w4a-browser-evidence.mjs --slice host-cleanup --dist <absolute-task-scratch>/dist-local --out <absolute-task-output>/browser --head <exact-head>
 ```
+
+The host-cleanup slice also covers both Health views for each known discovery
+code, malformed and unknown codes, simultaneous pressure or publication, busy
+and stopped checks, stale or failed reads, scoped holds and recurrence after
+clearance. On long Linux scratch paths, keep the profile under task TMPDIR
+and pass `--chrome-temp` with an exclusive short private socket directory.
+`HostCleanupProjectionTests.test_discovery_cli` uses the real web parser and
+isolated HTTP transport to verify stderr, the one health GET, URL, browser
+and exit handling.
 
 All checking/retrying, survivor, publication failure, stopped/unavailable, missing,
 clear, cleanup-resolved/unrelated and inotify-cause states run in en/zh-CN at
@@ -7531,3 +7574,70 @@ WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --start2=p
 WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --start2=p4_max
 WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --start2=p4_closure
 ```
+
+## Manual identity-rename v1 support
+
+Only an authorized, serialized qualification after independent approval may use
+this branch selection. Confirm the reviewed head and available allocation first.
+Do not dispatch from a workflow visit or retry an uncertain start.
+
+```bash
+gh workflow run attachment-focused-qa.yml --repo t-benze/happyranch --ref REVIEWED_BRANCH -f selection=identity-rename -f expected_sha=FULL_HEAD_SHA
+```
+
+The sole running job must be **Identity rename v1** on a disposable GitHub
+Ubuntu 24.04 X64 runner, attempt 1. Check the API run, jobs (other jobs must
+be skipped), branch, event SHA, workflow revision, runner and job IDs against
+`admission.json`. Stop on selector refusal or drift. Keep the original run ID.
+The manual job does not change required checks or authorize a product rollout.
+
+From a clean support checkout with uv available, the finite command below
+runs the parent's interpreter probe offline in a temporary directory. It checks
+sorted and reordered JSON amid other output and rejects missing, duplicate,
+malformed or mismatched observations. It also exercises synthetic stop, digest,
+combined error, listing and authenticated partial disposal cuts with file
+stand-ins. It starts no daemon and cannot prove hosted cleanup.
+
+```bash
+python3 -B tests/helpers/identity_rename/controls.py
+```
+
+The driver streams the depth-one Git objects and pinned uv into two bounded
+tmpfs volumes. Setup alone downloads frozen dependencies and builds the SPA.
+It uses the image's existing tools without an extra /usr copy. No desktop
+or browser coverage is claimed. Offline work runs only
+`tests/integration/test_identity_rename_delivery.py::test_v1_source` then
+`::test_v1_reader`, each through a fresh integration parent with real platform
+selection. Each bounded log must contain exactly one interpreter observation
+matching the source, revision, resolved executable, SHA-256, environment prefix
+and full Python version. The private runtime and canonical store travel together.
+The source consumes range 1, queues 2–3, and closes. The reader verifies the
+sealed tree and working copy before opening, checks v1, consumes 2–3 and
+restarts at idle.
+Only deterministic registered stubs may reach the pinned CLI.
+
+All stages share 1,620 seconds from job start, including 120 reserved for
+cleanup. Acquisition, init, preparation and both parents together have ceilings
+of 120, 60, 600 and 780 seconds respectively. Require the full work window
+before launch. Check cgroup, exit, memory and space receipts. Scratch is
+4 GiB/200,000 inodes and evidence 192 MiB/10,000. Work files are limited to
+8 MiB each and the final export to 256 MiB/14,000 entries.
+
+Authenticate the downloaded archive digest against Actions metadata before
+extracting into a fresh private directory outside the clean reviewed checkout.
+Reject duplicate, unsafe, hidden or additional entries. For a successful run use
+
+```bash
+python3 -B tests/helpers/identity_rename/hosted.py verify ABSOLUTE_EXTRACTED_DIRECTORY FULL_HEAD_SHA RUN_ID
+```
+
+Check both JUnit projections, parent order, hashed callbacks, acknowledged
+ranges, exhausted queue and closure independently. Only projections and hashes
+leave scratch. A nonzero work result remains failed after verified partial
+export and disposal. For any uncertain stop, export or absence, inspect
+`operation.json` for the first error, later errors, stage, exact IDs, names,
+last verified removals and original expiry. Report unresolved resources to
+engineering management. Never infer absence from an inspect error, remove
+dependent storage on uncertainty, extend expiry or assume tmpfs survival.
+No temporary host scripts are generated. Missing receipts or a partial upload
+leave qualification incomplete.

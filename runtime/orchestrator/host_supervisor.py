@@ -952,6 +952,7 @@ class ResidueAccountant:
         self._measurement_healthy = True
         self._cleanup_causes: dict[str, AdmissionCause] = {}
         self._cause_generation = 0
+        self._last_discovery_generation = 0
         self._blocks: tuple[AdmissionCause, ...] = ()
         self._blocks_revision = 0
         self._threshold_generation = 0
@@ -1067,10 +1068,18 @@ class ResidueAccountant:
                 scope = previous.scope if scope.within(previous.scope) else AdmissionScope()
             self._cause_generation = max(self._cause_generation + 1, generation or 0)
             generation = self._cause_generation
+            if cause_id == "cleanup_discovery":
+                self._last_discovery_generation = generation
             self._cleanup_causes[cause_id] = AdmissionCause(cause_id, generation, reason, scope, owner, revision, request=request, raised_at=self._monotonic())
             self._recompute_block_locked()
         self._wake()
         return generation
+
+    def discovery_token(self) -> tuple[int | None, int]:
+        """Include the last raise to detect even a raise/clear during an absent pass."""
+        with self._lock:
+            current = self._cleanup_causes.get("cleanup_discovery")
+            return (current.generation if current else None, self._last_discovery_generation)
 
     def compare_update_scope(self, *, cause_id: str, generation: int,
                              revision: HostCleanupRecord | tuple | None, scope: AdmissionScope,
@@ -2531,11 +2540,17 @@ class HostSessionSupervisor:
         active = (recovery._task is not None and not recovery._task.done()
                   and not recovery._closed and recovery._stop is not None
                   and not recovery._stop.is_set())
+        # A single immutable observation survives busy and stopped snapshots.
         if not recovery._io.acquire(blocking=False):
+            problem = recovery.discovery_reason
+            if problem is not None:
+                result["discovery_reason"] = problem
             if active:
                 result.update(state="checking" if blocked else "idle", reason="checking" if blocked else "clear")
             return result
         try:
+            if recovery.discovery_reason is not None:
+                result["discovery_reason"] = recovery.discovery_reason
             with recovery._lock:
                 # Count the complete authoritative inventory, independently of
                 # the receipt/detail cap. Only fixed aggregates leave here.

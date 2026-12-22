@@ -7,6 +7,7 @@ import sys
 import time
 from pathlib import Path
 
+from runtime.cleanup_guidance import DISCOVERY_GUIDANCE
 from cli._shared import _ok
 from cli.client.client import DaemonNotRunning, DaemonStateInconsistent, OpcClient
 
@@ -229,6 +230,29 @@ def cmd_orgs_reconcile_portability(args: argparse.Namespace) -> None:
 
 
 
+def _web_cleanup_warning(response) -> None:
+    """Use only confirmed, known blockers from the existing health response."""
+    try:
+        body = response.json()
+    except (ValueError, RecursionError):
+        return
+    host = body.get("host_sessions") if isinstance(body, dict) else None
+    if not isinstance(host, dict) or host.get("wired") is not True:
+        return
+    residue = host.get("residue")
+    if not isinstance(residue, dict) or residue.get("admission_blocked") is not True:
+        return
+    recovery = residue.get("cleanup_recovery")
+    if not isinstance(recovery, dict) or recovery.get("state") not in (
+        "checking", "retrying", "publishing_evidence", "unavailable",
+    ):
+        return
+    reason = recovery.get("discovery_reason")
+    if isinstance(reason, str) and reason in DISCOVERY_GUIDANCE:
+        print("Warning: New tasks and replies cannot start across all orgs. "
+              f"Last known cleanup problem: {DISCOVERY_GUIDANCE[reason]}", file=sys.stderr)
+
+
 def cmd_web(args: argparse.Namespace) -> None:
     """Open the HappyRanch web UI in the default browser."""
     import webbrowser
@@ -244,6 +268,7 @@ def cmd_web(args: argparse.Namespace) -> None:
     if not _ok(r):
         print(f"error: daemon /health returned {r.status_code}", file=sys.stderr)
         sys.exit(2)
+    _web_cleanup_warning(r)
     url = client.base_url.rstrip("/") + "/"
     print(f"happyranch web → {url}")
     if args.no_open:

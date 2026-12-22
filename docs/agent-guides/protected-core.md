@@ -59,10 +59,10 @@ The host supervisor listed above also owns host session supervision.
 
 | Path | Why protected |
 | --- | --- |
-| `runtime/daemon/task_cleanup_recovery.py` | Publishes exact prior-boot task-producer closure so proven cleanup records can retire without losing uncertainty. |
-| `runtime/daemon/host_cleanup_recovery.py` | Discovers and retries cleanup obligations across orgs, reacquires proof for scope narrowing and clears only their proven cause generations. |
-| `runtime/infrastructure/host_cleanup_store.py` | Persists and discovers outstanding cleanup obligations; missing or unreadable evidence must never look empty. |
-| `runtime/daemon/preparation_recovery.py` | Settles interrupted repository preparations only from original-owner and startup lock proof. |
+| `runtime/daemon/task_cleanup_recovery.py` | Publishes prior-boot task-producer closure or checks a prepared Git child's existing startup closure before retirement. |
+| `runtime/daemon/host_cleanup_recovery.py` | Reports discovery failures across orgs, retries cleanup obligations, reacquires proof for scope narrowing and clears only proven cause generations. |
+| `runtime/infrastructure/host_cleanup_store.py` | Persists cleanup obligations and revalidates directory trust through discovery exhaustion. Missing or unreadable evidence must never look empty. |
+| `runtime/daemon/preparation_recovery.py` | Settles interrupted repository preparations and verifies exact startup receipts for host cleanup of their Git children. |
 | `runtime/daemon/thread_delivery_release_service.py` | Its startup owner captures and releases narrow prior-boot thread records under proven daemon exclusion before current-boot admission. |
 | `runtime/daemon/job_recovery.py` | Recovers retained jobs and persisted waiters with bounded scans outside the event loop. |
 | `runtime/daemon/job_settlement.py` | Owns retained-job death proof, terminal writes and waiter notification; uncertain ownership must remain blocked. |
@@ -255,14 +255,15 @@ raw before/after baselines stay private for exact churn attribution.
 Separately, the entire inherited `host-cleanup/` spool, including pending and
 temporary entries, moves intact outside every scanned tree to `quarantine/`;
 a fresh empty 0700 directory replaces it. `HostCleanupStore._directory`
-(`runtime/infrastructure/host_cleanup_store.py:254-270`) accepts that empty
+(`runtime/infrastructure/host_cleanup_store.py`) accepts that empty
 inventory. Copied PID/port/lock/lock-PID/transient lock-PID/token endpoints
 are quarantined; the daemon creates its own lock, loopback listener and token.
 No copied lock marker may assert original-owner death
 (`runtime/daemon/lifetime_lock.py:63-76`); normal token creation remains
 `runtime/daemon/paths.py:47`. Native recovery also rejects foreign cgroup-root
 identity (`runtime/platform/linux_systemd.py:902`); rejection retains the
-obligation rather than proving LIVE death (`runtime/daemon/host_cleanup_recovery.py:589-647`).
+obligation in `HostCleanupRecovery.turn` (`runtime/daemon/host_cleanup_recovery.py`).
+Rejection gives no proof that a LIVE session ended.
 Task PIDs/session IDs, job sidecars, thread rows and preparation/Pause journals
 are not manually rewritten. **Quarantine is
 not recovery of LIVE sessions; inherited holds stay.**

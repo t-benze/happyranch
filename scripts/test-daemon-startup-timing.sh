@@ -810,6 +810,8 @@ if args == ["--version"]:
 elif args == ["run", "python", "--version"]:
     print("Python 3.14.4")
 elif args[:3] == ["run", "python", "-c"]:
+    if "daemon_bind_host" not in args[3]:
+        os.execv(sys.executable, [sys.executable, "-B", *args[2:]])
     print("127.0.0.1")
 elif args[:4] == ["run", "python", "-m", "runtime.daemon"]:
     Path(os.environ["CHILD_OBSERVATION"]).write_text(json.dumps({

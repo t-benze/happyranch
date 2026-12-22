@@ -28,7 +28,7 @@ __all__ = [
 
 def ensure_daemon_home() -> Path:
     home = daemon_home()
-    home.mkdir(parents=True, exist_ok=True)
+    home.mkdir(mode=0o700, parents=True, exist_ok=True)
     return home
 
 
@@ -52,7 +52,7 @@ def ensure_token() -> str:
     path = token_file()
     if path.exists():
         return path.read_text().strip()
-    path.parent.mkdir(parents=True, exist_ok=True)
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     token = secrets.token_urlsafe(32)
     path.write_text(token)
     os.chmod(path, stat.S_IRUSR | stat.S_IWUSR)

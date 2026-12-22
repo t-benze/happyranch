@@ -299,8 +299,15 @@ participants list, and a chronological message log.
 scripts/build_web.sh               # local UI flag profile; builds web/dist/
 scripts/build_web.sh --production  # production UI flag profile; builds web/dist/
 happyranch web                     # opens http://127.0.0.1:<port>/ in your browser
-happyranch web --no-open           # print the URL only
+happyranch web --no-open           # print the URL and SSH hint without opening a browser
 ```
+
+Both forms can warn on stderr when cleanup checks block new tasks and
+replies across organizations. Opening the UI still works. Check Health for
+the last reported problem. If group or other users can write to the daemon
+home, verify the selected directory and owner before removing those write
+permissions on that directory alone. Preserve cleanup records for review.
+`scripts/daemon.sh status` checks process liveness only.
 
 The localhost SPA renders the full threads inbox (compose / reply / invite /
 archive / extend / resume / SSE-driven live updates) and is the
@@ -541,6 +548,11 @@ scripts/daemon.sh start    # start in background (binds to localhost:8765)
 scripts/daemon.sh status   # check if running
 scripts/daemon.sh stop --force     # graceful shutdown (default daemon needs --force)
 ```
+
+On first start, HappyRanch requests owner-only permissions (`0700`) for a new
+daemon home (`~/.happyranch` by default). It leaves existing permissions alone.
+A group- or world-writable home prevents new tasks and thread replies from
+starting across all organizations.
 
 The daemon binds to port **8765** by default. Override with `HAPPYRANCH_DAEMON_PORT=<n>` before starting if that port is taken.
 `scripts/daemon.sh start` waits up to 120 seconds for the daemon's public

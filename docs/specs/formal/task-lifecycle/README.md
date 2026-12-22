@@ -10,6 +10,25 @@ or merge gate is added.
 
 New risky lifecycle changes must update a model per the [coding practice rules](../../../agent-guides/contracts/coding-practice-rules.md).
 
+## Prepared Git child cleanup
+
+`PreparedChild.tla` models one previously recorded child and a separate
+workflow visit. `Boot` admits a consistent unsettled history while keeping
+the visit fenced, and holds the org on conflict. `Observe` is the
+host coordinator's fresh probe. `Publish` and `Retire` each check the startup
+receipt and the child evidence. `Change` represents an intervening conflict
+or a newer cause generation. `Admit` requires all matching holds to clear.
+The model treats the journal, command identity and native checks as inputs.
+It assumes fair retries and stable positive evidence for eventual admission.
+Quiescent blocked states are intentional. The standalone preparation test
+exercises the actual receipt reader and cleanup store.
+
+On 2026-12-21 the pinned TLC 2.19 with Java 21.0.13.1 ran
+`-workers 1 -fp 0 -seed 1 -config prepared-child.cfg PreparedChild` with a
+private metadir. Exit 0, 240 initial states, 980 generated, 928 distinct, depth 7.
+`SafeRetirement`, `OnlyOwnCause`, `FencePreserved` and `StableProgress` passed. This finite
+check supplies review evidence only.
+
 ## Terminal-source targeted layout selection (TASK-20503)
 
 `TerminalSourceLayout.tla` models a terminal source with a Held run, a fixed
