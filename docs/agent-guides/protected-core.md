@@ -59,10 +59,10 @@ The host supervisor listed above also owns host session supervision.
 
 | Path | Why protected |
 | --- | --- |
-| `runtime/daemon/task_cleanup_recovery.py` | Publishes exact prior-boot task-producer closure so proven cleanup records can retire without losing uncertainty. |
+| `runtime/daemon/task_cleanup_recovery.py` | Publishes prior-boot task-producer closure or checks a prepared Git child's existing startup closure before retirement. |
 | `runtime/daemon/host_cleanup_recovery.py` | Reports discovery failures across orgs, retries cleanup obligations, reacquires proof for scope narrowing and clears only proven cause generations. |
 | `runtime/infrastructure/host_cleanup_store.py` | Persists cleanup obligations and revalidates directory trust through discovery exhaustion. Missing or unreadable evidence must never look empty. |
-| `runtime/daemon/preparation_recovery.py` | Settles interrupted repository preparations only from original-owner and startup lock proof. |
+| `runtime/daemon/preparation_recovery.py` | Settles interrupted repository preparations and verifies exact startup receipts for host cleanup of their Git children. |
 | `runtime/daemon/thread_delivery_release_service.py` | Its startup owner captures and releases narrow prior-boot thread records under proven daemon exclusion before current-boot admission. |
 | `runtime/daemon/job_recovery.py` | Recovers retained jobs and persisted waiters with bounded scans outside the event loop. |
 | `runtime/daemon/job_settlement.py` | Owns retained-job death proof, terminal writes and waiter notification; uncertain ownership must remain blocked. |

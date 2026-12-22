@@ -77,6 +77,24 @@ def closed_proof(conn: sqlite3.Connection, run: dict, visit: dict, budget: _Read
         and len(closed['preparation_digests']) == (0 if disposition == 'not_created' else 1)
         and all(type(item) is str and len(item) == 64 and all(c in '0123456789abcdef' for c in item)
             for item in closed['preparation_digests']), 'launch_failure_invalid')
+    _check_native_owner(conn, visit, budget, closed, unsettled=False)
+    return dict(kind='launch_failed_before_start', result_id=None, receipt_id=identity, receipt_digest=digest)
+
+
+def require_preparation_fence(conn: sqlite3.Connection, run: dict, visit: dict, budget: _ReadBudget) -> None:
+    """Validate retained uncertainty for history only. Never supply a closure."""
+    rows = history(conn, run, visit, budget)
+    _require(len(rows) == 1 and rows[0][1]['stage'] == 'unsettled'
+        and rows[0][1]['boundary'] == 'preparation_effects'
+        and run['state'] == 'running' and run['progress'] == 'queued'
+        and run['active_visit_id'] == visit['id'] and visit['state'] == 'queued'
+        and visit['selected'] == 1 and visit['session_id'] is None and visit['result_id'] is None,
+        'launch_failure_unsettled')
+    _check_native_owner(conn, visit, budget, rows[0][1], unsettled=True)
+
+
+def _check_native_owner(conn: sqlite3.Connection, visit: dict, budget: _ReadBudget,
+                        fact: dict, *, unsettled: bool) -> None:
     from runtime.workflows.sequential_engine import _engine_rows
     native = _engine_rows(conn, 'tasks', budget, 'id=?', (visit['task_id'],))
     _require(len(native) == 1 and native[0]['status'] in ('pending', 'cancelled'), 'launch_failure_native_conflict')
@@ -84,9 +102,14 @@ def closed_proof(conn: sqlite3.Connection, run: dict, visit: dict, budget: _Read
     original = dict(status='pending', block_kind=task['block_kind'], count=task['orchestration_step_count'],
         session_id=task['current_session_id'], agent=task['assigned_agent'], fanout=task['active_fanout'],
         jobs=task['blocked_on_job_ids'], parent=task['parent_task_id'], brief_digest=hashlib.sha256(task['brief'].encode('utf8')).hexdigest())
-    _require(closed['native_fingerprint_digest'] == _digest(original), 'launch_failure_native_conflict')
+    _require(fact['native_fingerprint_digest'] == _digest(original), 'launch_failure_native_conflict')
+    if unsettled:
+        _require(task['status'] == 'pending' and task['current_session_id'] is None
+            and task['executor_pid'] is None and task['completed_at'] is None and task['cancelled_at'] is None
+            and task['block_kind'] is None and task['orchestration_step_count'] == 0,
+            'launch_failure_native_conflict')
     from runtime.infrastructure.task_pause_controls import MAX_JOURNAL_BYTES, decode_journal
-    current, seen = visit['task_id'], set()
+    current, seen, matched = visit['task_id'], set(), False
     while current is not None:
         budget.step()
         _require(current not in seen and len(seen) < 256, 'launch_failure_native_conflict')
@@ -106,13 +129,25 @@ def closed_proof(conn: sqlite3.Connection, run: dict, visit: dict, budget: _Read
                 with journal_charge(budget):
                     budget.reserve(24 * len(pause[0].encode('utf8')) + 512)
                 journal = decode_journal(pause[0])
-        if journal is not None:
-            _require(not any(entry['task_id'] == visit['task_id'] for entry in journal['entries']),
-                'launch_failure_unsettled')
         parent = conn.execute('SELECT parent_task_id FROM tasks WHERE id=?', (current,)).fetchone()
         _require(parent is not None, 'launch_failure_native_conflict')
+        if journal is not None:
+            for entry in journal['entries']:
+                if entry['task_id'] != visit['task_id']:
+                    if unsettled:
+                        _require(entry['id'] != fact['invocation_id']
+                            and entry['session_id'] != fact['prospective_session_id'], 'launch_failure_native_conflict')
+                    continue
+                _require(unsettled and not matched and parent[0] is None and entry['root_task_id'] == current
+                    and entry['org'] == fact['org'] and entry['owner'] == 'sequential'
+                    and entry['id'] == fact['invocation_id'] and entry['session_id'] == fact['prospective_session_id']
+                    and entry['agent'] == fact['principal'] and entry['fingerprint'] == original
+                    and entry['phase'] == 'unknown' and entry['context'] == {'execution_unknown': True}
+                    and entry['started_at'] is None and entry['captured_generation'] is None,
+                    'launch_failure_unsettled')
+                matched = True
         current = parent[0]
-    return dict(kind='launch_failed_before_start', result_id=None, receipt_id=identity, receipt_digest=digest)
+    _require(matched == unsettled, 'launch_failure_unsettled')
 
 
 def _append(conn: sqlite3.Connection, body: dict) -> int:
