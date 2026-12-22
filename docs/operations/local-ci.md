@@ -6809,6 +6809,13 @@ job recovery passes. The separate Linux `--visit-jobs=V22` prior-boot fixture
 uses a synthetic audit witness. Manual Stop and automatic recovery each leave one
 original-actor job failure visible before unlock and after reservation release.
 The retained journal must still prevent confirmation and visit resumption.
+V22 also runs the scheduled observer after expiry and restarts it twice.
+Both retained-journal variants must still lack a drain receipt. With a
+completed synthetic job, a late original close produces one receipt and
+leaves the failure and inbox unchanged. A blocked Stop delays the receipt
+until its return. Full and selected replay must reject a changed proof,
+duplicate receipt or oversized payload. These are private scheduler
+checks without daemon lifespan or a real backend.
 A refusal after capture must detach the cancellation owner, preserve the
 original registration and roll back the task and workflow changes.
 Interrupting the confirmation transaction must preserve the committed job

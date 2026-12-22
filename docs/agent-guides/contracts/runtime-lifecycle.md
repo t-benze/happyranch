@@ -1848,6 +1848,14 @@ queue receipt cannot occupy an expiry worker. Publication uses the original
 manager readiness and queue checks. Only the manager's admitted decision
 can consume the notice.
 
+A third two-worker pool scans for late closure after shutdown failure.
+It pages at most 32 physical run keys at a time up to a fixed high key,
+including on layouts whose pending index omits finished runs. It follows
+the same runner admission and join rules. Each new pass can rediscover
+finished members without an in-memory handoff. An existing step drain
+receipt suppresses repeat work. This observer never takes over a Stop,
+signals a process or releases native custody.
+
 **Historical U3e-1a settings veto — superseded by U9 Option A.** The following
 paragraph preserves the original venue limitation and evidence, not a current
 newest-generation continuation requirement:

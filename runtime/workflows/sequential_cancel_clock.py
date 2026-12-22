@@ -23,6 +23,7 @@ _CONFIRMED = 'sequential_cancel_confirmed'
 _INTENT = 'sequential_cancel_intent'
 _TAKEN = 'sequential_cancel_stop_taken'
 _RETURNED = 'sequential_cancel_stop_returned'
+_DRAINED = 'sequential_cancel_drained'
 _CONFLICT = 'cancellation_clock_conflict'
 _boot: str | None = None
 
@@ -493,4 +494,94 @@ def validate_expiry(conn: sqlite3.Connection, run: dict, visit: dict, event: dic
         if cursor.fetchone() is not None:
             budget.candidate()
             _require(False, _CONFLICT)
+    saved = _drain_row(conn, visit, budget)
+    if saved is not None:
+        from runtime.workflows.sequential_business_hold import generic_closed_visit
+        from runtime.workflows.sequential_jobs import drained_jobs
+        # Replay verifies immutable originals, never live process registration.
+        _require(bool(visit['session_id']), _CONFLICT)
+        proof = generic_closed_visit(conn, run=run, visit=visit, budget=budget, cancellation=True)
+        digest = _positive_digest(conn, run, visit, budget, proof, drained_jobs(conn, visit, budget))
+        expected = _drain_record(conn, run, visit, digest, budget, before=saved[0])
+        _require(saved[0] > value['receipt'] and expected is not None and saved[1] == expected, _CONFLICT)
     return value['carrier']
+
+
+def _drain_row(conn: sqlite3.Connection, visit: dict, budget: _ReadBudget) -> tuple[int, str] | None:
+    budget.reserve(8192)
+    with closing(conn.execute(
+            "SELECT id,agent=?,CASE WHEN typeof(payload)='text' AND length(CAST(payload AS BLOB)) "
+            "BETWEEN 1 AND 1024 THEN payload END FROM main.audit_log INDEXED BY idx_audit_log_task_id "
+            "WHERE task_id=? AND action=? LIMIT 2", (visit['principal'], visit['task_id'], _DRAINED))) as rows:
+        budget.candidate()
+        row = rows.fetchone()
+        if row is None:
+            return None
+        budget.candidate()
+        _require(row[1] == 1 and row[2] is not None and rows.fetchone() is None, _CONFLICT)
+        return row[0], row[2]
+
+
+def _drain_record(conn: sqlite3.Connection, run: dict, visit: dict, proof: str, budget: _ReadBudget,
+                  *, before: int = 2**63) -> str | None:
+    records = _receipts(conn, visit['task_id'], budget)
+    _require(_INTENT in records, _CONFLICT)
+    retired = None
+    if _TAKEN in records:
+        if _RETURNED not in records:
+            return None
+        ordinal, _, raw = records[_RETURNED]
+        _require(ordinal < before, _CONFLICT)
+        retired = dict(receipt=ordinal, digest=hashlib.sha256(raw).hexdigest())
+    budget.reserve(8192)
+    raw = _bytes(dict(version=1, run=run['id'], visit=visit['id'], event=run['last_event_id'],
+                      intent=records[_INTENT][0], retired=retired, proof=proof))
+    _require(len(raw) <= 1024, _CONFLICT)
+    return raw.decode()
+
+
+def observe_drain(org: Any, run_id: str) -> None:
+    """Witness committed originals only. No grant, signal or business transition."""
+    from runtime.workflows.sequential_engine import _engine_rows
+    from runtime.workflows.sequential_run_validation import validate_selected_run_uncommitted
+    from runtime.workflows.sequential_jobs import CLOSED
+    # Skip completed observations and missing originals before taking
+    # the writer, including while Stop is stuck without an outer. This lookup
+    # can suppress work only. A reader relying on a receipt must replay it.
+    with org.db.coherent_read_view() as conn:
+        lookup = _ReadBudget()
+        with _sql_budget(conn, lookup), closing(conn.execute(
+                "SELECT 1 FROM workflow_seq_runs r JOIN workflow_seq_visits v "
+                "ON v.run_id=r.id AND v.ordinal=r.visit_count WHERE r.id=? AND v.session_id IS NOT NULL "
+                "AND NOT EXISTS (SELECT 1 FROM main.audit_log INDEXED BY idx_audit_log_task_id "
+                "WHERE task_id=v.task_id AND action=?) "
+                "AND (EXISTS (SELECT 1 FROM workflow_seq_evidence e "
+                "WHERE e.run_id=r.id AND e.visit_id=v.id AND e.kind='outer') "
+                "OR EXISTS (SELECT 1 FROM main.audit_log INDEXED BY idx_audit_log_task_id "
+                "WHERE task_id=v.task_id AND action=?)) LIMIT 1", (run_id, _DRAINED, CLOSED))) as rows:
+            lookup.reserve(512)
+            lookup.candidate()
+            if rows.fetchone() is None:
+                return
+    with org.workflow_sequential_dispatch._writer() as conn:
+        budget = validate_selected_run_uncommitted(conn, org_slug=org.slug, run_id=run_id, scope='cancel')
+        with _sql_budget(conn, budget):
+            runs = _engine_rows(conn, 'workflow_seq_runs', budget,
+                "id=? AND org_slug=? AND engine_version=2 AND state='finished' AND terminal_outcome='failed' "
+                "AND EXISTS (SELECT 1 FROM workflow_seq_events e WHERE e.id=workflow_seq_runs.last_event_id "
+                "AND e.kind='cancellation_finished')", (run_id, org.slug))
+            _require(len(runs) == 1, _CONFLICT)
+            run = runs[0]
+            # Selected replay authenticated the final event, original visit,
+            # fence and expiry in this same writer snapshot.
+            visits = _engine_rows(conn, 'workflow_seq_visits', budget,
+                "run_id=? AND ordinal=? AND state='cancelled' AND selected=0", (run_id, run['visit_count']))
+            _require(len(visits) == 1, _CONFLICT)
+            visit = visits[0]
+            if _drain_row(conn, visit, budget) is not None:
+                return
+            proof = _complete(conn, org.db, run, visit, budget)
+            if proof is not None:
+                raw = _drain_record(conn, run, visit, proof, budget)
+                if raw is not None:
+                    _insert(conn, visit, _DRAINED, raw)

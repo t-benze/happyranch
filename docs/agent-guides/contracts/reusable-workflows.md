@@ -851,6 +851,18 @@ a definitive backend failure. A missing return leaves retirement unknown.
 The worker retains the attachment through the audit attempt. Replay
 checks both links and refuses duplicate or mismatched records.
 
+After a shutdown failure, a separate observer can append a single
+`sequential_cancel_drained` receipt to the original step. It checks the
+failed event and fence in the same writer transaction as the observation.
+It requires the original bound session, positive closure, matching host
+evidence where applicable, all original jobs terminal, no remaining
+registrations or journal entries and a return for any initial Stop take.
+The receipt links the run, visit, final event, intent, Stop return and
+digest of the original proofs. Replay checks the durable evidence again.
+Missing or uncertain originals keep custody unresolved. This observation
+cannot grant a resource, authorize disposal, reverse failure, wake the
+manager again or consume a run event.
+
 The writer samples UTC and elapsed microseconds immediately before its last
 clock write and again on successful COMMIT, before unlocking or dispatch.
 On Linux the elapsed sample uses the boot clock with its boot identity when

@@ -2742,6 +2742,113 @@ if sys.argv[1:] in ([], ['--assignments']):
                 teams_path.write_bytes(original_teams)
                 f.org.teams = f.org.orchestrator._teams = f.org.workflow_authority._teams = original_registry
 
+    def visit_job_custody(f, *, retained, release=None):
+        """The scheduled lane must rediscover a failed member without a handoff."""
+        from runtime.daemon import cancellation_deadlines as service
+        from runtime.platform.session_backend import TerminalReason
+        from runtime.workflows import sequential_cancel_clock as clocks
+        with s5reopen(f) as other:
+            anchor = json.loads(other.execute("SELECT payload FROM audit_log WHERE task_id=? "
+                "AND action='sequential_cancel_observed'", (f.task_id,)).fetchone()[0])['upper']
+        due = dict(anchor, utc_us=anchor['utc_us']+60000000, elapsed_us=anchor['elapsed_us']+60000000)
+        def business(conn):
+            return [list(map(tuple, conn.execute('SELECT * FROM '+table+' ORDER BY rowid')))
+                for table in ('workflow_seq_runs', 'workflow_seq_visits', 'workflow_seq_events',
+                              'workflow_seq_inbox', 'task_results')]
+        def receipts(conn):
+            return list(map(tuple, conn.execute("SELECT id,agent,payload FROM audit_log WHERE task_id=? "
+                "AND action='sequential_cancel_drained'", (f.task_id,))))
+        async def sweep(expire):
+            state = SimpleNamespace(orgs_snapshot=lambda: {f.org.slug: f.org})
+            turn = service._owned_turn
+            async def observed(org, pool, cursor, worker):
+                result = await turn(org, pool, cursor, worker)
+                if worker is service._cleanup_turn:
+                    scanned.set()
+                return result
+            scanned = asyncio.Event()
+            with patch.object(service, '_owned_turn', observed):
+                runner = asyncio.create_task(service.cancellation_deadlines(state))
+                try:
+                    with s5reopen(f) as other:
+                        other.rollback()
+                        limit = time.monotonic()+4
+                        while time.monotonic() < limit:
+                            if runner.done():
+                                runner.result()
+                                raise AssertionError('C2 scheduler exited')
+                            if expire:
+                                if other.execute("SELECT terminal_outcome FROM workflow_seq_runs WHERE id=?",
+                                        (f.ids.run_id,)).fetchone()[0] == 'failed':
+                                    return
+                            elif scanned.is_set():
+                                return
+                            await asyncio.sleep(.02)
+                        raise AssertionError(('C2 no scheduled expiry' if expire else 'C2 no finished-run cleanup pass'))
+                finally:
+                    runner.cancel()
+                    await asyncio.gather(runner, return_exceptions=True)
+                    assert runner.cancelled()
+        with patch.object(f.org.orchestrator, '_queue', None), patch.object(clocks, '_sample', return_value=due):
+            f.call(sweep(True))
+            with s5reopen(f) as other:
+                frozen = business(other)
+                assert not receipts(other) and len(frozen[3]) == 1
+            if not retained:
+                visit_job_close(f, terminal_reason=TerminalReason.CANCELLED)
+                if release is not None:
+                    f.call(sweep(False))
+                    with s5reopen(f) as other:
+                        assert not receipts(other), 'C2 certified a still-running Stop'
+                        assert not other.execute("SELECT 1 FROM audit_log WHERE task_id=? "
+                            "AND action='sequential_cancel_stop_returned'", (f.task_id,)).fetchall()
+                    release()
+            first = None
+            for _ in range(2):
+                f.call(sweep(False))
+                with s5reopen(f) as other:
+                    rows = receipts(other)
+                    assert business(other) == frozen, 'C2 cleanup changed failure or notice'
+                    if retained:
+                        assert not rows, 'C3 certified an unresolved job journal'
+                    else:
+                        assert len(rows) == 1 and rows[0][1] == f.agent, ('C2 missing unique original drain', rows)
+                        value = json.loads(rows[0][2])
+                        assert value['visit'] == f.ids.visit_id and value['run'] == f.ids.run_id
+                        assert len(value['proof']) == 64 and value['version'] == 1
+                        if release is not None:
+                            returned = other.execute("SELECT id,payload FROM audit_log WHERE task_id=? "
+                                "AND action='sequential_cancel_stop_returned'", (f.task_id,)).fetchone()
+                            assert returned[0] < rows[0][0] and value['retired'] == dict(receipt=returned[0],
+                                digest=hashlib.sha256(returned[1].encode()).hexdigest())
+                        assert first is None or first == rows, 'C2 repeated original drain'
+                        first = rows
+        if not retained:
+            from runtime.workflows.sequential_refusals import HistoryRefusal
+            from runtime.workflows.sequential_run_validation import validate_selected_run_uncommitted
+            for damage in ('mismatch', 'duplicate', 'oversized'):
+                with s5reopen(f) as other:
+                    reads = (lambda: validate_selected_run_uncommitted(other, org_slug=f.org.slug,
+                                run_id=f.ids.run_id, scope='cancel'),
+                             lambda: read_sequential_history(other, expected_org_slug=f.org.slug))
+                    for read in reads:
+                        read()
+                    ordinal, _, payload = first[0]
+                    if damage == 'duplicate':
+                        other.execute('INSERT INTO audit_log(task_id,agent,action,payload,timestamp) '
+                            'SELECT task_id,agent,action,payload,timestamp FROM audit_log WHERE id=?', (ordinal,))
+                    else:
+                        bad = 'x'*1025 if damage == 'oversized' else payload.replace(value['proof'], '0'*64)
+                        other.execute('UPDATE audit_log SET payload=? WHERE id=?', (bad, ordinal))
+                    for read in reads:
+                        try:
+                            read()
+                        except HistoryRefusal as exc:
+                            assert exc.code == 'cancellation_clock_conflict', exc.code
+                        else:
+                            raise AssertionError(('C2 accepted damaged drain', damage))
+        print('PASS C2 C3 scheduled finished-run observation retained=', retained, flush=True)
+
     def visit_job_retained_cancel(automatic):
         from runtime.daemon import jobs_runner
         from runtime.daemon.job_recovery import JobRecovery
@@ -2805,11 +2912,41 @@ if sys.argv[1:] in ([], ['--assignments']):
                     (f.ids.run_id,)).fetchone()[0] == 'cancelling'
             assert queue._queue.empty()
             assert seen == [(True, f.task_id, True, False, 'failed')], ('C3 retained job observation', automatic, seen)
+            visit_job_custody(f, retained=True)
             print('PASS C3 retained job committed before observation, original journal retained', automatic, flush=True)
 
     def visit_job_case(case):
         from fastapi import HTTPException
         if case == 'V22':
+            from runtime.daemon.routes.tasks import cancel_task, CancelBody
+            from threading import Event
+            for stalled in (False, True):
+                with visit_job_fixture() as f:
+                    visit_job_queue(f)
+                    jid = visit_job_submit(f)['id']
+                    visit_job_finish(f, jid)
+                    if not stalled:
+                        f.call(cancel_task(f.task_id, CancelBody(), f.org))
+                        visit_job_custody(f, retained=False)
+                        continue
+                    entered, resume = Event(), Event()
+                    def stop():
+                        entered.set()
+                        assert resume.wait(15)
+                    f.org.sessions.set_cancel_control(f.task_id, f.agent, f.sid, stop)
+                    caller = asyncio.run_coroutine_threadsafe(cancel_task(f.task_id, CancelBody(), f.org), f.loop)
+                    def release():
+                        resume.set()
+                        assert caller.result(5)['ok']
+                    try:
+                        assert entered.wait(5)
+                        visit_job_custody(f, retained=False, release=release)
+                    finally:
+                        resume.set()
+                        try:
+                            caller.result(5)
+                        finally:
+                            f.call(f.org._workflow_stops.drain())
             for automatic in (True, False):
                 visit_job_retained_cancel(automatic)
         with visit_job_fixture(document=case == 'V02') as f:

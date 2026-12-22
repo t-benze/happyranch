@@ -18,7 +18,7 @@ _WORKERS = 2
 _Cursor = tuple[int, int] | None
 
 
-def _page(org: Any, cursor: _Cursor) -> tuple[list[str], _Cursor]:
+def _page(org: Any, cursor: _Cursor, *, cleanup: bool = False) -> tuple[list[str], _Cursor]:
     """Freeze an upper key per pass. No proof or native work under this reader."""
     with org.db.coherent_read_view() as conn:
         budget = _ReadBudget()
@@ -31,7 +31,7 @@ def _page(org: Any, cursor: _Cursor) -> tuple[list[str], _Cursor]:
             # page physical keys, including finished rows, without a sort.
             source = ("workflow_seq_runs INDEXED BY workflow_seq_headroom_runs "
                       "WHERE engine_version=2 AND state IN ('running','held')"
-                      if layout.pending else "workflow_seq_runs WHERE 1")
+                      if layout.pending and not cleanup else "workflow_seq_runs WHERE 1")
             if cursor is None:
                 with closing(conn.execute(f'SELECT rowid FROM {source} ORDER BY rowid DESC LIMIT 1')) as rows:
                     budget.candidate()
@@ -43,7 +43,13 @@ def _page(org: Any, cursor: _Cursor) -> tuple[list[str], _Cursor]:
             else:
                 after, upper = cursor
             ids = []
-            query = ("SELECT rowid, CASE WHEN engine_version=2 AND state='running' AND progress='cancelling' "
+            # Finished runs are absent from the partial index. Filter within
+            # the physical page, never by an unbounded search for 32 matches.
+            target = ("state='finished' AND terminal_outcome='failed' AND EXISTS ("
+                      "SELECT 1 FROM workflow_seq_events e WHERE e.id=workflow_seq_runs.last_event_id "
+                      "AND e.kind='cancellation_finished')" if cleanup else
+                      "state='running' AND progress='cancelling'")
+            query = (f"SELECT rowid, CASE WHEN engine_version=2 AND {target} "
                      "AND org_slug=? AND typeof(id)='text' AND length(CAST(id AS BLOB)) BETWEEN 1 AND 128 "
                      f"THEN CAST(id AS BLOB) END FROM {source} AND rowid>? AND rowid<=? ORDER BY rowid LIMIT ?")
             with closing(conn.execute(query, (org.slug, after, upper, _PAGE))) as rows:
@@ -70,6 +76,20 @@ def _turn(org: Any, cursor: _Cursor) -> _Cursor:
         except Exception:
             # Already reported. A refused run cannot starve later keys.
             continue
+    return following
+
+
+def _cleanup_turn(org: Any, cursor: _Cursor) -> _Cursor:
+    from runtime.workflows.sequential_cancel_clock import observe_drain
+    ids, following = _page(org, cursor, cleanup=True)
+    for run_id in ids:
+        if org._runner_admission_closed:
+            break
+        try:
+            with observe_refusals(org.db, 'cancellation_cleanup', run_id=run_id):
+                observe_drain(org, run_id)
+        except Exception:
+            continue  # Retain unknown custody and advance to the next key.
     return following
 
 
@@ -192,6 +212,7 @@ async def cancellation_deadlines(state: Any) -> None:
     async with asyncio.TaskGroup() as lanes:
         lanes.create_task(_serve(state, 'deadline', _turn))
         lanes.create_task(_serve(state, 'notice', _notice_turn))
+        lanes.create_task(_serve(state, 'cleanup', _cleanup_turn))
 
 
 async def _serve(state: Any, name: str, turn: Callable[[Any, _Position | None], _Position | None]) -> None:
