@@ -34,13 +34,26 @@ fresh `daemon.port` file.
 scripts/daemon.sh status
 ```
 
-A healthy daemon prints something like:
+The command checks whether the recorded process is running. This is a sample result.
 
 ```text
 running (pid 12345, port 8765)
 ```
 
-The daemon records its process and logs under `~/.happyranch/`:
+A running daemon may still block new tasks and thread replies across
+all orgs. Open **Health** or run `happyranch web --no-open` to check for a
+cleanup warning. The daemon keeps checking automatically.
+
+On first start, the launcher requests mode `0700` for the new daemon home
+before opening the log. It leaves existing directories unchanged. If Health
+reports that the home is writable by group or others, verify the exact path
+and owner using the local log and filesystem. Only the owner should remove
+group and other write access on that directory alone. No restart is needed.
+For other cleanup warnings, preserve the records and follow the guidance in
+Health.
+
+By default the daemon records its process and logs under `~/.happyranch/`.
+If you set `HAPPYRANCH_DAEMON_HOME`, look in that directory instead.
 
 | File | What it is for |
 |---|---|

@@ -310,6 +310,8 @@ struct DiagnosticsCollectorTests {
         let outputDir = try collector.persist()
         defer { try? FileManager.default.removeItem(at: outputDir) }
 
+        let attributes = try FileManager.default.attributesOfItem(atPath: tmpDir.path)
+        #expect((attributes[.posixPermissions] as? NSNumber)?.intValue == 0o700)
         #expect(FileManager.default.fileExists(atPath: outputDir.path))
 
         let jsonPath = outputDir.appendingPathComponent("diagnostics.json")

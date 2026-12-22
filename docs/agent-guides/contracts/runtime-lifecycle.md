@@ -76,6 +76,16 @@ retaining global uncertainty until a complete stable inventory; corrupt entries
 do not hide later valid records. Live/unreadable/changed-generation targets retain
 the daemon-wide block. Exact observation grants no authority to signal a replacement.
 
+Discovery checks the owned daemon home (no group or other write) and private
+0700 spool at open and normal exit. A changed name, identity, trust, spool
+signature or publication epoch prevents proof. Register record obligations
+before comparing the discovery generation. A failed comparison cannot authorize
+task publication. Subsequent stable passes with continuous token absence can
+progress. The [host recovery protocol](../../specs/2026-08-24-host-resource-concurrency.md)
+defines pending age and diagnostic precedence. Warnings and Health cannot
+clear a cause. Correcting the selected directory permits automatic revalidation
+without restarting the daemon.
+
 The record monotonically remembers every authenticated original/survivor
 `(pid,start_identity)` within the existing process-check budget, including members
 first seen on a later retry. Each retry checks those identities even outside the
@@ -472,6 +482,11 @@ and uncertainty. Retirement grants no native settlement, retry or transfer.
 > "Historical" are retained evidence, not current instructions.
 
 ### Daemon lifetime lock (THR-357)
+
+New daemon-home leaves request `0700` on the initial mkdir. Shell startup
+does this before log redirection, and Python startup and offline maintenance
+before lock acquisition. No path repairs existing permissions. Directory
+existence alone supplies neither lock proof nor cleanup discovery proof.
 
 Normal source and frozen daemon startup acquire nonblocking exclusive `flock`
 on `<daemon_home>/daemon.lock` before token creation, settings, `_build_state`,

@@ -97,6 +97,14 @@ FreshCovered(r) == \E i \in 1..Len(history): FactFor(history[i], r, SelectedRow(
 AllGone == \A r \in Records: phase[r] = "gone"
 AllClear == \A r \in Records: causes[r] = 0
 
+\* #1981. Discovery.tla expands this boundary for two same-session
+\* attempts. 0 means absent. The last raise detects an intervening
+\* generation even if another actor already cleared it.
+DiscoveryMatches(captured, current) ==
+    IF captured.active = 0 THEN current = captured
+    ELSE current.active = captured.active
+
+\* The native scenario abstracts a verified pass as three deliveries.
 Discover ==
     /\ inventory < 3 /\ inventory' = inventory + 1
     /\ UNCHANGED <<taskState, taskClosure, drainState, drainDeferred, phase, retry, observation, causes, history, lifecycle,

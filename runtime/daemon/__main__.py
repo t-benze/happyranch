@@ -720,7 +720,7 @@ def _build_state(settings: Settings, *, lock_proof: LockProof | None = None) -> 
             logger.info("no active runtime — activating existing registered runtime: %s", target)
             runtimes.activate(target)
         else:
-            default_path = paths.daemon_home() / "runtime"
+            default_path = paths.ensure_daemon_home() / "runtime"
             logger.info("no active runtime — auto-provisioning default runtime at %s", default_path)
             RuntimeDir.init(default_path)
             runtimes.register(default_path)

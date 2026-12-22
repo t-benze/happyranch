@@ -252,7 +252,8 @@ public final class DiagnosticsCollector: @unchecked Sendable {
     /// Returns the output directory URL.
     public func persist() throws -> URL {
         let dir = diagnosticsDirectory
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try ensureDaemonHome(homeDir)
+        try createDirectoryIfMissing(dir.path, mode: 0o777)
 
         let json = exportJSON()
         try json.write(to: dir.appendingPathComponent("diagnostics.json"), atomically: true, encoding: .utf8)

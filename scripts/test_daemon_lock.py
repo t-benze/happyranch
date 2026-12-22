@@ -16,6 +16,169 @@ from runtime.daemon.lifetime_lock import acquire_daemon_lock
 ROOT = Path(__file__).resolve().parents[1]
 
 
+class DaemonHomeTests(unittest.TestCase):
+    def setUp(self) -> None:
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.root = Path(scratch.name)
+
+    def test_first_creator(self) -> None:
+        for creator in ("ensure", "token", "registry", "bootstrap", "start", "maintenance"):
+            for mask in (0o002, 0o000, 0o022, 0o077):
+                with self.subTest(creator=creator, mask=oct(mask)):
+                    root = self.root / f"{creator}-{mask}"
+                    root.mkdir()
+                    env = {"HOME": str(root), "PATH": os.environ["PATH"], "TMPDIR": str(root)}
+                    if mask != 0o022:
+                        env["HAPPYRANCH_DAEMON_HOME"] = (
+                            "" if mask == 0o077 else str(root / "parent" / "-home path") + "/./"
+                        )
+                    result = subprocess.run(
+                        [sys.executable, "-B", "-c", """
+import sys
+from scripts.test_daemon_lock import observe_creation
+observe_creation(sys.argv[1], int(sys.argv[2]))
+""", creator, str(mask)], env=env, cwd=ROOT, capture_output=True, text=True, timeout=15)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_shell_before_log(self) -> None:
+        stub = self.root / "uv"
+        stub.write_text(f"#!{sys.executable}\n" + """
+import os, stat, sys
+from pathlib import Path
+args = sys.argv[1:]
+home = Path(os.environ["HAPPYRANCH_DAEMON_HOME"])
+if args == ["--version"]:
+    print("uv test")
+elif args == ["run", "python", "--version"]:
+    print("Python 3.14.4")
+elif args[:3] == ["run", "python", "-c"]:
+    if "daemon_bind_host" not in args[3]:
+        os.execv(sys.executable, [sys.executable, "-B", *args[2:]])
+    assert not (home / "daemon.log").exists()
+    Path(os.environ["OBSERVED"]).write_text(oct(stat.S_IMODE(home.stat().st_mode)))
+    if os.environ["FAIL_AT"] == "settings":
+        sys.exit(1)
+    print("127.0.0.1")
+elif args[:4] == ["run", "python", "-m", "runtime.daemon"]:
+    assert "--reader-guarded-start=online-team-move@3" in args
+    assert os.path.samestat(os.fstat(1), (home / "daemon.log").stat())
+    print("controlled child exit")
+    sys.exit(1)
+else:
+    raise AssertionError(args)
+""")
+        stub.chmod(0o700)
+        for stage, mask in (("settings", 0), ("child", 2)):
+            with self.subTest(stage=stage):
+                home = self.root / stage / "home path"
+                observed = self.root / f"{stage}.mode"
+                result = subprocess.run(
+                    ["bash", "scripts/daemon.sh", "start"], cwd=ROOT, umask=mask,
+                    env={"HOME": str(self.root), "PATH": f"{self.root}:{os.environ['PATH']}",
+                         "OBSERVED": str(observed), "FAIL_AT": stage,
+                         "HAPPYRANCH_DAEMON_HOME": str(home)},
+                    capture_output=True, text=True, timeout=10)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertEqual(observed.read_text(), "0o700")
+                self.assertEqual(stat.S_IMODE(home.parent.stat().st_mode), 0o777 & ~mask)
+                if stage == "settings":
+                    self.assertFalse((home / "daemon.log").exists())
+                    self.assertIn("could not resolve daemon_bind_host", result.stderr)
+                else:
+                    self.assertIn("controlled child exit", (home / "daemon.log").read_text())
+                    self.assertIn("daemon exited during startup", result.stderr)
+
+    def test_existing_winner(self) -> None:
+        from runtime.daemon import paths
+        mkdir = os.mkdir
+        for mode in (0o700, 0o755, 0o775, 0o777):
+            home = self.root / str(mode)
+            winner = []
+            def race(path, *args, **kwargs):
+                if Path(path) == home and not winner:
+                    subprocess.run([sys.executable, "-B", "-c",
+                                    "import os,sys; os.mkdir(sys.argv[1], int(sys.argv[2]))",
+                                    str(home), str(mode)], check=True, umask=0, timeout=5)
+                    winner.append(home.stat())
+                return mkdir(path, *args, **kwargs)
+
+            with patch.dict(os.environ, HAPPYRANCH_DAEMON_HOME=str(home)), \
+                    patch("os.mkdir", race), patch("os.chmod") as chmod, patch("os.chown") as chown:
+                for _ in range(2):
+                    self.assertEqual(paths.ensure_daemon_home(), home)
+                    self.assertTrue(os.path.samestat(winner[0], home.stat()))
+                    self.assertEqual(stat.S_IMODE(home.stat().st_mode), mode)
+                chmod.assert_not_called()
+                chown.assert_not_called()
+
+
+def observe_creation(creator: str, mask: int) -> None:
+    """Fresh child only. Observe the successful mkdir before its caller can repair it."""
+    os.umask(mask)
+    from runtime.daemon import paths, runtimes
+    from runtime.runtime import RuntimeDir
+    home = Path(os.environ.get("HAPPYRANCH_DAEMON_HOME") or Path.home() / ".happyranch")
+    assert paths.daemon_home() == home and not home.exists()
+    first = []
+    mkdir = os.mkdir
+
+    def observe(path, mode=0o777, **kwargs):
+        mkdir(path, mode, **kwargs)
+        if Path(path) == home:
+            first.append((mode, home.stat()))
+            assert not list(home.iterdir())
+
+    with patch("os.mkdir", observe):
+        if creator == "ensure":
+            paths.ensure_daemon_home()
+        elif creator == "token":
+            with patch("secrets.token_urlsafe", return_value="synthetic"):
+                paths.ensure_token()
+            before = paths.token_file().stat()
+            assert stat.S_IMODE(before.st_mode) == 0o600
+            paths.ensure_token()
+            assert paths.token_file().stat() == before
+        elif creator == "registry":
+            assert runtimes.load().active is None and not home.exists()
+            runtime = RuntimeDir.init(Path.home() / "other")
+            runtimes.register(runtime.root)
+            runtimes.activate(runtime.root)
+            assert runtimes.load().active == runtime.root
+        else:
+            from runtime.daemon import __main__ as entry
+            if creator == "bootstrap":
+                # Stop after real provisioning and registration, before state construction.
+                with patch("runtime.workflows.sequential_history.prepare_layout_references"), \
+                        patch.object(entry.DaemonState, "from_runtime", side_effect=StopIteration):
+                    try:
+                        entry._build_state(None)
+                    except StopIteration:
+                        pass
+                assert runtimes.load().active == home / "runtime"
+                assert stat.S_IMODE((home / "runtime").stat().st_mode) == 0o777 & ~mask
+            elif creator == "maintenance":
+                assert entry.main(["--maintenance"]) == 1
+                assert (home / "daemon.lock").is_file()
+                assert not any((home / name).exists() for name in ("daemon.pid", "daemon.port", "daemon.token"))
+            else:
+                assert creator == "start"
+                with patch("runtime.daemon.lifetime_lock.acquire_daemon_lock", side_effect=OSError) as lock:
+                    assert entry.main([]) == 1
+                    lock.assert_called_once_with(home)
+                assert not list(home.iterdir())
+
+    assert len(first) == 1
+    requested, info = first[0]
+    assert (requested, stat.S_IMODE(info.st_mode)) == (0o700, 0o700), (
+        creator, oct(requested), oct(stat.S_IMODE(info.st_mode)))
+    assert info.st_uid == os.getuid() and os.path.samestat(info, home.stat())
+    assert stat.S_IMODE(home.stat().st_mode) == 0o700
+    if home.parent != Path.home():
+        assert stat.S_IMODE(home.parent.stat().st_mode) == 0o777 & ~mask
+    assert os.umask(mask) == mask
+
+
 class DaemonLockTests(unittest.TestCase):
     def setUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory()
@@ -280,6 +443,8 @@ if args == ['--version']:
 elif args == ['run', 'python', '--version']:
     print('Python 3.13.15')
 elif args[:3] == ['run', 'python', '-c']:
+    if "daemon_bind_host" not in args[3]:
+        os.execv(sys.executable, [sys.executable, "-B", *args[2:]])
     print('127.0.0.1')
 else:
     home = Path(os.environ['HAPPYRANCH_DAEMON_HOME'])
