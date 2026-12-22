@@ -2641,7 +2641,7 @@ if sys.argv[1:] in ([], ['--assignments']):
         value.update(changes)
         return f.call(submit_completion(f.task_id, CompletionBody(**value), f.org))
 
-    def visit_job_close(f, *, terminal_reason=None):
+    def visit_job_close(f, *, terminal_reason=None, running=None, receipt=None):
         from runtime.platform.session_backend import CleanupStatus, TerminalReason, Receipt
         from runtime.orchestrator.host_supervisor import AdmissionRequest, SessionOutcome
         from runtime.orchestrator.task_pause import release_live, settle_live
@@ -2650,10 +2650,10 @@ if sys.argv[1:] in ([], ['--assignments']):
         request = AdmissionRequest(org=f.org.slug, invocation_kind='task', logical_id=invocation.draft_request_key,
             executor_profile='synthetic-native', enqueued_at=1.0, agent_id=f.agent, retry_attempt=0)
         invocation.coding_request = request
-        invocation.coding_running = SimpleNamespace(token='synthetic-native-handle-' + f.sid,
+        invocation.coding_running = running or SimpleNamespace(token='synthetic-native-handle-' + f.sid,
             request_id=request.logical_id, backend='linux-systemd-cgroup-v2')
         terminal_reason = terminal_reason or TerminalReason.SUCCESS
-        receipt = Receipt(backend='linux-systemd-cgroup-v2', terminal_reason=terminal_reason.value,
+        receipt = receipt or Receipt(backend='linux-systemd-cgroup-v2', terminal_reason=terminal_reason.value,
             cleanup_status=CleanupStatus.CLEAN, cleanup_duration_seconds=0, quiescent=True, wall_time_seconds=0)
         outcome = SessionOutcome(request=request, attempt=0, receipt=receipt,
             terminal_reason=terminal_reason, cleanup_error=None)
@@ -8069,7 +8069,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                     assert ids.run_id in read_sequential_history(reopened, expected_org_slug='scratch').run_ids
                 print('PASS T1 committed once, no replacement upper', manager, fault, flush=True)
 
-    def s6bteardown(manager, *, lost=False, clean=False, missed_bind=False, stripped=False):
+    def s6bteardown(manager, *, lost=False, clean=False, missed_bind=False, stripped=False, offset=None):
         from dataclasses import replace
         from types import SimpleNamespace
         from runtime.orchestrator.host_supervisor import AdmissionRequest
@@ -8079,14 +8079,22 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
         from runtime.workflows.sequential_refusals import HistoryRefusal
         from runtime.workflows.sequential_run_validation import validate_selected_run_uncommitted
         from scripts.test_thread_startup_release import HostCleanupObservationTests, HostCleanupServiceTests
+        from runtime.workflows import sequential_cancel_clock as clocks
+        from runtime.daemon.routes.tasks import cancel_task, CancelBody
+        from runtime.platform.session_backend import TerminalReason
         host = HostCleanupObservationTests()
-        with s6fixture(hold=False) as f, host.native() as native, HostCleanupServiceTests().service(native) as service:
-            ids = f.ids = s6blaunch(f, 0)
+        fixture = visit_job_fixture() if offset is not None else s6fixture(hold=False)
+        with fixture as f, host.native() as native, HostCleanupServiceTests().service(native) as service:
+            ids = f.ids if offset is not None else s6blaunch(f, 0)
+            f.ids = ids
             task = f.db.get_task(ids.visit_task_id)
-            invocation = TaskInvocation(f.org.orchestrator, task, task.assigned_agent,
-                task.current_session_id, owner='sequential', workflow_dispatcher=f.dispatcher)
+            invocation = f.invocation if offset is not None else TaskInvocation(f.org.orchestrator, task,
+                task.assigned_agent, task.current_session_id, owner='sequential', workflow_dispatcher=f.dispatcher)
             logical = hashlib.sha256(s4bytes(dict(visit_id=ids.visit_id, invocation_id=invocation.identity))).hexdigest()
-            invocation.draft_request_key = logical
+            if offset is None:
+                invocation.draft_request_key = logical
+            else:
+                assert invocation.draft_request_key == logical
             request = AdmissionRequest(f.org.slug, 'task', logical, 'synthetic', agent_id=invocation.agent)
             running = replace(native.running, request_id=logical, invocation_kind='task')
             target = host.target(native)
@@ -8102,7 +8110,12 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                     if missed_bind:
                         interruptions.enter_context(patch.object(f.dispatcher, '_writer', side_effect=sqlite3.OperationalError('busy')))
                     bound = recovery.bind(armed, running)
-            if manager:
+            if offset is not None:
+                visit_job_queue(f)
+                start = time.time_ns() // 1000
+                f.call(cancel_task(f.task_id, CancelBody(), f.org))
+                anchor = json.loads(s6bclock(f, ids, start)[1])['upper']
+            elif manager:
                 s6land(f, 's6b-failure', dict(action='workflow_control', workflow=s4command(f, 'cancel')))
             else:
                 assert s6bcancel(f, ids.carrier_task_id)['ok']
@@ -8113,6 +8126,77 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 assert 'host' not in fence['cancel_clock']
             else:
                 assert fence['cancel_clock']['host']['receipt'] > 0
+
+            def delayed_host_finish(receipt):
+                visit_job_close(f, terminal_reason=TerminalReason.CANCELLED, running=running, receipt=receipt)
+                with s5reopen(f) as other:
+                    assert other.execute("SELECT count(*) FROM workflow_seq_evidence WHERE visit_id=? "
+                        "AND kind IN ('outer','terminal')", (ids.visit_id,)).fetchone()[0] == 2
+                    assert other.execute("SELECT progress FROM workflow_seq_runs WHERE id=?",
+                        (ids.run_id,)).fetchone()[0] == 'cancelling', 'T2 missing host result mistaken for closure'
+                    assert not other.execute("SELECT 1 FROM audit_log WHERE action='sequential_cancel_confirmed'").fetchall()
+                tick = 59999998
+                def at(delta):
+                    return dict(anchor, elapsed_us=anchor['elapsed_us']+delta, utc_us=anchor['utc_us']+delta)
+                committed, unlocks = [], []
+                finish = "SELECT id FROM audit_log WHERE action='sequential_host_finish'"
+                confirmed = "SELECT payload FROM audit_log WHERE action='sequential_cancel_confirmed'"
+                writer, release = f.dispatcher._writer, f.db._lock.release
+                @contextmanager
+                def delayed():
+                    nonlocal tick
+                    with writer() as conn:
+                        yield conn
+                        if not committed and conn.execute(finish).fetchall():
+                            with s5reopen(f) as other:
+                                assert not other.execute(finish).fetchall()
+                            assert not conn.execute(confirmed).fetchall()
+                            committed.append(tick)
+                            tick = 60000000 + offset
+                        elif committed and not unlocks and conn.execute(confirmed).fetchall():
+                            with s5reopen(f) as other:
+                                assert len(other.execute(finish).fetchall()) == 1
+                                assert not other.execute(confirmed).fetchall()
+                            tick = 60000002
+                def unlock():
+                    nonlocal tick
+                    if committed and not unlocks and f.db._lock._depth == 1:
+                        with s5reopen(f) as other:
+                            assert len(other.execute(finish).fetchall()) == 1
+                            unlocks.append([json.loads(row[0])['observed'] for row in other.execute(confirmed)])
+                        tick = 60000003
+                    release()
+                asyncio.run(recovery.close())
+                with HostCleanupServiceTests().service(native) as reopened, patch.object(
+                        f.dispatcher, '_writer', delayed), patch.object(f.db._lock, 'release', unlock), patch.object(
+                        clocks, '_sample', side_effect=lambda boot: at(tick)):
+                    reopened.recovery.bind_orgs(state, None)
+                    reopened.recovery.turn()
+                    assert committed == [59999998]
+                    assert unlocks == [[at(59999999)] if offset < 0 else []], ('T1 host first unlock', offset, unlocks)
+                    reopened.clock[0] += 60
+                    reopened.recovery.turn()
+                    drain_source_cancellations(f.org, f.source.id)
+                with s5reopen(f) as other:
+                    assert len(other.execute(finish).fetchall()) == 1
+                    outcome = other.execute('SELECT terminal_outcome FROM workflow_seq_runs WHERE id=?',
+                        (ids.run_id,)).fetchone()[0]
+                    assert outcome == ('cancelled' if offset < 0 else 'failed'), ('T1 host result', offset, outcome)
+                    assert ids.run_id in read_sequential_history(other, expected_org_slug='scratch').run_ids
+                    def selected():
+                        validate_selected_run_uncommitted(other, org_slug='scratch', run_id=ids.run_id, scope='cancel')
+                    selected()
+                    if offset < 0:
+                        assert other.execute("DELETE FROM audit_log WHERE action='sequential_host_expected'").rowcount == 1
+                        for read in (selected, lambda: read_sequential_history(other, expected_org_slug='scratch')):
+                            try:
+                                read()
+                            except HistoryRefusal:
+                                pass
+                            else:
+                                raise AssertionError('T2 accepted stripped host expectation after confirmation')
+                print('PASS T1 T2 delayed host finish after outer', missed_bind, offset, flush=True)
+
             if stripped:
                 with f.conn:
                     assert f.conn.execute("DELETE FROM audit_log WHERE action='sequential_host_bound'").rowcount == 1
@@ -8148,6 +8232,9 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                             pass
                         else:
                             raise AssertionError('T2 accepted changed native cleanup identity')
+                    if offset is not None:
+                        delayed_host_finish(receipt)
+                        return
                     asyncio.run(recovery.close())
                     with HostCleanupServiceTests().service(native) as reopened:
                         reopened.recovery.bind_orgs(state, None)
@@ -8731,6 +8818,9 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 assert s5snap(f) == before
                 s6bclock_checkpoint(f, launched)
                 print('PASS targeted restart three admitted runs: proved/pristine finish, prepared unknown retained, duplicate sweep unchanged', flush=True)
+            for missed_bind in (False, True):
+                for offset in (-1, 0, 1):
+                    s6bteardown(False, clean=True, lost=True, missed_bind=missed_bind, offset=offset)
             for offset in (-1, 0, 1):
                 s6bjob_commit(True, offset, finalizing=True)
                 s6bjob_commit(True, offset, finalizing=True, missed=True)

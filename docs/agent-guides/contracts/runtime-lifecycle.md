@@ -66,7 +66,11 @@ It binds the task, generation, request and handle. Verify the original
 process checks, boot, unit and cgroup identity or verified absence. Only
 the original bound finish can write this evidence. If org publication fails,
 the supervisor transfers the record to recovery on return. Recovery retries
-the original finish before advancing the generation. A fresh probe remains
+the original finish before advancing the generation. For a cancelling visit,
+the publisher checks the committed clean finish and all remaining proof in
+a second transaction before releasing the org database lock. A timely
+observation survives delayed business settlement. If observation rolls back,
+the next reader checks the actual time again. A fresh probe remains
 necessary for recovery to release custody. The optional `binding_pending`
 flag records an interrupted original org bind. Both extensions stay within
 the 32 KiB record cap and require compatible readers.
@@ -1920,6 +1924,10 @@ phase writes. It authenticates the live original request/attempt/handle and
 selected visit by key, and encodes only the five stored receipt fields. Its
 transaction reads no source status, ancestors, definition, history or journal;
 it retains the native task/progress projections and original evidence bytes.
+For a bound Linux visit the same transaction appends one step audit,
+`sequential_host_expected`, with the first terminal proof. This records the
+dependency on the original host attempt even if both org publications were
+interrupted. It supplies no shutdown or release proof.
 The source-outer predicate reads a separate small capture taken before encoding:
 the current request/attempt, terminal reason, cleanup-error presence and five
 receipt fields (backend, terminal reason, cleanup status, quiescence and survivor

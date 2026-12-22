@@ -901,6 +901,15 @@ The same terminal transaction and notice apply. The shutdown payload in that
 case also pins the failure audit ID, category and digest. The expiry audit
 action covers both causes. A later native result cannot rewrite the event.
 
+The first positive terminal proof for a bound Linux invocation also appends
+a version 1 `sequential_host_expected` step audit (1024 bytes maximum).
+It pins the owner and a digest of the record, attempt, invocation, request
+and handle identity. Until the matching binding and clean finish arrive,
+terminal and outer evidence alone cannot confirm cancellation. The positive
+confirmation includes the expectation ID in its proof digest. Replay
+revalidates this link. If the recovered finish is the last missing proof,
+the publisher checks the deadline after its commit under the same org lock.
+
 If the original host binding write was interrupted, recovery can append the
 missing binding and finish together from that native attempt. This leaves
 the earlier cancellation fence unchanged. A binding missing without that

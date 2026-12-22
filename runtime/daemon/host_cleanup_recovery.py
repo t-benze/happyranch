@@ -416,6 +416,9 @@ class HostCleanupRecovery:
                 if native is not None and hasattr(native, "note_cleanup_record"):
                     native.note_cleanup_record(bound)
                 elif native is not None:
+                    # Preserve the dependency even if both org writes fail
+                    # before the original task publishes its terminal proof.
+                    native.sequential_host_record_id = bound.record_id
                     try:
                         from runtime.workflows.sequential_cancel_teardown import bind_attempt
                         bind_attempt(native, bound, running)

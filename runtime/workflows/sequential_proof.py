@@ -36,7 +36,7 @@ def _visit(conn: Any, dispatcher: Any, invocation: Any, *, require_active: bool 
         ('org_slug', 'version', 'kind', 'owner_id'))
     _check(mark['org_slug'] == dispatcher.org.slug and mark['version'] == 2 and mark['kind'] == 'seq_visit')
     visit = _row(conn, 'workflow_seq_visits', 'id', mark['owner_id'],
-        ('id', 'run_id', 'engine_version', 'task_id', 'principal', 'session_id', 'state', 'selected'))
+        ('id', 'run_id', 'engine_version', 'task_id', 'principal', 'session_id', 'state', 'selected', 'assignment_id'))
     run = _row(conn, 'workflow_seq_runs', 'id', visit['run_id'],
         ('id', 'org_slug', 'engine_version', 'state', 'progress', 'active_visit_id', 'carrier_task_id', 'source_task_id'))
     if run['engine_version'] == 1:
@@ -164,6 +164,10 @@ def terminal_proof(dispatcher: Any, invocation: Any, outcome: Any, *, expected_r
             _proof_evidence(conn, run['id'], visit['id'], 'terminal', body)
             return True
         _proof_evidence(conn, run['id'], visit['id'], 'terminal', body)
+        record_id = getattr(invocation, 'sequential_host_record_id', None)
+        if record_id is not None:
+            from runtime.workflows.sequential_cancel_teardown import expect_finish
+            expect_finish(conn, run, visit, record_id, invocation.refusal_attempt_id, body)
         now = datetime.now(timezone.utc).isoformat()
         conn.execute("UPDATE tasks SET status=CASE WHEN status='cancelled' THEN status ELSE ? END,"
             'completed_at=COALESCE(completed_at,?),updated_at=?,block_kind=NULL WHERE id=?',

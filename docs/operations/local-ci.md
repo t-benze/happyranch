@@ -6795,7 +6795,12 @@ expiry. Both history readers check the failed attempt on reopen. Interrupting
 both binding and finish must recover the original result once. Returning
 during a failed clean publication must retain the original record. Altered
 process checks, invocation or cgroup identity and deletion of an acknowledged
-binding must fail closed. These
+binding must fail closed. Reverse the order by closing the original visit
+before recovering the clean finish, with and without an interrupted bind.
+An independent connection checks the committed finish and confirmation
+at first unlock, one microsecond before, at and after expiry. Only the
+first case permits cancellation on delayed settlement. Both replay readers
+reject removal of the expected host audit from that confirmation. These
 exercise the writer directly and give no independent scheduling evidence. `targeted_source`
 also checks EXPLAIN on the actual current-result/SID statement: existing run
 source/result and native task/agent/result indexes must both be used.
