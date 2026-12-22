@@ -64,6 +64,7 @@ class Peer:
         self.turn = "t-" + owner.grant.attempt
         self.trace = []
         self.sent = []
+        self.timestamped = False
         self.thread = dict(id=self.sid, sessionId=self.sid, ephemeral=True, turns=[],
                            path=None, parentThreadId=None, forkedFromId=None, preview="",
                            source="appServer", status={"type": "idle"}, cwd="/fixture",
@@ -82,6 +83,8 @@ class Peer:
             view = view[os.write((target or self.out).fileno(), view):]
 
     def event(self, **value):
+        if self.timestamped and "method" in value and "id" not in value:
+            value["emittedAtMs"] = 1797955200123
         self.sent.append(value)
         self.send(wire(value) + b"\n")
 
@@ -523,6 +526,7 @@ async def test_interleaving(venue):
     for total in (0, 42):
         def events(p):
             p.thread["source"] = "vscode"
+            p.timestamped = total == 42
             p.begin()
             p.event(method="thread/status/changed", params=dict(threadId=p.sid, status=dict(type="active", activeFlags=[])))
             settings = {k: p.start[k] for k in ("model", "modelProvider", "cwd", "approvalPolicy",
@@ -547,6 +551,53 @@ async def test_interleaving(venue):
 
         outcome = Peer(Owner(history)).run(events)
         assert type(outcome.candidate).__name__ == "Decline" and outcome.usage == total
+
+
+async def test_notification_envelope(venue):
+    history = await sample(venue)
+    for fields in [dict(emittedAtMs=v) for v in (True, None, "1", 1.5, -(2**63) - 1, 2**63)] + [
+        dict(emittedAtMs=1, extra=True),
+    ]:
+        def malformed(p):
+            p.event(id=p.negotiate(), result=p.start)
+            hooks = p.hooks()
+            with p.owner.lock:
+                p.event(method="thread/started", params=dict(thread=p.thread), **fields)
+                p.event(id=hooks, result={"data": [p.inventory]})
+
+        peer = Peer(Owner(history))
+        assert peer.run(malformed, expect_close=True).candidate is None and not peer.extra, fields
+
+
+@pytest.mark.parametrize("closure", ["serverRequest/resolved", "item/completed"])
+@pytest.mark.parametrize("partial", [False, True])
+async def test_early_page_closure(venue, closure, partial):
+    history = await sample(venue, "😀" * 24000)
+    peer = Peer(Owner(history))
+
+    def close_early(p):
+        p.begin()
+        item = dict(type="dynamicToolCall", id="call_0", tool="history_page", arguments={"cursor": None})
+        p.notify("item/started", item=dict(item, status="inProgress"))
+        if partial:
+            p.call()
+            assert select.select([p.reader], [], [], 3)[0]
+        with p.owner.lock:
+            if not partial:
+                p.call()
+            if closure == "serverRequest/resolved":
+                p.event(method=closure, params=dict(threadId=p.sid, requestId=0))
+            else:
+                p.notify(closure, item=dict(item, status="completed", success=True))
+            if partial:
+                # Drain only bytes already released. The gate prevents another
+                # write until the closure is waiting on the opposite pipe.
+                prefix = os.read(p.reader.fileno(), 131072)
+                assert prefix.startswith(b'{"id":0,"result":') and b"\n" not in prefix
+
+    outcome = peer.run(close_early, expect_close=True)
+    assert not peer.extra
+    assert outcome.candidate is None and outcome.uncertain
 
 
 async def test_pressure(venue):

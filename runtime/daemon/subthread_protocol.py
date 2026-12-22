@@ -175,6 +175,7 @@ class Conversation:
         self.requests = set()
         self.resolved = set()
         self.calls = {}
+        self.pending: tuple[str | int, str] | None = None
         self.open = {}
         self.finished = set()
         self.final = self.usage = None
@@ -200,7 +201,7 @@ class Conversation:
             self.reserve(self.turn)
 
     def tool(self, frame: dict) -> str | None:
-        require(self.turn and not self.final and set(frame) == {"id", "method", "params"})
+        require(self.turn and not self.final and self.pending is None and set(frame) == {"id", "method", "params"})
         key, p = frame["id"], frame["params"]
         require(_rpc(key) and key not in self.requests and len(self.requests) < 128)
         require(set(p) <= {"threadId", "turnId", "callId", "namespace", "tool", "arguments", "supportedResultFormat"}
@@ -213,6 +214,7 @@ class Conversation:
             require(self.open[call] == ("dynamicToolCall", cursor))
         self.requests.add(key)
         self.calls[call] = cursor
+        self.pending = key, call
         return cursor
 
     @staticmethod
@@ -225,7 +227,10 @@ class Conversation:
         return cursor
 
     def notify(self, frame: dict, waiting: str | None) -> None:
-        require(set(frame) == {"method", "params"})
+        require(set(frame) <= {"method", "params", "emittedAtMs"})
+        if "emittedAtMs" in frame:
+            stamp = frame["emittedAtMs"]
+            require(type(stamp) is int and -(2**63) <= stamp < 2**63)
         method, p = frame["method"], frame["params"]
         require(type(p) is dict)
         if method == "thread/started":
@@ -256,6 +261,7 @@ class Conversation:
         if method == "serverRequest/resolved":
             key = p["requestId"]
             require(_rpc(key) and key in self.requests and key not in self.resolved)
+            require(self.pending is None or key != self.pending[0])
             self.resolved.add(key)
             return
         if method == "turn/completed":
@@ -295,6 +301,7 @@ class Conversation:
                 require(item["status"] == "inProgress")
             self.open[key] = kind, cursor
             return
+        require(self.pending is None or key != self.pending[1])
         if key in self.open:
             require(self.open.pop(key) == (kind, cursor))
         self.finished.add(key)

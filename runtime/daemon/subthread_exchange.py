@@ -157,6 +157,9 @@ class Prepared:
                     self.dialog.more = not decode(page)["end"]
                 io.send(dict(id=frame["id"], result=dict(
                     success=True, contentItems=[dict(type="inputText", text=page.decode())])))
+                # send processes notifications between fragments. Only the
+                # complete line makes this RPC and call eligible for closure.
+                self.dialog.pending = None
             process.stdin.close()
             while (frame := io.receive(draining=True)) is not None:
                 self.dialog.notify(frame, None)

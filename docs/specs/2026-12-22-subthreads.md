@@ -136,6 +136,10 @@ Startup effort may be null. Always send assigned turn effort. Send the
 rendered JSON as the only text. The single history_page function accepts
 only a cursor. Null or omitted starts at the beginning. Require explicit
 end once reading begins. Only reply to the correlated call.
+Notifications may carry an `emittedAtMs` signed 64-bit integer. Use pipe
+order for correlation. If `serverRequest/resolved` names the pending RPC
+or `item/completed` closes its dynamic call before the response line is
+fully written, refuse the exchange and discard any unsent bytes.
 
 One released final_answer followed by matching successful completion can
 yield an unpublished candidate. A repeated summary item must agree. Reject
