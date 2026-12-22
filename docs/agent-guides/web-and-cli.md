@@ -4744,8 +4744,10 @@ expired Git probes return 409 with paths/reasons, leaving config and clone intac
 An existing clone with missing, unreadable or cyclic Git metadata also refuses;
 an absent clone directory can proceed. Submodule edits count as dirty despite
 local/global ignore settings.
-Add/update clone or pull failure returns 502 after saving frontmatter and
-refreshing metadata; the CLI exits 1 and displays that saved-state warning.
+When add/update clone or pull returns `False`, the route returns 502 after
+saving frontmatter and refreshing metadata. The CLI displays the saved-state
+warning and exits 1. An exception escaping the clone step can leave the
+saved entry without a metadata refresh or that warning.
 Inspect `org/agents/<agent-id>.md` and `repos/<name>/.git` after a failed or
 ambiguous result. Re-add returns 409 because the entry is already saved; there
 is no automatic mutation retry. After a 502 from a failed clone:
