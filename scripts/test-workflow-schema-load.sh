@@ -17,7 +17,8 @@ uv run --frozen --python "${WORKFLOW_SCHEMA_PYTHON:-3.14}" python -c '
 import sys
 from scripts.org_fence_test_support import guardian_test_scope
 with guardian_test_scope():
-    exec(compile(sys.stdin.read(), "<stdin>", "exec"))
+    schema_source = sys.stdin.read()
+    exec(compile(schema_source, "<stdin>", "exec"))
 ' "$@" <<'PY'
 from pathlib import Path
 from contextlib import ExitStack, contextmanager, closing
@@ -125,7 +126,7 @@ SEQUENTIAL_CASES = (
     'setup_procedure', 'launch', 'render', 'scratch', 'rediscovery',
     'successor', 'stale_queue', 'launch_refusals', 'never_launched', 'close_scope',
     'parser_budget', 'final_policy', 'allocation', 'allocation_race', 'retained_ids',
-    'numbering',
+    'numbering', 'ordinary_return',
 )
 pin_history_case = None
 if len(sys.argv) == 2 and sys.argv[1].startswith('--pin-history='):
@@ -16303,7 +16304,10 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
     if sequential_case:
         for case in SEQUENTIAL_CASES:
             if sequential_case in ('all',case):
-                if case == 'final_policy':
+                if case == 'ordinary_return':
+                    from scripts.workflow_ordinary_return_cases import run_cases
+                    run_cases(globals())
+                elif case == 'final_policy':
                     asyncio.run(dr_manager_policy())
                 elif case == 'launch':
                     asyncio.run(dr_first_launch(DR_IDENTITY, snapshot=os.environ.get('WORKFLOW_QUEUED_DB')))
