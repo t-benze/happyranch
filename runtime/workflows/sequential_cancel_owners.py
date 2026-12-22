@@ -12,7 +12,7 @@ from typing import Any
 from runtime.infrastructure.task_pause_controls import decode_journal
 from runtime.workflows.coding_authority_history import _Budget
 from runtime.workflows.sequential_cancel import _check
-from runtime.workflows.sequential_engine import _engine_rows
+from runtime.workflows.sequential_engine import SequentialRefusal, _engine_rows
 from runtime.workflows.sequential_history import _ReadBudget, _sql_budget
 
 
@@ -30,6 +30,29 @@ def capture_member_cancel(org: Any, conn: sqlite3.Connection, run_id: str, captu
     budget = _ReadBudget()
     with _sql_budget(conn, budget):
         run = _engine_rows(conn, 'workflow_seq_runs', budget, 'id=?', (run_id,))[0]
+
+        def active_controls(owners: CancelOwners, history: Any, tasks: dict, root: str, *, targeted: bool) -> tuple[list, bool]:
+            # Preserve the full member for reconciliation, but only its
+            # selected live step can receive Stop or block a pristine finish.
+            if run['active_visit_id'] is None:
+                return [], False
+            for key, kind, owner, instance in history.owners:
+                budget.step()
+                if (kind, owner, instance) != ('seq_visit', run['active_visit_id'], run_id):
+                    continue
+                task = tasks[key]
+                if task['status'] not in ('pending', 'in_progress'):
+                    return [], False
+                controls, pending = _controls(org, conn, root, {key: task}, budget, targeted=targeted)
+                for _, invocation in owners.originals.values():
+                    budget.step()
+                    pending |= invocation.task.id == key
+                for job in owners.jobs.values():
+                    budget.step()
+                    pending |= job['record'].task_id == key
+                return controls, pending
+            raise SequentialRefusal('sequential_cancellation_reconciliation_required')
+
         with planning_scope(conn, budget):
             selection = select_cancel(conn, org_slug=org.slug,
                 task_id=run['carrier_task_id'], cascade=True, budget=budget)
@@ -38,9 +61,10 @@ def capture_member_cancel(org: Any, conn: sqlite3.Connection, run_id: str, captu
                 keys = {key for key, kind, _, instance in history.owners
                     if instance == run_id and kind in ('seq_carrier', 'seq_visit')}
                 tasks = {key: row for key, row in selection.tasks.items() if key in keys}
-                controls, _ = _controls(org, conn, selection.roots[run['carrier_task_id']], tasks, budget, targeted=True)
                 owners = CancelOwners.capture(org, conn, tasks, history, budget, saved=None,
                     retained_cancelled=False, targeted=True)
+                controls, pending = active_controls(owners, history, tasks,
+                    selection.roots[run['carrier_task_id']], targeted=True)
         if selection is None:
             history = read_mixed_write_history_uncommitted(conn, org_slug=org.slug,
                 task_id=run['carrier_task_id'], budget=_ReadBudget(deadline=budget.deadline),
@@ -48,12 +72,13 @@ def capture_member_cancel(org: Any, conn: sqlite3.Connection, run_id: str, captu
             keys = {key for key, kind, _, instance in history.owners
                 if instance == run_id and kind in ('seq_carrier', 'seq_visit')}
             tasks = {row[0]: dict(zip(history.task_columns, row, strict=True)) for row in history.tasks if row[0] in keys}
-            controls, _ = _controls(org, conn, run['carrier_task_id'], tasks, budget)
             owners = CancelOwners.capture(org, conn, tasks, history, budget, saved=None, retained_cancelled=False)
+            controls, pending = active_controls(owners, history, tasks,
+                run['carrier_task_id'], targeted=False)
         # Capture owns uncertainty; a known live original awaits observation.
         owners.attach(_RootWorktreeTransitions(), captures)
         budget.check()
-        return dict(controls=controls, owners=owners)
+        return dict(controls=controls, owners=owners, native_pending=pending)
 
 
 @dataclass

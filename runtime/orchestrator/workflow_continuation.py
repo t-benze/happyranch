@@ -439,13 +439,16 @@ class WorkflowContinuation:
                         (parsed.workflow['run_id'],)).fetchone()
                     replacement = TaskRecord(id=self.db.next_task_id(), parent_task_id=run[0],
                         assigned_agent=capture.assignment['principal'], team=task.team, brief='', task_type='subtask')
-                receipt = apply_control_uncommitted(conn, self.db, org_slug=self.org.slug, compiled=compiled,
-                    actor=RetryClaim.from_task(task, result_row_id=result_id), capture=capture,
-                    authority=self.org.workflow_authority, replacement_task=replacement)
-                effects = json.loads(receipt)
+                native_pending = False
                 if parsed.workflow['action'] == 'cancel':
                     from runtime.workflows.sequential_cancel_owners import capture_member_cancel
-                    cancellations[result_id] = capture_member_cancel(self.org, conn, parsed.workflow['run_id'], captures)
+                    handoff = capture_member_cancel(self.org, conn, parsed.workflow['run_id'], captures)
+                    cancellations[result_id] = handoff
+                    native_pending = handoff['native_pending']
+                receipt = apply_control_uncommitted(conn, self.db, org_slug=self.org.slug, compiled=compiled,
+                    actor=RetryClaim.from_task(task, result_row_id=result_id), capture=capture,
+                    authority=self.org.workflow_authority, replacement_task=replacement, native_pending=native_pending)
+                effects = json.loads(receipt)
                 conn.execute("UPDATE tasks SET block_kind='delegated' WHERE id=?", (task_id,))
                 return effects
             elif parsed.action == 'workflow_start':

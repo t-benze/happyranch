@@ -8753,6 +8753,12 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                         report = completion_report_from_result_row(f.source.id, result, fallback_agent=f.source.assigned_agent)
                         assert not f.conn.in_transaction and not f.db._lock._is_owned()
                         assert stops == [], case + ': Stop escaped callback COMMIT/publication'
+                        fenced = f.db.get_task(visit['task_id'])
+                        assert fenced.status == 'cancelled' and fenced.cancelled_at is not None, (
+                            'A2 manager cancellation committed without a step fence', fenced.status)
+                        assert fenced.completed_at is None and fenced.current_session_id == visit['session_id']
+                        assert f.db.get_task(ids.carrier_task_id).status == 'pending'
+                        assert invocation._sequential_cancel_owners[0].originals[invocation.identity][1] is invocation
                         barrier, failures = Barrier(2), []
                         def consume():
                             try:
@@ -8801,6 +8807,28 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 bridge.publish_result(result['id'], f.source.id)
                 assert stops == ['original-stop'] and s5snap(f) == before, case + ': exact replay issued another Stop'
                 assert f.conn.execute('SELECT receipt_bytes FROM workflow_seq_controls WHERE run_id=?', (ids.run_id,)).fetchone()[0] == control
+            for prepared in (False, True):
+                with s6fixture(hold=False) as f:
+                    task = f.db.get_task(f.ids.visit_task_id)
+                    if prepared:
+                        invocation = TaskInvocation(f.org.orchestrator, task, task.assigned_agent,
+                            's6b-prepared-control', owner='sequential', workflow_dispatcher=f.dispatcher)
+                        invocation.prepare()
+                    s6land(f, 's6b-unbound-control', dict(action='workflow_control', workflow=s4command(f, 'cancel')))
+                    run = s4row(f, 'workflow_seq_runs', f.ids.run_id)
+                    step = f.db.get_task(task.id)
+                    assert step.status == 'cancelled' and step.cancelled_at is not None
+                    assert step.completed_at is None and step.current_session_id is None
+                    if prepared:
+                        assert (run['state'], run['progress'], run['active_visit_id']) == (
+                            'running', 'cancelling', f.ids.visit_id), 'A4 prepared manager cancellation lost custody'
+                        assert invocation.store._live[invocation.identity] is invocation
+                        assert f.db.get_task(f.ids.carrier_task_id).status == 'pending'
+                    else:
+                        assert (run['state'], run['terminal_outcome']) == ('finished', 'cancelled')
+                        assert f.db.get_task(f.ids.carrier_task_id).status == 'cancelled'
+                    assert f.ids.run_id in read_sequential_history(f.conn, expected_org_slug='scratch').run_ids
+                    print('PASS A4 manager cancel null SID prepared=', prepared, flush=True)
             with s6fixture() as f:
                 sibling = s4row(f, 'workflow_seq_runs', f.batch_ids[1].run_id)
                 parent = f.db.get_task('s5-parent')

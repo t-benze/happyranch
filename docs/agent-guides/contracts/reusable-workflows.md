@@ -816,8 +816,14 @@ exception: durable queued/null-SID visit, cancelled task and every independent
 no-admission/no-launch predicate must hold. It uses the existing finish owner,
 retains all journal/native uncertainty, and grants no native cleanup authority.
 [Operator contract](../../operations/sequential-never-launched-close.md).
-Native overlays retain a
-visit's completion timestamp until original terminal observation supplies it.
+An initiating manager's cancel captures the original member owners before
+changing the step. The result transaction stamps the live step Cancelled
+and clears its block. A prepared step without a bound session stays selected
+in Running/cancelling. The carrier stays pending until the member finishes.
+Only the selected live step receives Stop after commit. Earlier terminal
+tasks keep their status and timestamps. For both native and manager fences,
+a newly cancelled step has no completion time until the original terminal
+observation supplies it.
 No fresh callback acceptance, output selection, graph successor, recovery
 replacement or launch crosses the fence. A precommitted exact step callback may
 replay unchanged; changed bytes refuse. Original positive native terminal and

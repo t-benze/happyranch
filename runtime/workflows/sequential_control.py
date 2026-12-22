@@ -232,7 +232,7 @@ def return_limit_target(conn: sqlite3.Connection, run: dict, compiled: object, v
 
 def apply_control_uncommitted(conn: sqlite3.Connection, db: object, *, org_slug: str, compiled: object,
                               actor: RetryClaim, capture: ControlCapture, authority: object,
-                              replacement_task: TaskRecord | None = None) -> bytes:
+                              replacement_task: TaskRecord | None = None, native_pending: bool = False) -> bytes:
     """Return the immutable original receipt bytes, including after later transitions."""
     from runtime.workflows.sequential_business_hold import generic_closed_visit
     command = parse_control(capture.command_bytes)
@@ -287,7 +287,8 @@ def apply_control_uncommitted(conn: sqlite3.Connection, db: object, *, org_slug:
             _require(visit['selected'] == 1, 'generic_outstanding_conflict')
             if visit['session_id'] is None:
                 _require(visit['state'] == 'queued', 'generic_visit_conflict')
-        immediate = disposition == 'cancel' and (visit is None or visit['session_id'] is None)
+        immediate = disposition == 'cancel' and (
+            visit is None or (visit['session_id'] is None and not native_pending))
         # Defensive for invalid histories: a launched cancel needs fence + finish.
         # Valid non-cancel writers leave Running <=4094, so both always fit.
         resulting_state = 'finished' if immediate else 'running'
@@ -409,6 +410,12 @@ def apply_control_uncommitted(conn: sqlite3.Connection, db: object, *, org_slug:
                   active_visit_id=None, held_node_id=None, held_event_id=None)
             _finish_member_carrier(conn, run)
         else:
+            # Fence the live native task in the same transaction as the
+            # manager result. A cancellation is not terminal evidence.
+            stamp = datetime.now(timezone.utc).isoformat()
+            conn.execute("UPDATE tasks SET status='cancelled',block_kind=NULL,cancelled_at=?,updated_at=? "
+                         "WHERE id=? AND status IN ('pending','in_progress')",
+                         (stamp, stamp, visit['task_id']))
             _move(conn, run, event_id, progress='cancelling')
         receipt = _bytes(dict(format='workflow-sequential-control-receipt@2', run_id=run['id'],
             event_id=event_id, new_visit_id=new_visit,
