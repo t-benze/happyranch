@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import errno
+import hashlib
 import logging
 from pathlib import Path
 from types import SimpleNamespace
@@ -13,6 +14,7 @@ from scripts.test_agent_retirement import fixture
 from runtime.infrastructure.task_pause_controls import PauseControlError
 from runtime.models import TaskRecord, TaskStatus
 from runtime.orchestrator.host_supervisor import build_default_host_supervisor
+from runtime.orchestrator.task_pause import current_invocation
 from runtime.orchestrator.task_scratch import TaskScratch, TaskScratchError, _write_observation
 from runtime.platform.macos_process_group import MacOSProcessGroupBackend
 from runtime.platform.session_backend import LaunchSpec
@@ -24,7 +26,7 @@ from runtime.platform.session_backend import LaunchSpec
     ("rmdir_error", "refused"), ("new", "returned"), ("new", "manifest"), ("new", "admitted"),
 ])
 async def test_refused_launch_scratch_and_audits(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture, case: str, boundary: str,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, case: str, boundary: str,
 ) -> None:
     caplog.set_level(logging.INFO, logger="runtime.orchestrator.task_scratch")
     async with fixture(tmp_path / "org") as (org, _client):
@@ -47,6 +49,20 @@ async def test_refused_launch_scratch_and_audits(
         calls = []
         checks = []
         sidecars = []
+        store = tmp_path / "canonical-skills"
+        store.mkdir()
+        monkeypatch.setenv("HAPPYRANCH_CANONICAL_STORE_ROOT", str(store))
+        specs = [{"version": 2, "slug": "synthetic"}]
+        receipt = hashlib.sha256(b'[{"slug":"synthetic","version":2}]').hexdigest()
+        retained = []
+        materialize = orch._materialize_task_attachments
+
+        def attachments(**kwargs):
+            owner = current_invocation()
+            assert owner is not None
+            retained.append((owner.task.id, owner.session_id == kwargs["session_id"],
+                             [dict(effect) for effect in owner._repository_retained_effects]))
+            return materialize(**kwargs)
 
         def integrity(*args: object, **kwargs: object) -> None:
             checks.append("integrity")
@@ -86,9 +102,9 @@ async def test_refused_launch_scratch_and_audits(
         supervisor = build_default_host_supervisor(backend=backend)
         with patch.object(orch, "_host_supervisor", supervisor), \
              patch.object(orch, "_build_executor", return_value=SimpleNamespace(build_launch_spec=spec)), \
-             patch("runtime.orchestrator.orchestrator.materialize_workspace_skills", return_value=[]), \
+             patch("runtime.orchestrator.orchestrator.materialize_workspace_skills", return_value=specs), \
              patch("runtime.orchestrator.orchestrator.validate_workspace_skills_integrity", side_effect=integrity), \
-             patch("runtime.orchestrator.orchestrator.refresh_workspace_repos", return_value={}), \
+             patch.object(orch, "_materialize_task_attachments", side_effect=attachments), \
              patch("runtime.orchestrator.task_scratch._write_observation", side_effect=observation), \
              patch.object(backend, "launch", side_effect=AssertionError("unexpected provider launch")) as launch:
             if case == "rmdir_error":
@@ -98,6 +114,10 @@ async def test_refused_launch_scratch_and_audits(
                 orch.run_step("TASK-SCRATCH")
 
         launch.assert_not_called()
+        assert retained == [("TASK-SCRATCH", True, [
+            {"path": str(path), "disposition": "retained", "receipt": receipt}
+            for path in (workspace, store)
+        ])]
 
         task = org.db.get_task("TASK-SCRATCH")
         assert calls == ([] if boundary == "manifest" else ["spec", "spec"] if boundary == "admitted" else ["spec"])

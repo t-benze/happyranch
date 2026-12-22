@@ -1107,6 +1107,10 @@ constructor seed or native-work emptiness guard.
 
 `uv run --frozen pytest scripts/test_task_scratch_launch.py -v --tb=short`
 uses the existing synthetic-org venue and real task admission/refusal writers.
+Before attachment materialization it checks the current task and session,
+the retained workspace and canonical store paths, and the digest of the
+synthetic skill specification. The fixture leaves repository preparation
+intact. This receipt check alone cannot establish absence of Git attempts.
 It refuses prelaunch integrity before session start and checks empty-only
 compensation, retained pre-existing/nonempty/replaced/symlink roots and ancestors,
 cleanup errors and unchanged refusal audits. It also covers returned validation

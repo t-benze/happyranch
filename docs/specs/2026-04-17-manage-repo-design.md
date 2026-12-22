@@ -78,8 +78,10 @@ writer unknown, even after a separate successful repair.
 
 After failed/ambiguous transport or a failure response, inspect canonical
 frontmatter and `repos/<name>/.git` before acting again. Never automatically
-retry the mutation. Re-add returns 409 because the entry is already saved.
-After a 502 from a failed clone, recover from a bad URL as follows:
+retry the mutation. Repeating `add` for a saved key returns 409. If the
+saved URL is correct and access was interrupted, restore access and ask
+the operator to run `init-agent` and check the result for each key.
+For a wrong saved URL after a failed clone returned 502, follow these steps.
 
 1. Check that the leftover `repos/<name>/` folder has no `.git` and contains
    nothing you need (normally it is empty).
