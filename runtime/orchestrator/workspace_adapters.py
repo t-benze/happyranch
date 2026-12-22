@@ -3629,13 +3629,23 @@ async def refresh_workspace_repos_async(workspace: Path, *, preparation=None, ho
 
 def format_repo_refresh_note(results: dict[str, bool]) -> str:
     """Render the session-visible status for a fail-open repo refresh."""
+    from runtime.orchestrator.agent_def import AgentParseError, validate_repo_key
+
+    def display_name(name: str) -> str:
+        # Physical clone names can contain list separators or line breaks.
+        try:
+            validate_repo_key(name)
+        except AgentParseError:
+            return json.dumps(name)
+        return name
+
     succeeded = sorted(name for name, ok in results.items() if ok)
     stale = sorted(name for name, ok in results.items() if not ok)
     notes = []
     if succeeded:
-        notes.append(f"Session refresh succeeded for {', '.join(succeeded)}")
+        notes.append(f"Session refresh succeeded for {', '.join(map(display_name, succeeded))}")
     if stale:
-        notes.append(f"Session refresh incomplete, possibly stale: {', '.join(stale)}")
+        notes.append(f"Session refresh incomplete, possibly stale: {', '.join(map(display_name, stale))}")
     status = ". ".join(notes) or "Session refresh returned no results"
     return f"{status}. Refresh does not verify source."
 

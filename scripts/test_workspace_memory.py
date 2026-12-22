@@ -194,6 +194,9 @@ def test_repository_refresh_note_reports_outcomes_without_source_proof() -> None
     mixed = format_repo_refresh_note({"gamma": False, "alpha": True, "beta": False})
     assert "succeeded for alpha" in mixed
     assert "possibly stale: beta, gamma" in mixed
+    stray = format_repo_refresh_note({"alpha, beta": True, "beta": False, 'bad"\nname': False})
+    assert 'succeeded for "alpha, beta".' in stray
+    assert r'possibly stale: "bad\"\nname", beta.' in stray
     for results in ({}, {"alpha": True}, {"beta": False}):
         assert "does not verify source" in format_repo_refresh_note(results)
 
