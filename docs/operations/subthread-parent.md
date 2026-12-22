@@ -45,7 +45,12 @@ a callback acknowledgment. The driver allows 30 seconds for receipt and
 45 seconds for runner completion. The private run has a 210-second outer
 bound after evacuation. Cleanup joins the runner and closes state, stops
 owned private children, waits for bubblewrap and checks the exact outer
-unit and cgroup disappear. The scope wait is bounded at 360 seconds.
+unit and cgroup disappear. If the 360-second scope wait expires, the test
+fails even when cleanup succeeds. It checks the direct launcher's membership
+in this exact scope before sending a kill signal, allows 10 seconds to reap
+it and still checks unit and cgroup absence for up to 15 seconds (each
+systemctl call has a 3-second timeout). Unverified membership prohibits
+signalling. A missing inner receipt leaves that cleanup unproven.
 Catchable interruption of the outer driver defers exit until cleanup.
 On failure retain the private parenttest-* directory for owner inspection.
 Missing reaping or absence evidence blocks reuse. Never signal by name
@@ -69,6 +74,14 @@ in-process ASGI. A missing registration must refuse before execution.
 3. The same session receives #20 and declines. Check final coverage,
    queue drain, admissions, process entries, callbacks, terminal receipts
    and releases. Version checks are counted separately.
+
+At each receipt the real thread preparation and abort control must own
+the invocation. After each turn and through the final release drain,
+require empty owner and control maps, no delivery claim, ordered claim
+and settlement events and a settled producer with one launched, settled,
+quiescent attempt per invocation. The drain and custody checks also run
+on failure before the database closes. A failed turn never counts as a
+successful callback.
 
 This does not exercise child execution, activation, durable recovery,
 model-side isolation, a 20-message projection, daemon lifespan or general

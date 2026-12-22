@@ -211,6 +211,42 @@ def inside() -> None:
                                     "manager": manager.returncode if manager else None})
 
 
+def reap_launcher(child: subprocess.Popen, unit: str) -> None:
+    if child.poll() is not None:
+        return
+    # systemd-run --scope execs our launcher. Never signal an
+    # unqualified member, a unit by name, or a PID from a file.
+    try:
+        relative = Path(Path(f"/proc/{child.pid}/cgroup").read_text().strip().removeprefix("0::"))
+        root = relative.parent if relative.name == "init.scope" else relative
+        require(root.is_absolute() and ".." not in root.parts and root.name == unit, "unproven_owner")
+        qa.OWNED_CGROUP = root
+        qa.signal_owned(child, "kill")
+    finally:
+        child.wait(timeout=10)
+
+
+def check_absent(child: subprocess.Popen, scratch: Path, unit: str, env: dict) -> None:
+    group = CG / qa.OWNED_CGROUP.relative_to("/") if qa.OWNED_CGROUP else None
+
+    def gone() -> bool:
+        result = subprocess.run(["systemctl", "--user", "list-units", "--all", "--no-legend", "--plain", unit],
+                                env=env, capture_output=True, timeout=3)
+        return result.returncode == 0 and not result.stdout.strip() and (group is None or not group.exists())
+
+    try:
+        manifest = scratch / "manifest"
+        if manifest.is_file():
+            recorded = Path(json.loads(manifest.read_text())["group"])
+            require(recorded.is_relative_to(CG) and ".." not in recorded.parts and recorded.name == unit
+                    and group in (None, recorded), "scope_path_changed")
+            group = recorded
+    finally:
+        until(gone, "scope_not_absent")
+        print("scope exit", child.returncode, "unit absent", "cgroup absent" if group else "cgroup unknown")
+    require(group is not None and child.returncode is not None, "scope_closure_unproven")
+
+
 def run() -> None:
     require(os.getuid() != 0 and sys.flags.isolated and __debug__ and
             Path(sys.prefix) == SOURCE / ".venv" and Path.cwd() == SOURCE, "locked_checkout_required")
@@ -231,22 +267,18 @@ def run() -> None:
                "--", sys.executable, "-IB", __file__, "scope", unit]
     child = subprocess.Popen(command, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                              stderr=subprocess.DEVNULL)
-    # Do not signal anything on the host. The scope owner bounds bwrap and
-    # positively reaps it. Preserve the scratch directory on uncertain closure.
-    code = child.wait(timeout=360)
-    for name in ("scope_failure", "inside_failure", "counts", "reaped", "bwrap", "facts"):
-        if (scratch / name).is_file():
-            print(name, (scratch / name).read_text().strip(), flush=True)
-    manifest = scratch / "manifest"
-    group = Path(json.loads(manifest.read_text())["group"]) if manifest.is_file() else None
-
-    def gone() -> bool:
-        result = subprocess.run(["systemctl", "--user", "list-units", "--all", "--no-legend", "--plain", unit],
-                                env=env, capture_output=True, timeout=3)
-        return result.returncode == 0 and not result.stdout.strip() and (group is None or not group.exists())
-    until(gone, "scope_not_absent")
-    print("scope exit", code, "unit absent", "cgroup absent" if group else "cgroup unknown")
-    require(group is not None, "scope_setup_unproven")
+    try:
+        code = child.wait(timeout=360)
+    except subprocess.TimeoutExpired:
+        raise qa.QaRefusal("scope_timeout") from None
+    finally:
+        try:
+            reap_launcher(child, unit)
+        finally:
+            check_absent(child, scratch, unit, env)
+        for name in ("scope_failure", "inside_failure", "counts", "reaped", "bwrap", "facts"):
+            if (scratch / name).is_file():
+                print(name, (scratch / name).read_text().strip(), flush=True)
     require(code == 0 and all((scratch / f).is_file() for f in ("reaped", "bwrap", "facts")), "control_incomplete")
     for name in ("owner", "manifest", "moved", "ready", "counts", "facts", "reaped", "bwrap"):
         (scratch / name).unlink()

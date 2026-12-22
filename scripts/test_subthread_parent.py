@@ -115,6 +115,43 @@ async def receive(fd: int, runner: asyncio.Task) -> dict:
                 await asyncio.sleep(.02)
 
 
+def settled(daemon: DaemonState, tokens: list[str]) -> int:
+    """Check actual thread custody even when a callback or runner failed."""
+    org = daemon.orgs["alpha"]
+    db, host = org.db, daemon.host_supervisor
+    with db._lock:
+        threads = db._team_move_coordinator.threads
+        require(not threads.live and not threads.controls, "thread_owner_retained")
+        rows = db.execute("SELECT invocation_token FROM thread_invocations ORDER BY id")
+        require([row[0] for row in rows] == tokens, "unexpected_dispatch")
+        events = db.execute("SELECT action FROM audit_log WHERE action IN "
+                            "('thread_reply_wake_claimed', 'thread_reply_wake_settled') ORDER BY id")
+        assert [row[0] for row in events] == ["thread_reply_wake_claimed", "thread_reply_wake_settled"] * len(tokens)
+        for token in tokens:
+            inv = db.get_invocation_any_status(token)
+            lifecycle = threads.store.read_uncommitted(inv)
+            require(lifecycle is not None and lifecycle.producer_settled and not lifecycle.unknown
+                    and not lifecycle.deferred and len(lifecycle.attempts) == 1, "producer_unsettled")
+            attempt, = lifecycle.attempts
+            require(attempt.possible_launch and attempt.launched and attempt.settled and attempt.quiescent,
+                    "attempt_unsettled")
+            require(inv.started_at and inv.consumed_at and inv.status != "pending", "invocation_unsettled")
+            delivery = db.get_reply_delivery_state(inv.thread_id, inv.agent_name)
+            require(delivery.queued_invocation_token is delivery.running_invocation_token is None, "claim_retained")
+    assert not org.thread_queue.size and not org.thread_queue._published_once_tokens
+    org._assert_runners_idle()
+    assert host.active_count() == 0 and not host.team_move_census("alpha", (LEAD,))
+    admission = host.health_snapshot()["admission"]
+    assert admission["released_total"] == admission["admitted_total"] == len(tokens)
+    assert admission["queue_depth"] == 0 and not any(Path("/tmp/daemon/host-cleanup").iterdir())
+    assert not host._backend._launched
+    receipts = daemon.host_session_store.snapshot()
+    assert receipts["published_total"] == receipts["quiescent_count"] == len(tokens)
+    assert receipts["by_cleanup_status"] == {"clean": len(tokens)}
+    assert receipts["by_invocation_kind"] == {"thread": len(tokens)}
+    return receipts["quiescent_count"]
+
+
 async def ordinary(daemon: DaemonState, client: httpx.AsyncClient, fd: int, digest: str) -> dict:
     org = daemon.orgs["alpha"]
     db, host = org.db, daemon.host_supervisor
@@ -125,25 +162,18 @@ async def ordinary(daemon: DaemonState, client: httpx.AsyncClient, fd: int, dige
     turns: list[dict] = []
     generations: set[str] = set()
     pids: list[int] = []
+    tokens: list[str] = []
 
     def drained(seq: int) -> None:
-        assert not org.thread_queue.size and not org.thread_queue._published_once_tokens
-        assert host.active_count() == 0 and not host.team_move_census("alpha", (LEAD,))
-        admission = host.health_snapshot()["admission"]
-        assert admission["released_total"] == admission["admitted_total"] == len(turns)
-        assert admission["queue_depth"] == 0 and not any(Path("/tmp/daemon/host-cleanup").iterdir())
-        assert not host._backend._launched and entries()[0] == pids
-        org._assert_runners_idle()
+        assert settled(daemon, tokens) == len(turns)
+        assert entries()[0] == pids
         assert db.get_thread_session(parent, LEAD) == ((LEDGER / "session").read_text(), seq)
         assert db.get_thread_max_message_seq(parent) == max(2, seq)
         delivery = db.get_reply_delivery_state(parent, LEAD)
         assert delivery.acknowledged_through_seq == seq
         assert delivery.queued_invocation_token is delivery.running_invocation_token is None
         receipts = daemon.host_session_store.snapshot()
-        assert receipts["published_total"] == receipts["quiescent_count"] == len(turns)
         assert receipts["by_terminal_reason"] == {"success": len(turns)}
-        assert receipts["by_cleanup_status"] == {"clean": len(turns)}
-        assert receipts["by_invocation_kind"] == {"thread": len(turns)}
         rows = list(db.execute("SELECT status, started_at, consumed_at FROM thread_invocations ORDER BY id"))
         assert len(rows) == len(turns)
         assert [s for s, start, end in rows if start and end] == [t["callback"] for t in turns]
@@ -152,6 +182,8 @@ async def ordinary(daemon: DaemonState, client: httpx.AsyncClient, fd: int, dige
         assert org.thread_queue.size == 1 and _resolve_binary("codex") == str(BINARY)
         job = await asyncio.wait_for(org.thread_queue.get(), 2)
         token = job.invocation_token
+        tokens.append(token)
+        handle = None
         runner = asyncio.create_task(thread_runner.run_invocation(
             org_state=org, invocation_token=token, settings=daemon.settings, host_supervisor=host))
         try:
@@ -166,6 +198,11 @@ async def ordinary(daemon: DaemonState, client: httpx.AsyncClient, fd: int, dige
             inv = db.get_invocation_any_status(token)
             assert inv.agent_name == LEAD and inv.started_at and inv.session_id == event["runtime"]
             assert inv.executor == "codex" and inv.model == "gpt-5"
+            with db._lock:
+                threads = db._team_move_coordinator.threads
+                owner = threads.live[inv.id]
+                assert owner.owner_live and owner.claimed and owner.inv.invocation_token == token
+                assert threads.controls == {inv.id: owner.abort_control} and len(threads.live) == 1
             delivery = db.get_reply_delivery_state(parent, LEAD)
             assert delivery.running_invocation_token == token and delivery.running_through_seq == seq
             assert (workspace / "CLAUDE.md").readlink() == Path("AGENTS.md")
@@ -198,32 +235,42 @@ async def ordinary(daemon: DaemonState, client: httpx.AsyncClient, fd: int, dige
                 raise
             else:
                 org.thread_queue.acknowledge_once(job)
-        assert handle.process.returncode == 0 and not group.exists()
-        units = command(["systemctl", "--user", "list-units", "--all", "--plain", "--no-legend", handle.token], 3)
-        assert units.returncode == 0 and not units.stdout.strip()
+            finally:
+                if handle is not None:
+                    assert handle.process.returncode is not None and not group.exists()
+                    units = command(["systemctl", "--user", "list-units", "--all", "--plain",
+                                     "--no-legend", handle.token], 3)
+                    assert units.returncode == 0 and not units.stdout.strip()
+        assert handle.process.returncode == 0
         turns.append(dict(seq=seq, resume=event["resume"], bytes=event["size"], late=event["late"], callback=status))
         drained(seq)
 
-    await turn(1)
-    expected = await through_eighteen(org, client, parent, 12)
-    assert len(expected) == 17 and expected[0] == (1, "founder", "oldest")
-    old = SubthreadHistory(org, lambda: rights(parent))
-    assert old.cutoff == 18 and read_all(old) == expected
-    assert entries()[0] == pids
-    await post(client, f"/{parent}/send", body_markdown=LATE)
-    await turn(19)
-    before = state(org), entries(), db.get_thread_session(parent, LEAD)
-    frozen = read_all(Pager(old))
-    assert frozen == expected
-    fresh_count = verify_private_reads(org, parent, expected, old, before[2][0])
-    assert before == (state(org), entries(), db.get_thread_session(parent, LEAD))
-    drained(19)
-    await post(client, f"/{parent}/send", body_markdown="parent-final-20")
-    await turn(20)
-    await daemon._drain_thread_releases()
+    try:
+        await turn(1)
+        expected = await through_eighteen(org, client, parent, 12)
+        assert len(expected) == 17 and expected[0] == (1, "founder", "oldest")
+        old = SubthreadHistory(org, lambda: rights(parent))
+        assert old.cutoff == 18 and read_all(old) == expected
+        assert entries()[0] == pids
+        await post(client, f"/{parent}/send", body_markdown=LATE)
+        await turn(19)
+        before = state(org), entries(), db.get_thread_session(parent, LEAD)
+        frozen = read_all(Pager(old))
+        assert frozen == expected
+        fresh_count = verify_private_reads(org, parent, expected, old, before[2][0])
+        assert before == (state(org), entries(), db.get_thread_session(parent, LEAD))
+        drained(19)
+        await post(client, f"/{parent}/send", body_markdown="parent-final-20")
+        await turn(20)
+    finally:
+        try:
+            await daemon._drain_thread_releases()
+        finally:
+            count = settled(daemon, tokens)
+            assert entries()[0] == pids and len(pids) == count
     drained(20)
     return dict(turns=turns, generations=len(generations), entries=len(pids), versions=entries()[1],
-                frozen=len(frozen), fresh=fresh_count)
+                frozen=len(frozen), fresh=fresh_count, settled=count)
 
 
 async def schedule(digest: str) -> dict:
