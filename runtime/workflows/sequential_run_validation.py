@@ -849,6 +849,14 @@ def _generic_control_replay(conn: sqlite3.Connection, *, org_slug: str, run: dic
             and body['operation_key'] == event['operation_key'] and body['prior_digest'] == prior
             and _bytes(body) == event['event_bytes'], 'generic_event_conflict')
         prior = event['event_digest']
+        if 'cancel_clock' in body:
+            from runtime.workflows.sequential_cancel_clock import validate_clock
+            _require(event['kind'] == 'cancelled' or (event['kind'] == 'control' and
+                any(row['event_id'] == event['id'] and row['action'] == 'cancel' for row in controls)),
+                'cancellation_clock_conflict')
+            active = next((v for v in seen_visits if v['id'] == current['active_visit_id']), None)
+            _require(active is not None, 'cancellation_clock_conflict')
+            validate_clock(conn, current, active, event['id'], body, budget)
         if event['sequence'] == 1:
             _require(body == dict(format='workflow-sequential-storage-event@2', kind='admitted', run_id=run['id'],
                 sequence=1, operation_key=start.operation_key, prior_digest='0' * 64,
@@ -944,7 +952,7 @@ def _generic_control_replay(conn: sqlite3.Connection, *, org_slug: str, run: dic
                 (cause, proof, visit['id'], proof['result_id']), 'generic_hold_proof_conflict')
             current.update(state='held', progress=None, active_visit_id=None, held_node_id=visit['node_id'], held_event_id=event['id'], hold_cause=cause)
         elif event['kind'] in ('cancelled', 'cancellation_finished') and 'origin' in body:
-            _require(body.keys() == {'format', 'kind', 'run_id', 'sequence', 'operation_key', 'prior_digest',
+            _require(body.keys() - {'cancel_clock'} == {'format', 'kind', 'run_id', 'sequence', 'operation_key', 'prior_digest',
                 'origin', 'before_cas', 'visit_id', 'held_event_id'}
                 and event['source_visit_id'] is None and event['source_result_id'] is None
                 and not any(row['event_id'] == event['id'] for row in controls), 'native_cancel_origin_invalid')

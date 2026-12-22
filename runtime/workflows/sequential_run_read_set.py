@@ -12,6 +12,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 
 from runtime.infrastructure.workflow_sequential_schema import sequential_tables
+from runtime.workflows.sequential_cancel_clock import CancellationClock
 from runtime.workflows.sequential_history import _ReadBudget, _require
 from runtime.workflows.sequential_run_validation import _read_selected, _selected_rows
 
@@ -19,6 +20,7 @@ from runtime.workflows.sequential_run_validation import _read_selected, _selecte
 @dataclass
 class _Choice:
     connection: sqlite3.Connection
+    clock: CancellationClock
     selected: bool | None = None
 
 
@@ -26,7 +28,7 @@ _choice: ContextVar[_Choice | None] = ContextVar('workflow_run_read_choice', def
 
 
 @contextmanager
-def run_read_scope(conn: sqlite3.Connection) -> Iterator[None]:
+def run_read_scope(conn: sqlite3.Connection) -> Iterator[CancellationClock]:
     """Keep the compatibility choice inside its original writer transaction.
 
     Admission and dispatch transaction owners enter after BEGIN and leave before
@@ -36,13 +38,20 @@ def run_read_scope(conn: sqlite3.Connection) -> Iterator[None]:
     _require(conn.in_transaction, 'task_history_requires_snapshot')
     enclosing = _choice.get()
     if enclosing is not None and enclosing.connection is conn:
-        yield
+        yield enclosing.clock
         return
-    token = _choice.set(_Choice(conn))
+    clock = CancellationClock(conn)
+    token = _choice.set(_Choice(conn, clock))
     try:
-        yield
+        yield clock
     finally:
         _choice.reset(token)
+
+
+def cancellation_clock(conn: sqlite3.Connection) -> CancellationClock:
+    scope = _choice.get()
+    _require(scope is not None and scope.connection is conn and conn.in_transaction, 'cancellation_clock_conflict')
+    return scope.clock
 
 
 def use_run_read_set(conn: sqlite3.Connection, pending: bool, budget: _ReadBudget) -> bool:

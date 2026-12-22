@@ -2028,7 +2028,7 @@ class Database(
         try:
             self._conn.execute("BEGIN IMMEDIATE")
             from runtime.workflows.sequential_run_read_set import run_read_scope
-            read_scope.enter_context(run_read_scope(self._conn))
+            clock = read_scope.enter_context(run_read_scope(self._conn))
             from runtime.workflows.recovery import classify_task
             from runtime.workflows.coding_authority_history import _Budget
             coding_budget = _Budget()
@@ -2251,7 +2251,7 @@ class Database(
                         task_id=task_id, agent=agent, session_id=session_id, result_id=accepted_result_id):
                     self._conn.rollback()
                     return False
-            self._conn.commit()
+            clock.commit()
             if admitted_attempt is not None:
                 # Register the live-owner proof only AFTER the durable commit,
                 # so a rolled-back admission can never leave a claimable token.

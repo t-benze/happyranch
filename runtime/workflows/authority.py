@@ -1196,9 +1196,9 @@ class WorkflowAuthorityCoordinator:
             conn.execute("BEGIN IMMEDIATE")
             try:
                 from runtime.workflows.sequential_run_read_set import run_read_scope
-                with run_read_scope(conn):
+                with run_read_scope(conn) as clock:
                     yield conn
-                conn.commit()
+                clock.commit()
             except BaseException:
                 conn.rollback()
                 raise

@@ -824,6 +824,20 @@ Only the selected live step receives Stop after commit. Earlier terminal
 tasks keep their status and timestamps. For both native and manager fences,
 a newly cancelled step has no completion time until the original terminal
 observation supplies it.
+
+New deferred engine-2 fences carry a versioned `cancel_clock` link. A
+`sequential_cancel_intent` audit row on the step binds the event and
+original visit identity to one `sequential_cancel_clock` row for the batch.
+The writer samples UTC and elapsed microseconds immediately before its last
+clock write and again on successful COMMIT, before unlocking or dispatch.
+On Linux the elapsed sample uses the boot clock with its boot identity when
+available. Without that identity, elapsed time cannot establish continuity
+across a restart. The writer fills the upper observation once by comparing
+the original lower record under the same database lock. A missing upper
+observation leaves only the conservative lower bound. Replay cannot start a
+fresh interval. Neither sample proves shutdown or authorizes resource release.
+Immediate finishes and older events retain their original formats.
+
 No fresh callback acceptance, output selection, graph successor, recovery
 replacement or launch crosses the fence. A precommitted exact step callback may
 replay unchanged; changed bytes refuse. Original positive native terminal and

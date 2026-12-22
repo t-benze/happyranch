@@ -7870,6 +7870,22 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
         assert not f.dispatcher.queue_admission_allowed(ids.visit_task_id)
         return run
 
+    def s6bclock(f, ids, before):
+        with s5reopen(f) as conn:
+            event = conn.execute('SELECT id,event_bytes FROM workflow_seq_events WHERE run_id=? ORDER BY sequence DESC LIMIT 1',
+                (ids.run_id,)).fetchone()
+            link = json.loads(event[1]).get('cancel_clock')
+            assert link, 'T1 deferred fence committed without a clock link'
+            step = conn.execute("SELECT task_id,payload FROM audit_log WHERE id=? AND action='sequential_cancel_intent'",
+                (link['intent'],)).fetchone()
+            assert step[0] == ids.visit_task_id and json.loads(step[1])['event'] == event[0]
+            clock = conn.execute("SELECT payload FROM audit_log WHERE id=? AND action='sequential_cancel_clock'",
+                (link['batch'],)).fetchone()
+            bracket = json.loads(clock[0])
+            assert before <= bracket['lower']['utc_us'] <= bracket['upper']['utc_us'] <= time.time_ns() // 1000
+            assert bracket['lower']['elapsed_us'] <= bracket['upper']['elapsed_us']
+            return link['batch'], clock[0]
+
     def s6bdamage(f, table, sql, args):
         # Corruption stays in synthetic storage. Restore canonical guards before
         # the real cancellation owner observes the deliberately damaged history.
@@ -7910,15 +7926,29 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                     'targeted-restart-prepared', owner='sequential', workflow_dispatcher=f.dispatcher)
                 prepared.prepare()
                 holds = []
-                original_writer = f.org.workflow_authority.admission_writer
+                original_writer = f.org.workflow_authority._mixed_cancel_writer
                 @contextmanager
                 def timed_writer(capture):
                     with original_writer(capture) as conn:
                         started = time.perf_counter()
                         yield conn
                     holds.append(time.perf_counter() - started)
-                with patch.object(f.org.workflow_authority, 'admission_writer', timed_writer):
+                from runtime.workflows import sequential_cancel_clock as clocks
+                sample, observations = clocks._sample, []
+                def observe_clock(boot):
+                    value = sample(boot)
+                    with s5reopen(f) as other:
+                        visible = other.execute("SELECT count(*) FROM workflow_seq_runs WHERE progress='cancelling'").fetchone()[0]
+                    observations.append((f.db._lock._is_owned(), f.conn.in_transaction, visible, value))
+                    return value
+                before_clock = time.time_ns() // 1000
+                with patch.object(f.org.workflow_authority, '_mixed_cancel_writer', timed_writer), patch.object(
+                        clocks, '_sample', observe_clock):
                     s6bcancel(f)
+                assert [row[:3] for row in observations] == [(True, True, 0), (True, False, 2)], 'T1 wrong COMMIT boundary'
+                batch = s6bclock(f, launched, before_clock)
+                assert batch == s6bclock(f, f.batch_ids[2], before_clock)
+                assert json.loads(batch[1]) == dict(version=1, lower=observations[0][3], upper=observations[1][3])
                 assert len(holds) == 1
                 print('TARGETED_WRITER_HOLD ' + json.dumps(dict(runs=3, seconds=holds[0],
                     protocol='fresh private SQLite fixture; warm process/authority; uncontended; writer entry through COMMIT')), flush=True)
@@ -8746,6 +8776,8 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                     raise AssertionError(case + ': missed result rollback')
                 assert s5snap(f) == before and stops == [] and not bridge._cancel_publications
                 assert not invocation._sequential_cancel_owners, case + ': rolled-back owner handoff survived'
+                assert not f.conn.execute("SELECT 1 FROM audit_log WHERE action IN ('sequential_cancel_intent','sequential_cancel_clock')").fetchall()
+                before_clock = time.time_ns() // 1000
                 async def consumer_before_callback_exit():
                     async with f.db._workflow_continuation.callback_admission(f.source.id, decision):
                         assert f.db.admit_task_completion_callback(**f.s6_last_kwargs)
@@ -8753,6 +8785,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                         report = completion_report_from_result_row(f.source.id, result, fallback_agent=f.source.assigned_agent)
                         assert not f.conn.in_transaction and not f.db._lock._is_owned()
                         assert stops == [], case + ': Stop escaped callback COMMIT/publication'
+                        committed_clock = s6bclock(f, ids, before_clock)
                         fenced = f.db.get_task(visit['task_id'])
                         assert fenced.status == 'cancelled' and fenced.cancelled_at is not None, (
                             'A2 manager cancellation committed without a step fence', fenced.status)
@@ -8771,8 +8804,8 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                         barrier.wait(timeout=5)
                         worker.join(timeout=5)
                         assert not worker.is_alive() and not failures, failures
-                    return result
-                result = asyncio.run(consumer_before_callback_exit())
+                    return result, committed_clock
+                result, committed_clock = asyncio.run(consumer_before_callback_exit())
                 control = f.conn.execute('SELECT receipt_bytes FROM workflow_seq_controls WHERE run_id=?', (ids.run_id,)).fetchone()[0]
                 assert stops == ['original-stop'], 'S6b R2 F2: early result consumer stranded the original Stop'
                 assert not bridge._cancel_publications, case + ': stranded cancellation handoff'
@@ -8806,6 +8839,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 assert f.db.admit_task_completion_callback(**f.s6_last_kwargs)
                 bridge.publish_result(result['id'], f.source.id)
                 assert stops == ['original-stop'] and s5snap(f) == before, case + ': exact replay issued another Stop'
+                assert s6bclock(f, ids, before_clock) == committed_clock
                 assert f.conn.execute('SELECT receipt_bytes FROM workflow_seq_controls WHERE run_id=?', (ids.run_id,)).fetchone()[0] == control
             for prepared in (False, True):
                 with s6fixture(hold=False) as f:

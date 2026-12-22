@@ -240,6 +240,8 @@ def _cancel_captured(org: Any, task_id: str, *, cascade: bool, actor: str, ratio
     """One shared native writer for Founder and terminal-source observations."""
     from runtime.orchestrator.run_step import _capture_root_worktree_transition
     _check(type(cascade) is bool and type(actor) is str and bool(actor) and type(rationale) is str)
+    from runtime.workflows.sequential_cancel_clock import prepare_clock
+    prepare_clock()
     before_budget, after_budget = _Budget(), _Budget()
     authority = org.workflow_authority
     from runtime.workflows.sequential_refusals import rollback_refusals
