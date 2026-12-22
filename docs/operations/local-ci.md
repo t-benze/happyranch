@@ -7531,3 +7531,70 @@ WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --start2=p
 WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --start2=p4_max
 WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --start2=p4_closure
 ```
+
+## Manual identity-rename v1 support
+
+Only an authorized, serialized qualification after independent approval may use
+this branch selection. Confirm the reviewed head and available allocation first.
+Do not dispatch from a workflow visit or retry an uncertain start.
+
+```bash
+gh workflow run attachment-focused-qa.yml --repo t-benze/happyranch --ref REVIEWED_BRANCH -f selection=identity-rename -f expected_sha=FULL_HEAD_SHA
+```
+
+The sole running job must be **Identity rename v1** on a disposable GitHub
+Ubuntu 24.04 X64 runner, attempt 1. Check the API run, jobs (other jobs must
+be skipped), branch, event SHA, workflow revision, runner and job IDs against
+`admission.json`. Stop on selector refusal or drift. Keep the original run ID.
+The manual job does not change required checks or authorize a product rollout.
+
+From a clean support checkout with uv available, the finite command below
+runs the parent's interpreter probe offline in a temporary directory. It checks
+sorted and reordered JSON amid other output and rejects missing, duplicate,
+malformed or mismatched observations. It also exercises synthetic stop, digest,
+combined error, listing and authenticated partial disposal cuts with file
+stand-ins. It starts no daemon and cannot prove hosted cleanup.
+
+```bash
+python3 -B tests/helpers/identity_rename/controls.py
+```
+
+The driver streams the depth-one Git objects and pinned uv into two bounded
+tmpfs volumes. Setup alone downloads frozen dependencies and builds the SPA.
+It uses the image's existing tools without an extra /usr copy. No desktop
+or browser coverage is claimed. Offline work runs only
+`tests/integration/test_identity_rename_delivery.py::test_v1_source` then
+`::test_v1_reader`, each through a fresh integration parent with real platform
+selection. Each bounded log must contain exactly one interpreter observation
+matching the source, revision, resolved executable, SHA-256, environment prefix
+and full Python version. The private runtime and canonical store travel together.
+The source consumes range 1, queues 2–3, and closes. The reader verifies the
+sealed tree and working copy before opening, checks v1, consumes 2–3 and
+restarts at idle.
+Only deterministic registered stubs may reach the pinned CLI.
+
+All stages share 1,620 seconds from job start, including 120 reserved for
+cleanup. Acquisition, init, preparation and both parents together have ceilings
+of 120, 60, 600 and 780 seconds respectively. Require the full work window
+before launch. Check cgroup, exit, memory and space receipts. Scratch is
+4 GiB/200,000 inodes and evidence 192 MiB/10,000. Work files are limited to
+8 MiB each and the final export to 256 MiB/14,000 entries.
+
+Authenticate the downloaded archive digest against Actions metadata before
+extracting into a fresh private directory outside the clean reviewed checkout.
+Reject duplicate, unsafe, hidden or additional entries. For a successful run use
+
+```bash
+python3 -B tests/helpers/identity_rename/hosted.py verify ABSOLUTE_EXTRACTED_DIRECTORY FULL_HEAD_SHA RUN_ID
+```
+
+Check both JUnit projections, parent order, hashed callbacks, acknowledged
+ranges, exhausted queue and closure independently. Only projections and hashes
+leave scratch. A nonzero work result remains failed after verified partial
+export and disposal. For any uncertain stop, export or absence, inspect
+`operation.json` for the first error, later errors, stage, exact IDs, names,
+last verified removals and original expiry. Report unresolved resources to
+engineering management. Never infer absence from an inspect error, remove
+dependent storage on uncertainty, extend expiry or assume tmpfs survival.
+No temporary host scripts are generated. Missing receipts or a partial upload
+leave qualification incomplete.
