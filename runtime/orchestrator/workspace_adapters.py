@@ -3632,11 +3632,12 @@ def format_repo_refresh_note(results: dict[str, bool]) -> str:
     from runtime.orchestrator.agent_def import AgentParseError, validate_repo_key
 
     def display_name(name: str) -> str:
-        # Physical clone names can contain list separators or line breaks.
         try:
             validate_repo_key(name)
         except AgentParseError:
-            return json.dumps(name)
+            # JSON quotes delimit physical names, but prompt checks also see
+            # Markdown headings and HTML comments inside quoted strings.
+            return json.dumps(name).replace("#", r"\u0023").replace("<", r"\u003c")
         return name
 
     succeeded = sorted(name for name, ok in results.items() if ok)

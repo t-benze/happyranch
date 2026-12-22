@@ -1,6 +1,7 @@
 """Focused no-launch memory bootstrap checks; see docs/operations/local-ci.md."""
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 
@@ -189,6 +190,8 @@ def test_legacy_flat_memory_is_bounded_without_changing_file(tmp_path: Path) -> 
 
 
 def test_repository_refresh_note_reports_outcomes_without_source_proof() -> None:
+    from runtime.orchestrator import active_authority_policy as policy
+
     assert "no results" in format_repo_refresh_note({})
     assert "succeeded for alpha" in format_repo_refresh_note({"alpha": True})
     mixed = format_repo_refresh_note({"gamma": False, "alpha": True, "beta": False})
@@ -199,6 +202,31 @@ def test_repository_refresh_note_reports_outcomes_without_source_proof() -> None
     assert r'possibly stale: "bad\"\nname", beta.' in stray
     for results in ({}, {"alpha": True}, {"beta": False}):
         assert "does not verify source" in format_repo_refresh_note(results)
+
+    markers = (policy.RESERVED_TEAM_POLICY_HEADER, policy._BEGIN, policy._END)
+    for marker in markers:
+        with pytest.raises(policy.ActiveAuthorityPolicyError):
+            policy.assert_no_reserved_team_policy_header(marker, source="raw input")
+
+    names = [*markers, *(f"prefix{m.swapcase()}suffix" for m in markers),
+             '雪, "test"\n', r'雪, "test"\n', "\t", r"\t", r"\u0023", "#"]
+    for results in (dict.fromkeys(names, True), dict.fromkeys(names, False),
+                    {name: i % 2 == 0 for i, name in enumerate(names)}):
+        note = format_repo_refresh_note(results)
+        policy.assert_no_reserved_team_policy_header(note, source="repository refresh note")
+        assert all(m.casefold() not in note.casefold() for m in markers)
+        assert note.splitlines() == [note]
+
+        # Non-key lists must decode in original name order, even with embedded commas.
+        remaining = note
+        for ok, label in ((True, "Session refresh succeeded for "),
+                          (False, "Session refresh incomplete, possibly stale: ")):
+            expected = sorted(name for name in names if results[name] == ok)
+            if expected:
+                assert remaining.startswith(label)
+                items, separator, remaining = remaining[len(label):].partition(". ")
+                assert separator and json.loads(f"[{items}]") == expected
+        assert remaining == "Refresh does not verify source."
 
 
 @pytest.mark.parametrize("context", ["task", "thread", "wake", "schedule", "dream",
