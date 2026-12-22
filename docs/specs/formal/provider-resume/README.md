@@ -29,12 +29,28 @@ stale on release. `Hold` covers publication failure after commit. Cancellation
 during physical work drains through the same transitions. Lost commit
 receipts are represented by unresolved ownership.
 
+## Contention and original return
+
+`StartRead` and `Submit` admit the reader and the writer independently.
+`ReadTick` and `Tick` represent an unrelated callback while storage is
+contended. `LoopFree` requires that turn to be available. `Mark` combines
+the selection check and mark. `CancelRead` includes refusal when a writer
+won first. `JoinRead` is required before launch or owner retirement.
+
+`batch` distinguishes registration, SQL and retirement waits. Each tick
+enables an indivisible storage step. SQL includes unchanged and changed
+paths. Terminal `Advance` includes the locked stale mark and removal on
+successful retirement or retention on uncertainty. `JoinWriter` precedes
+`Signal`. The early wake control exposes a waiter resuming before retirement.
+The model identifies a successor by a new admission after signal. Actual
+event identity, worker submission and deferred errors require runtime probes.
+
 ## Outstanding work
 
 * `Returned` admits a worker for a completion. Under the DB lock it can
   apply `Complete`, refuse a revoked result, or return a writer to wait for.
   `Wait` combines the latter return and its join. No pool slot is held while
-  waiting. `Advance` wakes that waiter on writer exit. Another writer can
+  waiting. `Signal` wakes that waiter on writer exit. Another writer can
   enter before `Retry` or before the next locked decision. `Replacement`
   models the unsafe split where that race loses the completion. `BlockLoop`
   models a synchronous contender stalling the event loop. The model uses
@@ -47,15 +63,18 @@ receipts are represented by unresolved ownership.
   `Safe` and `Fenced` cover stale or excluded reads, launches and writes.
 * `Post` advances both the durable entry and its index. Value 2 denotes no
   captured snapshot. `WithIndex` restores the captured index on successful
-  compensation. The model conservatively holds exclusion until writer exit.
-  In production the async DB lock can be released after the last possible
-  workspace compensation, before publication. `WinnerKept` compares the
+  compensation. The async DB lock covers workspace changes through
+  publication. The model permits a POST after the last possible restore. `WinnerKept` compares the
   visible index with the latest committed entry.
 * `Drainable` checks an enabled decreasing writer step and the applicable
-  reply step. Without new arrivals, a drain path takes at most seven writer
-  steps (including wake), then retry, decision, join and retirement. This
-  assumes fair scheduling of those steps and returning physical operations.
-  It establishes bounded reachability, not liveness under infinite arrivals.
+  reply step. Without new arrivals, choose a decreasing step from each
+  nonterminal writer state. Rank is at most seven. Including initial entry,
+  at most eight transitions each need at most two extra steps for submission
+  and tick. Add join and signal for a bound of 26 writer steps on this path.
+  A pending reader needs at most tick, mark or refusal, and join. An awake
+  completion can retry, decide, join and retire. These bounds describe
+  reachable progress assuming returning calls and a scheduled loop and
+  workers. Stuttering and repeated arrivals have no time bound.
 
 The model abstracts file identity, SQL statements, invocation statuses,
 watermarks, process lifetime and the separate unchanged manager audit.
@@ -68,7 +87,7 @@ scratch. Run each configuration from this directory with a fresh state path.
 Expect a counterexample for every unsafe control.
 
 ```sh
-for name in current unsafe unsafe-bootstrap unsafe-same unsafe-refusal unsafe-completion unsafe-index unsafe-block unsafe-split
+for name in current unsafe unsafe-bootstrap unsafe-same unsafe-refusal unsafe-completion unsafe-index unsafe-block unsafe-split unsafe-select unsafe-acquire unsafe-sql unsafe-retire unsafe-wake
 do
   rc=0
   /usr/bin/java -XX:+UseParallelGC -Xmx512m -cp "$TMPDIR/tla2tools.jar" tlc2.TLC -workers 1 -coverage 1 -fp 0 -seed 1 -metadir "$TMPDIR/states-$name" -config "$name.cfg" ProviderResume || rc=$?
@@ -78,16 +97,22 @@ done
 
 | Configuration | Exit | Generated | Distinct | Depth | Observation |
 | --- | --- | --- | --- | --- | --- |
-| current | 0 | 24854 | 6088 | 26 | All invariants hold |
-| unsafe | 12 | 58 | 44 | 4 | Fenced detects retry after failed undo |
-| unsafe-bootstrap | 12 | 56 | 44 | 4 | Safe detects release after failed undo |
-| unsafe-same | 12 | 206 | 125 | 5 | Safe detects release after failed unchanged publication |
-| unsafe-refusal | 12 | 435 | 225 | 6 | CleanRelease detects a hold after proven refusal and publication |
-| unsafe-completion | 12 | 2028 | 795 | 8 | CompletionKept detects retirement during unchanged publication |
-| unsafe-index | 12 | 213 | 123 | 5 | WinnerKept detects a POST between capture and restoration |
-| unsafe-block | 12 | 584 | 285 | 6 | LoopFree detects a blocked loop |
-| unsafe-split | 12 | 4983 | 1619 | 10 | CompletionKept detects lost work after wake and writer replacement |
+| current | 0 | 50398 | 14528 | 57 | All invariants hold |
+| unsafe | 12 | 154 | 86 | 6 | Fenced detects retry after failed undo |
+| unsafe-bootstrap | 12 | 154 | 86 | 6 | Safe detects release after failed undo |
+| unsafe-same | 12 | 1138 | 498 | 9 | Safe detects release after failed unchanged publication |
+| unsafe-refusal | 12 | 3224 | 1231 | 12 | CleanRelease detects a hold after proven refusal and publication |
+| unsafe-completion | 12 | 7348 | 2550 | 15 | CompletionKept detects retirement during unchanged publication |
+| unsafe-index | 12 | 393 | 180 | 7 | WinnerKept detects a POST between capture and restoration |
+| unsafe-block | 12 | 2611 | 1033 | 11 | LoopFree detects a blocked loop |
+| unsafe-split | 12 | 13908 | 4301 | 21 | CompletionKept detects lost work after wake and writer replacement |
+| unsafe-select | 12 | 4 | 4 | 2 | LoopFree detects synchronous selection |
+| unsafe-acquire | 12 | 3 | 3 | 2 | LoopFree detects synchronous writer registration |
+| unsafe-sql | 12 | 169 | 95 | 6 | LoopFree detects synchronous transaction entry |
+| unsafe-retire | 12 | 172 | 98 | 6 | LoopFree detects synchronous retirement |
+| unsafe-wake | 12 | 5987 | 2145 | 14 | Joined detects wake before retirement |
 
-The safe run reached wait, wake, retry, cancellation, original return, staging denial, publication of the original state,
+The safe run reached selection, registration, SQL, retirement, both joins,
+wait, wake, retry, cancellation, staging denial, publication of the original state,
 completion arrival, memory POST and restoration. The controls use the same
 transition system and each enables one escape.

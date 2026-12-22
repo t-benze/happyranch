@@ -1350,7 +1350,6 @@ async def run_invocation(
                 if not store_for(org_state.root).ready():
                     raise DeferredTeamMove('org_secrets_locked')
                 with bind_thread_preparation(owner):
-                    owner.before_fifo()
                     await _run_invocation_owned(org_state=org_state, invocation_token=invocation_token,
                         settings=settings, host_supervisor=host_supervisor, move_owner=owner)
             except DeferredTeamMove:
@@ -1455,12 +1454,22 @@ async def _run_invocation_owned(
     """
     from runtime.orchestrator.team_move import DeferredTeamMove
     from runtime.orchestrator.thread_move import bind_thread_preparation
-    inv = org_state.db.get_pending_invocation(invocation_token)
+
+    def select():
+        move_owner.before_fifo()
+        pending = org_state.db.get_pending_invocation(invocation_token)
+        if pending is not None:
+            move_owner.begin_selection()
+        return pending
+
+    # Retain the original owner and pair guard through the pre-read checks
+    # and atomic selection mark, including cancellation during acquisition.
+    inv = await _await_invocation_worker(org_state, move_owner, select, native=False)
     if inv is None:
         logger.info("run_invocation: token %s already non-pending", invocation_token[:8])
         return
-
-    move_owner.begin_selection()
+    if move_owner.abort_control.token.cancelled:
+        raise DeferredTeamMove("thread_invocation_aborted")
     # Resolve the exact executor/model tuple before either started-at writer.
     # The queued->running REPLY claim stamps lifecycle start atomically, so it
     # must receive the same tuple later passed to executor.run. Missing or
@@ -2387,7 +2396,9 @@ async def _run_invocation_owned(
                 invocation_token[:8],
             )
 
-            move_owner.start_phase("nudge")
+            await _await_invocation_worker(
+                org_state, move_owner, lambda: move_owner.start_phase("nudge"), native=False,
+            )
             retry_exc: Exception | None = None
             retry_phase: _InvokeResult | None = None
             try:

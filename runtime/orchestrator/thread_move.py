@@ -298,10 +298,13 @@ class ThreadPreparation:
     def before_fifo(self) -> None:
         with self.admission.move.gate, self.admission.db._lock:
             self.admission.revalidate_uncommitted(self)
+            if self.selection_started:
+                self._check_selection()
 
     def start_phase(self, phase: str) -> None:
         with self.admission.move.gate, self.admission.db._lock:
             self.admission.revalidate_uncommitted(self)
+            self._check_selection()
             if self.state.retry_initialized is None:
                 raise DeferredTeamMove("team_move_thread_retry_initialization_unknown")
             self.admission.write(self, phase=phase, ordinal=0, schedule=(), retry_initialized=False)
@@ -329,7 +332,8 @@ class ThreadPreparation:
     def begin_selection(self) -> None:
         # Reservation precedes the per-pair guard. A waiter that has not read
         # its definition yet can safely observe the new provider after an edit.
-        with self.admission.db._lock:
+        with self.admission.move.gate, self.admission.db._lock:
+            self.admission.revalidate_uncommitted(self)
             self._check_selection()
             self.selection_started = True
 

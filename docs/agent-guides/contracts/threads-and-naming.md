@@ -11,8 +11,15 @@ A → B → A. Every executor switch, founder model PUT and manager update
 excludes new selection and session mutation from its first owned write through
 publication and native settlement. This includes unchanged and sparse saves.
 A successful unchanged save or proven rollback preserves live selections.
+Before reading the definition, the runner joins the selection worker under
+the pair guard. That worker revalidates the live owner and abort control,
+checks exclusion and marks selection started under the move gate and DB
+lock. A writer that finishes before the mark can supply a new selection.
+A later incompatible change revokes the mark even after a change back.
+Preparation, launch commitment and retry recheck eligibility.
+
 The runner retains the pair guard through the original worker's return,
-including repeated cancellation. Each worker acquires the DB lock off the
+including repeated cancellation. Each completion worker acquires the DB lock off the
 event loop and either returns a transient writer to wait for or performs the
 guarded operation under that same lock. The loop waits outside all synchronous
 locks and submits a new attempt after wake. A successor writer can win again.
@@ -25,6 +32,16 @@ invocation. The authentic eviction observation and conditional stale-ID
 clear commit together before fallback admission. Fallback saves compare
 against the cleared ID and retained watermark. A reuse audit describes the
 completed resume independently of whether its pair update won.
+
+All three settings writers take the async writer gate before the teams lock.
+One worker owns native registration, naming refresh, validation, pending
+checks and registration, physical changes or compensation, publication and
+native exit. It runs each reset and audit transaction from lock acquisition
+through commit or rollback without suspending. Only a settled writer can
+retire its own event under the DB lock. It marks started owners stale on
+committed invalidation and removes its matching entry in that same section.
+The loop joins the original call before signalling, even on failure or
+repeated cancellation. A later writer has a distinct event.
 
 Manager updates and executor switches hold the async writer, teams and DB locks
 in that order from before workspace capture through drained reconciliation and
