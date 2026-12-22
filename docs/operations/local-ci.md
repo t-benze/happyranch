@@ -7659,3 +7659,16 @@ env -i HOME="$TMPDIR" TMPDIR="$TMPDIR" PATH="$PWD/.venv/bin:/usr/bin:/bin" .venv
 
 This exercises the [private read contract](../specs/2026-12-22-subthreads.md)
 including a real ordinary parent queue and decline with synthetic provider I/O.
+
+For the private duplex exchange and ordinary prompt controls, use the same
+isolated environment. These commands are focused developer checks only.
+
+```sh
+env -i HOME="$TMPDIR" TMPDIR="$TMPDIR" PATH="$PWD/.venv/bin:/usr/bin:/bin" .venv/bin/python -B -m pytest scripts/test_subthread_exchange.py -q --tb=short -p no:cacheprovider -k 'projection or large or prompt'
+env -i HOME="$TMPDIR" TMPDIR="$TMPDIR" PATH="$PWD/.venv/bin:/usr/bin:/bin" .venv/bin/python -B -m pytest scripts/test_subthread_exchange.py -q --tb=short -p no:cacheprovider -k 'not projection and not large and not prompt'
+env -i HOME="$TMPDIR" TMPDIR="$TMPDIR" PATH="$PWD/.venv/bin:/usr/bin:/bin" .venv/bin/python -B -m pytest scripts/test_thread_prompt_size.py -q --tb=short -p no:cacheprovider
+```
+
+The deterministic in-process peer exchanges production frames on anonymous
+pipes. The owner and provider are simulated. See the
+[handoff and limits](../specs/2026-12-22-subthreads.md#private-stdio-handoff).
