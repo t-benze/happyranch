@@ -1943,6 +1943,9 @@ async def submit_completion(task_id: str, body: CompletionBody, org: OrgDep, req
                 char in 'abcdefghijklmnopqrstuvwxyz0123456789_' for char in code):
             code = 'sequential_history_unverified' if isinstance(exc, sqlite3.Error) else 'workflow_callback_unavailable'
         refusal = _control_refusal_fields(decision_payload, exc)
+        if isinstance(exc, HistoryRefusal) and exc.code == 'workflow_shutdown_pending':
+            refusal['guidance'] = ('Shutdown unconfirmed. Use workflow_wait in this SID to handle delivered notices. '
+                'Only for an empty page, send run_ids=[] and consume_notifications=[] to await delivery.')
         if refusal.get('cause') == 'unclassified' and not isinstance(exc, sqlite3.Error):
             code = 'workflow_callback_unavailable'
         raise HTTPException(status_code=409, detail={'code': code, **refusal}) from None

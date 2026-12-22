@@ -405,6 +405,24 @@ stored delivered page on workflow start/control/wait; `[]` consumes none. A
 notification is not settlement or completion proof. Ordinary decisions do not
 acknowledge the page.
 
+**Shutdown unconfirmed** means the run failed and cleanup may still be pending.
+Report the blocker, run and step. Keep effects unverified. Continue independent
+work. Never retry automatically. Wait for verified release and normal approval
+before conflicting work.
+
+A pending shutdown failure blocks successful `done` even beyond the stored page.
+On HTTP 409 `workflow_seq_workflow_shutdown_pending`, the result rolled back.
+Correct in the same live SID. Use `workflow_wait` to consume handled notices
+on this page. If the page is empty and other work has drained, submit exactly
+
+```json
+{"action":"workflow_wait","consume_notifications":[],"run_ids":[]}
+```
+
+This parks the source for fresh delivery. Never resnapshot this SID, consume
+an unseen ID or start another run for delivery. Handle the failure on delivery.
+After the last wait, use the fresh final turn for genuine done.
+
 A delivered Held notice whose run is currently Held can be consumed only by
 `workflow_control` on that same run (any action). Check the whole effective
 consumed list: controlling one run cannot dismiss another still-Held run's
@@ -424,12 +442,13 @@ growth is bounded by the eligible per-run allowance. Shared journals, deadlines,
 invalid history and authority may still refuse a short cancel whole. Do not
 change a limit or proof.
 
-Cancel fences future work; it does not undo edits or external effects. A queued,
-never-launched step may close immediately. A launched cancellation remains
-`cancelling` until original positive closure; unknown execution stays outstanding.
-Do not create replacement work while it drains. Source cancellation also fences
-owned members. After every owned run and ordinary dependency drains, assess the
-wider goal and send your own genuine `done`; done refuses while any remain.
+Cancel fences future work and preserves prior effects. A pristine queued
+step may close immediately. A deferred cancellation needs complete shutdown
+confirmation before the 60-second deadline. Definitive teardown failure or
+expiry without timely confirmation fails the run with **Shutdown unconfirmed**.
+Unverified custody still blocks conflicting work. Source cancellation also
+fences owned members. After runs and ordinary dependencies drain and shutdown
+notices are handled, assess the wider goal and send your own genuine `done`.
 
 ## Refusals: read the actual cause, then choose a supported remedy
 
@@ -533,6 +552,7 @@ A diagnostic evicted from memory is absent; it is never reconstructed as proof.
 | `control_input_retired`, `exhausted` | Retired selections cannot be recovered, and spent limits cannot be renewed. Leave Held or cancel; complete the source only after draining. |
 | `workflow_seq_workflow_run_not_owned`, `workflow_seq_initiator_consume_not_delivered`, `workflow_seq_initiator_already_consumed` | Use only this initiator's runs and this SID's unconsumed delivery. |
 | `workflow_seq_initiator_consume_unhandled_hold` | In the same live SID, control the notice's currently Held run, or retain that notice with an explicit consume list (including `[]`). The refused callback committed no result/effect/consumption; preserve an uncertain callback unchanged. |
+| `workflow_seq_workflow_shutdown_pending` | Handle delivered notices or use the empty-page correction above in the same live SID. |
 | `workflow_seq_workflow_wait_without_dependency`, `workflow_seq_workflow_done_outstanding` | Wait only on real work; delay done until runs and ordinary dependencies drain. |
 | `workflow_seq_read_bytes_exhausted`, `workflow_seq_read_rows_exhausted`, `workflow_seq_read_work_exhausted`, `workflow_seq_read_sql_exhausted`, `workflow_seq_read_deadline_exhausted` | Report finite capacity/history refusal; retain cancellation capability and original limits. |
 | `workflow_sequential_callback_invalid`, `sequential_domain_transport_unavailable` | Correct the actual bound callback grammar if the same live session has a zero-write refusal; generic @2 must use existing authorized tools rather than historical repository/finalize transports. Preserve uncertain callbacks. |

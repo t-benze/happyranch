@@ -23,7 +23,7 @@ TABLES = ('workflow_seq_source_wait_sets', 'workflow_seq_source_memberships',
 
 def observe_dependencies(conn: sqlite3.Connection, db: Any, task_id: str, *,
                          addressed_run_ids: tuple[str, ...] = (),
-                         unfinished_after: int = 0) -> dict | None:
+                         check_shutdown: bool = False, unfinished_after: int = 0) -> dict | None:
     """Read dependencies in the caller's snapshot, without installing storage.
 
     Selected qualification retains its existing budgets; indexed observations
@@ -154,7 +154,12 @@ def observe_dependencies(conn: sqlite3.Connection, db: Any, task_id: str, *,
                 decision = results[0]['decision_json']
                 if receipts and decision and native_decision(decision.encode(), budget).get('action') in ('workflow_control', 'workflow_wait'):
                     final_result = results[0]['id']
-        return dict(run_ids=list(dict.fromkeys(run['id'] for run in [*runs, *addressed])), unfinished_runs=unfinished,
+        shutdown = {}
+        if check_shutdown:
+            from runtime.workflows.sequential_source_history import pending_shutdown
+            shutdown['pending_shutdown'] = (not unfinished_exists and not ordinary and pending
+                and pending_shutdown(conn, metadata, org_slug, task_id, budget))
+        return dict(**shutdown, run_ids=list(dict.fromkeys(run['id'] for run in [*runs, *addressed])), unfinished_runs=unfinished,
             has_unfinished=unfinished_exists, next_unfinished_after=next_after, source_paged=narrow,
             ordinary_outstanding=ordinary, pending=pending or final_result is not None,
             ordinary_join_outstanding=task['active_chain'] is not None or any(

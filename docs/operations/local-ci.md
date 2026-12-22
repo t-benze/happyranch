@@ -6760,7 +6760,11 @@ not a live daemon restart. It records uncontended writer-entry-through-COMMIT
 time on a fresh SQLite fixture with warm process/authority. Additional Founder
 and manager cases use controlled ticks around the 60-second deadline to check
 the cancellation tail, rollback after inbox insertion, exact recipient,
-carrier outcome and damaged expiry receipt. The scheduled cases run the
+carrier outcome and damaged expiry receipt. Private source callbacks bracket
+expiry with refused done attempts. Check the unchanged delivery page, same-SID
+wait receipt, fresh delivery, consumption, replay and final done. These SID
+changes use the fixture and do not establish worker admission.
+The scheduled cases run the
 deadline loop without a default executor or queue. On pending and frozen
 classic layouts, interrupt the first terminal transaction after inbox
 insertion and require a later scheduled attempt to commit one failure and

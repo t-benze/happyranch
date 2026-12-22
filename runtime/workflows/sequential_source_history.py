@@ -46,7 +46,7 @@ def validate_session(conn: sqlite3.Connection, metadata: dict, org_slug: str,
     source membership; only these keys are acquired, never the run's history.
     """
     from runtime.workflows.sequential_initiator import (
-        _bytes, _wake_body, validate_run_pending, validate_session_history,
+        validate_run_pending, validate_session_history,
     )
     from runtime.workflows.sequential_task_history import _data_types, _foreign_keys
 
@@ -70,15 +70,33 @@ def validate_session(conn: sqlite3.Connection, metadata: dict, org_slug: str,
                     'initiator_task_id=? AND notification_id=?', (source, delivery['notification_id']))
                 data['workflow_seq_consumed_notifications'].extend(row for row in consumed
                     if row['receipt_id'] == receipt['id'])
-    waits = read('workflow_seq_source_wait_sets', 'source_task_id=?', (source,))
-    _require(len(waits) == 1 and waits[0]['org_slug'] == org_slug, 'initiator_wait_set_conflict')
-    actual = {}
     for delivery in deliveries:
         rows = read('workflow_seq_inbox', 'initiator_task_id=? AND notification_id=?',
             (source, delivery['notification_id']))
         _require(len(rows) == 1, 'initiator_delivery_conflict')
         row = rows[0]
         data['workflow_seq_inbox'].append(row)
+    actual = _verified_notices(conn, metadata, org_slug, source, data['workflow_seq_inbox'], budget)
+    _data_types(data, budget)
+    for table, rows in data.items():
+        _foreign_keys(conn, table, rows, budget, schema_budget=budget)
+    validate_session_history(conn, data, actual, budget)
+    validate_run_pending(conn, data, budget)
+
+
+def _verified_notices(conn: sqlite3.Connection, metadata: dict, org_slug: str,
+                      source: str, notices: list[dict], budget: _ReadBudget) -> dict:
+    """Authenticate inbox bodies independently of delivery or consumption."""
+    from runtime.workflows.sequential_initiator import _bytes, _wake_body
+    from runtime.workflows.sequential_task_history import _data_types, _foreign_keys
+
+    def read(table: str, where: str, args: tuple) -> list[dict]:
+        return _read_selected(conn, metadata, table, budget, where, args)
+
+    waits = read('workflow_seq_source_wait_sets', 'source_task_id=?', (source,))
+    _require(len(waits) == 1 and waits[0]['org_slug'] == org_slug, 'initiator_wait_set_conflict')
+    actual = {}
+    for row in notices:
         from runtime.workflows.sequential_source_questions import RUN_COLUMNS
         from runtime.workflows.sequential_engine import _engine_rows
         run = _engine_rows(conn, 'workflow_seq_runs', budget, 'id=?', (row['run_id'],), columns=RUN_COLUMNS)
@@ -111,8 +129,37 @@ def validate_session(conn: sqlite3.Connection, metadata: dict, org_slug: str,
             and row['notification_bytes'] == _bytes(notification)
             and row['initiator_principal'] == run[0]['source_principal'], 'initiator_wake_conflict')
         actual[row['notification_id']] = notification
-    _data_types(data, budget)
-    for table, rows in data.items():
-        _foreign_keys(conn, table, rows, budget, schema_budget=budget)
-    validate_session_history(conn, data, actual, budget)
-    validate_run_pending(conn, data, budget)
+    return actual
+
+
+def pending_shutdown(conn: sqlite3.Connection, metadata: dict, org_slug: str,
+                     source: str, budget: _ReadBudget) -> bool:
+    """Probe beyond the immutable page without loading or delivering another page."""
+    from runtime.workflows.sequential_initiator import _rows
+
+    # Pending storage visits outstanding keys only. The compatibility reader
+    # already validated the complete source and its consumed relation.
+    candidates = ('workflow_seq_pending p CROSS JOIN workflow_seq_inbox i '
+                  'ON i.initiator_task_id=p.initiator_task_id AND i.notification_id=p.notification_id'
+                  if metadata else 'workflow_seq_inbox i')
+    owner = 'p' if metadata else 'i'
+    unconsumed = '' if metadata else (
+        'AND NOT EXISTS (SELECT 1 FROM workflow_seq_consumed_notifications c '
+        'WHERE c.initiator_task_id=i.initiator_task_id AND c.notification_id=i.notification_id)')
+    rows = _rows(conn, 'workflow_seq_inbox', budget,
+        f'''initiator_task_id=? AND notification_id IN (
+            SELECT i.notification_id FROM {candidates}
+            CROSS JOIN workflow_seq_events e ON e.id=i.event_id
+            CROSS JOIN workflow_seq_runs r ON r.id=i.run_id
+            WHERE {owner}.initiator_task_id=? AND e.kind='cancellation_finished'
+            AND r.terminal_outcome='failed' {unconsumed}
+            LIMIT 1)''', (source, source))
+    if not rows:
+        return False
+    if metadata:
+        key = rows[0]['notification_id']
+        pending_key(conn, metadata, source, key, budget)
+        body = _verified_notices(conn, metadata, org_slug, source, rows, budget)[key]
+        _require(body['notification_id'] == key and body['kind'] == 'cancellation_finished'
+            and body['terminal_outcome'] == 'failed', 'initiator_wake_conflict')
+    return True

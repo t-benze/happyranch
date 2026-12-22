@@ -411,13 +411,14 @@ all first visits wait for positive original source settlement.
 Hold/return wakes only the recorded initiator; a run return NEVER completes the
 source or releases its parent. workflow_control uses the existing control@2 CAS
 and held-event identity for retry, bounded rebrief, step-local reassign to a
-permanent principal, or cancel. Unknown launched cancellation remains outstanding
-until original positive closure. Immediate and drained cancellation close only
-the member carrier. workflow_wait consumes only actually delivered notification
+permanent principal, or cancel. A deferred cancellation can fail with
+**Shutdown unconfirmed** while native cleanup remains outstanding. Finishing
+a member does not complete the source. workflow_wait consumes only actually delivered notification
 IDs. A notice for a currently Held run requires same-run workflow_control to
 consume it; omission checks the stored page, while `[]` checks nothing.
-Ordinary done refuses while any run or ordinary dependency remains; only
-the source's own genuine final done closes it and releases its parent once.
+Ordinary done refuses while any run, ordinary dependency or unconsumed shutdown
+failure remains. Only the source's own genuine final done closes it and releases
+its parent once.
 
 R1 double-prime / THR-229: each run retains immutable effective limits
 (definition ∩ original settings ∩ requested lower limits ∩ engine ceilings).
@@ -4457,7 +4458,8 @@ the existing `workflow-sequential-control@2` command, and `workflow_wait` with
 `run_ids` listing known owned runs. Both accept optional `consume_notifications`
 (maximum 32 distinct delivered IDs), retaining S5's stored-page consumption default
 and existing receipt validation. A wait requires a consumed event or an
-outstanding run/ordinary dependency. Public composition supports unchanged Start@1 and additive read-only @2;
+outstanding run/ordinary dependency, with one exception below.
+Public composition supports unchanged Start@1 and additive read-only @2;
 B2+B3 mount genuine @2 admission and initiator-owned control/wait capabilities.
 
 Database retains ordinary callback authentication, cancellation/recovery, exact
@@ -4476,7 +4478,21 @@ continues unchanged.
 Blocked results (including waits on the initiator's own jobs), failed results and
 ordinary decisions pass through to unchanged native handling without acknowledging
 pending events. Their original native causes remain intact. Ordinary final done
-still rechecks dependencies inside that same writer. An ordinary delegate,
+still rechecks dependencies inside that same writer.
+
+After other dependencies drain, a pending **Shutdown unconfirmed** notice
+blocks done even beyond the current page. HTTP 409
+`workflow_seq_workflow_shutdown_pending` rolls back the result and leaves the
+SID and page intact. Handle delivered notices with `workflow_wait`. Only with
+an empty page and a genuine pending shutdown failure can the same SID park
+without another dependency by explicitly supplying both `run_ids=[]` and
+`consume_notifications=[]`. The empty receipt consumes nothing. Original
+release and fresh admission still precede delivery. Final-turn readiness
+from an earlier receipt alone never qualifies. The pending reader checks a
+matching inbox key against its event, visit, definition and source membership
+on the dependency budget. Compatibility keeps complete source validation.
+
+An ordinary delegate,
 fanout/parallel or then-chain dispatch while a retained native join is unfinished
 refuses with `workflow_seq_workflow_dispatch_join_outstanding` before COMMIT:
 the result and all effects roll back, the join bytes remain unchanged and no

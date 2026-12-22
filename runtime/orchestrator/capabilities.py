@@ -338,7 +338,9 @@ def build_capabilities_prompt(
             "Use offered actions only. At an org workflow return limit only cancel is available. Otherwise check retry, rebrief with bounded supplement, reassign with target_agent_id for the stopped occurrence, or cancel.",
             "Use workflow_wait with owned run_ids. consume_notifications may contain only IDs actually delivered to this SID.",
             "A notice for a currently Held run requires same-run workflow_control to consume; omission checks the stored page, [] checks nothing. See workflows skill for zero-write 409 correction and historical replay.",
-            "After runs and ordinary dependencies drain, submit your own genuine done; done refuses while any remain.\n",
+            "Report Shutdown unconfirmed as a blocker. Keep effects unverified and avoid conflicting work until verified release and normal approval. Never retry automatically.",
+            "On workflow_seq_workflow_shutdown_pending, correct in this SID with workflow_wait. Handle delivered notices first. Only on an empty page use run_ids=[] and consume_notifications=[] for fresh delivery.",
+            "Submit genuine done after runs, ordinary dependencies and shutdown notices drain.\n",
         ])
 
     if prior_steps:

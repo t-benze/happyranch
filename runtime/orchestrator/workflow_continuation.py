@@ -362,11 +362,12 @@ class WorkflowContinuation:
             # Ordinary decisions never acknowledge the stored delivery page.
             # Done and new dispatch still recheck dependencies under this fence.
             if parsed.action in ('done', 'delegate', 'fanout', 'parallel'):
-                state = observe_dependencies(conn, self.db, task_id)
+                state = observe_dependencies(conn, self.db, task_id, check_shutdown=parsed.action == 'done')
                 _require(state is not None, 'workflow_dependencies_unavailable')
                 if parsed.action == 'done':
                     _require(not state['has_unfinished'] and not state['ordinary_outstanding'],
                              'workflow_done_outstanding')
+                    _require(not state['pending_shutdown'], 'workflow_shutdown_pending')
                 else:
                     _require(not state['ordinary_join_outstanding'],
                         'workflow_dispatch_join_outstanding')
@@ -417,13 +418,17 @@ class WorkflowContinuation:
         def apply_effects() -> dict:
             addressed = (tuple(parsed.run_ids) if parsed.action == 'workflow_wait' else
                 (parsed.workflow['run_id'],) if parsed.action == 'workflow_control' else ())
-            state = observe_dependencies(conn, self.db, task_id, addressed_run_ids=addressed)
+            empty_wait = (parsed.action == 'workflow_wait' and value.get('run_ids') == []
+                and value.get('consume_notifications') == [])
+            state = observe_dependencies(conn, self.db, task_id, addressed_run_ids=addressed,
+                check_shutdown=empty_wait)
             _require(state is not None, 'workflow_dependencies_unavailable')
             if parsed.action == 'workflow_wait':
                 _require(set(parsed.run_ids) <= set(state['run_ids']), 'workflow_run_not_owned')
                 page = delivered_page(conn, task_id, agent, session_id)
                 consumed = value.get('consume_notifications', [item['notification_id'] for item in page['notifications']])
-                _require(consumed or state['has_unfinished'] or state['ordinary_outstanding'],
+                _require(consumed or state['has_unfinished'] or state['ordinary_outstanding']
+                    or (empty_wait and not page['notifications'] and state['pending_shutdown']),
                          'workflow_wait_without_dependency')
             elif parsed.action == 'workflow_control':
                 from runtime.workflows.sequential_control import apply_control_uncommitted

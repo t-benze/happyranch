@@ -8630,11 +8630,11 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                     reject_damage('missing observation')
             print('PASS T1 confirmation, delayed publication and replay', manager, offset, flush=True)
 
-    def s6bexpiry(manager, offset, *, scheduled=False):
+    def s6bexpiry(manager, offset, *, scheduled=False, correction=None):
         from runtime.workflows import sequential_cancel_clock as clocks, sequential_initiator as inbox
         from runtime.workflows.sequential_cancellation_tail import drain_source_cancellations
         from runtime.workflows.sequential_run_validation import validate_selected_run_uncommitted
-        with s6fixture(hold=False) as f:
+        with s6fixture(hold=False, width=1 if correction == 'empty' else 2) as f:
             ids = f.ids = s6blaunch(f, 0)
             start = time.time_ns() // 1000
             if manager:
@@ -8642,6 +8642,29 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
             else:
                 assert s6bcancel(f, ids.carrier_task_id)['ok']
             anchor = json.loads(s6bclock(f, ids, start)[1])['upper']
+            if correction:
+                sid = 's6b-' + correction
+                if correction == 'older':
+                    f.ids = f.batch_ids[1]
+                    s4closed(f, f.ids.visit_id, summary=s4bsummary('finish'), terminal='success')
+                    s4baccept(f)
+                    f.ids = ids
+                done = dict(action='done', summary='manager final')
+                empty = dict(action='workflow_wait', run_ids=[], consume_notifications=[])
+                def refused(decision, code):
+                    original = s5snap(f)
+                    try:
+                        s6callback(f, sid, decision)
+                    except ValueError as exc:
+                        assert str(exc) == 'workflow_seq_' + code, str(exc)
+                    else:
+                        raise AssertionError(('M2 accepted stale or unsupported decision', sid, decision))
+                    assert s5snap(f) == original and f.db.get_task(f.source.id).current_session_id == sid
+                s6sid(f, sid)
+                page = s5page(f, sid, write=True)['notifications']
+                assert [item['run_id'] for item in page] == (
+                    [f.batch_ids[1].run_id] if correction == 'older' else [])
+                refused(done, 'workflow_done_outstanding')
             before = s5snap(f)
             pending = s4row(f, 'workflow_seq_runs', ids.run_id)
             def at(delta):
@@ -8789,6 +8812,42 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
             drain_source_cancellations(f.org, f.source.id)
             assert after == s5snap(f), 'M1 duplicate terminal effect'
             assert f.conn.execute("SELECT count(*) FROM audit_log WHERE action='sequential_cancel_expired'").fetchone()[0] == 1
+            if correction:
+                key = notice['notification_id']
+                refused(done, 'workflow_shutdown_pending')
+                assert s5page(f, sid)['notifications'] == page
+                refused(dict(empty, consume_notifications=[key]), 'initiator_consume_not_delivered')
+                if page:
+                    refused(empty, 'workflow_wait_without_dependency')
+                else:
+                    refused(dict(action='workflow_wait', run_ids=[]), 'workflow_wait_without_dependency')
+                delivered = [item['notification_id'] for item in page]
+                result = s6callback(f, sid, dict(empty, consume_notifications=delivered))
+                assert f.db.get_task(f.source.id).block_kind == 'delegated'
+                receipt = f.conn.execute('SELECT receipt_bytes FROM workflow_seq_consumption_receipts WHERE result_id=?',
+                    (result['id'],)).fetchone()
+                assert json.loads(receipt[0])['consume_notifications'] == delivered
+                def consumed_ids():
+                    return sorted(row[0] for row in f.conn.execute(
+                        'SELECT notification_id FROM workflow_seq_consumed_notifications'))
+                assert consumed_ids() == delivered
+                sid = 's6b-delivered'
+                s6sid(f, sid)
+                assert s5page(f, sid, write=True)['notifications'] == [notice]
+                assert key in f.db._workflow_continuation.prompt_context(f.db.get_task(f.source.id))
+                refused(done, 'workflow_shutdown_pending')
+                refused(empty, 'workflow_wait_without_dependency')
+                handled = dict(empty, consume_notifications=[key])
+                result = s6callback(f, sid, handled)
+                original = s5snap(f)
+                assert s6callback(f, sid, handled)['id'] == result['id'] and s5snap(f) == original
+                assert consumed_ids() == sorted([*delivered, key])
+                sid = 's6b-final'
+                s6sid(f, sid)
+                assert not s5page(f, sid, write=True)['notifications']
+                refused(empty, 'workflow_wait_without_dependency')
+                assert s6callback(f, sid, done)['status'] == 'completed'
+                print('PASS M2 stale done, wait, new page, consumption, replay and final callback', manager, correction, flush=True)
             print('PASS T1 M1 expiry, rollback, exact recipient, carrier and no fabricated closure', manager, offset, flush=True)
 
     def s6bclock_checkpoint(f, ids):
@@ -8843,6 +8902,10 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                     case.removeprefix('targeted_discovery_')](globals())
         elif case == 'targeted_restart':
             from scripts.workflow_pending_layout_cases import _classic_fixture
+            for correction in ('empty', 'older'):
+                s6bexpiry(False, 0, correction=correction)
+                with patch.dict(globals(), {'initialize_fresh_org_database': _classic_fixture}):
+                    s6bexpiry(True, 0, correction=correction)
             s6bexpiry(False, 0, scheduled=True)
             with patch.dict(globals(), {'initialize_fresh_org_database': _classic_fixture}):
                 s6bexpiry(True, 0, scheduled=True)
