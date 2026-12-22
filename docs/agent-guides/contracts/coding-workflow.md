@@ -2993,8 +2993,11 @@ ledger authenticate this business cause; neither receipts nor Held settle a
 Pause entry or any preparation obligation. Held stops queue/reaper publication;
 only the recorded initiator can use the existing recovery controls. A fresh
 visit owns its own bound. Historical unknown entries and original-owner closure
-requirements remain unchanged. Other preparation failures retain their existing
-uncertainty behavior.
+requirements remain unchanged. Confirmed original precommit failures persist
+Failed on the native task and hold the run at that visit. The recorded initiator
+receives one causal notice. Daemon cleanup remains separate and must be proved
+before replacement or cancellation can finish. Cleanup alone never advances
+the run. See the U1 and U2 sections of the runtime lifecycle contract.
 
 Instruction rendering accepts only a running run whose active selected
 visit belongs to the invocation's principal and is either queued with queued

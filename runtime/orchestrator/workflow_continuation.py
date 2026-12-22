@@ -484,7 +484,7 @@ class WorkflowContinuation:
                 if not state['source_paged']:
                     legacy_scope.enter_context(_sql_budget(conn, shared))
                 for view in state['runs']:
-                    if state['source_paged'] and view['run_id'] not in delivered:
+                    if state['source_paged'] and view['run_id'] not in delivered and view['run_id'] != state['released_wait']:
                         continue  # Background members are bounded headers only.
                     budget = _ReadBudget(deadline=shared.deadline) if state['source_paged'] else shared
                     with ExitStack() as selected:
@@ -519,6 +519,20 @@ class WorkflowContinuation:
                             guidance[held['id']] = (f'Return limit reached for {title} ({target}). '
                                                    'The initiating manager may only cancel.')
                             view.update(guidance=guidance[held['id']], cancel_only_destination=target)
+                        if cause == 'launch_failed_before_start':
+                            from runtime.workflows.sequential_initiator import launch_hold
+                            launch = launch_hold(conn, run, budget)
+                            if launch:
+                                released = launch.pop('released')
+                                view.update(**launch, responsible_manager=run['source_principal'])
+                                if not released:
+                                    ids = [item['notification_id'] for item in page['notifications']
+                                        if item['event_id'] == run['held_event_id']]
+                                    view.update(cause=cause, stopped_node_id=run['held_node_id'], controls={},
+                                        counters=counters.model_dump(mode='json'), limits=_generic_limits_value(limits),
+                                        cleanup=dict(owner='daemon', reason='Positive release proof is missing.'),
+                                        wait=dict(action='workflow_wait', run_ids=[run['id']], consume_notifications=ids))
+                                    continue
                         for action in ('retry', 'rebrief', 'reassign', 'cancel'):
                             if target and action != 'cancel':
                                 continue
