@@ -206,7 +206,11 @@ while not (root / 'teardown').exists():
         def trace_skip(message, *args, **kwargs):
             if isinstance(message, str) and message.startswith('repo refresh skipped: '):
                 error = sys.exception()
-                skipped.append((message, type(error).__name__))
+                trace = error.__traceback__ if error else None
+                while trace and trace.tb_next:
+                    trace = trace.tb_next
+                site = (trace.tb_frame.f_code.co_name, trace.tb_lineno) if trace else None
+                skipped.append((message, type(error).__name__, site))
             debug(message, *args, **kwargs)
 
         def overlap(path, **kwargs):
