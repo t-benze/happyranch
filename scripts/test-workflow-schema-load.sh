@@ -9338,6 +9338,96 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                     reject_damage('missing observation')
             print('PASS T1 confirmation, delayed publication and replay', manager, offset, flush=True)
 
+    def s6blegacy(manager):
+        from datetime import datetime, timezone
+        from runtime.workflows import sequential_cancel_clock as clocks, sequential_control as control
+        from runtime.workflows import sequential_cancellation_tail as tail
+        from runtime.workflows.sequential_run_validation import validate_selected_run_uncommitted
+        from runtime.workflows.sequential_refusals import HistoryRefusal
+        with s6fixture(hold=False) as f:
+            ids = f.ids = s6blaunch(f, 0)
+            original = s4row(f, 'tasks', ids.visit_task_id)
+            # Exercise the old event shape without requiring Git history in CI.
+            append = control._append_event
+            def old_event(*args, **kwargs):
+                kwargs.pop('deferred_visit')
+                return append(*args, **kwargs)
+            with patch.object(control, '_append_event', old_event), patch.object(tail, 'settle_cancellation'):
+                if manager:
+                    s6land(f, 'legacy-controller', dict(action='workflow_control', workflow=s4command(f, 'cancel')))
+                    # Prior control left this selected step running.
+                    f.conn.execute("UPDATE tasks SET status=?,updated_at=?,cancelled_at=NULL WHERE id=?",
+                        (original['status'], original['updated_at'], ids.visit_task_id))
+                    f.conn.commit()
+                else:
+                    assert s6bcancel(f, ids.carrier_task_id)['ok']
+            pending = s4row(f, 'workflow_seq_runs', ids.run_id)
+            event = s4row(f, 'workflow_seq_events', pending['last_event_id'])
+            assert pending['progress'] == 'cancelling' and 'cancel_clock' not in json.loads(event['event_bytes'])
+            if manager:
+                actor = json.loads(event['event_bytes'])['actor']
+                assert actor['session_id'] == 'legacy-controller'
+                proxy = s4row(f, 'task_results', actor['result_id'])['created_at']
+                assert f.db.get_task(ids.visit_task_id).status == 'in_progress'
+            else:
+                proxy = s4row(f, 'tasks', ids.carrier_task_id)['cancelled_at']
+            epoch = datetime(1970, 1, 1, tzinfo=timezone.utc)
+            delta = datetime.fromisoformat(proxy) - epoch
+            start = (delta.days*86400 + delta.seconds)*1000000 + delta.microseconds
+            def at(us):
+                return dict(boot='3'*32, elapsed_us=us, utc_us=start+us)
+            def replay(conn):
+                validate_selected_run_uncommitted(conn, org_slug='scratch', run_id=ids.run_id, scope='cancel')
+                assert ids.run_id in read_sequential_history(conn, expected_org_slug='scratch').run_ids
+            with s5reopen(f) as conn:
+                replay(conn)
+            if not manager:
+                # A later hash of a substituted audit cannot establish provenance.
+                def change_actor(old, new):
+                    assert f.conn.execute("UPDATE audit_log SET agent=? WHERE task_id=? AND action='task_cancelled' AND agent=?",
+                        (new, ids.visit_task_id, old)).rowcount == 1
+                    f.conn.commit()
+                change_actor('founder', 'different-actor')
+                with patch.object(clocks, '_sample', return_value=at(60000000)):
+                    tail.drain_source_cancellations(f.org, f.source.id)
+                assert not f.conn.execute("SELECT 1 FROM audit_log WHERE task_id=? AND action='sequential_cancel_intent'",
+                    (ids.visit_task_id,)).fetchone(), 'T4 accepted conflicting original audit'
+                assert s4row(f, 'workflow_seq_runs', ids.run_id) == pending
+                change_actor('different-actor', 'founder')
+            before = datetime.now(timezone.utc)
+            with patch.object(clocks, '_sample', return_value=at(59999999)):
+                tail.drain_source_cancellations(f.org, f.source.id)
+            assert s4row(f, 'workflow_seq_runs', ids.run_id) == pending
+            step = f.db.get_task(ids.visit_task_id)
+            assert step.status == 'cancelled' and step.completed_at is None, ('T4 live legacy step', manager)
+            if manager:
+                assert before <= step.cancelled_at <= datetime.now(timezone.utc)
+            with s5reopen(f) as conn:
+                replay(conn)
+            with patch.object(clocks, '_sample', return_value=at(60000000)):
+                tail.drain_source_cancellations(f.org, f.source.id)
+                tail.drain_source_cancellations(f.org, f.source.id)
+            assert s4row(f, 'workflow_seq_runs', ids.run_id)['terminal_outcome'] == 'failed', (
+                'T4 missing legacy expiry', manager)
+            assert s4row(f, 'workflow_seq_events', pending['last_event_id']) == event
+            with s5reopen(f) as conn:
+                replay(conn)
+                assert conn.execute('SELECT COUNT(*) FROM workflow_seq_inbox WHERE run_id=?', (ids.run_id,)).fetchone()[0] == 1
+                if manager:
+                    conn.execute("UPDATE task_results SET created_at=? WHERE id=?",
+                        (epoch.isoformat(), actor['result_id']))
+                else:
+                    conn.execute("DELETE FROM audit_log WHERE task_id=? AND action='task_cancelled'", (ids.visit_task_id,))
+                for read in (lambda: validate_selected_run_uncommitted(conn, org_slug='scratch', run_id=ids.run_id, scope='cancel'),
+                             lambda: read_sequential_history(conn, expected_org_slug='scratch')):
+                    try:
+                        read()
+                    except HistoryRefusal as exc:
+                        assert exc.code == 'cancellation_clock_conflict', exc.code
+                    else:
+                        raise AssertionError(('T4 damaged original intent accepted', manager))
+            print('PASS T4 pre-clock cancellation', manager, flush=True)
+
     def s6bexpiry(manager, offset, *, scheduled=False, correction=None, stalled=False, reboot=None):
         from runtime.workflows import sequential_cancel_clock as clocks, sequential_initiator as inbox
         from runtime.workflows.sequential_cancellation_tail import drain_source_cancellations
@@ -9715,6 +9805,8 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 {'parity': parity_cases, 'mislinked': mislinked_cases, 'cost': cost_cases}[
                     case.removeprefix('targeted_discovery_')](globals())
         elif case == 'targeted_restart':
+            for manager in (False, True):
+                s6blegacy(manager)
             for manager in (False, True):
                 for reboot in ('rollback', 'carry'):
                     s6bexpiry(manager, 0, reboot=reboot)

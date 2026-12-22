@@ -6667,7 +6667,12 @@ disconnected Founder caller. Both cancellation writers use controlled
 boot changes to check rollback after 40 seconds, retry after interrupted
 notice publication, elapsed time carried through downtime, one tick before
 expiry and equality. The fixture reopens SQLite and checks missing elapsed
-history in full and selected replay. It also expires a cancelled visit before
+history in full and selected replay. The pre-clock cases exercise a native
+overlay and a later manager control whose selected task was left live.
+They check the original proxy time, real recovery stamp, single notice,
+unchanged fence bytes, refusal of conflicting audit attribution before
+recovery and rejection of changed source evidence on reopen.
+It also expires a cancelled visit before
 terminal proof and between terminal and outer proof, checks rejection of a
 damaged event chain and compares the failure and notice across late native
 closure and replay. These private checks use controlled clocks and do not

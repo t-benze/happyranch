@@ -911,6 +911,21 @@ observation leaves only the conservative lower bound. Replay cannot start a
 fresh interval. Neither sample proves shutdown or authorizes resource release.
 Immediate finishes and older events retain their original formats.
 
+For a deferred engine-2 cancellation from before clock links, the recovery
+writer first replays the selected history. It attaches a version 2
+`sequential_cancel_intent` on the original step without rewriting the event.
+A manager control uses the exact actor result's creation time. If the step
+is still live, the writer captures the owner and jobs before stamping it
+Cancelled at recovery time, leaving completion unset. A native cancellation
+uses the step's original cancellation stamp and task audit, or the carrier's
+when the step was already terminal. The actor and rationale in that audit
+must agree with the cancellation note on the same task. The actor remains
+advisory. A later carrier cancellation cannot
+restart the step clock. These precommit timestamps are conservative proxies.
+A valid intent with an unparseable time is due on observation. A conflicting
+owner or missing required evidence refuses reconciliation. The recovered
+intent supplies no native proof or authority to repeat Stop.
+
 No fresh callback acceptance, output selection, graph successor, recovery
 replacement or launch crosses the fence. A precommitted exact step callback may
 replay unchanged; changed bytes refuse. Original positive native terminal and

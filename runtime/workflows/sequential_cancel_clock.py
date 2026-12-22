@@ -245,6 +245,12 @@ def validate_clock(conn: sqlite3.Connection, run: dict, visit: dict, event: str,
     """Check both directions, including apparently legacy deferred events."""
     receipts = _receipts(conn, visit['task_id'], budget)
     if 'cancel_clock' not in body:
+        if receipts:
+            from runtime.workflows.sequential_cancel_legacy import recovered
+            _require(receipts.keys() - {_CONFIRMED} == {_INTENT}, _CONFLICT)
+            result = recovered(conn, run, visit, event, body, receipts[_INTENT], budget)
+            return _observations(conn, run, visit, event, dict(intent=result['legacy']), result,
+                                 receipts, result['legacy'], budget)
         with closing(conn.execute(
                 "SELECT 1 FROM main.audit_log INDEXED BY idx_audit_log_task_id "
                 "WHERE task_id=? AND action=? LIMIT 1", (visit['task_id'], _ELAPSED))) as rows:
@@ -326,11 +332,17 @@ def validate_clock(conn: sqlite3.Connection, run: dict, visit: dict, event: str,
             and upper['elapsed_us'] >= lower['elapsed_us']
             and raw == _bytes(dict(version=1, batch=key, lower=_digest(bracket), upper=upper)), _CONFLICT)
     result = dict(bracket, upper=upper)
-    _restore_elapsed(conn, visit, link, result, max(link['intent'], batch.get(_OBSERVED, (0,))[0]), budget)
+    after = max(link['intent'], batch.get(_OBSERVED, (0,))[0])
+    return _observations(conn, run, visit, event, link, result, receipts, after, budget)
+
+
+def _observations(conn: sqlite3.Connection, run: dict, visit: dict, event: str, link: dict,
+                  result: dict, receipts: dict, after: int, budget: _ReadBudget) -> dict:
+    _restore_elapsed(conn, visit, link, result, after, budget)
     if _CONFIRMED in receipts:
         ordinal, principal, raw = receipts[_CONFIRMED]
         value = _decode(raw, budget)
-        _require(type(value) is dict and principal == visit['principal'] and ordinal > max(link['intent'], batch.get(_OBSERVED, (0,))[0])
+        _require(type(value) is dict and principal == visit['principal'] and ordinal > after
             and ordinal > result.get('elapsed', {}).get('receipt', 0)
             and _sample_valid(value.get('observed')) and not _due(result, value['observed']), _CONFLICT)
         _require(raw == _bytes(_witness(event, link, result, value['observed'], value.get('proof'))), _CONFLICT)
@@ -354,6 +366,8 @@ _INTERVAL_US = 60_000_000
 
 def _spent(bracket: dict, observed: dict) -> int:
     anchor = bracket['upper'] or bracket['lower']
+    if anchor['utc_us'] is None:
+        return _INTERVAL_US
     last = bracket.get('elapsed')
     prior = last['observed'] if last else anchor
     spent = last['spent_us'] if last else 0
@@ -421,14 +435,25 @@ def _restore_elapsed(conn: sqlite3.Connection, visit: dict, link: dict, bracket:
 
 
 def _fence(conn: sqlite3.Connection, run: dict, visit: dict, key: str,
-           budget: _ReadBudget) -> tuple[dict, dict | None]:
+           budget: _ReadBudget, *, recover: bool = False) -> tuple[dict, dict | None]:
     from runtime.workflows.sequential_engine import _engine_rows
     from runtime.workflows.sequential_history import _hashed
     rows = _engine_rows(conn, 'workflow_seq_events', budget, 'id=? AND run_id=?', (key, run['id']))
     _require(len(rows) == 1 and rows[0]['kind'] in ('cancelled', 'control'), _CONFLICT)
     fence = rows[0]
     body = _decode(_hashed(fence['event_bytes'], fence['event_digest']), budget)
-    return fence, validate_clock(conn, run, visit, key, body, budget)
+    bracket = validate_clock(conn, run, visit, key, body, budget)
+    if recover and bracket is None:
+        from runtime.workflows.sequential_cancel_legacy import attach
+        attach(conn, run, visit, key, body, budget)
+        bracket = validate_clock(conn, run, visit, key, body, budget)
+    return fence, bracket
+
+
+def _link(fence: dict, bracket: dict, budget: _ReadBudget) -> dict:
+    if 'legacy' in bracket:
+        return dict(intent=bracket['legacy'])
+    return _decode(fence['event_bytes'], budget)['cancel_clock']
 
 
 def _witness(event: str, link: dict, bracket: dict, observed: dict, proof: str) -> dict:
@@ -456,7 +481,7 @@ def observe_confirmation(dispatcher: Any, run_id: str, *, settlement: bool = Fal
                                   (run['active_visit_id'], run_id))
             _require(len(visits) == 1 and visits[0]['selected'] == 1, _CONFLICT)
             visit = visits[0]
-            fence, bracket = _fence(conn, run, visit, run['last_event_id'], budget)
+            fence, bracket = _fence(conn, run, visit, run['last_event_id'], budget, recover=True)
             if not bracket or 'confirmed' in bracket or bracket.get('elapsed', {}).get('spent_us') == _INTERVAL_US:
                 return
             proof = _complete(conn, dispatcher.org.db, run, visit, budget)
@@ -466,7 +491,7 @@ def observe_confirmation(dispatcher: Any, run_id: str, *, settlement: bool = Fal
             else:
                 # Persist elapsed time under the same serialization as the
                 # positive witness, independently of terminal publication.
-                link = _decode(fence['event_bytes'], budget)['cancel_clock']
+                link = _link(fence, bracket, budget)
                 checkpoint = _checkpoint(bracket, link['intent'], observed)
                 if checkpoint is not None:
                     budget.reserve(2048)
@@ -476,7 +501,7 @@ def observe_confirmation(dispatcher: Any, run_id: str, *, settlement: bool = Fal
 
 def _confirm(conn: sqlite3.Connection, visit: dict, fence: dict, bracket: dict, observed: dict,
              proof: str, budget: _ReadBudget) -> dict:
-    link = _decode(fence['event_bytes'], budget)['cancel_clock']
+    link = _link(fence, bracket, budget)
     raw = _bytes(_witness(fence['id'], link, bracket, observed, proof))
     budget.reserve(8192)
     _require(len(raw) <= 1024, _CONFLICT)
@@ -487,8 +512,8 @@ def _confirm(conn: sqlite3.Connection, visit: dict, fence: dict, bracket: dict, 
 def expiry_observation(conn: sqlite3.Connection, run: dict, visit: dict, budget: _ReadBudget,
                        db: object | None = None) -> tuple[dict | None, dict | None]:
     """Observe an already committed fence under the finish writer."""
-    fence, bracket = _fence(conn, run, visit, run['last_event_id'], budget)
-    if not bracket:  # Legacy, or still in the original fence transaction.
+    fence, bracket = _fence(conn, run, visit, run['last_event_id'], budget, recover=db is not None)
+    if not bracket:  # Read-only legacy preflight or the original fence transaction.
         return None, None
     if 'confirmed' in bracket:
         return bracket['confirmed'], None
