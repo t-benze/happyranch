@@ -57,7 +57,7 @@ without duplicates. While the initiating task is paused, a note under the header
 held or returned runs wait for its resume. Held, Failed and Cancelled rows
 show the cause and the initiating manager as owner. A
 return-limit hold lists returns per destination (`return_counters`). The row says the
-run is paused at the return limit and only the initiating manager can cancel it.
+run is paused at the return limit and the initiating manager’s only remaining action is to cancel it.
 It offers no retry, rebrief or reassign action. The two return-limit cases are
 `revision_limit_exhausted` (null outcome: release presets, and explicit custom holds,
 which also serve `cancel_only_destination`), and `limit_exhausted` with a served
@@ -65,8 +65,11 @@ which also serve `cancel_only_destination`), and `limit_exhausted` with a served
 the served target is the return). `limit_exhausted` without a served
 target is another cap (visits, events, recoveries): it keeps the P1 cause and recovery
 wording, with no return-limit copy or counters. Other holds qualify retry/rebrief/reassign by the
-run's remaining recovery allowances and say cancel-only once the served counts reach
-the definition's ceilings (for example `max_recoveries` 0). Cancelled rows name the
+remaining allowances for both the run and the stopped step. The task summary
+checks run visits, result events, event storage and recoveries, plus the step's
+attempts, recoveries and effective revision limit. A zero revision limit still
+allows recovery at revision zero. If any applicable limit prevents another
+attempt, the initiating manager can only cancel the run. Cancelled rows name the
 origin: the cancelling agent for a control cancel, the founder, or the initiating task
 ending. Only the actor is shown: the read serves no cancel time (EM decision, no API
 change in THR-424). Running rows read "Now:

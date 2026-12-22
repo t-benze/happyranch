@@ -7276,7 +7276,9 @@ Use Python3.14 in the existing private schema/ASGI venue:
 Use `WORKFLOW_SCHEMA_PYTHON=3.12 bash scripts/test-workflow-schema-load.sh --pr3=views_task`
 and repeat with `--pr2-classic --pr3=views_task` for the task-only reads.
 This covers direct source, carrier and visit bindings, sibling refusal,
-same-count revision changes, restoration, holds and retained @1 detail.
+same-count revision changes, restoration, holds and retained @1 detail. The repeated hold cases compare
+the summary and bound history with real synthetic replacement and cancellation
+controls at step attempt, recovery and lowered revision limits.
 Use `--pr3=views_integrity` for installed-SPA errors, nested transactions,
 disconnected corruption, reverse ownership and pending callback damage.
 `--pr3=views_closing` delays the second real validation until the original

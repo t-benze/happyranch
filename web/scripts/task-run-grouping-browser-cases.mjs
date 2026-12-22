@@ -390,14 +390,32 @@ async function runV4FixCases(h,{f:g,selected,actualLocale,width,open,shot,contai
     await evaluate(page,`${group('RUN-42')}.scrollIntoView({block:'start'})`);await shot(page,'v4-progress-'+state);await closePage(page);
   });
   await steps('no-recovery','F6: hold guidance is cancel-only when no recovery allowance remains',async()=>{
-    g.set('no-recovery');const page=await open(`tasks/${g.source}`);
-    check('timeout hold rendered (P1 cause)',await waitTrue(page,has(group('RUN-42'),L('seqwf.v2.cause.taskTimedOutWithoutResult')),'timeout hold'),true);
-    check('no retry/rebrief/reassign promise',await evaluate(page,`!${has(group('RUN-42'),L('taskRuns.recovery'))} && ${has(group('RUN-42'),L('taskRuns.recoveryExhausted',{agent:'\u0000'}).split('\u0000')[0])}`),true);
-    await evaluate(page,`${group('RUN-42')}.scrollIntoView({block:'start'})`);await shot(page,'v4-no-recovery');await closePage(page);
-    g.set('held');const ok=await open(`tasks/${g.source}`);
-    await waitTrue(ok,contains('RUN-42'),'held with allowances');
-    check('allowances left: qualified copy',await evaluate(ok,`${has(group('RUN-42'),L('taskRuns.recovery'))} && !${has(group('RUN-42'),L('taskRuns.recoveryExhausted',{agent:'\u0000'}).split('\u0000')[0])}`),true);
-    await evaluate(ok,`${group('RUN-42')}.scrollIntoView({block:'start'})`);await shot(ok,'v4-recovery-qualified');await closePage(ok);
+    const box=group('RUN-42');
+    const manager={agent:'s3_manager'};
+    const exhausted=L('taskRuns.recoveryExhausted',manager);
+    const exhaustedPrefix=L('taskRuns.recoveryExhausted',{agent:'\u0000'}).split('\u0000')[0];
+    const qualified=L('taskRuns.recovery');
+    for (const [state,expected,excluded,name] of [
+      ['no-recovery',exhausted,qualified,'v4-no-recovery'],
+      ['held',qualified,exhaustedPrefix,'v4-recovery-qualified'],
+    ]) {
+      g.set(state);
+      const page=await open(`tasks/${g.source}`);
+      await waitTrue(page,contains('RUN-42'),'held run');
+      await waitTrue(page,`${rows('RUN-42')}.length===6`,'bound history');
+      for (const disclosure of ['open','closed']) {
+        if (disclosure==='closed') {
+          await evaluate(page,`${box}.querySelector('h3 button').click()`);
+          await waitTrue(page,`${box}.querySelector('h3 button').getAttribute('aria-expanded')==='false' && ${rows('RUN-42')}.length===0`,'closed summary');
+        }
+        check(state+' '+disclosure+' cause, owner and recovery',await evaluate(page,`
+          ${has(box,L('seqwf.v2.cause.taskTimedOutWithoutResult'))} &&
+          ${has(box,L('taskRuns.owner',manager))} && ${has(box,expected)} && !${has(box,excluded)} && ${contained}`),true);
+        await evaluate(page,`${box}.scrollIntoView({block:'start'})`);
+        await shot(page,disclosure==='open'?name:name+'-closed');
+      }
+      await closePage(page);
+    }
   });
   await steps('detail-unavailable','F4: a 409 run detail shows only the fixed message, Retry and plain native steps',async()=>{
     g.set('held','detail-unavailable');const page=await open(`tasks/${g.source}`);

@@ -3,11 +3,12 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from runtime.workflows.sequential_contracts import Closed, GenericLimits, GenericNextEdge
+from runtime.workflows.sequential_contracts import Closed, GenericLimits, GenericNextEdge, GenericNode
 from runtime.workflows.sequential_control import return_limit_target
 from runtime.workflows.sequential_definition import generic_limits, parse_generic_callback, parse_generic_result, parse_result
 from runtime.workflows.sequential_history import _ReadBudget, _decode, _parse, _require
-from runtime.workflows.sequential_views import EndDestination, NodeDestination, _pinned_labels
+from runtime.workflows.sequential_reducer import GenericStorageCapacityError, require_generic_event_capacity
+from runtime.workflows.sequential_views import EndDestination, GenericRunView, NodeDestination, _pinned_labels
 
 
 class NodeRef(Closed):
@@ -89,6 +90,37 @@ def _cancellation(row, data, events, budget):
     return None
 
 
+def _exhausted(run: GenericRunView, node: GenericNode, effective: GenericLimits, ceiling: int,
+               visits: list[dict], data: dict, budget: _ReadBudget) -> bool:
+    """Mirror replacement limits using only the replayed rows in this snapshot."""
+    if (run.recoveries >= effective.max_recoveries or run.visits >= effective.max_visits
+            or run.result_events >= effective.max_events):
+        return True
+    try:
+        require_generic_event_capacity(run.stored_events, resulting_state='running')
+    except GenericStorageCapacityError:
+        return True
+
+    # result_counters attributes a control to the node of its new visit.
+    budget.work(len(visits))
+    budget.reserve(256 + 128 * len(visits))
+    attempts = {v['id'] for v in visits if v['node_id'] == node.id}
+    recoveries = 0
+    for control in data['workflow_seq_controls']:
+        budget.step()
+        if control['run_id'] == run.id and control['new_visit_id'] in attempts:
+            recoveries += 1
+    revisions = 0
+    for counter in data['workflow_seq_node_counters']:
+        budget.step()
+        if counter['run_id'] == run.id and counter['node_id'] == node.id:
+            revisions = counter['revisions']
+            break
+    # A zero ceiling disables returns, but still allows recovery at revision zero.
+    return (len(attempts) >= node.limits.attempts or recoveries >= node.limits.recoveries
+            or not (revisions < ceiling or ceiling == 0 and revisions == 0))
+
+
 def present(conn, data: dict, row: dict, run: Any, compiled: Any, start: Any,
             visits: list[dict], events: list[dict], budget: _ReadBudget) -> Presentation:
     from runtime.workflows.sequential_business_hold import generic_callback_bytes
@@ -115,8 +147,8 @@ def present(conn, data: dict, row: dict, run: Any, compiled: Any, start: Any,
             target = return_limit_target(conn, row, compiled, visits, events, limits, budget)
             if cause == 'revision_limit_exhausted' or target is not None:
                 recovery = 'return-limit'
-            elif (run.recoveries >= effective.max_recoveries or run.visits >= effective.max_visits
-                    or run.result_events >= effective.max_events):
+            elif _exhausted(run, nodes[run.hold.node_id], effective, limits[run.hold.node_id],
+                            visits, data, budget):
                 recovery = 'exhausted'
             else:
                 recovery = 'qualified'

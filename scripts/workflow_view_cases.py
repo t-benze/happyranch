@@ -7,6 +7,7 @@ import json
 import os
 import sqlite3
 import time
+from collections.abc import Callable
 from contextlib import nullcontext
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -308,6 +309,67 @@ def _integrity(ns: dict, get) -> None:
         print('PASS task pending native result damage and restoration', flush=True)
 
 
+def _task_recovery(ns: dict, get: Callable) -> None:
+    # Run room remains after one replacement. Isolate each node limit on
+    # independent starts, including zero revisions (no return required).
+    for label, attempts, recoveries, expected in (
+        ('last recovery', 3, 1, 'exhausted'),
+        ('last attempt', 2, 2, 'exhausted'),
+        ('room', 3, 2, 'qualified'),
+        ('lower revision', 3, 2, 'exhausted'),
+    ):
+        definition = ns['s3_definition']()
+        definition['limits'].update(max_visits=8, max_recoveries=3)
+        dev = definition['nodes'][0]
+        dev['limits'].update(attempts=attempts, recoveries=recoveries)
+        revision = label == 'lower revision'
+        if revision:
+            dev['limits']['revisions'] = 2
+            dev['outcomes']['revise'] = dict(action='next', node='develop',
+                consume_counter='node_revisions', invalidate_dependents=True)
+        with ns['s3_fixture'](definition=definition) as f:
+            if revision:
+                f.command['lower_limits']['node_revisions'] = {'develop': 1}
+            f.ids = f.admit(f.command)
+            run = ns['s4row'](f, 'workflow_seq_runs', f.ids.run_id)
+            f.actor = ns['RetryClaim'].from_task(f.source, result_row_id=run['source_result_id'])
+            root = '/tasks/' + f.source.id + '/sequential-workflows/'
+
+            def observe() -> str:
+                entry, = get(f, root+'summaries')['entries']
+                opened = get(f, root+'runs/'+f.ids.run_id)
+                assert opened['binding'] == entry['binding']
+                view = entry['presentation']
+                actual = opened['history']['run']
+                assert view['owner'] == actual['initiator_agent_id'] == 's3_manager'
+                assert view['stopped']['attempt'] == actual['visits']
+                assert actual['visits'] < 8 and actual['recoveries'] < 3 and actual['result_events'] < 8
+                return view['recovery']
+
+            if revision:
+                ns['s4closed'](f, f.ids.visit_id, summary=ns['s4bsummary']('revise'), terminal='success')
+                ns['s4baccept'](f)
+                replacement = ns['s4row'](f, 'workflow_seq_runs', f.ids.run_id)['active_visit_id']
+            else:
+                ns['s4held'](f)
+                assert observe() == 'qualified'
+                replacement = json.loads(ns['s4apply'](f, ns['s4command'](f)))['new_visit_id']
+            ns['s4closed'](f, replacement)
+            ns['s4hold'](f)
+            guidance = observe()
+            if expected == 'qualified':
+                assert json.loads(ns['s4apply'](f, ns['s4command'](f)))['new_visit_id']
+            else:
+                for action in ('retry', 'rebrief', 'reassign'):
+                    ns['s4refuses'](f, lambda: ns['s4apply'](f, ns['s4command'](f, action)), 'exhausted')
+                ns['s4apply'](f, ns['s4command'](f, 'cancel'))
+                cancelled, = get(f, root+'summaries')['entries']
+                assert cancelled['presentation']['terminal_outcome'] == 'cancelled'
+                assert cancelled['presentation']['recovery'] is None
+            assert guidance == expected, (label, guidance, expected)
+            print('PASS task recovery', label, guidance, flush=True)
+
+
 def _cases(ns, case):
     read = ns['s7read']
     def get(f, path=PATH, **kwargs):
@@ -327,6 +389,7 @@ def _cases(ns, case):
             Path(dist, 'index.html').write_text('<html>synthetic app</html>')
             _integrity(ns, get)
     elif case == 'views_task':
+        _task_recovery(ns, get)
         with ns['s5fixture']() as f:
             a, b = f.batch_ids
             def root(task):
