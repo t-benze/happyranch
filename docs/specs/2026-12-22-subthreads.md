@@ -47,6 +47,19 @@ cutoff and digest. Subjects never enter the child input. An internal
 message also needs a matching consumed REPLY on that exact sequence.
 A separate task dispatch on the same invocation does not change reply
 origin. Ignore retired addressing metadata throughout capture and replay.
+
+The original Founder-only start recorded exactly the subject, initial
+recipients and a null forwarded_from_id. Require the Founder audit actor,
+retained Founder thread defaults and an audited native Founder text opener
+at sequence 1. Later starts require both composed_by and composed_from_task_id.
+Only Founder with null task origin qualifies. The additional talk or dream
+origin field, when present, must also be null. Refuse partial or mixed shapes.
+
+Match each send audit through the cutoff to its row by sequence, speaker
+and kind before filtering. Historical internal declines paired with their
+send audits contribute neither text nor reason. They cannot prove message
+authorship. A silent decline needs no transcript row or send audit.
+
 Skip task sends, bootstrap and task follow-up responses, cards, guest
 content, declines, non-message rows and empty bodies. Mixed messages
 contribute only their stored nonblank text. Unprovable ordinary authorship,

@@ -84,8 +84,10 @@ FROM audit_log INDEXED BY idx_audit_log_task_id WHERE task_id=? ORDER BY id LIMI
 """
 _MESSAGES = """
 SELECT m.seq, substr(CAST(m.speaker AS BLOB),1,129),
-       m.kind='message', m.sent_from_task_id IS NOT NULL,
+       CASE WHEN m.kind IN ('message','decline') THEN m.kind END,
+       m.sent_from_task_id IS NOT NULL,
        m.system_payload_json IS NOT NULL OR m.decline_reason IS NOT NULL,
+       m.decline_reason IS NOT NULL AND m.body_markdown IS NULL AND m.system_payload_json IS NULL,
        CASE WHEN m.kind='message' AND m.sent_from_task_id IS NULL
             THEN substr(CAST(m.body_markdown AS BLOB),1,?) END,
        i.id IS NOT NULL, i.agent_name=m.speaker AND i.status='consumed'
@@ -104,11 +106,32 @@ def _unique(items: list[tuple[str, Any]]) -> dict:
     return result
 
 
+def _founder_start(data: dict) -> str:
+    # The only writer before composer attribution was Founder compose.
+    # Later writers always included both composer and task, even for Founder.
+    original = {"subject", "initial_recipients", "forwarded_from_id"}
+    attributed = original | {"composed_by", "composed_from_task_id"}
+    subject = data["subject"]
+    recipients = data["initial_recipients"]
+    require(type(subject) is str and subject.strip() and data["forwarded_from_id"] is None
+            and type(recipients) is list)
+    if data.keys() == original:
+        require(subject.strip() == subject and recipients and all(identifier(name) for name in recipients))
+    else:
+        require(data.keys() in (attributed, attributed | {"composed_from_talk_id"},
+                                attributed | {"composed_from_dream_id"}))
+        require(data["composed_by"] == "founder" and data["composed_from_task_id"] is None
+                and data.get("composed_from_talk_id") is None
+                and data.get("composed_from_dream_id") is None)
+    return subject
+
+
 def _read(db: Database, scope: Rights, cutoff: int | None) -> _Projection:
     deadline = monotonic() + 1
     parent = scope.parent
-    sends: dict[int, str] = {}
+    sends: dict[int, tuple[str, str]] = {}
     audited_subject: str | None = None
+    original_start = False
     rows = []
     size = audit_bytes = 0
     # Reject nested transactions, including same-thread uncommitted state.
@@ -153,13 +176,9 @@ def _read(db: Database, scope: Rights, cutoff: int | None) -> _Projection:
                     data = json.loads(raw, object_pairs_hook=_unique)
                     require(type(data) is dict)
                     if action == "thread_started":
-                        require(audited_subject is None and actor == data.get("composed_by") == "founder"
-                                and type(data["subject"]) is str and data["subject"].strip()
-                                and data["forwarded_from_id"] is None
-                                and data["composed_from_task_id"] is None
-                                and data.get("composed_from_dream_id") is None
-                                and type(data["initial_recipients"]) is list)
-                        audited_subject = data["subject"]
+                        require(audited_subject is None and actor == "founder")
+                        audited_subject = _founder_start(data)
+                        original_start = "composed_by" not in data
                     elif action == "thread_renamed":
                         # Presentation changes leave the message cutoff alone.
                         # Follow every committed transition, even a rename back.
@@ -171,22 +190,33 @@ def _read(db: Database, scope: Rights, cutoff: int | None) -> _Projection:
                         audited_subject = new
                     else:
                         seq = data["seq"]
-                        require(type(seq) is int and seq > 0)
+                        require(type(seq) is int and 0 < seq <= latest)
                         if seq <= cutoff:
-                            require(seq not in sends and data["kind"] == "message")
-                            sends[seq] = actor
+                            require(seq not in sends and data["kind"] in ("message", "decline"))
+                            sends[seq] = actor, data["kind"]
             require(audited_subject is not None and audited_subject.encode() == subject
-                    and sends.get(1) == "founder")
+                    and sends.get(1) == ("founder", "message"))
             with closing(c.execute(_MESSAGES, (ROW + 1, parent, cutoff, SCAN + 1))) as messages:
                 seen = 0
                 for message in messages:
                     seen += 1
-                    seq, name, ordinary, task, special, body, linked, consumed, reply, excluded = message
+                    seq, name, kind, task, special, decline, body, linked, consumed, reply, excluded = message
                     require(seq == seen and monotonic() < deadline)
                     speaker = name.decode()
+                    # Historical declines had a send audit too. Pair before
+                    # filtering so neither kind can vouch for the other.
+                    send = sends.get(seq)
+                    if send is not None:
+                        require(send == (speaker, kind))
                     if seen == 1:
-                        require(ordinary and speaker == "founder" and not task and not special)
-                    if not ordinary or special or speaker.startswith("guest:"):
+                        require(kind == "message" and speaker == "founder"
+                                and not task and not special and not linked)
+                        if original_start:
+                            require(body and body.decode().strip())
+                    if kind == "decline" and (send is not None or decline):
+                        require(send is not None and decline and not task and not linked
+                                and identifier(speaker) and speaker != "founder")
+                    if kind != "message" or special or speaker.startswith("guest:"):
                         continue
                     if task:
                         require(not linked and speaker != "founder")
@@ -199,7 +229,7 @@ def _read(db: Database, scope: Rights, cutoff: int | None) -> _Projection:
                     text = body.decode()
                     if not text.strip():
                         continue
-                    require(sends.get(seq) == speaker and identifier(speaker))
+                    require(send is not None and identifier(speaker))
                     if speaker == "founder":
                         require(not linked)
                     else:

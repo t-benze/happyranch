@@ -200,6 +200,163 @@ async def test_parent_and_children(venue: Any, excluded: int) -> None:
     assert (await parent_run(org, client, parent, 20))["resume_session_id"] == SID
 
 
+@pytest.mark.parametrize("start,decline", [
+    ("original", False), ("talk", True), ("original", True), ("five", False), ("dream", False),
+])
+async def test_upgraded_history(venue: Any, tmp_path: Path, start: str, decline: bool) -> None:
+    import sqlite3
+    from contextlib import closing
+    from types import SimpleNamespace
+
+    from runtime.infrastructure.database import Database
+
+    org, _ = venue
+    path = tmp_path / "historical.db"
+    parent = "THR-001"
+    live = rights(parent)
+    payload = dict(subject="original", initial_recipients=[LEAD], forwarded_from_id=None)
+    if start != "original":
+        payload.update(composed_by="founder", composed_from_task_id=None)
+    if start in ("talk", "dream"):
+        payload[f"composed_from_{start}_id"] = None
+    # Retained columns before the additive composer and task-send migrations.
+    with closing(sqlite3.connect(path)) as conn:
+        conn.executescript("""
+            CREATE TABLE threads(id TEXT PRIMARY KEY, subject TEXT, started_at TEXT, archived_at TEXT,
+                status TEXT, forwarded_from_id TEXT, forwarded_from_kind TEXT, turn_cap INTEGER,
+                turns_used INTEGER, summary TEXT, transcript_path TEXT);
+            CREATE TABLE thread_messages(id INTEGER PRIMARY KEY, thread_id TEXT, seq INTEGER, speaker TEXT,
+                kind TEXT, body_markdown TEXT, addressed_to_json TEXT, decline_reason TEXT,
+                system_payload_json TEXT, created_at TEXT);
+            CREATE TABLE audit_log(id INTEGER PRIMARY KEY, task_id TEXT, agent TEXT, action TEXT,
+                payload TEXT, timestamp TEXT);
+            INSERT INTO threads VALUES('THR-001','original','2026-01-01',NULL,'open',NULL,NULL,500,0,NULL,NULL);
+        """)
+        conn.execute("INSERT INTO audit_log VALUES(NULL,?,'founder','thread_started',?,'2026-01-01')",
+                     (parent, json.dumps(payload)))
+        records = [(1, "founder", "message", "first", None, [LEAD])]
+        if decline:
+            records.extend([(2, LEAD, "decline", None, "private reason", None),
+                            (3, "founder", "message", "third 漢", None, ["@all"])])
+        for seq, actor, kind, text, reason, address in records:
+            conn.execute("INSERT INTO thread_messages VALUES(NULL,?,?,?,?,?,?,?,NULL,'2026-01-01')",
+                         (parent, seq, actor, kind, text, json.dumps(address) if address else None, reason))
+            conn.execute("INSERT INTO audit_log VALUES(NULL,?,?,'thread_message_sent',?,'2026-01-01')",
+                         (parent, actor, json.dumps(dict(seq=seq, kind=kind, addressed_to=address))))
+        conn.commit()
+
+    with closing(Database(path)) as db:
+        db.add_thread_participant(parent, LEAD, added_by="founder")
+        source = SimpleNamespace(db=db, root=org.root, slug=org.slug)
+        expected = [(1, "founder", "first")]
+        if decline:
+            expected.append((3, "founder", "third 漢"))
+        old = SubthreadHistory(source, lambda: live)
+        assert old.cutoff == expected[-1][0]
+        assert db.rename_thread_with_audit(parent, subject="renamed")
+        later = db.append_thread_message(thread_id=parent, speaker="founder",
+                                         kind=ThreadMessageKind.MESSAGE, body_markdown="later")
+        db.insert_audit_log(task_id=parent, agent="founder", action="thread_message_sent",
+                            payload=dict(seq=later, kind="message"))
+        assert read_all(old) == expected
+        envelope = dict(question=QUESTION, discussion="child", lead=LEAD, invitees=["keeper"],
+                        speaker="keeper", phase="opening", remaining=2, replies=[],
+                        history=[dict(seq=i, speaker=s, text=t) for i, s, t in expected], omitted=0)
+        for name in ("first", "retry"):
+            turn = attempt(old, attempt=name)
+            assert turn.render() == json.dumps(envelope, ensure_ascii=False, separators=(",", ":")).encode()
+            assert read_all(turn) == expected
+        assert read_all(SubthreadHistory(source, lambda: live)) == expected + [(later, "founder", "later")]
+        live = replace(live, generation=2)
+        with pytest.raises(Unavailable):
+            attempt(old).render()
+
+
+async def test_history_conflicts(venue: Any) -> None:
+    org, client = venue
+    db = org.db
+    parent = await compose(client)
+    db.append_thread_message(thread_id=parent, speaker=LEAD, kind=ThreadMessageKind.DECLINE,
+                             decline_reason="private reason")
+    db.insert_audit_log(task_id=parent, agent=LEAD, action="thread_message_sent",
+                        payload=dict(seq=2, kind="decline", addressed_to=None))
+    await post(client, f"/{parent}/send", body_markdown="third")
+    start = dict(subject="private", initial_recipients=[LEAD], forwarded_from_id=None)
+    modern = dict(start, composed_by="founder", composed_from_task_id=None)
+
+    def change_start(data: dict) -> None:
+        db.execute("UPDATE audit_log SET payload=? WHERE task_id=? AND action='thread_started'",
+                   (json.dumps(data), parent))
+        db.commit()
+
+    change_start(start)
+    old = SubthreadHistory(org, lambda: rights(parent))
+    ready = attempt(old)
+    ready.render()
+
+    def refused() -> None:
+        with pytest.raises(Unavailable):
+            SubthreadHistory(org, lambda: rights(parent))
+        with pytest.raises(Unavailable):
+            old.page()
+        with pytest.raises(Unavailable):
+            ready.page()
+        with pytest.raises(Unavailable):
+            attempt(old).render()
+        assert not db.in_transaction
+
+    for bad in (dict(start, composed_by="founder"), dict(start, composed_from_task_id=None),
+                dict(start, composed_from_talk_id=None), dict(start, forwarded_from_id="THR-009"),
+                dict(start, initial_recipients=[]), dict(start, initial_recipients=[None]),
+                dict(modern, composed_by=LEAD), dict(modern, composed_from_task_id="TASK-009"),
+                dict(modern, composed_from_talk_id="TALK-001"), dict(modern, composed_from_dream_id="DRM-001"),
+                dict(modern, composed_from_talk_id=None, composed_from_dream_id=None)):
+        change_start(bad)
+        refused()
+    change_start(start)
+    third = "action='thread_message_sent' AND json_extract(payload,'$.seq')=3"
+    original_send = db.execute(f"SELECT payload FROM audit_log WHERE {third}").fetchone()[0]
+    for table, column, where, wrong, original in (
+        ("threads", "composed_by", "1", LEAD, "founder"),
+        ("threads", "composed_from_task_id", "1", "TASK-001", None),
+        ("threads", "forwarded_from_id", "1", "THR-009", None),
+        ("thread_messages", "speaker", "seq=1", LEAD, "founder"),
+        ("thread_messages", "body_markdown", "seq=1", " ", "first"),
+        ("thread_messages", "sent_from_task_id", "seq=1", "TASK-001", None),
+        ("thread_messages", "kind", "seq=2", "message", "decline"),
+        ("thread_messages", "speaker", "seq=2", "other", LEAD),
+        ("thread_messages", "decline_reason", "seq=2", None, "private reason"),
+        ("audit_log", "agent", "action='thread_started'", LEAD, "founder"),
+        ("audit_log", "payload", third, json.dumps(dict(seq=3, kind="decline")), original_send),
+        ("audit_log", "action", "action='thread_started'", "missing", "thread_started"),
+        ("audit_log", "action", "action='thread_message_sent' AND agent='founder'", "missing", "thread_message_sent"),
+        ("audit_log", "action", "action='thread_message_sent' AND agent='worker'", "missing", "thread_message_sent"),
+    ):
+        target = db.execute(f"SELECT rowid FROM {table} WHERE {where} ORDER BY rowid LIMIT 1").fetchone()[0]
+        sql = f"UPDATE {table} SET {column}=? WHERE rowid=?"
+        db.execute(sql, (wrong, target))
+        db.commit()
+        refused()
+        db.execute(sql, (original, target))
+        db.commit()
+    for seq, kind, actor in ((2, "message", LEAD), (2, "decline", "other"), (4, "decline", LEAD),
+                             (3, "decline", LEAD), (2, "system", LEAD)):
+        db.execute("UPDATE audit_log SET agent=?,payload=? WHERE task_id=? AND action='thread_message_sent' "
+                   "AND agent!='founder'", (actor, json.dumps(dict(seq=seq, kind=kind, addressed_to=None)), parent))
+        db.commit()
+        refused()
+    db.execute("UPDATE audit_log SET payload=? WHERE task_id=? AND agent=? AND action='thread_message_sent'",
+               (json.dumps(dict(seq=2, kind="decline", addressed_to=None)), parent, LEAD))
+    db.commit()
+    for actor, action, payload in (("founder", "thread_started", start),
+                                   (LEAD, "thread_message_sent", dict(seq=2, kind="decline", addressed_to=None))):
+        db.insert_audit_log(task_id=parent, agent=actor, action=action, payload=payload)
+        refused()
+        db.execute("DELETE FROM audit_log WHERE id=(SELECT max(id) FROM audit_log WHERE task_id=?)", (parent,))
+        db.commit()
+    assert read_all(old) == [(1, "founder", "first"), (3, "founder", "third")]
+
+
 async def test_retired_addressing(venue: Any) -> None:
     org, client = venue
     parent = await compose(client)
