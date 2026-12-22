@@ -152,15 +152,15 @@ export function createSubtasksFixture(seed, org) {
     release() { mode = 'ok'; heldReplies.splice(0).forEach(f => f()); },
     /** The initiating task's classification ('task') and '/recall' reads in the order they were answered. */
     served: [],
-    handle(req, res, leaf) {
+    handle(req, res, leaf, slug) {
       if (parentDelay && leaf === 'tasks/TASK-21679') {
         const ms = parentDelay;
-        setTimeout(() => { const keep = parentDelay; parentDelay = 0; try { fixture.handle(req, res, leaf); } finally { parentDelay = keep; } }, ms);
+        setTimeout(() => { const keep = parentDelay; parentDelay = 0; try { fixture.handle(req, res, leaf, slug); } finally { parentDelay = keep; } }, ms);
         return true;
       }
       if (recallDelay && leaf === 'tasks/TASK-21679/recall') {
         const ms = recallDelay;
-        setTimeout(() => { const keep = recallDelay; recallDelay = 0; try { fixture.handle(req, res, leaf); } finally { recallDelay = keep; } }, ms);
+        setTimeout(() => { const keep = recallDelay; recallDelay = 0; try { fixture.handle(req, res, leaf, slug); } finally { recallDelay = keep; } }, ms);
         return true;
       }
       const json = (status, body) => { res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' }); res.end(JSON.stringify(body)); };
@@ -173,8 +173,13 @@ export function createSubtasksFixture(seed, org) {
       if (!match) return false;
       const id = decodeURIComponent(match[1]), suffix = match[2], record = tasks.get(id);
       if (!record) return false;
+      if ((suffix === '/sequential-workflows/summaries' && mode === 'denied') ||
+          (suffix.startsWith('/sequential-workflows/runs/') && detailMode === 'denied')) {
+        json(403, { detail: { format: 'workflow-sequential-unavailable@2', org_slug: slug, state: 'unavailable', code: 'authority_denied' } });
+        return true;
+      }
       if (suffix.startsWith('/sequential-workflows/runs/')) {
-        const body = clone(taskResponse(details, org, id, suffix));
+        const body = clone(taskResponse(details, slug, id, suffix));
         if (!body) return false;
         if (detailMode === 'crossed') body.binding.revision = 'f'.repeat(64);
         if (detailMode === 'wrong-hold') body.history.run.hold.visit_id = body.history.visits[0].id;
@@ -185,7 +190,7 @@ export function createSubtasksFixture(seed, org) {
         return true;
       }
       if (suffix === '/sequential-workflows' || suffix === '/sequential-workflows/summaries') {
-        const body = suffix.endsWith('/summaries') ? taskResponse(details, org, id, suffix) : { format: 'workflow-sequential-task-runs@2', org_slug: org, task_id: id, storage: 'readable', runs: runList(id), next_cursor: null };
+        const body = suffix.endsWith('/summaries') ? taskResponse(details, slug, id, suffix) : { format: 'workflow-sequential-task-runs@2', org_slug: org, task_id: id, storage: 'readable', runs: runList(id), next_cursor: null };
         // Only the initiating task's list is driven by the read mode; node/visit lookups stay readable.
         const initiator = !record.parent_task_id;
         if (initiator && body.entries && id === 'TASK-21679') {
@@ -228,7 +233,7 @@ export async function runSubtasksCases(h, { org, fixture: f, selected }) {
   const locale = selected.includes('zh-CN') ? 'zh-CN' : 'en';
   const width = Number(selected.match(/-(\d{3,4})(?=-|$)/)?.[1] ?? 1440) || 1440;
   const L = (key, params) => tr(locale, key, params);
-  const open = async route => openPage(`${base}/orgs/${org}/${route}`, { width, height: 900,
+  const open = async (route, height = 900) => openPage(`${base}/orgs/${org}/${route}`, { width, height,
     init: `${seedLocale(locale)}\nlocalStorage.setItem('happyranch.theme','light');sessionStorage.clear();` });
   const shot = async (page, name) => capture(page, `p8-${name}-${locale}-${width}`, { locale, width, theme: 'light', scope: 'synthetic HTTP / shipping ordinary bundle' });
   const main = `document.querySelector('main')`;
@@ -245,6 +250,81 @@ export async function runSubtasksCases(h, { org, fixture: f, selected }) {
   const countText = `${list}.querySelector('h3 + span')?.textContent`;
   const scrollTop = `(()=>{const sc=document.querySelector('main .overflow-y-auto'),h=${list}.querySelector('h3');sc.scrollTop+=h.getBoundingClientRect().top-sc.getBoundingClientRect().top-12;return true;})()`;
   const step = async (id, what, body) => { beginCase(`${selected}-${id}`, what); await body(); endCase(); };
+
+  if (selected.endsWith('-access')) {
+    await step('access', 'Late replies cannot restore revoked or superseded workflow rows', async () => {
+      f.set();
+      const page = await open('tasks/TASK-21679', width === 390 ? 844 : 900);
+      const state = (id, value) => `${toggle(id)}?.closest('[data-run-state]')?.dataset.runState === '${value}'`;
+      const held = state('RUN-89', 'held');
+      const cancelled = state('RUN-89', 'cancelled');
+      const unavailable = `${list}?.textContent.includes(${quote(L('taskRuns.unavailableTask'))}) && !${toggle('RUN-88')} && !${toggle('RUN-89')}
+        && !${contains('Editor recovery')} && !document.querySelector('a[href*="/workflows/runs/"]')`;
+      const focus = () => evaluate(page, "window.dispatchEvent(new Event('visibilitychange'))");
+      const navigate = path => evaluate(page, `history.pushState({}, '', ${quote(path)}); window.dispatchEvent(new PopStateEvent('popstate'))`);
+      // Hold complete HTTP bytes across abort. A closed socket alone cannot
+      // exercise delivery of an already received, superseded response.
+      check('held before refresh', await waitTrue(page, held, 'held before refresh'), true);
+      await evaluate(page, `(() => {
+        const fetch = window.fetch.bind(window);
+        window.fetch = async (...args) => {
+          const response = await fetch(...args);
+          if (!window.delayRead || !response.url.endsWith(window.delayRead)) return response;
+          window.delayRead = null;
+          const bytes = await response.arrayBuffer();
+          window.oldSignal = args[1].signal;
+          await new Promise(resolve => { window.releaseRead = resolve; });
+          window.delivered = response.status;
+          return new Response(bytes, { status: response.status, headers: response.headers });
+        };
+      })()`);
+      const hold = suffix => evaluate(page, `window.releaseRead = null; window.delivered = 0; window.delayRead = ${quote(suffix)}`);
+      const pending = async () => check('HTTP reply held', await waitTrue(page, '!!window.releaseRead', 'HTTP reply held'), true);
+      const release = async status => {
+        check('previous request aborted', await evaluate(page, 'window.oldSignal.aborted'), true);
+        await evaluate(page, 'window.releaseRead()');
+        await pause(250);
+        check('obsolete reply delivered', await evaluate(page, 'window.delivered'), status);
+      };
+      f.set({ run89: 'cancelled' });
+      await focus();
+      check('same count replaces held with cancelled', await waitTrue(page, cancelled, 'cancel replaces hold'), true);
+      check('cancelled disclosure label replaces held', await evaluate(page,
+        `${toggle('RUN-89')}.textContent.includes(${quote(L('taskRuns.cancelled'))}) && !${toggle('RUN-89')}.textContent.includes(${quote(L('taskRuns.held'))})`), true);
+      await hold('/runs/p8-run-88');
+      await clickSrc(page, toggle('RUN-88'));
+      await pending();
+      f.setDetailRead('denied');
+      await clickSrc(page, toggle('RUN-89'));
+      check('403 removes both rows and links', await waitTrue(page, unavailable, 'access loss'), true);
+      await release(200);
+      check('late sibling does not restore content', await evaluate(page, unavailable), true);
+      await evaluate(page, scrollTop); await shot(page, 'access-refused');
+      f.set();
+      await hold('/summaries');
+      await clickSrc(page, `[...${list}.querySelectorAll('button')].find(b=>b.textContent===${quote(L('taskRuns.retry'))})`);
+      await pending();
+      check('Retry still unavailable while pending', await evaluate(page, unavailable), true);
+      await navigate(`/orgs/${org}/tasks/TASK-21695`);
+      const next = `${state('RUN-90', 'held')} && !${toggle('RUN-89')}`;
+      check('new task verified', await waitTrue(page, next, 'other task'), true);
+      await release(200);
+      check('old task success ignored', await evaluate(page, next), true);
+      await navigate(`/orgs/${org}/tasks/TASK-21679`);
+      check('original rows restored by fresh request', await waitTrue(page, held, 'original rows restored'), true);
+      f.setRead('denied');
+      await hold('/summaries');
+      await focus();
+      await pending();
+      f.set({ run89: 'cancelled' });
+      await navigate('/orgs/workflow-other/tasks/TASK-21679');
+      check('other org with same IDs verified', await waitTrue(page, cancelled, 'other org'), true);
+      await release(403);
+      check('late denial leaves new org intact', await evaluate(page, cancelled), true);
+      await closePage(page);
+    });
+    return;
+  }
 
   if (selected.endsWith('-invalid')) {
     for (const fault of ['finished-progress', 'bad-chip', 'missing-stop']) {

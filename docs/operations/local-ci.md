@@ -7507,9 +7507,12 @@ the history reply and checks all six task links after release.
 `W12-en-1440-crossed` also checks keyboard selection and the intermediate
 Retry states after a crossed history revision. Use `W12-en-1440-invalid`
 for inconsistent progress, chips, missing stops, a wrong nested hold visit
-and an extra selected visit behind an unchanged binding. Substitute
-`zh-CN` and `390` for locale and width. These controlled responses exercise
-the shipping UI only. They cannot establish authenticated latency.
+and an extra selected visit behind an unchanged binding.
+`W12-en-1440-access` changes status at a fixed row count and races a
+current denial with an open sibling. It holds complete replies across
+task and org switches, including a pending Retry and a late denial.
+Substitute `zh-CN` and `390` for locale and width. These controlled
+responses exercise the shipping UI only. They cannot establish authenticated latency.
 
 ### Disposable org-fence helper cleanup
 

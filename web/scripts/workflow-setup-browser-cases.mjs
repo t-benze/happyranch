@@ -139,7 +139,7 @@ export function createWorkflowSetupFixture(seed, baseAgent, org) {
       const match = path.match(/^\/api\/v1\/orgs\/([^/]+)\/(.*)$/);
       if (!match || ![org, OTHER].includes(match[1])) return false;
       const [, slug, leaf] = match;
-      if (subtasks.active && subtasks.handle(req, res, leaf)) return true;
+      if (subtasks.active && subtasks.handle(req, res, leaf, slug)) return true;
       if (history.active && history.handle(req, res, leaf)) return true;
       if (grouping.active && grouping.handle(req, res, leaf)) return true;
       if (leaf === 'jobs' || leaf === 'jobs/') { json(res, 200, {jobs:[], next_cursor:null}); return true; }
