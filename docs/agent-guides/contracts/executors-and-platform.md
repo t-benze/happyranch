@@ -7,6 +7,48 @@
 
 **Optional reasoning effort (THR298 seq15/46).** AgentDef frontmatter owns `reasoning_effort` beside `model`. Unset adds no CLI effort override and no workflow agent-projection key. Built-ins accept case-preserving fullmatch `[A-Za-z][A-Za-z0-9_-]{0,31}` through shared `model_effort_args` validation; historical catalog values are metadata, not a membership gate. UI uses plain text: blank on explicit Save maps to null/default, without trimming or truncation. Explicit wire/direct empty strings refuse; CLI clear retains its existing meaning. Custom adapters still require approved declared-value membership (at most16 lowercase identifiers); legacy/model-only effort controls remain disabled with saved values visible. Token acceptance proves syntax/transport only, not native model/account support. With explicit effort, OpenCode requires nonempty provider/model slash components (additional model path segments allowed), no whitespace/control/NUL, at most one # and a nonempty embedded variant byte-equal to effort; it composes one literal `-m provider/model#effort`. Unset preserves the original model transport. Pi recognizes only its existing finite thinking suffix set; arbitrary safe colon suffixes do not become native thinking syntax. Codex keeps one literal quoted config argv element. CLI changes clear omitted model/effort, unrelated writes preserve them, explicit null clears. Custom adapters retain input-v1 `model:null` unless an ordinary exact-artifact update declares input-v2. Bounded evidence does not verify dynamic manage_agent update/enrollment at runtime (source only), native models/accounts, full task/thread/dream/wake/schedule lifecycles, host/callback or custom contained-wrapper prelaunch. General integration including callback is SKIPPED THR243seq42; former Python units are RETIRED. No ad hoc Product E2E or protected mutation/repetition proof is authorized. See [current contract](../../specs/2026-10-11-agent-reasoning-effort.md) and the four agent guides. `CLAUDE.md` remains the raw symlink to this canonical file.
 
+## Private sub-thread launch specification
+
+`runtime.orchestrator.subthread_launch.build_child_launch` prepares one
+supervised attempt. The owner supplies live OrgPaths, a permanent org/agent
+identity and a newly allocated runtime session ID. The builder checks the
+identity and canonical workspace, loads the active AgentDef and requires
+the registered first-party Codex profile, executor and command adapter.
+It resolves the executable again for every spec. There is no fallback to
+ordinary execution, a settings path or PATH. No caller is enabled here.
+
+The returned `ChildLaunch.spec` is a binary LaunchSpec with three pipes and
+the assigned workspace as cwd. The literal argv for the default mode is
+
+```json
+["<registered absolute executable>", "-c", "sandbox_mode=\"workspace-write\"", "-c", "sandbox_workspace_write.network_access=true", "app-server", "--stdio"]
+```
+
+Only the exact configured mode replaces `workspace-write` in the first
+override. The other recognized modes are `read-only` and `danger-full-access`.
+The network override applies to workspace-write only. This follows the
+[pinned direct server options](https://github.com/openai/codex/blob/def35dcf1e9d26e96d542cbe87d9db15d088cb6b/codex-rs/cli/src/main.rs#L574-L610)
+and [override validation](https://github.com/openai/codex/blob/def35dcf1e9d26e96d542cbe87d9db15d088cb6b/codex-rs/cli/src/config_override_args.rs#L51-L73).
+Keep the exact validated model for `thread/start` and reasoning effort for
+`turn/start` alongside the spec. Unset means inherit and verify the effective
+default. No prompt, parent session, resume selector or scoped input is supplied.
+
+The owner must preserve preparation, skill and repository checks, admission,
+diagnostic custody and final environment refresh. Keep the spec private.
+The normal session environment contains org secrets and launchers overlay
+ambient state. Shared-user files, caches and inherited inputs remain accessible.
+The owner must establish freshness, revalidate authority, assignment,
+generations, actual binary/build, effective configuration and hook policy
+at launch and again before disclosure. Require supervised duplex ownership,
+positive fresh-thread isolation and loaded-thread hook evidence before
+releasing any scoped data. Refuse uncertainty or drift. Constructing a spec
+neither grants authority nor proves provider support.
+
+Run `uv run --frozen python scripts/test_subthread_launch.py` with task
+scratch in `TMPDIR`. It checks selection, binary specs, environment refresh,
+refusals and ordinary controls with inert executables. It starts no provider
+and supplies no process, RPC or model-input evidence.
+
 ## Architecture: Canonical Skill Store + Workspace Symlinks (macOS + Linux)
 
 Skill delivery uses a **canonical skill store** — hash-addressed packages outside executor workspaces — with **workspace symlinks** to exact approved package versions under both `.claude/skills` and `.agents/skills`. The legacy per-session wholesale copy is permanently removed. The executor runs under the same OS identity as the daemon — linked, validated relative skill links live under BOTH `.claude/skills` and `.agents/skills`; every user-facing and executor-facing guidance surface names both roots, never only the provider-selected root. Guidance is operational, not a technical security boundary.
