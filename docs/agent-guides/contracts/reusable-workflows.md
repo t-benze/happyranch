@@ -929,6 +929,15 @@ next pass begins from the start, including arrivals behind the cursor.
 A busy or unavailable store can delay a decision without changing its
 original deadline.
 
+After a failed shutdown, a separate pass rediscovers unconsumed manager
+notices even after the run leaves the unfinished index. Each sweep freezes
+the last pending key or, on classic storage, the last inbox rowid. Pages
+of up to 32 keys identify candidates by the failed run and its final
+cancellation event. The reader closes before the normal manager readiness
+check and queue submission. A lost hint, refusal or duplicate leaves the
+notice available for later delivery. This pass cannot run Stop, change the
+recipient or acknowledge a notice.
+
 For a linked fence the cancellation tail also checks for expiry while proofs
 are missing. At 60,000,000 microseconds or later, the finish writer can record
 **Shutdown unconfirmed**. It compares elapsed time on the same identified boot

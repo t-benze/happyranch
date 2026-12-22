@@ -1840,8 +1840,13 @@ and the existing org runner admission and startup validation gates. Closing
 runner admission prevents new work. Cancellation joins the submitted work
 before dropping its runner registration or closing databases. The loop
 does not use the default executor, queue workers or host seats. It does
-not invoke Stop or authorize native release. The committed manager inbox
-still needs a separate delivery opportunity.
+not invoke Stop or authorize native release.
+
+A second pool of two workers retries queue publication for pending shutdown
+failures. It follows the same attachment lifetime and startup gates. A delayed
+queue receipt cannot occupy an expiry worker. Publication uses the original
+manager readiness and queue checks. Only the manager's admitted decision
+can consume the notice.
 
 **Historical U3e-1a settings veto — superseded by U9 Option A.** The following
 paragraph preserves the original venue limitation and evidence, not a current

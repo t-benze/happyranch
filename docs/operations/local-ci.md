@@ -6765,7 +6765,10 @@ deadline loop without a default executor or queue. On pending and frozen
 classic layouts, interrupt the first terminal transaction after inbox
 insertion and require a later scheduled attempt to commit one failure and
 one notice. An independent reader checks the outcome before the loop joins.
-This synthetic check excludes daemon lifespan and live Stop.
+Restart the loop with a parked source and a bound task queue. Refuse the
+first publication, allow the next two and require one queued source and
+unchanged durable state. This synthetic check excludes daemon lifespan,
+worker admission and live Stop.
 The restart sweep runs after the
 deadline with proof present at the fence. Later closure cases compare the
 last timely tick with equality and one tick late, interrupt notice publication

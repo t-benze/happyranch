@@ -8681,7 +8681,44 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                         assert runner.cancelled() and not f.org._runner_tasks
                         assert len(attempts) == 2, attempts
                         print('PASS L1 L2 scheduled expiry after rollback', manager, attempts[1]-attempts[0], flush=True)
-                asyncio.run(recover_due())
+                with patch.object(f.org.orchestrator, '_queue', None):
+                    asyncio.run(recover_due())
+
+                # A parked manager and a fresh loop with no in-memory expiry hint.
+                # Worker admission and real source retirement belong to guest checks.
+                f.db.update_task(f.source.id, block_kind='delegated')
+                from runtime.orchestrator.workflow_continuation import ready
+                assert ready(f.org.orchestrator, f.db.get_task(f.source.id))
+                assert not s6queue(f)
+                committed = s5snap(f)
+                async def retry_notice():
+                    state = SimpleNamespace(orgs_snapshot=lambda: {'scratch': f.org})
+                    loop = asyncio.get_running_loop()
+                    f.queue.bind_loop(loop)
+                    publish = f.queue.enqueue_if_absent
+                    attempts = []
+                    def refuse_once(slug, key):
+                        attempts.append((slug, key))
+                        return False if len(attempts) == 1 else publish(slug, key)
+                    with patch.object(f.queue, 'enqueue_if_absent', refuse_once):
+                        runner = asyncio.create_task(cancellation_deadlines(state))
+                        try:
+                            limit = time.monotonic()+5
+                            while len(attempts) < 3 and time.monotonic() < limit:
+                                if runner.done():
+                                    runner.result()
+                                    raise AssertionError('L2 notice loop exited')
+                                await asyncio.sleep(.02)
+                        finally:
+                            runner.cancel()
+                            await asyncio.gather(runner, return_exceptions=True)
+                        assert runner.cancelled() and not f.org._runner_tasks
+                        assert len(attempts) >= 3 and set(attempts) == {('scratch', f.source.id)}, (
+                            'M2 missing scheduled notification retry', attempts)
+                        assert s6queue(f) == [f.source.id], 'M2 lost or duplicated queue item'
+                asyncio.run(retry_notice())
+                assert s5snap(f) == committed, 'M2 publication consumed or altered notice'
+                print('PASS L2 M2 scheduled notice retry and queue coalescing', manager, flush=True)
             else:
                 with patch.object(clocks, '_sample', return_value=at(59999999)):
                     drain_source_cancellations(f.org, f.source.id)

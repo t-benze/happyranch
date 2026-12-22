@@ -5,7 +5,7 @@ import asyncio
 import logging
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
-from typing import Any
+from typing import Any, Callable, TypeVar
 
 from runtime.daemon.coding_startup_validation import reason
 from runtime.workflows.sequential_cancellation_tail import settle_cancellation
@@ -73,11 +73,105 @@ def _turn(org: Any, cursor: _Cursor) -> _Cursor:
     return following
 
 
-async def _owned_turn(org: Any, pool: ThreadPoolExecutor, cursor: _Cursor) -> _Cursor:
+_NoticeKey = tuple[str, str] | tuple[int]
+_NoticeCursor = tuple[_NoticeKey, _NoticeKey] | None
+
+
+def _notice_page(org: Any, cursor: _NoticeCursor) -> tuple[list[str], _NoticeCursor]:
+    """Page pending keys, or physical inbox rows on classic storage.
+
+    The event and run discriminate shutdown failures without decoding inbox
+    bodies. This is only a hint. Normal source readiness and admission still
+    own delivery, including when the notice is beyond the current page.
+    """
+    with org.db.coherent_read_view() as conn:
+        budget = _ReadBudget()
+        with _sql_budget(conn, budget):
+            layout = read_sequential_layout(conn)
+            if not layout.sequential or layout.schema_version != 2:
+                return [], None
+            source = ("CASE WHEN typeof(p.initiator_task_id)='text' AND "
+                      "length(CAST(p.initiator_task_id AS BLOB)) BETWEEN 1 AND 128 THEN p.initiator_task_id END")
+            if layout.pending:
+                table = 'workflow_seq_pending'
+                key = '(p.initiator_task_id,p.notification_id)'
+                projection = (f"{source},CASE WHEN typeof(p.notification_id)='text' AND "
+                              "length(CAST(p.notification_id AS BLOB)) BETWEEN 1 AND 128 THEN p.notification_id END")
+                order = 'p.initiator_task_id,p.notification_id'
+                reverse = 'p.initiator_task_id DESC,p.notification_id DESC'
+                first = ('', '')
+                bind = '(?,?)'
+            else:
+                table = 'workflow_seq_inbox'
+                key = projection = order = 'p.rowid'
+                reverse = 'p.rowid DESC'
+                first = (0,)
+                bind = '?'
+            if cursor is None or len(cursor[0]) != len(first):
+                with closing(conn.execute(f'SELECT {projection} FROM {table} p ORDER BY {reverse} LIMIT 1')) as rows:
+                    budget.candidate()
+                    budget.reserve(2048)
+                    row = rows.fetchone()
+                if row is None:
+                    return [], None
+                after, upper = first, tuple(row)
+                _require(None not in upper, 'publication_discovery_invalid')
+            else:
+                after, upper = cursor
+            query = f"""SELECT {projection}, CASE WHEN EXISTS (
+                SELECT 1 FROM workflow_seq_inbox i
+                CROSS JOIN workflow_seq_runs r ON r.id=i.run_id
+                CROSS JOIN workflow_seq_events e ON e.id=i.event_id AND e.run_id=r.id
+                WHERE i.initiator_task_id=p.initiator_task_id AND i.notification_id=p.notification_id
+                AND r.org_slug=? AND r.engine_version=2 AND r.state='finished' AND r.terminal_outcome='failed'
+                AND r.source_task_id=i.initiator_task_id AND r.source_principal=i.initiator_principal
+                AND r.last_event_id=e.id AND e.kind='cancellation_finished'
+                AND NOT EXISTS (SELECT 1 FROM workflow_seq_consumed_notifications c
+                    WHERE c.initiator_task_id=i.initiator_task_id AND c.notification_id=i.notification_id)
+                ) THEN {source} END
+                FROM {table} p WHERE {key}>{bind} AND {key}<={bind} ORDER BY {order} LIMIT ?"""
+            ids = {}
+            with closing(conn.execute(query, (org.slug, *after, *upper, _PAGE))) as rows:
+                count = 0
+                while count < _PAGE:
+                    budget.candidate()
+                    budget.reserve(4096)
+                    row = rows.fetchone()
+                    if row is None:
+                        break
+                    position = tuple(row[:-1])
+                    _require(None not in position and after < position <= upper, 'publication_discovery_invalid')
+                    after = position
+                    count += 1
+                    if row[-1] is not None:
+                        ids[row[-1]] = None
+            return list(ids), (after, upper) if count == _PAGE and after < upper else None
+
+
+def _notice_turn(org: Any, cursor: _NoticeCursor) -> _NoticeCursor:
+    bridge = getattr(org.orchestrator, '_workflow_continuation', None)
+    if bridge is None or getattr(org.orchestrator, '_queue', None) is None:
+        return None
+    ids, following = _notice_page(org, cursor)
+    for task_id in ids:
+        if org._runner_admission_closed:
+            break
+        try:
+            bridge.publish_ready(task_id)
+        except Exception as exc:
+            _LOG.warning('cancellation_notice_deferred reason=%s', type(exc).__name__)
+    return following
+
+
+_Position = TypeVar('_Position')
+
+
+async def _owned_turn(org: Any, pool: ThreadPoolExecutor, cursor: _Position | None,
+                      turn: Callable[[Any, _Position | None], _Position | None]) -> _Position | None:
     with org._runner_lifetime() as admitted:
         if not admitted or reason(org.db):
             return None
-        work = asyncio.get_running_loop().run_in_executor(pool, _turn, org, cursor)
+        work = asyncio.get_running_loop().run_in_executor(pool, turn, org, cursor)
         cancelled = None
         while not work.done():
             try:
@@ -94,11 +188,18 @@ async def _owned_turn(org: Any, pool: ThreadPoolExecutor, cursor: _Cursor) -> _C
 
 
 async def cancellation_deadlines(state: Any) -> None:
-    """At most one page per attachment in flight, independent of Stop and reaper."""
+    """Queue publication must never occupy a deadline worker."""
+    async with asyncio.TaskGroup() as lanes:
+        lanes.create_task(_serve(state, 'deadline', _turn))
+        lanes.create_task(_serve(state, 'notice', _notice_turn))
+
+
+async def _serve(state: Any, name: str, turn: Callable[[Any, _Position | None], _Position | None]) -> None:
+    """At most one page per attachment in flight in this pool."""
     loop = asyncio.get_running_loop()
     running: dict[int, asyncio.Task] = {}
-    turns: dict[int, tuple[float, _Cursor]] = {}
-    with ThreadPoolExecutor(max_workers=_WORKERS, thread_name_prefix='cancel-deadline') as pool:
+    turns: dict[int, tuple[float, _Position | None]] = {}
+    with ThreadPoolExecutor(max_workers=_WORKERS, thread_name_prefix=f'cancel-{name}') as pool:
         try:
             while True:
                 attached = {id(org): org for org in state.orgs_snapshot().values()}
@@ -109,7 +210,7 @@ async def cancellation_deadlines(state: Any) -> None:
                         try:
                             following = task.result()
                         except (Exception, asyncio.CancelledError) as exc:
-                            _LOG.warning('cancellation_deadline_deferred reason=%s', type(exc).__name__)
+                            _LOG.warning('cancellation_%s_deferred reason=%s', name, type(exc).__name__)
                         turns[key] = (loop.time() + (0 if following else .5), following)
                 for key in turns.keys() - attached.keys():
                     del turns[key]
@@ -120,7 +221,7 @@ async def cancellation_deadlines(state: Any) -> None:
                         break
                     due, cursor = turns[key]
                     if key not in running and due <= loop.time():
-                        running[key] = asyncio.create_task(_owned_turn(attached[key], pool, cursor))
+                        running[key] = asyncio.create_task(_owned_turn(attached[key], pool, cursor, turn))
                 await asyncio.sleep(.1)
         finally:
             # Keep org admission until the same futures retire, even when

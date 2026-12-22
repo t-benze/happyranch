@@ -728,6 +728,10 @@ class WorkflowContinuation:
         drain_source_cancellations(self.org, task_id, settlement=settlement)
         if terminal:
             return None
+        return self.publish_ready(task_id, queue=queue)
+
+    def publish_ready(self, task_id: str, *, queue: Any = None) -> bool | None:
+        """Publish a source hint without running terminal-source Stop or draining."""
         from runtime.workflows.sequential_engine import _engine_rows
         from runtime.workflows.sequential_history import _ReadBudget, _sql_budget
         from types import SimpleNamespace
