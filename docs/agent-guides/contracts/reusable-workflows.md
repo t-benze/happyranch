@@ -879,6 +879,11 @@ Missing or uncertain originals keep custody unresolved. This observation
 cannot grant a resource, authorize disposal, reverse failure, wake the
 manager again or consume a run event.
 
+The original step keeps its worktree during cancellation. After a shutdown
+failure, worktree checks replay the selected run and require the linked drain
+receipt. A human business close leaves unresolved native custody in place.
+All independent worktree protections still apply after a verified drain.
+
 The writer samples UTC and elapsed microseconds immediately before its last
 clock write and again on successful COMMIT, before unlocking or dispatch.
 On Linux the elapsed sample uses the boot clock with its boot identity when

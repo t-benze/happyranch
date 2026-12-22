@@ -2491,10 +2491,10 @@ if sys.argv[1:] in ([], ['--assignments']):
         return resolved, fixture.db.get_task(ids.visit_task_id)
 
     @contextmanager
-    def visit_job_fixture(*, document=False):
+    def visit_job_fixture(*, document=False, width=2):
         from threading import Event, Thread
         from runtime.orchestrator.task_pause import _invocation
-        with s5fixture(document=document) as f:
+        with s5fixture(document=document, width=width) as f:
             s5release(f)
             while not f.queue._queue.empty():
                 f.queue._queue.get_nowait()
@@ -2742,7 +2742,50 @@ if sys.argv[1:] in ([], ['--assignments']):
                 teams_path.write_bytes(original_teams)
                 f.org.teams = f.org.orchestrator._teams = f.org.workflow_authority._teams = original_registry
 
-    def visit_job_custody(f, *, retained, release=None):
+    def visit_job_worktree(f):
+        from runtime.daemon import disk_sweeper
+        from runtime.daemon.routes.tasks import cancel_task, CancelBody
+        from runtime.orchestrator.producer_move import native_writer
+        from runtime.orchestrator.run_step import (_reclaim_terminal_task_worktree, _root_worktree_membership,
+            _root_worktree_protection, _RootWorktreeBudget)
+        from scripts.verify_disk_sweeper import Fixture, row
+        workspace = f.root / 'workspaces' / f.agent
+        f.db.insert_audit_log(f.task_id, f.agent, 'session_start', {'workspace': str(workspace)})
+        repo, path = Fixture.registered_worktree(workspace, f.task_id, 'happyranch', Fixture.git)
+        child = _reclaim_terminal_task_worktree(f.org.orchestrator, f.task_id)
+        assert child == ('preserved', 'cancellation_cleanup_pending'), ('C4 child', child)
+        assert f.call(cancel_task('s5-parent', CancelBody(), f.org))['ok']
+        with s5reopen(f) as other:
+            finish, = other.execute("SELECT payload FROM audit_log WHERE task_id='s5-parent' "
+                "AND action='root_worktree_reconciliation_finished'")
+            receipt = json.loads(finish[0])
+            assert len(receipt['outcomes']) == 1, (receipt['reason'], receipt['counts'])
+            outcome, = receipt['outcomes']
+            assert outcome['task_id'] == f.task_id and not outcome['action_started']
+            assert outcome['reason'] == 'cancellation_cleanup_pending', outcome
+        def check(held):
+            budget = _RootWorktreeBudget()
+            orch = f.org.orchestrator
+            root = budget.database(f.db, lambda: f.db.terminal_worktree_task_projection('s5-parent'))
+            members, _, _, complete, reason = _root_worktree_membership(orch, root, budget)
+            assert complete and f.task_id in members, reason
+            _, reasons = _root_worktree_protection(orch, members, budget)
+            with native_writer(f.db, publisher='disk_sweep') as writer:
+                report = disk_sweeper.sweep_org(f.root, time.monotonic()+10, mode='on',
+                    now=time.time()+7200, writer_id=writer.writer_id)
+            candidate = row(report, path)
+            registered = str(path) in Fixture.git(repo, 'worktree', 'list', '--porcelain')
+            assert (path.exists(), registered) == (held, held), ('C4 disposal', candidate, reasons)
+            if held:
+                assert 'cancellation_cleanup_pending' in candidate['reason'], candidate
+                assert reasons.get(f.task_id) == 'cancellation_cleanup_pending', reasons
+            else:
+                assert f.task_id not in reasons and candidate['state'] == 'removed', (candidate, reasons)
+                assert 'task/'+f.task_id in Fixture.git(repo, 'branch', '--list')
+            print('PASS C4 worktree held=', held, flush=True)
+        return check
+
+    def visit_job_custody(f, *, retained, release=None, disposal=False):
         """The scheduled lane must rediscover a failed member without a handoff."""
         from runtime.daemon import cancellation_deadlines as service
         from runtime.platform.session_backend import TerminalReason
@@ -2803,6 +2846,12 @@ if sys.argv[1:] in ([], ['--assignments']):
                         assert not other.execute("SELECT 1 FROM audit_log WHERE task_id=? "
                             "AND action='sequential_cancel_stop_returned'", (f.task_id,)).fetchall()
                     release()
+            worktree = None
+            if disposal:
+                worktree = visit_job_worktree(f)
+                worktree(True)
+                with s5reopen(f) as other:
+                    assert business(other) == frozen, 'C4 changed original failure or notice'
             first = None
             for _ in range(2):
                 f.call(sweep(False))
@@ -2823,6 +2872,10 @@ if sys.argv[1:] in ([], ['--assignments']):
                                 digest=hashlib.sha256(returned[1].encode()).hexdigest())
                         assert first is None or first == rows, 'C2 repeated original drain'
                         first = rows
+            if worktree:
+                worktree(False)
+                with s5reopen(f) as other:
+                    assert business(other) == frozen and receipts(other) == first, 'C4 disposal changed evidence'
         if not retained:
             from runtime.workflows.sequential_refusals import HistoryRefusal
             from runtime.workflows.sequential_run_validation import validate_selected_run_uncommitted
@@ -3102,6 +3155,12 @@ if sys.argv[1:] in ([], ['--assignments']):
             for mode in ('replace', 'lost', 'exhaust'):
                 with visit_job_fixture() as f:
                     visit_job_retries(f, mode)
+            with visit_job_fixture(width=1) as f:
+                visit_job_queue(f)
+                jid = visit_job_submit(f)['id']
+                visit_job_finish(f, jid)
+                f.call(cancel_task(f.task_id, CancelBody(), f.org))
+                visit_job_custody(f, retained=False, disposal=True)
             for stalled in (False, True):
                 with visit_job_fixture() as f:
                     visit_job_queue(f)

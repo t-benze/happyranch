@@ -6816,6 +6816,13 @@ leaves the failure and inbox unchanged. A blocked Stop delays the receipt
 until its return. Full and selected replay must reject a changed proof,
 duplicate receipt or oversized payload. These are private scheduler
 checks without daemon lifespan or a real backend.
+
+The single-run V22 case also uses the disposable Git setup from
+`verify_disk_sweeper.py`. After late native close, the child hook, the
+parent cancellation receipt and a fresh nightly sweep must retain the
+original worktree until scheduled observation records drain. A subsequent
+sweep removes the same clean registration and keeps the task branch.
+
 The V22 synthetic token also exercises a failed initial delivery. Observe
 the committed claim from inside each of six cleanup calls, check all delay
 boundaries and hold the first call through the watchdog. Race two workers

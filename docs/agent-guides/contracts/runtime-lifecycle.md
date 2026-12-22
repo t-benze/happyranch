@@ -2021,6 +2021,8 @@ reader even if the original's narrower ancestry contains only engine-2 rows.
 Old layouts also keep the complete reader; a refused targeted read never falls
 back. Positive observation still covers only that original, and aggregation,
 unknown ownership and root-worktree protections remain independent.
+The [terminal worktree checks](../orchestrator-contracts.md#forward-only-terminal-task-worktrees)
+also require evidence of the original step's cleanup after shutdown failure.
 A state/selection/observation change is not damaged history: only explicitly
 classified SequentialRefusal codes gain containment. A cancelled run's committed
 finish invokes the continuation in original-settlement mode, including other

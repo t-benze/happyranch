@@ -607,3 +607,62 @@ def observe_drain(org: Any, run_id: str) -> None:
             raw = _drain_record(conn, run, visit, proof, budget, chain)
             if raw is not None:
                 _insert(conn, visit, _DRAINED, raw)
+
+
+def retain_worktree(conn: sqlite3.Connection, org_slug: str, task_id: str, deadline: float) -> bool:
+    """Check the original step in the caller's current ownership snapshot.
+
+    Refusal is never clearance. Callers keep every independent protection,
+    including for non-workflow owners and worktrees without cancellation.
+    """
+    from runtime.workflows.sequential_run_validation import validate_selected_run_uncommitted
+
+    _require(conn.in_transaction, _CONFLICT)
+    probe = _ReadBudget(deadline=min(deadline, time.monotonic() + 5))
+    with _sql_budget(conn, probe):
+        probe.reserve(2048)
+        with closing(conn.execute("SELECT 1 FROM main.sqlite_schema WHERE name='workflow_seq_visits'")) as rows:
+            probe.candidate()
+            if rows.fetchone() is None:
+                return False
+        # The native task is a unique visit key. Never walk finished runs.
+        with closing(conn.execute(
+                "SELECT CASE WHEN typeof(v.run_id)='text' AND length(CAST(v.run_id AS BLOB)) "
+                "BETWEEN 1 AND 128 THEN v.run_id END, r.progress='cancelling', "
+                "r.terminal_outcome='failed', v.session_id IS NULL, r.terminal_outcome='cancelled' "
+                "FROM main.workflow_seq_visits v LEFT JOIN main.workflow_seq_runs r ON r.id=v.run_id "
+                "WHERE v.task_id=? AND v.engine_version=2 AND (v.state='cancelled' OR v.selected=1) LIMIT 2",
+                (task_id,))) as rows:
+            probe.candidate()
+            row = rows.fetchone()
+            if row is None:
+                # Missing or changed ownership must not orphan an intent.
+                with closing(conn.execute("SELECT 1 FROM main.audit_log INDEXED BY idx_audit_log_task_id "
+                        "WHERE task_id=? AND action IN (?,?,?) LIMIT 1",
+                        (task_id, _INTENT, _EXPIRY, _DRAINED))) as evidence:
+                    probe.candidate()
+                    return evidence.fetchone() is not None
+            probe.candidate()
+            _require(row[0] and rows.fetchone() is None, _CONFLICT)
+        run_id, cancelling, failed, unbound, cancelled = row
+        if cancelling or not (failed or cancelled):
+            return True
+        # Selected replay checks the fence in both directions and authenticates
+        # any drain against the original proof and retry chain in this snapshot.
+        budget = validate_selected_run_uncommitted(conn, org_slug=org_slug, run_id=run_id, scope='cancel')
+        with _sql_budget(conn, budget):
+            if failed:
+                with closing(conn.execute("SELECT 1 FROM main.audit_log INDEXED BY idx_audit_log_task_id "
+                        "WHERE task_id=? AND action=? LIMIT 1", (task_id, _DRAINED))) as rows:
+                    budget.candidate()
+                    return rows.fetchone() is None
+            # A human business close alone cannot settle native custody.
+            records = _receipts(conn, task_id, budget)
+            if unbound:
+                from runtime.workflows.sequential_cancel_close import ACTION
+                with closing(conn.execute("SELECT 1 FROM main.audit_log INDEXED BY idx_audit_log_task_id "
+                        "WHERE task_id=? AND action=? LIMIT 1", (task_id, ACTION))) as rows:
+                    budget.candidate()
+                    if rows.fetchone() is not None or _INTENT in records:
+                        return True
+            return _TAKEN in records and _RETURNED not in records

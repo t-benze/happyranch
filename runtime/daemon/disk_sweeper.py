@@ -1555,6 +1555,14 @@ class Evidence:
                         raise Retain('task_ended_under_6_hours')
                 elif ended.timestamp() > records['ended_age']:
                     raise Retain('output_task_or_root_under_14_days')
+        if path.parent.name == 'worktrees':
+            from runtime.infrastructure.db._shared import _restore_progress_handler
+            from runtime.workflows.sequential_cancel_clock import retain_worktree
+            try:
+                if retain_worktree(conn, self.org.name, task_id, self.deadline):
+                    raise Retain('cancellation_cleanup_pending')
+            finally:
+                _restore_progress_handler(conn, lambda: int(time.monotonic() >= self.deadline))
         # Actual recorded workspace evidence, not TASK-like basename alone.
         observed = []
         for row in conn.execute("SELECT payload FROM audit_log WHERE task_id=? AND action='session_start'", (task_id,)):
