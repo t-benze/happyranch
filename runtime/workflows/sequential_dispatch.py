@@ -389,9 +389,12 @@ class SequentialDispatcher:
             return False
         try:
             with self._reader() as conn:
-                run, visit, _ = self._entry(conn, task_id)
+                budget = _ReadBudget()
+                run, visit, _ = self._entry(conn, task_id, budget=budget)
                 task = self.org.db.get_task(task_id)
                 if run.get('engine_version', 1) == 2:
+                    from runtime.workflows.sequential_cancel_clock import require_workspace
+                    require_workspace(conn, self.org.slug, visit['principal'], budget)
                     if visit['session_id'] is not None:
                         from runtime.workflows.sequential_jobs import ready
                         return ready(self, conn, run, visit, invocation) is not None

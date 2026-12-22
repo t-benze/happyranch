@@ -349,6 +349,8 @@ def apply_control_uncommitted(conn: sqlite3.Connection, db: object, *, org_slug:
                 and task.block_kind is None and task.blocked_on_job_ids is None and task.revisit_of_task_id is None
                 and task.dispatched_from_thread_id is None and task.zombie_flagged_at is None, 'native_task_not_pristine')
             _require(not _engine_rows(conn, 'tasks', budget, 'id=?', (task.id,)), 'native_identity_conflict')
+            from runtime.workflows.sequential_cancel_clock import require_workspace
+            require_workspace(conn, org_slug, assignment['principal'], budget)
             new_visit = _identity('visit', run['id'], str(run['visit_count'] + 1))
             prior_controls = data['workflow_seq_controls']
             prior_supplement = None

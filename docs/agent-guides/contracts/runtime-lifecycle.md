@@ -2023,6 +2023,17 @@ back. Positive observation still covers only that original, and aggregation,
 unknown ownership and root-worktree protections remain independent.
 The [terminal worktree checks](../orchestrator-contracts.md#forward-only-terminal-task-worktrees)
 also require evidence of the original step's cleanup after shutdown failure.
+
+Engine-2 Start, replacement and queue admission check the destination
+agent's workspace in the same database snapshot as their other checks.
+Queue admission runs again under the launch writer. An indexed native
+task lookup checks for an active fence or a failed cancellation missing
+drain. Indexed audit actions identify original tasks for selected replay,
+including human closes and returned or outstanding Stop attempts.
+A drain row alone cannot authorize reuse. The probe and selected replays
+share the caller's read budget and deadline. An unavailable index,
+unreadable proof or exhausted budget cannot establish release.
+
 A state/selection/observation change is not damaged history: only explicitly
 classified SequentialRefusal codes gain containment. A cancelled run's committed
 finish invokes the continuation in original-settlement mode, including other

@@ -2491,10 +2491,10 @@ if sys.argv[1:] in ([], ['--assignments']):
         return resolved, fixture.db.get_task(ids.visit_task_id)
 
     @contextmanager
-    def visit_job_fixture(*, document=False, width=2):
+    def visit_job_fixture(*, document=False, width=2, recoveries=0):
         from threading import Event, Thread
         from runtime.orchestrator.task_pause import _invocation
-        with s5fixture(document=document, width=width) as f:
+        with s5fixture(document=document, width=width, recoveries=recoveries) as f:
             s5release(f)
             while not f.queue._queue.empty():
                 f.queue._queue.get_nowait()
@@ -2785,7 +2785,89 @@ if sys.argv[1:] in ([], ['--assignments']):
             print('PASS C4 worktree held=', held, flush=True)
         return check
 
-    def visit_job_custody(f, *, retained, release=None, disposal=False):
+    def visit_job_conflicts(f):
+        # An independent source already has a Held member and a queued one.
+        # A third source requests a fresh Start in that same workspace.
+        from runtime.workflows.sequential_engine import SequentialRefusal
+        def source(label, names):
+            task = TaskRecord(id='c4-'+label, assigned_agent=f.source.assigned_agent, team='engineering',
+                task_type='task', status='in_progress', current_session_id='c4-session-'+label,
+                brief='Independent private goal')
+            f.db.insert_task(task)
+            commands = [dict(f.command, operation_key='c4-'+name) for name in names]
+            if 'other' in names:
+                commands[names.index('other')]['role_overrides'] = [
+                    dict(item, principal='s3_alt') if item['role']=='developer' else item
+                    for item in f.command['role_overrides']]
+            decision = s4bytes(dict(action='workflow_start', workflows=commands))
+            result = f.conn.execute("INSERT INTO task_results(task_id,agent,session_id,status,created_at,decision_json) "
+                "VALUES (?,?,?,'completed',?,?)", (task.id, task.assigned_agent, task.current_session_id,
+                task.created_at.isoformat(), decision.decode())).lastrowid
+            f.conn.commit()
+            actor = RetryClaim.from_task(task, result_row_id=result)
+            def batch():
+                captures = prepare_generic_batch(f.org, decision=decision, source=actor)
+                with f.org.workflow_authority.admission_writer(captures[0].authority) as writer:
+                    return admit_batch_uncommitted(writer, f.db, org_slug=f.org.slug, source=actor,
+                        decision=decision, captures=captures, authority=f.org.workflow_authority,
+                        remaining=(f.remaining,) * len(names))
+            return SimpleNamespace(**{**vars(f), 'source': task, 'batch': batch})
+        t = source('retry', ('held', 'queued', 'other'))
+        u = source('start', ('fresh',))
+        t.batch_ids = t.batch()
+        s5release(t)
+        s5hold(t)
+        sid = 'c4-later'
+        s6sid(t, sid)
+        retry = dict(action='workflow_control', workflow=s4command(t, 'retry'))
+        queued = t.batch_ids[1].visit_task_id
+        assert f.db.get_task(queued).assigned_agent == f.agent and f.dispatcher.queue_admission_allowed(queued)
+        other = t.batch_ids[2].visit_task_id
+        assert f.db.get_task(other).assigned_agent == 's3_alt'
+        def check(held):
+            failures = []
+            assert f.dispatcher.queue_admission_allowed(other), 'C4 blocked an unrelated workspace'
+            if f.dispatcher.queue_admission_allowed(queued) == held:
+                failures.append('queue')
+            for label, request in (('start', u.batch), ('retry', lambda: s6callback(t, sid, retry))):
+                before = s5snap(f)
+                try:
+                    result = request()
+                except SequentialRefusal as exc:
+                    assert held and exc.code == 'cancellation_cleanup_pending', exc.code
+                    assert before == s5snap(f), 'C4 losing request retained effects'
+                else:
+                    if held:
+                        failures.append(label)
+                    assert result and before != s5snap(f)
+            assert not failures, ('C4 admitted unresolved workspace', failures)
+            if not held:
+                for manager in (u, t):
+                    row, = f.conn.execute("SELECT v.principal,v.task_id FROM workflow_seq_runs r "
+                        "JOIN workflow_seq_visits v ON v.id=r.active_visit_id WHERE r.source_task_id=? AND v.task_id NOT IN (?,?)",
+                        (manager.source.id, queued, other))
+                    assert row[0] == f.agent and f.db.get_task(row[1]).status == 'pending'
+            print('PASS C4 workspace held=', held, flush=True)
+        def damaged(*, strip):
+            # Queue admission borrows this transaction. No fault is committed.
+            with f.db._lock:
+                assert not f.conn.in_transaction
+                f.conn.execute('BEGIN')
+                try:
+                    if strip:
+                        changed = f.conn.execute("DELETE FROM audit_log WHERE task_id=? "
+                            "AND action GLOB 'sequential_cancel_*'", (f.task_id,))
+                    else:
+                        changed = f.conn.execute("UPDATE audit_log SET payload='{}' WHERE task_id=? "
+                            "AND action='sequential_cancel_drained'", (f.task_id,))
+                    assert changed.rowcount > 0
+                    assert not f.dispatcher.queue_admission_allowed(queued), ('C4 damaged release', strip)
+                    assert f.dispatcher.queue_admission_allowed(other), 'C4 unrelated workspace inherited damage'
+                finally:
+                    f.conn.rollback()
+        return check, damaged
+
+    def visit_job_custody(f, *, retained, release=None, disposal=False, conflict=None):
         """The scheduled lane must rediscover a failed member without a handoff."""
         from runtime.daemon import cancellation_deadlines as service
         from runtime.platform.session_backend import TerminalReason
@@ -2836,7 +2918,11 @@ if sys.argv[1:] in ([], ['--assignments']):
             f.call(sweep(True))
             with s5reopen(f) as other:
                 frozen = business(other)
-                assert not receipts(other) and len(frozen[3]) == 1
+                assert not receipts(other) and len(frozen[3]) == (2 if conflict else 1)
+                assert other.execute('SELECT count(*) FROM workflow_seq_inbox WHERE run_id=?',
+                    (f.ids.run_id,)).fetchone()[0] == 1
+            if conflict:
+                conflict(True)
             if not retained:
                 visit_job_close(f, terminal_reason=TerminalReason.CANCELLED)
                 if release is not None:
@@ -2852,6 +2938,8 @@ if sys.argv[1:] in ([], ['--assignments']):
                 worktree(True)
                 with s5reopen(f) as other:
                     assert business(other) == frozen, 'C4 changed original failure or notice'
+            if conflict:
+                conflict(True)
             first = None
             for _ in range(2):
                 f.call(sweep(False))
@@ -2900,6 +2988,8 @@ if sys.argv[1:] in ([], ['--assignments']):
                             assert exc.code == 'cancellation_clock_conflict', exc.code
                         else:
                             raise AssertionError(('C2 accepted damaged drain', damage))
+        if conflict:
+            conflict(False)
         print('PASS C2 C3 scheduled finished-run observation retained=', retained, flush=True)
 
     def visit_job_retained_cancel(automatic):
@@ -10601,6 +10691,18 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                     raise AssertionError(case + ': membership drift accepted')
                 assert s5snap(f) == broken, case + ': refused drift wrote rows'
         elif case == 'cancel_vs_retry':
+            from runtime.daemon.routes.tasks import cancel_task, CancelBody
+            with visit_job_fixture(width=1, recoveries=1) as f:
+                check, damaged = visit_job_conflicts(f)
+                visit_job_queue(f)
+                jid = visit_job_submit(f)['id']
+                visit_job_finish(f, jid)
+                f.call(cancel_task(f.task_id, CancelBody(), f.org))
+                check(True)
+                damaged(strip=True)
+                visit_job_custody(f, retained=False, conflict=check)
+                damaged(strip=True)
+                damaged(strip=False)
             for cancel_first in (True, False):
                 with s6fixture(recoveries=1) as f:
                     sid = 's6b-control-race'

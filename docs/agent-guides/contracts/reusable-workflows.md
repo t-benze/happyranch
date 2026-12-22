@@ -884,6 +884,17 @@ failure, worktree checks replay the selected run and require the linked drain
 receipt. A human business close leaves unresolved native custody in place.
 All independent worktree protections still apply after a verified drain.
 
+Engine-2 visits for the same permanent agent share one org workspace.
+During cancellation and unresolved shutdown failure, a fresh Start that
+assigns its entry there or a control that allocates a replacement there
+refuses with `cancellation_cleanup_pending`. The writer rolls back the
+request, including other members of a fresh batch. Exact committed
+replay keeps its existing checks. A queued visit must also pass the
+workspace check at launch. A different agent's workspace remains eligible
+under its own checks. After verified drain, a fresh explicit request must
+still meet the normal authority, session, history and capacity requirements.
+Cleanup never resubmits a refused request.
+
 The writer samples UTC and elapsed microseconds immediately before its last
 clock write and again on successful COMMIT, before unlocking or dispatch.
 On Linux the elapsed sample uses the boot clock with its boot identity when

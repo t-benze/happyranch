@@ -609,16 +609,63 @@ def observe_drain(org: Any, run_id: str) -> None:
                 _insert(conn, visit, _DRAINED, raw)
 
 
+def require_workspace(conn: sqlite3.Connection, org_slug: str, principal: str, budget: _ReadBudget) -> None:
+    """Check the workspace shared by this org's visits for one permanent principal."""
+    from runtime.workflows.sequential_cancel_close import ACTION
+    from runtime.workflows.sequential_engine import SequentialRefusal
+
+    _require(conn.in_transaction, _CONFLICT)
+    # Cross-check the other direction too. A pre-clock fence or a failed
+    # cancellation stripped of its audit rows must still exclude this owner.
+    # Use the workspace's covering task index and the unique visit task key.
+    with _sql_budget(conn, budget), closing(conn.execute(
+            "SELECT 1 FROM main.tasks t INDEXED BY idx_cleanup_tasks_agent_created_id "
+            "CROSS JOIN main.workflow_seq_visits v ON v.task_id=t.id "
+            "CROSS JOIN main.workflow_seq_runs r ON r.id=v.run_id "
+            "WHERE t.assigned_agent=? AND v.engine_version=2 AND ((v.selected=1 AND r.progress='cancelling') "
+            "OR (v.state='cancelled' AND r.terminal_outcome='failed' AND NOT EXISTS "
+            "(SELECT 1 FROM main.audit_log INDEXED BY idx_audit_log_task_id "
+            "WHERE task_id=t.id AND action=?))) LIMIT 1", (principal, _DRAINED))) as active:
+        budget.reserve(1024)
+        budget.candidate()
+        if active.fetchone() is not None:
+            raise SequentialRefusal('cancellation_cleanup_pending')
+    # Look up cancellation actions, not the entire population of finished
+    # runs. The human close has a different actor, so also check the owner.
+    tasks = {}
+    with _sql_budget(conn, budget), closing(conn.execute(
+            "SELECT CASE WHEN typeof(a.task_id)='text' AND length(CAST(a.task_id AS BLOB)) "
+            "BETWEEN 1 AND 128 THEN a.task_id END FROM main.audit_log a INDEXED BY idx_audit_log_action "
+            "LEFT JOIN main.workflow_seq_visits v ON v.task_id=a.task_id "
+            "WHERE a.action IN (?,?,?,?,?,?) AND (a.agent=? OR v.principal=?)",
+            (_INTENT, _CLOCK, _TAKEN, _EXPIRY, _DRAINED, ACTION, principal, principal))) as rows:
+        while True:
+            budget.reserve(1024)
+            row = rows.fetchone()
+            if row is None:
+                break
+            budget.candidate()
+            _require(row[0] is not None, _CONFLICT)
+            tasks[row[0]] = None
+    for task_id in tasks:
+        if _retained(conn, org_slug, task_id, budget):
+            raise SequentialRefusal('cancellation_cleanup_pending')
+
+
 def retain_worktree(conn: sqlite3.Connection, org_slug: str, task_id: str, deadline: float) -> bool:
     """Check the original step in the caller's current ownership snapshot.
 
     Refusal is never clearance. Callers keep every independent protection,
     including for non-workflow owners and worktrees without cancellation.
     """
-    from runtime.workflows.sequential_run_validation import validate_selected_run_uncommitted
+    probe = _ReadBudget(deadline=min(deadline, time.monotonic() + 5))
+    return _retained(conn, org_slug, task_id, probe)
+
+
+def _retained(conn: sqlite3.Connection, org_slug: str, task_id: str, probe: _ReadBudget) -> bool:
+    from runtime.workflows.sequential_run_validation import _validate_lifecycle
 
     _require(conn.in_transaction, _CONFLICT)
-    probe = _ReadBudget(deadline=min(deadline, time.monotonic() + 5))
     with _sql_budget(conn, probe):
         probe.reserve(2048)
         with closing(conn.execute("SELECT 1 FROM main.sqlite_schema WHERE name='workflow_seq_visits'")) as rows:
@@ -649,7 +696,8 @@ def retain_worktree(conn: sqlite3.Connection, org_slug: str, task_id: str, deadl
             return True
         # Selected replay checks the fence in both directions and authenticates
         # any drain against the original proof and retry chain in this snapshot.
-        budget = validate_selected_run_uncommitted(conn, org_slug=org_slug, run_id=run_id, scope='cancel')
+        budget = _validate_lifecycle(conn, org_slug=org_slug, run_id=run_id, scope='cancel',
+            evidence_ids=(), visit_id=None, event_id=None, budget=probe)
         with _sql_budget(conn, budget):
             if failed:
                 with closing(conn.execute("SELECT 1 FROM main.audit_log INDEXED BY idx_audit_log_task_id "

@@ -470,7 +470,8 @@ def _accepted(conn: sqlite3.Connection, metadata: dict, run: dict, visit: dict,
 
 
 def _validate_lifecycle(conn: sqlite3.Connection, *, org_slug: str, run_id: str, scope: str,
-                        evidence_ids: tuple[str, ...], visit_id: str | None, event_id: str | None) -> _ReadBudget:
+                        evidence_ids: tuple[str, ...], visit_id: str | None, event_id: str | None,
+                        budget: _ReadBudget | None = None) -> _ReadBudget:
     _require(scope in ('session', 'accept', 'transition', 'return', 'cancel', 'evidence'),
              'validation_scope_unavailable')
     _require(type(org_slug) is str and bool(org_slug) and type(run_id) is str and bool(run_id), 'identity_invalid')
@@ -482,7 +483,8 @@ def _validate_lifecycle(conn: sqlite3.Connection, *, org_slug: str, run_id: str,
         from runtime.workflows.sequential_engine import SequentialRefusal
         if len(evidence_ids) > 2:
             raise SequentialRefusal('sequential_evidence_limit_exceeded')
-    budget = _ReadBudget()
+    if budget is None:
+        budget = _ReadBudget()
     with _sql_budget(conn, budget), _schema_snapshot(conn):
         metadata = _selected_layout(conn, budget)
         runs = _read_selected(conn, metadata, 'workflow_seq_runs', budget, 'id=?', (run_id,))

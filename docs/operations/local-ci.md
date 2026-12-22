@@ -6677,6 +6677,14 @@ fixtures; no mock inventory or production test seam is added. Prior group-1–7R
 keepers and exact clean-head local CI/OpenAPI remain required maker evidence.
 The final serial-head [goal-end pass](#goal-end-workflow-schema-pass) remains a separate root-owned gate.
 
+The private `--s6b=cancel_vs_retry` case also uses the visit-job fixture
+to test workspace exclusion. Independent sources exercise the Start
+batch writer, a later-session retry callback and queue admission before
+expiry, after shutdown failure, after late close and after observed
+drain. It checks rollback, an unrelated agent, missing audits and a
+damaged drain. This case uses synthetic native evidence and no provider.
+It does not exercise public Start, daemon restart or owned execution.
+
 PR1 targeted-cancel baseline extends that same S6b venue with
 `--s6b=selection_visit`, `selection_carrier`, `selection_source`,
 `selection_parent`, `selection_retry`, `selection_batches`,
