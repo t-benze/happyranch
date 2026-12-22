@@ -601,3 +601,39 @@ with module `FairPublication` and distinct task-scratch metadirs:
 Logs: dev_agent/output/TASK-20796/tlc-fair.log, tlc-unfair.log and tlc-stale.log.
 The jar SHA256 is the pinned936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88.
 These model runs are review evidence, never a new CI gate.
+
+## Task preparation and retained refresh (THR-444)
+
+`TaskPreparation.tla` models the proposed split at
+`Orchestrator._run_agent_impl`. Each initial or resumed invocation starts at
+`materialize`. `Retain` represents completed skill validation and the two
+`_repo_retain_materialization` receipts. Tasks proceed to attachments and
+scratch, then executor admission. A retained runner models one successful
+repository acquisition in `refresh_workspace_repos` or its async counterpart.
+`Join`, `Close` and `Unlock` represent worker return, outer and obligation
+closure, and one descriptor release attempt in `_repo_refresh_complete`.
+Runner-specific preparation outside this sequence is abstracted. Rolling
+back the split routes **new** task invocations through that same batch before
+attachments. No in-flight owner changes kind or reconstructs missing evidence.
+
+`Signal` fences fresh work without blocking an existing join or drain.
+`Reap` requires positive process exit. One task retry may reuse the retained
+effects after reaping. `Release` represents final reservation release after
+clean refusal or drain. A crash before or after a receipt, an uncertain exit
+or a failed unlock can leave an absorbing unknown. The sibling independently
+performs one explicit fetch. No scheduler ordering or shared Git lock is
+assumed between fetch and task admission.
+
+Run the pinned command above with `-metadir "$TASK_TMP/states-prep3" -config
+task-preparation.cfg TaskPreparation` using a fresh directory. TLC 2.19 on
+Java 21 checked 1,958 generated states, 894 distinct, depth 17, exit 0.
+`NoPhantom`, `Ordered`, `Prepared` and `SingleRelease` passed, as did
+`NoLateLaunch`, `UnknownSticks` and `Progress`. The witness output includes
+retry after Resume during a fetch, cancellation after scratch, joined closure
+with a hold in force, and lost proof with a live process. Weak fairness for
+enabled progress and the fetch assumes eventual Resume or cancellation,
+finite retry and eventual drain or explicit loss of proof. Progress means
+a settled or visibly unknown owner and finished sibling. It cannot guarantee
+success or clear uncertainty. The model abstracts SQLite, multiple leases,
+jobs, provider I/O and descendant containment. It does not certify terminal
+worktree deletion, source selection or concrete runtime behavior.
