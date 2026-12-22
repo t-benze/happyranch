@@ -534,11 +534,33 @@ def job_drain_ready(conn: sqlite3.Connection, run: dict, visit: dict, budget: _R
 
 
 def capture_jobs(org: Any, conn: sqlite3.Connection, tasks: dict, journals: dict,
-                 budget: _ReadBudget) -> tuple[dict, bool]:
-    from runtime.daemon.jobs_runner import _RUNNER_TASKS, _validate_registration
+                 budget: _ReadBudget, *, cancelling: bool = False) -> tuple[dict, bool]:
+    from runtime.daemon.jobs_runner import _REGISTRATION_LOCK, _RUNNER_TASKS, _validate_registration
     from runtime.daemon.routes.jobs import _authenticated_pending_submission
     captured, unknown = {}, False
     for task_id in tasks:
+        # A terminal writer can have removed the journal while the registered
+        # runner is still publishing its result. Capture it for observation
+        # only, without loading the output of every historical job.
+        if cancelling:
+            agent = tasks[task_id]['assigned_agent']
+            with closing(conn.execute(
+                    "SELECT CASE WHEN typeof(id)='text' AND length(CAST(id AS BLOB)) BETWEEN 1 AND 512 THEN id END, "
+                    "agent_name=? FROM jobs INDEXED BY jobs_task_id_idx WHERE task_id=? "
+                    "AND status IN ('completed','failed','rejected') ORDER BY rowid",
+                    (agent, task_id))) as rows:
+                for jid, same_agent in rows:
+                    budget.reserve(2048)
+                    _require(jid is not None and same_agent == 1, 'job_wait_native_conflict')
+                    with _REGISTRATION_LOCK:
+                        original = _RUNNER_TASKS.get((org.db, jid))
+                    if original is None:
+                        continue
+                    valid = (original.db is org.db and original.org_slug == org.slug
+                        and (original.job_id, original.task_id, original.agent_id) == (jid, task_id, agent))
+                    captured[jid] = dict(record=None, entry=None, registration=original, valid=valid,
+                        task_id=task_id, agent=agent)
+                    unknown |= not valid
         cursor = ''
         while True:
             rows = conn.execute('SELECT id FROM jobs WHERE task_id=? AND status IN (\'pending\',\'running\') '
@@ -563,30 +585,32 @@ def capture_jobs(org: Any, conn: sqlite3.Connection, tasks: dict, journals: dict
                 else:
                     valid = False
                 captured[jid] = dict(record=record, entry=entries[0] if len(entries) == 1 else None,
-                    registration=original, valid=valid)
+                    registration=original, valid=valid, task_id=task_id, agent=record.agent_name)
                 unknown |= not valid
     for entry in journals.values():
         if entry['owner'] == 'job' and entry['task_id'] in tasks:
             jid = entry['owner_identity'].get('job_id')
-            if jid not in captured:
+            if jid not in captured or captured[jid]['record'] is None:
                 # A terminal row never retires an unknown/finalizing journal.
                 unknown = True
     return captured, unknown
 
 
 def jobs_drained(org: Any, jobs: dict) -> bool:
-    from runtime.daemon.jobs_runner import _RUNNER_TASKS
+    from runtime.daemon.jobs_runner import _REGISTRATION_LOCK, _RETAINED_SETTLEMENTS, _RUNNER_TASKS
     with org.db._lock:
         for jid, saved in jobs.items():
-            record = org.db.get_job(jid)
+            with _REGISTRATION_LOCK:
+                if (org.db, jid) in _RUNNER_TASKS or (org.db, jid) in _RETAINED_SETTLEMENTS:
+                    return False
+            record = org.db.execute("SELECT status IN ('completed','failed','rejected'), task_id=?, agent_name=? "
+                "FROM jobs WHERE id=?", (saved['task_id'], saved['agent'], jid)).fetchone()
             original = saved['registration']
-            if (not saved['valid'] or record is None or record.status.value not in TERMINAL
-                    or record.task_id != saved['record'].task_id or record.agent_name != saved['record'].agent_name
-                    or (org.db, jid) in _RUNNER_TASKS
+            if (not saved['valid'] or record is None or tuple(record) != (1, 1, 1)
                     or original is not None and not original.released):
                 return False
             store = org.db._task_pause_store
-            control = store.row_uncommitted(store.root_uncommitted(record.task_id)['id'])
+            control = store.row_uncommitted(store.root_uncommitted(saved['task_id'])['id'])
             if control and any(entry['owner'] == 'job' and entry['owner_identity'].get('job_id') == jid
                     for entry in control['journal']['entries']):
                 return False
@@ -607,7 +631,7 @@ def start_job_drain(owner: Any) -> None:
         from runtime.infrastructure.async_work import joined_thread
         try:
             for jid, saved in owner.jobs.items():
-                if not saved['valid']:
+                if not saved['valid'] or saved['record'] is None:
                     continue
                 record = org.db.get_job(jid)
                 if record is None or record.status.value in TERMINAL:
@@ -630,7 +654,7 @@ def start_job_drain(owner: Any) -> None:
                 if current is not None and current.status.value == 'pending':
                     await joined_thread(cancel_pending_visit_job, org, saved)
             await joined_thread(owner._drain)
-            for task_id in {item['record'].task_id for item in owner.jobs.values()}:
+            for task_id in {item['task_id'] for item in owner.jobs.values()}:
                 await joined_thread(cancel_recheck, org, task_id)
         except Exception:
             # The owner keeps the original unresolved jobs and root protection.

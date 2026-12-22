@@ -486,7 +486,7 @@ def _reject_pending_visit_job(org, original: JobRecord, *, reason: str, reviewer
         if (len(entries) != 1 or (org.db, record.id) in _RUNNER_TASKS
                 or not _authenticated_pending_submission(org, record, entries[0])):
             return False
-        changed = org.db._conn.execute("UPDATE jobs SET status='rejected',reviewed_by=?,reject_reason=?,reviewed_at=? "
+        changed = org.db.execute("UPDATE jobs SET status='rejected',reviewed_by=?,reject_reason=?,reviewed_at=? "
             "WHERE id=? AND status='pending' AND started_at IS NULL AND stdout_path IS NULL AND stderr_path IS NULL",
             (reviewer, reason, _now_iso(), record.id))
         if changed.rowcount != 1:

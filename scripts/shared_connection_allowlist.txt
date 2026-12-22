@@ -27,7 +27,6 @@ runtime/daemon/routes/custom_skills.py:set_maintainer 088223d5dd179da8 a28fe7661
 runtime/daemon/routes/jobs.py:_authenticated_pending_submission adc906dca009c222
 runtime/daemon/routes/jobs.py:_job_terminal_writer 98a72ee8b569935e f7469f5012809488 7e481194b918447b fe76573f93e90be4
 runtime/daemon/routes/jobs.py:_prepare_job_run aaa5d55c990d5496
-runtime/daemon/routes/jobs.py:_reject_pending_visit_job bd75a54a353272f9
 runtime/daemon/routes/task_attributes.py:_task_row ff6f07af1ac6538d
 runtime/daemon/routes/tasks.py:_preparation_owned_transaction 5beb91dc0023aff7 1ad846ddfec08ab7 f07a271943d97ab1 c5bc6608e0af76d0
 runtime/daemon/routes/tasks.py:_reconciliation_boundary 423e31c1342d3fff 7fd55fc323844f9f

@@ -6773,6 +6773,11 @@ An expired member must retain incomplete teardown through owner settlement.
 With the wait already closed, pending rejection or a controlled running
 job can supply the last proof. The test delays rechecks until after expiry
 and checks the job and confirmation on a second connection at first unlock.
+The reverse order holds the original runner in terminal publication across
+cancellation. Its completed row alone cannot confirm shutdown. Retirement
+must supply the last proof without a signal at each deadline boundary.
+A refusal after capture must detach the cancellation owner, preserve the
+original registration and roll back the task and workflow changes.
 Interrupting the confirmation transaction must preserve the committed job
 and require a new observation at the actual readback time.
 Before closure the same readers must reject removal of the 33rd job or

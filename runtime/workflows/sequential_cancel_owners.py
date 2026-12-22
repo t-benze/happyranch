@@ -49,7 +49,7 @@ def capture_member_cancel(org: Any, conn: sqlite3.Connection, run_id: str, captu
                     pending |= invocation.task.id == key
                 for job in owners.jobs.values():
                     budget.step()
-                    pending |= job['record'].task_id == key
+                    pending |= job['task_id'] == key
                 return controls, pending
             raise SequentialRefusal('sequential_cancellation_reconciliation_required')
 
@@ -140,7 +140,7 @@ class CancelOwners:
                     originals[identity] = (kinds[invocation.task.id], invocation)
         from runtime.workflows.sequential_jobs import capture_jobs
         visit_tasks = {key: task for key, task in tasks.items() if kinds[key] == 'seq_visit'}
-        jobs, jobs_unknown = capture_jobs(org, conn, visit_tasks, journals, budget)
+        jobs, jobs_unknown = capture_jobs(org, conn, visit_tasks, journals, budget, cancelling=True)
         unknown = jobs_unknown or any(identity not in originals for identity, entry in journals.items()
             if entry['owner'] != 'job' or entry['task_id'] not in visit_tasks)
         bound_tasks = {inv.task.id for _, inv in originals.values()}
@@ -227,10 +227,13 @@ class CancelOwners:
         """Publish only to the captured originals; rollback removes this handoff."""
         self.transitions = transitions
         captures.callback(self._rollback)
+        from runtime.daemon.jobs_runner import _REGISTRATION_LOCK, _RUNNER_TASKS
         for saved in self.jobs.values():
             original = saved['registration']
-            if saved['valid'] and original is not None and original.cancel_owner is None:
-                original.cancel_owner = self
+            if saved['valid'] and original is not None:
+                with _REGISTRATION_LOCK:
+                    if _RUNNER_TASKS.get(original.key) is original and original.cancel_owner is None:
+                        original.cancel_owner = self
         for _, invocation in self.originals.values():
             owners = getattr(invocation, '_sequential_cancel_owners', ())
             _check(len(owners) < 16)
@@ -238,10 +241,18 @@ class CancelOwners:
 
     def _rollback(self) -> None:
         if not self.committed:
+            from runtime.daemon.jobs_runner import _REGISTRATION_LOCK, _RUNNER_TASKS
             for saved in self.jobs.values():
                 original = saved['registration']
-                if saved['valid'] and original is not None and original.cancel_owner is self:
-                    original.cancel_owner = None
+                if not saved['valid'] or original is None:
+                    continue
+                with _REGISTRATION_LOCK:
+                    if original.cancel_owner is self:
+                        original.cancel_owner = None
+                        # The completion callback may already have handed off
+                        # retirement to this now rolled-back cancellation.
+                        if original.released and original.task.done() and _RUNNER_TASKS.get(original.key) is original:
+                            del _RUNNER_TASKS[original.key]
             for _, invocation in self.originals.values():
                 invocation._sequential_cancel_owners = tuple(owner for owner in
                     getattr(invocation, '_sequential_cancel_owners', ()) if owner is not self)

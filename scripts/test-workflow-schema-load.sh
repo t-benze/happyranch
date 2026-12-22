@@ -8160,7 +8160,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                         raise AssertionError('T2 accepted substituted attempt')
             print('PASS T2 native failure before D, no outer, matching original attempt', manager, lost, flush=True)
 
-    def s6bjob_commit(running, offset, *, lost=False):
+    def s6bjob_commit(running, offset, *, lost=False, finalizing=False):
         from threading import Event
         from runtime.daemon import jobs_runner
         from runtime.daemon.routes import jobs as route
@@ -8184,6 +8184,38 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 stack.enter_context(patch.object(route, '_reject_pending_visit_job', gate))
             visit_job_report(f, [jid])
             visit_job_close(f)
+            if finalizing:
+                # Hold the original runner after the terminal writer releases
+                # process custody, before the registration can disappear.
+                published, resume = Event(), asyncio.Event()
+                publish = f.org.event_bus.publish
+                async def terminal(topic, event):
+                    if topic == route.job_topic(jid) and event['kind'] == 'terminal':
+                        published.set()
+                        await resume.wait()
+                    return await publish(topic, event)
+                stack.enter_context(patch.object(f.org.event_bus, 'publish', terminal))
+                stack.callback(f.loop.call_soon_threadsafe, resume.set)
+                f.loop.call_soon_threadsafe(saved['finish'].set)
+                assert published.wait(5)
+                assert saved['registration'].released and not saved['registration'].task.done()
+                if offset == -1:
+                    from fastapi import HTTPException
+                    before, attached = s5snap(f), []
+                    attach = CancelOwners.attach
+                    def interrupted(owner, *args, **kwargs):
+                        attach(owner, *args, **kwargs)
+                        attached.append(saved['registration'].cancel_owner is owner)
+                        raise sqlite3.OperationalError('refuse after capturing terminal job')
+                    with patch.object(CancelOwners, 'attach', interrupted):
+                        try:
+                            f.call(cancel_task(f.task_id, CancelBody(), f.org))
+                        except HTTPException as exc:
+                            assert exc.status_code == 409 and exc.detail['code'] == 'sequential_cancellation_reconciliation_required'
+                        else:
+                            raise AssertionError('A6 interrupted job handoff accepted')
+                    assert attached == [True] and saved['registration'].cancel_owner is None
+                    assert s5snap(f) == before and jobs_runner._RUNNER_TASKS[key] is saved['registration']
             owners = []
             capture = CancelOwners.capture.__func__
             def observed(cls, *args, **kwargs):
@@ -8193,13 +8225,22 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
             start = time.time_ns() // 1000
             with patch.object(CancelOwners, 'capture', classmethod(observed)):
                 f.call(cancel_task(f.task_id, CancelBody(), f.org))
-            assert entered.wait(3)
+            if finalizing:
+                assert jobs_runner._RUNNER_TASKS[key] is saved['registration']
+                with s5reopen(f) as other:
+                    assert other.execute('SELECT status FROM jobs WHERE id=?', (jid,)).fetchone()[0] == 'completed'
+                    assert other.execute('SELECT terminal_outcome FROM workflow_seq_runs WHERE id=?',
+                        (f.ids.run_id,)).fetchone()[0] is None
+                    assert not other.execute("SELECT 1 FROM audit_log WHERE task_id=? AND "
+                        "action='sequential_cancel_confirmed'", (f.task_id,)).fetchall()
+            else:
+                assert entered.wait(3)
             anchor = json.loads(s6bclock(f, f.ids, start)[1])['upper']
             def at(delta):
                 return dict(anchor, elapsed_us=anchor['elapsed_us']+delta, utc_us=anchor['utc_us']+delta)
             tick = 60000000 + offset
             confirmed = "SELECT payload FROM audit_log WHERE task_id=? AND action='sequential_cancel_confirmed'"
-            status = 'failed' if running else 'rejected'
+            status = 'completed' if finalizing else 'failed' if running else 'rejected'
             unlocks = []
             release = f.db._lock.release
             def unlock():
@@ -8229,7 +8270,13 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
             recheck = jobs.cancel_recheck
             with patch.object(jobs, 'cancel_recheck', return_value=None), patch.object(f.db._lock, 'release', unlock), \
                     patch.object(clocks, '_sample', side_effect=lambda boot: at(tick)):
-                if running:
+                if finalizing:
+                    async def finish_runner():
+                        resume.set()
+                        await asyncio.shield(saved['registration'].task)
+                    f.call(finish_runner())
+                    assert not saved['signals']
+                elif running:
                     f.loop.call_soon_threadsafe(saved['finish'].set)
                 else:
                     proceed.set()
@@ -8250,7 +8297,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 assert len(unlocks) == 1 and [tuple(row) for row in unlocks[0]] == [tuple(row) for row in rows]
                 assert [json.loads(row[0])['observed'] for row in rows] == ([at(59999999)] if timely else [])
                 assert f.ids.run_id in read_sequential_history(other, expected_org_slug='scratch').run_ids
-            print('PASS T1 final job before delayed recheck', running, offset, lost, flush=True)
+            print('PASS T1 final job before delayed recheck', running, offset, lost, finalizing, flush=True)
 
     def s6bouter_commit(wait, offset):
         from runtime.daemon.routes.tasks import cancel_task, CancelBody
@@ -8603,6 +8650,8 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 assert s5snap(f) == before
                 s6bclock_checkpoint(f, launched)
                 print('PASS targeted restart three admitted runs: proved/pristine finish, prepared unknown retained, duplicate sweep unchanged', flush=True)
+            for offset in (-1, 0, 1):
+                s6bjob_commit(True, offset, finalizing=True)
             s6bjob_commit(False, -1, lost=True)
             for wait in (False, True):
                 for offset in (-1, 0, 1):

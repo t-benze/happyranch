@@ -581,10 +581,13 @@ def _install_runner_task(job_id: str, task: asyncio.Task, *, db: Any, org_slug: 
             error = None if done.cancelled() else done.exception()
             # Failed/ambiguous persistence keeps the actual uncertain registration.
             if r.released and done is r.task and _RUNNER_TASKS.get(key) is r:
-                owner = r.cancel_owner
-                if owner is None:
-                    del _RUNNER_TASKS[key]
-                else:
+                with _REGISTRATION_LOCK:
+                    if _RUNNER_TASKS.get(key) is not r:
+                        return
+                    owner = r.cancel_owner
+                    if owner is None:
+                        del _RUNNER_TASKS[key]
+                if owner is not None:
                     # A captured job can supply the final cancellation proof.
                     # Keep it registered until the off-loop observer owns the DB.
                     from runtime.workflows.sequential_jobs import retire_cancelled_job

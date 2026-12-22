@@ -877,6 +877,8 @@ For a pending visit job, the rejection writer checks for confirmation after
 the job and journal changes commit, before unlocking. For a running job
 captured by cancellation, the original runner must release its output and
 process ownership and finish. Its completion callback keeps the registration
+even if the terminal row committed before cancellation. Such a runner is
+observed only and receives no signal. The registration stays in place
 until a worker can remove that exact registration and check confirmation
 under the same org database lock. A failed observation leaves the original
 job outcome intact. The registry mutex covers only the identity check and
