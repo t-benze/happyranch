@@ -405,9 +405,13 @@ stored delivered page on workflow start/control/wait; `[]` consumes none. A
 notification is not settlement or completion proof. Ordinary decisions do not
 acknowledge the page.
 
-A delivered Held notice whose run is currently Held can be consumed only by
-`workflow_control` on that same run (any action). Check the whole effective
-consumed list: controlling one run cannot dismiss another still-Held run's
+Use `workflow_control` on the same run to consume a current Held notice.
+For a confirmed launch failure awaiting daemon cleanup, use the prompt's
+`wait` decision to acknowledge that notice with the affected run in `run_ids`.
+The failed step stays Failed. After verified release, the run becomes actionable
+again even with an empty notification page. Use its current CAS and held event.
+If release preceded acknowledgment, refresh the run and use a permitted control.
+Check the whole consumed list. Controlling one run cannot dismiss another still-Held run's
 notice. Held-kind notices for runs now Running or Finished remain consumable;
 `[]` inspects nothing, and omission inspects only this SID's stored page.
 `workflow_seq_initiator_consume_unhandled_hold` is a zero-write HTTP 409:

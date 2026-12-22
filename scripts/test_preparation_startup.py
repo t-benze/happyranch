@@ -60,10 +60,10 @@ def audits(org: Any) -> list[tuple]:
 
 
 def seed(org: Any, scratch: Path, *, linked: bool = False, children: list[Any] | None = None,
-         job_wait: bool = False) -> tuple[TaskInvocation, Path]:
+         job_wait: bool = False, backend: Any = None) -> tuple[TaskInvocation, Path]:
     """Interrupt the real refresh worker before its original caller's completion.
 
-    Native process-group backend runs owned children only (no systemd/service).
+    Default process-group cases use no service. Private Linux supplies its qualified backend.
     The fault drops subsequent emissions after an actual committed started row;
     the original supervisor still disposes/reaps the gate child for test hygiene.
     No receipt, PID, phase or executor/session-start evidence is fabricated.
@@ -89,7 +89,7 @@ def seed(org: Any, scratch: Path, *, linked: bool = False, children: list[Any] |
     org.db._memory_collection_context = SimpleNamespace(db=org.db, memory_collection=observer)
     owner = TaskInvocation(org.orchestrator, org.db.get_task('TASK-stuck'), 'worker', 'reserved-new-sid')
     owner.prepare()
-    supervisor = build_default_host_supervisor(backend=MacOSProcessGroupBackend())
+    supervisor = build_default_host_supervisor(backend=MacOSProcessGroupBackend() if backend is None else backend)
     original = adapters._RepoPreparationEvidence.emit
     interrupted = False
     def emit(evidence: Any, phase: str, **facts: Any) -> int:
@@ -128,6 +128,104 @@ def seed(org: Any, scratch: Path, *, linked: bool = False, children: list[Any] |
     org.orchestrator._team_moves._reservations.clear()
     observer.boot_id = 'next-daemon-boot'
     return owner, workspace / 'repos' / 'sample'
+
+
+def qualify_private_preparation(task: str) -> None:
+    """Exclusive synthetic use of the protected Linux venue, without a capture."""
+    import fcntl
+    import re
+    import uuid
+    from scripts.qa import runtime_copy as qa
+
+    qa.require(re.fullmatch(r'TASK-[0-9]+', task) is not None, 'invalid_task')
+    target = qa.qa_target(Path.home() / '.happyranch-qa' / (task + '-preparation'))
+    parent = os.open(target.parent, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY)
+    try:
+        fcntl.flock(parent, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        qa.require(os.fstat(parent).st_uid == os.getuid() and not os.fstat(parent).st_mode & 0o002,
+                   'unsafe_qa_parent')
+        qa.require(not os.listdir(parent), 'competing_or_retained_tree')
+        free = qa.target_free_bytes(target)
+        qa.require(free >= 1024**3, 'insufficient_target_space')
+        target.mkdir(mode=0o700)
+        info = target.stat()
+        identity = (info.st_dev, info.st_ino)
+        launched = False
+        result = dict(target_free_bytes_before=free)
+        try:
+            home, control, results = target / 'home', target / 'control', target / 'results'
+            for directory in (home, control, results, home / 'host-cleanup', home / 'runtime'):
+                directory.mkdir(mode=0o700)
+            private = Path.home() / '.preparation-test'
+            active = str(private / 'runtime')
+            qa.write_json(home / 'runtimes.yaml', dict(active=active, registered=[active]))
+            qa.write_json(home / 'executors.json', {})
+            unit = 'hrqa-' + uuid.uuid4().hex + '.scope'
+            user_run = '/run/user/' + str(os.getuid())
+            manifest_path = control / 'manifest.json'
+            qa.write_json(manifest_path, dict(
+                unit=unit, live=str(private), copy=str(home), user_home=str(Path.home()),
+                source=str(Path(__file__).resolve().parents[1]), results=str(results),
+                copy_identity=[home.stat().st_dev, home.stat().st_ino], home_mode=0o700,
+                python_roots=sorted({sys.prefix, sys.base_prefix}), adapter_mounts=[],
+                host_pid=os.getpid(), namespaces={name: os.readlink('/proc/self/ns/' + name)
+                    for name in ('pid', 'user', 'cgroup', 'ipc', 'net', 'uts')},
+                sockets={name: qa.socket_identity(user_run + '/' + name) for name in ('bus', 'systemd/private')}))
+            qa.require(os.listdir(parent) == [target.name] and os.path.samestat(os.fstat(parent), target.parent.stat())
+                       and os.path.samestat(info, target.lstat()) and info.st_uid == os.getuid()
+                       and not info.st_mode & 0o077, 'unverified_exclusive_tree')
+            launcher = ['/usr/bin/env', '-i', 'PATH=/usr/bin:/bin', 'HOME=' + str(Path.home()),
+                        'XDG_RUNTIME_DIR=' + user_run, 'LANG=C.UTF-8']
+            launched = True
+            launch = qa.private_command([*launcher, 'systemd-run', '--user', '--scope', '--unit=' + unit,
+                '--property=Delegate=cpu memory pids', '--', sys.executable, str(Path(qa.__file__).resolve()),
+                '_venue_preparation', str(manifest_path)], results / 'launch.private.log',
+                timeout=440, manifest_path=manifest_path)
+            result['venue_exit_code'] = launch.returncode
+            for name, fields in (
+                ('launch.private', ('scope_child_reaped',)),
+                ('bwrap-launch.private', ('bwrap_reaped', 'bwrap_exit_code', 'refusal')),
+                ('setup-stage.private', ('stage',)),
+                ('observations', ('failure', 'failure_errno', 'controller_setup_phase', 'preflight',
+                                  'daemon_reaped', 'private_manager_reaped', 'private_bus_reaped',
+                                  'preparation_child_reaped'))):
+                path = results / (name + '.json')
+                if path.is_file():
+                    data = json.loads(path.read_text())
+                    result.update({key: data[key] for key in fields if key in data})
+            cgroup = json.loads(manifest_path.read_text()).get('cgroup')
+            qa.require(cgroup and Path(cgroup).name == unit, 'delegation_unconfirmed')
+            deadline = time.monotonic() + 2
+            while Path(cgroup).exists() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            result['owned_cgroup_absent'] = not Path(cgroup).exists()
+            show = qa.command([*launcher, 'systemctl', '--user', 'show', unit, '-p', 'LoadState', '-p', 'ActiveState'])
+            result['owned_scope_inactive'] = ('ActiveState=inactive' in show.stdout
+                and (show.returncode == 0 or 'LoadState=not-found' in show.stdout))
+            qa.require(launch.returncode == 0 and result.get('preparation_child_reaped') is True,
+                       'private_preparation_unproved')
+        finally:
+            qa.teardown_runtime_tree(target, identity, launched, False, result)
+            print(json.dumps(result, sort_keys=True), flush=True)
+        qa.require(result['runtime_tree_deleted'], 'teardown_unproved')
+    finally:
+        os.close(parent)
+
+
+async def private_preparation(backend: Any) -> None:
+    """Run only after the protected private manager and native backend gates."""
+    import asyncio
+    from runtime.platform.linux_systemd import LinuxSystemdBackend
+    if not isinstance(backend, LinuxSystemdBackend):
+        raise RuntimeError('private_linux_required')
+    with tempfile.TemporaryDirectory() as temp:
+        scratch = Path(temp).resolve()
+        with git_environment(scratch):
+            async with fixture(scratch / 'org') as (org, _):
+                children: list[Any] = []
+                await asyncio.to_thread(seed, org, scratch, children=children, backend=backend)
+                child, = children
+                assert child.process is not None and child.process.returncode is not None
 
 
 @contextmanager
@@ -538,4 +636,7 @@ finally:
 
 
 if __name__ == '__main__':
-    unittest.main()
+    if len(sys.argv) == 3 and sys.argv[1] == '--private-preparation':
+        qualify_private_preparation(sys.argv[2])
+    else:
+        unittest.main()

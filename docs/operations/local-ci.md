@@ -1173,6 +1173,17 @@ observations. It checks same-sweep and prior receipts, refusal on conflicting
 evidence before retirement, and unchanged database contents after release.
 It starts no task executor, serving daemon or retired unit/integration suite.
 
+For an explicitly assigned exclusive Linux preparation check, run
+`uv run --frozen python -B -m scripts.test_preparation_startup --private-preparation TASK-ID`
+in a durable job with the actual task ID and private frozen environment.
+Require no concurrent copy or retained tree in the protected QA directory.
+This uses the private namespace, controller, manager and native backend checks
+from the [protected venue](../agent-guides/protected-core.md) with an empty
+synthetic registry and local Git fixture. It checks a committed child start
+and reaping by its original supervisor. It cannot establish survivor recovery,
+restart safety or the separate runtime-copy QA gate. Inspect the exit and
+teardown receipt. Preserve any retained tree and stop on incomplete isolation.
+
 ## Focused native terminal observation regression
 
 ```sh
@@ -6361,9 +6372,9 @@ Lint and Web Lint (Node 24); no CI trigger/check or Product E2E change follows.
 | P1 | Original clean prepared invocation; unsuccessful return and actual queue_started → _run_agent → run_step_impl throws at AgentDef resolution/executor construction, real safe outer cleanup, observed close/release removal, one causal initiator inbox; actual cleanup failure and sticky unknown remain fenced |
 | P2 | After source release the restart reader accepts a single unsettled preparation with its matching unknown journal. Missing, conflicting or duplicate evidence refuses. Dispatch and closure remain blocked. |
 | U0 | Actual original reservation call interrupted before preparation certainty; same unresolved journal/invocation retained |
-| U1/U2 | Controlled original-frame false returns/throws after preparation effects remain unknown; actual integrity/scratch failed-return wiring is NOT RUN in this fixture |
+| U1/U2 | Original-frame false returns and throws after preparation effects retain cleanup ownership. The worker observes Failed and one addressed Held notice before scratch discard or integrity cleanup, including first-save rollback and lost reply at scratch refusal |
 | U3/U4 | Entered launch writer and committed possible-launch retain unknown; no positive receipt from a failed commit or absent PID |
-| Failed P finishing | Inject close, release and final receipt-storage failures; only intent/unsettled, no Held |
+| Failed P finishing | Inject close, release and final receipt-storage failures. Failed and Held persist without a release certificate |
 | Redelivery | Every finite row observes five cycles with no new SID/reservation/preparation/launch/result/Held/inbox or receipt growth after first disposition |
 | U5 | Existing authentic host/outer closure keepers own positive T. Real spawn/PID loss or survivor lifecycle proof remains NOT RUN in U1's provider-free venue; U3 owns process wiring |
 | Policy | Genuine manager Final renders assessment-free node instruction, launch creates no ordinary v2 binding, supplied null/object assessment refuses 400, omitted assessment lands one native result with NULL decision and no v2 attempt; genuine ordinary source v2 remains |

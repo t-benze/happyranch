@@ -2528,6 +2528,7 @@ class _RepoPreparationEvidence:
         self.closed = False
         self.last_receipt = None
         self.pending = set()
+        self.active_request = None
         self.children = {}  # Original opaque handles/Popen objects stay private and owner-bound.
         self.opening_attempted = False
         self.finishing = False
@@ -2718,6 +2719,7 @@ def _repo_refresh_child(
             if process is None or running.request_id != request_id or running.root_pid != process.pid:
                 raise RuntimeError("repository_preparation_handle_unavailable")
             evidence.children[request_id] = running
+            evidence.active_request = (running, child_token)
             outcome.started = True
             evidence.emit("started", command=kind, request_ref=request_id,
                 handle_ref=hashlib.sha256(running.token.encode()).hexdigest(),
@@ -2873,6 +2875,7 @@ def _repo_refresh_child(
         outcome.fail(exc)
         evidence.uncertain = True
     finally:
+        evidence.active_request = None
         # Only the ORIGINAL command may retire its attachment after genuine
         # settlement/no-admission. Unknown children retain the original owner.
         if parent_abort is not None and (outcome.tree_quiescent

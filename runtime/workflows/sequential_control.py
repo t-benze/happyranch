@@ -399,6 +399,9 @@ def apply_control_uncommitted(conn: sqlite3.Connection, db: object, *, org_slug:
             from runtime.workflows.sequential_engine import _outbox
             _outbox(conn, run, event_id, 'visit_queued', new_visit, replacement_task.id)
         elif immediate:
+            if visit is None and run.get('hold_cause') == 'launch_failed_before_start':
+                previous = max(data['workflow_seq_visits'], key=lambda row: row['ordinal'])
+                generic_closed_visit(conn, run=run, visit=previous, budget=budget, cancellation=True)
             if visit is not None:
                 generic_closed_visit(conn, run=run, visit=visit, budget=budget, cancellation=True)
                 conn.execute("UPDATE workflow_seq_visits SET state='cancelled',selected=0 WHERE id=?", (visit['id'],))
@@ -503,6 +506,8 @@ def native_cancel_fence_uncommitted(conn: sqlite3.Connection, db: object, *, org
             generic_closed_visit(conn, run=run, visit=visit, budget=budget, cancellation=True)
             conn.execute("UPDATE workflow_seq_visits SET state='cancelled',selected=0 WHERE id=?", (visit['id'],))
         selected_visit = visit or max(visits, key=lambda row: row['ordinal'])
+        if visit is None and selected_visit['session_id'] is None:
+            generic_closed_visit(conn, run=run, visit=selected_visit, budget=budget, cancellation=True)
         event_id = _append_event(conn, run,
             kind='cancellation_finished' if immediate else 'cancelled',
             operation_key='native-cancel-' + str(run['cas']),

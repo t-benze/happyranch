@@ -5086,6 +5086,30 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                     print('PASS U1 immutable reconciliation lineage', action, 'trusted prompt restriction/supplement retained', flush=True)
         elif case == 'nonrender_launch_failure':
             async def original_failure_rows():
+                import threading
+                observations = {}
+
+                def observe(f, boundary, phase):
+                    # A fresh connection must see the whole failure, even if the
+                    # original worker never returns from compensation.
+                    with s5reopen(f) as reader:
+                        assert reader.execute('PRAGMA foreign_keys').fetchone()[0] == 1
+                        status = reader.execute('SELECT status FROM tasks WHERE id=?',
+                            (f.ids.visit_task_id,)).fetchone()[0]
+                        events = reader.execute(
+                            "SELECT id,event_bytes FROM workflow_seq_events WHERE run_id=? "
+                            "AND source_visit_id=? AND kind='held'", (f.ids.run_id, f.ids.visit_id)).fetchall()
+                        failure_ids = [row['id'] for row in events
+                            if json.loads(row['event_bytes'])['cause'] == 'launch_failed_before_start']
+                        addressed = reader.execute(
+                            'SELECT event_id FROM workflow_seq_inbox WHERE run_id=? '
+                            'AND initiator_task_id=? AND initiator_principal=?',
+                            (f.ids.run_id, f.source.id, f.source.assigned_agent)).fetchall()
+                        actual = (status, len(failure_ids), sum(row[0] in failure_ids for row in addressed))
+                    assert (boundary, phase) not in observations
+                    observations[boundary, phase] = actual
+                    print('S4b committed launch failure', boundary, phase, actual, flush=True)
+
                 from runtime.orchestrator.task_pause import TaskInvocation, _invocation, settle_live
                 from runtime.orchestrator.executors import ExecutorResult
                 from runtime.orchestrator import run_step as worker
@@ -5116,10 +5140,23 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                                     faults.enter_context(patch.object(inv.orch, target, early_throw))
                                     if boundary == 'P1-cleanup-unknown':
                                         # Fault the actual cleanup owner; its real wrapper must return unknown.
-                                        faults.enter_context(patch.object(worker, '_root_worktree_batch_impl',
-                                            side_effect=RuntimeError('controlled outer cleanup failure')))
+                                        entered, release = threading.Event(), threading.Event()
+                                        def stalled_batch(*args, **kwargs):
+                                            entered.set()
+                                            if not release.wait(10):
+                                                raise AssertionError('cleanup gate timed out')
+                                            raise RuntimeError('controlled outer cleanup failure')
+                                        faults.enter_context(patch.object(worker, '_root_worktree_batch_impl', stalled_batch))
                                     try:
-                                        await asyncio.to_thread(worker.run_step_impl, inv.orch, task.id)
+                                        work = asyncio.create_task(asyncio.to_thread(worker.run_step_impl, inv.orch, task.id))
+                                        try:
+                                            if boundary == 'P1-cleanup-unknown':
+                                                assert await asyncio.to_thread(entered.wait, 5), 'outer batch not entered'
+                                                await asyncio.to_thread(observe, f, boundary, 'before')
+                                        finally:
+                                            if boundary == 'P1-cleanup-unknown':
+                                                release.set()
+                                            await work
                                     except RuntimeError as exc:
                                         assert str(exc) == 'controlled original P1 exception'
                                 assert len(calls) == 1, (boundary, calls)
@@ -5171,6 +5208,9 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                                     except RuntimeError: pass
                             finally:
                                 _invocation.reset(token)
+                            if boundary == 'P2-unproved':
+                                # The caller owns the tail. Do not enter settle_live until the read completes.
+                                await asyncio.to_thread(observe, f, boundary, 'before')
                             with ExitStack() as faults:
                                 if boundary == 'close-fails':
                                     faults.enter_context(patch.object(inv, 'close', side_effect=RuntimeError('native close failed')))
@@ -5189,21 +5229,26 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                                 except RuntimeError:
                                     assert boundary in ('close-fails', 'release-fails', 'receipt-fails')
 
+                        if boundary in ('P1-cleanup-unknown', 'P2-unproved'):
+                            await asyncio.to_thread(observe, f, boundary, 'after')
                         run = s4row(f, 'workflow_seq_runs', f.ids.run_id)
                         receipts = [json.loads(r[0]) for r in f.conn.execute(
                             "SELECT payload FROM audit_log WHERE action='workflow_seq_native_launch_failure' ORDER BY id")]
                         positive = boundary in ('P0', 'P1-return', 'P1-throw', 'P1-executor-throw')
-                        assert run['state'] == ('held' if positive else 'running'), (boundary, run, receipts)
-                        assert [r['stage'] for r in receipts] == (['intent', 'closed'] if positive else ['intent', 'unsettled'] if boundary in ('close-fails', 'release-fails', 'receipt-fails') else ['unsettled']), (boundary, receipts)
+                        confirmed = boundary not in ('U3', 'U4')
+                        assert run['state'] == ('held' if confirmed else 'running'), (boundary, run['state'], receipts)
+                        interrupted = ('P1-cleanup-unknown', 'P1-sticky-unknown', 'close-fails', 'release-fails', 'receipt-fails')
+                        stages = ['intent', 'closed'] if positive else ['intent', 'unsettled'] if boundary in interrupted else ['unsettled']
+                        assert [r['stage'] for r in receipts] == stages, (boundary, receipts)
                         assert f.db.get_task(task.id).current_session_id == (inv.session_id if boundary == 'U4' else None)
                         assert f.conn.execute('SELECT count(*) FROM task_results WHERE task_id=?', (task.id,)).fetchone()[0] == 0
                         native = deepcopy(inv.store.row_uncommitted(inv.store.root_uncommitted(task.id)['id']))
                         before = s4snap(f)
                         if boundary in worker_rows:
                             queued = tuple(f.queue._queue._queue)
-                            assert sum(item[1] == f.source.id for item in queued) == int(positive), (boundary, queued)
+                            assert sum(item[1] == f.source.id for item in queued) == int(confirmed), (boundary, queued)
                             current = f.db.get_task(task.id)
-                            assert current.status == 'pending' and current.orchestration_step_count == task.orchestration_step_count
+                            assert current.status == 'failed' and current.orchestration_step_count == task.orchestration_step_count
                         for delivery in range(5):
                             assert not dispatcher.queue_admission_allowed(task.id), (boundary, delivery)
                             dispatcher.notify_queued(task.id, SimpleNamespace(enqueue_if_absent=lambda *args: (_ for _ in ()).throw(AssertionError('failure requeued'))))
@@ -5212,18 +5257,25 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                             assert tuple(f.queue._queue._queue) == queued, (boundary, 'duplicate initiator wake')
                         assert inv.store.row_uncommitted(inv.store.root_uncommitted(task.id)['id']) == native
                         assert f.conn.execute("SELECT count(*) FROM audit_log WHERE action='workflow_seq_native_launch_failure'").fetchone()[0] == len(receipts)
-                        if positive:
+                        if confirmed:
+                            current = f.db.get_task(task.id)
+                            assert current.status == 'failed' and current.completed_at and current.orchestration_step_count == 0
                             event = json.loads(f.conn.execute("SELECT event_bytes FROM workflow_seq_events WHERE kind='held'").fetchone()[0])
                             assert event['cause'] == 'launch_failed_before_start', (boundary, event)
                             assert f.conn.execute("SELECT count(*) FROM workflow_seq_events WHERE kind='held'").fetchone()[0] == 1
                             inbox = [tuple(row) for row in f.conn.execute('SELECT initiator_task_id,run_id FROM workflow_seq_inbox')]
-                            assert inbox == ([(f.source.id, f.ids.run_id)] if boundary in worker_rows else []), (boundary, inbox)
+                            assert inbox == ([(f.source.id, f.ids.run_id)] if with_source else []), (boundary, inbox)
+                            assert event['failure']['cleanup_owner'] == 'daemon' and event['failure']['reason'] == current.note
+                            assert 'closure' not in event
+                            assert run['id'] in read_sequential_history(f.conn, expected_org_slug='scratch', startup=True).run_ids
+                        else:
+                            assert f.conn.execute("SELECT count(*) FROM workflow_seq_events WHERE kind='held'").fetchone()[0] == 0
+                            assert f.conn.execute('SELECT count(*) FROM workflow_seq_inbox').fetchone()[0] == 0
+                        if positive:
                             assert not any(e['id'] == inv.identity for e in ([] if native is None else native['journal']['entries']))
                             assert inv.identity not in inv.orch._team_moves._reservations
                             assert f.ids.run_id in read_sequential_history(f.conn, expected_org_slug='scratch').run_ids
                         else:
-                            assert f.conn.execute("SELECT count(*) FROM workflow_seq_events WHERE kind='held'").fetchone()[0] == 0
-                            assert f.conn.execute('SELECT count(*) FROM workflow_seq_inbox').fetchone()[0] == 0
                             assert any(e['id'] == inv.identity and e['phase'] == 'unknown' and e['context']['execution_unknown'] for e in native['journal']['entries'])
                             if boundary == 'P2-unproved':
                                 from runtime.workflows.sequential_business_hold import generic_closed_visit
@@ -5275,6 +5327,9 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                                 restart_read()
                                 assert not dispatcher.queue_admission_allowed(task.id) and s4snap(f) == before
                         print('PASS U1 original boundary', boundary, 'five delivery checks; native receipts/no growth; provider NOT RUN', flush=True)
+                expected = {(boundary, phase): ('failed', 1, 1)
+                    for boundary in ('P1-cleanup-unknown', 'P2-unproved') for phase in ('before', 'after')}
+                assert observations == expected, (observations, expected)
         elif case == 'terminal_fallback':
             with s4fixture() as f:
                 s4closed(f, f.ids.visit_id, summary=s4bsummary('pause'), terminal='success',
@@ -5721,12 +5776,6 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
         from scripts.workflow_pending_layout_cases import run_layout_cases
         run_layout_cases(globals(), pr2_layout_case)
         raise SystemExit(0)
-
-    # The P1 worker cases reuse S5's real initiator/batch fixture. Run the
-    # S4b table after that fixture is defined, including in the full aggregate.
-    if original_failure_rows is not None:
-        asyncio.run(original_failure_rows())
-        print('PASS S4b nonrender_launch_failure real private production boundary; native multi-process NOT RUN', flush=True)
 
     # Explicit copied-data opt-in, excluded from every synthetic aggregate.
     # The caller supplies a fresh authentic backup and byte-matching authority
@@ -6672,6 +6721,175 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
             with patch.object(f.org.orchestrator, '_run_agent', side_effect=AssertionError('provider launch forbidden')):
                 yield f
 
+    def launch_wait_case(layout, *, action='retry', mixed=False, release_first=False, consume_empty=False,
+                         damaged=False, restart=False):
+        from fastapi import HTTPException
+        from runtime.daemon.routes.tasks import CompletionBody, submit_completion
+        from runtime.orchestrator.host_supervisor import AdmissionRequest, SessionOutcome
+        from runtime.orchestrator.task_pause import release_live, settle_live
+        from runtime.orchestrator.workflow_continuation import WorkflowContinuation
+        from runtime.platform.session_backend import CleanupStatus, Receipt, TerminalReason
+        from runtime.workflows.sequential_launch_failures import observe_failure
+
+        with s6fixture(hold=False, width=2 if mixed else 1, recoveries=1, layout=layout) as f, ExitStack() as stack:
+            orch = f.org.orchestrator
+            a = f.batch_ids[0]
+            step = f.db.get_task(a.visit_task_id)
+            owner = TaskInvocation(orch, step, step.assigned_agent, 'private-original',
+                owner='sequential', workflow_dispatcher=f.dispatcher)
+            owner.prepare()
+            observe_failure(owner)
+            if mixed:
+                s5hold(f, 1)
+                f.ids = a
+
+            def admit(sid):
+                bridge = WorkflowContinuation(f.org)
+                for _ in range(3):
+                    bridge.rediscover()
+                assert s6queue(f) == [f.source.id], s6queue(f)
+                f.queue._queue.get_nowait()
+                source = f.db.get_task(f.source.id)
+                inv = TaskInvocation(orch, source, source.assigned_agent, sid)
+                inv.publish_binding = lambda: f.org.sessions._set_active_locked(source.id, inv.agent, sid, org_slug=f.org.slug, recovery=False)
+                inv.prepare()
+                assert inv.commit()
+                f.source = f.db.get_task(source.id)
+                assert f.source.current_session_id == sid
+                prompt = json.loads(bridge.prompt_context(f.source).split('\n')[-1])
+                return inv, prompt
+
+            def submit(inv, value, *, refuse=False):
+                body = CompletionBody(session_id=inv.session_id, agent=inv.agent, status='completed',
+                    confidence=80, output_summary='Private preparation wait', decision=value)
+                before = tuple(f.conn.iterdump())
+                try:
+                    asyncio.run(submit_completion(f.source.id, body, f.org))
+                except HTTPException as exc:
+                    if not refuse:
+                        raise
+                    assert exc.status_code == 409 and exc.detail['code'] == 'workflow_seq_initiator_consume_unhandled_hold', exc.detail
+                    assert tuple(f.conn.iterdump()) == before
+                    return
+                assert not refuse, 'unrelated or released hold was swallowed'
+                row = f.db.get_latest_task_result(f.source.id, inv.agent, inv.session_id)
+                report = completion_report_from_result_row(f.source.id, row, fallback_agent=inv.agent)
+                _consume_completion_report(orch, f.source.id, report, result_row_id=row['id'])
+                request = AdmissionRequest(org=f.org.slug, invocation_kind='task', logical_id=f.source.id,
+                    executor_profile='synthetic-native', enqueued_at=1.0, agent_id=inv.agent, retry_attempt=0)
+                receipt = Receipt(backend='linux-systemd-cgroup-v2', terminal_reason='success',
+                    cleanup_status=CleanupStatus.CLEAN, cleanup_duration_seconds=0, quiescent=True, wall_time_seconds=0)
+                inv.host_terminal(SessionOutcome(request=request, attempt=0, receipt=receipt,
+                    terminal_reason=TerminalReason.SUCCESS, cleanup_error=None))
+                release_live(inv)
+                assert f.org.sessions.get_active(f.source.id, inv.agent) is None
+
+            def discharge():
+                with patch.object(orch._workflow_continuation, 'settled', return_value=None):
+                    settle_live(owner, cleanup=SimpleNamespace(kind='safe', processes=[]))
+                assert owner.sequential_failure_closed
+                assert f.db.get_task(step.id).status == 'failed'
+
+            inv, context = admit('private-wait')
+            notices = {n['run_id']: n['notification_id'] for n in context['page']['notifications']}
+            assert len(notices) == 1 + mixed
+            wait = dict(action='workflow_wait', run_ids=[a.run_id], consume_notifications=[notices[a.run_id]])
+            if mixed:
+                submit(inv, dict(wait, run_ids=[f.batch_ids[1].run_id]), refuse=True)
+                submit(inv, dict(action='workflow_wait', run_ids=[a.run_id]), refuse=True)
+            if release_first:
+                discharge()
+                submit(inv, wait, refuse=True)
+                return
+            if consume_empty:
+                wait['consume_notifications'] = []
+            submit(inv, wait)
+            assert f.db.get_task(f.source.id).block_kind == 'delegated'
+            assert [r[0] for r in f.conn.execute('SELECT notification_id FROM workflow_seq_consumed_notifications')] == wait['consume_notifications']
+            assert f.conn.execute('SELECT count(*) FROM workflow_seq_consumption_receipts').fetchone()[0] == 1
+            held = next(r for r in context['runs'] if r['run_id'] == a.run_id)
+            assert held['cleanup']['owner'] == 'daemon' and held['controls'] == {}
+            assert held['wait'] == dict(action='workflow_wait', run_ids=[a.run_id], consume_notifications=[notices[a.run_id]])
+            for _ in range(3):
+                WorkflowContinuation(f.org).rediscover()
+            if mixed:
+                assert s6queue(f) == [f.source.id]
+                return
+            assert not s6queue(f) and not ready(orch, f.db.get_task(f.source.id))
+            if restart:
+                # Lost reply after the original manager committed the wait.
+                def duplicate_effect():
+                    raise AssertionError('wait replay repeated a committed effect')
+
+                before = tuple(f.conn.iterdump())
+                with s5reopen(f) as reader:
+                    saved = reader.execute('SELECT result_id,receipt_bytes FROM workflow_seq_consumption_receipts').fetchone()
+                    replay = consume_decision_uncommitted(reader, initiator_task_id=f.source.id,
+                        principal=f.source.assigned_agent, session_id=inv.session_id, result_id=saved[0],
+                        decision=s4bytes(wait), apply=duplicate_effect)
+                    assert replay == saved[1] and reader.total_changes == 0
+                assert tuple(f.conn.iterdump()) == before
+            discharge()
+            assert not s6queue(f)
+            if damaged:
+                from runtime.workflows.sequential_refusals import HistoryRefusal
+                changed = f.conn.execute("UPDATE task_results SET decision_json=? WHERE task_id=? AND session_id=?",
+                    (s4bytes(dict(wait, consume_notifications=[])).decode(), f.source.id, inv.session_id))
+                assert changed.rowcount == 1
+                f.conn.commit()
+                assert not ready(orch, f.db.get_task(f.source.id)), 'release trusted a mismatched wait receipt'
+                try:
+                    observation(f.db, f.source.id)
+                except HistoryRefusal as exc:
+                    assert exc.code == 'initiator_decision_conflict', exc.code
+                    assert str(exc) == 'workflow_seq_initiator_decision_conflict', str(exc)
+                    print('PASS S6a damaged wait refused', layout, exc, flush=True)
+                else:
+                    raise AssertionError('damaged wait receipt did not refuse discovery')
+                return
+            if restart:
+                f.org.close()
+                f.org = OrgState.load(slug='scratch', root=f.root, settings=Settings())
+                stack.callback(f.org.close)
+                coordinator = ProfileCoordinator(daemon_home=f.root.parents[2], orgs={'scratch': f.org})
+                f.org._profile_coordinator = f.org.workflow_authority._profile_coordinator = coordinator
+                coordinator.reconcile_startup()
+                orch = f.org.orchestrator
+                stack.enter_context(patch.object(orch, '_run_agent', side_effect=AssertionError('provider launch forbidden')))
+                f.db, f.conn = f.org.db, f.org.db._conn
+                f.queue = orch._queue = TaskQueue()
+                f.source = f.db.get_task(f.source.id)
+                assert f.source.block_kind == 'delegated' and f.db.get_task(step.id).status == 'failed'
+            inv, context = admit('private-release')
+            assert context['page']['notifications'] == [] and len(context['runs']) == 1
+            view = context['runs'][0]
+            assert view['run_id'] == a.run_id and view['step_task_id'] == step.id and view['visit_id'] == a.visit_id
+            assert view['held_event_id'] == held['held_event_id'] and view['cas'] == held['cas']
+            assert 'cleanup' not in view and 'wait' not in view
+            command = dict(view['controls'][action]['command'], operation_key='explicit-' + action, reason='Verified release')
+            if action == 'rebrief':
+                command['supplement'] = 'Same goal after release'
+            if action == 'reassign':
+                command['target_agent_id'] = 's3_alt'
+            submit(inv, dict(action='workflow_control', workflow=command, consume_notifications=[]))
+            run = s4row(f, 'workflow_seq_runs', a.run_id)
+            assert run['state'] == 'running' and run['active_visit_id'] != a.visit_id
+            successor = s4row(f, 'workflow_seq_visits', run['active_visit_id'])
+            assert successor['principal'] == ('s3_alt' if action == 'reassign' else step.assigned_agent)
+            assert successor['task_id'] != step.id and s6queue(f) == [successor['task_id']]
+            assert f.conn.execute('SELECT count(*) FROM workflow_seq_inbox').fetchone()[0] == 1
+            s4closed(f, run['active_visit_id'], summary=s4bsummary('finish'), terminal='success')
+            s4baccept(f, run['active_visit_id'])
+            run = s4row(f, 'workflow_seq_runs', a.run_id)
+            assert run['state'] == 'finished' and run['terminal_outcome'] == 'completed'
+            assert f.conn.execute('SELECT count(*) FROM workflow_seq_visits').fetchone()[0] == 2
+            assert f.db.get_task(step.id).status == 'failed'
+            assert (run['visit_count'], run['recovery_count']) == (2, 1)
+            assert f.db.get_task(a.carrier_task_id).status == 'completed'
+            assert not observation(f.db, f.source.id)['has_unfinished']
+            print('PASS S6a release after acknowledged launch failure', layout, action,
+                'replay + OrgState.load' if restart else 'live', flush=True)
+
     for case in (S6A_CASES if s6a_case or not sys.argv[1:] else ()):
         if s6a_case not in (None, 'all', case):
             continue
@@ -6756,6 +6974,15 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                         assert s4row(f,'workflow_seq_runs',b.run_id)['state'] == 'running'
                         assert f.conn.execute('SELECT count(*) FROM task_results WHERE session_id=?', (sid,)).fetchone()[0] == 1
                         assert f.conn.execute('SELECT notification_id FROM workflow_seq_consumed_notifications').fetchone()[0] == notice
+            if case == 'held_consume_wait':
+                for layout in ('J', 'F'):
+                    launch_wait_case(layout, damaged=True)
+                    launch_wait_case(layout, restart=True)
+                    for action in ('retry', 'rebrief', 'reassign'):
+                        launch_wait_case(layout, action=action)
+                    launch_wait_case(layout, release_first=True)
+                    launch_wait_case(layout, mixed=True)
+                    launch_wait_case(layout, mixed=True, consume_empty=True)
         elif case == 'held_consume_mixed':
             for variant in ('explicit', 'omitted', 'nonheld_first', 'own_only'):
                 with s6fixture(width=3 if variant=='nonheld_first' else 2) as f:
@@ -16337,6 +16564,244 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
             # Existing dr_visit owns the already-bound rendering keeper.
             await dr_visit(f, run['id'], 'produced')
             print('PASS render_tuples: queued/null accepted; nine invalid tuples refused; bound rendering retained', flush=True)
+
+    async def original_worker_failure(kind, cut=None):
+        import threading
+        from runtime.orchestrator import orchestrator, run_step
+        from runtime.orchestrator.task_scratch import ScratchRootCreation
+        async with seq_fixture(launch=True) as f:
+            run = await queued_run(f)
+            task_id = f.ids.visit_task_id
+            task = f.db.get_task(task_id)
+            workspace = f.root / 'workspaces' / task.assigned_agent
+            workspace.mkdir(parents=True, exist_ok=True)
+            (workspace / 'AGENTS.md').write_text('Private synthetic launch instructions.')
+            (workspace / 'CLAUDE.md').symlink_to('AGENTS.md')
+            marker = f.org.orchestrator._readiness_marker(workspace, 'codex')
+            marker.parent.mkdir(parents=True, exist_ok=True)
+            marker.write_text('Private synthetic initialized workspace.')
+            store = f.db._task_pause_store
+            with store.writer(f.source.id) as (root, _):
+                store.ensure_uncommitted(root['id'])
+            scratch = workspace / '.happyranch' / 'task-tmp' / task_id
+            assert not scratch.exists()
+            entered, release = threading.Event(), threading.Event()
+            discard = ScratchRootCreation.discard_if_unstarted
+            def gated_discard(creation, **kwargs):
+                try:
+                    assert creation.root == scratch and not kwargs['session_started']
+                    info = scratch.stat()
+                    assert creation.identity == (info.st_dev, info.st_ino)
+                    entered.set()
+                    assert release.wait(15)
+                finally:
+                    discard(creation, **kwargs)
+            def outer_fault(*args, **kwargs):
+                if kind == 'integrity':
+                    entered.set()
+                    assert release.wait(15)
+                raise RuntimeError('private outer fault')
+            def read_failure():
+                with s5reopen(f) as reader:
+                    native = reader.execute('SELECT status,note,current_session_id,assigned_agent,orchestration_step_count '
+                        'FROM tasks WHERE id=?', (task_id,)).fetchone()
+                    reason = ('Task scratch containment refused executor launch.' if kind == 'scratch'
+                        else 'Workspace skill integrity validation refused executor launch.')
+                    assert tuple(native) == ('failed', reason, None, task.assigned_agent, 0), (kind, tuple(native))
+                    held = reader.execute("SELECT held_node_id,active_visit_id FROM workflow_seq_runs "
+                        "WHERE id=? AND state='held'", (run['id'],)).fetchone()
+                    assert tuple(held) == ('develop', None)
+                    event, = reader.execute("SELECT event_bytes FROM workflow_seq_events WHERE run_id=? "
+                        "AND kind='held' AND source_visit_id=?", (run['id'], f.ids.visit_id))
+                    proof = json.loads(event[0])['failure']
+                    assert proof['cleanup_owner'] == 'daemon' and proof['reason'] == reason
+                    item, = reader.execute('SELECT initiator_task_id,initiator_principal FROM workflow_seq_inbox')
+                    assert tuple(item) == (f.source.id, f.source.assigned_agent)
+                    assert not reader.execute('SELECT 1 FROM task_results WHERE task_id=?', (task_id,)).fetchone()
+                    assert run['id'] in read_sequential_history(reader, expected_org_slug='scratch', startup=True).run_ids
+            writer = f.dispatcher._writer
+            snapshots = []
+            @contextmanager
+            def interrupted_writer():
+                interrupt = False
+                try:
+                    with writer() as conn:
+                        yield conn
+                        interrupt = not snapshots and conn.execute(
+                            "SELECT 1 FROM workflow_seq_inbox WHERE run_id=?", (run['id'],)).fetchone() is not None
+                        if interrupt and cut == 'rollback':
+                            raise sqlite3.OperationalError('private rollback')
+                    if interrupt:
+                        raise sqlite3.OperationalError('private lost commit reply')
+                finally:
+                    if interrupt:
+                        with s5reopen(f) as reader:
+                            snapshots.append(tuple(reader.execute(
+                                "SELECT status, (SELECT count(*) FROM workflow_seq_events WHERE kind='held'), "
+                                "(SELECT count(*) FROM workflow_seq_inbox), (SELECT count(*) FROM audit_log "
+                                "WHERE task_id=? AND action='workflow_seq_native_launch_failure') "
+                                "FROM tasks WHERE id=?", (task_id, task_id)).fetchone()))
+            owner = await asyncio.to_thread(f.dispatcher.queue_started, task_id)
+            try:
+                with ExitStack() as faults:
+                    if cut:
+                        faults.enter_context(patch.object(f.dispatcher, '_writer', interrupted_writer))
+                    if kind == 'scratch':
+                        manifest = workspace / '.happyranch' / 'task-scratch-manifests' / (task_id + '.json')
+                        manifest.parent.mkdir(parents=True, exist_ok=True)
+                        manifest.write_text('{private invalid manifest')
+                        faults.enter_context(patch.object(ScratchRootCreation, 'discard_if_unstarted', gated_discard))
+                    else:
+                        materialize = orchestrator.materialize_workspace_skills
+                        def invalid_input(*args, **kwargs):
+                            specs = materialize(*args, **kwargs)
+                            return [*specs, dict(slug='private-missing-skill', version='system', content_hash='a' * 64)]
+                        faults.enter_context(patch.object(orchestrator, 'materialize_workspace_skills', invalid_input))
+                    faults.enter_context(patch.object(run_step, '_root_worktree_batch_impl', outer_fault))
+                    provider = faults.enter_context(patch('runtime.orchestrator.executors._run_command',
+                        side_effect=AssertionError('provider attempted')))
+                    work = asyncio.create_task(asyncio.to_thread(run_step.run_step_impl, f.org.orchestrator, task_id))
+                    try:
+                        assert await asyncio.to_thread(entered.wait, 10), kind
+                        assert scratch.exists() == (kind == 'scratch')
+                        if cut:
+                            expected = ('pending', 0, 0, 0) if cut == 'rollback' else ('failed', 1, 1, 1)
+                            assert snapshots == [expected], (cut, snapshots)
+                            print('S4b first transaction', cut, snapshots, flush=True)
+                        await asyncio.to_thread(read_failure)
+                        assert s6queue(f).count(f.source.id) == 1
+                    finally:
+                        release.set()
+                        await work
+                    provider.assert_not_called()
+            finally:
+                await asyncio.to_thread(f.dispatcher.queue_finished, task_id, owner)
+            assert not scratch.exists()
+            await asyncio.to_thread(read_failure)
+            print('PASS original worker', kind, cut, 'committed before cleanup, reason survives outer fault', flush=True)
+
+    async def original_legacy_failure():
+        from runtime.orchestrator.task_pause import fingerprint
+        from runtime.workflows import sequential_launch_failures as failures
+        from runtime.workflows.sequential_business_hold import generic_closed_visit
+        from runtime.workflows.sequential_refusals import HistoryRefusal
+        from runtime.workflows.sequential_settlement import _require_no_obligation
+        async with seq_fixture() as f:
+            limits = dict(max_visits=4, max_events=8, max_recoveries=0, node_revisions=dict(develop=0))
+            decision = await dr_compose(f, overrides=dict(lower_limits=limits))
+            run_id = (await dr_start(f, decision=decision))[0]['id']
+            for outcome in ('produced', 'APPROVE', 'PASS'):
+                await dr_visit(f, run_id, outcome)
+            run = dr_select(f, run_id)
+            visit = s4row(f, 'workflow_seq_visits', f.ids.visit_id)
+            task = f.db.get_task(visit['task_id'])
+            assert (run['state'], run['progress'], run['cas'], run['visit_count'], run['recovery_count']) == (
+                'running', 'queued', 3, 4, 0)
+            assert json.loads(run['start_bytes'])['lower_limits'] == limits
+            assert f.conn.execute('SELECT count(*) FROM workflow_seq_events WHERE run_id=?', (run_id,)).fetchone()[0] == 4
+            assert (visit['node_id'], visit['ordinal'], visit['selected'], visit['session_id'], visit['result_id']) == (
+                'finalize', 4, 1, None, None)
+            assert task.id != f.source.id and task.assigned_agent == f.source.assigned_agent
+            assert (task.status, task.orchestration_step_count, task.current_session_id, task.executor_pid) == (
+                'pending', 0, None, None)
+            # Frozen @1 producer shape, independent of current writer behavior.
+            original = fingerprint(task)
+            fact = dict(format='workflow-sequential-native-launch-failure@1', stage='unsettled',
+                boundary='preparation_effects', org='scratch', run_id=run_id, visit_id=visit['id'],
+                task_id=task.id, principal=task.assigned_agent, prospective_session_id='private-original-sid',
+                invocation_id='private-original-owner', native_fingerprint_digest=hashlib.sha256(s4bytes(original)).hexdigest())
+            store = f.db._task_pause_store
+            with store.writer(task.id) as (root, row):
+                assert row['generation'] == 0
+                row['journal']['entries'].append(dict(id=fact['invocation_id'], org='scratch', root_task_id=root['id'],
+                    task_id=task.id, agent=task.assigned_agent, session_id=fact['prospective_session_id'],
+                    owner='sequential', owner_identity={}, fingerprint=original, generation=0, phase='unknown',
+                    retry={}, context=dict(execution_unknown=True), started_at=None, captured_generation=None))
+                store.save_journal_uncommitted(row)
+                f.conn.execute('INSERT INTO audit_log(task_id,agent,action,payload,timestamp) VALUES (?,?,?,?,?)',
+                    (task.id, task.assigned_agent, 'workflow_seq_native_launch_failure',
+                        s4bytes(fact).decode(), task.created_at.isoformat()))
+            changes = f.conn.total_changes
+            assert run_id in read_sequential_history(f.conn, expected_org_slug='scratch', startup=True).run_ids
+            failures.require_preparation_fence(f.conn, run, visit, seq_history._ReadBudget())
+            assert failures.fenced(f.dispatcher, f.conn, run, visit)
+            for check, code in (
+                (lambda: failures.closed_proof(f.conn, run, visit, seq_history._ReadBudget()), 'launch_failure_unsettled'),
+                (lambda: generic_closed_visit(f.conn, run=run, visit=visit, budget=seq_history._ReadBudget()), 'launch_failure_unsettled'),
+                (lambda: _require_no_obligation(f.conn, task.id), 'settlement_native_unsettled')):
+                try:
+                    check()
+                except HistoryRefusal as exc:
+                    assert exc.code == code, exc
+                else:
+                    raise AssertionError('unknown original owner accepted as closed: ' + code)
+            assert f.conn.total_changes == changes
+            print('PASS Coding@3 Final 4/4 CAS3 history read-only, fenced, all three closure guards refused', flush=True)
+            from runtime.workflows.sequential_settlement import sweep_sequential
+            # A live producer can register after discovery but before admission.
+            # A stale empty lookup cannot authorize a legacy failure transition.
+            from unittest.mock import patch
+            from runtime.orchestrator.task_pause import TaskInvocation
+            contender = TaskInvocation(f.org.orchestrator, task, task.assigned_agent, 'private-conflict',
+                owner='sequential', workflow_dispatcher=f.dispatcher)
+            authority = f.org.workflow_authority
+            admission = authority._admission_ownership
+            raced = []
+            @contextmanager
+            def register_during_admission(capture):
+                with admission(capture):
+                    store.register_live(contender)
+                    raced.append(True)
+                    try:
+                        yield
+                    finally:
+                        store.remove_live(contender)
+            with patch.object(authority, '_admission_ownership', register_during_admission):
+                await sweep_sequential(f.org, f.queue, publish=False)
+            assert raced
+            with s5reopen(f) as reader:
+                snapshot = reader.execute("SELECT t.status,r.state,r.cas,(SELECT count(*) FROM workflow_seq_inbox) "
+                    "FROM tasks t,workflow_seq_runs r WHERE t.id=? AND r.id=?", (task.id, run_id)).fetchone()
+                assert tuple(snapshot) == ('pending', 'running', 3, 0), ('competing producer', tuple(snapshot))
+            # Cold discovery must find a deselected Held visit. The old producer
+            # left no usable handle. Probing that fact spends cleanup only.
+            start = 1800000000000
+            for offset, count in ((0, 1), (0, 1), (4, 1), (5, 2), (34, 2), (35, 3), (86400, 3)):
+                if hasattr(f.org, '_sequential_settlement_discovery'):
+                    del f.org._sequential_settlement_discovery
+                with patch('time.time_ns', return_value=(start + offset*1000)*1_000_000):
+                    await sweep_sequential(f.org, f.queue, publish=offset != 0)
+                with s5reopen(f) as reader:
+                    assert reader.execute('SELECT status FROM tasks WHERE id=?', (task.id,)).fetchone()[0] == 'failed'
+                    claims = [json.loads(r[0]) for r in reader.execute(
+                        "SELECT payload FROM audit_log WHERE task_id=? AND action='workflow_seq_launch_cleanup' ORDER BY id",
+                        (task.id,))]
+                    assert len(claims) == count, ('cleanup claims after deselection', offset, claims)
+                    assert [(r['attempt'], r['due'], r['issue']) for r in claims] == [
+                        (1, start+5000, 'original_owner_unavailable'), (2, start+35000, 'original_owner_unavailable'),
+                        (3, None, 'original_owner_unavailable')][:count]
+                    assert all(r['failure_digest'] == hashlib.sha256(s4bytes(fact)).hexdigest() for r in claims)
+                    current = reader.execute('SELECT state,held_node_id,cas,visit_count,recovery_count FROM '
+                        'workflow_seq_runs WHERE id=?', (run_id,)).fetchone()
+                    assert tuple(current) == ('held', 'finalize', 4, 4, 0)
+                    assert reader.execute('SELECT count(*) FROM workflow_seq_inbox WHERE run_id=? AND '
+                        'initiator_task_id=? AND initiator_principal=?', (run_id, f.source.id, f.source.assigned_agent)).fetchone()[0] == 1
+                    assert reader.execute("SELECT payload FROM audit_log WHERE action='workflow_seq_native_launch_failure' "
+                        "AND task_id=?", (task.id,)).fetchall()[0][0] == s4bytes(fact).decode()
+                    assert run_id in read_sequential_history(reader, expected_org_slug='scratch', startup=True).run_ids
+                assert store.row_uncommitted(root['id'])['journal'] == row['journal']
+                assert not f.dispatcher.queue_admission_allowed(task.id)
+            print('PASS Coding@3 legacy recovery one failure, one alert, retained journal', flush=True)
+
+    # Both the S5 batch and released Coding helpers must be defined first.
+    if original_failure_rows is not None:
+        asyncio.run(original_legacy_failure())
+        asyncio.run(original_failure_rows())
+        for kind in ('scratch', 'integrity'):
+            asyncio.run(original_worker_failure(kind))
+        for cut in ('rollback', 'lost-reply'):
+            asyncio.run(original_worker_failure('scratch', cut))
+        print('PASS S4b nonrender_launch_failure real private production boundary; native multi-process NOT RUN', flush=True)
 
     if start2_case:
         for case in (START2_CASES if start2_case == 'all' else (start2_case,)):

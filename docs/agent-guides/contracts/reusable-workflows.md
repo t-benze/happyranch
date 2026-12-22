@@ -414,8 +414,9 @@ and held-event identity for retry, bounded rebrief, step-local reassign to a
 permanent principal, or cancel. Unknown launched cancellation remains outstanding
 until original positive closure. Immediate and drained cancellation close only
 the member carrier. workflow_wait consumes only actually delivered notification
-IDs. A notice for a currently Held run requires same-run workflow_control to
-consume it; omission checks the stored page, while `[]` checks nothing.
+IDs. A currently Held run requires same-run workflow_control except for the
+current confirmed launch failure awaiting daemon cleanup described below.
+Omission checks the stored page, while `[]` checks nothing.
 Ordinary done refuses while any run or ordinary dependency remains; only
 the source's own genuine final done closes it and releases its parent once.
 
@@ -966,14 +967,27 @@ visit evidence or invented run association represents this empty snapshot.
 actual SID's stored deliveries and the genuine native INTEGER result/decision.
 After delivered/unconsumed authentication, before any effect, it checks the whole
 effective list (explicit, or the stored delivered page when omitted; `[]` checks
-nothing). A Held-kind wake whose run is currently Held requires `workflow_control`
-on that same run, for any action; otherwise it raises typed
+nothing). A Held-kind wake whose run is currently Held normally requires
+`workflow_control` on that same run. The one exception is `workflow_wait`
+listing the run of a delivered, current launch failure whose positive release
+proof is still outstanding. The callback authenticates the event, failure and
+step under its writer. If release won the race, the exception no longer applies.
+An unhandled hold raises typed
 `initiator_consume_unhandled_hold` (wire `workflow_seq_initiator_consume_unhandled_hold`,
 HTTP 409). The current run state is read in the same writer, rather than inferred
 from the wake's historical state. Non-held wakes and Held-kind wakes for runs now
 Running or Finished (completed, failed or cancelled) remain consumable. Multiple
 old/current Held notices for one run can be consumed by its valid control;
-another still-Held run's notice refuses the whole decision.
+an unrelated still-Held run's notice refuses the whole decision.
+
+Acknowledging a launch failure leaves the run unfinished and the task Failed.
+While release is outstanding the manager can wait without a repeated wake.
+Once the daemon verifies release, the current held event and its consumed
+notification make the source ready again, even outside the first unfinished
+page. Rediscovery uses the same evidence after a lost publication. The new
+session sees the current CAS, held event and available controls even with an
+empty delivery page. No second failure notice or automatic visit is created.
+Moving the hold ends this readiness condition.
 On first processing it invokes the internal result consumer's effect writer on
 the SAME transaction, then records its effects and consumption receipt. Any
 exception rolls back result/effects/consumption together. Exact receipt replay
