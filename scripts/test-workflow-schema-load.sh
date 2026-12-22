@@ -167,7 +167,7 @@ if len(sys.argv) == 2 and sys.argv[1].startswith('--s8a='):
     assert s8a_case in ('all', *S8A_CASES)
     sys.argv[1:] = ['--s8a']
 from scripts.workflow_startup_light_cases import CASES as STARTUP_LIGHT_CASES
-PR3_VIEW_CASES = ('views_cursor', 'views_boundary', 'views_cost', 'views_compatibility')
+PR3_VIEW_CASES = ('views_task', 'views_cursor', 'views_boundary', 'views_cost', 'views_compatibility')
 if len(sys.argv) == 2 and sys.argv[1].startswith('--pr3='):
     view = sys.argv[1].split('=', 1)[1]
     assert view in ('views', *STARTUP_LIGHT_CASES, *AUDIT_CASES, 'no-count', 'no-count-200', 'cancellation_tail', 'publication', 'source_continuation', *PR3_VIEW_CASES)
@@ -9188,7 +9188,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
         assert changes == f.conn.total_changes and tuple(f.conn.iterdump()) == before, 'S7a GET changed rows/schema'
         assert not any(sql.lstrip().split(' ', 1)[0].upper() in
             ('INSERT', 'UPDATE', 'DELETE', 'REPLACE', 'COMMIT', 'END', 'CREATE', 'DROP', 'ALTER') for sql in statements), 'S7a GET executed write SQL'
-        if expected == 200:
+        if expected == 200 or '/sequential-workflows/' in path:
             assert response.headers.get('cache-control') == 'no-store'
         return response.json()
 

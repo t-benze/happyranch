@@ -21,6 +21,7 @@ from runtime.workflows.sequential_settings import (
     COMMAND_LIMIT, SettingsCommand, SettingsReceipt, parse_settings_command, settings_operation,
     GenericSettingsCommand, GenericSettingsReceipt, AdmissionCommand, AdmissionReceipt,
 )
+from runtime.workflows.sequential_task_page import Summaries, TaskHistory
 from runtime.workflows.sequential_views import (
     DefinitionList, DefinitionView, ProjectionRefusal, RunDetail, RunList,
     SettingsView, TaskWorkflowView, read_projection,
@@ -232,7 +233,8 @@ def _unavailable(org: OrgDep, code: str, status: int = 409) -> HTTPException:
 
 
 async def _read_v2(request: Request, response: Response, org: OrgDep, kind: str,
-                   selected: str | None = None, cursor: str | None = None) -> object:
+                   selected: str | None = None, cursor: str | None = None, *,
+                   task_page_only: bool = False, run_id: str | None = None) -> object:
     response.headers['Cache-Control'] = 'no-store'
     expected = [] if cursor is None else [('cursor', cursor)]
     if list(request.query_params.multi_items()) != expected:
@@ -243,7 +245,8 @@ async def _read_v2(request: Request, response: Response, org: OrgDep, kind: str,
     if kind == 'task' and org.db.get_task(selected) is None:
         raise HTTPException(404, detail={'code': 'task_not_found'})
     try:
-        return await read_projection_v2(org, kind=kind, selected=selected, cursor=cursor)
+        return await read_projection_v2(org, kind=kind, selected=selected, cursor=cursor,
+                                        task_page_only=task_page_only, run_id=run_id)
     except ProjectionRefusal as exc:
         if exc.status in (404, 422):
             raise HTTPException(exc.status, detail={'code': exc.code}, headers={'Cache-Control': 'no-store'}) from None
@@ -284,6 +287,18 @@ async def run_v2(request: Request, response: Response, org: OrgDep, run_id: Iden
 async def task_workflows(request: Request, response: Response, org: OrgDep, task_id: Identifier,
                          cursor: Annotated[str | None, Query(max_length=2048)] = None) -> object:
     return await _read_v2(request, response, org, 'task', task_id, cursor=cursor)
+
+
+@router.get('/tasks/{task_id}/sequential-workflows/summaries', response_model=Summaries, responses=_V2_RESPONSES)
+async def task_workflow_summaries(request: Request, response: Response, org: OrgDep, task_id: Identifier,
+                                  cursor: Annotated[str | None, Query(max_length=2048)] = None) -> object:
+    return await _read_v2(request, response, org, 'task', task_id, cursor, task_page_only=True)
+
+
+@router.get('/tasks/{task_id}/sequential-workflows/runs/{run_id}', response_model=TaskHistory, responses=_V2_RESPONSES)
+async def task_workflow_history(request: Request, response: Response, org: OrgDep,
+                                task_id: Identifier, run_id: Identifier) -> object:
+    return await _read_v2(request, response, org, 'task', task_id, task_page_only=True, run_id=run_id)
 
 
 # Deliberately no agent/callback/engine-control caller for this operation.

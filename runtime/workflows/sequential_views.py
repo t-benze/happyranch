@@ -321,11 +321,12 @@ def _definition(row: dict, budget: _ReadBudget) -> DefinitionView:
                           definition_json=row['definition_bytes'].decode('utf8'))
 
 
-def _run(conn: sqlite3.Connection, row: dict, capture: Any, budget: _ReadBudget
+def _run(conn: sqlite3.Connection, row: dict, capture: Any, budget: _ReadBudget, *, compiled=None
          ) -> tuple[RunView, list[dict], Any, Any]:
-    definitions = _engine_rows(conn, 'workflow_seq_definitions', budget, 'id=?', (row['definition_id'],))
-    compiled = _parse(definitions[0]['definition_bytes'], compile_definition, budget,
-                      source_digest=definitions[0]['source_digest'])
+    if compiled is None:
+        definitions = _engine_rows(conn, 'workflow_seq_definitions', budget, 'id=?', (row['definition_id'],))
+        compiled = _parse(definitions[0]['definition_bytes'], compile_definition, budget,
+                          source_digest=definitions[0]['source_digest'])
     start = _parse(row['start_bytes'], parse_start, budget)
     # The original pins are authenticated by the complete oracle. Current role
     # eligibility and origin are rechecked separately; saved records grant none.
@@ -869,17 +870,24 @@ def _generic_run_view(conn: sqlite3.Connection, row: dict, start: Any, visits: l
 
 def _generic_detail(conn: sqlite3.Connection, org: Any, row: dict, start: Any,
                     run: GenericRunView, visits: list[dict], events: list[dict],
-                    budget: _ReadBudget) -> GenericRunDetail:
+                    budget: _ReadBudget, *, verified: tuple[dict, Any] | None = None) -> GenericRunDetail:
+    def rows(table):
+        if verified is None:
+            return _engine_rows(conn, table, budget, 'run_id=?', (run.id,))
+        candidates = verified[0][table]
+        budget.work(len(candidates))
+        return [item for item in candidates if item['run_id'] == run.id]
+
     assignments = []
     resolved = _decode(row['assignment_snapshot_bytes'], budget)
     role_sources = {item['role']: item['origin'] for item in resolved['roles']}
-    for item in _engine_rows(conn, 'workflow_seq_assignments', budget, 'run_id=?', (run.id,)):
+    for item in rows('workflow_seq_assignments'):
         value = _decode(item['snapshot_bytes'], budget)
         assignments.append(AssignmentView(principal_source=role_sources[value['role']] if item['generation'] == 1 else 'control',
             **{key: item[key] for key in
             ('id', 'node_id', 'generation', 'principal', 'predecessor_id', 'snapshot_digest')},
             **{key: value[key] for key in ('role', 'requested', 'origins', 'selection', 'effective', 'executor')}))
-    evidence = _engine_rows(conn, 'workflow_seq_evidence', budget, 'run_id=?', (run.id,))
+    evidence = rows('workflow_seq_evidence')
     native, native_results = {}, {}
     for item in evidence:
         budget.step()
@@ -893,15 +901,23 @@ def _generic_detail(conn: sqlite3.Connection, org: Any, row: dict, start: Any,
     from runtime.workflows.sequential_definition import (
         compile_generic_definition, generic_limits, parse_generic_callback, parse_generic_result,
     )
-    definition = _engine_rows(conn, 'workflow_seq_definitions', budget, 'id=?', (row['definition_id'],))[0]
-    if start.definition.identity.startswith('org/'):
-        from runtime.workflows.sequential_history import _definitions
-        compiled = _definitions(conn, {'workflow_seq_definitions': [definition]}, budget, org.slug)[row['definition_id']]
+    if verified is not None:
+        # _replay already compiled the selected pin and verified its publication.
+        data, compiled = verified
+        budget.work(len(data['workflow_seq_definitions']))
+        definition, = (item for item in data['workflow_seq_definitions'] if item['id'] == row['definition_id'])
         if compiled.pin != start.definition:
             raise ProjectionRefusal('history_unverified')
     else:
-        compiled = _parse(definition['definition_bytes'], compile_generic_definition, budget,
-                          source_digest=definition['source_digest'])
+        definition = _engine_rows(conn, 'workflow_seq_definitions', budget, 'id=?', (row['definition_id'],))[0]
+        if start.definition.identity.startswith('org/'):
+            from runtime.workflows.sequential_history import _definitions
+            compiled = _definitions(conn, {'workflow_seq_definitions': [definition]}, budget, org.slug)[row['definition_id']]
+            if compiled.pin != start.definition:
+                raise ProjectionRefusal('history_unverified')
+        else:
+            compiled = _parse(definition['definition_bytes'], compile_generic_definition, budget,
+                              source_digest=definition['source_digest'])
     original = GenericLimits.model_validate(_decode(row['original_limits_bytes'], budget))
     limits = dict(generic_limits(compiled, original, start.lower_limits).node_revisions)
     nodes = {node.id: node for node in compiled.definition.nodes}
@@ -954,7 +970,7 @@ def _generic_detail(conn: sqlite3.Connection, org: Any, row: dict, start: Any,
     sequences = {event['id']: event['sequence'] for event in events}
     controls = tuple(ControlView(**{key: item[key] for key in ControlView.model_fields if key != 'event_sequence'},
         event_sequence=sequences[item['event_id']])
-        for item in _engine_rows(conn, 'workflow_seq_controls', budget, 'run_id=?', (run.id,)))
+        for item in rows('workflow_seq_controls'))
     cancellations = []
     for event in events:
         budget.step()
@@ -968,7 +984,7 @@ def _generic_detail(conn: sqlite3.Connection, org: Any, row: dict, start: Any,
     outputs = tuple(GenericOutputView(**{key: item[key] for key in
         ('id', 'visit_id', 'slot', 'contract', 'content_digest', 'task_id', 'session_id', 'result_id')},
         content_utf8=item['content_bytes'].decode('utf8'))
-        for item in _engine_rows(conn, 'workflow_seq_outputs', budget, 'run_id=?', (run.id,)))
+        for item in rows('workflow_seq_outputs'))
     budget.work(len(assignments) * max(1, len(assignments).bit_length())
                 + len(controls) * max(1, len(controls).bit_length()))
     from runtime.workflows.sequential_refusals import latest
@@ -1042,7 +1058,8 @@ def _project_v2(conn: sqlite3.Connection, org: Any, kind: str, selected: str | N
 
 
 async def read_projection_v2(org: Any, *, kind: str, selected: str | None = None,
-                             cursor: str | None = None) -> Closed:
+                             cursor: str | None = None, task_page_only: bool = False,
+                             run_id: str | None = None) -> Closed:
     """Fresh page snapshot + current authority, rollback-only."""
     after = _cursor_after(cursor, kind, org.slug, selected)
     budget = _ReadBudget()
@@ -1067,18 +1084,28 @@ async def read_projection_v2(org: Any, *, kind: str, selected: str | None = None
                         raise ProjectionRefusal('task_not_found', 404)
                     _projection_authority(conn, authority, capture, budget)
                 from runtime.workflows.sequential_view_history import view_history
-                page = view_history(conn, org_slug=org.slug, kind=kind, selected=selected,
-                    after=after, budget=budget)
+                task_page = None
+                if task_page_only:
+                    from runtime.workflows.sequential_task_page import TaskPage
+                    if kind != 'task' or selected is None:
+                        raise ProjectionRefusal('sequential_read_invalid', 422)
+                    task_page = TaskPage(org, selected, after, run_id, capture, budget)
+                    page = None
+                else:
+                    page = view_history(conn, org_slug=org.slug, kind=kind, selected=selected,
+                        after=after, budget=budget)
                 if page is not None:
                     history, page_ids, next_after = page
                 elif kind == 'task':
                     from runtime.workflows.sequential_task_history import read_task_history
                     history = read_task_history(conn, expected_org_slug=org.slug,
-                        task_id=selected, deadline=budget.deadline)
+                        task_id=selected, deadline=budget.deadline, page=task_page)
                 else:
                     history = read_sequential_history(conn, expected_org_slug=org.slug, deadline=budget.deadline)
                 with _sql_budget(conn, budget):
-                    if kind == 'task' and history.layout.sequential and not history.run_ids:
+                    if task_page is not None:
+                        value = task_page.result(history)
+                    elif kind == 'task' and history.layout.sequential and not history.run_ids:
                         value = TaskRunsView(org_slug=org.slug, task_id=selected, storage='readable', runs=())
                     else:
                         value = _project_v2(conn, org, kind, selected, capture, budget, history,

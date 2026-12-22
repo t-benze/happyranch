@@ -644,6 +644,26 @@ GETs under `/api/v1/orgs/{slug}`:
 | `/workflows/sequential/views/v2/runs` | `workflow-sequential-runs-view@2` |
 | `/workflows/sequential/views/v2/runs/{run_id}` | `workflow-sequential-run-view@2` or historical wrapper |
 | `/tasks/{task_id}/sequential-workflows` | `workflow-sequential-task-runs@2` |
+| `/tasks/{task_id}/sequential-workflows/summaries` | `task-workflow-summaries@1` |
+| `/tasks/{task_id}/sequential-workflows/runs/{run_id}` | `task-workflow-history@1` |
+
+Task detail has two opt-in Founder reads under the same admission and
+rollback-only authority checks. Both send no-store on success and error.
+Summaries use the task cursor below, with at most 32 entries and potentially
+shorter pages for dense presentations. Drain to explicit null. Each entry
+includes its direct link, pinned identities, actual path (last two visits when
+there are more than four), first nonblank request line, and applicable status,
+owner and recovery facts. Only the displayed held reason or terminal failure
+reason is eligible. The history route accepts no query. It wraps one existing
+detail with the same binding. Compare org, task and the entire binding including
+its opaque equality revision before joining. A revision grants no access.
+
+Eligible pending tasks use D31 per-run proof and D38 selection below. On classic
+and compatibility layouts, both task reads replay the source and wait closure
+once before selecting directly linked runs. Opening historical @1 additionally
+requires the complete history proof. Closure siblings alone confer no link.
+An unrelated run and a missing run both give 404. Damaged selected history
+refuses with 409. The original list and standalone reads keep their own scopes.
 
 D34: both @2 list envelopes add nullable `next_cursor`. Each request returns at
 most 32 runs in ascending run-ID order, using a 33rd key as lookahead, without

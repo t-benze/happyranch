@@ -207,6 +207,7 @@ def install_content_boundaries(app) -> None:
                 route.app = request_response(_boundary(
                     route.get_route_handler(), authoring='workflow-authoring' in route.tags,
                     setup_read=route.name in {
+                        'task_workflow_summaries', 'task_workflow_history',
                         'setup_definition', 'setup_settings', 'setup_definitions',
                         'preview_task_discussion', 'commit_task_discussion', 'task_discussion_receipt',
                     }))

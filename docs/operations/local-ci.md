@@ -7273,7 +7273,11 @@ are unchanged by this scheduling hook.
 
 Use Python3.14 in the existing private schema/ASGI venue:
 `WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --pr3=views`.
-For short focused runs select `--pr3=views_cursor`, `views_boundary`,
+Use `WORKFLOW_SCHEMA_PYTHON=3.12 bash scripts/test-workflow-schema-load.sh --pr3=views_task`
+and repeat with `--pr2-classic --pr3=views_task` for the task-only reads.
+This covers direct source, carrier and visit bindings, sibling refusal,
+same-count revision changes, restoration, holds and retained @1 detail.
+For other short focused runs select `--pr3=views_cursor`, `views_boundary`,
 `views_cost`, or `views_compatibility` individually. The boundary uses 33 real
 finished admissions, checks 32/33, cursor replay, fresh inserts and act-local damage.
 Cost observes all existing meters on nonempty org/task pages and detail as

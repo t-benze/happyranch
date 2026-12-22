@@ -37,7 +37,77 @@ def _cases(ns, case):
     read = ns['s7read']
     def get(f, path=PATH, **kwargs):
         return asyncio.run(read(f, path, **kwargs))
-    if case == 'views_cursor':
+    if case == 'views_task':
+        with ns['s5fixture']() as f:
+            a, b = f.batch_ids
+            def root(task):
+                return '/tasks/' + task + '/sequential-workflows/'
+            source = root(f.source.id)
+            carrier = root(a.carrier_task_id)
+            history = 'runs/' + a.run_id
+            for prefix, role in ((source, 'source'), (carrier, 'carrier'), (root(a.visit_task_id), 'visit')):
+                page = get(f, prefix+'summaries')
+                expected = sorted([a.run_id, b.run_id] if role == 'source' else [a.run_id])
+                assert [e['presentation']['run_id'] for e in page['entries']] == expected
+                assert page['next_cursor'] is None and page['storage'] == 'readable'
+                entry = page['entries'][expected.index(a.run_id)]
+                opened = get(f, prefix+history)
+                assert opened['binding'] == entry['binding']
+                assert opened['binding']['direct']['relationship'] == role
+                assert opened['history'] == get(f, PATH+'/'+a.run_id)
+                assert entry['presentation']['owner'] == f.source.assigned_agent
+                assert entry['presentation']['current']['ordinal'] == opened['history']['visits'][0]['ordinal']
+            missing = get(f, carrier+'runs/absent', expected=404)
+            assert missing == {'detail': {'code': 'sequential_run_not_found'}}
+            assert get(f, carrier+'runs/'+b.run_id, expected=404) == missing
+            for suffix in ('summaries', history):
+                get(f, source+suffix, expected=401, headers={})
+                get(f, source+suffix, expected=422, params={'extra': '1'})
+                get(f, source+suffix, expected=422, content=b'x')
+                get(f, root('missing')+suffix, expected=404)
+            get(f, source+'summaries', expected=422, params=[('cursor', 'x'), ('cursor', 'y')])
+            keys = sorted((a.run_id, b.run_id))
+            cursor = _token('task', task=f.source.id, after=keys[0])
+            following = get(f, source+'summaries', params={'cursor': cursor})
+            assert [e['binding']['run_id'] for e in following['entries']] == keys[1:]
+            assert following['next_cursor'] is None
+            get(f, carrier+'summaries', params={'cursor': cursor}, expected=422)
+            before = get(f, carrier+history)
+            digest, = f.conn.execute('SELECT event_digest FROM workflow_seq_events WHERE id=?',
+                                     (a.event_id,)).fetchone()
+            damage = 'UPDATE workflow_seq_events SET event_digest=? WHERE id=?'
+            _damage(f.conn, 'workflow_seq_events', damage, ('0'*64, a.event_id))
+            for suffix in ('summaries', history):
+                assert get(f, carrier+suffix, expected=409)['detail']['code'] == 'history_unverified'
+            sibling = root(b.carrier_task_id)
+            for suffix in ('summaries', 'runs/'+b.run_id):
+                if ns['pr2_classic']:
+                    assert get(f, sibling+suffix, expected=409)['detail']['code'] == 'history_unverified'
+                else:
+                    get(f, sibling+suffix)
+            _damage(f.conn, 'workflow_seq_events', damage, (digest, a.event_id))
+            assert get(f, carrier+history) == before
+            ns['s5release'](f)
+            released = get(f, carrier+history)
+            assert released['binding']['revision'] != before['binding']['revision']
+            assert released['history']['run']['visits'] == before['history']['run']['visits']
+            ns['s5hold'](f, 0)
+            ns['s5finish'](f, 1)
+            entries = get(f, source+'summaries')['entries']
+            states = {entry['binding']['run_id']: entry['presentation'] for entry in entries}
+            assert states[a.run_id]['state'] == 'held' and states[a.run_id]['stopped']['agent'] == 's3_author'
+            assert states[b.run_id]['terminal_outcome'] == 'completed'
+        with ns['s4fixture']() as f:
+            legacy = ns['s7legacy'](f)
+            prefix = root('s7-source')
+            entry, = get(f, prefix+'summaries')['entries']
+            opened = get(f, prefix+'runs/'+legacy.run_id)
+            assert opened['binding'] == entry['binding'] and opened['binding']['abi'] == '@1'
+            assert opened['history'] == get(f, PATH+'/'+legacy.run_id)
+            assert entry['presentation']['scope'] == 'Retained request'
+            assert entry['presentation']['owner'] == 's3_manager'
+        print('PASS PR3 views_task direct task bindings, sibling refusal, history and errors', flush=True)
+    elif case == 'views_cursor':
         with ns['s5fixture']() as f:
             task_path = '/tasks/'+f.source.id+'/sequential-workflows'
             for path, kind, task in ((PATH, 'runs', None), (task_path, 'task', f.source.id)):
