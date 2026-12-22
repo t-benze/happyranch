@@ -158,7 +158,7 @@ def prepare_control(org: object, *, command_bytes: bytes, compiled: object) -> C
 def _append_event(conn: sqlite3.Connection, run: dict, *, kind: str, operation_key: str,
                   payload: dict, budget: _ReadBudget, resulting_state: str, cancel: bool = False,
                   source_visit: str | None = None, source_result: int | None = None,
-                  deferred_visit: dict | None = None) -> str:
+                  deferred_visit: tuple[object, dict] | None = None) -> str:
     require_generic_event_capacity(run['event_count'], resulting_state=resulting_state, cancel=cancel)
     prior = _engine_rows(conn, 'workflow_seq_events', budget, 'id=?', (run['last_event_id'],))
     _require(len(prior) == 1, 'event_missing')
@@ -168,7 +168,8 @@ def _append_event(conn: sqlite3.Connection, run: dict, *, kind: str, operation_k
                  operation_key=operation_key, prior_digest=prior[0]['event_digest'], **payload)
     if deferred_visit is not None:
         from runtime.workflows.sequential_run_read_set import cancellation_clock
-        value['cancel_clock'] = cancellation_clock(conn).link(run, deferred_visit, key, value, budget)
+        db, visit = deferred_visit
+        value['cancel_clock'] = cancellation_clock(conn).link(db, run, visit, key, value, budget)
     raw = _bytes(value)
     _require(len(raw) <= 49152, 'control_event_bounds')
     conn.execute('INSERT INTO workflow_seq_events '
@@ -379,7 +380,7 @@ def apply_control_uncommitted(conn: sqlite3.Connection, db: object, *, org_slug:
         event_id = _append_event(conn, run, kind=kind, operation_key=command.operation_key,
                                   payload=payload, budget=budget, resulting_state=resulting_state,
                                   cancel=disposition == 'cancel',
-                                  deferred_visit=visit if disposition == 'cancel' and not immediate else None)
+                                  deferred_visit=(db, visit) if disposition == 'cancel' and not immediate else None)
         if disposition == 'replace':
             assignment_rows = _engine_rows(conn, 'workflow_seq_assignments', budget,
                 'run_id=? AND node_id=?', (run['id'], run['held_node_id']))
@@ -524,7 +525,7 @@ def native_cancel_fence_uncommitted(conn: sqlite3.Connection, db: object, *, org
             payload=dict(origin=dict(kind=origin, source_task_id=run['source_task_id'], source_status=source[0]['status']),
                 before_cas=run['cas'], visit_id=selected_visit['id'], held_event_id=run['held_event_id']),
             budget=budget, resulting_state='finished' if immediate else 'running', cancel=True,
-            deferred_visit=None if immediate else visit)
+            deferred_visit=None if immediate else (db, visit))
         if immediate:
             _move(conn, run, event_id, state='finished', terminal_outcome='cancelled', progress=None,
                 active_visit_id=None, held_node_id=None, held_event_id=None)
@@ -552,10 +553,12 @@ def finish_cancellation_uncommitted(conn: sqlite3.Connection, db: object, *, org
         visit = _engine_rows(conn, 'workflow_seq_visits', budget, 'id=?', (run['active_visit_id'],))[0]
         from runtime.workflows.sequential_cancel_clock import expiry_observation, record_expiry
         from runtime.workflows.sequential_initiator import wake_uncommitted
-        expiry = expiry_observation(conn, run, visit, budget)
+        confirmation, expiry = expiry_observation(conn, run, visit, budget, db)
         if expiry is None:
             proof = generic_closed_visit(conn, run=run, visit=visit, budget=budget, cancellation=True)
             payload = dict(visit_id=visit['id'], closure=proof)
+            if confirmation is not None:
+                payload['confirmation'] = confirmation
         else:
             payload = dict(visit_id=visit['id'], shutdown=record_expiry(conn, run, visit, expiry, budget))
         event = _append_event(conn, run, kind='cancellation_finished', operation_key='cancel-finished-' + str(expected_cas),

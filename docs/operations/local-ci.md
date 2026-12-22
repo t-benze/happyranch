@@ -6752,7 +6752,11 @@ not a live daemon restart. It records uncontended writer-entry-through-COMMIT
 time on a fresh SQLite fixture with warm process/authority. Additional Founder
 and manager cases use controlled ticks around the 60-second deadline to check
 the cancellation tail, rollback after inbox insertion, exact recipient,
-carrier outcome and damaged expiry receipt. These exercise the writer directly
+carrier outcome and damaged expiry receipt. The restart sweep runs after the
+deadline with proof present at the fence. Later closure cases compare the
+last timely tick with equality and one tick late, interrupt notice publication
+and check both readers against a missing or altered confirmation.
+These exercise the writer directly
 and give no independent scheduling evidence. `targeted_source`
 also checks EXPLAIN on the actual current-result/SID statement: existing run
 source/result and native task/agent/result indexes must both be used.

@@ -7998,6 +7998,69 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                     assert ids.run_id in read_sequential_history(reopened, expected_org_slug='scratch').run_ids
                 print('PASS T1 committed once, no replacement upper', manager, fault, flush=True)
 
+    def s6bconfirmation(manager, offset):
+        from runtime.workflows import sequential_cancel_clock as clocks, sequential_initiator as inbox
+        from runtime.workflows.sequential_cancellation_tail import drain_source_cancellations
+        from runtime.workflows.sequential_refusals import HistoryRefusal
+        from runtime.workflows.sequential_run_validation import validate_selected_run_uncommitted
+        with s6fixture(hold=False) as f:
+            ids = f.ids = s6blaunch(f, 0)
+            start = time.time_ns() // 1000
+            if manager:
+                s6land(f, 's6b-confirmation', dict(action='workflow_control', workflow=s4command(f, 'cancel')))
+            else:
+                assert s6bcancel(f, ids.carrier_task_id)['ok']
+            anchor = json.loads(s6bclock(f, ids, start)[1])['upper']
+            def at(delta):
+                return dict(anchor, elapsed_us=anchor['elapsed_us']+delta, utc_us=anchor['utc_us']+delta)
+            pending = s4row(f, 'workflow_seq_runs', ids.run_id)
+            s4closed(f, ids.visit_id, native_status='cancelled', terminal='cancelled', preserve_session=True)
+            if offset < 0:
+                with patch.object(clocks, '_sample', return_value=at(60000000+offset)), patch.object(
+                        inbox, 'wake_uncommitted', side_effect=RuntimeError('lost publication')):
+                    try:
+                        drain_source_cancellations(f.org, f.source.id)
+                    except RuntimeError as exc:
+                        assert str(exc) == 'lost publication'
+                    else:
+                        raise AssertionError('T1 no publication attempted')
+                assert pending == s4row(f, 'workflow_seq_runs', ids.run_id)
+                with s5reopen(f) as conn:
+                    rows = conn.execute("SELECT id,payload FROM audit_log WHERE task_id=? AND "
+                        "action='sequential_cancel_confirmed'", (ids.visit_task_id,)).fetchall()
+                    assert len(rows) == 1, 'T1 committed proof lost with business rollback'
+                    assert json.loads(rows[0][1])['observed'] == at(59999999)
+            with patch.object(clocks, '_sample', return_value=at(60000000 if offset == 0 else 60000001)):
+                drain_source_cancellations(f.org, f.source.id)
+            run = s4row(f, 'workflow_seq_runs', ids.run_id)
+            timely = offset < 0
+            assert run['terminal_outcome'] == ('cancelled' if timely else 'failed'), ('T1 proof order', offset, run['terminal_outcome'])
+            event = s4row(f, 'workflow_seq_events', run['last_event_id'])
+            body = json.loads(event['event_bytes'])
+            assert ('closure' in body) == timely and ('shutdown' in body) != timely
+            assert run['cas'] == pending['cas']+1
+            with s5reopen(f) as conn:
+                validate_selected_run_uncommitted(conn, org_slug='scratch', run_id=ids.run_id, scope='cancel')
+                assert ids.run_id in read_sequential_history(conn, expected_org_slug='scratch').run_ids
+                if timely:
+                    def reject_damage(fault):
+                        for read in (lambda: validate_selected_run_uncommitted(conn, org_slug='scratch', run_id=ids.run_id, scope='cancel'),
+                                     lambda: read_sequential_history(conn, expected_org_slug='scratch')):
+                            try:
+                                read()
+                            except HistoryRefusal as exc:
+                                assert exc.code == 'cancellation_clock_conflict', exc.code
+                            else:
+                                raise AssertionError('H1 confirmation damage accepted: ' + fault)
+                    changed = json.loads(rows[0][1])
+                    changed['observed'] = at(59999998)
+                    assert conn.execute('UPDATE audit_log SET payload=? WHERE id=?',
+                        (s4bytes(changed).decode(), rows[0][0])).rowcount == 1
+                    reject_damage('changed timely observation')
+                    assert conn.execute('DELETE FROM audit_log WHERE id=?', (rows[0][0],)).rowcount == 1
+                    reject_damage('missing observation')
+            print('PASS T1 confirmation, delayed publication and replay', manager, offset, flush=True)
+
     def s6bexpiry(manager, offset):
         from runtime.workflows import sequential_cancel_clock as clocks, sequential_initiator as inbox
         from runtime.workflows.sequential_cancellation_tail import drain_source_cancellations
@@ -8181,7 +8244,10 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 f.dispatcher = SequentialDispatcher(f.org)
                 f.org.workflow_sequential_dispatch = f.dispatcher
                 f.org.orchestrator._workflow_sequential_dispatch = f.dispatcher
-                asyncio.run(settle_closed_visits(f.org, f.queue))
+                anchor = observations[1][3]
+                late = dict(anchor, elapsed_us=anchor['elapsed_us']+60000001, utc_us=anchor['utc_us']+60000001)
+                with patch.object(clocks, '_sample', return_value=late):
+                    asyncio.run(settle_closed_visits(f.org, f.queue))
                 run = s4row(f, 'workflow_seq_runs', launched.run_id)
                 assert (run['state'], run['terminal_outcome']) == ('finished', 'cancelled')
                 unknown = s4row(f, 'workflow_seq_runs', f.batch_ids[2].run_id)
@@ -8196,6 +8262,8 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 print('PASS targeted restart three admitted runs: proved/pristine finish, prepared unknown retained, duplicate sweep unchanged', flush=True)
             for manager in (False, True):
                 s6bclock_loss(manager)
+                for offset in (-1, 0, 1):
+                    s6bconfirmation(manager, offset)
                 for offset in (0, 1):
                     s6bexpiry(manager, offset)
         elif case == 'targeted_member':

@@ -12,12 +12,14 @@ import hashlib
 from pathlib import Path
 import sqlite3
 import time
+from typing import Any
 from uuid import UUID
 
 from runtime.workflows.sequential_history import _ReadBudget, _bytes, _decode, _require
 
 _CLOCK = 'sequential_cancel_clock'
 _OBSERVED = 'sequential_cancel_observed'
+_CONFIRMED = 'sequential_cancel_confirmed'
 _INTENT = 'sequential_cancel_intent'
 _CONFLICT = 'cancellation_clock_conflict'
 _boot: str | None = None
@@ -55,21 +57,51 @@ def _insert(conn: sqlite3.Connection, visit: dict, action: str, payload: str) ->
         return row.lastrowid
 
 
+def _complete(conn: sqlite3.Connection, db: object, run: dict, visit: dict, budget: _ReadBudget) -> str | None:
+    """Only committed positive evidence qualifies. A null SID alone never does."""
+    from runtime.workflows.sequential_business_hold import generic_closed_visit
+    from runtime.workflows.sequential_jobs import drained_jobs, no_launch_closure, require_job_drain
+    from runtime.workflows.sequential_refusals import HistoryRefusal
+    if not visit['session_id']:
+        return None
+    with closing(conn.execute("SELECT count(*) FROM workflow_seq_evidence WHERE run_id=? AND visit_id=? "
+            "AND kind IN ('terminal','outer')", (run['id'], visit['id']))) as rows:
+        budget.candidate()
+        paired = rows.fetchone()[0] == 2
+    try:
+        if not paired and no_launch_closure(conn, run, visit, budget) is None:
+            return None
+        # generic_closed_visit also checks the journal after the fence.
+        census = (drained_jobs(conn, visit, budget, db=db) if run['progress'] == 'cancelling' else
+                  require_job_drain(conn, run, visit, budget, db=db))
+        proof = generic_closed_visit(conn, run=run, visit=visit, budget=budget, cancellation=True)
+    except HistoryRefusal as exc:
+        if exc.code in ('job_wait_jobs_unsettled', 'job_wait_continuation_unsettled', 'hold_unsettled'):
+            return None
+        raise
+    budget.reserve(4096)
+    return _digest([proof, census])
+
+
 @dataclass
 class CancellationClock:
     conn: sqlite3.Connection
     batch: int | None = None
     anchor: str | None = None
 
-    def link(self, run: dict, visit: dict, event: str, body: dict, budget: _ReadBudget) -> dict:
+    def link(self, db: object, run: dict, visit: dict, event: str, body: dict, budget: _ReadBudget) -> dict:
         _require(self.conn.in_transaction, _CONFLICT)
         budget.reserve(4096 + 2 * len(_bytes(body)))
         if self.batch is None:
             self.anchor = _digest([visit['task_id'], visit['principal']])
             self.batch = _insert(self.conn, visit, _CLOCK, '{}')
         value = _intent(run, visit, event, body, self.batch, self.anchor)
-        intent = _insert(self.conn, visit, _INTENT, _bytes(value).decode())
-        return dict(version=1, batch=self.batch, intent=intent)
+        link = dict(version=1, batch=self.batch)
+        complete = _complete(self.conn, db, run, visit, budget)
+        if complete is not None:
+            link['proof'] = value['proof'] = complete
+        link['intent'] = _insert(self.conn, visit, _INTENT, _bytes(value).decode())
+        return link
 
     def before_commit(self) -> dict | None:
         """Seal the private placeholder in the original writer's last update."""
@@ -118,8 +150,8 @@ def _receipts(conn: sqlite3.Connection, task: str, budget: _ReadBudget) -> dict:
             "CASE WHEN typeof(agent)='text' AND length(CAST(agent AS BLOB))<=1024 THEN agent END, "
             "CASE WHEN typeof(payload)='text' AND length(CAST(payload AS BLOB))<=1024 THEN payload END "
             "FROM main.audit_log INDEXED BY idx_audit_log_task_id "
-            "WHERE task_id=? AND action IN (?,?,?) LIMIT 4",
-            (task, _INTENT, _CLOCK, _OBSERVED))) as cursor:
+            "WHERE task_id=? AND action IN (?,?,?,?) LIMIT 5",
+            (task, _INTENT, _CLOCK, _OBSERVED, _CONFIRMED))) as cursor:
         while True:
             budget.reserve(8192)
             row = cursor.fetchone()
@@ -147,8 +179,8 @@ def validate_clock(conn: sqlite3.Connection, run: dict, visit: dict, event: str,
         _require(not receipts, _CONFLICT)
         return None
     link = body['cancel_clock']
-    _require(type(link) is dict and link.keys() == {'version', 'batch', 'intent'}
-        and all(type(v) is int and 0 < v < 2**63 for v in link.values())
+    _require(type(link) is dict and link.keys() - {'proof'} == {'version', 'batch', 'intent'}
+        and all(type(v) is int and 0 < v < 2**63 for k, v in link.items() if k != 'proof')
         and link['version'] == 1 and link['batch'] < link['intent'], _CONFLICT)
     budget.reserve(4096)
     with closing(conn.execute(
@@ -161,7 +193,7 @@ def validate_clock(conn: sqlite3.Connection, run: dict, visit: dict, event: str,
     anchor = row[0]
     batch = receipts
     if anchor != visit['task_id']:
-        _require(receipts.keys() == {_INTENT}, _CONFLICT)
+        _require(receipts.keys() - {_CONFIRMED} == {_INTENT}, _CONFLICT)
         batch = _receipts(conn, anchor, budget)
     _require(_CLOCK in batch and _INTENT in batch, _CONFLICT)
     key, agent, clock = batch[_CLOCK]
@@ -171,6 +203,9 @@ def validate_clock(conn: sqlite3.Connection, run: dict, visit: dict, event: str,
     unsigned = {k: v for k, v in body.items() if k != 'cancel_clock'}
     budget.reserve(2 * len(_bytes(unsigned)))
     expected = _intent(run, visit, event, unsigned, key, _digest([anchor, agent]))
+    if 'proof' in link:
+        _require(type(link['proof']) is str and len(link['proof']) == 64 and _CONFIRMED not in receipts, _CONFLICT)
+        expected['proof'] = link['proof']
     _require(receipts.get(_INTENT) == (link['intent'], visit['principal'], _bytes(expected)), _CONFLICT)
     if clock == b'{}':
         from runtime.workflows.sequential_run_read_set import cancellation_clock
@@ -189,7 +224,23 @@ def validate_clock(conn: sqlite3.Connection, run: dict, visit: dict, event: str,
         _require(_sample_valid(upper) and upper['boot'] == lower['boot']
             and upper['elapsed_us'] >= lower['elapsed_us']
             and raw == _bytes(dict(version=1, batch=key, lower=_digest(bracket), upper=upper)), _CONFLICT)
-    return dict(bracket, upper=upper)
+    result = dict(bracket, upper=upper)
+    if _CONFIRMED in receipts:
+        ordinal, principal, raw = receipts[_CONFIRMED]
+        value = _decode(raw, budget)
+        _require(type(value) is dict and principal == visit['principal'] and ordinal > max(link['intent'], batch.get(_OBSERVED, (0,))[0])
+            and _sample_valid(value.get('observed')) and not _due(upper or lower, value['observed']), _CONFLICT)
+        _require(raw == _bytes(_witness(event, link, result, value['observed'], value.get('proof'))), _CONFLICT)
+        result['confirmed'] = dict(receipt=ordinal, proof=value['proof'], digest=_digest(value))
+    elif 'proof' in link:
+        result['confirmed'] = dict(receipt=link['intent'], proof=link['proof'])
+    if 'confirmed' in result:
+        from runtime.workflows.sequential_business_hold import generic_closed_visit
+        from runtime.workflows.sequential_jobs import drained_jobs
+        _require(bool(visit['session_id']), _CONFLICT)
+        proof = generic_closed_visit(conn, run=run, visit=visit, budget=budget, cancellation=True)
+        _require(result['confirmed']['proof'] == _digest([proof, drained_jobs(conn, visit, budget)]), _CONFLICT)
+    return result
 
 
 _EXPIRY = 'sequential_cancel_expired'
@@ -216,15 +267,72 @@ def _fence(conn: sqlite3.Connection, run: dict, visit: dict, key: str,
     return fence, validate_clock(conn, run, visit, key, body, budget)
 
 
-def expiry_observation(conn: sqlite3.Connection, run: dict, visit: dict, budget: _ReadBudget) -> dict | None:
+def _witness(event: str, link: dict, bracket: dict, observed: dict, proof: str) -> dict:
+    return dict(version=1, fence=event, intent=link['intent'], clock=_digest(bracket),
+                observed=observed, proof=proof)
+
+
+def observe_confirmation(dispatcher: Any, run_id: str, *, settlement: bool = False) -> None:
+    """Commit a timely observation separately from finish, after original proof COMMIT."""
+    from runtime.workflows.sequential_engine import _engine_rows
+    from runtime.workflows.sequential_history import _sql_budget
+    prepare_clock()
+    writer = dispatcher._writer()
+    if settlement:
+        from runtime.workflows.sequential_refusals import rollback_refusals
+        writer = rollback_refusals(dispatcher.org.db, writer)
+    with writer as conn:
+        budget = _ReadBudget()
+        with _sql_budget(conn, budget):
+            runs = _engine_rows(conn, 'workflow_seq_runs', budget, 'id=?', (run_id,))
+            if not runs or runs[0].get('engine_version', 1) != 2 or runs[0]['progress'] != 'cancelling':
+                return
+            run = runs[0]
+            _require(run['state'] == 'running' and run['org_slug'] == dispatcher.org.slug, _CONFLICT)
+            visits = _engine_rows(conn, 'workflow_seq_visits', budget, 'id=? AND run_id=?',
+                                  (run['active_visit_id'], run_id))
+            _require(len(visits) == 1 and visits[0]['selected'] == 1, _CONFLICT)
+            visit = visits[0]
+            fence, bracket = _fence(conn, run, visit, run['last_event_id'], budget)
+            if not bracket or 'confirmed' in bracket:
+                return
+            proof = _complete(conn, dispatcher.org.db, run, visit, budget)
+            if proof is None:
+                return
+            observed = _sample(_boot)
+            if _due(bracket['upper'] or bracket['lower'], observed):
+                return
+            _confirm(conn, visit, fence, bracket, observed, proof, budget)
+            budget.check()
+
+
+def _confirm(conn: sqlite3.Connection, visit: dict, fence: dict, bracket: dict, observed: dict,
+             proof: str, budget: _ReadBudget) -> dict:
+    link = _decode(fence['event_bytes'], budget)['cancel_clock']
+    raw = _bytes(_witness(fence['id'], link, bracket, observed, proof))
+    budget.reserve(8192)
+    _require(len(raw) <= 1024, _CONFLICT)
+    return dict(receipt=_insert(conn, visit, _CONFIRMED, raw.decode()), proof=proof,
+                digest=hashlib.sha256(raw).hexdigest())
+
+
+def expiry_observation(conn: sqlite3.Connection, run: dict, visit: dict, budget: _ReadBudget,
+                       db: object | None = None) -> tuple[dict | None, dict | None]:
     """Observe an already committed fence under the finish writer."""
     fence, bracket = _fence(conn, run, visit, run['last_event_id'], budget)
     if not bracket:  # Legacy, or still in the original fence transaction.
-        return None
+        return None, None
+    if 'confirmed' in bracket:
+        return bracket['confirmed'], None
+    # A direct finish may be the first reader of already committed proof.
+    proof = _complete(conn, db, run, visit, budget) if db is not None else None
     observed = _sample(_boot)
     if not _due(bracket['upper'] or bracket['lower'], observed):
-        return None
-    return dict(version=1, fence=fence['id'], prior=fence['event_digest'], clock=_digest(bracket),
+        if db is not None and visit['session_id'] is not None:
+            _require(proof is not None, 'hold_unsettled')
+            return _confirm(conn, visit, fence, bracket, observed, proof, budget), None
+        return None, None
+    return None, dict(version=1, fence=fence['id'], prior=fence['event_digest'], clock=_digest(bracket),
         uncertain=bracket['upper'] is None, observed=observed, reason=SHUTDOWN_REASON)
 
 
@@ -249,7 +357,7 @@ def validate_expiry(conn: sqlite3.Connection, run: dict, visit: dict, event: dic
         and value.get('carrier') in ('cancelled', 'pending')
         and _sample_valid(value.get('observed')), _CONFLICT)
     fence, bracket = _fence(conn, run, visit, value['fence'], budget)
-    _require(bool(bracket) and fence['sequence'] + 1 == event['sequence']
+    _require(bool(bracket) and 'confirmed' not in bracket and fence['sequence'] + 1 == event['sequence']
         and _due(bracket['upper'] or bracket['lower'], value['observed']), _CONFLICT)
     budget.reserve(16384)
     expected = dict(version=1, fence=fence['id'], prior=fence['event_digest'], clock=_digest(bracket),

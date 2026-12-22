@@ -848,6 +848,18 @@ replay unchanged; changed bytes refuse. Original positive native terminal and
 outer closure support a confirmed finish, with cancellation-only digest
 validation even for empty/malformed business output.
 
+A deferred fence can already have complete proof. In that case the fence
+and its step intent both pin a digest of the original closure and ordered
+terminal job IDs and statuses. For later proof the outer, job, settlement
+and cancellation paths can record a separate `sequential_cancel_confirmed`
+step audit before business publication. This observation requires original
+terminal and outer evidence or an authenticated closed wait, drained jobs,
+no remaining job registration and no matching journal entry. A null session
+alone cannot qualify. The observation must precede the deadline strictly.
+The terminal event references the confirmation, and replay validates it
+against the original closure and job rows. A delayed or interrupted notice
+cannot erase a committed timely observation.
+
 For a linked fence the cancellation tail also checks for expiry while proofs
 are missing. At 60,000,000 microseconds or later, the finish writer can record
 **Shutdown unconfirmed**. It compares elapsed time on the same identified boot

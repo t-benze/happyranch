@@ -25,7 +25,7 @@ def drain_source_cancellations(org: Any, source_task_id: str, *, settlement: boo
     expiry. The finish writer authenticates the resulting history. This path
     cannot accept results or allocate replacement work.
     """
-    from runtime.workflows.sequential_cancel_clock import expiry_observation, prepare_clock
+    from runtime.workflows.sequential_cancel_clock import expiry_observation, observe_confirmation, prepare_clock
     prepare_clock()
     from runtime.workflows.sequential_refusals import observe_refusals
     with observe_refusals(org.db, 'cancellation_tail', source_task_id=source_task_id):
@@ -51,26 +51,27 @@ def drain_source_cancellations(org: Any, source_task_id: str, *, settlement: boo
                         cursors = org.db._cancellation_tail_cursors = {}
                     keys = []
                     with closing(conn.execute("SELECT rowid, CASE WHEN typeof(id)='text' AND "
-                            "length(CAST(id AS BLOB)) BETWEEN 1 AND 128 THEN id END FROM workflow_seq_runs "
+                            "length(CAST(id AS BLOB)) BETWEEN 1 AND 128 THEN id END, progress='cancelling' FROM workflow_seq_runs "
                             "INDEXED BY workflow_seq_unfinished_source WHERE source_task_id=? "
                             "AND state IN ('running','held') AND rowid>? ORDER BY rowid LIMIT 33",
                             (source_task_id, cursors.get(source_task_id, 0)))) as cursor:
-                        for position, key in cursor:
+                        for position, key, cancelling in cursor:
                             budget.candidate()
                             _require(type(position) is int and position > 0 and type(key) is str and bool(key)
                                 and '\x00' not in key, 'cancellation_discovery_invalid')
                             budget.reserve(512 + 4 * len(key.encode('utf8')))
-                            keys.append((position, key))
+                            keys.append((position, key, cancelling))
                     if len(keys) > 32:
                         cursors[source_task_id] = keys[31][0]
                     else:
                         cursors.pop(source_task_id, None)  # wrap, no lifetime source cache
-                    runs = [dict(id=key) for _, key in keys[:32]]
+                    runs = [dict(id=key) for _, key, cancelling in keys[:32] if cancelling]
                 else:
                     runs = _engine_rows(conn, 'workflow_seq_runs', budget,
                         "source_task_id=? AND state IN ('running','held') AND engine_version=2 "
                         "AND state='running' AND progress='cancelling'", (source_task_id,), columns=('id',))
         for observed in runs:
+            observe_confirmation(org.workflow_sequential_dispatch, observed['id'], settlement=settlement)
             capture = (capture_admission(org.workflow_authority) if settlement else
                 org.workflow_authority.capture_admission())
             writer = org.workflow_authority.admission_writer(capture)
@@ -85,7 +86,8 @@ def drain_source_cancellations(org: Any, source_task_id: str, *, settlement: boo
                     if run['state'] != 'running' or run['progress'] != 'cancelling':
                         continue
                     visit = _engine_rows(conn, 'workflow_seq_visits', budget, 'id=?', (run['active_visit_id'],))[0]
-                    if expiry_observation(conn, run, visit, budget) is None:
+                    confirmation, expiry = expiry_observation(conn, run, visit, budget)
+                    if confirmation is None and expiry is None:
                         proofs = _engine_rows(conn, 'workflow_seq_evidence', budget,
                             "run_id=? AND visit_id=? AND kind IN ('terminal','outer')", (run['id'], visit['id']))
                         if len(proofs) != 2:
@@ -93,7 +95,7 @@ def drain_source_cancellations(org: Any, source_task_id: str, *, settlement: boo
                             if no_launch_closure(conn, run, visit, budget) is None:
                                 continue
                         from runtime.workflows.sequential_jobs import job_drain_ready
-                        if not job_drain_ready(conn, run, visit, budget):
+                        if not job_drain_ready(conn, run, visit, budget, db=org.db):
                             continue
                     pin = _engine_rows(conn, 'workflow_seq_definitions', budget, 'id=?', (run['definition_id'],))[0]
                     compiled = compile_generic_definition(pin['definition_bytes'], source_digest=pin['source_digest'])

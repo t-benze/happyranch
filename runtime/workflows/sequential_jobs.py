@@ -5,6 +5,7 @@ never a workflow node result; only an authentic closed segment can be resumed.
 """
 from __future__ import annotations
 
+from contextlib import closing
 import hashlib
 import asyncio
 import json
@@ -431,41 +432,76 @@ def no_launch_closure(conn: sqlite3.Connection, run: dict, visit: dict,
         closed_id=closed_id, closed_digest=_digest(closed))
 
 
-def require_job_drain(conn: sqlite3.Connection, run: dict, visit: dict, budget: _ReadBudget) -> None:
-    """A job status alone cannot certify its original finalizer/containment drain."""
-    from runtime.infrastructure.task_pause_controls import decode_journal, MAX_JOURNAL_BYTES
+def drained_jobs(conn: sqlite3.Connection, visit: dict, budget: _ReadBudget, *, db: Any = None) -> str:
+    """Digest the original terminal census. A live publisher also checks registration."""
+    digest = hashlib.sha256()
     cursor = ''
     while True:
-        rows = conn.execute('SELECT id,status FROM jobs WHERE task_id=? AND id>? ORDER BY id LIMIT 32',
-            (visit['task_id'], cursor)).fetchall()
-        if not rows:
-            break
-        for jid, status in rows:
-            budget.step()
-            _require(status in TERMINAL, 'job_wait_jobs_unsettled')
-            cursor = jid
+        with closing(conn.execute("SELECT CASE WHEN typeof(id)='text' AND length(CAST(id AS BLOB)) BETWEEN 1 AND 512 "
+                "THEN id END, CASE WHEN status IN ('completed','failed','rejected') THEN status END "
+                "FROM jobs WHERE task_id=? AND id>? ORDER BY id LIMIT 32", (visit['task_id'], cursor))) as rows:
+            count = 0
+            for jid, status in rows:
+                budget.step()
+                budget.reserve(2048)
+                _require(type(jid) is str and jid > cursor, 'job_wait_native_conflict')
+                _require(status in TERMINAL, 'job_wait_jobs_unsettled')
+                if db is not None:
+                    from runtime.daemon.jobs_runner import _REGISTRATION_LOCK, _RETAINED_SETTLEMENTS, _RUNNER_TASKS
+                    with _REGISTRATION_LOCK:
+                        _require((db, jid) not in _RUNNER_TASKS and (db, jid) not in _RETAINED_SETTLEMENTS,
+                                 'job_wait_jobs_unsettled')
+                digest.update(_bytes([jid, status]))
+                cursor = jid
+                count += 1
+        if count < 32:
+            return digest.hexdigest()
+
+
+def require_job_drain(conn: sqlite3.Connection, run: dict, visit: dict, budget: _ReadBudget, *,
+                      db: Any = None) -> str:
+    """A job status alone cannot certify its original finalizer/containment drain."""
+    from runtime.infrastructure.task_pause_controls import decode_journal, MAX_JOURNAL_BYTES
+    census = drained_jobs(conn, visit, budget, db=db)
     current, seen = visit['task_id'], set()
     while current is not None:
         budget.step()
         _require(current not in seen and len(seen) < 256, 'job_wait_native_conflict')
         seen.add(current)
-        row = conn.execute('SELECT typeof(admission_journal_json),length(CAST(admission_journal_json AS BLOB)) '
-            'FROM task_pause_controls WHERE root_task_id=?', (current,)).fetchone()
-        if row is not None:
-            _require(row[0] == 'text' and row[1] <= MAX_JOURNAL_BYTES, 'job_wait_native_conflict')
-            budget.reserve(24 * row[1] + 512)
-            raw = conn.execute('SELECT admission_journal_json FROM task_pause_controls WHERE root_task_id=?', (current,)).fetchone()[0]
-            _require(not any(entry['task_id'] == visit['task_id'] for entry in decode_journal(raw)['entries']),
+        from runtime.infrastructure.task_pause_journal import read_journal, sharing_journal
+        if sharing_journal(conn, budget):
+            acquired = read_journal(conn, current, budget)
+            journal = acquired[1] if acquired is not None else None
+        else:
+            journal = None
+            with closing(conn.execute('SELECT typeof(admission_journal_json),length(CAST(admission_journal_json AS BLOB)) '
+                    'FROM task_pause_controls WHERE root_task_id=?', (current,))) as rows:
+                row = rows.fetchone()
+            if row is not None:
+                _require(row[0] == 'text' and row[1] <= MAX_JOURNAL_BYTES, 'job_wait_native_conflict')
+                from runtime.workflows._read_exhaustion import journal_charge
+                with journal_charge(budget):
+                    budget.reserve(24 * row[1] + 512)
+                with closing(conn.execute('SELECT admission_journal_json FROM task_pause_controls WHERE root_task_id=?',
+                        (current,))) as rows:
+                    journal = decode_journal(rows.fetchone()[0])
+        if journal is not None:
+            _require(not any(entry['task_id'] == visit['task_id'] for entry in journal['entries']),
                 'job_wait_jobs_unsettled')
-        parent = conn.execute('SELECT parent_task_id FROM tasks WHERE id=?', (current,)).fetchone()
-        _require(parent is not None, 'job_wait_native_conflict')
+        budget.reserve(2048)
+        with closing(conn.execute("SELECT CASE WHEN typeof(parent_task_id)='text' AND "
+                "length(CAST(parent_task_id AS BLOB))<=512 THEN parent_task_id END, "
+                "typeof(parent_task_id) FROM tasks WHERE id=?", (current,))) as rows:
+            parent = rows.fetchone()
+        _require(parent is not None and (parent[1] == 'null' or type(parent[0]) is str), 'job_wait_native_conflict')
         current = parent[0]
+    return census
 
 
-def job_drain_ready(conn: sqlite3.Connection, run: dict, visit: dict, budget: _ReadBudget) -> bool:
+def job_drain_ready(conn: sqlite3.Connection, run: dict, visit: dict, budget: _ReadBudget, *, db: Any) -> bool:
     from runtime.workflows.sequential_refusals import HistoryRefusal
     try:
-        require_job_drain(conn, run, visit, budget)
+        require_job_drain(conn, run, visit, budget, db=db)
     except HistoryRefusal as exc:
         if exc.code == 'job_wait_jobs_unsettled':
             return False  # The original job/native finalizer still owns closure.
@@ -646,7 +682,10 @@ def cancel_recheck(org: Any, task_id: str) -> None:
         if (run.get('engine_version', 1) != 2 or run['state'] != 'running'
                 or run['progress'] != 'cancelling' or visit['state'] != 'running'):
             return
+    from runtime.workflows.sequential_cancel_clock import observe_confirmation
     from runtime.workflows.sequential_cancellation_tail import drain_source_cancellations
+    # Observe this job's own member even if it is beyond the current source page.
+    observe_confirmation(dispatcher, run['id'], settlement=True)
     drain_source_cancellations(org, run['source_task_id'], settlement=True)
 
 

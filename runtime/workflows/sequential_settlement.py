@@ -152,6 +152,9 @@ def _settle_candidate(org: Any, row: dict, capture: Any) -> str | None:
     dispatcher = org.workflow_sequential_dispatch
     if _live_owner(org, row):
         return None
+    if row['progress'] == 'cancelling':
+        from runtime.workflows.sequential_cancel_clock import observe_confirmation
+        observe_confirmation(dispatcher, row['run_id'])
     with org.workflow_authority.admission_writer(capture) as conn:
         run, visit, compiled = dispatcher._entry(conn, row['task_id'])
         _require((run['id'], visit['id']) == (row['run_id'], row['visit_id']),

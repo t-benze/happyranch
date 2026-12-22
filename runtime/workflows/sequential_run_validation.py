@@ -835,6 +835,7 @@ def _generic_control_replay(conn: sqlite3.Connection, *, org_slug: str, run: dic
     current['progress'] = 'executing' if first['session_id'] else 'queued'
     from runtime.workflows.sequential_replay_checkpoint import restore, suspend
     decision_ref = None
+    bracket = None
     clock_digest = continuation.get('clock') if continuation is not None else None
     budget.work(len(controls))
     cancellations = {row['event_id'] for row in controls if row['action'] == 'cancel'}
@@ -1065,6 +1066,14 @@ def _generic_control_replay(conn: sqlite3.Connection, *, org_slug: str, run: dic
                         'cancellation_clock_conflict')
                     outcome = 'failed'
                 else:
+                    if continuation is not None and bracket is None:
+                        from runtime.workflows.sequential_cancel_clock import _fence
+                        _, bracket = _fence(conn, run, visit, current['last_event_id'], budget)
+                    confirmation = (bracket or {}).get('confirmed')
+                    _require(('confirmation' in body) == (confirmation is not None)
+                        and _bytes(body.get('confirmation')) == _bytes(confirmation)
+                        and (not bracket or visit['session_id'] is None or confirmation is not None),
+                        'cancellation_clock_conflict')
                     _require(body['closure'] == generic_closed_visit(conn, run=run, visit=visit, budget=budget,
                         cancellation=True), 'control_cancel_proof')
                     closed_visits.add(visit['id'])

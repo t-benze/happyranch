@@ -1506,6 +1506,9 @@ class SequentialDispatcher:
             try:
                 # The fence may refuse, but cannot roll back either original proof.
                 run, visit = selected
+                if run['progress'] == 'cancelling':
+                    from runtime.workflows.sequential_cancel_clock import observe_confirmation
+                    observe_confirmation(self, run['id'], settlement=True)
                 from runtime.workflows.sequential_mixed_cancel import fence_terminal_source
                 fence_terminal_source(self.org, run['source_task_id'], settlement=True)
                 with rollback_refusals(self.org.db, self._reader()) as conn:
