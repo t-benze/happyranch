@@ -537,5 +537,284 @@ finally:
                     self.assertEqual([r[0] for r in closed], ['TASK-unrelated'])
 
 
+def qualify_private_preparation(task: str) -> None:
+    """Exclusive synthetic use of the protected Linux venue, without a capture."""
+    import fcntl
+    import re
+    import uuid
+    from scripts.qa import runtime_copy as qa
+
+    qa.require(re.fullmatch(r'TASK-[0-9]+', task) is not None, 'invalid_task')
+    target = qa.qa_target(Path.home() / '.happyranch-qa' / (task + '-preparation'))
+    parent = os.open(target.parent, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY)
+    try:
+        fcntl.flock(parent, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        qa.require(os.fstat(parent).st_uid == os.getuid() and not os.fstat(parent).st_mode & 0o002,
+                   'unsafe_qa_parent')
+        qa.require(not os.listdir(parent), 'competing_or_retained_tree')
+        free = qa.target_free_bytes(target)
+        qa.require(free >= 1024**3, 'insufficient_target_space')
+        target.mkdir(mode=0o700)
+        info = target.stat()
+        identity = (info.st_dev, info.st_ino)
+        launched = False
+        result = dict(target_free_bytes_before=free)
+        try:
+            home, control, results = target / 'home', target / 'control', target / 'results'
+            for directory in (home, control, results, home / 'host-cleanup', home / 'runtime'):
+                directory.mkdir(mode=0o700)
+            private = Path.home() / '.preparation-test'
+            active = str(private / 'runtime')
+            qa.write_json(home / 'runtimes.yaml', dict(active=active, registered=[active]))
+            qa.write_json(home / 'executors.json', {})
+            unit = 'hrqa-' + uuid.uuid4().hex + '.scope'
+            user_run = '/run/user/' + str(os.getuid())
+            manifest_path = control / 'manifest.json'
+            qa.write_json(manifest_path, dict(
+                unit=unit, live=str(private), copy=str(home), user_home=str(Path.home()),
+                source=str(Path(__file__).resolve().parents[1]), results=str(results),
+                copy_identity=[home.stat().st_dev, home.stat().st_ino], home_mode=0o700,
+                python_roots=sorted({sys.prefix, sys.base_prefix}), adapter_mounts=[],
+                host_pid=os.getpid(), namespaces={name: os.readlink('/proc/self/ns/' + name)
+                    for name in ('pid', 'user', 'cgroup', 'ipc', 'net', 'uts')},
+                sockets={name: qa.socket_identity(user_run + '/' + name) for name in ('bus', 'systemd/private')}))
+            qa.require(os.listdir(parent) == [target.name] and os.path.samestat(os.fstat(parent), target.parent.stat())
+                       and os.path.samestat(info, target.lstat()) and info.st_uid == os.getuid()
+                       and not info.st_mode & 0o077, 'unverified_exclusive_tree')
+            launcher = ['/usr/bin/env', '-i', 'PATH=/usr/bin:/bin', 'HOME=' + str(Path.home()),
+                        'XDG_RUNTIME_DIR=' + user_run, 'LANG=C.UTF-8']
+            launched = True
+            launch = qa.private_command([*launcher, 'systemd-run', '--user', '--scope', '--unit=' + unit,
+                '--property=Delegate=cpu memory pids', '--', sys.executable, str(Path(qa.__file__).resolve()),
+                '_venue_preparation', str(manifest_path)], results / 'launch.private.log',
+                timeout=440, manifest_path=manifest_path)
+            result['venue_exit_code'] = launch.returncode
+            for name, fields in (
+                ('launch.private', ('scope_child_reaped',)),
+                ('bwrap-launch.private', ('bwrap_reaped', 'bwrap_exit_code', 'refusal')),
+                ('setup-stage.private', ('stage',)),
+                ('observations', ('failure', 'failure_errno', 'controller_setup_phase', 'preflight',
+                                  'daemon_reaped', 'private_manager_reaped', 'private_bus_reaped',
+                                  'preparation_child_reaped', 'preparation_stage', 'preparation_fault',
+                                  'preparation_proofs'))):
+                path = results / (name + '.json')
+                if path.is_file():
+                    data = json.loads(path.read_text())
+                    result.update({key: data[key] for key in fields if key in data})
+            cgroup = json.loads(manifest_path.read_text()).get('cgroup')
+            qa.require(cgroup and Path(cgroup).name == unit, 'delegation_unconfirmed')
+            deadline = time.monotonic() + 2
+            while Path(cgroup).exists() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            result['owned_cgroup_absent'] = not Path(cgroup).exists()
+            show = qa.command([*launcher, 'systemctl', '--user', 'show', unit, '-p', 'LoadState', '-p', 'ActiveState'])
+            result['owned_scope_inactive'] = ('ActiveState=inactive' in show.stdout
+                and (show.returncode == 0 or 'LoadState=not-found' in show.stdout))
+            qa.require(launch.returncode == 0 and result.get('preparation_child_reaped') is True,
+                       'private_preparation_unproved')
+        finally:
+            qa.teardown_runtime_tree(target, identity, launched, False, result)
+            print(json.dumps(result, sort_keys=True), flush=True)
+        qa.require(result['runtime_tree_deleted'], 'teardown_unproved')
+    finally:
+        os.close(parent)
+
+
+def private_preparation(backend: Any, result: dict) -> None:
+    """Only called inside the qualified private manager, before teardown."""
+    import ctypes
+    import fcntl
+    import signal
+    import uuid
+    from runtime.daemon.host_cleanup_recovery import HostCleanupRecovery
+    from runtime.infrastructure.host_cleanup_store import HostCleanupStore
+    from runtime.orchestrator.host_supervisor import AdmissionRequest
+    from runtime.platform.linux_systemd import LinuxSystemdBackend
+    from runtime.platform.session_backend import BackendError, LaunchSpec
+    from scripts.qa.runtime_copy import require
+
+    require(isinstance(backend, LinuxSystemdBackend) and Path('/proc/1/comm').read_text().strip() == 'bwrap'
+            and result['preflight']['private_manager'] and result['preflight']['private_bus']
+            and not sys.flags.optimize, 'unqualified_preparation')
+    require(ctypes.CDLL(None).prctl(36, 1, 0, 0, 0) == 0, 'subreaper_unavailable')
+    helper = """
+import os, signal, sys, time
+from pathlib import Path
+child = os.fork() == 0
+role = 'child' if child else 'root'
+def term(*args):
+    Path(role + '.term').touch()
+    if not child or sys.argv[1] == 'cooperative':
+        os._exit(17)
+signal.signal(signal.SIGTERM, term)
+Path(role).write_text(str(os.getpid()))
+time.sleep(45)
+"""
+
+    def reap(pid: int, expected: int, seconds: float = 5) -> None:
+        limit = time.monotonic() + seconds
+        while time.monotonic() < limit:
+            found, status = os.waitpid(pid, os.WNOHANG)
+            if found:
+                require(os.waitstatus_to_exitcode(status) == expected and not Path(f'/proc/{pid}').exists(),
+                        'unexpected_preparation_exit')
+                return
+            time.sleep(.01)
+        raise RuntimeError('preparation_reap_timeout')
+
+    def produce(home: Path, case: str) -> None:
+        supervisor = build_default_host_supervisor(backend=LinuxSystemdBackend())
+        recovery = HostCleanupRecovery(HostCleanupStore(home, home), supervisor)
+        recovery.turn()  # Complete discovery of the empty private spool.
+        binding = dict(org='synthetic', agent='worker', session_id='session', invocation_id='prep',
+                       attempt_id='attempt', kind='task')
+        db = SimpleNamespace(db_path=home/'owner')
+        owner = SimpleNamespace(repository_preparation_binding=lambda: (binding, db),
+                                repository_preparation_revalidate=lambda evidence: None)
+        evidence = adapters._RepoPreparationEvidence(owner, supervisor, 'synthetic', lambda: None,
+                                                      time.monotonic() + 10, None)
+        evidence.pending.add('prep')
+        request = AdmissionRequest('synthetic', 'repository_preparation', 'prep', 'synthetic',
+                                   agent_id='worker', cleanup_owner=evidence)
+        bind = recovery.bind
+
+        def both_ready(record: Any, running: Any) -> Any:
+            limit = time.monotonic() + 3
+            while not all((home/name).exists() for name in ('root', 'child')):
+                require(time.monotonic() < limit, 'helper_not_ready')
+                time.sleep(.01)
+            return bind(record, running)
+
+        # Gate the real bind until both signal handlers are installed.
+        with patch.object(recovery, 'bind', both_ready):
+            supervisor.run(request, launch_spec=LaunchSpec((sys.executable, '-c', helper, case), cwd=str(home),
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL),
+                launch_body=lambda running: os._exit(41), timeout=8, allow_retries=False)
+        phases = [recovery.store.read(path.stem).phase for path in (home/'host-cleanup').glob('*.json')]
+        (home/'fault').write_text(json.dumps(['launch_body_unreached', phases]))
+
+    def act(home: Path, phase: str) -> None:
+        store = HostCleanupStore(home, home)
+        path, = (home/'host-cleanup').glob('*.json')
+        record = store.read(path.stem)
+        require(record.phase == 'bound' and record.generation == 3 and record.owner.attempt_id == 'attempt'
+                and record.owner.preparation_id == 'prep' and record.owner.session_id == 'session'
+                and record.owner.org == 'synthetic' and record.owner.agent_id == 'worker'
+                and record.owner.database == str(home/'owner'), 'private_binding_changed')
+        claim = uuid.uuid4().hex
+        (home/'claim').write_text(claim)
+        real_signal = signal.pidfd_send_signal
+        sent = []
+
+        def send(fd: int, sig: int) -> None:
+            sent.append((int(sig), time.monotonic()))
+            real_signal(fd, sig)
+            (home/phase).write_text(json.dumps(sent))
+            if phase == 'partial' and len(sent) == 2:
+                os._exit(42)  # Lose lock and all open pidfds before force.
+
+        def authorized() -> bool:
+            return (home/'claim').read_text() == claim and store.read(record.record_id) == record
+
+        def stop() -> Any:
+            return LinuxSystemdBackend().stop_preparation(record.target, reserved_unit=record.reserved_unit,
+                remembered_processes=record.remembered_processes, remembered_complete=record.remembered_complete,
+                authorized=authorized, deadline=time.monotonic() + 2)
+
+        with patch.object(signal, 'pidfd_send_signal', send):
+            if phase == 'revoked':
+                (home/'claim').write_text('revoked')
+                try:
+                    stop()
+                except BackendError:
+                    require(not sent, 'revoked_signal')
+                    return
+                raise RuntimeError('revoked_claim_accepted')
+            require(stop().quiescent and authorized(), 'no_final_proof')
+            count = len(sent)
+            require(stop().quiescent and len(sent) == count, 'repeat_effect')
+
+    def worker(home: Path, phase: str, case: str) -> None:
+        # Only paths and the fixed phase are inputs. No inherited native
+        # handles or observer-supplied targeting information.
+        result['preparation_stage'] = case + '/' + phase
+        pid = os.fork()
+        if pid == 0:
+            try:
+                with (home/'owner').open('a') as lock:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    if phase == 'produce':
+                        produce(home, case)
+                    else:
+                        act(home, phase)
+                os._exit(0)
+            except BaseException as error:
+                import traceback
+                (home/'fault').write_text(json.dumps([type(error).__name__,
+                    [f.lineno for f in traceback.extract_tb(error.__traceback__)]]))
+                os._exit(1)
+        try:
+            reap(pid, {'produce': 41, 'partial': 42}.get(phase, 0), 15)
+        finally:
+            if (home/'fault').exists():
+                result['preparation_fault'] = json.loads((home/'fault').read_text())
+
+    proofs = result['preparation_proofs'] = {}
+    for case in ('cooperative', 'resistant', 'takeover'):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            (home/'workspace').write_text('untouched')
+            canary = subprocess.Popen(['/usr/bin/sleep', '60'], start_new_session=True)
+            try:
+                worker(home, 'produce', case)
+                path, = (home/'host-cleanup').glob('*.json')
+                store = HostCleanupStore(home, home)
+                record = store.read(path.stem)
+                target = record.target
+                root, child = (int((home/name).read_text()) for name in ('root', 'child'))
+                require(root != child and not MacOSProcessGroupBackend().recover(str(os.getpgid(root))).recovered,
+                        'group_recovery_acted')
+                worker(home, 'revoked', case)
+                time.sleep(.1)
+                sample = backend.inspect_cleanup(target)
+                require(sample.identity_matches and len(sample.members) == 2
+                        and set(sample.members) == set(target.original_processes)
+                        and {p.pid for p in sample.members} == {root, child}
+                        and all(backend._proc_cgroup(p.pid) == target.expected_cgroup and
+                                backend._reader.start_identity(p.pid) == p.start_identity for p in sample.members)
+                        and not list(home.glob('*.term')) and canary.poll() is None
+                        and backend._proc_cgroup(canary.pid) == backend._proc_cgroup(os.getpid())
+                        and backend._proc_cgroup(canary.pid) not in (None, target.expected_cgroup), 'survival_unproven')
+                if case == 'takeover':
+                    worker(home, 'partial', case)
+                    reap(root, 17)
+                    require((home/'child.term').exists() and backend._proc_cgroup(child) == target.expected_cgroup
+                            and [s for s, _ in json.loads((home/'partial').read_text())] == [15, 15],
+                            'partial_survivor_unproven')
+                    worker(home, 'revoked', case)
+                worker(home, 'finish', case)
+                if case != 'takeover':
+                    reap(root, 17)
+                reap(child, 17 if case == 'cooperative' else -9)
+                sends = json.loads((home/'finish').read_text())
+                expected = {'cooperative': [15, 15], 'resistant': [15, 15, 9], 'takeover': [15, 9]}
+                require([s for s, _ in sends] == expected[case] and (case == 'cooperative'
+                        or sends[-1][1] - sends[-2][1] >= .25), 'unexpected_preparation_signals')
+                group = Path(target.cgroup_root)/target.expected_cgroup.lstrip('/')
+                require((not group.exists() or 'populated 0' in (group/'cgroup.events').read_text().splitlines())
+                        and backend.inspect_cleanup(target).quiescent and store.read(record.record_id) == record
+                        and (home/'root.term').exists() and (home/'child.term').exists()
+                        and canary.poll() is None and (home/'workspace').read_text() == 'untouched',
+                        'preparation_postcondition_failed')
+                proofs[case] = dict(signals=[s for s, _ in sends], reaped=2, quiescent=True,
+                                    canary_alive=True, unchanged_record=True)
+            finally:
+                canary.terminate()
+                canary.wait(timeout=3)
+
+
 if __name__ == '__main__':
-    unittest.main()
+    if len(sys.argv) == 3 and sys.argv[1] == '--private-preparation':
+        qualify_private_preparation(sys.argv[2])
+    else:
+        unittest.main()

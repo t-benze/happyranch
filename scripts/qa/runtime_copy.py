@@ -867,7 +867,7 @@ def inner_preflight(manifest: dict) -> dict:
     return proof
 
 
-def inside() -> int:
+def inside(*, preparation: bool = False) -> int:
     global OWNED_CGROUP
     manifest = json.loads(Path("/tmp/qa-control/manifest.json").read_text())
     bus = manager = daemon = None
@@ -982,6 +982,10 @@ def inside() -> int:
                     import struct
                     peer = struct.unpack("3i", client.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
                     require(peer[0] > 0 and Path(f"/proc/{peer[0]}").exists(), "manager_peer_not_private")
+                    if preparation:
+                        expected = bus if suffix == "bus" else manager
+                        require(expected.poll() is None and peer[:2] == (expected.pid, os.getuid()),
+                                "preparation_manager_peer_mismatch")
             proof["system_manager_endpoints_after_user_manager"] = system_manager_endpoints_hidden()
             proof.update(private_manager=True, private_bus=True, host_system_manager_hidden=True)
             # A writable subtree alone must not be reported as controller proof.
@@ -994,6 +998,12 @@ def inside() -> int:
             proof["native_backend"] = type(backend).__name__
             proof["native_capabilities"] = sorted(str(key) for key in probe.capabilities)
             print(json.dumps({"preflight": proof}), flush=True)
+            if preparation:
+                # Synthetic preparation only. Never enter either copy boot.
+                from scripts.test_preparation_startup import private_preparation
+                private_preparation(backend, result)
+                result["preparation_child_reaped"] = True
+                return 0
             for phase in ("unfinished", "recovery"):
                 manifest["scenario_phase"] = phase
                 manifest["daemon_start_monotonic"] = time.monotonic()
@@ -1053,7 +1063,7 @@ def inside() -> int:
     return 0
 
 
-def venue(manifest_path: Path) -> int:
+def venue(manifest_path: Path, *, preparation: bool = False) -> int:
     global OWNED_CGROUP
     manifest = json.loads(manifest_path.read_text())
     relative = Path("/proc/self/cgroup").read_text().strip().removeprefix("0::")
@@ -1082,7 +1092,8 @@ def venue(manifest_path: Path) -> int:
              "--setenv", "PYTHONDONTWRITEBYTECODE", "1", "--setenv", "HAPPYRANCH_DAEMON_HOME", manifest["live"],
              "--setenv", "HAPPYRANCH_PROJECT_ROOT", "/tmp/hr-source", "--setenv", "HAPPYRANCH_DAEMON_PORT", "0",
              "--setenv", "HAPPYRANCH_DAEMON_BIND_HOST", "127.0.0.1", "--chdir", "/tmp/hr-source",
-             sys.executable, "/tmp/hr-source/scripts/qa/runtime_copy.py", "_inside"]
+             sys.executable, "/tmp/hr-source/scripts/qa/runtime_copy.py",
+             "_inside_preparation" if preparation else "_inside"]
     receipt = {"argv": argv, "bwrap_exit_code": None}
     receipt_path = Path(manifest["results"]) / "bwrap-launch.private.json"
     write_json(receipt_path, receipt)
@@ -1477,9 +1488,9 @@ def main() -> int:
 
 if __name__ == "__main__":
     try:
-        if len(sys.argv) == 2 and sys.argv[1] == "_inside":
+        if len(sys.argv) == 2 and sys.argv[1] in ("_inside", "_inside_preparation"):
             try:
-                raise SystemExit(inside())
+                raise SystemExit(inside(preparation=sys.argv[1] == "_inside_preparation"))
             except Exception as error:
                 # Namespace/mount/manager qualification can fail before the
                 # inner observer exists. Export only the fixed refusal code.
@@ -1488,8 +1499,8 @@ if __name__ == "__main__":
                     "failure": str(error) if isinstance(error, QaRefusal) else type(error).__name__,
                     "inner_observation": "unavailable"})
                 raise SystemExit(1)
-        if len(sys.argv) == 3 and sys.argv[1] == "_venue":
-            raise SystemExit(venue(Path(sys.argv[2])))
+        if len(sys.argv) == 3 and sys.argv[1] in ("_venue", "_venue_preparation"):
+            raise SystemExit(venue(Path(sys.argv[2]), preparation=sys.argv[1] == "_venue_preparation"))
         raise SystemExit(main())
     except QaRefusal as error:
         print("runtime-copy refused: " + str(error), file=sys.stderr)
