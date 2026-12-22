@@ -845,8 +845,22 @@ Immediate finishes and older events retain their original formats.
 No fresh callback acceptance, output selection, graph successor, recovery
 replacement or launch crosses the fence. A precommitted exact step callback may
 replay unchanged; changed bytes refuse. Original positive native terminal and
-outer closure precede the existing finish writer, with cancellation-only digest
-validation even for empty/malformed business output. Member finish and its
+outer closure support a confirmed finish, with cancellation-only digest
+validation even for empty/malformed business output.
+
+For a linked fence the cancellation tail also checks for expiry while proofs
+are missing. At 60,000,000 microseconds or later, the finish writer can record
+**Shutdown unconfirmed**. It compares elapsed time on the same identified boot
+and UTC otherwise. A regressed comparison clock gives no extra time. The
+versioned `shutdown` payload of `cancellation_finished` references the fence
+and a bounded `sequential_cancel_expired` audit on the step. It contains no
+positive closure. The run fails, the visit stays cancelled, and the step
+receives no synthetic completion timestamp. A previously cancelled carrier
+stays cancelled. A pending member carrier fails. The addressed inbox entry
+is derived from the stored terminal event and warns the manager to report the
+blocker, continue unrelated work and await verified release and normal approval
+for conflicting use. This business outcome grants no native clearance.
+Member finish and its
 addressed inbox obligation commit together; full affected run/source validation
 uses the original reader budgets and operation deadline. THR-404 group 4 scopes
 the direct fence/finish and human close checks. Group 7b wires the enclosing mixed
@@ -1127,8 +1141,8 @@ Violation raises the closed `storage_capacity` refusal with the current
 
 Launched Running cancellation (never-held or resumed) persists its fence at
 most at 4095, retains the outstanding visit while original native/outer closure
-is unknown, and records `cancellation_finished` only after positive closure, at
-most at 4096. Those two slots are always available under the invariant. Held or
+is unknown until expiry, and records `cancellation_finished` on closure or
+expiry at most at 4096. Those two slots are always available under the invariant. Held or
 pristine queued cancellation finishes immediately in one slot, including Held
 at 4095. The launched-cancel two-slot refusal is defensive for invalid histories
 already outside the invariant, never an additional refusal for valid writers.

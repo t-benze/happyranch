@@ -78,6 +78,17 @@ async def run_cases(fixture: Callable[..., Any], installed: Callable[..., Any],
                     assert inventory(f) == before, code + ' mutated persistent/queue state'
                 return response
 
+            from runtime.workflows import sequential_cancel_clock as clocks
+            raw = f.conn.execute("SELECT payload FROM audit_log WHERE action='sequential_cancel_observed' AND task_id=?",
+                (tid,)).fetchone()
+            upper = json.loads(raw[0])['upper']
+            due = dict(upper, utc_us=upper['utc_us']+60000000, elapsed_us=upper['elapsed_us']+60000000)
+            with patch.object(clocks, '_sample', return_value=due):
+                refusal = await post(status=409, code='shutdown_unconfirmed')
+                assert refusal.json()['detail']['committed'] is False
+                assert not f.conn.execute('SELECT 1 FROM audit_log WHERE action=?', (ACTION,)).fetchall()
+            print('PASS T3 fresh human close refused at D without receipt', identity, flush=True)
+
             for invalid in ({}, dict(command, extra=1), dict(command, expected_cas=True),
                     dict(command, expected_cas=-1), dict(command, operation_key='bad\n'),
                     dict(command, run_id='bad'), dict(command, operation_key='a'*129)):
@@ -229,6 +240,8 @@ async def run_cases(fixture: Callable[..., Any], installed: Callable[..., Any],
                 assert charges[-1] == 0
                 closed = inventory(f)
                 assert (await post()).json() == receipt and inventory(f) == closed
+                with patch.object(clocks, '_sample', return_value=due):
+                    assert (await post()).json() == receipt and inventory(f) == closed
                 response = await f.client.get(status_path, params={'operation_key': command['operation_key']}, headers=f.auth)
                 assert response.json() == receipt and inventory(f) == closed
                 await post(dict(command, expected_cas=0), status=409, code='operation_key_conflict')

@@ -238,6 +238,10 @@ def close_uncommitted(org: Any, conn: sqlite3.Connection, capture: Any, *, run_i
     compiled = compile_generic_definition(pins[0]['definition_bytes'], source_digest=pins[0]['source_digest'])
     event_id = finish_cancel_and_wake_uncommitted(conn, org.db, org_slug=org.slug, run=run,
         compiled=compiled, authority=org.workflow_authority, capture=capture)
+    # A fresh command must never turn an expired finish into a human
+    # success receipt. Refusal rolls the whole tentative transaction back.
+    outcome = _engine_rows(conn, 'workflow_seq_runs', budget, 'id=?', (run_id,), columns=('terminal_outcome',))
+    require(outcome == [dict(terminal_outcome='cancelled')], 'shutdown_unconfirmed')
     receipt = CancelCloseReceipt(version=1, code='cancel_closed', committed=True, run_id=run_id,
         visit_id=visit['id'], task_id=visit['task_id'], operation_key=key, before_cas=run['cas'],
         after_cas=run['cas'] + 1, event_id=event_id, state='finished', terminal_outcome='cancelled',

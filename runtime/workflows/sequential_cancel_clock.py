@@ -190,3 +190,80 @@ def validate_clock(conn: sqlite3.Connection, run: dict, visit: dict, event: str,
             and upper['elapsed_us'] >= lower['elapsed_us']
             and raw == _bytes(dict(version=1, batch=key, lower=_digest(bracket), upper=upper)), _CONFLICT)
     return dict(bracket, upper=upper)
+
+
+_EXPIRY = 'sequential_cancel_expired'
+SHUTDOWN_REASON = 'Shutdown unconfirmed'
+_INTERVAL_US = 60_000_000
+
+
+def _due(anchor: dict, observed: dict) -> bool:
+    # A same-boot elapsed reading includes suspend. Never let a wall-clock
+    # adjustment extend (or shorten) this interval. Lost continuity with a
+    # regressed clock cannot establish any remaining grace.
+    clock = 'elapsed_us' if anchor['boot'] and anchor['boot'] == observed['boot'] else 'utc_us'
+    return not 0 <= observed[clock] - anchor[clock] < _INTERVAL_US
+
+
+def _fence(conn: sqlite3.Connection, run: dict, visit: dict, key: str,
+           budget: _ReadBudget) -> tuple[dict, dict | None]:
+    from runtime.workflows.sequential_engine import _engine_rows
+    from runtime.workflows.sequential_history import _hashed
+    rows = _engine_rows(conn, 'workflow_seq_events', budget, 'id=? AND run_id=?', (key, run['id']))
+    _require(len(rows) == 1 and rows[0]['kind'] in ('cancelled', 'control'), _CONFLICT)
+    fence = rows[0]
+    body = _decode(_hashed(fence['event_bytes'], fence['event_digest']), budget)
+    return fence, validate_clock(conn, run, visit, key, body, budget)
+
+
+def expiry_observation(conn: sqlite3.Connection, run: dict, visit: dict, budget: _ReadBudget) -> dict | None:
+    """Observe an already committed fence under the finish writer."""
+    fence, bracket = _fence(conn, run, visit, run['last_event_id'], budget)
+    if not bracket:  # Legacy, or still in the original fence transaction.
+        return None
+    observed = _sample(_boot)
+    if not _due(bracket['upper'] or bracket['lower'], observed):
+        return None
+    return dict(version=1, fence=fence['id'], prior=fence['event_digest'], clock=_digest(bracket),
+        uncertain=bracket['upper'] is None, observed=observed, reason=SHUTDOWN_REASON)
+
+
+def record_expiry(conn: sqlite3.Connection, run: dict, visit: dict, observation: dict,
+                  budget: _ReadBudget) -> dict:
+    from runtime.workflows.sequential_engine import _engine_rows
+    carrier = _engine_rows(conn, 'tasks', budget, 'id=?', (run['carrier_task_id'],), columns=('status',))
+    _require(len(carrier) == 1 and carrier[0]['status'] in ('pending', 'cancelled'), _CONFLICT)
+    budget.reserve(8192)
+    value = dict(observation, carrier=carrier[0]['status'])
+    raw = _bytes(value)
+    _require(len(raw) <= 1024, _CONFLICT)
+    return dict(value, receipt=_insert(conn, visit, _EXPIRY, raw.decode()))
+
+
+def validate_expiry(conn: sqlite3.Connection, run: dict, visit: dict, event: dict,
+                    body: dict, budget: _ReadBudget) -> str:
+    """Authenticate the expiry and return the exact pre-finish carrier state."""
+    value = body['shutdown']
+    _require(type(value) is dict and type(value.get('fence')) is str
+        and type(value.get('receipt')) is int and 0 < value['receipt'] < 2**63
+        and value.get('carrier') in ('cancelled', 'pending')
+        and _sample_valid(value.get('observed')), _CONFLICT)
+    fence, bracket = _fence(conn, run, visit, value['fence'], budget)
+    _require(bool(bracket) and fence['sequence'] + 1 == event['sequence']
+        and _due(bracket['upper'] or bracket['lower'], value['observed']), _CONFLICT)
+    budget.reserve(16384)
+    expected = dict(version=1, fence=fence['id'], prior=fence['event_digest'], clock=_digest(bracket),
+        uncertain=bracket['upper'] is None, observed=value['observed'], reason=SHUTDOWN_REASON,
+        carrier=value['carrier'])
+    _require(_bytes(value) == _bytes(dict(expected, receipt=value['receipt'])), _CONFLICT)
+    with closing(conn.execute(
+            "SELECT id,agent=?,payload=? FROM main.audit_log INDEXED BY idx_audit_log_task_id "
+            "WHERE task_id=? AND action=? LIMIT 2",
+            (visit['principal'], _bytes(expected).decode(), visit['task_id'], _EXPIRY))) as cursor:
+        budget.candidate()
+        row = cursor.fetchone()
+        _require(row is not None and tuple(row) == (value['receipt'], 1, 1), _CONFLICT)
+        if cursor.fetchone() is not None:
+            budget.candidate()
+            _require(False, _CONFLICT)
+    return value['carrier']

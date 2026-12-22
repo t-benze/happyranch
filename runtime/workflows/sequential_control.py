@@ -550,13 +550,28 @@ def finish_cancellation_uncommitted(conn: sqlite3.Connection, db: object, *, org
         _require(run['engine_version'] == 2 and run['state'] == 'running'
                  and run['progress'] == 'cancelling' and run['cas'] == expected_cas, 'cancellation_conflict')
         visit = _engine_rows(conn, 'workflow_seq_visits', budget, 'id=?', (run['active_visit_id'],))[0]
-        proof = generic_closed_visit(conn, run=run, visit=visit, budget=budget, cancellation=True)
+        from runtime.workflows.sequential_cancel_clock import expiry_observation, record_expiry
+        from runtime.workflows.sequential_initiator import wake_uncommitted
+        expiry = expiry_observation(conn, run, visit, budget)
+        if expiry is None:
+            proof = generic_closed_visit(conn, run=run, visit=visit, budget=budget, cancellation=True)
+            payload = dict(visit_id=visit['id'], closure=proof)
+        else:
+            payload = dict(visit_id=visit['id'], shutdown=record_expiry(conn, run, visit, expiry, budget))
         event = _append_event(conn, run, kind='cancellation_finished', operation_key='cancel-finished-' + str(expected_cas),
-            payload=dict(visit_id=visit['id'], closure=proof), budget=budget, resulting_state='finished', cancel=True)
-        conn.execute("UPDATE workflow_seq_visits SET state='cancelled',selected=0 WHERE id=?", (visit['id'],))
-        _move(conn, run, event, state='finished', terminal_outcome='cancelled', progress=None,
+            payload=payload, budget=budget, resulting_state='finished', cancel=True)
+        conn.execute("UPDATE workflow_seq_visits SET state='cancelled',selected=0 WHERE id=?", (visit['id'],)).close()
+        _move(conn, run, event, state='finished', terminal_outcome='failed' if expiry else 'cancelled', progress=None,
               active_visit_id=None, held_node_id=None, held_event_id=None)
-        _finish_member_carrier(conn, run)
+        if expiry is None:
+            _finish_member_carrier(conn, run)
+        else:
+            stamp = datetime.now(timezone.utc).isoformat()
+            conn.execute("UPDATE tasks SET status='failed',completed_at=?,updated_at=? WHERE id=? AND status='pending' "
+                         "AND EXISTS (SELECT 1 FROM workflow_seq_source_memberships WHERE run_id=?)",
+                         (stamp, stamp, run['carrier_task_id'], run['id'])).close()
+        stored = _engine_rows(conn, 'workflow_seq_events', budget, 'id=?', (event,))[0]
+        wake_uncommitted(conn, run, stored, compiled, {visit['id']: visit}, budget)
     validate_control_write(conn, org_slug=org_slug, deadline=budget.deadline,
         run_ids=frozenset((run['id'],)), source_ids=frozenset((run['source_task_id'],)))
     return event

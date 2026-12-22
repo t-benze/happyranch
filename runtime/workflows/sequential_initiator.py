@@ -412,17 +412,24 @@ def _wake_body(run: dict, event: dict, compiled: Any, visits: dict[str, dict], b
             cause = edge.get('code')
     elif event['kind'] == 'cancellation_finished' and 'visit_id' in body and 'actor' not in body:
         kind, state, outcome = 'cancellation_finished', 'finished', 'cancelled'
+        if 'shutdown' in body:
+            from runtime.workflows.sequential_cancel_clock import SHUTDOWN_REASON
+            outcome, cause = 'failed', SHUTDOWN_REASON
     if kind is None:
         return None
     visit = visits.get(event['source_visit_id'] or body.get('visit_id'))
     _require(visit is not None, 'initiator_wake_visit_conflict')
     node = next(node for node in compiled.definition.nodes if node.id == visit['node_id'])
+    diagnostic = cause or outcome
+    if kind == 'cancellation_finished' and outcome == 'failed':
+        diagnostic = (f'{cause}. Report this blocker and continue unrelated work. Effects are unverified. '
+                      'Do not retry automatically. Wait for verified release and normal approval before conflicting use.')
     return dict(format='workflow-sequential-initiator-wake@2', notification_id=_id('wake', event['id']),
         run_id=run['id'], event_id=event['id'], event_sequence=event['sequence'],
         initiator_task_id=run['source_task_id'], initiator_agent_id=run['source_principal'],
         kind=kind, state=state, terminal_outcome=outcome, node_id=node.id, role_id=node.role,
         visit_id=visit['id'], step_task_id=visit['task_id'], result_id=event['source_result_id'],
-        cause=cause, diagnostic=cause or outcome, assignment_generation=visit['assignment_generation'],
+        cause=cause, diagnostic=diagnostic, assignment_generation=visit['assignment_generation'],
         selected_output_refs=body.get('decision', {}).get('selections', []), effect_disposition='unverified')
 
 
@@ -704,19 +711,7 @@ def settle_source_runs(dispatcher: Any, invocation: Any, *, failed: bool, cleanu
 
 def finish_cancel_and_wake_uncommitted(conn: sqlite3.Connection, db: Any, *, org_slug: str,
         run: dict, compiled: Any, authority: Any, capture: Any) -> str:
-    """Keep S4a's finish bytes intact; its member inbox FK is deferred like Held."""
+    """The finish writer derives the inbox row from the actual terminal event."""
     from runtime.workflows.sequential_control import finish_cancellation_uncommitted
-    budget = _ReadBudget()
-    with _sql_budget(conn, budget):
-        visits = _rows(conn, 'workflow_seq_visits', budget, 'run_id=?', (run['id'],))
-        event = dict(id=_id('event', run['id'], str(run['event_count'] + 1)),
-            kind='cancellation_finished', sequence=run['event_count'] + 1,
-            source_visit_id=None, source_result_id=None)
-        raw = _bytes(dict(visit_id=run['active_visit_id']))
-        event.update(event_bytes=raw, event_digest=hashlib.sha256(raw).hexdigest())
-        conn.execute('PRAGMA defer_foreign_keys=ON')
-        wake_uncommitted(conn, run, event, compiled, {row['id']: row for row in visits}, budget)
-    event_id = finish_cancellation_uncommitted(conn, db, org_slug=org_slug, run_id=run['id'],
+    return finish_cancellation_uncommitted(conn, db, org_slug=org_slug, run_id=run['id'],
         expected_cas=run['cas'], compiled=compiled, authority=authority, capture=capture)
-    budget.check()
-    return event_id

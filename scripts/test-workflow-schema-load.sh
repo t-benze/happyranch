@@ -7964,7 +7964,14 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                     finally:
                         other.rollback()
                 f.conn.execute('PRAGMA busy_timeout=0')
-                with patch.object(clocks, '_sample', interfere), patch.object(clocks.CancellationClock, 'after_commit', release):
+                # Observe every commit sample, including replay. The publication
+                # tail may independently read today's clock to check for expiry.
+                observe = clocks.expiry_observation
+                def due_read(*args):
+                    with patch.object(clocks, '_sample', original):
+                        return observe(*args)
+                with patch.object(clocks, '_sample', interfere), patch.object(clocks, 'expiry_observation', due_read), patch.object(
+                        clocks.CancellationClock, 'after_commit', release):
                     if manager:
                         s6land(f, 's6b-clock-loss', dict(action='workflow_control', workflow=s4command(f, 'cancel')))
                     else:
@@ -7990,6 +7997,84 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                     assert json.loads(rows[0][1]) == dict(version=1, lower=samples[0])
                     assert ids.run_id in read_sequential_history(reopened, expected_org_slug='scratch').run_ids
                 print('PASS T1 committed once, no replacement upper', manager, fault, flush=True)
+
+    def s6bexpiry(manager, offset):
+        from runtime.workflows import sequential_cancel_clock as clocks, sequential_initiator as inbox
+        from runtime.workflows.sequential_cancellation_tail import drain_source_cancellations
+        from runtime.workflows.sequential_run_validation import validate_selected_run_uncommitted
+        with s6fixture(hold=False) as f:
+            ids = f.ids = s6blaunch(f, 0)
+            start = time.time_ns() // 1000
+            if manager:
+                s6land(f, 's6b-expiry', dict(action='workflow_control', workflow=s4command(f, 'cancel')))
+            else:
+                assert s6bcancel(f, ids.carrier_task_id)['ok']
+            anchor = json.loads(s6bclock(f, ids, start)[1])['upper']
+            before = s5snap(f)
+            pending = s4row(f, 'workflow_seq_runs', ids.run_id)
+            def at(delta):
+                # A same-boot wall jump must neither hasten nor postpone expiry.
+                wall = (120000000 if delta < 60000000 else -120000000) if anchor['boot'] else delta
+                return dict(anchor, elapsed_us=anchor['elapsed_us']+delta, utc_us=anchor['utc_us']+wall)
+            with patch.object(clocks, '_sample', return_value=at(59999999)):
+                drain_source_cancellations(f.org, f.source.id)
+                assert s5snap(f) == before, 'T1 expired before D'
+            with patch.object(clocks, '_sample', return_value=at(60000000+offset)):
+                wake = inbox.wake_uncommitted
+                def interrupt(*args, **kwargs):
+                    assert wake(*args, **kwargs)
+                    raise RuntimeError('M1 after inbox')
+                with patch.object(inbox, 'wake_uncommitted', interrupt):
+                    try:
+                        drain_source_cancellations(f.org, f.source.id)
+                    except RuntimeError as exc:
+                        assert str(exc) == 'M1 after inbox'
+                    else:
+                        raise AssertionError('T1 expired cancellation did not reach terminal transaction')
+                assert s5snap(f) == before, 'M1 partial terminal write'
+                assert not f.conn.execute("SELECT 1 FROM audit_log WHERE action='sequential_cancel_expired'").fetchall()
+                drain_source_cancellations(f.org, f.source.id)
+            run = s4row(f, 'workflow_seq_runs', ids.run_id)
+            assert (run['state'], run['terminal_outcome'], run['active_visit_id'], run['cas'],
+                run['event_count']) == ('finished', 'failed', None, pending['cas']+1, pending['event_count']+1)
+            assert f.db.get_task(ids.carrier_task_id).status == ('failed' if manager else 'cancelled')
+            step = f.db.get_task(ids.visit_task_id)
+            assert step.status == 'cancelled' and step.completed_at is None
+            assert not f.conn.execute("SELECT 1 FROM workflow_seq_evidence WHERE visit_id=?", (ids.visit_id,)).fetchall()
+            event = s4row(f, 'workflow_seq_events', run['last_event_id'])
+            body = json.loads(event['event_bytes'])
+            assert event['kind'] == 'cancellation_finished' and 'closure' not in body
+            assert body['shutdown']['reason'] == 'Shutdown unconfirmed'
+            assert body['shutdown']['fence'] == pending['last_event_id']
+            with s5reopen(f) as conn:
+                validate_selected_run_uncommitted(conn, org_slug='scratch', run_id=ids.run_id, scope='cancel')
+                assert ids.run_id in read_sequential_history(conn, expected_org_slug='scratch').run_ids
+                rows = conn.execute('SELECT notification_bytes,notification_digest FROM workflow_seq_inbox WHERE run_id=?',
+                    (ids.run_id,)).fetchall()
+                assert len(rows) == 1 and hashlib.sha256(rows[0][0]).hexdigest() == rows[0][1]
+                notice = json.loads(rows[0][0])
+                assert (notice['initiator_task_id'], notice['initiator_agent_id'], notice['event_id'], notice['run_id'],
+                    notice['step_task_id'], notice['terminal_outcome'], notice['cause'], notice['effect_disposition']) == (
+                    f.source.id, f.source.assigned_agent, event['id'], ids.run_id, ids.visit_task_id,
+                    'failed', 'Shutdown unconfirmed', 'unverified')
+                assert 'blocker' in notice['diagnostic'] and 'verified release' in notice['diagnostic']
+                from runtime.workflows.sequential_refusals import HistoryRefusal
+                receipt = body['shutdown']['receipt']
+                assert conn.execute("UPDATE audit_log SET payload=? WHERE id=? AND action='sequential_cancel_expired'",
+                    ('x'*1025, receipt)).rowcount == 1
+                for read in (lambda: validate_selected_run_uncommitted(conn, org_slug='scratch', run_id=ids.run_id, scope='cancel'),
+                             lambda: read_sequential_history(conn, expected_org_slug='scratch')):
+                    try:
+                        read()
+                    except HistoryRefusal as exc:
+                        assert exc.code == 'cancellation_clock_conflict'
+                    else:
+                        raise AssertionError('H1 damaged expiry receipt accepted')
+            after = s5snap(f)
+            drain_source_cancellations(f.org, f.source.id)
+            assert after == s5snap(f), 'M1 duplicate terminal effect'
+            assert f.conn.execute("SELECT count(*) FROM audit_log WHERE action='sequential_cancel_expired'").fetchone()[0] == 1
+            print('PASS T1 M1 expiry, rollback, exact recipient, carrier and no fabricated closure', manager, offset, flush=True)
 
     def s6bclock_checkpoint(f, ids):
         from runtime.workflows import sequential_logical_audit as audit
@@ -8111,6 +8196,8 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 print('PASS targeted restart three admitted runs: proved/pristine finish, prepared unknown retained, duplicate sweep unchanged', flush=True)
             for manager in (False, True):
                 s6bclock_loss(manager)
+                for offset in (0, 1):
+                    s6bexpiry(manager, offset)
         elif case == 'targeted_member':
             from runtime.workflows.sequential_cancel_owners import capture_member_cancel
             with s6fixture(hold=False) as f:

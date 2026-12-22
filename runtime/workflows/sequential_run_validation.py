@@ -1056,10 +1056,20 @@ def _generic_control_replay(conn: sqlite3.Connection, *, org_slug: str, run: dic
             else:
                 _require(event['kind'] == 'cancellation_finished' and current['progress'] == 'cancelling', 'control_missing')
                 visit = next(visit for visit in visits if visit['id'] == current['active_visit_id'])
-                _require(body['closure'] == generic_closed_visit(conn, run=run, visit=visit, budget=budget,
-                    cancellation=True), 'control_cancel_proof')
-                closed_visits.add(visit['id'])
-                current.update(state='finished', terminal_outcome='cancelled', active_visit_id=None,
+                if 'shutdown' in body:
+                    _require(body.keys() == {'format', 'kind', 'run_id', 'sequence', 'operation_key', 'prior_digest',
+                        'visit_id', 'shutdown'} and event['source_visit_id'] is None and event['source_result_id'] is None
+                        and body['visit_id'] == visit['id'] and visit['state'] == 'cancelled'
+                        and event['operation_key'] == 'cancel-finished-' + str(current['cas'])
+                        and type(body['shutdown']) is dict and body['shutdown'].get('fence') == current['last_event_id'],
+                        'cancellation_clock_conflict')
+                    outcome = 'failed'
+                else:
+                    _require(body['closure'] == generic_closed_visit(conn, run=run, visit=visit, budget=budget,
+                        cancellation=True), 'control_cancel_proof')
+                    closed_visits.add(visit['id'])
+                    outcome = 'cancelled'
+                current.update(state='finished', terminal_outcome=outcome, active_visit_id=None,
                                held_node_id=None, held_event_id=None, progress=None)
         else:
             _require(False, 'generic_lifecycle_unavailable')
@@ -1113,8 +1123,20 @@ def _generic_control_replay(conn: sqlite3.Connection, *, org_slug: str, run: dic
             'generic_native_selection_conflict')
     _require(all(any(visit['id'] == row['visit_id'] and visit['result_id'] is not None for visit in visits)
         for row in selected['workflow_seq_outputs']), 'generic_output_conflict')
+    prior_carrier = None
+    if current['terminal_outcome'] == 'failed' and seen_events[-1]['kind'] == 'cancellation_finished':
+        from runtime.workflows.sequential_cancel_clock import validate_expiry
+        from runtime.workflows.sequential_engine import _engine_rows
+        last = seen_events[-1]
+        if 'event_bytes' not in last:
+            restored = _engine_rows(conn, 'workflow_seq_events', budget, 'id=?', (last['id'],))
+            _require(len(restored) == 1 and restored[0]['event_digest'] == last['event_digest'], 'replay_reference_changed')
+            last = restored[0]
+        body = _decode(_hashed(last['event_bytes'], last['event_digest']), budget)
+        _require(body.get('visit_id') == seen_visits[-1]['id'] and 'shutdown' in body, 'cancellation_clock_conflict')
+        prior_carrier = validate_expiry(conn, run, seen_visits[-1], last, body, budget)
     _generic_native_history(conn, run, visits, selected['workflow_seq_evidence'], budget,
-                            closed_visits if continuation is None else set(), resolved,
+                            closed_visits if continuation is None else set(), resolved, prior_carrier=prior_carrier,
                             targeted_ownership=targeted_ownership)
     _auxiliary(conn, selected, {run['id']: run}, {visit['id']: visit for visit in visits},
                {event['id']: event for event in seen_events}, budget, {run['definition_id']: compiled})
@@ -1161,7 +1183,7 @@ def generic_result_state(conn: sqlite3.Connection, run: dict, visit: dict, compi
 
 def _generic_native_history(conn: sqlite3.Connection, run: dict, visits: list[dict],
                             evidence: list[dict], budget: _ReadBudget, closed_visits: set[str], resolved: dict, *,
-                            targeted_ownership: bool = False) -> None:
+                            prior_carrier: str | None, targeted_ownership: bool = False) -> None:
     """Bound native sessions and original proof prefixes, including before outer."""
     from runtime.infrastructure.workflow_task_ownership import selected_owner
     from runtime.workflows.sequential_business_hold import _proof, generic_closed_visit
@@ -1178,6 +1200,8 @@ def _generic_native_history(conn: sqlite3.Connection, run: dict, visits: list[di
     member = conn.execute('SELECT 1 FROM workflow_seq_source_memberships WHERE run_id=?', (run['id'],)).fetchone()
     carrier_status = ('failed' if run['terminal_outcome'] == 'failed' else 'completed') if member and run['state'] == 'finished' and run['terminal_outcome'] != 'cancelled' else 'pending'
     carrier_statuses = (carrier_status, 'cancelled') if run['progress'] == 'cancelling' or run['terminal_outcome'] == 'cancelled' else (carrier_status,)
+    if prior_carrier == 'cancelled':
+        carrier_statuses = ('cancelled',)
     _require(carrier in [[(run['source_task_id'], run['source_principal'], resolved['team'], 'subtask', status, None)]
                          for status in carrier_statuses],
              'generic_native_selection_conflict')

@@ -21,10 +21,12 @@ from runtime.workflows.sequential_mixed_history import MixedSequentialHistory, r
 def drain_source_cancellations(org: Any, source_task_id: str, *, settlement: bool = False) -> None:
     """Rediscover committed original closure after a cancellation won the tail.
 
-    Missing proofs retain the outstanding owner. The existing finish writer
-    authenticates both proofs and the complete resulting history; no acceptance
-    or allocation is reachable from this path.
+    Missing proofs retain the original native obligation even after business
+    expiry. The finish writer authenticates the resulting history. This path
+    cannot accept results or allocate replacement work.
     """
+    from runtime.workflows.sequential_cancel_clock import expiry_observation, prepare_clock
+    prepare_clock()
     from runtime.workflows.sequential_refusals import observe_refusals
     with observe_refusals(org.db, 'cancellation_tail', source_task_id=source_task_id):
         from runtime.workflows.sequential_definition import compile_generic_definition
@@ -82,17 +84,17 @@ def drain_source_cancellations(org: Any, source_task_id: str, *, settlement: boo
                     run = _engine_rows(conn, 'workflow_seq_runs', budget, 'id=?', (observed['id'],))[0]
                     if run['state'] != 'running' or run['progress'] != 'cancelling':
                         continue
-                    proofs = _engine_rows(conn, 'workflow_seq_evidence', budget,
-                        "run_id=? AND visit_id=? AND kind IN ('terminal','outer')", (run['id'], run['active_visit_id']))
-                    if len(proofs) != 2:
-                        visits = _engine_rows(conn, 'workflow_seq_visits', budget, 'id=?', (run['active_visit_id'],))
-                        from runtime.workflows.sequential_jobs import no_launch_closure
-                        if len(visits) != 1 or no_launch_closure(conn, run, visits[0], budget) is None:
-                            continue
                     visit = _engine_rows(conn, 'workflow_seq_visits', budget, 'id=?', (run['active_visit_id'],))[0]
-                    from runtime.workflows.sequential_jobs import job_drain_ready
-                    if not job_drain_ready(conn, run, visit, budget):
-                        continue
+                    if expiry_observation(conn, run, visit, budget) is None:
+                        proofs = _engine_rows(conn, 'workflow_seq_evidence', budget,
+                            "run_id=? AND visit_id=? AND kind IN ('terminal','outer')", (run['id'], visit['id']))
+                        if len(proofs) != 2:
+                            from runtime.workflows.sequential_jobs import no_launch_closure
+                            if no_launch_closure(conn, run, visit, budget) is None:
+                                continue
+                        from runtime.workflows.sequential_jobs import job_drain_ready
+                        if not job_drain_ready(conn, run, visit, budget):
+                            continue
                     pin = _engine_rows(conn, 'workflow_seq_definitions', budget, 'id=?', (run['definition_id'],))[0]
                     compiled = compile_generic_definition(pin['definition_bytes'], source_digest=pin['source_digest'])
                     finish_cancel_and_wake_uncommitted(conn, org.db, org_slug=org.slug, run=run,

@@ -6749,7 +6749,11 @@ Pause store and drives the real sweep twice. The proved member finishes, the
 prepared member remains cancelling with its exact journal and no invented proof,
 and duplicate sweep changes nothing. This is a private restart-shaped attachment,
 not a live daemon restart. It records uncontended writer-entry-through-COMMIT
-time on a fresh SQLite fixture with warm process/authority. `targeted_source`
+time on a fresh SQLite fixture with warm process/authority. Additional Founder
+and manager cases use controlled ticks around the 60-second deadline to check
+the cancellation tail, rollback after inbox insertion, exact recipient,
+carrier outcome and damaged expiry receipt. These exercise the writer directly
+and give no independent scheduling evidence. `targeted_source`
 also checks EXPLAIN on the actual current-result/SID statement: existing run
 source/result and native task/agent/result indexes must both be used.
 `--s7a=mixed_fallback` retains its selected-source native registrar refusals,

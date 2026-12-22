@@ -48,6 +48,11 @@ already-closed and key conflicts are 409. Unavailable authority is 503
 Never interpret unreadable data as absence. A 503/transport uncertainty can have
 `committed=null`: inspect the SAME key before deciding anything further.
 
+A fresh command refused with 409 `shutdown_unconfirmed` reached a linked
+cancellation deadline. It commits no human receipt or clearance. Preserve the
+original journal and report the blocker. An already committed receipt remains
+readable under its exact key after the deadline.
+
 Success atomically writes the existing cancellation finish/member/inbox and one
 `sequential_never_launched_cancel_close` audit under the real visit task, with
 `agent=founder`, canonical command and original receipt. It frees computed
