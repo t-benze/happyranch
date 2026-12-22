@@ -1,4 +1,4 @@
-import { useId, useState, type ReactNode } from 'react';
+import { useId, useLayoutEffect, useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { Ban, Check, ChevronDown, CircleAlert, CircleCheck, CirclePause, CircleX, Clock, Lock, Undo2, Workflow } from 'lucide-react';
 import { Button } from '@/design-system/primitives/Button';
@@ -74,12 +74,15 @@ function readOpen(scope: string): Record<string, boolean> {
 }
 export function useTaskRunRows(scope: string, runIds: readonly string[], groups: TaskGroups) {
   const [state, setState] = useState(() => ({ scope, open: readOpen(scope) }));
+  useLayoutEffect(() => {
+    if (!Object.keys(state.open).length) return;
+    try { sessionStorage.setItem(openKey(state.scope), JSON.stringify(state.open)); } catch { /* storage unavailable: keep in memory */ }
+  }, [state]);
   const open = state.scope === scope ? state.open : readOpen(scope);
   const isOpen = (id: string) => Object.hasOwn(open, id) ? open[id]! : runIds.length === 1;
   const set = (ids: readonly string[], value: boolean) => {
-    const next = { ...open, ...Object.fromEntries(ids.map(id => [id, value])) };
-    setState({ scope, open: next });
-    try { sessionStorage.setItem(openKey(scope), JSON.stringify(next)); } catch { /* storage unavailable: keep in memory */ }
+    const choices = Object.fromEntries(ids.map(id => [id, value]));
+    setState(previous => ({ scope, open: { ...(previous.scope === scope ? previous.open : open), ...choices } }));
   };
   const openable = runIds.filter(id => !groups.histories.get(id)?.refused);
   const allOpen = openable.length > 0 && openable.every(isOpen);
