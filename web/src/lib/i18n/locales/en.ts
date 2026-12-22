@@ -36,6 +36,7 @@ export const en = {
   "taskRuns.historicalRecovery": "This historical run cannot resume.",
   "taskRuns.paused": "Initiating task paused. Its agent will act on held or returned runs after the task is resumed. Each run keeps its own status.",
   "taskRuns.unavailable": "Workflow run details unavailable",
+  "taskRuns.stoppedAt": "Stopped at {node} · {agent}",
   "taskRuns.retry": "Retry",
   "taskRuns.loading": "Loading workflow runs…",
   "taskRuns.initiator": "Initiator",

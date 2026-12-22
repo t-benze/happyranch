@@ -22,7 +22,10 @@ return to the initiating task. Flat task lists are a separate follow-up.
 
 `TaskWorkflowRuns` (`WorkflowRunRow`) draws each run as a row inside the task's
 Subtasks list (THR-424 P8), placed where its carrier sits in the recall children
-(`placeSubtaskSlots` in `lib/taskRunPresentation.ts`), and
+(`placeSubtaskSlots` in `lib/taskRunPresentation.ts`). The task-only
+`useTaskRunGroups` drains summaries, then binds open histories to their exact
+task and revision. Shared org refusal clears the mount's reads.
+
 `WorkflowRunSteps` is shared with generic and historical run detail. Visits stay
 in ordinal order; attempts count visits to the declared node, including retries
 and loop-backs. Unreached declared nodes have no fabricated task identity.

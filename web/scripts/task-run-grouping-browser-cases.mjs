@@ -1,3 +1,4 @@
+import { taskResponse } from './task-run-read-fixture.mjs';
 /** THR-336 scenarios in the existing ordinary-build CDP venue. These are
  * controlled HTTP stimuli; native classification is checked by the S7a keeper. */
 const clone = structuredClone;
@@ -137,6 +138,14 @@ export function createTaskRunGroupingFixture(seed, org) {
       if(!match)return false;
       const id=decodeURIComponent(match[1]),suffix=match[2];
       const record=tasks.get(id); if(!record)return false;
+      if (suffix.startsWith('/sequential-workflows/')) {
+        if (mode === 'network-last' && new URL(req.url, 'http://private').searchParams.has('cursor')) return drop();
+        const response = taskResponse(details, org, id, suffix, mode === 'network-last');
+        if (!response) return false;
+        if (response.history) send(response, 'detail', response.binding.run_number);
+        else send(response);
+        return true;
+      }
       if(suffix==='/sequential-workflows'){
         const runs=details.filter(d=>d.run.tasks.some(t=>t.task_id===id)).map(d=>d.format==='workflow-sequential-history-view@2'?{abi:'@1',history_label:'historical_v1',run:d.run}:d.run);
         // `network-last`: the first page is served and the later cursor page drops (a failed later page).
@@ -391,7 +400,11 @@ async function runV4FixCases(h,{f:g,selected,actualLocale,width,open,shot,contai
   });
   await steps('detail-unavailable','F4: a 409 run detail shows only the fixed message, Retry and plain native steps',async()=>{
     g.set('held','detail-unavailable');const page=await open(`tasks/${g.source}`);
-    await waitTrue(page,contains(L('taskRuns.unavailableRun')),'run unavailable');
+    // Refusals are observed only after opening the target histories.
+    await waitTrue(page, "Boolean(document.getElementById('run-toggle-RUN-3'))", 'summaries ready');
+    for (const id of [43, 40, 3]) await evaluate(page, `document.getElementById('run-toggle-RUN-${id}').click()`);
+    await waitTrue(page, "document.querySelectorAll('[data-run-state=unavailable]').length===4", 'run unavailable');
+    check('fixed unavailable copy', await evaluate(page,contains(L('taskRuns.unavailableRun'))),true);
     check('no workflow name or RUN number',await evaluate(page,`!${contains('RUN-4')} && !${contains(L('taskRuns.codingName',{version:3}))}`),true);
     check('plain native step rows kept',await evaluate(page,contains('TASK-4206')),true);
     check('Retry present',await evaluate(page,`[...document.querySelectorAll('main button')].some(b=>b.textContent===${quote(L('taskRuns.retry'))})`),true);
@@ -403,7 +416,10 @@ async function runV4FixCases(h,{f:g,selected,actualLocale,width,open,shot,contai
   });
   await steps('detail-mixed','Expand all acts only on cards whose history loaded',async()=>{
     g.set('held','detail-mixed');const page=await open(`tasks/${g.source}`);
-    await waitTrue(page,`${contains('RUN-42')} && ${contains('RUN-43')} && document.querySelectorAll('main [role=status]').length>=2`,'mixed results');
+    // Refusals are observed only after opening the target histories.
+    await waitTrue(page, "Boolean(document.getElementById('run-toggle-RUN-3'))", 'summaries ready');
+    for (const id of [40, 3]) await evaluate(page, `document.getElementById('run-toggle-RUN-${id}').click()`);
+    await waitTrue(page,`${contains('RUN-42')} && ${contains('RUN-43')} && document.querySelectorAll('[data-run-state=unavailable]').length===2`,'mixed results');
     const all=`[...document.querySelectorAll('main button')].find(b=>[${quote(L('taskRuns.expandAllRuns'))},${quote(L('taskRuns.collapseAllRuns'))}].includes(b.textContent))`;
     const state=`(b=>b?{label:b.textContent,pressed:b.getAttribute('aria-pressed'),open:[...document.querySelectorAll('main h3 button[aria-expanded]')].map(x=>x.getAttribute('aria-expanded'))}:null)(${all})`;
     // P8: with several runs only the stored-open RUN-42 starts open, so the control offers Expand all runs.

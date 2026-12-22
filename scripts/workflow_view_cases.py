@@ -133,10 +133,14 @@ def _cases(ns, case):
         print('PASS PR3 views_cursor canonical/duplicate/foreign/version/kind/task/org/no authority', flush=True)
     elif case == 'views_boundary':
         with ns['s5fixture'](admitted=False) as f:
+            root = '/tasks/'+f.source.id+'/sequential-workflows/'
+            summaries = root+'summaries'
             for index in range(33):
                 _batch(ns, f, 'page-%03d' % index)
                 _finish(ns, f)
                 if index == 31:
+                    page = get(f, summaries)
+                    assert len(page['entries']) == 32 and page['next_cursor'] is None, 'task summary width'
                     from runtime.workflows.sequential_views import read_projection_v2
                     measured = _measure('page_width', 32, 'org-page32',
                         lambda: asyncio.run(read_projection_v2(f.org, kind='runs')))
@@ -152,13 +156,26 @@ def _cases(ns, case):
                 next_page = get(f, path, params={'cursor': first['next_cursor']})
                 assert [r['id'] for r in next_page['runs']] == expected[32:] and next_page['next_cursor'] is None
                 assert next_page == get(f, path, params={'cursor': first['next_cursor']}), 'cursor replay'
+            page = get(f, summaries)
+            assert [e['binding']['run_id'] for e in page['entries']] == expected[:32], 'task first page'
+            cursor = page['next_cursor']
+            assert cursor == _token('task', task=f.source.id, after=expected[31])
+            last = get(f, summaries, params={'cursor': cursor})
+            assert last == get(f, summaries, params={'cursor': cursor}) and last['next_cursor'] is None
+            assert [e['binding']['run_id'] for e in last['entries']] == expected[32:], 'task last page'
+            histories = []
+            for entry in (page['entries'][0], last['entries'][0]):
+                selected = entry['binding']['run_id']
+                opened = get(f, root+'runs/'+selected)
+                assert opened['binding'] == entry['binding'] and opened['history'] == get(f, PATH+'/'+selected)
+                histories.append(opened)
             first = get(f, PATH)
             import os
             from pathlib import Path
             if output := os.environ.get('WORKFLOW_VIEW_BROWSER_FIXTURE'):
                 Path(output).write_text(json.dumps(dict(first=first,
                     last=get(f, params={'cursor': first['next_cursor']}),
-                    task=f.source.model_dump(mode='json'))))
+                    summaries=[page, last], histories=histories, task=f.source.model_dump(mode='json'))))
             # Page snapshots are live: a later insert below the cursor appears
             # on refresh, and is never smuggled into the continuation.
             from runtime.workflows.sequential_engine import _identity
@@ -169,10 +186,15 @@ def _cases(ns, case):
             refreshed = get(f)
             assert added.run_id in [r['id'] for r in refreshed['runs']], 'live insert missing on refresh'
             assert added.run_id not in [r['id'] for r in get(f, params={'cursor': first['next_cursor']})['runs']]
+            assert added.run_id in [e['binding']['run_id'] for e in get(f, summaries)['entries']]
+            assert added.run_id not in [e['binding']['run_id'] for e in
+                                        get(f, summaries, params={'cursor': cursor})['entries']]
             # Damage on the lookahead is deferred until the page that shows it.
             _damage(f.conn, 'workflow_seq_events',
                 'UPDATE workflow_seq_events SET event_digest=? WHERE run_id=?', ('0'*64, expected[-1]))
             get(f)
+            get(f, summaries)
+            assert get(f, summaries, expected=409, params={'cursor': cursor})['detail']['code'] == 'history_unverified'
             refused = get(f, expected=409, params={'cursor': first['next_cursor']})
             assert refused['detail']['code'] == 'history_unverified'
             get(f, PATH+'/'+expected[-1], expected=409)

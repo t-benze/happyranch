@@ -28,12 +28,17 @@ export async function runWorkflowViewCases(h, { org, fixture: f, selected }) {
       check('first page mounted', await waitTrue(page, `Boolean(${firstCard})`, 'first page'), true);
       if (surface === 'task') {
         check('all task pages grouped together', await waitTrue(page, allCards, 'all grouped pages'), true);
-        check('task cursor GET carries original cursor', ledger.slice(from).some(r => r.path.endsWith('/sequential-workflows') && r.search.includes('cursor=')), true);
+        check('task cursor GET carries original cursor', ledger.slice(from).some(r => r.path.endsWith('/sequential-workflows/summaries') && r.search.includes('cursor=')), true);
+        const reads = () => ledger.slice(from).filter(r => r.path.includes('sequential')).map(r => r.path.split('sequential-workflows/').at(-1));
+        check('two summary pages and no eager histories', reads(), ['summaries', 'summaries']);
         const toggle = "document.querySelector('main h3 button[aria-expanded]')";
         const geometry = await evaluate(page, `(() => { const el=${toggle}; el.scrollIntoView({block:'center'}); el.focus(); const r=el.getBoundingClientRect(); return {bounds:r.left>=0&&r.right<=innerWidth+1,focus:document.activeElement===el,overflow:document.documentElement.scrollWidth>innerWidth+1}; })()`);
         check('group collapse reachable/focused/no overflow', geometry, {bounds:true,focus:true,overflow:false});
         await evaluate(page, `[${firstCard}, ${lastCard}].forEach(b => { if (b.getAttribute('aria-expanded') === 'false') b.click(); })`);
         check('expanded first and last cards link to their runs', await waitTrue(page, `Boolean(${runLink(firstId)}) && Boolean(${runLink(lastId)}) && ${firstCard}.getAttribute('aria-expanded') === 'true' && ${lastCard}.getAttribute('aria-expanded') === 'true'`, 'expanded run links'), true);
+        check('both histories populated', await waitTrue(page, [firstCard, lastCard].map(card =>
+          `Boolean(${card}?.closest('[data-run-state]').querySelector('a[href*="/tasks/"]'))`).join(' && '), 'expanded visits'), true);
+        check('only the two chosen histories', reads().slice(2).sort(), [firstId, lastId].map(id => 'runs/' + id).sort());
         await capture(page, `views-task-all-${locale}-${width}`, {locale,width,state:'all pages grouped',surface});
         await closePage(page); f.reset(); f.setRead('denied-last');
         page = await openPage(`${base}/orgs/${org}/${route}`, {width,height:width===390?844:900,init:seedLocale(locale)});

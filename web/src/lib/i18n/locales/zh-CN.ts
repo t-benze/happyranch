@@ -35,6 +35,7 @@ export const zhCN: Record<MessageKey, MessageValue> = {
   "taskRuns.historicalRecovery": "此历史运行无法恢复执行。",
   "taskRuns.paused": "发起任务已暂停。恢复任务后，其代理将处理挂起或返回的运行。每个运行保留自己的状态。",
   "taskRuns.unavailable": "工作流运行详情不可用",
+  "taskRuns.stoppedAt": "停在 {node} · {agent}",
   "taskRuns.retry": "重试",
   "taskRuns.loading": "正在加载工作流运行…",
   "taskRuns.initiator": "发起任务",
