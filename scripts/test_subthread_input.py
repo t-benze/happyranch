@@ -134,9 +134,12 @@ async def parent_run(org: Any, client: Any, parent: str, seq: int, *, dispatch: 
 
 async def seed(org: Any, client: Any, excluded: int) -> tuple:
     parent = await compose(client, "oldest")
-    expected = [(1, "founder", "oldest")]
     await parent_run(org, client, parent, 1)
-    expected.append((2, LEAD, "internal"))
+    return parent, await through_eighteen(org, client, parent, excluded)
+
+
+async def through_eighteen(org: Any, client: Any, parent: str, excluded: int) -> list:
+    expected = [(1, "founder", "oldest"), (2, LEAD, "internal")]
     org.db.insert_task(TaskRecord(id="TASK-003", assigned_agent=LEAD, brief="Private task",
                                   status=TaskStatus.IN_PROGRESS))
     org.sessions.set_active("TASK-003", LEAD, "task-only", org_slug=org.slug)
@@ -148,7 +151,7 @@ async def seed(org: Any, client: Any, excluded: int) -> tuple:
             text = f" section {i} @worker\n"
             await post(client, f"/{parent}/send", body_markdown=text)
             expected.append((i, "founder", text))
-    return parent, expected
+    return expected
 
 
 @pytest.mark.parametrize("excluded", [12, 4])
@@ -160,10 +163,17 @@ async def test_parent_and_children(venue: Any, excluded: int) -> None:
     await post(client, f"/{parent}/send", body_markdown=LATE)
     call = await parent_run(org, client, parent, 19)
     assert LATE in call["prompt"] and call["resume_session_id"] == SID
+    verify_private_reads(org, parent, expected, old, SID)
+    await post(client, f"/{parent}/send", body_markdown="next")
+    assert (await parent_run(org, client, parent, 20))["resume_session_id"] == SID
+
+
+def verify_private_reads(org: Any, parent: str, expected: list, old: SubthreadHistory, sid: str) -> int:
     before = state(org)
     fresh = SubthreadHistory(org, lambda: rights(parent))
     new = expected + [(19, "founder", LATE)]
-    assert read_all(fresh) == new
+    observed = read_all(fresh)
+    assert fresh.cutoff == 19 and observed == new
     a = Reply("child", "r1", "keeper", "oldest")
     lead = Reply("child", "r2", LEAD, "section 18")
     peer = Reply("peer", "p1", "keeper", "peer-only")
@@ -176,6 +186,8 @@ async def test_parent_and_children(venue: Any, excluded: int) -> None:
             remaining=2 if phase == "opening" else 1,
             replies=[dict(id=r.id, speaker=r.speaker, text=r.text) for r in replies],
             history=[dict(seq=i, speaker=s, text=t) for i, s, t in rows], omitted=0)
+        if rows == expected:
+            assert all(marker.encode() not in data for marker in (LATE, "from-task", "peer-only", sid))
         assert read_all(turn) == rows
         return data
 
@@ -196,8 +208,7 @@ async def test_parent_and_children(venue: Any, excluded: int) -> None:
     with pytest.raises(Unavailable):
         attempt(old, phase="summary", speaker=LEAD, replies=(peer,)).render()
     assert state(org) == before
-    await post(client, f"/{parent}/send", body_markdown="next")
-    assert (await parent_run(org, client, parent, 20))["resume_session_id"] == SID
+    return len(observed)
 
 
 @pytest.mark.parametrize("start,decline", [
