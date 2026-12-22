@@ -2251,7 +2251,9 @@ class Database(
                         task_id=task_id, agent=agent, session_id=session_id, result_id=accepted_result_id):
                     self._conn.rollback()
                     return False
-            clock.commit()
+            bracket = clock.before_commit()
+            self._conn.commit()
+            clock.after_commit(bracket)
             if admitted_attempt is not None:
                 # Register the live-owner proof only AFTER the durable commit,
                 # so a rolled-back admission can never leave a claimable token.

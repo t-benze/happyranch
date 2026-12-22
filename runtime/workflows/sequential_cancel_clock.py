@@ -76,19 +76,22 @@ class CancellationClock:
         _require(changed.rowcount == 1, _CONFLICT)
         return raw
 
-    def commit(self) -> None:
-        """Called only by the original writer, still under Database._lock."""
+    def before_commit(self) -> tuple[str, dict] | None:
+        """Persist the lower bound as the writer's last transactional update."""
         if self.batch is None:
-            self.conn.commit()
+            return None
+        value = dict(version=1, lower=_sample(_boot), upper=None)
+        return self._write('{}', value), value
+
+    def after_commit(self, bracket: tuple[str, dict] | None) -> None:
+        """Called only by the original writer, still under Database._lock."""
+        if bracket is None:
             return
-        boot = _boot
-        value = dict(version=1, lower=_sample(boot), upper=None)
-        prior = self._write('{}', value)
-        self.conn.commit()
+        prior, value = bracket
         # Do not turn a lost second observation into a refused cancellation.
         # No recovery code may retry this CAS with its own later timestamp.
         try:
-            value['upper'] = _sample(boot)
+            value['upper'] = _sample(value['lower']['boot'])
             self.conn.execute('BEGIN IMMEDIATE')
             self._write(prior, value)
             self.conn.commit()

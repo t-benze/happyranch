@@ -48,10 +48,17 @@ def run_read_scope(conn: sqlite3.Connection) -> Iterator[CancellationClock]:
         _choice.reset(token)
 
 
-def cancellation_clock(conn: sqlite3.Connection) -> CancellationClock:
+def current_cancellation_clock() -> CancellationClock:
+    """Capture the writer's clock on entry to its transaction scope."""
     scope = _choice.get()
-    _require(scope is not None and scope.connection is conn and conn.in_transaction, 'cancellation_clock_conflict')
+    _require(scope is not None and scope.connection.in_transaction, 'cancellation_clock_conflict')
     return scope.clock
+
+
+def cancellation_clock(conn: sqlite3.Connection) -> CancellationClock:
+    clock = current_cancellation_clock()
+    _require(clock.conn is conn, 'cancellation_clock_conflict')
+    return clock
 
 
 def use_run_read_set(conn: sqlite3.Connection, pending: bool, budget: _ReadBudget) -> bool:
