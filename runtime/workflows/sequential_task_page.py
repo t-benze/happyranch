@@ -131,6 +131,28 @@ def _keys(conn, query, args, budget):
     return result
 
 
+def _summary_rows(data, keys, budget):
+    """Partition already replayed rows once. Keep shared pins and wait sets intact."""
+    budget.work(len(keys) * len(data))
+    budget.reserve(len(keys) * (512 + 256 * len(data)))
+    selected = {key: data.copy() for key in keys}
+    for table, rows in data.items():
+        if not rows:
+            continue
+        column = 'id' if table == 'workflow_seq_runs' else 'run_id'
+        if column not in rows[0]:
+            continue
+        budget.work(len(rows))
+        budget.reserve(32 * len(rows))
+        for subset in selected.values():
+            subset[table] = []
+        for row in rows:
+            subset = selected.get(row[column])
+            if subset is not None:
+                subset[table].append(row)
+    return selected
+
+
 class TaskPage:
     def __init__(self, org, task, after, selected, capture, budget):
         self.org, self.task, self.after, self.selected = org, task, after, selected
@@ -139,6 +161,9 @@ class TaskPage:
         self.opened: TaskHistory | None = None
         self.more = False
         self.size = 0
+        # Opening already charged this same capture. Allow for closing it
+        # again plus the fixed response reservation, wrapper and 2048-byte cursor.
+        self.closing = budget.consumed + 4096 + 96 * 4096
 
     def keys(self, conn):
         # Independent of the replay closure. A selected sibling does not become
@@ -151,10 +176,10 @@ class TaskPage:
             (task, bound) * 3, self.budget)
 
     def room(self):
-        # Keep a key-only lookahead. Leave room for one dense next row plus
-        # the envelope, cursor and closing authority on the original ledger.
+        # Key-only lookahead. Reserve half the original ledger as headroom
+        # for an unseen dense row. The final exact reservation remains mandatory.
         return not self.entries or (len(self.entries) < 32 and
-            self.budget.remaining_bytes - 96 * self.size > 32 * 1048576)
+            self.budget.remaining_bytes - 96 * self.size - self.closing > 32 * 1048576)
 
     def pending(self, conn, layout, metadata, relation, owner):
         with _sql_budget(conn, self.budget):
@@ -190,11 +215,14 @@ class TaskPage:
 
     def classic(self, conn, data, compiled):
         with _sql_budget(conn, self.budget):
-            for key in self.keys(conn):
+            keys = self.keys(conn)
+            subsets = (_summary_rows(data, keys[:32], self.budget)
+                       if keys and self.selected is None and len(data['workflow_seq_runs']) > 1 else None)
+            for key in keys:
                 if not self.room():
                     self.more = True
                     break
-                self.add(conn, key, data, compiled)
+                self.add(conn, key, subsets[key] if subsets is not None else data, compiled)
 
     def add(self, conn, key, data, definitions):
         budget = self.budget

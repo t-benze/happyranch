@@ -4,8 +4,12 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import os
 import sqlite3
+import time
 from contextlib import nullcontext
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from scripts.workflow_run_baseline import _batch, _finish, _measure
@@ -33,11 +37,296 @@ def view_cases(ns, case):
         _cases(ns, case)
 
 
+def _charged(f, get, path: str, *, expire: bool = False, **kwargs) -> dict:
+    """Observe the real final reservation and both validators without changing any meter."""
+    from runtime.workflows import sequential_task_history as classic, sequential_task_page as page_reader
+    from runtime.workflows import sequential_views as views
+    from runtime.workflows.sequential_task_page import TaskPage
+
+    project, result = views._projection_authority, TaskPage.result
+    validate = f.org.workflow_authority._validate_admission_uncommitted
+    checks, charges, projected = [], [], []
+    stats, replays = {}, []
+    replay = classic._replay
+    revision, revision_runs = page_reader._revision, []
+
+    def counted(org, task, run, data, budget):
+        revision_runs.extend(row['id'] for row in data['workflow_seq_runs'])
+        return revision(org, task, run, data, budget)
+
+    def traced(conn, metadata, data, **options):
+        compiled = replay(conn, metadata, data, **options)
+        replays.append((options.get('run_batch') is not None, [r['id'] for r in data['workflow_seq_runs']]))
+        return compiled
+
+    def observed(conn, capture):
+        assert conn.in_transaction
+        if expire and checks:
+            time.sleep(max(0, checks[0].deadline - time.monotonic()) + .01)
+        validate(conn, capture)
+        checks.append(current[0])
+
+    current = []
+    def authority(conn, owner, capture, budget):
+        current[:] = [budget]
+        before = budget.consumed
+        try:
+            project(conn, owner, capture, budget)
+        finally:
+            charges.append((before, budget.consumed - before))
+
+    def produced(page, history):
+        value = result(page, history)
+        projected.append((page.budget.consumed, value.model_dump(mode='json')))
+        return value
+
+    with patch.object(classic, '_replay', traced), patch.object(page_reader, '_replay', traced), \
+            patch.object(page_reader, '_revision', counted), \
+            patch.object(views, '_projection_authority', authority), patch.object(TaskPage, 'result', produced), \
+            patch.object(f.org.workflow_authority, '_validate_admission_uncommitted', observed):
+        body = get(f, path, expected=409 if expire else 200, task_observation=stats, **kwargs)
+    assert len(checks) == len(charges) == 2 and checks[0] is checks[1]
+    before, response = projected[0]
+    size = len(json.dumps(response, ensure_ascii=False, separators=(',', ':')).encode())
+    assert charges[1][0] - before == 96 * size + 4096, 'missing serialized charge before close'
+    assert charges[0][1] == charges[1][1] > 0 and not f.conn.in_transaction
+    if expire:
+        assert body == {'detail': dict(format='workflow-sequential-unavailable@2', state='unavailable',
+                                      org_slug='scratch', code='read_budget_exhausted')}
+    else:
+        assert body == response and stats['wire'] == size
+    entries = response.get('entries')
+    displayed = ([response['binding']['run_id']] if entries is None else
+                 [entry['binding']['run_id'] for entry in entries])
+    if displayed:
+        assert replays
+        if entries is not None:
+            assert revision_runs == displayed, ('repeated revision scan', len(revision_runs), len(displayed))
+        if replays[0][0]:
+            assert replays == [(True, [key]) for key in displayed], 'lookahead replay or widened pending proof'
+        else:
+            assert len(replays) == 1 and set(displayed) <= set(replays[0][1])
+    if len(displayed) in (2, 32):
+        print('TASK_KEY_PLANS', stats['plans'], flush=True)
+    budget = checks[0]
+    print('TASK_PAGE', 'expired' if expire else 'returned', len(response.get('entries', [])),
+          'bytes', size, 'closing', charges[1][1], 'consumed', budget.consumed,
+          'work', budget.traversed, 'sql', budget.sql_steps, 'replays', len(replays), flush=True)
+    return body
+
+
+def _task_pages(ns: dict, get, *, dense: bool) -> None:
+    from runtime.workflows._read_exhaustion import exhausted
+
+    with ns['s5fixture'](admitted=False) as f:
+        root = '/tasks/'+f.source.id+'/sequential-workflows'
+        summaries = root+'/summaries'
+        expected = {}
+        total = 32 if dense else 65
+        if dense:
+            # Exactly 16 KiB of UTF-8. Multibyte text and JSON escapes both count.
+            f.command['request'] = '界"\\abc' * 2048
+            assert len(f.command['request'].encode()) == 16384
+
+        def drain() -> None:
+            keys = sorted(row[0] for row in f.conn.execute(
+                'SELECT id FROM workflow_seq_runs WHERE source_task_id=?', (f.source.id,)))
+            assert keys == sorted(expected)
+            found, widths, params = [], [], {}
+            while True:
+                body = _charged(f, get, summaries, params=params)
+                entries = body['entries']
+                widths.append(len(entries))
+                assert len(entries) <= 32 and (entries or not keys)
+                for entry in entries:
+                    key = entry['binding']['run_id']
+                    assert key == keys[len(found)] == entry['presentation']['run_id']
+                    assert entry['presentation']['scope'] == expected[key]
+                    found.append(key)
+                cursor = body['next_cursor']
+                if cursor is None:
+                    break
+                assert cursor == _token('task', task=f.source.id, after=found[-1])
+                params = {'cursor': cursor}
+                if len(keys) == total and len(widths) == 1:
+                    second = get(f, summaries, params=params)
+                    unseen = keys[len(found)]
+                    assert second['entries'][0]['binding']['run_id'] == unseen
+                    event, digest = f.conn.execute(
+                        'SELECT id,event_digest FROM workflow_seq_events WHERE run_id=? AND sequence=1',
+                        (unseen,)).fetchone()
+                    damage = 'UPDATE workflow_seq_events SET event_digest=? WHERE id=?'
+                    _damage(f.conn, 'workflow_seq_events', damage, ('0'*64, event))
+                    try:
+                        if ns['pr2_classic']:
+                            assert get(f, summaries, expected=409)['detail']['code'] == 'history_unverified'
+                        else:
+                            assert _charged(f, get, summaries) == body, 'lookahead selected damaged run'
+                        assert get(f, summaries, params=params, expected=409)['detail']['code'] == 'history_unverified'
+                    finally:
+                        _damage(f.conn, 'workflow_seq_events', damage, (digest, event))
+                    assert get(f, summaries) == body and get(f, summaries, params=params) == second
+                    print('PASS task first unseen event damage, restoration and cursor replay', flush=True)
+            assert found == keys
+            if not dense:
+                assert widths == [32] * (len(keys)//32) + ([len(keys)%32] if not keys or len(keys)%32 else [])
+            print('TASK_DRAIN', 'dense' if dense else 'ordinary', len(keys), widths, flush=True)
+            if keys:
+                selected = entries[-1]['binding']
+                opened = _charged(f, get, root+'/runs/'+keys[-1])
+                assert opened['binding'] == selected
+                assert opened['history'] == get(f, PATH+'/'+keys[-1])
+
+        drain()
+        for count in range(1, total+1):
+            try:
+                run = _batch(ns, f, 'task-page-%03d' % count)
+                _finish(ns, f)
+            except ValueError as exc:
+                if not exhausted(exc):
+                    raise
+                print('UNVERIFIED writer allowance', count, type(exc).__name__, flush=True)
+                raise
+            expected[run.run_id] = f.command['request']
+            if count in (1, 2, 31, 32, 33, 65):
+                drain()
+        print('PASS task pages', total, 'dense' if dense else 'ordinary', flush=True)
+
+
+def _integrity(ns: dict, get) -> None:
+    from runtime.workflows.sequential_history import read_sequential_history
+    from scripts.workflow_logical_audit_cases import _replay_all, _scan_rows, pages
+    from scripts.workflow_run_baseline import _source
+    from scripts.workflow_run_write_cases import _refused
+
+    unavailable = {'detail': dict(format='workflow-sequential-unavailable@2',
+        state='unavailable', code='history_unverified', org_slug='scratch')}
+
+    def pair(task: str, run: str, *, refused: bool = False) -> list:
+        prefix = '/tasks/' + task + '/sequential-workflows/'
+        bodies = [get(f, prefix + suffix, expected=409 if refused else 200)
+                  for suffix in ('summaries', 'runs/' + run)]
+        if refused:
+            assert bodies == [unavailable, unavailable], 'partial or misclassified damaged history'
+        else:
+            entry, = bodies[0]['entries']
+            assert bodies[0]['next_cursor'] is None and entry['binding'] == bodies[1]['binding']
+            assert entry['binding']['run_id'] == run and entry['binding']['direct']['task_id'] == task
+        return bodies
+
+    with ns['s5fixture'](admitted=False) as f:
+        first = _batch(ns, f, 'task-first')
+        _finish(ns, f)
+        _source(f, 'disconnected')
+        second = _batch(ns, f, 'task-second')
+        _finish(ns, f)
+        healthy = pair(first.visit_task_id, first.run_id)
+        other = pair(second.carrier_task_id, second.run_id)
+        link = '/tasks/' + first.visit_task_id + '/sequential-workflows/runs/'
+        assert get(f, link + second.run_id, expected=404) == get(f, link + 'missing', expected=404)
+        for path in (link + first.run_id, link.removesuffix('runs/') + 'summaries'):
+            get(f, path, expected=401, headers={})
+            assert get(f, path, expected=422, content=b'x')['detail']['code'] == 'sequential_read_invalid'
+            assert get(f, path, expected=422, params={'unrecognized': 'x'})['detail']['code'] == 'sequential_read_invalid'
+            f.conn.execute('BEGIN')
+            try:
+                assert get(f, path, expected=409) == unavailable
+                assert f.conn.in_transaction
+            finally:
+                f.conn.rollback()
+        assert pair(first.visit_task_id, first.run_id) == healthy
+        rowid, digest = f.conn.execute('SELECT r.rowid,e.event_digest FROM workflow_seq_runs r '
+            'JOIN workflow_seq_events e ON e.run_id=r.id WHERE e.id=?', (second.event_id,)).fetchone()
+        damage = 'UPDATE workflow_seq_events SET event_digest=? WHERE id=?'
+        _damage(f.conn, 'workflow_seq_events', damage, ('0'*64, second.event_id))
+        assert pair(first.visit_task_id, first.run_id) == healthy, 'disconnected damage widened proof'
+        pair(second.carrier_task_id, second.run_id, refused=True)
+        _refused(lambda: read_sequential_history(f.conn, expected_org_slug='scratch'), 'workflow_seq_digest_invalid')
+        if ns['pr2_classic']:
+            for path in (PATH, PATH + '/' + first.run_id):
+                assert get(f, path, expected=409) == unavailable
+        else:
+            try:
+                _replay_all(f)
+            except pages.PageFailure as exc:
+                assert exc.reason == 'logical_page_invalid' and exc.job['kind'] == 'events'
+                assert exc.job['mark']['run'] == rowid
+            else:
+                raise AssertionError('independent audit missed corrupted event')
+        _damage(f.conn, 'workflow_seq_events', damage, (digest, second.event_id))
+        assert pair(second.carrier_task_id, second.run_id) == other
+        read_sequential_history(f.conn, expected_org_slug='scratch')
+        if not ns['pr2_classic']:
+            _replay_all(f)
+        print('PASS task disconnected event, selected refusal, independent detection and restoration', flush=True)
+
+    with ns['s5fixture']() as f:
+        a = f.batch_ids[0]
+        extra = f.source.parent_task_id
+        mark = 'UPDATE workflow_task_ownership SET version=?,kind=?,owner_id=? WHERE task_id=?'
+        original = tuple(f.conn.execute('SELECT version,kind,owner_id FROM workflow_task_ownership '
+                                        'WHERE task_id=?', (extra,)).fetchone())
+        wait, = f.conn.execute('SELECT owner_id FROM workflow_task_ownership WHERE task_id=?',
+                               (f.source.id,)).fetchone()
+        for version, kind, owner in ((2, 'seq_carrier', a.run_id), (2, 'seq_visit', a.visit_id),
+                                     (3, 'seq_source_wait_set', wait)):
+            healthy = pair(a.visit_task_id, a.run_id)
+            _damage(f.conn, 'workflow_task_ownership', mark, (version, kind, owner, extra))
+            pair(extra, a.run_id, refused=True)
+            if ns['pr2_classic']:
+                pair(a.visit_task_id, a.run_id, refused=True)
+            else:
+                assert pair(a.visit_task_id, a.run_id) == healthy
+                try:
+                    _scan_rows(f, 'ownership', restart=False)
+                except pages.PageFailure as exc:
+                    assert exc.job['kind'] == 'ownership' and exc.reason == 'logical_inventory_invalid'
+                    key, = f.conn.execute('SELECT rowid FROM workflow_task_ownership WHERE task_id=?',
+                                          (extra,)).fetchone()
+                    assert exc.job['after'] < key <= exc.job['end']
+                else:
+                    raise AssertionError('independent ownership scan accepted ' + kind)
+            _damage(f.conn, 'workflow_task_ownership', mark, (*original, extra))
+            assert pair(a.visit_task_id, a.run_id) == healthy
+            if not ns['pr2_classic']:
+                _scan_rows(f, 'ownership', restart=False)
+            print('PASS task reverse ownership and restoration', kind, flush=True)
+        ns['s5release'](f)
+        ns['s4closed'](f, a.visit_id, summary=ns['s4bsummary'](), terminal='success', positive=False)
+        healthy = pair(a.visit_task_id, a.run_id)
+        assert healthy[0]['entries'][0]['presentation']['progress'] == 'result_pending_settlement'
+        result, evidence = f.conn.execute("SELECT result_id,evidence_bytes FROM workflow_seq_evidence "
+            "WHERE visit_id=? AND kind='terminal'", (a.visit_id,)).fetchone()
+        assert result is None and ns['s4row'](f, 'workflow_seq_visits', a.visit_id)['result_id'] is None
+        callback = json.loads(evidence)['callback']['result_id']
+        decision, = f.conn.execute('SELECT decision_json FROM task_results WHERE id=?', (callback,)).fetchone()
+        sql = 'UPDATE task_results SET decision_json=? WHERE id=?'
+        _damage(f.conn, 'task_results', sql, ('{"action":"workflow_start","workflow":{"identity":"release/happyranch/coding"}}', callback))
+        pair(a.visit_task_id, a.run_id, refused=True)
+        _damage(f.conn, 'task_results', sql, (decision, callback))
+        assert pair(a.visit_task_id, a.run_id) == healthy
+        print('PASS task pending native result damage and restoration', flush=True)
+
+
 def _cases(ns, case):
     read = ns['s7read']
     def get(f, path=PATH, **kwargs):
         return asyncio.run(read(f, path, **kwargs))
-    if case == 'views_task':
+    if case in ('views_dense', 'views_task_pages'):
+        _task_pages(ns, get, dense=case == 'views_dense')
+    elif case == 'views_closing':
+        with ns['s5fixture']() as f:
+            root = '/tasks/'+f.source.id+'/sequential-workflows/'
+            for suffix in ('summaries', 'runs/'+f.ids.run_id):
+                before = _charged(f, get, root+suffix)
+                _charged(f, get, root+suffix, expire=True)
+                assert _charged(f, get, root+suffix) == before
+        print('PASS task closing deadline after serialized reservation and restored reads', flush=True)
+    elif case == 'views_integrity':
+        with TemporaryDirectory() as dist, patch.dict(os.environ, HAPPYRANCH_WEB_DIST=dist):
+            Path(dist, 'index.html').write_text('<html>synthetic app</html>')
+            _integrity(ns, get)
+    elif case == 'views_task':
         with ns['s5fixture']() as f:
             a, b = f.batch_ids
             def root(task):
@@ -110,14 +399,17 @@ def _cases(ns, case):
     elif case == 'views_cursor':
         with ns['s5fixture']() as f:
             task_path = '/tasks/'+f.source.id+'/sequential-workflows'
-            for path, kind, task in ((PATH, 'runs', None), (task_path, 'task', f.source.id)):
+            for path, kind, task in ((PATH, 'runs', None), (task_path, 'task', f.source.id),
+                                     (task_path+'/summaries', 'task', f.source.id)):
                 good = dict(kind=kind, task=task, after=f.ids.run_id)
                 token = _token(**good)
                 first = get(f, path, params={'cursor': token})
                 assert first == get(f, path, params={'cursor': token}), 'duplicate cursor changed fresh stable page'
                 for bad in ('', '!', token+'=', token+'A', _token(**dict(good, org='other')),
                         _token(**dict(good, kind='run')), _token(**good, v=2), _token(**good, extra=1),
-                        _token(**dict(good, task='other'))):
+                        _token(**dict(good, task='other')), _token(**good, v=True),
+                        _token(**dict(good, after='')), _token(**dict(good, after='-'+'x'*10)),
+                        _token(**dict(good, after='x'*129))):
                     body = get(f, path, expected=422, params={'cursor': bad})
                     assert body['detail']['code'] == 'sequential_cursor_invalid'
                 get(f, path, expected=422, params=[('cursor', token), ('cursor', token)])
@@ -170,8 +462,6 @@ def _cases(ns, case):
                 assert opened['binding'] == entry['binding'] and opened['history'] == get(f, PATH+'/'+selected)
                 histories.append(opened)
             first = get(f, PATH)
-            import os
-            from pathlib import Path
             if output := os.environ.get('WORKFLOW_VIEW_BROWSER_FIXTURE'):
                 Path(output).write_text(json.dumps(dict(first=first,
                     last=get(f, params={'cursor': first['next_cursor']}),

@@ -29,7 +29,7 @@ export function createSubtasksFixture(seed, org) {
       tasks.set(taskId, task(taskId, carrier, agents[index], status, `${roles[index]} visit`));
       const revision = returns[nodes[index]] ?? 0;
       if (destination?.kind === 'node' && destination.is_return && result) returns[destination.node_id] = (returns[destination.node_id] ?? 0) + 1;
-      return { id, node_id: nodes[index], ordinal: ordinal + 1, state: active ? 'running' : hold && ordinal === steps.length - 1 ? 'held' : 'completed', selected: true,
+      return { id, node_id: nodes[index], ordinal: ordinal + 1, state: active ? 'running' : hold && ordinal === steps.length - 1 ? 'held' : 'completed', selected: active,
         assignment_id: `p8-assignment-${number}-${index}`, assignment_generation: 1, accepted_result_id: null, outcome: result, findings,
         content_provenance: 'agent_reported', destination, revision,
         native: { kind: 'engine_authenticated', task_id: taskId, principal: agents[index], session_id: null, result_id: null, terminal_digest: null, outer_digest: null } };
@@ -174,9 +174,11 @@ export function createSubtasksFixture(seed, org) {
       const id = decodeURIComponent(match[1]), suffix = match[2], record = tasks.get(id);
       if (!record) return false;
       if (suffix.startsWith('/sequential-workflows/runs/')) {
-        const body = taskResponse(details, org, id, suffix);
+        const body = clone(taskResponse(details, org, id, suffix));
         if (!body) return false;
         if (detailMode === 'crossed') body.binding.revision = 'f'.repeat(64);
+        if (detailMode === 'wrong-hold') body.history.run.hold.visit_id = body.history.visits[0].id;
+        if (detailMode === 'wrong-selection') body.history.visits[0].selected = true;
         if (body.binding.run_number === 88 && detailMode === 'network') req.socket.destroy();
         else if (detailMode === 'loading') heldReplies.push(() => json(200, body));
         else json(200, body);
@@ -186,6 +188,13 @@ export function createSubtasksFixture(seed, org) {
         const body = suffix.endsWith('/summaries') ? taskResponse(details, org, id, suffix) : { format: 'workflow-sequential-task-runs@2', org_slug: org, task_id: id, storage: 'readable', runs: runList(id), next_cursor: null };
         // Only the initiating task's list is driven by the read mode; node/visit lookups stay readable.
         const initiator = !record.parent_task_id;
+        if (initiator && body.entries && id === 'TASK-21679') {
+          const first = body.entries[0]?.presentation;
+          const held = body.entries[1]?.presentation;
+          if (mode === 'finished-progress') first.progress = 'executing';
+          if (mode === 'bad-chip') first.path[0].state = 'unrecognized';
+          if (mode === 'missing-stop') held.stopped = null;
+        }
         if (initiator && mode === 'loading') { heldReplies.push(() => json(200, body)); return true; }
         if (initiator && mode === 'unavailable') { json(409, { detail: { format: 'workflow-sequential-unavailable@2', org_slug: org, state: 'unavailable', code: 'history_unverified' } }); return true; }
         if (initiator && mode === 'network') { req.socket.destroy(); return true; }
@@ -236,6 +245,35 @@ export async function runSubtasksCases(h, { org, fixture: f, selected }) {
   const countText = `${list}.querySelector('h3 + span')?.textContent`;
   const scrollTop = `(()=>{const sc=document.querySelector('main .overflow-y-auto'),h=${list}.querySelector('h3');sc.scrollTop+=h.getBoundingClientRect().top-sc.getBoundingClientRect().top-12;return true;})()`;
   const step = async (id, what, body) => { beginCase(`${selected}-${id}`, what); await body(); endCase(); };
+
+  if (selected.endsWith('-invalid')) {
+    for (const fault of ['finished-progress', 'bad-chip', 'missing-stop']) {
+      await step(fault, 'Contradictory summary must not expose either row', async () => {
+        f.set({ run88: 'fixed' }, fault);
+        const page = await open('tasks/TASK-21679');
+        const refused = `${list}?.textContent.includes(${quote(L('taskRuns.unavailableTask'))})`;
+        await waitTrue(page, `Boolean(${refused} || ${toggle('RUN-88')})`, 'summary settled');
+        check(fault + ' refuses the whole list', await evaluate(page,
+          `${refused} && !${toggle('RUN-88')} && !${toggle('RUN-89')} && !document.querySelector('a[href*="/workflows/runs/"]')`), true);
+        await closePage(page);
+      });
+    }
+    for (const fault of ['wrong-hold', 'wrong-selection']) {
+      await step(fault, 'Contradictory nested identity with unchanged envelope', async () => {
+        f.set();
+        f.setDetailRead(fault);
+        const page = await open('tasks/TASK-21679');
+        await waitTrue(page, `Boolean(${toggle('RUN-89')})`, 'valid list');
+        await clickSrc(page, toggle('RUN-89'));
+        const refused = `document.querySelector('[data-run-state="unavailable"]')`;
+        await waitTrue(page, `Boolean(${refused} || document.querySelector('a[href$="/tasks/TASK-8904"]'))`, 'history settled');
+        check(fault + ' removes only the affected row', await evaluate(page,
+          `!!${refused} && !${toggle('RUN-89')} && !!${toggle('RUN-88')} && !document.querySelector('a[href$="/runs/p8-run-89"]')`), true);
+        await closePage(page);
+      });
+    }
+    return;
+  }
 
   await step('demand', 'Only the second row requests history, once, across real closed focus cycles', async () => {
     f.set();

@@ -7277,6 +7277,17 @@ Use `WORKFLOW_SCHEMA_PYTHON=3.12 bash scripts/test-workflow-schema-load.sh --pr3
 and repeat with `--pr2-classic --pr3=views_task` for the task-only reads.
 This covers direct source, carrier and visit bindings, sibling refusal,
 same-count revision changes, restoration, holds and retained @1 detail.
+Use `--pr3=views_integrity` for installed-SPA errors, nested transactions,
+disconnected corruption, reverse ownership and pending callback damage.
+`--pr3=views_closing` delays the second real validation until the original
+deadline expires and checks both fresh follow-ups. `--pr3=views_task_pages`
+targets 65 ordinary linked runs and `--pr3=views_dense` targets 32 escaped
+16 KiB requests. The page cases report serialized bytes, closing charge,
+projection work, replay count and selected key plans. They also damage the
+first unseen event, check the layout-specific refusal boundary, restore it
+and replay the same cursor. Run each with and
+without `--pr2-classic` in the same synthetic venue. Record writer exhaustion
+separately from a read refusal. An unreached width remains unverified.
 For other short focused runs select `--pr3=views_cursor`, `views_boundary`,
 `views_cost`, or `views_compatibility` individually. The boundary uses 33 real
 finished admissions, checks 32/33, cursor replay, fresh inserts and act-local damage.
@@ -7488,7 +7499,9 @@ It counts workflow requests on entry, two foreground transitions, opening
 only the second row, closing it and returning to the foreground. It holds
 the history reply and checks all six task links after release.
 `W12-en-1440-crossed` also checks keyboard selection and the intermediate
-Retry states after a crossed history revision. Substitute
+Retry states after a crossed history revision. Use `W12-en-1440-invalid`
+for inconsistent progress, chips, missing stops, a wrong nested hold visit
+and an extra selected visit behind an unchanged binding. Substitute
 `zh-CN` and `390` for locale and width. These controlled responses exercise
 the shipping UI only. They cannot establish authenticated latency.
 

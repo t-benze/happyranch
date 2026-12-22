@@ -35,7 +35,7 @@ export function createTaskRunGroupingFixture(seed, org) {
           const agent = ['s3_author','s3_reviewer','s3_qa','s3_manager'][index];
           const status = failed ? 'failed' : 'completed';
           tasks.set(taskId, task(taskId, carrier, agent, status, `${roles[index]} synthetic visit`));
-          return { id, node_id: nodes[index], ordinal: ordinal+1, state: failed ? 'held' : 'completed', selected: true,
+          return { id, node_id: nodes[index], ordinal: ordinal+1, state: failed ? 'held' : 'completed', selected: false,
             assignment_id: `assignment-${number}-${index}`, assignment_generation: 1, accepted_result_id: null,
             // Review requests changes only when the next recorded visit returns to Develop (or the return is refused).
             outcome: index === 1 ? sequence[ordinal+1] === 0 || limitState ? 'REQUEST_CHANGES' : 'APPROVE' : failed ? null : 'produced', findings: [], content_provenance: 'agent_reported',
@@ -81,6 +81,7 @@ export function createTaskRunGroupingFixture(seed, org) {
           v.findings = [];
         }
         const current = number === 42 ? visits.at(-1) : number === 43 ? visits.at(-1) : null;
+        if (runState === 'running') current.selected = true;
         const run = { abi:'@2', history_label:'current_v2', id:runId, run_number:number, display_id:`RUN-${number}`,
           definition_id:coding.id, definition:clone(coding.pin), settings_id:'synthetic-settings', settings:{generation:1,snapshot_digest:'a'.repeat(64)},
           initiator_task_id:source, initiator_agent_id:'s3_manager', state:runState, terminal_outcome:outcome, progress,
@@ -100,7 +101,7 @@ export function createTaskRunGroupingFixture(seed, org) {
       const old = details.find(d => d.run.run_number === 3);
       const limits = JSON.parse(legacyDefinition.definition_json).limits;
       const legacyRun = {id:old.run.id,run_number:3,display_id:'RUN-3',definition_id:legacyDefinition.id,definition:clone(legacyDefinition.pin),settings_id:'legacy-settings',settings:{generation:1,snapshot_digest:'c'.repeat(64)},state:'cancelled',active_visit_id:null,counters:{epoch:1,content_returns:0,visits:1,events:1},tasks:old.run.tasks};
-      const visits=old.visits.map(v=>({id:v.id,node_id:v.node_id,ordinal:v.ordinal,epoch:1,task_id:v.native.task_id,principal:v.native.principal,state:'cancelled',selected:true,outcome:null,findings:[]}));
+      const visits=old.visits.map(v=>({id:v.id,node_id:v.node_id,ordinal:v.ordinal,epoch:1,task_id:v.native.task_id,principal:v.native.principal,state:'cancelled',selected:false,outcome:null,findings:[]}));
       visits.forEach(v=>{tasks.get(v.task_id).status='cancelled';});
       Object.assign(old,{format:'workflow-sequential-history-view@2',run:legacyRun,abi:'@1',history_label:'historical_v1',detail:{format:'workflow-sequential-run-view@1',run:legacyRun,request:'Legacy synthetic run',bindings:roles.map((role,i)=>({role,principal:['s3_author','s3_reviewer','s3_qa','s3_manager'][i]})),inputs:[],holds:[],limits,effective_limits:limits,reducer_counters:legacyRun.counters,visits,outputs:[]}});
       if (state === 'paused') tasks.get(source).pause = {org_slug:org,root_task_id:source,lifecycle_status:'in_progress',held:true,effective_hold:true,generation:1,control_state:'paused',paused_at:'2026-12-11T08:00:00+00:00',resumed_at:null,blockers:[],evidence_complete:true,observed_at:'2026-12-11T08:01:00+00:00'};

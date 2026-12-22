@@ -1,5 +1,5 @@
 import { getTaskRunSummaries, getTaskRunHistory, getSequentialDefinition,
-  type TaskRunBinding, type TaskRunSummary, type TaskRunPresentation } from './api/workflowSequential';
+  type GenericHoldCause, type TaskRunBinding, type TaskRunSummary, type TaskRunPresentation } from './api/workflowSequential';
 import { taskRunView } from './taskRunPresentation';
 
 function requireFact(ok: unknown): asserts ok {
@@ -53,6 +53,16 @@ function node(n: NodeRef) {
   exact(n, 'node_id role title');
   requireFact(text(n.node_id) && text(n.role) && nullable(n.title));
 }
+const visitStates = new Set(['queued', 'running', 'waiting', 'held', 'completed', 'failed', 'cancelled']);
+const holdCauses = new Set<string>([
+  'missing_callback', 'task_blocked_after_clean_exit', 'task_failed_after_clean_exit',
+  'task_failed_without_result', 'task_timed_out_without_result', 'task_failed_after_result',
+  'task_timed_out_after_result', 'result_bad_shape', 'result_too_large', 'unknown_outcome',
+  'assignee_unavailable', 'launch_refused', 'history_allowance_exhausted', 'revision_limit_exhausted',
+  'declared_edge', 'undeclared_outcome', 'limit_exhausted', 'settlement_unverified', 'output_evidence_mismatch',
+  'exhausted', 'required_input_unavailable', 'terminal_evidence_unavailable',
+] satisfies GenericHoldCause[]);
+
 function presentation(p: TaskRunPresentation, b: TaskRunBinding) {
   exact(p, 'run_id workflow_name scope state terminal_outcome progress visit_count earlier path current stopped fixing_from returns cause reason owner next_owner action recovery cancel_only_destination counters cancellation');
   requireFact(p.run_id === b.run_id && text(p.workflow_name) && text(p.owner) &&
@@ -62,16 +72,27 @@ function presentation(p: TaskRunPresentation, b: TaskRunBinding) {
     ? ['active', 'held', 'completed', 'failed', 'cancelled'].includes(p.state) && p.progress === null && p.terminal_outcome === null
     : ['running', 'held', 'finished'].includes(p.state) && [null, 'completed', 'failed', 'cancelled'].includes(p.terminal_outcome)
       && (p.state === 'finished') === (p.terminal_outcome !== null)
+      && (p.state === 'running') === (p.progress !== null)
       && [null, 'queued', 'executing', 'result_pending_settlement', 'cancelling'].includes(p.progress));
   requireFact([null, 'qualified', 'exhausted', 'return-limit', 'historical'].includes(p.recovery));
   const size = b.tasks.length - 2;
+  const held = p.state === 'held';
+  // Historical holds keep the active pointer. Current holds clear it.
+  const active = b.abi === '@1' ? p.state === 'active' || held : p.state === 'running';
+  requireFact((p.current !== null) === active && (p.stopped !== null) === held &&
+    (p.recovery !== null) === held && (p.recovery === 'historical') === (held && b.abi === '@1'));
+  if (held && b.abi === '@2') requireFact(p.cause !== null && holdCauses.has(p.cause));
+  if (held && b.abi === '@1') requireFact(equal(p.current, p.stopped));
   requireFact(p.visit_count === size && p.earlier === (size > 4 ? size - 2 : 0)
     && Array.isArray(p.path) && p.path.length === size - p.earlier);
   for (const [i, c] of p.path.entries()) {
     exact(c, 'node ordinal outcome choice_label destination state current held return_not_started');
     node(c.node);
-    requireFact(c.ordinal === p.earlier + i + 1 && text(c.state) && nullable(c.outcome) && nullable(c.choice_label)
+    requireFact(c.ordinal === p.earlier + i + 1 && visitStates.has(c.state) && nullable(c.outcome) && nullable(c.choice_label)
       && [c.current, c.held, c.return_not_started].every(v => typeof v === 'boolean'));
+    requireFact(c.current === (active && c.ordinal === size) && c.held === (held && c.ordinal === size));
+    requireFact(['queued', 'running', 'waiting'].includes(c.state) === (c.current && !c.held));
+    if (c.held) requireFact(c.state === 'held' || b.abi === '@2' && c.state === 'cancelled');
     if (c.destination !== null) {
       const d = c.destination;
       exact(d, d.kind === 'node' ? 'kind node_id is_return' : 'kind');
@@ -83,7 +104,7 @@ function presentation(p: TaskRunPresentation, b: TaskRunBinding) {
     if (position === null) continue;
     exact(position, 'node ordinal attempt agent');
     node(position.node);
-    requireFact(text(position.agent) && count(position.ordinal) && position.ordinal > 0 && position.ordinal <= size
+    requireFact(text(position.agent) && position.ordinal === size && equal(position.node, p.path.at(-1)?.node)
       && count(position.attempt) && position.attempt > 0 && position.attempt <= position.ordinal);
   }
   requireFact(Array.isArray(p.returns) && Array.isArray(p.counters));
@@ -163,6 +184,14 @@ export async function taskHistory(slug: string, task: string, entry: TaskRunSumm
       h.run.history_label === b.history_label && h.run.initiator_task_id === b.tasks[0]?.task_id && h.run.initiator_agent_id === p.owner &&
       h.run.progress === p.progress && h.run.terminal_outcome === p.terminal_outcome && h.run.visits === p.visit_count &&
       h.workflow_name === p.workflow_name && h.cancel_only_destination === p.cancel_only_destination);
+    const hold = h.run.hold;
+    if (p.stopped === null) requireFact(hold === null);
+    else {
+      requireFact(hold);
+      exact(hold, 'event_id node_id visit_id cause');
+      requireFact(text(hold.event_id) && hold.node_id === p.stopped.node.node_id &&
+        hold.visit_id === b.tasks[p.stopped.ordinal + 1]?.visit_id && hold.cause === p.cause);
+    }
   }
   const detail = h.format === 'workflow-sequential-history-view@2' ? h.detail : h;
   const { run, visits } = detail;
@@ -172,7 +201,7 @@ export async function taskHistory(slug: string, task: string, entry: TaskRunSumm
     run.definition_id === b.definition_id && run.settings_id === b.settings_id && equal(run.definition, b.definition) &&
     equal(run.settings, b.settings) && equal(run.tasks, b.tasks) && Array.isArray(visits) && visits.length === p.visit_count);
   for (const [i, visit] of visits.entries()) {
-    requireFact(typeof visit.selected === 'boolean');
+    requireFact(visit.selected === (visit.id === run.active_visit_id));
     if (b.abi === '@2') {
       exact(visit, 'id node_id ordinal state selected assignment_id assignment_generation native accepted_result_id outcome destination revision findings content_provenance');
       requireFact('native' in visit && visit.content_provenance === 'agent_reported' && count(visit.revision));
@@ -182,7 +211,7 @@ export async function taskHistory(slug: string, task: string, entry: TaskRunSumm
     const native = 'native' in visit ? visit.native : visit;
     const link = b.tasks[i + 2];
     requireFact(visit.ordinal === i + 1 && visit.id === link?.visit_id && native.task_id === link.task_id && text(native.principal) &&
-      text(visit.node_id) && text(visit.state) && nullable(visit.outcome) && Array.isArray(visit.findings) && visit.findings.every(text));
+      text(visit.node_id) && visitStates.has(visit.state) && nullable(visit.outcome) && Array.isArray(visit.findings) && visit.findings.every(text));
     const chip = p.path[i - p.earlier];
     if (chip) requireFact(chip.node.node_id === visit.node_id && chip.state === visit.state && chip.outcome === visit.outcome);
     if ('assignment_id' in visit && detail.format === 'workflow-sequential-run-view@2') {
