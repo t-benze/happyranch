@@ -3080,10 +3080,12 @@ if sys.argv[1:] in ([], ['--assignments']):
         from runtime.workflows.sequential_run_validation import validate_selected_run_uncommitted
         from runtime.workflows.sequential_refusals import HistoryRefusal
         calls, decoy = [], []
-        resume, lost = Event(), Event()
+        resume, lost, expiry_staged = Event(), Event(), Event()
         insert = clocks._insert
         def interrupt(conn, visit, action, raw):
             key = insert(conn, visit, action, raw)
+            if action == clocks._EXPIRY:
+                expiry_staged.set()
             if mode == 'lost' and action == 'sequential_cancel_cleanup' and json.loads(raw)['state'] == 'returned':
                 lost.set()
                 raise OSError('synthetic loss before return commit')
@@ -3108,6 +3110,16 @@ if sys.argv[1:] in ([], ['--assignments']):
             origin = json.loads(reader.execute("SELECT payload FROM audit_log WHERE task_id=? "
                 "AND action='sequential_cancel_observed'", (f.task_id,)).fetchone()[0])['upper']
         tick = 60000000
+        observe = clocks.observe_confirmation
+        def delay_admission(*args, **kwargs):
+            nonlocal tick
+            observe(*args, **kwargs)
+            if mode != 'exhaust' and tick == 60000000:
+                tick = 62000000
+        def delay_commit(sql):
+            nonlocal tick
+            if mode == 'exhaust' and sql == 'COMMIT' and expiry_staged.is_set() and tick == 60000000:
+                tick = 62000000
         def sample(boot):
             return dict(origin, utc_us=origin['utc_us']+tick, elapsed_us=origin['elapsed_us']+tick)
         async def exercise():
@@ -3152,9 +3164,25 @@ if sys.argv[1:] in ([], ['--assignments']):
                             "AND terminal_outcome='failed'", (f.ids.run_id,)).fetchone()
                     await until(failed, 'C1 expiry missing')
                     final = failed()[0]
+                    assert tick == 62000000 and expiry_staged.is_set(), 'C1 missed failure barrier'
+                    with s5reopen(f) as reopened:
+                        notices = reopened.execute("SELECT notification_bytes FROM workflow_seq_inbox "
+                            "WHERE run_id=? AND event_id=?", (f.ids.run_id, final)).fetchall()
+                        assert len(notices) == 1 and json.loads(notices[0][0])['terminal_outcome'] == 'failed'
+                        expiry = reopened.execute("SELECT payload FROM audit_log WHERE action=? AND task_id=?",
+                            (clocks._EXPIRY, f.task_id)).fetchone()
+                        assert json.loads(expiry[0])['observed']['utc_us'] == origin['utc_us']+60000000
+                    await scanned()
+                    assert calls == [[]] and not audits(reader), 'C1 retry at failure commit'
                     tick += 999999
                     await scanned()
-                    assert not audits(reader), 'C1 early attempt'
+                    with s5reopen(f) as reopened:
+                        assert calls == [[]] and not audits(reopened), 'C1 early attempt'
+                        starts = reopened.execute("SELECT payload FROM audit_log WHERE task_id=? "
+                            "AND action='sequential_cancel_failure_observed'", (f.task_id,)).fetchall()
+                        assert len(starts) == 1 and json.loads(starts[0][0])['observed'] == dict(origin,
+                            utc_us=origin['utc_us']+62000000, elapsed_us=origin['elapsed_us']+62000000)
+                        read_sequential_history(reopened, expected_org_slug=f.org.slug)
                     if mode == 'replace':
                         f.org.sessions.set_cancel_control(f.task_id, f.agent, f.sid, lambda: decoy.append(1))
                         tick += 1
@@ -3202,8 +3230,12 @@ if sys.argv[1:] in ([], ['--assignments']):
                     await asyncio.gather(runner, return_exceptions=True)
                     assert runner.cancelled()
         with patch.object(f.org.orchestrator, '_queue', None), patch.object(clocks, '_sample', sample):
-            with patch.object(clocks, '_insert', interrupt):
-                f.call(exercise())
+            with patch.object(clocks, '_insert', interrupt), patch.object(clocks, 'observe_confirmation', delay_admission):
+                f.conn.set_trace_callback(delay_commit)
+                try:
+                    f.call(exercise())
+                finally:
+                    f.conn.set_trace_callback(None)
         if mode == 'lost':
             visit_job_close(f, terminal_reason=TerminalReason.CANCELLED)
             tick += 600000000

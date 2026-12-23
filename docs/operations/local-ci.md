@@ -6855,10 +6855,15 @@ parent cancellation receipt and a fresh nightly sweep must retain the
 original worktree until scheduled observation records drain. A subsequent
 sweep removes the same clean registration and keeps the task branch.
 
-The V22 synthetic token also exercises a failed initial delivery. Observe
-the committed claim from inside each of six cleanup calls, check all delay
-boundaries and hold the first call through the watchdog. Race two workers
-for the first scheduled retry. One must return without spending a slot
+The V22 synthetic token also exercises a failed initial delivery. Advance
+the synthetic clock from the elapsed checkpoint at 60 seconds to 62
+seconds before admission and separately at failure COMMIT entry. Reopen
+to check the original expiry, failure notice and postcommit observation.
+No claim or call is due through 62.999999 seconds. At 63 seconds only
+the still-bound original may receive a retry after its claim commits.
+Observe the committed claim from inside each of six cleanup calls,
+check all delay boundaries and hold the first call through the watchdog.
+Race two workers for the first scheduled retry. One must return without spending a slot
 while the other is inside the original control. A changed tracker
 control must see no call. A lost return must block drain across scheduler
 restart even after late positive closure. Both history readers must refuse

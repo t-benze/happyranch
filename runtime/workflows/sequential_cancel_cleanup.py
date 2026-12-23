@@ -41,8 +41,12 @@ def _origin(conn: sqlite3.Connection, visit: dict, budget: _ReadBudget) -> dict 
         budget.candidate()
         _require(row is not None and row[1] is not None and rows.fetchone() is None, _INVALID)
         failure = _decode(row[1].encode(), budget)
-    link = clock._digest([target, end, _decode(returned, budget), row[0], failure])
-    return dict(id=max(row[0], end), slot=0, state='returned', observed=failure['observed'],
+    start = clock.failure_time(conn, visit, budget, row[0], failure)
+    if start is None:
+        return None
+    ordinal, observed = start
+    link = clock._digest([target, end, _decode(returned, budget), row[0], failure, ordinal])
+    return dict(id=max(ordinal, end), slot=0, state='returned', observed=observed,
                 generation=take, take=clock._digest(target), target=link)
 
 

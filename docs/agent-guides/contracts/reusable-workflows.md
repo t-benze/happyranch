@@ -852,8 +852,17 @@ The worker retains the attachment through the audit attempt. Replay
 checks both links and refuses duplicate or mismatched records.
 
 After shutdown failure a still-bound original visit can receive up to six
-cleanup calls through the same opaque attempt. The first is due one second
-after the recorded failure. Later delays are 2, 5, 10, 30 and 60 seconds
+cleanup calls through the same opaque attempt. For a bound visit with a
+Stop take, the failure writer samples time immediately after successful
+commit under the database lock. It appends one bounded
+`sequential_cancel_failure_observed` audit on the original step linking
+the exact failure receipt and payload digest. The first retry is due one
+second after this observation. The deadline checkpoint can precede the
+failure commit and cannot start this delay. Loss of the observation
+withholds active retries. Reopening cannot recreate the observation.
+Passive drain still requires its original evidence.
+
+Later delays are 2, 5, 10, 30 and 60 seconds
 from the previous call's retirement. The initial Stop must have returned.
 The live invocation, tracker session, token and original control must still
 match. A changed control or lost registration cannot authorize a call.

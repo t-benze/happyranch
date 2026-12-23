@@ -25,6 +25,7 @@ _INTENT = 'sequential_cancel_intent'
 _TAKEN = 'sequential_cancel_stop_taken'
 _RETURNED = 'sequential_cancel_stop_returned'
 _DRAINED = 'sequential_cancel_drained'
+_FAILURE_OBSERVED = 'sequential_cancel_failure_observed'
 _CONFLICT = 'cancellation_clock_conflict'
 _boot: str | None = None
 
@@ -148,6 +149,7 @@ class CancellationClock:
     anchor: str | None = None
     stops: dict[str, InitialStop] = field(default_factory=dict)
     human_deadline: dict | None = None
+    cleanup_start: tuple[int, str] | None = None
 
     def link(self, db: object, run: dict, visit: dict, event: str, body: dict, budget: _ReadBudget) -> dict:
         _require(self.conn.in_transaction, _CONFLICT)
@@ -192,13 +194,22 @@ class CancellationClock:
 
     def after_commit(self, bracket: dict | None) -> None:
         """Append once under the original DB lock. Never re-sample on recovery."""
-        if bracket is None:
+        if bracket is None and self.cleanup_start is None:
             return
         try:
-            upper = _sample(bracket['lower']['boot'])
-            value = dict(version=1, batch=self.batch, lower=_digest(bracket), upper=upper)
+            if self.cleanup_start is not None:
+                observed = _sample(_boot)
+                receipt, raw = self.cleanup_start
+                source, action = _EXPIRY, _FAILURE_OBSERVED
+                value = dict(version=1, failure=receipt, digest=hashlib.sha256(raw.encode()).hexdigest(),
+                             observed=observed)
+            else:
+                upper = _sample(bracket['lower']['boot'])
+                receipt, raw = self.batch, _bytes(bracket).decode()
+                source, action = _CLOCK, _OBSERVED
+                value = dict(version=1, batch=self.batch, lower=_digest(bracket), upper=upper)
             self.conn.execute('BEGIN IMMEDIATE').close()
-            # Compare the exact committed lower. Never overwrite committed audit
+            # Compare the exact committed record. Never overwrite committed audit
             # history, even when an earlier observation has an unknown outcome.
             with closing(self.conn.execute(
                     "INSERT INTO main.audit_log(task_id,agent,action,payload,timestamp) "
@@ -206,13 +217,13 @@ class CancellationClock:
                     "WHERE id=? AND action=? AND payload=? AND NOT EXISTS ("
                     "SELECT 1 FROM main.audit_log AS prior INDEXED BY idx_audit_log_task_id "
                     "WHERE prior.task_id=original.task_id AND prior.id>original.id AND prior.action=?)",
-                    (_OBSERVED, _bytes(value).decode(), datetime.now(timezone.utc).isoformat(),
-                     self.batch, _CLOCK, _bytes(bracket).decode(), _OBSERVED))) as appended:
+                    (action, _bytes(value).decode(), datetime.now(timezone.utc).isoformat(),
+                     receipt, source, raw, action))) as appended:
                 _require(appended.rowcount == 1, _CONFLICT)
             self.conn.commit()
         except (sqlite3.Error, ValueError, OSError):
             # The caller already committed the fence/result. A lost observation
-            # leaves the lower bound authoritative, never a new cancellation.
+            # keeps the fence lower bound or withholds active failure retries.
             if self.conn.in_transaction:
                 self.conn.rollback()
 
@@ -553,7 +564,39 @@ def record_expiry(conn: sqlite3.Connection, run: dict, visit: dict, observation:
     value = dict(observation, carrier=carrier[0]['status'])
     raw = _bytes(value)
     _require(len(raw) <= 1024, _CONFLICT)
-    return dict(value, receipt=_insert(conn, visit, _EXPIRY, raw.decode()))
+    receipt = _insert(conn, visit, _EXPIRY, raw.decode())
+    if visit['session_id'] is not None:
+        with closing(conn.execute(
+                "SELECT 1 FROM main.audit_log INDEXED BY idx_audit_log_task_id "
+                "WHERE task_id=? AND action=? LIMIT 1", (visit['task_id'], _TAKEN))) as rows:
+            budget.candidate()
+            if rows.fetchone() is not None:
+                from runtime.workflows.sequential_run_read_set import cancellation_clock
+                clock = cancellation_clock(conn)
+                _require(clock.batch is None and clock.cleanup_start is None, _CONFLICT)
+                clock.cleanup_start = (receipt, raw.decode())
+    return dict(value, receipt=receipt)
+
+
+def failure_time(conn: sqlite3.Connection, visit: dict, budget: _ReadBudget,
+                 receipt: int, failure: dict) -> tuple[int, dict] | None:
+    """A missing postcommit observation never authorizes an active retry."""
+    budget.reserve(8192)
+    with closing(conn.execute(
+            "SELECT id,agent=?,CASE WHEN typeof(payload)='text' AND length(CAST(payload AS BLOB)) "
+            "BETWEEN 1 AND 512 THEN payload END FROM main.audit_log INDEXED BY idx_audit_log_task_id "
+            "WHERE task_id=? AND action=? LIMIT 2", (visit['principal'], visit['task_id'], _FAILURE_OBSERVED))) as rows:
+        budget.candidate()
+        row = rows.fetchone()
+        if row is None:
+            return None
+        budget.candidate()
+        _require(row[0] > receipt and row[1] == 1 and row[2] is not None and rows.fetchone() is None, _CONFLICT)
+        value = _decode(row[2].encode(), budget)
+        _require(type(value) is dict and _sample_valid(value.get('observed')), _CONFLICT)
+        expected = dict(version=1, failure=receipt, digest=_digest(failure), observed=value['observed'])
+        _require(row[2].encode() == _bytes(expected), _CONFLICT)
+        return row[0], value['observed']
 
 
 def validate_expiry(conn: sqlite3.Connection, run: dict, visit: dict, event: dict,
@@ -609,6 +652,8 @@ def validate_expiry(conn: sqlite3.Connection, run: dict, visit: dict, event: dic
             budget.candidate()
             _require(False, _CONFLICT)
     from runtime.workflows.sequential_cancel_cleanup import history
+    if failure_time(conn, visit, budget, value['receipt'], expected) is not None:
+        _require(visit['session_id'] is not None and 'stop' in _link(fence, bracket, budget), _CONFLICT)
     chain = history(conn, visit, run['last_event_id'], budget)
     saved = _drain_row(conn, visit, budget)
     if saved is not None:
