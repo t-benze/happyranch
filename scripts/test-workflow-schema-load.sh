@@ -18412,6 +18412,53 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
             # Preserve both sides of the actual retirement writer. A lost last
             # publication must remain distinguishable after all live maps go away.
             images = {}
+            loop = asyncio.get_running_loop()
+            gaps = {}
+
+            async def sweep(source, sample, *, due=False):
+                from runtime.workflows import sequential_initiator as initiator
+                from runtime.workflows.sequential_settlement import settle_closed_visits
+                finish = initiator.finish_cancel_and_wake_uncommitted
+                attempts = []
+                def observed(conn, db, **kwargs):
+                    assert db is source.db and kwargs['run']['id'] == run['id']
+                    try:
+                        result = finish(conn, db, **kwargs)
+                    except HistoryRefusal as exc:
+                        attempts.append(exc.code)
+                        raise
+                    attempts.append(result)
+                    return result
+
+                with patch.object(initiator, 'finish_cancel_and_wake_uncommitted', observed), patch.object(
+                        clocks, '_sample', return_value=sample):
+                    await settle_closed_visits(source.org, source.queue)
+                assert not source.conn.execute("SELECT 1 FROM audit_log WHERE task_id=? AND "
+                    "action='sequential_cancel_confirmed'", (task_id,)).fetchone()
+                if due:
+                    current, final, _, _ = terminal(source)
+                    assert attempts == [current['last_event_id']]
+                    assert (current['state'], current['terminal_outcome']) == ('finished', 'failed')
+                    assert 'shutdown' in json.loads(final['event_bytes'])
+                    message, = source.conn.execute('SELECT notification_bytes FROM workflow_seq_inbox WHERE event_id=?',
+                        (final['id'],))
+                    assert json.loads(message[0])['cause'] == 'Shutdown unconfirmed'
+                else:
+                    assert attempts == ['hold_unsettled'], (origin, 'missed settlement refusal', attempts)
+                    assert s4row(source, 'workflow_seq_runs', run['id']) == stopped
+
+            def sweep_gap(stage):
+                if cut != 'journal' or late:
+                    return
+                # The run_step worker is outside the DB lock. Keep it here until
+                # the normal event loop has joined the admission transaction.
+                assert not work.run.done() and inv.identity not in store._live
+                snapshot = dr_inventory(f)
+                asyncio.run_coroutine_threadsafe(sweep(f, anchor), loop).result(timeout=10)
+                assert dr_inventory(f) == snapshot
+                with s5reopen(f) as reader:
+                    gaps[stage] = reader.serialize()
+
             async def cold_drain(retired, expected_payload):
                 from runtime.daemon import cancellation_deadlines as service
                 image = images[retired]
@@ -18489,6 +18536,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                         else:
                             raise AssertionError('journal removal confirmed shutdown before release')
                         assert dr_inventory(f) == snapshot
+                        sweep_gap('closed')
                 return result
 
 
@@ -18572,6 +18620,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 else:
                     raise AssertionError('release confirmed shutdown before worker retirement')
                 assert dr_inventory(f) == snapshot
+                sweep_gap('released')
 
             @contextmanager
             def before_writer(key, **kwargs):
@@ -18794,6 +18843,22 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                             assert dr_inventory(f) == snapshot
                             print('PASS A4 late drain', context.__name__, origin, late, flush=True)
                             return
+                        if cut == 'journal':
+                            assert list(gaps) == ['closed', 'released']
+                            for stage, image in gaps.items():
+                                with s3_fixture(released=True, snapshot=image) as cold:
+                                    cold.queue = TaskQueue()
+                                    assert not cold.org.workflow_sequential_dispatch._queue_live
+                                    await sweep(cold, at(-1))
+                                    protection(True, cold)
+                                    await sweep(cold, at(0), due=True)
+                                    protection(True, cold)
+                                    assert not drain_rows(cold) and not s6queue(cold)
+                                    snapshot = dr_inventory(cold)
+                                    from runtime.workflows.sequential_settlement import settle_closed_visits
+                                    await settle_closed_visits(cold.org, cold.queue)
+                                    assert dr_inventory(cold) == snapshot
+                                    print('PASS A4 settlement gap', context.__name__, origin, stage, flush=True)
                         offset = {'journal': -1, 'registered': 0, 'dispatch': 1, 'admission': -1}[cut]
                         with patch.object(clocks, '_sample', return_value=at(offset)):
                             clocks.observe_confirmation(f.dispatcher, run['id'])
