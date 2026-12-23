@@ -221,6 +221,38 @@ async def run_cases(fixture: Callable[..., Any], installed: Callable[..., Any],
                 assert inventory(f) == original
                 from runtime.workflows import sequential_cancel_close as owner
                 original_read = owner.validate_control_write
+                from runtime.workflows import sequential_control as control
+                for target in ('finish', 'close'):
+                    for fault in ('missing', 'changed', 'duplicate'):
+                        seen = []
+                        def observe_final(position: str, conn: sqlite3.Connection, **kwargs: Any) -> None:
+                            if conn.execute('SELECT state FROM workflow_seq_runs WHERE id=?',
+                                    (run['id'],)).fetchone()[0] == 'finished':
+                                rows = conn.execute('SELECT id,task_id,agent,payload FROM audit_log WHERE action=?',
+                                    (ACTION,)).fetchall()
+                                assert len(rows) == 1, (position, 'expected staged human audit', len(rows))
+                                aid, task, agent, payload = rows[0]
+                                assert (task, agent) == (tid, 'founder') and conn.in_transaction
+                                assert json.loads(payload)['command'] == command
+                                seen.append(position)
+                                if position == target:
+                                    if fault == 'missing':
+                                        conn.execute('DELETE FROM audit_log WHERE id=?', (aid,)).close()
+                                    elif fault == 'duplicate':
+                                        conn.execute('INSERT INTO audit_log(task_id,agent,action,payload,timestamp) '
+                                            'SELECT task_id,agent,action,payload,timestamp FROM audit_log WHERE id=?',
+                                            (aid,)).close()
+                                    else:
+                                        # Same parsed JSON, different canonical bytes.
+                                        conn.execute("UPDATE audit_log SET payload=payload||' ' WHERE id=?", (aid,)).close()
+                            original_read(conn, **kwargs)
+                        with patch.object(control, 'validate_control_write',
+                                lambda conn, **kw: observe_final('finish', conn, **kw)), \
+                                patch.object(owner, 'validate_control_write',
+                                lambda conn, **kw: observe_final('close', conn, **kw)):
+                            await post(status=503, code='evidence_unavailable')
+                        assert seen == (['finish'] if target == 'finish' else ['finish', 'close']), seen
+                        print('PASS T3 staged audit rollback', identity, target, fault, flush=True)
                 reads = []
                 def fail_postwrite(*args: Any, **kwargs: Any) -> Any:
                     reads.append(1)

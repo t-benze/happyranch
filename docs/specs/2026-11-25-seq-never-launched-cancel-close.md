@@ -164,21 +164,27 @@ Keep publication lease acquisition, owner check and release inside the business
 writer. Roll back even a replaced stale lease on refusal and on validated POST
 replay. Keep GET read-only. Within ONE rollback-safe transaction, after all checks:
 
-1. Call `finish_cancel_and_wake_uncommitted` (`sequential_initiator.py:525`) with
+1. Derive the next event ID from the run and next sequence. Freeze the canonical
+   command and v1 response bytes on this writer and authority capture.
+   Call `finish_cancel_and_wake_uncommitted` with
    the captured run/CAS, immutable compiled definition and authority capture.
    It appends the normal `cancellation_finished` event/closure, sets the visit
    cancelled/unselected and the run finished/outcome cancelled, clears progress
    and active cursor, increments CAS once, finishes the member carrier as already
    defined, and retains the normal initiator inbox obligation. It does not revive
    a cancelled source task or manufacture terminal/outer/callback evidence.
-2. Insert exactly ONE new operation audit row through
+2. Inside that finish, after wake and a Cancelled outcome check, insert
+   exactly ONE new operation audit row through
    `insert_audit_log_uncommitted` (`runtime/infrastructure/db/audit.py:34`):
    `task_id=<real visit task ID>`, `agent="founder"`,
    `action="sequential_never_launched_cancel_close"`,
    `payload={"command":<canonical body>,"response":<original receipt>}`;
    ordinary generated INTEGER id and aware timestamp. Include the existing
    root journal's SHA256 in the receipt without copying its contents.
-3. Validate resulting complete workflow history, release the owned lease and
+3. Validate the resulting history in both original scopes. Each final
+   validation must find exactly one matching founder audit with the frozen
+   bytes. The outer writer also checks the returned event ID, outcome and
+   receipt against its original request. Release the owned lease and
    finish budget checks. As the last decision before COMMIT require the original
    cancellation clock still strictly below 60 seconds. Equality refuses with
    `shutdown_unconfirmed` and leaves failure publication to deadline service.

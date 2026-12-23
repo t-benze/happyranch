@@ -12,6 +12,7 @@ import json
 import sqlite3
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from typing import TYPE_CHECKING
 
 from pydantic import ValidationError
 
@@ -26,6 +27,10 @@ from runtime.workflows.sequential_definition import SequentialContractError, _js
 from runtime.workflows.sequential_engine import SequentialRefusal, _engine_context, _engine_rows, _identity
 from runtime.workflows.sequential_history import _ReadBudget, _bytes, _decode, _hashed, _require, _result, _sql_budget
 from runtime.workflows.sequential_reducer import reduce_generic_control, require_generic_event_capacity
+
+
+if TYPE_CHECKING:
+    from runtime.workflows.sequential_cancel_close import HumanClose
 
 
 def parse_control(raw: bytes) -> GenericControl:
@@ -544,7 +549,8 @@ def native_cancel_fence_uncommitted(conn: sqlite3.Connection, db: object, *, org
 
 def finish_cancellation_uncommitted(conn: sqlite3.Connection, db: object, *, org_slug: str,
                                      run_id: str, expected_cas: int, compiled: object,
-                                     authority: object, capture: object) -> str:
+                                     authority: object, capture: object,
+                                     human: HumanClose | None = None) -> str:
     from runtime.workflows.sequential_business_hold import generic_closed_visit
     budget = _ReadBudget()
     with _sql_budget(conn, budget):
@@ -556,8 +562,12 @@ def finish_cancellation_uncommitted(conn: sqlite3.Connection, db: object, *, org
         from runtime.workflows.sequential_cancel_clock import expiry_observation, record_expiry
         from runtime.workflows.sequential_initiator import wake_uncommitted
         confirmation, expiry = expiry_observation(conn, run, visit, budget, db)
+        if human is not None:
+            _require(confirmation is None and visit['session_id'] is None, 'cancellation_conflict')
         if expiry is None:
             proof = generic_closed_visit(conn, run=run, visit=visit, budget=budget, cancellation=True)
+            if human is not None:
+                _require(proof == dict(kind='never_launched', result_id=None), 'control_cancel_proof')
             payload = dict(visit_id=visit['id'], closure=proof)
             if confirmation is not None:
                 payload['confirmation'] = confirmation
@@ -577,6 +587,10 @@ def finish_cancellation_uncommitted(conn: sqlite3.Connection, db: object, *, org
                          (stamp, stamp, run['carrier_task_id'], run['id'])).close()
         stored = _engine_rows(conn, 'workflow_seq_events', budget, 'id=?', (event,))[0]
         wake_uncommitted(conn, run, stored, compiled, {visit['id']: visit}, budget)
+        if human is not None:
+            human.stage(conn, db, capture, visit, event, budget)
     validate_control_write(conn, org_slug=org_slug, deadline=budget.deadline,
         run_ids=frozenset((run['id'],)), source_ids=frozenset((run['source_task_id'],)))
+    if human is not None:
+        human.verify(conn, budget)
     return event

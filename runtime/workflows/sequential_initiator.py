@@ -8,12 +8,16 @@ from __future__ import annotations
 import hashlib
 import sqlite3
 from collections.abc import Callable
-from typing import Any
+from typing import Any, TYPE_CHECKING
 
 from runtime.infrastructure.workflow_task_ownership import selected_owner
 from runtime.workflows.sequential_history import (
     _ReadBudget, _bytes, _decode, _hashed, _require, _result, _sql_budget,
 )
+
+
+if TYPE_CHECKING:
+    from runtime.workflows.sequential_cancel_close import HumanClose
 
 
 TABLES = ('workflow_seq_source_wait_sets', 'workflow_seq_source_memberships',
@@ -715,8 +719,8 @@ def settle_source_runs(dispatcher: Any, invocation: Any, *, failed: bool, cleanu
 
 
 def finish_cancel_and_wake_uncommitted(conn: sqlite3.Connection, db: Any, *, org_slug: str,
-        run: dict, compiled: Any, authority: Any, capture: Any) -> str:
+        run: dict, compiled: Any, authority: Any, capture: Any, human: HumanClose | None = None) -> str:
     """The finish writer derives the inbox row from the actual terminal event."""
     from runtime.workflows.sequential_control import finish_cancellation_uncommitted
     return finish_cancellation_uncommitted(conn, db, org_slug=org_slug, run_id=run['id'],
-        expected_cas=run['cas'], compiled=compiled, authority=authority, capture=capture)
+        expected_cas=run['cas'], compiled=compiled, authority=authority, capture=capture, human=human)

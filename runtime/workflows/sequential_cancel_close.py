@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import AsyncExitStack, ExitStack
+from contextlib import AsyncExitStack, ExitStack, closing
+from dataclasses import dataclass
 import hashlib
 import json
 import re
@@ -17,7 +18,7 @@ from runtime.infrastructure.task_pause_controls import MAX_JOURNAL_BYTES, decode
 from runtime.workflows.sequential_contracts import Closed
 from runtime.workflows.sequential_control import validate_control_write
 from runtime.workflows.sequential_definition import _json, compile_generic_definition
-from runtime.workflows.sequential_engine import _engine_rows
+from runtime.workflows.sequential_engine import _engine_rows, _identity
 from runtime.workflows.sequential_history import _ReadBudget, _bytes, _sql_budget
 from runtime.workflows.sequential_initiator import finish_cancel_and_wake_uncommitted
 
@@ -62,6 +63,44 @@ class CancelCloseReceipt(Closed):
     terminal_outcome: Literal['cancelled']
     journal_sha256: Annotated[StrictStr, Field(pattern='^[0-9a-f]{64}$')]
     native_cleanup: Literal['unresolved_unchanged']
+
+
+@dataclass(frozen=True)
+class HumanClose:
+    """Canonical receipt fixed before the finish event, valid only in its writer."""
+
+    writer: sqlite3.Connection
+    capture: object
+    run_id: str
+    visit_id: str
+    task_id: str
+    event_id: str
+    payload: bytes
+
+    def stage(self, conn: sqlite3.Connection, db: Any, capture: object, visit: dict,
+              event: str, budget: _ReadBudget) -> None:
+        require(conn is self.writer and conn.in_transaction and capture is self.capture
+            and (visit['run_id'], visit['id'], visit['task_id'], visit['session_id'], event) ==
+                (self.run_id, self.visit_id, self.task_id, None, self.event_id), 'history_conflict')
+        require(_exists(conn, "SELECT 1 FROM workflow_seq_runs WHERE id=? AND last_event_id=? "
+            "AND state='finished' AND terminal_outcome='cancelled'", (self.run_id, event), budget),
+            'shutdown_unconfirmed')
+        budget.reserve(48 * len(self.payload) + 512)
+        db.insert_audit_log_uncommitted(self.task_id, 'founder', ACTION,
+            _json(self.payload, 16384), canonical_payload=True)
+
+    def verify(self, conn: sqlite3.Connection, budget: _ReadBudget) -> None:
+        # Compare bytes in SQLite. Never materialize an unbounded replacement.
+        require(conn is self.writer and conn.in_transaction, 'history_conflict')
+        budget.reserve(512 + 2 * len(self.payload))
+        with closing(conn.execute(
+            "SELECT CASE WHEN a.task_id=? AND a.agent='founder' AND typeof(a.payload)='text' "
+            "AND length(CAST(a.payload AS BLOB))=? THEN CAST(a.payload AS BLOB)=? END "
+            "FROM workflow_seq_visits v CROSS JOIN audit_log a INDEXED BY idx_audit_log_task_id "
+            "WHERE v.run_id=? AND a.task_id=v.task_id AND a.action=? LIMIT 2",
+            (self.task_id, len(self.payload), self.payload, self.run_id, ACTION))) as cursor:
+            matches = [row[0] for row in cursor]
+        require(matches == [1], 'evidence_unavailable', 503)
 
 
 def _object(raw: bytes) -> dict:
@@ -247,20 +286,24 @@ def close_uncommitted(org: Any, conn: sqlite3.Connection, capture: Any, *, run_i
     require(bool(bracket) and 'confirmed' not in bracket and clock.human_deadline is None,
         'evidence_unavailable', 503)
     clock.human_deadline = bracket
-    event_id = finish_cancel_and_wake_uncommitted(conn, org.db, org_slug=org.slug, run=run,
-        compiled=compiled, authority=org.workflow_authority, capture=capture)
-    # A fresh command must never turn an expired finish into a human
-    # success receipt. Refusal rolls the whole tentative transaction back.
-    outcome = _engine_rows(conn, 'workflow_seq_runs', budget, 'id=?', (run_id,), columns=('terminal_outcome',))
-    require(outcome == [dict(terminal_outcome='cancelled')], 'shutdown_unconfirmed')
+    event_id = _identity('event', run_id, str(run['event_count'] + 1))
     receipt = CancelCloseReceipt(version=1, code='cancel_closed', committed=True, run_id=run_id,
         visit_id=visit['id'], task_id=visit['task_id'], operation_key=key, before_cas=run['cas'],
         after_cas=run['cas'] + 1, event_id=event_id, state='finished', terminal_outcome='cancelled',
         journal_sha256=digest, native_cleanup='unresolved_unchanged').model_dump()
-    org.db.insert_audit_log_uncommitted(visit['task_id'], 'founder', ACTION,
-        {'command': command.model_dump(), 'response': receipt}, canonical_payload=True)
+    human = HumanClose(conn, capture, run_id, visit['id'], visit['task_id'], event_id,
+        _bytes(dict(command=command.model_dump(), response=receipt)))
+    actual = finish_cancel_and_wake_uncommitted(conn, org.db, org_slug=org.slug, run=run,
+        compiled=compiled, authority=org.workflow_authority, capture=capture, human=human)
+    # A fresh command must never turn an expired finish into a human
+    # success receipt. Refusal rolls the whole tentative transaction back.
+    outcome = _engine_rows(conn, 'workflow_seq_runs', budget, 'id=?', (run_id,), columns=('terminal_outcome',))
+    require(outcome == [dict(terminal_outcome='cancelled')], 'shutdown_unconfirmed')
+    require(actual == event_id, 'history_conflict')
     validate_control_write(conn, org_slug=org.slug, deadline=budget.deadline,
         run_ids=frozenset((run_id,)), source_ids=frozenset((run['source_task_id'],)))
+    human.verify(conn, budget)
+    require(_bytes(dict(command=command.model_dump(), response=receipt)) == human.payload, 'history_conflict')
     budget.check()
     return receipt, True
 

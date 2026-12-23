@@ -36,7 +36,10 @@ matching entries. Full affected run/source history, sibling wait members,
 historical proofs/receipts, pins and selected settings chains remain mandatory
 under [THR-404 group 4](../specs/2026-11-09-sequential-history-reader-d2.md#direct-controlcancel-and-never-launched-close--thr-404-group-4).
 The same scope is revalidated before returning an original receipt and after
-finish/wake/canonical audit insertion. Disconnected payload corruption is
+finish/wake/canonical audit insertion. The finish writer and the close operation
+each check the staged audit against the exact command and receipt bytes.
+A missing, duplicate or altered audit aborts the transaction.
+Disconnected payload corruption is
 excluded. Authority and original budgets/deadlines remain unchanged. Source
 outer proof is separate. Unknown/producer_settled alone proves no cleanup.
 
