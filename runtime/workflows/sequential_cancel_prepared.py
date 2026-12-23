@@ -1,4 +1,4 @@
-"""Original queue return before any preparation effects. Never a shutdown grant."""
+"""Original queue return and proof before any preparation effects."""
 from __future__ import annotations
 
 from contextlib import closing
@@ -49,6 +49,40 @@ def validate_close(conn: sqlite3.Connection, visit: dict, link: dict, intent: by
             previous = key
             count += 1
     _require(count != 1, _CONFLICT)
+
+
+def retirement_proof(conn: sqlite3.Connection, run: dict, visit: dict, link: dict, budget: _ReadBudget,
+                     *, before: int = 2**63) -> str | None:
+    """Read the tail of the chain validated by validate_clock in this same snapshot."""
+    from runtime.workflows.sequential_business_hold import generic_closed_visit
+    from runtime.workflows.sequential_cancel_close import CancelCloseError, _journal, _no_admission, _root
+    from runtime.workflows.sequential_refusals import HistoryRefusal
+
+    custody = link.get('custody')
+    if not custody or 'owner' not in custody:
+        return None
+    budget.reserve(8192)
+    with closing(conn.execute(
+            "SELECT id,CASE WHEN typeof(payload)='text' AND length(CAST(payload AS BLOB)) BETWEEN 1 AND 2048 "
+            "THEN payload END FROM main.audit_log INDEXED BY idx_audit_log_task_id "
+            'WHERE task_id=? AND action=? LIMIT 1', (visit['task_id'], _RETIRED))) as rows:
+        budget.candidate()
+        row = rows.fetchone()
+    if row is None:
+        return None
+    _require(conn.in_transaction and row[1] is not None and visit['session_id'] is None and link['intent'] < row[0] < before
+             and generic_closed_visit(conn, run=run, visit=visit, budget=budget, cancellation=True)
+                 == dict(kind='never_launched', result_id=None), _CONFLICT)
+    try:
+        task = _no_admission(conn, visit, budget)
+        root = _root(conn, task, budget)
+        _, generation = _journal(conn, run['org_slug'], task, root, budget, retired_owner=custody['owner'])
+    except CancelCloseError:
+        raise HistoryRefusal(_CONFLICT) from None
+    _require(generation >= custody['generation'], _CONFLICT)
+    # Other owners may still update this journal. Bind only the original
+    # commitment, native step and exact retirement, never unrelated entries.
+    return _digest([link, task, root, row[0], row[1]])
 
 
 def _original(dispatcher: Any, conn: sqlite3.Connection, owner: dict, inv: Any, entry: dict,

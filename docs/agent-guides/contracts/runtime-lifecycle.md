@@ -2387,6 +2387,16 @@ Loss before publication leaves retirement unconfirmed. A direct automatic
 finish without a committed witness must remain unsettled before expiry,
 both before release and while the released worker is still returning.
 
+For a worker that retired before any preparation effects, the confirmation
+writer checks the committed registration, close, release and retirement
+chain against the original cancellation intent. It rechecks the cancelled
+step, absence of admission and jobs, and the root journal. Only then does
+it sample the clock. An observation strictly before the deadline can finish
+as Cancelled even if publication comes later. At or after the deadline,
+the same retirement cannot establish timely shutdown. Replay requires the
+original retirement to precede the witness. This path records neither a
+human close nor an executor session or completion time.
+
 Source loss is observed through existing source settlement, member tails and
 continuation rediscovery. Source failure/cancellation/supersession remains
 terminal, with addressed unconsumed events reported as `initiator_terminal`.

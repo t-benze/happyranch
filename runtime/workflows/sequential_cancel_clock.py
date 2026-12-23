@@ -62,11 +62,15 @@ def _insert(conn: sqlite3.Connection, visit: dict, action: str, payload: str) ->
         return row.lastrowid
 
 
-def _complete(conn: sqlite3.Connection, db: object, run: dict, visit: dict, budget: _ReadBudget) -> str | None:
+def _complete(conn: sqlite3.Connection, db: object, run: dict, visit: dict, budget: _ReadBudget,
+              *, link: dict | None = None) -> str | None:
     """Only committed positive evidence qualifies. A null SID alone never does."""
     from runtime.workflows.sequential_jobs import no_launch_closure
     from runtime.workflows.sequential_refusals import HistoryRefusal
     if not visit['session_id']:
+        if link is not None and visit['session_id'] is None:
+            from runtime.workflows.sequential_cancel_prepared import retirement_proof
+            return retirement_proof(conn, run, visit, link, budget)
         return None
     with closing(conn.execute("SELECT count(*) FROM workflow_seq_evidence WHERE run_id=? AND visit_id=? "
             "AND kind IN ('terminal','outer')", (run['id'], visit['id']))) as rows:
@@ -341,6 +345,7 @@ def validate_clock(conn: sqlite3.Connection, run: dict, visit: dict, event: str,
     if binding:
         expected['host'] = binding
     if 'custody' in link:
+        _require('proof' not in link, _CONFLICT)
         _validate_custody(link['custody'])
         expected['custody'] = link['custody']
         from runtime.workflows.sequential_cancel_prepared import validate_close
@@ -407,6 +412,12 @@ def _observations(conn: sqlite3.Connection, run: dict, visit: dict, event: str, 
     elif 'proof' in link:
         result['confirmed'] = dict(receipt=link['intent'], proof=link['proof'])
     if 'confirmed' in result:
+        if visit['session_id'] is None:
+            from runtime.workflows.sequential_cancel_prepared import retirement_proof
+            confirmed = result['confirmed']
+            digest = retirement_proof(conn, run, visit, link, budget, before=confirmed['receipt'])
+            _require(digest is not None and confirmed['proof'] == digest, _CONFLICT)
+            return result
         from runtime.workflows.sequential_business_hold import generic_closed_visit
         from runtime.workflows.sequential_jobs import drained_jobs
         _require(bool(visit['session_id']), _CONFLICT)
@@ -541,14 +552,16 @@ def observe_confirmation(dispatcher: Any, run_id: str, *, settlement: bool = Fal
             fence, bracket = _fence(conn, run, visit, run['last_event_id'], budget, recover=True)
             if not bracket or 'confirmed' in bracket or bracket.get('elapsed', {}).get('spent_us') == _INTERVAL_US:
                 return
-            proof = _complete(conn, dispatcher.org.db, run, visit, budget)
+            link = _link(fence, bracket, budget) if visit['session_id'] is None else None
+            proof = _complete(conn, dispatcher.org.db, run, visit, budget, link=link)
             observed = _sample(_boot)
             if proof is not None and not _due(bracket, observed):
                 _confirm(conn, visit, fence, bracket, observed, proof, budget)
             else:
                 # Persist elapsed time under the same serialization as the
                 # positive witness, independently of terminal publication.
-                link = _link(fence, bracket, budget)
+                if link is None:
+                    link = _link(fence, bracket, budget)
                 checkpoint = _checkpoint(bracket, link['intent'], observed)
                 if checkpoint is not None:
                     budget.reserve(2048)

@@ -196,7 +196,8 @@ def _root(conn: sqlite3.Connection, task: dict, budget: _ReadBudget) -> str:
     return root['id']
 
 
-def _journal(conn: sqlite3.Connection, org_slug: str, task: dict, root: str, budget: _ReadBudget) -> tuple[str, int]:
+def _journal(conn: sqlite3.Connection, org_slug: str, task: dict, root: str, budget: _ReadBudget,
+             *, retired_owner: str | None = None) -> tuple[str, int]:
     from runtime.infrastructure.task_pause_journal import read_journal, sharing_journal
     shared = sharing_journal(conn, budget)
     if shared:
@@ -219,6 +220,10 @@ def _journal(conn: sqlite3.Connection, org_slug: str, task: dict, root: str, bud
         budget.step()
         require(entry['org'] == org_slug and entry['root_task_id'] == root
             and entry['generation'] <= generation, 'evidence_unavailable', 503)
+        if retired_owner is not None:
+            from runtime.workflows.sequential_cancel_clock import _digest
+            require(entry['task_id'] != task['id'] and _digest([entry['id'], entry['session_id']]) != retired_owner,
+                    'journal_launch_evidence')
         if entry['task_id'] != task['id']:
             continue
         context = entry['context']

@@ -18625,7 +18625,67 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                         if registered:
                             capture, = inv._sequential_cancel_owners
                             assert capture.observations == {inv.identity: False} and capture.incomplete
-                        print('PASS A4 prepared fence', context.__name__, origin, cut, flush=True)
+                        from runtime.workflows import sequential_cancel_clock as clocks
+                        from runtime.workflows.sequential_cancellation_tail import settle_cancellation
+                        from runtime.workflows.sequential_refusals import HistoryRefusal
+                        from runtime.workflows.sequential_run_validation import validate_selected_run_uncommitted
+                        observed, = f.conn.execute("SELECT payload FROM audit_log WHERE task_id=? "
+                            "AND action='sequential_cancel_observed'", (task_id,))
+                        anchor = json.loads(observed[0])['upper']
+                        offset = {'journal': -1, 'registered': 0, 'dispatch': 1, 'admission': -1}[cut]
+                        def at(delta):
+                            return dict(boot=anchor['boot'], elapsed_us=anchor['elapsed_us'] + 60000000 + delta,
+                                utc_us=anchor['utc_us'] + 60000000 + delta)
+                        with patch.object(clocks, '_sample', return_value=at(offset)):
+                            clocks.observe_confirmation(f.dispatcher, run['id'])
+                        witnesses = list(f.conn.execute("SELECT id,payload FROM audit_log WHERE task_id=? "
+                            "AND action='sequential_cancel_confirmed'", (task_id,)))
+                        assert len(witnesses) == int(offset < 0), (origin, cut, 'prepared witness', witnesses)
+                        if offset < 0:
+                            key, raw = witnesses[0]
+                            witness = json.loads(raw)
+                            assert key > previous and witness['observed'] == at(-1)
+                            assert witness['fence'] == event['id'] and witness['intent'] == clock['intent']
+                        assert s4row(f, 'workflow_seq_runs', run['id']) == stopped
+                        with patch.object(clocks, '_sample', return_value=at(2)):
+                            settle_cancellation(f.org, run['id'], settlement=False)
+                            finished = s4row(f, 'workflow_seq_runs', run['id'])
+                            outcome = 'cancelled' if offset < 0 else 'failed'
+                            assert (finished['state'], finished['terminal_outcome']) == ('finished', outcome)
+                            final = s4row(f, 'workflow_seq_events', finished['last_event_id'])
+                            body = json.loads(final['event_bytes'])
+                            assert final['kind'] == 'cancellation_finished' and final['sequence'] == event['sequence'] + 1
+                            assert body['visit_id'] == f.ids.visit_id and 'human' not in body
+                            if offset < 0:
+                                assert body['confirmation'] == dict(receipt=key, proof=witness['proof'], digest=digest(witness))
+                                assert body['closure'] == dict(kind='never_launched', result_id=None)
+                            else:
+                                assert 'shutdown' in body and 'confirmation' not in body
+                            notice, = f.conn.execute('SELECT notification_bytes FROM workflow_seq_inbox WHERE event_id=?',
+                                (final['id'],))
+                            wake = json.loads(notice[0])
+                            assert wake['terminal_outcome'] == outcome and wake['step_task_id'] == task_id
+                            assert wake['cause'] == (None if offset < 0 else 'Shutdown unconfirmed')
+                            step = f.db.get_task(task_id)
+                            assert step.status == 'cancelled' and step.completed_at is None and step.current_session_id is None
+                            assert not f.conn.execute("SELECT 1 FROM audit_log WHERE task_id=? AND "
+                                "action='sequential_never_launched_cancel_close'", (task_id,)).fetchone()
+                            snapshot = dr_inventory(f)
+                            settle_cancellation(f.org, run['id'], settlement=False)
+                            assert dr_inventory(f) == snapshot, 'duplicate terminal publication'
+                        if offset < 0:
+                            try:
+                                f.conn.execute('BEGIN IMMEDIATE')
+                                f.conn.execute('DELETE FROM audit_log WHERE id=?', (previous,))
+                                validate_selected_run_uncommitted(f.conn, org_slug='scratch', run_id=run['id'], scope='cancel')
+                            except HistoryRefusal as exc:
+                                assert exc.code == 'cancellation_clock_conflict', exc.code
+                            else:
+                                raise AssertionError('accepted confirmation without retirement')
+                            finally:
+                                f.conn.rollback()
+                            assert dr_inventory(f) == snapshot
+                        print('PASS A4 prepared fence', context.__name__, origin, cut, outcome, flush=True)
                         return
                     assert not reserve.called, (origin, 'late reservation after pristine finish')
                     assert not inv.journal_entered and not inv.reserve_entered and inv.move_reservation is None
