@@ -5092,10 +5092,15 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 worker_rows = ('P1-throw', 'P1-executor-throw', 'P1-cleanup-unknown', 'P1-sticky-unknown')
                 for boundary in ('P0', 'P1-return', *worker_rows, 'U0', 'U1-return', 'U1-throw', 'P2-unproved', 'U2-return', 'U3', 'U4', 'close-fails', 'release-fails', 'receipt-fails'):
                     # Source outer evidence exercises full native replay on startup.
-                    with_source = boundary in worker_rows or boundary == 'P2-unproved'
-                    with (s5fixture() if with_source else s4fixture()) as f:
+                    if boundary == 'P2-unproved':
+                        fixture = s5fixture(width=1, source_root=True)
+                    elif boundary in worker_rows:
+                        fixture = s5fixture()
+                    else:
+                        fixture = s4fixture()
+                    with fixture as f:
                         f.org.orchestrator._main_loop = asyncio.get_running_loop()
-                        if with_source:
+                        if boundary in worker_rows or boundary == 'P2-unproved':
                             await asyncio.to_thread(s5release, f)
                         task = f.db.get_task(f.ids.visit_task_id)
                         dispatcher = f.org.workflow_sequential_dispatch
@@ -5274,6 +5279,34 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                                         f.conn.execute('RELEASE damaged_fence')
                                 restart_read()
                                 assert not dispatcher.queue_admission_allowed(task.id) and s4snap(f) == before
+                                from runtime.daemon.routes.tasks import cancel_task, CancelBody
+                                assert inv.store.control(root_id, held=True, expected_generation=0,
+                                    actor='founder', sessions=f.org.sessions)
+                                def journal_bytes() -> str:
+                                    return f.conn.execute('SELECT admission_journal_json FROM task_pause_controls '
+                                        'WHERE root_task_id=?', (root_id,)).fetchone()[0]
+                                saved_journal = journal_bytes()
+                                paused = p2snapshot(f)
+                                assert (task.status, task.cancelled_at, task.completed_at) == ('pending', None, None)
+                                assert (visit['state'], visit['session_id'], visit['result_id']) == ('queued', None, None)
+                                assert root_id == f.source.id and f.db.get_task(root_id).block_kind == 'delegated'
+                                reply = await cancel_task(root_id, CancelBody(rationale='stop after preparation failure'), f.org)
+                                await asyncio.wait_for(asyncio.gather(*f.org._runner_tasks), timeout=5)
+                                p2move(f, f.ids, run)
+                                p2preserved(f, reply, paused)
+                                run = s4row(f, 'workflow_seq_runs', f.ids.run_id)
+                                assert (run['state'], run['progress']) == ('running', 'cancelling')
+                                assert journal_bytes() == saved_journal
+                                restart_read()
+                                assert s4row(f, 'workflow_seq_visits', f.ids.visit_id) == visit
+                                assert not dispatcher.queue_admission_allowed(task.id)
+                                try:
+                                    generic_closed_visit(f.conn, run=run, visit=visit, budget=seq_history._ReadBudget(), cancellation=True)
+                                except HistoryRefusal as exc:
+                                    assert exc.code == 'launch_failure_unsettled', exc
+                                else:
+                                    raise AssertionError('cancellation manufactured launch closure')
+                                p2damage(f, run, task, restart_read)
                         print('PASS U1 original boundary', boundary, 'five delivery checks; native receipts/no growth; provider NOT RUN', flush=True)
         elif case == 'terminal_fallback':
             with s4fixture() as f:
@@ -5579,7 +5612,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
             action='continue_same_root', confidence=0.5, uncertainty_codes=[])
 
     @contextmanager
-    def s5fixture(*, admitted=True, annotated=False, recoveries=0, packaged=False, layout='J', maximum_identities=False, document=False, width=2):
+    def s5fixture(*, admitted=True, annotated=False, recoveries=0, packaged=False, layout='J', maximum_identities=False, document=False, width=2, source_root=False):
         definition = s3_definition()
         if document:
             for node in definition['nodes']:
@@ -5594,12 +5627,13 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
         definition['terminal_conditions']['early'] = dict(output='develop_output')
         with s3_fixture(definition=definition, packaged=packaged, layout=layout, maximum_identities=maximum_identities) as f:
             f.maximum_identities = maximum_identities
-            parent = TaskRecord(id='s5-parent'.ljust(128, 'x') if maximum_identities else 's5-parent', assigned_agent=f.source.assigned_agent, team='engineering',
-                task_type='task', status='in_progress', block_kind='delegated', brief='Wider goal')
-            f.db.insert_task(parent)
-            f.conn.execute('UPDATE tasks SET parent_task_id=? WHERE id=?', (parent.id, f.source.id))
-            f.conn.commit()
-            f.source = f.db.get_task(f.source.id)
+            if not source_root:
+                parent = TaskRecord(id='s5-parent'.ljust(128, 'x') if maximum_identities else 's5-parent', assigned_agent=f.source.assigned_agent, team='engineering',
+                    task_type='task', status='in_progress', block_kind='delegated', brief='Wider goal')
+                f.db.insert_task(parent)
+                f.conn.execute('UPDATE tasks SET parent_task_id=? WHERE id=?', (parent.id, f.source.id))
+                f.conn.commit()
+                f.source = f.db.get_task(f.source.id)
             result = f.conn.execute('SELECT id FROM task_results WHERE task_id=?', (f.source.id,)).fetchone()[0]
             f.actor = RetryClaim.from_task(f.source, result_row_id=result)
             commands = [deepcopy(f.command) for _ in range(width)]
@@ -5722,10 +5756,320 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
         run_layout_cases(globals(), pr2_layout_case)
         raise SystemExit(0)
 
+    def p2snapshot(f):
+        return (s5snap(f), s4snap(f), tuple(f.queue._queue._queue),
+            tuple(tuple(row) for table in ('audit_log', 'task_pause_controls', 'workflow_publication_leases')
+                  for row in f.conn.execute('SELECT * FROM ' + table + ' ORDER BY rowid')))
+
+    def p2damage(f, run, task, restart_read):
+        from runtime.workflows.sequential_refusals import HistoryRefusal
+        from runtime.workflows.sequential_task_history import read_task_history
+        from scripts import workflow_logical_audit_cases as audit
+
+        faults = (('D1', "UPDATE tasks SET status='pending',cancelled_at=NULL WHERE id=?"),
+                  ('D2', "UPDATE tasks SET cancelled_at='invalid' WHERE id=?"))
+        healthy = p2snapshot(f)
+        errors = []
+
+        def direct(conn, label=None):
+            for mode in ('startup', 'complete', 'task'):
+                try:
+                    if mode == 'task':
+                        result = read_task_history(conn, expected_org_slug='scratch',
+                            task_id=task.id, deadline=time.monotonic() + 5)
+                    else:
+                        result = read_sequential_history(conn, expected_org_slug='scratch', startup=mode == 'startup')
+                except HistoryRefusal as exc:
+                    assert label and exc.code == 'launch_failure_native_conflict', (label, mode, exc)
+                else:
+                    assert run['id'] in result.run_ids
+                    if label:
+                        errors.append((label, mode, 'accepted'))
+
+        with s5reopen(f) as conn:
+            direct(conn)
+        for label, sql in faults:
+            f.conn.execute('SAVEPOINT damaged_cancel')
+            try:
+                assert f.conn.execute(sql, (task.id,)).rowcount == 1
+                direct(f.conn, label)
+            finally:
+                f.conn.execute('ROLLBACK TO damaged_cancel')
+                f.conn.execute('RELEASE damaged_cancel')
+                assert p2snapshot(f) == healthy
+                restart_read()
+        print('P2 direct D1/D2 unexpected acceptances', errors, flush=True)
+
+        def checkpoint(db, label=None):
+            # One real prefix, saved and reloaded by _replay_all before the final page.
+            with patch.object(audit.pages, 'PAGE_ROWS', 1), patch.object(
+                    audit, '_page', wraps=audit._page) as calls:
+                try:
+                    marks = audit._replay_all(db, restart=True)
+                except audit.pages.PageFailure as exc:
+                    assert label and exc.reason == 'logical_page_invalid', (label, exc)
+                    assert exc.job['mark']['sequence'] == run['event_count'] - 1
+                else:
+                    assert marks and marks[-1]['sequence'] == run['event_count'] - 1
+                    if label:
+                        errors.append((label, 'checkpoint', 'accepted'))
+                prefix = calls.call_args.args[2]['marks'][0]
+                assert 'replay' in prefix and prefix['sequence'] == run['event_count'] - 1
+                assert (prefix['cas'], prefix['high']) == (run['cas'], run['event_count'])
+
+        checkpoint(f)
+        for label, sql in faults:
+            with tempfile.TemporaryDirectory(prefix='p2-' + label) as tmp:
+                path = Path(tmp, 'orgs', 'scratch', 'happyranch.db')
+                path.parent.mkdir(parents=True)
+                with closing(sqlite3.connect(path)) as conn:
+                    f.conn.backup(conn)
+                    conn.row_factory = sqlite3.Row
+                    assert Path(conn.execute('PRAGMA database_list').fetchone()[2]) == path
+                    assert conn.execute(sql, (task.id,)).rowcount == 1
+                    conn.commit()
+                    checkpoint(SimpleNamespace(conn=conn), label)
+                    conn.execute('BEGIN')
+                    direct(conn, label + '-copy')
+                    conn.rollback()
+            checkpoint(f)
+            restart_read()
+        assert not errors, ('P2 damaged history accepted', errors)
+        print('PASS P2 D1/D2 direct, startup, task and restored final checkpoint page', flush=True)
+
+        from datetime import datetime, timezone
+        journal = json.loads(f.conn.execute('SELECT admission_journal_json FROM task_pause_controls '
+            'WHERE root_task_id=?', (f.source.id,)).fetchone()[0])
+        journal['entries'][0]['session_id'] = 'foreign-session'
+        conflict = 'launch_failure_native_conflict'
+        stamps = (('2024-02-29T12:34:56+00:00', 0), ('2024-02-29T12:34:56.123456+00:00', 123456),
+                  ('2024-02-30T12:34:56+00:00', None), ('2024-02-29T12:34:56.123456+01:00', None))
+        for label, sql, args, cause in (
+            *((value, 'UPDATE tasks SET cancelled_at=? WHERE id=?', (value, task.id),
+               conflict if micros is None else None) for value, micros in stamps),
+            ('missing stamp', 'UPDATE tasks SET cancelled_at=NULL WHERE id=?', (task.id,), conflict),
+            ('PID', 'UPDATE tasks SET executor_pid=123 WHERE id=?', (task.id,), 'hold_unsettled'),
+            ('completion', 'UPDATE tasks SET completed_at=cancelled_at WHERE id=?', (task.id,), 'hold_unsettled'),
+            ('brief', "UPDATE tasks SET brief='foreign' WHERE id=?", (task.id,), conflict),
+            ('journal', 'DELETE FROM task_pause_controls WHERE root_task_id=?', (f.source.id,), 'launch_failure_unsettled'),
+            ('foreign SID', 'UPDATE task_pause_controls SET admission_journal_json=? WHERE root_task_id=?',
+                (json.dumps(journal), f.source.id), 'launch_failure_unsettled'),
+            ('duplicate', 'INSERT INTO audit_log(task_id,agent,action,payload,timestamp) '
+                'SELECT task_id,agent,action,payload,timestamp FROM audit_log '
+                "WHERE action='workflow_seq_native_launch_failure'", (), 'launch_failure_conflict'),
+        ):
+            f.conn.execute('SAVEPOINT damaged_cancel')
+            try:
+                assert f.conn.execute(sql, args).rowcount == 1
+                try:
+                    restart_read()
+                except HistoryRefusal as exc:
+                    if exc.code != cause:
+                        errors.append((label, exc.code, cause))
+                else:
+                    if cause:
+                        errors.append((label, 'accepted', cause))
+                    else:
+                        stamp = f.db.get_task(task.id).cancelled_at
+                        assert stamp == datetime(2024, 2, 29, 12, 34, 56, dict(stamps)[label], timezone.utc)
+                        assert stamp.isoformat() == label
+            finally:
+                f.conn.execute('ROLLBACK TO damaged_cancel')
+                f.conn.execute('RELEASE damaged_cancel')
+                assert p2snapshot(f) == healthy
+                restart_read()
+
+        with closing(sqlite3.connect(':memory:')) as copy:
+            f.conn.backup(copy)
+            copy.row_factory = sqlite3.Row
+            event = s4row(f, 'workflow_seq_events', run['last_event_id'])
+            body = json.loads(event['event_bytes'])
+            body['origin'].update(kind='source_terminal', source_status='cancelled')
+            raw = s4bytes(body)
+            audit._damage(copy, 'workflow_seq_events',
+                'UPDATE workflow_seq_events SET event_bytes=?,event_digest=? WHERE id=?',
+                (raw, hashlib.sha256(raw).hexdigest(), event['id']))
+            try:
+                read_sequential_history(copy, expected_org_slug='scratch', startup=True)
+            except HistoryRefusal as exc:
+                assert exc.code == 'launch_failure_unsettled', exc
+            else:
+                errors.append('accepted source_terminal')
+        assert not errors, ('P2 replay mismatches', errors)
+        print('PASS P2 UTC seconds/fractions, date, offset, native and Founder evidence', flush=True)
+
+    def p2move(f, ids, before):
+        run = s4row(f, 'workflow_seq_runs', ids.run_id)
+        assert (run['state'], run['progress'], run['active_visit_id']) == ('running', 'cancelling', ids.visit_id)
+        assert run['cas'] == before['cas'] + 1 and run['event_count'] == before['event_count'] + 1
+        assert run['last_event_id'] != before['last_event_id']
+        event = s4row(f, 'workflow_seq_events', run['last_event_id'])
+        body = json.loads(event['event_bytes'])
+        assert (event['kind'], event['run_id'], event['sequence']) == ('cancelled', ids.run_id, run['event_count'])
+        assert (body['run_id'], body['visit_id'], body['before_cas']) == (ids.run_id, ids.visit_id, before['cas'])
+        assert (body['origin']['kind'], body['origin']['source_task_id']) == ('founder_cancel', f.source.id)
+        return event['id']
+
+    def p2preserved(f, reply, before):
+        from datetime import datetime, timedelta
+        expected = {f.source.id, *(i.carrier_task_id for i in f.batch_ids), *(i.visit_task_id for i in f.batch_ids)}
+        assert reply['ok'] is True and set(reply['cancelled']) == expected and len(reply['cancelled']) == len(expected)
+        assert all(f.db.get_task(key).status == 'cancelled' for key in expected)
+        assert sorted(row[0] for row in f.conn.execute(
+            "SELECT task_id FROM audit_log WHERE action='task_cancelled'")) == sorted(expected)
+        for ids in f.batch_ids:
+            step = f.db.get_task(ids.visit_task_id)
+            assert isinstance(step.cancelled_at, datetime) and step.cancelled_at.utcoffset() == timedelta(0)
+            assert step.completed_at is step.executor_pid is step.current_session_id is None
+            assert step.orchestration_step_count == 0
+            assert not f.dispatcher.queue_admission_allowed(step.id)
+            f.dispatcher.notify_queued(step.id, SimpleNamespace(enqueue_if_absent=lambda *args:
+                (_ for _ in ()).throw(AssertionError('cancelled failure requeued'))))
+        after = p2snapshot(f)
+        for table in ('workflow_seq_visits', 'workflow_seq_evidence', 'workflow_seq_inbox',
+                      'workflow_seq_assignments', 'task_results'):
+            assert after[0][table] == before[0][table], table
+        assert [r for r in before[3] if 'workflow_seq_native_launch_failure' in r] == [
+            r for r in after[3] if 'workflow_seq_native_launch_failure' in r]
+        with s5reopen(f) as conn:
+            assert set(read_sequential_history(conn, expected_org_slug='scratch', startup=True).run_ids) == {
+                i.run_id for i in f.batch_ids}
+
+    async def p2pair(layout, exhaust):
+        from fastapi import HTTPException
+        from runtime.daemon.routes.tasks import cancel_task, CancelBody
+        from runtime.orchestrator.task_pause import TaskInvocation, _invocation, settle_live
+        from runtime.orchestrator.executors import ExecutorResult
+        from runtime.workflows import sequential_control as control, sequential_task_history as history
+        from runtime.workflows.sequential_refusals import HistoryRefusal
+
+        with s5fixture(width=2, source_root=True, layout=layout) as f:
+            orch = f.org.orchestrator
+            orch._main_loop = asyncio.get_running_loop()
+            await asyncio.to_thread(s5release, f)
+            members = {ids.run_id: ids for ids in f.batch_ids}
+            for ids in members.values():
+                task = f.db.get_task(ids.visit_task_id)
+                inv = TaskInvocation(orch, task, task.assigned_agent, 'p2-' + task.id,
+                    owner='sequential', workflow_dispatcher=f.dispatcher)
+                inv.prepare()
+                with inv.preparation_effects():
+                    pass
+                token = _invocation.set(inv)
+                try:
+                    failure = ExecutorResult(success=False, duration_seconds=0, session_id=inv.session_id)
+                    with patch.object(orch, '_run_agent_impl', return_value=(failure, None)):
+                        await asyncio.to_thread(orch._run_agent, task.id, task.assigned_agent, task.brief)
+                finally:
+                    _invocation.reset(token)
+                await asyncio.to_thread(settle_live, inv, failed=False, cleanup=SimpleNamespace(kind='safe', processes=[]))
+
+            def queued():
+                result = read_sequential_history(f.conn, expected_org_slug='scratch', startup=True)
+                assert set(result.run_ids) == members.keys()
+                assert result.layout.document == 'F' and result.layout.owner_indexed == (layout == 'F')
+                for key, ids in members.items():
+                    assert s4row(f, 'workflow_seq_runs', key)['progress'] == 'queued'
+                    task = f.db.get_task(ids.visit_task_id)
+                    assert (task.status, task.cancelled_at, task.completed_at) == ('pending', None, None)
+
+            queued()
+            assert inv.store.control(f.source.id, held=True, expected_generation=0, actor='founder', sessions=f.org.sessions)
+            def journal():
+                return f.conn.execute('SELECT admission_journal_json FROM task_pause_controls WHERE root_task_id=?',
+                    (f.source.id,)).fetchone()[0]
+            raw = journal()
+            entries = json.loads(raw)['entries']
+            assert len(entries) == len({e['session_id'] for e in entries}) == 2
+            assert all(e['phase'] == 'unknown' and e['context']['execution_unknown'] for e in entries)
+            assert {e['task_id'] for e in entries} == {i.visit_task_id for i in members.values()}
+            before = p2snapshot(f)
+            runs = {key: s4row(f, 'workflow_seq_runs', key) for key in members}
+            moved, pre, passed, spent = {}, [], [], []
+            validate, read, acquire = control.validate_control_write, history.read_write_history, history._read_layout
+
+            def observe(conn, **kwargs):
+                assert conn is f.conn and conn.in_transaction
+                key, = kwargs['run_ids']
+                current = {}
+                for rid, ids in members.items():
+                    step = s4row(f, 'tasks', ids.visit_task_id)
+                    assert (step['status'], step['cancelled_at'], step['completed_at']) == ('pending', None, None)
+                    if s4row(f, 'workflow_seq_runs', rid) != runs[rid]:
+                        current[rid] = p2move(f, ids, runs[rid])
+                assert moved.items() <= current.items()
+                post = current != moved
+                if post:
+                    assert current.keys() - moved.keys() == {key}
+                    assert len(set(current.values())) == len(current)
+                    moved.update(current)
+                else:
+                    assert layout == 'F' and key not in moved
+                    pre.append((key, tuple(moved)))
+
+                def nearly_spent(conn, observed, reference, data):
+                    assert not spent
+                    data.consumed = 64 * 1048576 - 1
+                    return acquire(conn, observed, reference, data)
+
+                def check_read(conn, **options):
+                    if exhaust and post and len(current) == 2:
+                        try:
+                            with patch.object(history, '_read_layout', nearly_spent):
+                                read(conn, **options)
+                        except HistoryRefusal as exc:
+                            assert exc.code == 'read_bytes_exhausted', exc
+                            spent.append(key)
+                            raise
+                        raise AssertionError('second move accepted exhausted ledger')
+                    result = read(conn, **options)
+                    assert not result.run_owned and set(result.history.run_ids) == members.keys()
+                    return result
+
+                with patch.object(history, 'read_write_history', check_read):
+                    validate(conn, **kwargs)
+                if post:
+                    passed.append(key)
+                    try:
+                        history.read_task_history(conn, expected_org_slug='scratch',
+                            task_id=members[key].visit_task_id, deadline=kwargs['deadline'])
+                    except HistoryRefusal as exc:
+                        assert exc.code == 'launch_failure_native_conflict', exc
+                    else:
+                        raise AssertionError('ordinary reader inherited fresh fence')
+
+            try:
+                with patch.object(control, 'validate_control_write', observe):
+                    reply = await cancel_task(f.source.id, CancelBody(rationale='stop both preparations'), f.org)
+            except HTTPException as exc:
+                assert exhaust and exc.status_code == 409 and exc.detail['cause'] == 'call_budget_exhausted', exc
+            else:
+                assert not exhaust, 'exhausted second move committed'
+            finally:
+                await asyncio.wait_for(asyncio.gather(*f.org._runner_tasks), timeout=5)
+            first, second = moved
+            assert pre == ([(first, ()), (second, (first,))] if layout == 'F' else [])
+            assert not f.conn.in_transaction and not f.org.workflow_authority._async_writer_lock.locked()
+            assert not f.org.db_lock.locked() and not f.org.teams_lock.locked() and journal() == raw
+            if exhaust:
+                assert passed == [first] and spent == [second]
+                assert before == p2snapshot(f)
+                queued()
+            else:
+                assert passed == [first, second] and not spent
+                p2preserved(f, reply, before)
+                for key, ids in members.items():
+                    assert p2move(f, ids, runs[key]) == moved[key]
+            print('PASS P2', layout, first, second,
+                'second read_bytes_exhausted 409 rollback' if exhaust else 'five cancelled, strict inside writer', flush=True)
+
     # The P1 worker cases reuse S5's real initiator/batch fixture. Run the
     # S4b table after that fixture is defined, including in the full aggregate.
     if original_failure_rows is not None:
         asyncio.run(original_failure_rows())
+        for layout in ('F', 'F-unindexed'):
+            for exhaust in (False, True):
+                asyncio.run(p2pair(layout, exhaust))
         print('PASS S4b nonrender_launch_failure real private production boundary; native multi-process NOT RUN', flush=True)
 
     # Explicit copied-data opt-in, excluded from every synthetic aggregate.

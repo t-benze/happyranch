@@ -426,7 +426,7 @@ def apply_control_uncommitted(conn: sqlite3.Connection, db: object, *, org_slug:
 
 
 def validate_control_write(conn: sqlite3.Connection, *, org_slug: str, deadline: float,
-                           reserve_cancellation: bool = False,
+                           fresh_fences: dict | None = None, reserve_cancellation: bool = False,
                            run_ids: frozenset[str] | None = None,
                            source_ids: frozenset[str] = frozenset(),
                            definition_ids: frozenset[str] = frozenset(),
@@ -448,13 +448,14 @@ def validate_control_write(conn: sqlite3.Connection, *, org_slug: str, deadline:
     first = frozenset((min(run_ids),)) if run_ids else run_ids
     selected = read_write_history(conn, expected_org_slug=org_slug, deadline=deadline,
         run_ids=first, source_ids=source_ids, definition_ids=definition_ids, settings_ids=settings_ids,
-        run_write=bool(run_ids))
+        run_write=bool(run_ids), fresh_fences=fresh_fences)
     if selected.run_owned:
         from runtime.workflows.sequential_history_allowance import fresh_capacity, own_counters, require_room
         for key in sorted(run_ids):
             single = selected if key in first else read_write_history(conn,
                 expected_org_slug=org_slug, deadline=deadline, run_ids=frozenset((key,)),
-                source_ids=source_ids, definition_ids=definition_ids, settings_ids=settings_ids, run_write=True)
+                source_ids=source_ids, definition_ids=definition_ids, settings_ids=settings_ids, run_write=True,
+                fresh_fences=fresh_fences)
             if reserve_cancellation:
                 own = own_counters(single.budget)
                 # Decide the run's growth allowance before the unchanged raw org H.
@@ -467,7 +468,7 @@ def validate_control_write(conn: sqlite3.Connection, *, org_slug: str, deadline:
     if first != run_ids:
         selected = read_write_history(conn, expected_org_slug=org_slug, deadline=deadline,
             run_ids=run_ids, source_ids=source_ids, definition_ids=definition_ids, settings_ids=settings_ids,
-            run_write=True)
+            run_write=True, fresh_fences=fresh_fences)
     if reserve_cancellation:
         headroom = read_cancellation_headroom(conn, expected_org_slug=org_slug,
             metadata=selected.metadata, budget=selected.budget)
@@ -476,7 +477,8 @@ def validate_control_write(conn: sqlite3.Connection, *, org_slug: str, deadline:
 
 def native_cancel_fence_uncommitted(conn: sqlite3.Connection, db: object, *, org_slug: str,
         run_id: str, compiled: object, authority: object, capture: object,
-        origin: str, deadline: float, native_pending: bool = False) -> str | None:
+        origin: str, deadline: float, native_pending: bool = False,
+        fresh_fences: dict | None = None) -> str | None:
     """Fence native source loss/Founder stop without a result-owned control.
 
     The mixed owner authenticates the complete membership and native preparation
@@ -518,8 +520,12 @@ def native_cancel_fence_uncommitted(conn: sqlite3.Connection, db: object, *, org
         else:
             _require(run['state'] == 'running' and visit is not None, 'native_cancel_state_conflict')
             _move(conn, run, event_id, progress='cancelling')
+            if (fresh_fences is not None and origin == 'founder_cancel' and native_pending
+                    and run['progress'] == 'queued' and visit['state'] == 'queued' and visit['selected'] == 1
+                    and visit['session_id'] is None and visit['result_id'] is None):
+                fresh_fences[org_slug, run['source_task_id'], run_id, visit['id'], event_id, run['cas'] + 1] = visit['task_id']
     validate_control_write(conn, org_slug=org_slug, deadline=budget.deadline,
-        run_ids=frozenset((run['id'],)), source_ids=frozenset((run['source_task_id'],)))
+        fresh_fences=fresh_fences, run_ids=frozenset((run['id'],)), source_ids=frozenset((run['source_task_id'],)))
     return event_id
 
 
