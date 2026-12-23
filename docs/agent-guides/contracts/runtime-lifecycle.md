@@ -1618,6 +1618,17 @@ with the affected visit fenced. Dispatch remains blocked and consumers that
 require closure still receive `launch_failure_unsettled`. No proof, event,
 result or new invocation is created by validation.
 
+Founder cancellation can mark the source, carrier and queued task cancelled
+while keeping that same preparation unresolved. During the write the task
+is still pending. After the write it has a cancellation timestamp and no
+completion timestamp. Replay accepts both stages only for a running workflow
+with progress `cancelling` and a verified `founder_cancel` event for the
+same source and active visit. The original fingerprint, failure record and
+unknown journal must still match. The visit remains queued and unbound.
+Redispatch, native closure and automatic workflow finish remain blocked.
+Older readers that accept this preparation only at progress `queued` will
+refuse the new history. Keep a compatible reader when rolling back.
+
 An intent/unsettled/closed disposition awaiting settlement, or an unresolved native
 owner, fences fresh queue delivery **before** another SID/reservation/preparation.
 There is at most one intent and one final disposition per original visit/invocation;

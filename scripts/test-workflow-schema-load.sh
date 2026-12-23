@@ -5092,10 +5092,15 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 worker_rows = ('P1-throw', 'P1-executor-throw', 'P1-cleanup-unknown', 'P1-sticky-unknown')
                 for boundary in ('P0', 'P1-return', *worker_rows, 'U0', 'U1-return', 'U1-throw', 'P2-unproved', 'U2-return', 'U3', 'U4', 'close-fails', 'release-fails', 'receipt-fails'):
                     # Source outer evidence exercises full native replay on startup.
-                    with_source = boundary in worker_rows or boundary == 'P2-unproved'
-                    with (s5fixture() if with_source else s4fixture()) as f:
+                    if boundary == 'P2-unproved':
+                        fixture = s5fixture(width=1, source_root=True)
+                    elif boundary in worker_rows:
+                        fixture = s5fixture()
+                    else:
+                        fixture = s4fixture()
+                    with fixture as f:
                         f.org.orchestrator._main_loop = asyncio.get_running_loop()
-                        if with_source:
+                        if boundary in worker_rows or boundary == 'P2-unproved':
                             await asyncio.to_thread(s5release, f)
                         task = f.db.get_task(f.ids.visit_task_id)
                         dispatcher = f.org.workflow_sequential_dispatch
@@ -5274,6 +5279,49 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                                         f.conn.execute('RELEASE damaged_fence')
                                 restart_read()
                                 assert not dispatcher.queue_admission_allowed(task.id) and s4snap(f) == before
+                                from runtime.daemon.routes.tasks import cancel_task, CancelBody
+                                assert inv.store.control(root_id, held=True, expected_generation=0,
+                                    actor='founder', sessions=f.org.sessions)
+                                def journal_bytes() -> str:
+                                    return f.conn.execute('SELECT admission_journal_json FROM task_pause_controls '
+                                        'WHERE root_task_id=?', (root_id,)).fetchone()[0]
+                                saved_journal = journal_bytes()
+                                assert root_id == f.source.id and f.db.get_task(root_id).block_kind == 'delegated'
+                                reply = await cancel_task(root_id, CancelBody(rationale='stop after preparation failure'), f.org)
+                                await asyncio.wait_for(asyncio.gather(*f.org._runner_tasks), timeout=5)
+                                assert set(reply['cancelled']) == {root_id, f.ids.carrier_task_id, task.id}
+                                assert all(f.db.get_task(key).status == 'cancelled' for key in reply['cancelled'])
+                                run = s4row(f, 'workflow_seq_runs', f.ids.run_id)
+                                assert (run['state'], run['progress']) == ('running', 'cancelling')
+                                assert journal_bytes() == saved_journal
+                                restart_read()
+                                assert s4row(f, 'workflow_seq_visits', f.ids.visit_id) == visit
+                                assert not dispatcher.queue_admission_allowed(task.id)
+                                try:
+                                    generic_closed_visit(f.conn, run=run, visit=visit, budget=seq_history._ReadBudget(), cancellation=True)
+                                except HistoryRefusal as exc:
+                                    assert exc.code == 'launch_failure_unsettled', exc
+                                else:
+                                    raise AssertionError('cancellation manufactured launch closure')
+                                for damage, key, cause in (
+                                    ("UPDATE tasks SET cancelled_at=NULL WHERE id=?", task.id, 'launch_failure_native_conflict'),
+                                    ("UPDATE tasks SET executor_pid=123 WHERE id=?", task.id, 'hold_unsettled'),
+                                    ("UPDATE tasks SET brief='foreign' WHERE id=?", task.id, 'launch_failure_native_conflict'),
+                                    ("DELETE FROM task_pause_controls WHERE root_task_id=?", root_id, 'launch_failure_unsettled'),
+                                ):
+                                    f.conn.execute('SAVEPOINT damaged_cancel')
+                                    try:
+                                        f.conn.execute(damage, (key,))
+                                        try:
+                                            restart_read()
+                                        except HistoryRefusal as exc:
+                                            assert exc.code == cause, (damage, exc)
+                                        else:
+                                            raise AssertionError(('accepted damaged cancellation', damage))
+                                    finally:
+                                        f.conn.execute('ROLLBACK TO damaged_cancel')
+                                        f.conn.execute('RELEASE damaged_cancel')
+                                restart_read()
                         print('PASS U1 original boundary', boundary, 'five delivery checks; native receipts/no growth; provider NOT RUN', flush=True)
         elif case == 'terminal_fallback':
             with s4fixture() as f:
@@ -5579,7 +5627,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
             action='continue_same_root', confidence=0.5, uncertainty_codes=[])
 
     @contextmanager
-    def s5fixture(*, admitted=True, annotated=False, recoveries=0, packaged=False, layout='J', maximum_identities=False, document=False, width=2):
+    def s5fixture(*, admitted=True, annotated=False, recoveries=0, packaged=False, layout='J', maximum_identities=False, document=False, width=2, source_root=False):
         definition = s3_definition()
         if document:
             for node in definition['nodes']:
@@ -5594,12 +5642,13 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
         definition['terminal_conditions']['early'] = dict(output='develop_output')
         with s3_fixture(definition=definition, packaged=packaged, layout=layout, maximum_identities=maximum_identities) as f:
             f.maximum_identities = maximum_identities
-            parent = TaskRecord(id='s5-parent'.ljust(128, 'x') if maximum_identities else 's5-parent', assigned_agent=f.source.assigned_agent, team='engineering',
-                task_type='task', status='in_progress', block_kind='delegated', brief='Wider goal')
-            f.db.insert_task(parent)
-            f.conn.execute('UPDATE tasks SET parent_task_id=? WHERE id=?', (parent.id, f.source.id))
-            f.conn.commit()
-            f.source = f.db.get_task(f.source.id)
+            if not source_root:
+                parent = TaskRecord(id='s5-parent'.ljust(128, 'x') if maximum_identities else 's5-parent', assigned_agent=f.source.assigned_agent, team='engineering',
+                    task_type='task', status='in_progress', block_kind='delegated', brief='Wider goal')
+                f.db.insert_task(parent)
+                f.conn.execute('UPDATE tasks SET parent_task_id=? WHERE id=?', (parent.id, f.source.id))
+                f.conn.commit()
+                f.source = f.db.get_task(f.source.id)
             result = f.conn.execute('SELECT id FROM task_results WHERE task_id=?', (f.source.id,)).fetchone()[0]
             f.actor = RetryClaim.from_task(f.source, result_row_id=result)
             commands = [deepcopy(f.command) for _ in range(width)]

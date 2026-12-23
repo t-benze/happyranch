@@ -86,15 +86,29 @@ def require_preparation_fence(conn: sqlite3.Connection, run: dict, visit: dict, 
     rows = history(conn, run, visit, budget)
     _require(len(rows) == 1 and rows[0][1]['stage'] == 'unsettled'
         and rows[0][1]['boundary'] == 'preparation_effects'
-        and run['state'] == 'running' and run['progress'] == 'queued'
+        and run['state'] == 'running' and run['progress'] in ('queued', 'cancelling')
         and run['active_visit_id'] == visit['id'] and visit['state'] == 'queued'
         and visit['selected'] == 1 and visit['session_id'] is None and visit['result_id'] is None,
         'launch_failure_unsettled')
-    _check_native_owner(conn, visit, budget, rows[0][1], unsettled=True)
+    cancelling = run['progress'] == 'cancelling'
+    if cancelling:
+        # Replay has authenticated the projection. Restrict this exception to
+        # the Founder fence for this visit, including on checkpointed reads.
+        from runtime.workflows.sequential_engine import _engine_rows
+        from runtime.workflows.sequential_history import _decode, _hashed
+        events = _engine_rows(conn, 'workflow_seq_events', budget, 'id=? AND run_id=?',
+                              (run['last_event_id'], run['id']))
+        _require(len(events) == 1 and events[0]['kind'] == 'cancelled', 'launch_failure_unsettled')
+        event = _decode(_hashed(events[0]['event_bytes'], events[0]['event_digest']), budget)
+        origin = event.get('origin')
+        _require(type(origin) is dict and origin.get('kind') == 'founder_cancel'
+                 and origin.get('source_task_id') == run['source_task_id'] and event.get('visit_id') == visit['id'],
+                 'launch_failure_unsettled')
+    _check_native_owner(conn, visit, budget, rows[0][1], unsettled=True, cancelling=cancelling)
 
 
 def _check_native_owner(conn: sqlite3.Connection, visit: dict, budget: _ReadBudget,
-                        fact: dict, *, unsettled: bool) -> None:
+                        fact: dict, *, unsettled: bool, cancelling: bool = False) -> None:
     from runtime.workflows.sequential_engine import _engine_rows
     native = _engine_rows(conn, 'tasks', budget, 'id=?', (visit['task_id'],))
     _require(len(native) == 1 and native[0]['status'] in ('pending', 'cancelled'), 'launch_failure_native_conflict')
@@ -104,8 +118,12 @@ def _check_native_owner(conn: sqlite3.Connection, visit: dict, budget: _ReadBudg
         jobs=task['blocked_on_job_ids'], parent=task['parent_task_id'], brief_digest=hashlib.sha256(task['brief'].encode('utf8')).hexdigest())
     _require(fact['native_fingerprint_digest'] == _digest(original), 'launch_failure_native_conflict')
     if unsettled:
-        _require(task['status'] == 'pending' and task['current_session_id'] is None
-            and task['executor_pid'] is None and task['completed_at'] is None and task['cancelled_at'] is None
+        # The mixed writer validates the fence before stamping the task.
+        # Subsequent reads see a cancelled task with the same unknown owner.
+        pending = task['status'] == 'pending' and task['cancelled_at'] is None
+        cancelled = cancelling and task['status'] == 'cancelled' and task['cancelled_at'] is not None
+        _require((pending or cancelled) and task['current_session_id'] is None
+            and task['executor_pid'] is None and task['completed_at'] is None
             and task['block_kind'] is None and task['orchestration_step_count'] == 0,
             'launch_failure_native_conflict')
     from runtime.infrastructure.task_pause_controls import MAX_JOURNAL_BYTES, decode_journal

@@ -1,3 +1,13 @@
+# Founder cancellation during unresolved preparation — 2026-12-23
+
+TLC 2.19 with Java 21, one worker, fingerprint 0 and seed 1 ran
+`-config preparation-fence-cancel.cfg PreparationFenceCancel` with exit 0.
+The check generated 26 states, found 16 distinct states and reached depth 4.
+The model covers cancellation before and after task stamping, rollback,
+restart reads and missing or foreign journals. It found no new execution or
+closure. The private `--s4b=nonrender_launch_failure` fixture exercises the
+actual writer and restart reader. Neither check verifies host process death.
+
 # D38 light startup — 2026-12-07 Asia/Shanghai (TASK-20810)
 
 TLC2.19, Java21.0.13.1, pinned jar SHA256
