@@ -7443,11 +7443,18 @@ It covers current SID/CLI audience, unchanged Founder-only task list, no-write
 traces, empty-page unfinished truth, addressed membership damage and the actual
 packaged CLI transport's bounded strict response parsing. On eligible pending
 storage the same selector also runs five private S5 writer batches (8, 8, 8,
-8, 5) with synthetic producer closure. The S6 wait retains 32 Held notices.
-The next admission must deliver only the higher shutdown failure, include it
-in the prompt and consume it once. The case checks rollback on a substituted
-wait effect and refused callbacks, then checks wrap after the short tail and
-again at exactly 32. The admission measurements sum distinct ledger charges.
+8, 5) with synthetic producer closure. The S6 wait retains 32 Held notices
+with the shutdown failure arriving before or after the snapshot. A partial
+wait consumes only the last return and a sixth member in batch five returns
+below it after the snapshot. A control consumes all 32 ordinary returns.
+An ordinary fanout callback with synthetic completed children must repeat
+the original page at join. After the wait, the next admission must deliver
+only the higher failure, include it in the prompt and consume it once.
+Checks cover read-only receipt replay on reopen, rollback on damaged wait
+records, refused callbacks and interruptions after receipt or snapshot writes.
+Retained notices wrap after the short tail and again at exactly 32, including
+the lower arrival.
+The admission measurements sum distinct ledger charges.
 Public Start, scheduler recovery and real host retirement need separate evidence.
 Existing
 `--pr2-run=source-pages` keeps its notification/delivery/consumption assertions
