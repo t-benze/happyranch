@@ -1127,6 +1127,9 @@ class SequentialDispatcher:
                 live = invocation.store._live.get(invocation.identity) is invocation
             if live:
                 release_live(invocation, failed=True)
+            elif getattr(invocation, '_cancelled_release', None) is not None:
+                from runtime.workflows.sequential_cancel_prepared import queue_removed
+                queue_removed(self, task_id, owner, invocation)
 
     def bind_queue_invocation(self, invocation: Any) -> None:
         from copy import deepcopy

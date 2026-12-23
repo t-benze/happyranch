@@ -18413,6 +18413,52 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 return result
 
 
+            from runtime.workflows import sequential_cancel_prepared as prepared_tail
+            insert = prepared_tail._insert
+            record = prepared_tail._record_return
+            heartbeat = f.queue._heartbeat
+            beats, retirements = [], []
+            def check_return(original, registered_owner, native, saved, previous, raw, *, retired):
+                from runtime.workflows.sequential_refusals import HistoryRefusal
+                if not retired or cut != 'journal':
+                    return record(original, registered_owner, native, saved, previous, raw, retired=retired)
+                assert original is inv and registered_owner is owner and previous == releases[1]
+                snapshot = dr_inventory(f)
+                try:
+                    record(inv, owner, native, saved, clock['intent'], raw, retired=True)
+                except HistoryRefusal as exc:
+                    assert exc.code == 'cancelled_preparation_conflict', exc.code
+                else:
+                    raise AssertionError('retirement accepted a substituted release ID')
+                assert dr_inventory(f) == snapshot
+                result = record(inv, owner, native, saved, previous, raw, retired=True)
+                snapshot = dr_inventory(f)
+                assert record(inv, owner, native, saved, previous, raw, retired=True) == result
+                assert dr_inventory(f) == snapshot, 'duplicate retirement wrote again'
+                return result
+
+            async def track_heartbeat(current):
+                beats.append(asyncio.current_task())
+                await heartbeat(current)
+
+            def observe_insert(conn, visit, action, payload):
+                if action == 'sequential_cancel_prepared_retired':
+                    assert visit['task_id'] == task_id and not f.dispatcher._queue_live
+                    beat, = beats
+                    assert beat.done() and beat.cancelled()
+                    for future in (work.preparation, work.run, work.retirement):
+                        assert future.done() and not future.cancelled() and future.exception() is None
+                    assert work not in f.org._native_task_users and work not in f.queue._native_work
+                    assert work.task in f.org._runner_tasks and f.org.slug in f.queue.pending_slugs()
+                    try:
+                        f.queue.assert_native_idle()
+                    except RuntimeError as exc:
+                        assert str(exc) == 'native_task_drain_incomplete'
+                    else:
+                        raise AssertionError('lost publication from queue drain')
+                    retirements.append(json.loads(payload)['previous'])
+                return insert(conn, visit, action, payload)
+
             outer = f.dispatcher.outer_settled
             releases = []
             def after_release(original, **facts):
@@ -18474,7 +18520,10 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
             state = DaemonState(runtime=RuntimeDir(f.root.parent.parent), settings=Settings())
             state.orgs['scratch'] = f.org
             try:
-                with patch.object(f.dispatcher, 'outer_settled', after_release), patch.object(
+                with patch.object(prepared_tail, '_insert', observe_insert), patch.object(
+                        prepared_tail, '_record_return', check_return), patch.object(
+                        f.queue, '_heartbeat', track_heartbeat), patch.object(
+                        f.dispatcher, 'outer_settled', after_release), patch.object(
                         TaskInvocation, 'close', after_close), patch.object(
                         TaskInvocation, 'prepare', after_prepare), patch.object(
                         store, 'writer', before_writer), patch.object(
@@ -18558,7 +18607,10 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                         assert s4row(f, 'workflow_seq_runs', run['id']) == stopped
                         previous = clock['intent']
                         assert len(releases) == 2 and releases[0] == 'refused', (origin, cut, 'release evidence', releases)
-                        for stage in ('registered', 'closed', 'released'):
+                        assert retirements == [releases[1]], (origin, cut, 'missing retirement after join', retirements)
+                        assert work.task not in f.org._runner_tasks and f.org.slug not in f.queue.pending_slugs()
+                        f.queue.assert_native_idle()
+                        for stage in ('registered', 'closed', 'released', 'retired'):
                             receipt, = f.conn.execute('SELECT * FROM audit_log WHERE task_id=? AND action=?',
                                 (task_id, 'sequential_cancel_prepared_' + stage))
                             prior = s4row(f, 'audit_log', previous)
@@ -18567,8 +18619,9 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                             assert json.loads(receipt['payload']) == dict(version=1, stage=stage,
                                 owner=expected['owner'], generation=entry['generation'], previous=previous,
                                 digest=hashlib.sha256(prior['payload'].encode()).hexdigest())
+                            if stage == 'released':
+                                assert receipt['id'] == releases[1]
                             previous = receipt['id']
-                        assert previous == releases[1]
                         if registered:
                             capture, = inv._sequential_cancel_owners
                             assert capture.observations == {inv.identity: False} and capture.incomplete

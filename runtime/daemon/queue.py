@@ -63,6 +63,7 @@ class _NativeWork:
     preparation: asyncio.Future | None = None
     run: asyncio.Future | None = None
     retirement: asyncio.Future | None = None
+    publish_retirement: Callable[[], object] | None = None
     owner: object = None
     abandoned: bool = False
     failures: list[BaseException] = field(default_factory=list)
@@ -194,6 +195,7 @@ class TaskQueue:
         self._stopping = False
         self._publication_loop: asyncio.AbstractEventLoop | None = None
         self._native_work: set[_NativeWork] = set()
+        self._retirement_writes: set[_NativeWork] = set()
         self._stop_task: asyncio.Task | None = None
         self._metrics_registry: MetricsRegistry | None = None  # set by daemon wiring
 
@@ -460,10 +462,30 @@ class TaskQueue:
                     work.failures.append(exc)
                     logger.exception("native retirement %s/%s failed; retaining close barrier", slug, task_id)
             if not work.failures:
+                publish = work.publish_retirement
+                work.publish_retirement = None
+                if publish is not None and (work.attachment is None or work.run is None
+                        or work.retirement is None or hb is None or not hb.cancelled()):
+                    publish = None
                 if work.attachment is not None:
                     work.attachment._release_native_task(work)
                 with self._admission_lock:
                     self._native_work.remove(work)
+                    if publish is not None:
+                        self._retirement_writes.add(work)
+                if publish is not None:
+                    # The worker is retired. Keep the attachment and queue drain
+                    # open for its receipt without holding the admission lock.
+                    try:
+                        with work.attachment._runner_lifetime() as admitted:
+                            if admitted:
+                                await self._join_native(work, loop.run_in_executor(None, publish))
+                    except BaseException as exc:
+                        work.failures.append(exc)
+                        logger.exception("retirement receipt %s/%s unconfirmed", slug, task_id)
+                    finally:
+                        with self._admission_lock:
+                            self._retirement_writes.remove(work)
             self._queue.task_done()
             if self._metrics_registry is not None:
                 self._metrics_registry.record_loop_tick(
@@ -494,7 +516,7 @@ class TaskQueue:
 
     def is_running(self) -> bool:
         with self._admission_lock:
-            return bool(self._native_work) or any(not t.done() for t in self._worker_tasks)
+            return bool(self._native_work or self._retirement_writes) or any(not t.done() for t in self._worker_tasks)
 
     def pending_slugs(self) -> set[str]:
         """Snapshot slugs with queued items or unretired native work.
@@ -508,7 +530,7 @@ class TaskQueue:
             return {
                 slug for (slug, _task_id), count in self._pending_counts.items()
                 if count > 0
-            } | {work.item[0] for work in self._native_work}
+            } | {work.item[0] for work in self._native_work | self._retirement_writes}
 
     def close_admission(self) -> None:
         with self._admission_lock:
@@ -516,7 +538,7 @@ class TaskQueue:
 
     def assert_native_idle(self) -> None:
         with self._admission_lock:
-            if self._native_work:
+            if self._native_work or self._retirement_writes:
                 raise RuntimeError("native_task_drain_incomplete")
 
     async def _drain(self) -> None:
@@ -532,7 +554,7 @@ class TaskQueue:
                 pass
         workers_done.result()
         native_done = asyncio.gather(
-            *(work.task for work in self._native_work), return_exceptions=True,
+            *(work.task for work in self._native_work | self._retirement_writes), return_exceptions=True,
         )
         while not native_done.done():
             try:

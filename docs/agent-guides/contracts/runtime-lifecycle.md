@@ -2377,7 +2377,13 @@ removes the reservation, the same worker checks its release disposition,
 the committed close, the original queue binding and the journal under
 the dispatcher writer. It links one release audit to that close. Exact
 duplicate observations write nothing. A missing reservation alone proves
-nothing. The release still precedes queue retirement. A direct automatic
+nothing. The release still precedes queue retirement. Only the successful
+return through the original queue owner can arm a retirement receipt.
+After joining the run, heartbeat and owner removal, the queue releases
+the native attachment and removes that worker. It tracks the receipt
+write separately through queue drain and the org runner lifetime. The
+writer checks the exact release ID and bytes before linking retirement.
+Loss before publication leaves retirement unconfirmed. A direct automatic
 finish without a committed witness must remain unsettled before expiry,
 both before release and while the released worker is still returning.
 

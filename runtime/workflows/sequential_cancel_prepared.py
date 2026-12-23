@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from contextlib import closing
+from functools import partial
 import hashlib
 import sqlite3
 from typing import Any
@@ -14,7 +15,8 @@ from runtime.workflows.sequential_history import _ReadBudget, _bytes, _require, 
 _CONFLICT = 'cancelled_preparation_conflict'
 _CLOSE = ('sequential_cancel_prepared_registered', 'sequential_cancel_prepared_closed')
 _RELEASE = 'sequential_cancel_prepared_released'
-_STAGES = (*_CLOSE, _RELEASE)
+_RETIRED = 'sequential_cancel_prepared_retired'
+_STAGES = (*_CLOSE, _RELEASE, _RETIRED)
 
 
 def _payload(stage: str, custody: dict, previous: int, raw: bytes) -> bytes:
@@ -23,14 +25,14 @@ def _payload(stage: str, custody: dict, previous: int, raw: bytes) -> bytes:
 
 
 def validate_close(conn: sqlite3.Connection, visit: dict, link: dict, intent: bytes, budget: _ReadBudget) -> None:
-    """Registration and close are atomic. Release can follow only that pair."""
+    """Registration and close are atomic. Release and retirement follow in order."""
     previous, raw = link['intent'], intent
     custody = link['custody']
     count = 0
     with closing(conn.execute(
             "SELECT id,agent=?,action,CASE WHEN typeof(payload)='text' AND length(CAST(payload AS BLOB)) "
             "BETWEEN 1 AND 2048 THEN payload END FROM audit_log INDEXED BY idx_audit_log_task_id "
-            "WHERE task_id=? AND action IN (?,?,?) ORDER BY id LIMIT 4",
+            "WHERE task_id=? AND action IN (?,?,?,?) ORDER BY id LIMIT 5",
             (visit['principal'], visit['task_id'], *_STAGES))) as rows:
         while True:
             budget.reserve(8192)
@@ -42,7 +44,7 @@ def validate_close(conn: sqlite3.Connection, visit: dict, link: dict, intent: by
             _require(count < len(_STAGES) and kind == _STAGES[count] and own == 1 and key > previous
                      and custody is not None and 'owner' in custody and 'stop' not in link
                      and 'host' not in link and not custody['repositories']['count'], _CONFLICT)
-            raw = _payload(('registered', 'closed', 'released')[count], custody, previous, raw)
+            raw = _payload(('registered', 'closed', 'released', 'retired')[count], custody, previous, raw)
             _require(payload == raw.decode(), _CONFLICT)
             previous = key
             count += 1
@@ -50,7 +52,7 @@ def validate_close(conn: sqlite3.Connection, visit: dict, link: dict, intent: by
 
 
 def _original(dispatcher: Any, conn: sqlite3.Connection, owner: dict, inv: Any, entry: dict,
-              budget: _ReadBudget, *, released: bool = False) -> tuple[dict, dict]:
+              budget: _ReadBudget, *, released: bool = False, retired: bool = False) -> tuple[dict, dict]:
     from runtime.workflows.sequential_dispatch import _native_task
     from runtime.workflows.sequential_business_hold import generic_closed_visit
 
@@ -59,7 +61,8 @@ def _original(dispatcher: Any, conn: sqlite3.Connection, owner: dict, inv: Any, 
     reservation = inv.move_reservation
     original = owner.get('cancelled_original')
     _require(original is not None and original[0] is owner and original[1] is inv
-             and original[2] is reservation and len(owners) == 1 and owners.get(id(owner)) is owner and owner['invocation'] is inv
+             and original[2] is reservation and owner['invocation'] is inv
+             and (not owners if retired else len(owners) == 1 and owners.get(id(owner)) is owner)
              and owner['binding'] == dict(owner_id=inv.identity, claim_identity=inv.identity,
                  queue_generation=entry['generation'], native=entry)
              and entry['id'] == inv.identity and entry['session_id'] == inv.session_id
@@ -162,7 +165,7 @@ def record_close(inv: Any, entry: dict, cleanup: Any) -> None:
             visit, link = _original(dispatcher, conn, owner, inv, entry, budget)
             _require(_digest(link) == saved and link['custody']['journal'] == _digest([_digest(entry)])
                      and not conn.execute('SELECT 1 FROM audit_log INDEXED BY idx_audit_log_task_id '
-                         'WHERE task_id=? AND action IN (?,?,?) LIMIT 1', (inv.task.id, *_STAGES)).fetchone(), _CONFLICT)
+                         'WHERE task_id=? AND action IN (?,?,?,?) LIMIT 1', (inv.task.id, *_STAGES)).fetchone(), _CONFLICT)
             previous, _, raw = _receipts(conn, inv.task.id, budget)[_INTENT]
             for action, stage in zip(_CLOSE, ('registered', 'closed'), strict=True):
                 raw = _payload(stage, link['custody'], previous, raw)
@@ -189,10 +192,30 @@ def record_release(inv: Any, cleanup: Any, entry: dict, close: dict, release: di
              and release == dict(owner_id=inv.identity, task_id=inv.task.id, agent=inv.agent,
                  session_id=inv.session_id, removed=True, owner_live=False, cleanup_failed=False,
                  possible_launch=False, quiescent=False), _CONFLICT)
+    key, payload = _record_return(inv, work.owner[1], entry, saved, previous, raw, retired=False)
+    inv._cancelled_release = (worker, work.owner[1], entry, saved, key, payload)
+
+
+def queue_removed(dispatcher: Any, task_id: str, owner: dict, inv: Any) -> None:
+    """Called only by the exact owner's non-fallback queue_finished path."""
+    worker, original, entry, saved, key, payload = inv._cancelled_release
+    work = worker()
+    _require(original is owner and work is not None and work.owner[1] is owner and work.owner[0] is dispatcher
+             and inv.workflow_dispatcher is dispatcher and work.attachment is dispatcher.org
+             and work.item[:2] == (dispatcher.org.slug, task_id) and task_id == inv.task.id
+             and work.publish_retirement is None, _CONFLICT)
+    work.publish_retirement = partial(_record_return, inv, owner, entry, saved, key, payload, retired=True)
+    del inv._cancelled_release
+
+
+def _record_return(inv: Any, owner: dict, entry: dict, saved: str, previous: int, raw: bytes,
+                   *, retired: bool) -> tuple[int, bytes]:
+    dispatcher = inv.workflow_dispatcher
+    prior, action, stage = (_RELEASE, _RETIRED, 'retired') if retired else (_CLOSE[-1], _RELEASE, 'released')
     with dispatcher._writer() as conn:
         budget = _ReadBudget()
         with _sql_budget(conn, budget):
-            visit, link = _original(dispatcher, conn, work.owner[1], inv, entry, budget, released=True)
+            visit, link = _original(dispatcher, conn, owner, inv, entry, budget, released=True, retired=retired)
             _require(_digest(link) == saved and link['custody']['journal'] == _digest([_digest(entry)])
                      and not inv.store.live_for_task(inv.task.id) and not inv.move_reservation.quiescent, _CONFLICT)
             row = inv.store.row_uncommitted(inv.store.root_uncommitted(inv.task.id)['id'])
@@ -201,15 +224,18 @@ def record_release(inv: Any, cleanup: Any, entry: dict, close: dict, release: di
                 budget.step()
                 _require(current['task_id'] != inv.task.id and current['id'] != inv.identity, _CONFLICT)
             # _fence validated every existing stage including any duplicate
-            # observation. Require the exact close this worker just committed.
+            # observation. Require the exact predecessor this worker committed.
             budget.reserve(1024)
             with closing(conn.execute(
-                    'SELECT EXISTS(SELECT 1 FROM audit_log INDEXED BY idx_audit_log_task_id '
+                    'SELECT (SELECT id FROM audit_log INDEXED BY idx_audit_log_task_id '
                     'WHERE task_id=? AND action=?) FROM audit_log WHERE id=? AND task_id=? AND action=? AND payload=?',
-                    (inv.task.id, _RELEASE, previous, inv.task.id, _CLOSE[-1], raw.decode()))) as rows:
+                    (inv.task.id, action, previous, inv.task.id, prior, raw.decode()))) as rows:
                 budget.candidate()
                 result = rows.fetchone()
             _require(result is not None, _CONFLICT)
-            if not result[0]:
-                payload = _payload('released', link['custody'], previous, raw)
-                _insert(conn, visit, _RELEASE, payload.decode())
+            payload = _payload(stage, link['custody'], previous, raw)
+            key = result[0]
+            if key is None:
+                key = _insert(conn, visit, action, payload.decode())
+            budget.check()
+            return key, payload
