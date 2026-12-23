@@ -1,6 +1,8 @@
 """Executor-backed private dream invocations."""
 from __future__ import annotations
 
+from runtime.daemon.selection import select_producer
+
 from runtime.orchestrator.team_move import DeferredTeamMove
 from runtime.orchestrator.producer_move import ProducerAdapterCheck, producer_preparation_effects
 
@@ -178,7 +180,9 @@ async def _run_dream(
     async with org_state.teams_lock:
         from runtime.orchestrator.agent_def import AgentParseError
         try:
-            agent_def = _active_agent_def(paths, dream.agent_name)
+            agent_def = await select_producer(
+                org_state, _move_owner, dream.agent_name, lambda: _active_agent_def(paths, dream.agent_name),
+            )
         except AgentParseError:
             if org_state.db.update_dream_status_if(
                 dream_id, dream.status, DreamStatus.FAILED, ended_at=now, error="invalid_agent_definition",

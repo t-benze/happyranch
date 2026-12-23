@@ -11,9 +11,8 @@ import os
 import re
 import shutil
 import tempfile
-from concurrent.futures import Future
+import time
 from contextlib import asynccontextmanager, contextmanager, nullcontext
-from contextvars import copy_context
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from enum import StrEnum
@@ -37,6 +36,7 @@ from runtime.daemon.agent_config import (
 )
 from runtime.daemon.auth import _require_human, require_token
 from runtime.daemon.org_state import OrgState
+from runtime.daemon.selection import _selection_worker
 from runtime.daemon.routes._org_dep import OrgDep
 from runtime.infrastructure.audit_logger import AuditLogger
 from runtime.infrastructure.kb_store import KBStore, InvalidSlug
@@ -1093,46 +1093,6 @@ class _SelectionWrite:
             del self.admission.selection_changes[self.name]
 
 
-async def _selection_worker(operation: Callable[[], dict]) -> dict:
-    """Join the callable itself, including cancellation during submission."""
-    receipt: Future[dict] = Future()
-
-    def run() -> None:
-        # Submission can enqueue and then raise. Revoke only an unclaimed
-        # operation. A claimed operation alone can complete this receipt.
-        if not receipt.set_running_or_notify_cancel():
-            return
-        try:
-            receipt.set_result(operation())
-        except BaseException as exc:
-            receipt.set_exception(exc)
-
-    interrupted = None
-    try:
-        asyncio.get_running_loop().run_in_executor(None, copy_context().run, run)
-    except BaseException as exc:
-        if receipt.cancel():
-            raise
-        interrupted = exc
-    done = asyncio.wrap_future(receipt)
-    while not done.done():
-        try:
-            await asyncio.shield(done)
-        except asyncio.CancelledError as exc:
-            interrupted = interrupted or exc
-        except BaseException:
-            break
-    try:
-        result = done.result()
-    except BaseException as exc:
-        if interrupted is not None:
-            raise interrupted from exc
-        raise
-    if interrupted is not None:
-        raise interrupted
-    return result
-
-
 async def _selection_writer(
     org: OrgState, write: Callable[[_SelectionWrite], dict], *, consumer: str,
     publisher: str, executor: str | None = None, preserve: bool = False, workspace: bool = False,
@@ -1144,6 +1104,23 @@ async def _selection_writer(
     settled = asyncio.Event()
 
     def apply() -> dict:
+        from runtime.infrastructure.team_move_store import TeamMoveStore
+        from runtime.orchestrator.team_move import DeferredTeamMove, TeamMoveCoordinator, selection_lock
+
+        # Task workers cannot take teams_lock. Join them before any native
+        # writer entry and retain exclusion through compensation and retirement.
+        deadline = time.monotonic() + 5
+        try:
+            with selection_lock(org.db._lock, deadline):
+                move = TeamMoveCoordinator.for_org(TeamMoveStore(org.db, org.slug))
+            with move.selection_window(consumer, deadline):
+                return publish()
+        except DeferredTeamMove as exc:
+            if exc.code != "agent_selection_busy":
+                raise
+            raise HTTPException(status_code=409, detail={"code": "executor_switch_conflict"}) from exc
+
+    def publish() -> dict:
         coordinator = getattr(org, "_profile_coordinator", None)
         if coordinator is None:
             writer = org.workflow_authority.writer_interval(publisher=publisher)

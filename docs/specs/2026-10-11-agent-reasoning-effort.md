@@ -31,8 +31,10 @@ With explicit effort, OpenCode requires nonempty provider/model slash components
 
 Bounded evidence does not verify dynamic manage_agent update/enrollment at runtime (source only), native models/accounts, full task/thread/dream/wake/schedule lifecycles, host/callback or custom contained-wrapper prelaunch. General integration including callback is SKIPPED THR243seq42; former Python units are RETIRED. No ad hoc Product E2E or protected mutation/repetition proof is authorized.
 
-Task invocation selects its configured executor, model and effort from one
-canonical AgentDef byte snapshot before executor construction. An atomic save
+Task invocation selects its team, executor, model, provider and effort from one
+settled canonical AgentDef byte snapshot before executor construction. A
+settings writer excludes these reads through publication or rollback. Replies,
+wakes, schedules and dreams also exclude provisional definitions. An atomic save
 after that read applies to the next selection; it cannot mix separately saved
 values in the current task tuple. Missing, pending-only and terminated agents
 retain their existing refusal before construction. This is selection coherence,

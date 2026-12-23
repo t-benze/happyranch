@@ -1739,15 +1739,16 @@ def _finish_step_return(orch: "Orchestrator", task: TaskRecord, agent: str, resu
     # executor definition is no longer available: they are simply ineligible
     # for the Codex-only recovery, not a new invocation error.
     from runtime.orchestrator.orchestrator import AgentTerminatedError, AgentUnavailableError
-    try:
-        recovery_executor = orch._resolve_executor_name(agent)
-    except (AgentTerminatedError, AgentUnavailableError):
-        recovery_executor = None
-    if (
-        result.success and report is None
-        and recovery_executor == "codex"
-        and bool(result.agent_session_id)
-    ):
+    recovery_executor = None
+    if result.success and report is None and result.agent_session_id:
+        try:
+            with orch._task_selection(agent, time.monotonic() + 5):
+                recovery_executor = orch._resolve_executor_name(agent)
+        except (AgentTerminatedError, AgentUnavailableError, DeferredTeamMove):
+            # No settled Codex definition to authorize a recovery. Do not
+            # defer and replay the already completed original invocation.
+            pass
+    if recovery_executor == "codex":
         if pause_invocation is not None:
             claimed, recovery_result, recovery_report = pause_invocation.recover_return(result)
             recovery_session_id = pause_invocation.session_id

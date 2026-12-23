@@ -23,10 +23,13 @@ A → B → A. Every executor switch, founder model PUT and manager update
 excludes new selection and session mutation from its first owned write through
 publication and native settlement. This includes unchanged and sparse saves.
 A successful unchanged save or proven rollback preserves live selections.
-Before reading the definition, the runner joins the selection worker under
-the pair guard. That worker revalidates the live owner and abort control,
+Under the pair guard the runner takes the teams lock and joins one registered
+invocation worker. That worker revalidates the live owner and abort control,
 checks exclusion and marks selection started under the move gate and DB
-lock. A writer that finishes before the mark can supply a new selection.
+lock. It drops both locks for the canonical roster read and checks the owner
+again before returning. This keeps provisional bytes out of the launch even
+if a later rollback restores the same file and pair. A writer that finishes
+before the mark can supply a new selection.
 A later incompatible change revokes the mark even after a change back.
 Preparation, launch commitment and retry recheck eligibility.
 
@@ -53,7 +56,10 @@ through commit or rollback without suspending. Only a settled writer can
 retire its own event under the DB lock. It marks started owners stale on
 committed invalidation and removes its matching entry in that same section.
 The loop joins the original call before signalling, even on failure or
-repeated cancellation. A later writer has a distinct event.
+repeated cancellation. After the first cancellation, the join shields
+against repeated delivery from the enclosing ASGI cancel scope so the
+worker can finish. The caller still receives the interruption after the
+join. A later writer has a distinct event.
 
 Manager updates and executor switches hold the async writer, teams and DB locks
 in that order from before workspace capture through drained reconciliation and

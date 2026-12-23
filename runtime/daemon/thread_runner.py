@@ -1358,6 +1358,13 @@ async def run_invocation(
                     and org_state.db.get_pending_invocation(invocation_token) is not None))
                 raise
             except asyncio.CancelledError as exc:
+                # Shutdown may also interrupt a reply waiting for teams_lock
+                # before the first submission. Preserve the pair-wait decision
+                # if it was already interrupted there.
+                if cancellation is None and not owner._invocation_workers:
+                    shutdown_waiter = (org_state._runner_admission_closed is True
+                        and owner.inv.purpose is ThreadInvocationPurpose.REPLY
+                        and not owner.claimed and not owner.abort_control.token.cancelled)
                 owner.abort_control.signal()
                 owner.abort_control.dispatch()
                 # A genuinely settled turn is not made uncertain by later bookkeeping
@@ -1452,48 +1459,56 @@ async def _run_invocation_owned(
     it is ``None`` the self-launch path uses the same final admission hook
     and retains unknown containment evidence rather than claiming quiescence.
     """
-    from runtime.orchestrator.team_move import DeferredTeamMove
+    from runtime.infrastructure.team_move_store import TeamMoveError
+    from runtime.orchestrator.canonical_roster import canonical_roster
+    from runtime.orchestrator.team_move import DeferredTeamMove, selection_lock
     from runtime.orchestrator.thread_move import bind_thread_preparation
 
-    def select():
-        move_owner.before_fifo()
-        pending = org_state.db.get_pending_invocation(invocation_token)
-        if pending is not None:
-            move_owner.begin_selection()
-        return pending
+    def select() -> tuple | None:
+        deadline = time.monotonic() + 5
+        gate = move_owner.admission.move.gate
+        with selection_lock(gate, deadline), selection_lock(org_state.db._lock, deadline):
+            move_owner.before_fifo()
+            pending = org_state.db.get_pending_invocation(invocation_token)
+            if pending is None:
+                return None
+        move_owner.begin_selection(deadline)
+        try:
+            from runtime.orchestrator._paths import OrgPaths
+            paths = OrgPaths(root=org_state.root)
+        except Exception:
+            paths = None
+        from runtime.orchestrator.agent_def import AgentParseError
+        terminated = False
+        invalid_selection = None
+        try:
+            from runtime.orchestrator.prompt_loader import is_terminated, load_agent
+            agent_def = None
+            if paths is not None:
+                with canonical_roster(paths.root, deadline=deadline):
+                    agent_def = load_agent(paths, pending.agent_name)
+                    terminated = agent_def is None and is_terminated(paths, pending.agent_name)
+        except TeamMoveError as exc:
+            raise DeferredTeamMove(exc.code) from exc
+        except AgentParseError:
+            invalid_selection = "invalid_agent_definition"
+            agent_def = None
+        except Exception:
+            agent_def = None
+        with selection_lock(gate, deadline), selection_lock(org_state.db._lock, deadline):
+            move_owner.before_fifo()
+        return pending, paths, agent_def, terminated, invalid_selection
 
-    # Retain the original owner and pair guard through the pre-read checks
-    # and atomic selection mark, including cancellation during acquisition.
-    inv = await _await_invocation_worker(org_state, move_owner, select, native=False)
-    if inv is None:
+    # The mark and actual byte capture share the writer's async gate.
+    # No move gate or DB lock spans the roster read, or the worker join.
+    async with org_state.teams_lock:
+        snapshot = await _await_invocation_worker(org_state, move_owner, select)
+    if snapshot is None:
         logger.info("run_invocation: token %s already non-pending", invocation_token[:8])
         return
     if move_owner.abort_control.token.cancelled:
         raise DeferredTeamMove("thread_invocation_aborted")
-    # Resolve the exact executor/model tuple before either started-at writer.
-    # The queued->running REPLY claim stamps lifecycle start atomically, so it
-    # must receive the same tuple later passed to executor.run. Missing or
-    # terminated agents still follow the existing claimed-then-settled path,
-    # but record no guessed executor/model because no provider is launched.
-    try:
-        from runtime.orchestrator._paths import OrgPaths
-        paths = OrgPaths(root=org_state.root)
-    except Exception:
-        paths = None
-    from runtime.orchestrator.agent_def import AgentParseError
-    terminated = False
-    invalid_selection = None
-    try:
-        from runtime.orchestrator.prompt_loader import is_terminated, load_agent
-        agent_def = load_agent(paths, inv.agent_name) if paths else None
-        terminated = bool(
-            agent_def is None and paths and is_terminated(paths, inv.agent_name)
-        )
-    except AgentParseError:
-        invalid_selection = "invalid_agent_definition"
-        agent_def = None
-    except Exception:
-        agent_def = None
+    inv, paths, agent_def, terminated, invalid_selection = snapshot
     executor_name: str | None = None
     model_name: str | None = None
     reasoning_effort: str | None = None

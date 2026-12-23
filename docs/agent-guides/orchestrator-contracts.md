@@ -2387,6 +2387,16 @@ exclusively from ``AgentDef`` (the ``.md`` frontmatter). The workspace
 ``agent.yaml`` is no longer read or written by any org-agent path. See
 `docs/agent-guides/runtime-and-configuration.md#agent-configuration-single-source-of-truth-thr-095`.
 
+Task selection and the three settings writers exclude each other per agent
+from before physical publication through compensation and matching retirement.
+Waiters share a five-second acquisition budget capped by any earlier recovery
+deadline. The condition mutex protects only membership. The canonical read
+runs outside the move and DB locks. Task preparation rechecks its original
+reservation and uses the same definition for team and executor. An installed
+unresolved writer still fences reads. Replies, wakes, dreams and schedules
+capture under the teams lock in a joined worker. No selection lock spans
+throttling or a child process.
+
 The same agent snapshot supplies optional `model_provider` after model and effort
 composition. Validate before any fallback. Keep executor identity, throttle keys
 and audit fields. See [assignment compatibility](contracts/reusable-workflows.md#model-provider-in-assignment-history)

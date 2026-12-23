@@ -7,8 +7,9 @@ import os
 import sqlite3
 import time
 import uuid
+from contextlib import contextmanager
 from contextvars import ContextVar
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -428,6 +429,23 @@ class Orchestrator:
 
     def _build_session_id(self) -> str:
         return f"sess-{uuid.uuid4().hex}"
+
+    @contextmanager
+    def _task_selection(self, agent_name: str, deadline: float) -> Iterator[None]:
+        """Serialize one worker snapshot with publication, including clean undo."""
+        from runtime.infrastructure.team_move_store import TeamMoveError
+        from runtime.orchestrator.canonical_roster import canonical_roster
+        from runtime.orchestrator.team_move import DeferredTeamMove, selection_lock
+
+        with self._team_moves.selection_window(agent_name, deadline):
+            with selection_lock(self._db._lock, deadline):
+                if agent_name in self._team_moves.threads.selection_changes:
+                    raise DeferredTeamMove("task_selection_unsettled")
+            try:
+                with canonical_roster(self._paths.root, deadline=deadline):
+                    yield
+            except TeamMoveError as exc:
+                raise DeferredTeamMove(exc.code) from exc
 
     def _resolve_agent_def(self, agent_name: str) -> AgentDef:
         """Load one canonical definition, refusing absent or terminated agents.
@@ -929,19 +947,37 @@ class Orchestrator:
         before the subprocess starts so the daemon can register the active session.
         """
         from runtime.orchestrator.task_pause import current_invocation
-        from runtime.orchestrator.team_move import DeferredTeamMove
+        from runtime.orchestrator.team_move import DeferredTeamMove, selection_lock
         invocation = current_invocation()
-        with self._db._lock:
-            if invocation is not None and (invocation.task.id != task_id or invocation.agent != agent
-                  or invocation.move_reservation is None
-                  or invocation.move_reservation.session_id != invocation.session_id):
-                raise DeferredTeamMove("team_move_task_identity_unavailable")
-        if invocation is not None:
-            invocation.move_reservation.before_fifo()
-        task = self._db.get_task(task_id)
+        deadline = time.monotonic() + 5
+        if recovery_deadline_monotonic is not None:
+            deadline = min(deadline, recovery_deadline_monotonic)
         agent_name = agent
         workspace = self._paths.workspaces_dir / agent_name
-        selection_def = self._resolve_agent_def(agent_name)
+        move = self._team_moves
+        try:
+            with selection_lock(move.gate, deadline), selection_lock(self._db._lock, deadline):
+                reservation = invocation.move_reservation if invocation is not None else None
+                if invocation is not None:
+                    if (invocation.task.id != task_id or invocation.agent != agent
+                            or reservation is None or reservation.session_id != invocation.session_id):
+                        raise DeferredTeamMove("team_move_task_identity_unavailable")
+                    reservation.before_fifo()
+                task = self._db.get_task(task_id)
+            with self._task_selection(agent_name, deadline):
+                selection_def = self._resolve_agent_def(agent_name)
+            if invocation is not None:
+                with selection_lock(move.gate, deadline), selection_lock(self._db._lock, deadline):
+                    if (invocation.move_reservation is not reservation or invocation.task.id != task_id
+                            or invocation.agent != agent or invocation.session_id != reservation.session_id):
+                        raise DeferredTeamMove("team_move_task_identity_unavailable")
+                    reservation.before_fifo()
+        except DeferredTeamMove as exc:
+            if invocation is not None:
+                raise
+            # No Pause owner can adopt a deferral. In particular a spent
+            # recovery claim must reach the existing failure/result arbiter.
+            raise AgentUnavailableError(exc.code) from exc
         provider = selection_def.executor
         model_name = selection_def.model
         reasoning_effort = selection_def.reasoning_effort
@@ -976,12 +1012,7 @@ class Orchestrator:
 
         # Resolve agent team + managed-skill paths before the unified
         # materialization call.
-        try:
-            from runtime.orchestrator.prompt_loader import load_agent
-            agent_def = load_agent(self._paths, agent_name)
-            team = agent_def.team if agent_def else "engineering"
-        except Exception:
-            team = "engineering"
+        team = selection_def.team
         skills_root = self._settings.project_root / "runtime" / "skills"
         org_root = self._paths.root
         # A recovery has a new daemon invocation identity.  The provider's

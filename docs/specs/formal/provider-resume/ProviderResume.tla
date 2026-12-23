@@ -6,13 +6,13 @@ VARIABLES due, lost, posted, index, snapshot, clean
 core == <<generation, writer, selected, stale, pair, attempts, bad>>
 reply == <<due, lost>>
 memory == <<posted, index, snapshot>>
-VARIABLES phase, reader, batch
+VARIABLES phase, reader, batch, captured
 VARIABLES audit, calls, interrupted
-vars == <<core, reply, memory, clean, phase, reader, batch, audit, calls, interrupted>>
+vars == <<core, reply, memory, clean, phase, reader, batch, captured, audit, calls, interrupted>>
 
 \* generation is a history variable, not stored by the implementation.
 \* Two edits cover A -> B -> A. 3 denotes no owner or no saved pair.
-Init == /\ reader = "none" /\ batch = "none"
+Init == /\ captured = 3 /\ reader = "none" /\ batch = "none"
         /\ phase = "free"
         /\ audit = "none" /\ calls = 0 /\ interrupted = FALSE
         /\ clean = FALSE
@@ -83,9 +83,13 @@ Settle == /\ writer = "settling" /\ writer' = "idle"
           /\ UNCHANGED <<generation, selected, pair, stale, attempts, bad>>
 ColdHold == /\ writer = "uncertain" /\ writer' = "held"
             /\ UNCHANGED <<generation, selected, pair, stale, attempts, bad>>
-Cancel == /\ writer = "pending" /\ writer' = "cancelled"
+\* A successful replacement is visible on disk before SQL. Generation
+\* advances only on reset. A clean rollback restores its original parity.
+Replace == /\ writer = "pending" /\ writer' = "provisional"
+           /\ UNCHANGED <<generation, selected, pair, stale, attempts, bad>>
+Cancel == /\ writer = "provisional" /\ writer' = "cancelled"
           /\ UNCHANGED <<generation, selected, pair, stale, attempts, bad>>
-Draining == writer \in {"pending", "cancelled"}
+Draining == writer \in {"provisional", "cancelled"}
 Rollback == /\ (Draining \/ writer = "publishing") /\ writer' = "restoring"
             /\ UNCHANGED <<generation, selected, pair, stale, attempts, bad>>
 Failure == /\ writer = "restoring" /\ writer' \in {"settling","uncertain"}
@@ -98,7 +102,7 @@ Finish == /\ writer = "committed" /\ writer' = "idle"
           /\ UNCHANGED <<generation, selected, pair, attempts, bad>>
 Allowed == selected # 3 /\ writer = "idle" /\ (~Guard \/ ~stale)
 Launch == /\ phase = "free" /\ ~due /\ Allowed /\ attempts < 2 /\ attempts' = attempts + 1
-          /\ bad' = (bad \/ selected # generation)
+          /\ bad' = (bad \/ selected # generation \/ captured # generation % 2)
           /\ UNCHANGED <<generation, writer, selected, pair, stale>>
 Complete == /\ phase = "worker" /\ due /\ Allowed /\ attempts > 0 /\ pair' \in {selected,3}
             /\ bad' = (bad \/ selected # generation)
@@ -141,7 +145,7 @@ WriterStep == Bootstrap \/ Compensate \/ Restored \/ FailedRestore
               \/ SameLease \/ Denied \/ PublishOriginal \/ CleanExit \/ ExitFailure
               \/ SameWrite \/ Published \/ FailedPublication \/ Settle \/ ColdHold
               \/ Enter \/ Lease \/ Refused \/ Residue \/ SettleEntry \/ Hold \/ SameSelection
-              \/ Cancel \/ Rollback \/ Failure \/ Reset \/ Finish
+              \/ Replace \/ Cancel \/ Rollback \/ Failure \/ Reset \/ Finish
 WithIndex == /\ WriterStep /\ UNCHANGED <<posted, reply>>
              /\ snapshot' = CASE writer' = "workspace" -> index
                               [] writer' \in {"idle","uncertain"} -> 2
@@ -150,13 +154,15 @@ WithIndex == /\ WriterStep /\ UNCHANGED <<posted, reply>>
                             /\ writer' = "settling" THEN snapshot ELSE index
 
 \* A contended call needs an unrelated loop turn before storage is released.
-\* Reader and writer can arrive in either order. Read linearizes at marking.
+\* Reader and writer can arrive in either order. The gate spans marking and byte capture.
 StartRead == /\ selected = 3 /\ reader = "none" /\ reader' = "select"
              /\ UNCHANGED <<core, reply, memory, phase>>
 ReadTick == /\ reader = "select" /\ Escape # "select" /\ reader' = "mark"
             /\ UNCHANGED <<core, reply, memory, phase>>
-Mark == /\ reader = "mark" /\ Read /\ reader' = "returned"
+Mark == /\ reader = "mark" /\ batch = "none" /\ Read /\ reader' = "capture"
         /\ UNCHANGED <<reply, memory, phase>>
+Capture == /\ reader = "capture" /\ reader' = "returned"
+           /\ UNCHANGED <<core, reply, memory, phase>>
 CancelRead == /\ reader \in {"select","mark"} /\ reader' = "cancelled"
               /\ UNCHANGED <<core, reply, memory, phase>>
 JoinRead == /\ reader \in {"returned","cancelled"} /\ reader' = "none"
@@ -165,10 +171,11 @@ JoinRead == /\ reader \in {"returned","cancelled"} /\ reader' = "none"
 \* A single original writer owns all physical steps. The transaction
 \* and retirement each include their own acquisition and atomic effect.
 Site == CASE writer = "idle" -> "acquire"
-          [] writer \in {"pending","cancelled","entered"} -> "sql"
+          [] writer \in {"provisional","cancelled","entered"} -> "sql"
           [] writer \in {"committed","original","settling"} -> "retire"
           [] OTHER -> "none"
-Submit == /\ batch = "none" /\ Site # "none" /\ batch' = Site
+ReaderOwns == reader \in {"capture","returned"} /\ Escape # "bytes"
+Submit == /\ ~ReaderOwns /\ batch = "none" /\ Site # "none" /\ batch' = Site
           /\ UNCHANGED <<core, reply, memory, phase>>
 Tick == /\ batch \in {"acquire","sql","retire"} /\ Escape # batch
         /\ batch' = "ready" /\ UNCHANGED <<core, reply, memory, phase>>
@@ -200,7 +207,7 @@ EarlyWake == /\ Escape = "wake" /\ batch = "retire" /\ phase = "waiting"
              /\ UNCHANGED <<core, reply, memory>>
 WriterAction == Submit \/ Tick \/ Advance \/ JoinWriter \/ Signal \/ EarlyWake
                 \/ Attempt \/ Inserted \/ Rejected \/ OriginalReturn \/ Skip \/ Duplicate \/ Premature
-ReadAction == StartRead \/ ReadTick \/ Mark \/ CancelRead \/ JoinRead
+ReadAction == StartRead \/ ReadTick \/ Mark \/ Capture \/ CancelRead \/ JoinRead
 ReplyAction == Returned \/ Retire \/ Abort \/ Wait \/ Retry \/ Replacement
                \/ BlockLoop \/ Refuse \/ Join
                \/ (Launch /\ UNCHANGED <<reply, memory, phase>>)
@@ -211,7 +218,11 @@ Step == \/ (WriterAction /\ UNCHANGED reader)
         \/ (reader = "none" /\ ReplyAction /\ UNCHANGED <<reader, batch>>)
 \* SameWrite represents the unchanged manager case. Only its successful
 \* publication creates a candidate. ExitFailure discharges it without audit.
-Track == /\ audit' = CASE Published -> "published"
+Visible == IF Draining THEN (generation + 1) % 2 ELSE generation % 2
+Track == /\ captured' = CASE Capture -> Visible
+                           [] selected' = 3 -> 3
+                           [] OTHER -> captured
+         /\ audit' = CASE Published -> "published"
                         [] audit = "published" /\ Settle -> "due"
                         [] ExitFailure \/ Signal -> "none"
                         [] Inserted -> "saved"
@@ -224,7 +235,7 @@ Track == /\ audit' = CASE Published -> "published"
 Interrupt == /\ ~interrupted /\ batch \notin {"joined","cancelledJoin"}
              /\ writer # "idle" \/ batch # "none"
              /\ interrupted' = TRUE
-             /\ UNCHANGED <<core, reply, memory, clean, phase, reader, batch, audit, calls>>
+             /\ UNCHANGED <<core, reply, memory, clean, phase, reader, batch, captured, audit, calls>>
 Next == Interrupt \/ (Step /\ Track /\ clean' = (CleanExit \/ Settle))
 AuditOrder == /\ calls <= 1
               /\ audit \in {"none","published"} => calls = 0
@@ -235,15 +246,16 @@ Spec == Init /\ [][Next]_vars
 CleanRelease == clean => writer = "idle"
 CompletionKept == ~lost
 WinnerKept == index = posted
-\* With no new work, every in-flight writer can drain in at most 7 steps.
+\* With no new work, every in-flight writer can drain in at most 8 steps.
 Rank == CASE writer \in {"idle","held"} -> 0
           [] writer = "uncertain" -> 1
           [] writer \in {"original","settling","committed","unresolved"} -> 2
           [] writer \in {"refusal","restoring","undo"} -> 3
           [] writer \in {"publishing","cancelled"} -> 4
-          [] writer \in {"entered","pending"} -> 5
-          [] writer \in {"same","leasing"} -> 6
-          [] writer = "workspace" -> 7
+          [] writer \in {"entered","provisional"} -> 5
+          [] writer \in {"same","pending"} -> 6
+          [] writer = "leasing" -> 7
+          [] writer = "workspace" -> 8
 LoopFree == /\ phase # "blocked"
             /\ reader = "select" => ENABLED ReadTick
             /\ batch \in {"acquire","sql","retire"} => ENABLED Tick
@@ -251,7 +263,7 @@ Joined == batch # "early"
 Custody == /\ phase # "free" => selected # 3
            /\ due = (phase \in {"worker","waiting","awake"})
            /\ reader # "none" => phase = "free"
-Drainable == /\ batch = "none" /\ Site # "none" => ENABLED Submit
+Drainable == /\ ~ReaderOwns /\ batch = "none" /\ Site # "none" => ENABLED Submit
              /\ batch = "ready" /\ writer = "idle" => ENABLED Advance
              /\ batch \in {"none","ready"} /\ writer \notin {"idle","held"}
                 /\ (Site = "none" \/ batch = "ready") => ENABLED (Advance /\ Rank' < Rank)
@@ -261,6 +273,7 @@ Drainable == /\ batch = "none" /\ Site # "none" => ENABLED Submit
              /\ batch = "returned" => ENABLED JoinWriter
              /\ batch \in {"joined","cancelledJoin"} => ENABLED Signal
              /\ reader = "mark" => ENABLED (Mark \/ CancelRead)
+             /\ reader = "capture" => ENABLED Capture
              /\ reader \in {"returned","cancelled"} => ENABLED JoinRead
              /\ phase = "waiting" => writer \notin {"idle","held","uncertain"}
                                       \/ batch \in {"owed","inserting","saved","failed","returned","joined","cancelledJoin"}

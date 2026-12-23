@@ -13,6 +13,8 @@ that transitions the row.
 """
 from __future__ import annotations
 
+from runtime.daemon.selection import select_producer
+
 from runtime.orchestrator.team_move import DeferredTeamMove
 from runtime.orchestrator.producer_move import ProducerAdapterCheck, producer_preparation_effects
 
@@ -158,7 +160,10 @@ async def _run_wake(
     from runtime.orchestrator.agent_def import AgentParseError
     refusal = None
     try:
-        agent_def = load_agent(paths, record.agent_name)
+        async with org_state.teams_lock:
+            agent_def = await select_producer(
+                org_state, _move_owner, record.agent_name, lambda: load_agent(paths, record.agent_name),
+            )
     except AgentParseError:
         agent_def = None
         refusal = "invalid_agent_definition"

@@ -24,7 +24,7 @@ from runtime.infrastructure.thread_admission import (
 )
 from runtime.infrastructure.team_move_store import MoveRequest, _decode
 from runtime.models import ThreadInvocationPurpose, ThreadInvocationStatus
-from runtime.orchestrator.team_move import DeferredTeamMove, PermanentAgentIdentity
+from runtime.orchestrator.team_move import DeferredTeamMove, PermanentAgentIdentity, selection_lock
 
 logger = logging.getLogger(__name__)
 
@@ -329,10 +329,10 @@ class ThreadPreparation:
                 raise DeferredTeamMove("team_move_thread_retry_budget")
             self.admission.write(self, ordinal=ordinal)
 
-    def begin_selection(self) -> None:
+    def begin_selection(self, deadline: float) -> None:
         # Reservation precedes the per-pair guard. A waiter that has not read
         # its definition yet can safely observe the new provider after an edit.
-        with self.admission.move.gate, self.admission.db._lock:
+        with selection_lock(self.admission.move.gate, deadline), selection_lock(self.admission.db._lock, deadline):
             self.admission.revalidate_uncommitted(self)
             self._check_selection()
             self.selection_started = True
