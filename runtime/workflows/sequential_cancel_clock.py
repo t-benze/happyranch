@@ -416,7 +416,8 @@ def _observations(conn: sqlite3.Connection, run: dict, visit: dict, event: str, 
             from runtime.workflows.sequential_cancel_prepared import retirement_proof
             confirmed = result['confirmed']
             digest = retirement_proof(conn, run, visit, link, budget, before=confirmed['receipt'])
-            _require(digest is not None and confirmed['proof'] == digest, _CONFLICT)
+            _require(digest is not None and confirmed['proof'] == digest
+                     and _drain_row(conn, visit, budget) is None, _CONFLICT)
             return result
         from runtime.workflows.sequential_business_hold import generic_closed_visit
         from runtime.workflows.sequential_jobs import drained_jobs
@@ -708,7 +709,11 @@ def validate_expiry(conn: sqlite3.Connection, run: dict, visit: dict, event: dic
         _require(visit['session_id'] is not None and 'stop' in _link(fence, bracket, budget), _CONFLICT)
     chain = history(conn, visit, run['last_event_id'], budget)
     saved = _drain_row(conn, visit, budget)
-    if saved is not None:
+    if saved is not None and visit['session_id'] is None:
+        from runtime.workflows.sequential_cancel_prepared import drain_record
+        _require(chain is None and saved[1] == drain_record(conn, run, visit, _link(fence, bracket, budget),
+                                                          budget, value['receipt'], before=saved[0]), _CONFLICT)
+    elif saved is not None:
         from runtime.workflows.sequential_business_hold import generic_closed_visit
         from runtime.workflows.sequential_jobs import drained_jobs
         # Replay verifies immutable originals, never live process registration.
@@ -760,29 +765,35 @@ def _drain_record(conn: sqlite3.Connection, run: dict, visit: dict, proof: str, 
 
 
 @contextmanager
-def cleanup_writer(org: Any, run_id: str) -> Iterator[tuple[sqlite3.Connection, dict, dict, _ReadBudget]]:
-    """Authenticate the failed visit before observation or active cleanup."""
+def cleanup_writer(org: Any, run_id: str, *,
+                   passive: bool = False) -> Iterator[tuple[sqlite3.Connection, dict, dict, _ReadBudget]]:
+    """Active cleanup remains restricted to failed runs."""
     from runtime.workflows.sequential_engine import _engine_rows
     from runtime.workflows.sequential_run_validation import validate_selected_run_uncommitted
     with org.workflow_sequential_dispatch._writer() as conn:
         budget = validate_selected_run_uncommitted(conn, org_slug=org.slug, run_id=run_id, scope='cancel')
         with _sql_budget(conn, budget):
             runs = _engine_rows(conn, 'workflow_seq_runs', budget,
-                "id=? AND org_slug=? AND engine_version=2 AND state='finished' AND terminal_outcome='failed' "
+                "id=? AND org_slug=? AND engine_version=2 AND state='finished' "
+                "AND (terminal_outcome='failed' OR (? AND terminal_outcome='cancelled')) "
                 "AND EXISTS (SELECT 1 FROM workflow_seq_events e WHERE e.id=workflow_seq_runs.last_event_id "
-                "AND e.kind='cancellation_finished')", (run_id, org.slug))
+                "AND e.kind='cancellation_finished')", (run_id, org.slug, passive))
             _require(len(runs) == 1, _CONFLICT)
             run = runs[0]
             # Selected replay authenticated the final event, original visit,
-            # fence and expiry in this same writer snapshot.
+            # fence and business outcome in this same writer snapshot.
             visits = _engine_rows(conn, 'workflow_seq_visits', budget,
                 "run_id=? AND ordinal=? AND state='cancelled' AND selected=0", (run_id, run['visit_count']))
-            _require(len(visits) == 1, _CONFLICT)
+            _require(len(visits) == 1 and (run['terminal_outcome'] == 'failed'
+                     or visits[0]['session_id'] is None), _CONFLICT)
             yield conn, run, visits[0], budget
 
 
 def observe_drain(org: Any, run_id: str) -> None:
     """Witness committed originals only. No grant, signal or business transition."""
+    from runtime.workflows.sequential_cancel_close import ACTION
+    from runtime.workflows.sequential_cancel_prepared import _RETIRED, drain_record
+    from runtime.workflows.sequential_engine import _identity
     from runtime.workflows.sequential_jobs import CLOSED
     # Skip completed observations and missing originals before taking
     # the writer, including while Stop is stuck without an outer. This lookup
@@ -791,19 +802,39 @@ def observe_drain(org: Any, run_id: str) -> None:
         lookup = _ReadBudget()
         with _sql_budget(reader, lookup), closing(reader.execute(
                 "SELECT 1 FROM workflow_seq_runs r JOIN workflow_seq_visits v "
-                "ON v.run_id=r.id AND v.ordinal=r.visit_count WHERE r.id=? AND v.session_id IS NOT NULL "
+                "ON v.run_id=r.id AND v.ordinal=r.visit_count WHERE r.id=? "
                 "AND NOT EXISTS (SELECT 1 FROM main.audit_log INDEXED BY idx_audit_log_task_id "
                 "WHERE task_id=v.task_id AND action=?) "
-                "AND (EXISTS (SELECT 1 FROM workflow_seq_evidence e "
+                "AND ((v.session_id IS NULL AND EXISTS (SELECT 1 FROM main.audit_log INDEXED BY idx_audit_log_task_id "
+                "WHERE task_id=v.task_id AND action=?) AND EXISTS (SELECT 1 FROM main.audit_log "
+                "INDEXED BY idx_audit_log_task_id WHERE task_id=v.task_id AND action IN (?,?))) "
+                "OR (v.session_id IS NOT NULL AND r.terminal_outcome='failed' AND (EXISTS (SELECT 1 FROM workflow_seq_evidence e "
                 "WHERE e.run_id=r.id AND e.visit_id=v.id AND e.kind='outer') "
                 "OR EXISTS (SELECT 1 FROM main.audit_log INDEXED BY idx_audit_log_task_id "
-                "WHERE task_id=v.task_id AND action=?)) LIMIT 1", (run_id, _DRAINED, CLOSED))) as rows:
+                "WHERE task_id=v.task_id AND action=?)))) LIMIT 1",
+                (run_id, _DRAINED, _RETIRED, ACTION, _EXPIRY, CLOSED))) as rows:
             lookup.reserve(512)
             lookup.candidate()
             if rows.fetchone() is None:
                 return
-    with cleanup_writer(org, run_id) as (conn, run, visit, budget):
+    with cleanup_writer(org, run_id, passive=True) as (conn, run, visit, budget):
         if _drain_row(conn, visit, budget) is not None:
+            return
+        if visit['session_id'] is None:
+            key = _identity('event', run_id, str(run['event_count'] - 1))
+            fence, bracket = _fence(conn, run, visit, key, budget)
+            _require(bool(bracket) and 'confirmed' not in bracket, _CONFLICT)
+            # Selected replay already authenticated the unique business receipt.
+            action = ACTION if run['terminal_outcome'] == 'cancelled' else _EXPIRY
+            with closing(conn.execute("SELECT id FROM main.audit_log INDEXED BY idx_audit_log_task_id "
+                    "WHERE task_id=? AND action=? LIMIT 2", (visit['task_id'], action))) as rows:
+                budget.reserve(1024)
+                budget.candidate()
+                terminal = rows.fetchone()
+                _require(terminal is not None and rows.fetchone() is None, _CONFLICT)
+            raw = drain_record(conn, run, visit, _link(fence, bracket, budget), budget, terminal[0])
+            if raw is not None:
+                _insert(conn, visit, _DRAINED, raw)
             return
         proof = _complete(conn, org.db, run, visit, budget)
         if proof is not None:
@@ -823,21 +854,33 @@ def require_workspace(conn: sqlite3.Connection, org_slug: str, principal: str, b
     # Cross-check the other direction too. A pre-clock fence or a failed
     # cancellation stripped of its audit rows must still exclude this owner.
     # Use the workspace's covering task index and the unique visit task key.
+    tasks = {}
     with _sql_budget(conn, budget), closing(conn.execute(
-            "SELECT 1 FROM main.tasks t INDEXED BY idx_cleanup_tasks_agent_created_id "
+            "SELECT CASE WHEN typeof(t.id)='text' AND length(CAST(t.id AS BLOB)) BETWEEN 1 AND 128 "
+            "THEN t.id END, r.terminal_outcome='cancelled' AND v.selected=0 "
+            "FROM main.tasks t INDEXED BY idx_cleanup_tasks_agent_created_id "
             "CROSS JOIN main.workflow_seq_visits v ON v.task_id=t.id "
             "CROSS JOIN main.workflow_seq_runs r ON r.id=v.run_id "
             "WHERE t.assigned_agent=? AND v.engine_version=2 AND ((v.selected=1 AND r.progress='cancelling') "
             "OR (v.state='cancelled' AND r.terminal_outcome='failed' AND NOT EXISTS "
             "(SELECT 1 FROM main.audit_log INDEXED BY idx_audit_log_task_id "
-            "WHERE task_id=t.id AND action=?))) LIMIT 1", (principal, _DRAINED))) as active:
-        budget.reserve(1024)
-        budget.candidate()
-        if active.fetchone() is not None:
-            raise SequentialRefusal('cancellation_cleanup_pending')
+            "WHERE task_id=t.id AND action=?)) "
+            "OR (v.state='cancelled' AND v.session_id IS NULL AND r.terminal_outcome='cancelled' "
+            "AND EXISTS (SELECT 1 FROM main.workflow_seq_events e WHERE e.id=r.last_event_id "
+            "AND e.kind='cancellation_finished' AND e.operation_key=('cancel-finished-'||(r.cas-1))) "
+            "AND NOT EXISTS (SELECT 1 FROM main.audit_log INDEXED BY idx_audit_log_task_id "
+            "WHERE task_id=t.id AND action=?)))", (principal, _DRAINED, _INTENT))) as active:
+        for task_id, cancelled in active:
+            budget.reserve(1024)
+            budget.candidate()
+            if not cancelled:
+                raise SequentialRefusal('cancellation_cleanup_pending')
+            # Replay deferred unbound finishes even when all audit hints
+            # disappeared. Historical pre-clock events retain their rules.
+            _require(task_id is not None, _CONFLICT)
+            tasks[task_id] = None
     # Look up cancellation actions, not the entire population of finished
     # runs. The human close has a different actor, so also check the owner.
-    tasks = {}
     with _sql_budget(conn, budget), closing(conn.execute(
             "SELECT CASE WHEN typeof(a.task_id)='text' AND length(CAST(a.task_id AS BLOB)) "
             "BETWEEN 1 AND 128 THEN a.task_id END FROM main.audit_log a INDEXED BY idx_audit_log_action "
@@ -913,9 +956,13 @@ def _retained(conn: sqlite3.Connection, org_slug: str, task_id: str, probe: _Rea
             records = _receipts(conn, task_id, budget)
             if unbound:
                 from runtime.workflows.sequential_cancel_close import ACTION
-                with closing(conn.execute("SELECT 1 FROM main.audit_log INDEXED BY idx_audit_log_task_id "
-                        "WHERE task_id=? AND action=? LIMIT 1", (task_id, ACTION))) as rows:
+                with closing(conn.execute("SELECT EXISTS(SELECT 1 FROM main.audit_log INDEXED BY idx_audit_log_task_id "
+                        "WHERE task_id=? AND action=?), EXISTS(SELECT 1 FROM main.audit_log INDEXED BY idx_audit_log_task_id "
+                        "WHERE task_id=? AND action=?)", (task_id, ACTION, task_id, _DRAINED))) as rows:
                     budget.candidate()
-                    if rows.fetchone() is not None or _INTENT in records:
-                        return True
+                    human, drained = rows.fetchone()
+                if human:
+                    return _INTENT not in records or not drained
+                if _INTENT in records:
+                    return _CONFIRMED not in records
             return _TAKEN in records and _RETURNED not in records

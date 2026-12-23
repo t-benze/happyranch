@@ -356,6 +356,12 @@ def validate_human_close(conn: sqlite3.Connection, run: dict, visit: dict, event
             and audit > max(clock['intent'], bracket.get('elapsed', {}).get('receipt', 0))
             and _bytes(link) == _human_link(conn, run, visit, task, root, command, payload,
                 generation, authority, fence, bracket, budget), conflict)
+        from runtime.workflows.sequential_cancel_clock import _drain_row
+        from runtime.workflows.sequential_cancel_prepared import drain_record
+        saved = _drain_row(conn, visit, budget)
+        if saved is not None:
+            _require(saved[1] == drain_record(conn, run, visit, clock, budget, audit, before=saved[0]),
+                     'cancellation_clock_conflict')
     except CancelCloseError as exc:
         raise HistoryRefusal(conflict) from exc
 

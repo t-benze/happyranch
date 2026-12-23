@@ -53,6 +53,29 @@ def validate_close(conn: sqlite3.Connection, visit: dict, link: dict, intent: by
 
 def retirement_proof(conn: sqlite3.Connection, run: dict, visit: dict, link: dict, budget: _ReadBudget,
                      *, before: int = 2**63) -> str | None:
+    tail = _retirement(conn, run, visit, link, budget, before)
+    return tail[0] if tail else None
+
+
+def drain_record(conn: sqlite3.Connection, run: dict, visit: dict, link: dict, budget: _ReadBudget,
+                 terminal: int, *, before: int = 2**63) -> str | None:
+    """Passive observation after business close. Never a claim or a new outcome."""
+    _require(visit['state'] == 'cancelled' and visit['selected'] == 0 and run['state'] == 'finished'
+             and visit['ordinal'] == run['visit_count'] and link['intent'] < terminal < before, _CONFLICT)
+    tail = _retirement(conn, run, visit, link, budget, before)
+    if tail is None:
+        return None
+    proof, previous, payload = tail
+    budget.reserve(8192)
+    raw = _bytes(dict(version=1, run=run['id'], visit=visit['id'], event=run['last_event_id'],
+                      intent=link['intent'], terminal=terminal, proof=proof,
+                      retired=dict(receipt=previous, digest=hashlib.sha256(payload.encode()).hexdigest())))
+    _require(len(raw) <= 1024, _CONFLICT)
+    return raw.decode()
+
+
+def _retirement(conn: sqlite3.Connection, run: dict, visit: dict, link: dict, budget: _ReadBudget,
+                before: int) -> tuple[str, int, str] | None:
     """Read the tail of the chain validated by validate_clock in this same snapshot."""
     from runtime.workflows.sequential_business_hold import generic_closed_visit
     from runtime.workflows.sequential_cancel_close import CancelCloseError, _journal, _no_admission, _root
@@ -82,7 +105,7 @@ def retirement_proof(conn: sqlite3.Connection, run: dict, visit: dict, link: dic
     _require(generation >= custody['generation'], _CONFLICT)
     # Other owners may still update this journal. Bind only the original
     # commitment, native step and exact retirement, never unrelated entries.
-    return _digest([link, task, root, row[0], row[1]])
+    return _digest([link, task, root, row[0], row[1]]), row[0], row[1]
 
 
 def _original(dispatcher: Any, conn: sqlite3.Connection, owner: dict, inv: Any, entry: dict,

@@ -45,7 +45,9 @@ def _page(org: Any, cursor: _Cursor, *, cleanup: bool = False) -> tuple[list[str
             ids = []
             # Finished runs are absent from the partial index. Filter within
             # the physical page, never by an unbounded search for 32 matches.
-            target = ("state='finished' AND terminal_outcome='failed' AND EXISTS ("
+            target = ("state='finished' AND (terminal_outcome='failed' OR (terminal_outcome='cancelled' "
+                      "AND EXISTS (SELECT 1 FROM workflow_seq_visits v WHERE v.run_id=workflow_seq_runs.id "
+                      "AND v.ordinal=workflow_seq_runs.visit_count AND v.session_id IS NULL))) AND EXISTS ("
                       "SELECT 1 FROM workflow_seq_events e WHERE e.id=workflow_seq_runs.last_event_id "
                       "AND e.kind='cancellation_finished')" if cleanup else
                       "state='running' AND progress='cancelling'")

@@ -2397,6 +2397,19 @@ the same retirement cannot establish timely shutdown. Replay requires the
 original retirement to precede the witness. This path records neither a
 human close nor an executor session or completion time.
 
+If expiry or an eligible human close wins first, the cleanup scan still
+visits the original unbound step. After the worker retires, a separate
+writer can record one drain against the terminal receipt, the exact
+retirement and the original fence. It checks the same no-effects proof
+as timely confirmation. The outcome, event, human receipt and manager
+notice stay unchanged. This observation cannot issue Stop or start a retry.
+
+Workspace and worktree checks replay the original evidence before lifting
+the cancellation veto. Timely automatic confirmation suffices. After expiry
+or human close, even physical retirement needs the committed drain. Neither
+path supplies workspace evidence for a never-admitted tree. Independent
+admission and tree protections still apply.
+
 Source loss is observed through existing source settlement, member tails and
 continuation rediscovery. Source failure/cancellation/supersession remains
 terminal, with addressed unconsumed events reported as `initiator_terminal`.

@@ -86,6 +86,16 @@ def restore(conn: sqlite3.Connection, run: dict, visits: list[dict], controls: l
         bracket = validate_clock(conn, run, visit, fence['id'], _event(conn, ref, budget), budget)
         digest = None if bracket is None else hashlib.sha256(_bytes(bracket)).hexdigest()
         _require(digest == state.get('clock'), 'replay_reference_changed')
+        if (current['terminal_outcome'] == 'cancelled' and visit['session_id'] is None
+                and bracket and 'confirmed' not in bracket):
+            from runtime.workflows.sequential_cancel_close import validate_human_close
+            from runtime.workflows.sequential_engine import _engine_rows
+            final = events[-1]
+            rows = _engine_rows(conn, 'workflow_seq_events', budget, 'id=? AND run_id=?', (final['id'], run['id']))
+            _require(len(rows) == 1 and rows[0]['event_digest'] == final['event_digest']
+                     and rows[0]['prior_digest'] == fence['event_digest'], 'replay_reference_changed')
+            body = _decode(_hashed(rows[0]['event_bytes'], final['event_digest']), budget)
+            validate_human_close(conn, run, visit, rows[0], body, bracket, budget)
     else:
         _require('clock' not in state, 'replay_reference_changed')
     return (current, [by_visit[key] for key in state['visits']], events,

@@ -18358,11 +18358,20 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
         assert all(row[2] == 3 and row[3] == 'held' for row in observed), 'refusal cap failed to hold at three'
         assert all(row[4] == [row[5]] for row in observed), 'wake must address only recorded initiator'
 
-    async def dr_cancel_queue_preparation(context, origin, cut):
+    async def dr_cancel_queue_preparation(context, origin, cut, *, late=None):
         import threading
+        import time
+        from runtime.daemon.cancellation_deadlines import _cleanup_turn
         from runtime.daemon.dispatcher import Dispatcher
         from runtime.daemon.routes.tasks import CancelBody, cancel_task
         from runtime.daemon.state import DaemonState
+        from runtime.workflows import sequential_cancel_clock as clocks
+        from runtime.workflows.sequential_cancellation_tail import settle_cancellation
+        from runtime.workflows.sequential_engine import SequentialRefusal
+        from runtime.workflows.sequential_history import _ReadBudget
+        from runtime.workflows.sequential_refusals import HistoryRefusal
+        from runtime.workflows.sequential_run_validation import validate_selected_run_uncommitted
+        from scripts.workflow_cancel_close_cases import PATH
         async with context() as f:
             run = await queued_run(f)
             dr_select(f, run['id'])
@@ -18375,6 +18384,30 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
             moves = f.org.orchestrator._team_moves
             writer = store.writer
             entered, resume = threading.Event(), threading.Event()
+
+            def protection(held):
+                with f.db.coherent_read_view() as reader:
+                    assert clocks.retain_worktree(reader, 'scratch', task_id, time.monotonic()+5) is held, (
+                        origin, cut, late, 'worktree veto', held)
+                    try:
+                        clocks.require_workspace(reader, 'scratch', inv.agent, _ReadBudget())
+                    except SequentialRefusal as exc:
+                        assert held and exc.code == 'cancellation_cleanup_pending', exc.code
+                    else:
+                        assert not held, 'unverified original released workspace'
+
+            def terminal():
+                current = s4row(f, 'workflow_seq_runs', run['id'])
+                final = s4row(f, 'workflow_seq_events', current['last_event_id'])
+                notice, = f.conn.execute('SELECT * FROM workflow_seq_inbox WHERE event_id=?', (final['id'],))
+                human = list(f.conn.execute("SELECT * FROM audit_log WHERE task_id=? AND "
+                    "action='sequential_never_launched_cancel_close'", (task_id,)))
+                assert len(human) == int(late == 'human')
+                return current, final, tuple(notice), [tuple(row) for row in human]
+
+            def drain_rows():
+                return list(f.conn.execute("SELECT * FROM audit_log WHERE task_id=? AND "
+                    "action='sequential_cancel_drained'", (task_id,)))
 
             def barrier():
                 entered.set()
@@ -18406,7 +18439,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                         try:
                             s4finish(f)
                         except HistoryRefusal as exc:
-                            assert exc.code == 'hold_unsettled', exc.code
+                            assert exc.code == ('cancellation_conflict' if late else 'hold_unsettled'), exc.code
                         else:
                             raise AssertionError('journal removal confirmed shutdown before release')
                         assert dr_inventory(f) == snapshot
@@ -18483,7 +18516,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 try:
                     s4finish(f)
                 except HistoryRefusal as exc:
-                    assert exc.code == 'hold_unsettled', exc.code
+                    assert exc.code == ('cancellation_conflict' if late else 'hold_unsettled'), exc.code
                 else:
                     raise AssertionError('release confirmed shutdown before worker retirement')
                 assert dr_inventory(f) == snapshot
@@ -18578,6 +18611,27 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                                 queue='registered' if registered else 'journal', repositories=dict(count=0, digest=digest({})))
                             assert clock.get('custody') == expected, (origin, cut, 'prepared original missing from fence')
                             assert json.loads(audit['payload']).get('custody') == expected, 'intent lost prepared original'
+                            observed, = f.conn.execute("SELECT payload FROM audit_log WHERE task_id=? "
+                                "AND action='sequential_cancel_observed'", (task_id,))
+                            anchor = json.loads(observed[0])['upper']
+                            def at(delta):
+                                return dict(boot=anchor['boot'], elapsed_us=anchor['elapsed_us'] + 60000000 + delta,
+                                    utc_us=anchor['utc_us'] + 60000000 + delta)
+                            if late:
+                                if late == 'human':
+                                    command = dict(operation_key='private-late-close', run_id=run['id'], expected_cas=stopped['cas'])
+                                    with patch.object(clocks, '_sample', return_value=at(-1)):
+                                        response = await f.client.post(PATH, json=command, headers=f.auth)
+                                    assert response.status_code == 200, response.text
+                                else:
+                                    with patch.object(clocks, '_sample', return_value=at(0)):
+                                        settle_cancellation(f.org, run['id'], settlement=False)
+                                saved = terminal()
+                                stopped = saved[0]
+                                assert stopped['state'] == 'finished' and stopped['terminal_outcome'] == (
+                                    'cancelled' if late == 'human' else 'failed')
+                                protection(True)
+                                assert _cleanup_turn(f.org, None) == (None, []) and not drain_rows()
                         else:
                             assert (stopped['state'], stopped['terminal_outcome']) == ('finished', 'cancelled')
                         assert f.db.get_task(task_id).status == 'cancelled'
@@ -18608,7 +18662,14 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                         previous = clock['intent']
                         assert len(releases) == 2 and releases[0] == 'refused', (origin, cut, 'release evidence', releases)
                         assert retirements == [releases[1]], (origin, cut, 'missing retirement after join', retirements)
-                        assert work.task not in f.org._runner_tasks and f.org.slug not in f.queue.pending_slugs()
+                        assert work.task not in f.org._runner_tasks
+                        if late:
+                            # Terminal publication may already have queued the source.
+                            queued = s6queue(f)
+                            assert queued in ([], [f.source.id]), (origin, late, queued)
+                            assert f.queue.pending_slugs() == ({f.org.slug} if queued else set())
+                        else:
+                            assert f.org.slug not in f.queue.pending_slugs()
                         f.queue.assert_native_idle()
                         for stage in ('registered', 'closed', 'released', 'retired'):
                             receipt, = f.conn.execute('SELECT * FROM audit_log WHERE task_id=? AND action=?',
@@ -18625,17 +18686,60 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                         if registered:
                             capture, = inv._sequential_cancel_owners
                             assert capture.observations == {inv.identity: False} and capture.incomplete
-                        from runtime.workflows import sequential_cancel_clock as clocks
-                        from runtime.workflows.sequential_cancellation_tail import settle_cancellation
-                        from runtime.workflows.sequential_refusals import HistoryRefusal
-                        from runtime.workflows.sequential_run_validation import validate_selected_run_uncommitted
-                        observed, = f.conn.execute("SELECT payload FROM audit_log WHERE task_id=? "
-                            "AND action='sequential_cancel_observed'", (task_id,))
-                        anchor = json.loads(observed[0])['upper']
+                        if late:
+                            assert terminal() == saved and not drain_rows()
+                            protection(True)
+                            assert _cleanup_turn(f.org, None) == (None, [])
+                            rows = drain_rows()
+                            assert len(rows) == 1, (origin, late, 'missing prepared drain', len(rows))
+                            drain = rows[0]
+                            assert drain['id'] > previous and drain['agent'] == inv.agent
+                            value = json.loads(drain['payload'])
+                            assert value['intent'] == clock['intent'] and value['event'] == stopped['last_event_id']
+                            assert value['visit'] == f.ids.visit_id and value['run'] == run['id']
+                            assert value['retired'] == dict(receipt=previous,
+                                digest=hashlib.sha256(receipt['payload'].encode()).hexdigest())
+                            terminal_action = ('sequential_never_launched_cancel_close' if late == 'human'
+                                               else 'sequential_cancel_expired')
+                            assert s4row(f, 'audit_log', value['terminal'])['action'] == terminal_action
+                            assert clock['intent'] < value['terminal'] < previous and len(drain['payload'].encode()) <= 1024
+                            assert terminal() == saved
+                            protection(False)
+                            from runtime.workflows.sequential_history import read_sequential_history
+                            read_sequential_history(f.conn, expected_org_slug='scratch')
+                            snapshot = dr_inventory(f)
+                            assert _cleanup_turn(f.org, None) == (None, [])
+                            if late == 'human':
+                                replay = await f.client.post(PATH, json=command, headers=f.auth)
+                                assert replay.status_code == 200 and replay.json() == response.json()
+                            assert dr_inventory(f) == snapshot
+                            for key in (previous, drain['id']):
+                                try:
+                                    f.conn.execute('BEGIN IMMEDIATE')
+                                    f.conn.execute("UPDATE audit_log SET payload='{}' WHERE id=?", (key,))
+                                    validate_selected_run_uncommitted(f.conn, org_slug='scratch', run_id=run['id'], scope='cancel')
+                                except HistoryRefusal as exc:
+                                    assert exc.code in ('cancelled_preparation_conflict', 'cancellation_clock_conflict'), exc.code
+                                else:
+                                    raise AssertionError('damaged drain chain accepted')
+                                finally:
+                                    f.conn.rollback()
+                                assert dr_inventory(f) == snapshot
+                            if late == 'human':
+                                try:
+                                    f.conn.execute('BEGIN IMMEDIATE')
+                                    f.conn.execute("DELETE FROM audit_log WHERE task_id=? AND action LIKE 'sequential%'", (task_id,))
+                                    clocks.require_workspace(f.conn, 'scratch', inv.agent, _ReadBudget())
+                                except HistoryRefusal as exc:
+                                    assert exc.code == 'cancellation_clock_conflict', exc.code
+                                else:
+                                    raise AssertionError('missing audit hints released prepared workspace')
+                                finally:
+                                    f.conn.rollback()
+                                assert dr_inventory(f) == snapshot
+                            print('PASS A4 late drain', context.__name__, origin, late, flush=True)
+                            return
                         offset = {'journal': -1, 'registered': 0, 'dispatch': 1, 'admission': -1}[cut]
-                        def at(delta):
-                            return dict(boot=anchor['boot'], elapsed_us=anchor['elapsed_us'] + 60000000 + delta,
-                                utc_us=anchor['utc_us'] + 60000000 + delta)
                         with patch.object(clocks, '_sample', return_value=at(offset)):
                             clocks.observe_confirmation(f.dispatcher, run['id'])
                         witnesses = list(f.conn.execute("SELECT id,payload FROM audit_log WHERE task_id=? "
@@ -18685,6 +18789,12 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                             finally:
                                 f.conn.rollback()
                             assert dr_inventory(f) == snapshot
+                        protection(offset >= 0)
+                        if offset >= 0:
+                            assert _cleanup_turn(f.org, None) == (None, []) and len(drain_rows()) == 1
+                            protection(False)
+                        else:
+                            assert not drain_rows()
                         print('PASS A4 prepared fence', context.__name__, origin, cut, outcome, flush=True)
                         return
                     assert not reserve.called, (origin, 'late reservation after pristine finish')
@@ -18871,6 +18981,8 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                     asyncio.run(dr_cancelled_launch())
                     for context in (seq_fixture, installed_run):
                         for origin in ('manager', 'founder'):
+                            for late in ('expiry', 'human'):
+                                asyncio.run(dr_cancel_queue_preparation(context, origin, 'journal', late=late))
                             for cut in ('shell', 'writer', 'journal', 'registered', 'dispatch', 'admission'):
                                 asyncio.run(dr_cancel_queue_preparation(context, origin, cut))
                 else:
