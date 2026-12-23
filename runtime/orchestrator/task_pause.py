@@ -391,7 +391,8 @@ class TaskInvocation:
             continuation = getattr(self.orch, '_workflow_continuation', None)
             if continuation is None:
                 raise DeferredRootPause('workflow_continuation_unavailable')
-            continuation.admitted_uncommitted(self)
+            # Keep the matched pre-claim owner across early recovery and v2 binds.
+            continuation.admitted_uncommitted(self, current)
         audit_ids: list[int] = []
         if self.task.block_kind == BlockKind.BLOCKED_ON_JOB:
             ids = json.loads(self.task.blocked_on_job_ids or "[]")

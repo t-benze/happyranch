@@ -17,6 +17,7 @@ from runtime.workflows.sequential_history import (
 
 
 if TYPE_CHECKING:
+    from runtime.models import TaskRecord
     from runtime.workflows.sequential_cancel_close import HumanClose
 
 
@@ -232,8 +233,32 @@ def delivered_page(conn: sqlite3.Connection, initiator_task_id: str, principal: 
         return _page(conn, initiator_task_id, session_id, budget)
 
 
+def _pending_slice(conn: sqlite3.Connection, metadata: dict, source: str,
+                   after: str | None, budget: _ReadBudget) -> list[tuple]:
+    from runtime.workflows.coding_authority_history import _bounded_rows
+    from runtime.workflows.sequential_run_validation import _read_selected
+    from runtime.workflows.sequential_source_history import pending_key
+
+    seek = '' if after is None else 'AND i.notification_id>? '
+    args = (source, source) if after is None else (source, source, after)
+    if metadata:
+        pending = _read_selected(conn, metadata, 'workflow_seq_pending', budget,
+            where='initiator_task_id=? AND notification_id IN (SELECT i.notification_id FROM workflow_seq_pending i '
+                'WHERE i.initiator_task_id=? ' + seek + 'ORDER BY i.notification_id LIMIT 32)', args=args)
+        _require(len(pending) <= 32, 'initiator_page_bounds')
+        for row in pending:
+            pending_key(conn, metadata, source, row['notification_id'], budget)
+        return [(row['notification_id'],) for row in pending]
+    return list(_bounded_rows(conn, 'workflow_seq_inbox', ('notification_id',), (('text',),), budget,
+        where='initiator_task_id=? AND notification_id IN (SELECT i.notification_id FROM workflow_seq_inbox i '
+            'WHERE i.initiator_task_id=? ' + seek + 'AND NOT EXISTS '
+            '(SELECT 1 FROM workflow_seq_consumed_notifications c WHERE '
+            'c.initiator_task_id=i.initiator_task_id AND c.notification_id=i.notification_id) '
+            'ORDER BY i.notification_id LIMIT 32)', args=args, maximum=32))
+
+
 def snapshot_delivery(conn: sqlite3.Connection, initiator_task_id: str, principal: str,
-                      session_id: str, *, cursor: str | None = None) -> dict:
+                      session_id: str, *, predecessor: TaskRecord | None = None) -> dict:
     """Call exactly ONCE per genuinely admitted SID, in its admission writer.
 
     Existing nonempty delivery rows replay without writes. Zero rows cannot
@@ -246,33 +271,19 @@ def snapshot_delivery(conn: sqlite3.Connection, initiator_task_id: str, principa
         from runtime.workflows.sequential_source_history import session_mode, validate_session
         metadata, narrow = session_mode(conn, budget)
         audience = _audience(conn, initiator_task_id, principal, session_id, budget, current=True, targeted=narrow)
-        _require(cursor is None or (type(cursor) is str and cursor and '\x00' not in cursor), 'initiator_cursor_invalid')
         page = _page(conn, initiator_task_id, session_id, budget)
         if page['notifications']:
             if narrow:
                 validate_session(conn, metadata, audience['org_slug'], initiator_task_id, session_id, budget)
             return page
-        # Indexed ascending notification order. The bounded acquisition retains
-        # its original row/byte/SQL ledger; no unbounded page is fetched.
-        from runtime.workflows.coding_authority_history import _bounded_rows
-        if narrow:
-            from runtime.workflows.sequential_run_validation import _read_selected
-            pending = _read_selected(conn, metadata, 'workflow_seq_pending', budget,
-                where='initiator_task_id=? AND notification_id IN (SELECT notification_id FROM workflow_seq_pending '
-                    'WHERE initiator_task_id=? AND (? IS NULL OR notification_id>?) ORDER BY notification_id LIMIT 32)',
-                args=(initiator_task_id, initiator_task_id, cursor, cursor))
-            keys = [(row['notification_id'],) for row in pending]
-            _require(len(keys) <= 32, 'initiator_page_bounds')
-            from runtime.workflows.sequential_source_history import pending_key
-            for (key,) in keys:
-                pending_key(conn, metadata, initiator_task_id, key, budget)
-        else:
-            keys = list(_bounded_rows(conn, 'workflow_seq_inbox', ('notification_id',), (('text',),), budget,
-                where='initiator_task_id=? AND notification_id IN (SELECT i.notification_id FROM workflow_seq_inbox i '
-                    'WHERE i.initiator_task_id=? AND (? IS NULL OR i.notification_id>?) AND NOT EXISTS '
-                    '(SELECT 1 FROM workflow_seq_consumed_notifications c WHERE '
-                    'c.initiator_task_id=i.initiator_task_id AND c.notification_id=i.notification_id) '
-                    'ORDER BY i.notification_id LIMIT 32)', args=(initiator_task_id, initiator_task_id, cursor, cursor), maximum=32))
+        cursor = None
+        if predecessor is not None:
+            from runtime.workflows.sequential_source_history import retained_wait_cursor
+            cursor = retained_wait_cursor(conn, metadata, audience, predecessor, session_id, budget)
+        # One exclusive seek. Only an empty tail wraps, on the same ledger.
+        keys = _pending_slice(conn, metadata, initiator_task_id, cursor, budget)
+        if cursor is not None and not keys:
+            keys = _pending_slice(conn, metadata, initiator_task_id, None, budget)
         for row in keys:
             conn.execute('INSERT INTO workflow_seq_inbox_deliveries VALUES (?,?,?)',
                          (initiator_task_id, session_id, row[0]))

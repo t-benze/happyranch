@@ -1187,7 +1187,7 @@ return, parent-wake and terminal thread-tail behavior is retained unchanged.
 S6a supplies live initiator queue/session continuation; S6b above supplies
 owned-run cancellation. R2 Founder setup/admission is separate above; PR1252 remains held.
 
-`snapshot_delivery(conn, initiator_task_id, principal, session_id, cursor=...)`
+`snapshot_delivery(conn, initiator_task_id, principal, session_id, predecessor=...)`
 is called exactly once per genuinely admitted SID, inside its admission
 transaction. It selects at most 32 unconsumed notifications in ascending
 notification-ID order. Existing nonempty deliveries replay without writes.
@@ -1196,6 +1196,24 @@ acknowledged or discarded. `delivered_page` reads **only stored deliveries** for
 that task/SID and never selects pending inbox arrivals or inserts deliveries.
 Late arrivals remain pending for a later session. Delivery does not consume, so
 an unacknowledged notification may be delivered to another genuinely admitted SID.
+
+Before any claim can replace the current SID, the admission writer captures
+the task that matched its preparation fingerprint. If that session completed
+a `workflow_wait` and left the source delegated, the writer checks the
+original principal, result, decision, receipt, wait effect, deliveries and
+consumption edges. Each retained key must still be pending. A full page of
+32 with at least one retained key advances past the **last delivered ID**,
+even if that last ID was consumed. If no higher key remains, selection wraps
+to the beginning in the same transaction. A short tail stands alone. Other
+decisions, short pages, fully consumed pages and first adoption use the first
+page. The source cannot supply a position. An explicit empty consumption
+list alone says nothing about page length.
+
+Eligible pending storage checks the preceding wait and the new page on the
+same delivery budget. Each page uses the matched schema, checks references
+by table and compiles each distinct definition once. Classic and compatibility
+readers select from the inbox minus consumed keys and retain complete source
+validation. A failed check rolls back the binding and snapshot together.
 
 **Empty snapshot limitation:** zero delivery rows cannot distinguish an empty
 snapshot from no snapshot call. Write-once for an EMPTY snapshot is a caller

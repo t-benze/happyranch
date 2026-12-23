@@ -263,10 +263,9 @@ class WorkflowContinuation:
                 stack.enter_context(self.org.workflow_authority._admission_ownership(authority))
             yield
 
-    def admitted_uncommitted(self, invocation: Any) -> None:
+    def admitted_uncommitted(self, invocation: Any, predecessor: Any) -> None:
         """The single snapshot call site, after a genuinely new SID is bound."""
-        from runtime.workflows.sequential_initiator import snapshot_delivery
-        snapshot_delivery(self.db._conn, invocation.task.id, invocation.agent, invocation.session_id)
+        self.db._snapshot_workflow_delivery_uncommitted(predecessor, invocation.agent, invocation.session_id)
 
     def preflight_start_uncommitted(self, task_id: str) -> None:
         """Reject impossible reservations before the native result/attempt write.

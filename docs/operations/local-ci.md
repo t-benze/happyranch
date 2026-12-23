@@ -7441,7 +7441,15 @@ PR3 D35 continuation uses the existing private schema/ASGI venue:
 `WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --pr3=source_continuation`.
 It covers current SID/CLI audience, unchanged Founder-only task list, no-write
 traces, empty-page unfinished truth, addressed membership damage and the actual
-packaged CLI transport's bounded strict response parsing. Existing
+packaged CLI transport's bounded strict response parsing. On eligible pending
+storage the same selector also runs five private S5 writer batches (8, 8, 8,
+8, 5) with synthetic producer closure. The S6 wait retains 32 Held notices.
+The next admission must deliver only the higher shutdown failure, include it
+in the prompt and consume it once. The case checks rollback on a substituted
+wait effect and refused callbacks, then checks wrap after the short tail and
+again at exactly 32. The admission measurements sum distinct ledger charges.
+Public Start, scheduler recovery and real host retirement need separate evidence.
+Existing
 `--pr2-run=source-pages` keeps its notification/delivery/consumption assertions
 and adds all delivered members plus the 32/33 background-header boundary. The
 33-header input changes only displayed projections of real finished rows in a
