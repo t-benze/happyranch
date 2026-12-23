@@ -18385,8 +18385,8 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
             writer = store.writer
             entered, resume = threading.Event(), threading.Event()
 
-            def protection(held):
-                with f.db.coherent_read_view() as reader:
+            def protection(held, source=f):
+                with source.db.coherent_read_view() as reader:
                     assert clocks.retain_worktree(reader, 'scratch', task_id, time.monotonic()+5) is held, (
                         origin, cut, late, 'worktree veto', held)
                     try:
@@ -18396,18 +18396,64 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                     else:
                         assert not held, 'unverified original released workspace'
 
-            def terminal():
-                current = s4row(f, 'workflow_seq_runs', run['id'])
-                final = s4row(f, 'workflow_seq_events', current['last_event_id'])
-                notice, = f.conn.execute('SELECT * FROM workflow_seq_inbox WHERE event_id=?', (final['id'],))
-                human = list(f.conn.execute("SELECT * FROM audit_log WHERE task_id=? AND "
+            def terminal(source=f):
+                current = s4row(source, 'workflow_seq_runs', run['id'])
+                final = s4row(source, 'workflow_seq_events', current['last_event_id'])
+                notice, = source.conn.execute('SELECT * FROM workflow_seq_inbox WHERE event_id=?', (final['id'],))
+                human = list(source.conn.execute("SELECT * FROM audit_log WHERE task_id=? AND "
                     "action='sequential_never_launched_cancel_close'", (task_id,)))
                 assert len(human) == int(late == 'human')
                 return current, final, tuple(notice), [tuple(row) for row in human]
 
-            def drain_rows():
-                return list(f.conn.execute("SELECT * FROM audit_log WHERE task_id=? AND "
+            def drain_rows(source=f):
+                return list(source.conn.execute("SELECT * FROM audit_log WHERE task_id=? AND "
                     "action='sequential_cancel_drained'", (task_id,)))
+
+            # Preserve both sides of the actual retirement writer. A lost last
+            # publication must remain distinguishable after all live maps go away.
+            images = {}
+            async def cold_drain(retired, expected_payload):
+                from runtime.daemon import cancellation_deadlines as service
+                image = images[retired]
+                records = []
+                for boot in range(2):
+                    with s3_fixture(released=True, snapshot=image) as cold:
+                        assert not cold.org._native_task_users and not cold.org.workflow_sequential_dispatch._queue_live
+                        assert cold.org.orchestrator._queue is None and terminal(cold) == saved
+                        assert [tuple(row) for row in drain_rows(cold)] == records
+                        protection(not records, cold)
+                        state = SimpleNamespace(orgs_snapshot=lambda: {'scratch': cold.org})
+                        turn = service._owned_turn
+                        scanned = asyncio.Event()
+                        passes = []
+                        async def observed(org, pool, cursor, worker):
+                            result = await turn(org, pool, cursor, worker)
+                            passes.append((worker, result))
+                            scanned.set()
+                            return result
+                        with patch.object(service, '_owned_turn', observed):
+                            runner = asyncio.create_task(service._cleanup_service(state))
+                            try:
+                                await asyncio.wait_for(scanned.wait(), 5)
+                            finally:
+                                runner.cancel()
+                                await asyncio.gather(runner, return_exceptions=True)
+                                assert runner.cancelled()
+                        assert passes == [(_cleanup_turn, (None, []))], passes
+                        assert terminal(cold) == saved
+                        rows = drain_rows(cold)
+                        assert len(rows) == int(retired), (origin, late, boot, 'cold prepared drain', retired, len(rows))
+                        if retired:
+                            assert rows[0]['payload'] == expected_payload and rows[0]['agent'] == inv.agent
+                        if boot:
+                            assert [tuple(row) for row in rows] == records
+                        records = [tuple(row) for row in rows]
+                        assert not cold.conn.execute("SELECT 1 FROM audit_log WHERE task_id=? AND "
+                            "action='sequential_cancel_cleanup'", (task_id,)).fetchone()
+                        protection(not retired, cold)
+                        with s5reopen(cold) as reader:
+                            image = reader.serialize()
+                print('PASS A4 cold cleanup twice', context.__name__, origin, late, retired, flush=True)
 
             def barrier():
                 entered.set()
@@ -18464,7 +18510,13 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 else:
                     raise AssertionError('retirement accepted a substituted release ID')
                 assert dr_inventory(f) == snapshot
+                if late:
+                    with s5reopen(f) as reader:
+                        images[False] = reader.serialize()
                 result = record(inv, owner, native, saved, previous, raw, retired=True)
+                if late:
+                    with s5reopen(f) as reader:
+                        images[True] = reader.serialize()
                 snapshot = dr_inventory(f)
                 assert record(inv, owner, native, saved, previous, raw, retired=True) == result
                 assert dr_inventory(f) == snapshot, 'duplicate retirement wrote again'
@@ -18737,6 +18789,9 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                                 finally:
                                     f.conn.rollback()
                                 assert dr_inventory(f) == snapshot
+                            for retired in (False, True):
+                                await cold_drain(retired, drain['payload'])
+                            assert dr_inventory(f) == snapshot
                             print('PASS A4 late drain', context.__name__, origin, late, flush=True)
                             return
                         offset = {'journal': -1, 'registered': 0, 'dispatch': 1, 'admission': -1}[cut]
