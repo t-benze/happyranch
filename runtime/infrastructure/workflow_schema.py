@@ -830,10 +830,10 @@ def _sequential_validated_rows(conn: sqlite3.Connection) -> dict[str, list[dict]
 @lru_cache(maxsize=72)
 def _canonical_sequential_layout(layout: str, *, coding_extension: bool,
                                  owner_indexed: bool, ownership: int, schema_version: int = 2,
-                                 pending: bool = False, authoring: bool = False) -> tuple[object, ...]:
+                                 pending: bool = False, authoring: int = 0) -> tuple[object, ...]:
     """Independent combined reference for every installed-layout reader."""
     from runtime.infrastructure.workflow_sequential_schema import (
-        sequential_ddl, CANONICAL_WORKFLOW_SEQUENTIAL_PENDING_DDL, AUTHOR_DDL,
+        sequential_ddl, CANONICAL_WORKFLOW_SEQUENTIAL_PENDING_DDL, author_reference,
     )
     from runtime.infrastructure.workflow_sequential_ownership import (
         sequential_ownership_ddl, sequential_binding_view_ddl,
@@ -856,7 +856,7 @@ def _canonical_sequential_layout(layout: str, *, coding_extension: bool,
         if authoring:
             if ownership != 2 or not (pending or coding_extension):
                 raise ValueError("workflow_schema_layout_mismatch")
-            _execute_ddl(expected, AUTHOR_DDL)
+            _execute_ddl(expected, author_reference(authoring))
         return _layout(expected)
 
 
@@ -909,7 +909,7 @@ def _read_structure(conn: sqlite3.Connection) -> tuple[Literal['F', 'E', 'G', 'H
                               for row in actual[0]) else 1) if marked else 0
         expected = _canonical_sequential_layout(layout, coding_extension=coding,
             owner_indexed=bool(_owner_indexes_present(conn)), ownership=ownership,
-            schema_version=2, pending=bool(names & SEQUENTIAL_PENDING_OBJECTS), authoring=author_layout(names))
+            schema_version=2, pending=bool(names & SEQUENTIAL_PENDING_OBJECTS), authoring=author_layout(names, actual[1]))
     if _object_keys(actual) != _object_keys(expected):
         raise ValueError('workflow_schema_object_set_mismatch')
     if actual != expected:

@@ -35,7 +35,7 @@ from runtime.infrastructure.workflow_sequential_ownership import (
 )
 from runtime.infrastructure.workflow_sequential_schema import (
     SEQUENTIAL_TABLES, sequential_ddl, sequential_tables,
-    CANONICAL_WORKFLOW_SEQUENTIAL_PENDING_DDL, SEQUENTIAL_PENDING_OBJECTS, AUTHOR_DDL, AUTHOR_TABLES, author_layout,
+    CANONICAL_WORKFLOW_SEQUENTIAL_PENDING_DDL, SEQUENTIAL_PENDING_OBJECTS, author_reference, AUTHOR_TABLES, author_layout,
 )
 from runtime.infrastructure.workflow_task_ownership import (
     OWNERSHIP_DDL, binding_view_ddl,
@@ -132,7 +132,7 @@ class SequentialLayout:
     sequential: bool
     schema_version: int = 1
     pending: bool = False
-    authoring: bool = False
+    authoring: int = 0  # absent, predecessor (1), revisioned (2)
 
 
 @dataclass(frozen=True)
@@ -519,7 +519,7 @@ def _literal_reference(layout: SequentialLayout) -> _LiteralReference:
                 expected.execute('CREATE TABLE task_results(id INTEGER PRIMARY KEY,task_id TEXT,agent TEXT,session_id TEXT)')
                 _execute_ddl(expected, CANONICAL_WORKFLOW_SEQUENTIAL_PENDING_DDL)
             if layout.authoring:
-                _execute_ddl(expected, AUTHOR_DDL)
+                _execute_ddl(expected, author_reference(layout.authoring))
             structure = _candidate_structure(expected, meter)[0]
     structure = tuple(tuple(_literal_row(row) for row in part) for part in structure)
     return _LiteralReference(structure, meter.traversed, meter.accepted_rows, meter.consumed, meter.sql_steps)
@@ -537,7 +537,7 @@ def prepare_layout_references() -> None:
                     (True, 1, False), (True, 2, False), (True, 2, True),
                 ):
                     supports_authoring = ownership == 2 and (pending or coding)
-                    for authoring in ((False, True) if supports_authoring else (False,)):
+                    for authoring in ((0, 1, 2) if supports_authoring else (0,)):
                         _literal_reference(SequentialLayout(document, coding, indexed, ownership,
                             sequential, 2 if sequential else 1, pending, authoring))
 
@@ -584,7 +584,7 @@ def _read_layout(conn: sqlite3.Connection, observed: _ReadBudget,
             continue
         reference.step()
         layout = SequentialLayout(document, coding, indexed, ownership, sequential, schema_version, pending,
-                                  ownership == 2 and (pending or coding) and author_layout(names))
+                                  author_layout(names, actual[1]) if ownership == 2 and (pending or coding) else 0)
         expected = _literal_reference(layout)
         expected.charge(reference)
         reference.work(sum(len(part) for part in actual) + sum(len(part) for part in expected.structure))
@@ -680,7 +680,24 @@ def _complete_definitions(conn: sqlite3.Connection, data: dict[str, list[dict]],
     return definitions, pins
 
 
-def _settings(data: dict[str, list[dict]], definitions: dict[str, CompiledDefinition],
+def _settings_actor(conn: sqlite3.Connection, target: dict, operation: dict,
+                    snapshot: StorageSettings | GenericStorageSettings, budget: _ReadBudget) -> None:
+    # Legacy venue settings use free operator labels. Authored workflows
+    # have only Founder Setup or an exact paired publication. The owning
+    # definition was already authenticated by _definitions in this snapshot.
+    if operation['principal'] == 'founder' or not isinstance(snapshot, GenericStorageSettings):
+        return
+    if not target['definition_identity'].startswith('org/'):
+        _require(not operation['principal'].startswith('agent:'), 'author_settings_conflict')
+        return
+    budget.step()
+    _require(conn.execute('SELECT 1 FROM workflow_seq_author_versions WHERE settings_id=? '
+                          'AND definition_id=? AND org_slug=? AND principal=?',
+                          (target['id'], target['definition_id'], target['org_slug'],
+                           operation['principal'])).fetchone() is not None, 'author_settings_conflict')
+
+
+def _settings(conn: sqlite3.Connection, data: dict[str, list[dict]], definitions: dict[str, CompiledDefinition],
               org_slug: str, budget: _ReadBudget, *,
               pins: dict[str, GenericDefinitionPin] | None = None) -> tuple[dict[str, dict], dict[str, StorageSettings]]:
     rows = {row['id']: row for row in data['workflow_seq_settings']}
@@ -707,6 +724,7 @@ def _settings(data: dict[str, list[dict]], definitions: dict[str, CompiledDefini
         target = rows.get(row['settings_id'])
         _require(target is not None and target['id'] not in seen and row['org_slug'] == org_slug,
                  'settings_operation_conflict')
+        _settings_actor(conn, target, row, snapshots[target['id']], budget)
         request = _record(row['request_bytes'], row['request_digest'], {
             'format', 'operation_key', 'principal', 'settings_id', 'expected_generation', 'snapshot_digest'}, budget)
         receipt = _record(row['receipt_bytes'], row['receipt_digest'], {
@@ -1238,7 +1256,7 @@ def read_sequential_history(conn: sqlite3.Connection, *, expected_org_slug: str,
                             elif name.endswith(('_id', '_principal')) or name in ('id', 'org_slug', 'principal', 'operation_key', 'start_operation_key'):
                                 _require(value is None or (type(value) is str and bool(value) and '\x00' not in value), 'identity_invalid')
             definitions, pins = _complete_definitions(conn, data, budget, expected_org_slug)
-            settings, snapshots = _settings(data, definitions, expected_org_slug, budget, pins=pins)
+            settings, snapshots = _settings(conn, data, definitions, expected_org_slug, budget, pins=pins)
             runs = {row['id']: row for row in data['workflow_seq_runs']}
             visits = {row['id']: row for row in data['workflow_seq_visits']}
             events = {row['id']: row for row in data['workflow_seq_events']}

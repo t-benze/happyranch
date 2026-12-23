@@ -98,6 +98,7 @@ def _inspect(conn, path, org):
     maximum = conn.execute('SELECT max(rowid) FROM workflow_seq_definitions').fetchone()[0]
     _check(maximum is None or maximum >= 0, 'sentinel')
     layout = inspect_sequential_install(conn, expected_org_slug=org)
+    _check(layout.authoring != 2, "target_unsupported")
     # Compare the complete typed sequence, including original rowids. Pending
     # is WITHOUT ROWID and ordered by its exact composite key.
     digest = hashlib.sha256()
@@ -108,7 +109,7 @@ def _inspect(conn, path, org):
             digest.update(repr(tuple(row)).encode() + b'\n')
             count += 1
         digest.update(f'{table}:{count}\n'.encode())
-    return layout.authoring, identity, digest.digest()
+    return bool(layout.authoring), identity, digest.digest()
 
 
 def migrate(runtime_root: Path, org: str, *, apply=False, confirm_cooperative_offline=False,

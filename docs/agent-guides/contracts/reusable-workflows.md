@@ -1922,6 +1922,38 @@ retirement, losing every companion object including definitions guards
 can leave no evidence distinguishing the copy from its pre-authoring layout. Preserve
 backups and quarantine suspected damage.
 
+### Revisioned publication history
+
+Fresh storage and the offline installer still use the manager-create layout.
+Readers also recognize a second exact layout for private compatibility
+fixtures. Only `workflow_seq_author_versions` changes. It adds a required
+integer `publication_revision` with no default. The predecessor implies
+revision 1 only after exact structural verification. The independent
+references and warmed caches distinguish absent, predecessor and revisioned
+layouts. Both installed variants retain the same ownership, indexes,
+foreign keys, rowid reservations and immutable guards. Startup never
+converts between them. The revisioned layout refuses fresh author operations.
+Exact historical command replay remains available.
+
+Revision 1 retains the agent version-one restriction and Disabled creation.
+Revision 2 authenticates stored `org-workflow-save@2` with the same fields
+as @1 and `org-workflow-receipt@3` with `publication_revision` 2 and
+`admission`. Only an agent receipt carries the original agent, task and
+session provenance. Its principal can be a later editor. The creator still
+comes from version one and projections omit the session. Revision 2 creates
+start Allowed. Every edit inherits the preceding settings generation for
+the exact base, including intervening Setup, admission, scalar ceilings
+and surviving node ceilings. Empty and omitted maps remain distinct.
+Publication revisions can alternate as versions increase.
+
+The paired settings key still hashes the author principal for an agent
+save. Revision 2 also uses that principal in both derived settings IDs,
+the operation and the request. An agent setting must join its verified
+publication in both directions. A key prefix proves no relationship.
+Founder Setup, historical venue labels, original pins and retirement
+remain separate. The shipped command parser and creation rights below
+are unchanged.
+
 The Founder authoring list checks the catalog on the first page and each
 selected definition with its current settings on scoped layouts. When the
 compatibility reader is required, one complete history check covers the
@@ -2002,7 +2034,7 @@ name. New runs stay Disabled until the Founder allows them. Only the
 Founder can edit, retire or change settings. Coding remains read-only.
 
 * Authoring principals are `founder` and `agent:<id>`, with the ID matching
-  `[a-z0-9_-]{1,64}`. The three authoring tables enforce Save only and
+  `[a-z0-9_-]{1,64}`. The installed predecessor tables enforce Save only and
   version 1 for agents, with Founder-only retirement. The former
   Founder-only table shape fails exact comparison.
 * The immutable `org-workflow-receipt@2` has the same fields as the

@@ -7528,6 +7528,14 @@ WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --s7a=auth
 WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --s7a=author_routes
 ```
 
+Repeat the individual authoring selectors using `WORKFLOW_SCHEMA_PYTHON=3.12`.
+`author_layout` uses both classic and pending copies, checks legacy replay,
+mixed publication revisions, settings ownership, inheritance, retirement,
+creator projection and corruption. `author_guards` covers both table shapes
+with recursive triggers on and off. `author_migration` checks that the
+installer refuses revisioned storage. Fixtures construct the target privately.
+No running org or upgrade is involved.
+
 The [transaction model](../specs/formal/workflow-authoring/README.md) is
 review evidence. These cases add no required CI checks.
 

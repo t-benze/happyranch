@@ -88,7 +88,7 @@ def read_setup_history(conn: sqlite3.Connection, *, expected_org_slug: str, dead
         for table, rows in data.items():
             _foreign_keys(conn, table, rows, budget, schema_budget=observed)
         compiled = _definitions(conn, data, budget, expected_org_slug)
-        _selected_settings(data, compiled, expected_org_slug, budget)
+        _selected_settings(conn, data, compiled, expected_org_slug, budget)
         budget.check()
         return ScopedSequentialHistory(SequentialHistory(layout, 'storage readable', tuple(sorted(compiled)), ()),
             data, metadata, budget)
