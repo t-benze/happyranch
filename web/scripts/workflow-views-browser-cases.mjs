@@ -13,8 +13,7 @@ export async function runWorkflowViewCases(h, { org, fixture: f, selected }) {
   const init = locale => seedLocale(locale) + (dark ? "\nlocalStorage.setItem('happyranch.theme','dark');" : '');
   const firstId = f.seed.paging.first.runs[0].id;
   const lastId = f.seed.paging.last.runs[0].id;
-  // Task page (THR-424 v4): terminal run cards start collapsed and mount their View run link only when expanded,
-  // so card identity is the run number on each card toggle; links are checked after expanding.
+  // Each collapsed card already links from its header. Check the View run link inside its history too.
   const toggles = "[...document.querySelectorAll('main h3 button[aria-expanded]')]";
   const toggleFor = run => `${toggles}.find(b => b.textContent.match(/RUN-\\d+/)?.[0] === ${quote(run.display_id)})`;
   const firstCard = toggleFor(f.seed.paging.first.runs[0]);
@@ -43,8 +42,16 @@ export async function runWorkflowViewCases(h, { org, fixture: f, selected }) {
         const toggle = "document.querySelector('main h3 button[aria-expanded]')";
         const geometry = await evaluate(page, `(() => { const el=${toggle}; el.scrollIntoView({block:'center'}); el.focus(); const r=el.getBoundingClientRect(); return {bounds:r.left>=0&&r.right<=innerWidth+1,focus:document.activeElement===el,overflow:document.documentElement.scrollWidth>innerWidth+1}; })()`);
         check('group collapse reachable/focused/no overflow', geometry, {bounds:true,focus:true,overflow:false});
-        await evaluate(page, `[${firstCard}, ${lastCard}].forEach(b => { if (b.getAttribute('aria-expanded') === 'false') b.click(); })`);
+        // Separate user interactions so the second click sees the first committed expansion.
+        for (const [card, id] of [[firstCard, firstId], [lastCard, lastId]]) {
+          if (await evaluate(page, `${card}.getAttribute('aria-expanded') === 'false'`)) await clickSrc(page, card);
+          const history = `document.getElementById(${card}.getAttribute('aria-controls'))`;
+          check('expanded history links to '+id, await waitTrue(page,
+            `${card}.getAttribute('aria-expanded') === 'true' && Boolean(${history}?.querySelector('a[href$="/workflows/runs/${id}"]')?.getClientRects().length)`,
+            'history link'), true);
+        }
         check('expanded first and last cards link to their runs', await waitTrue(page, `Boolean(${runLink(firstId)}) && Boolean(${runLink(lastId)}) && ${firstCard}.getAttribute('aria-expanded') === 'true' && ${lastCard}.getAttribute('aria-expanded') === 'true'`, 'expanded run links'), true);
+        await evaluate(page, `${lastCard}.closest('section').scrollIntoView({block:'center'})`);
         await capture(page, `views-task-all-${locale}-${width}${suffix}`, {locale,width,state:'all pages grouped',surface});
         await closePage(page); f.reset(); f.setRead('denied-last');
         page = await openPage(`${base}/orgs/${org}/${route}`, {width,height:width===390?844:900,init:init(locale)});

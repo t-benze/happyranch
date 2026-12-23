@@ -226,9 +226,11 @@ export async function runTaskRunGroupingCases(h,{org,fixture:f,selected}) {
         await evaluate(page,"window.dispatchEvent(new Event('visibilitychange')); true");
         check('late page error marked stale',await waitTrue(page,contains(tr(actualLocale,'taskRuns.unavailableStale')),'stale failure'),true);
         check('retained failure still visible',await evaluate(page,`${group}.innerText.includes(${quote(reason)})`),true);
+        const retry = `[...document.querySelectorAll('main button')].find(b=>b.textContent===${quote(tr(actualLocale,'taskRuns.retry'))})`;
+        await evaluate(page,`${retry}.closest('[role=status]').scrollIntoView({block:'center'})`);
         await shot(page,name+'-stale');
         g.setRead('ok');
-        await clickSrc(page,`[...document.querySelectorAll('main button')].find(b=>b.textContent===${quote(tr(actualLocale,'taskRuns.retry'))})`);
+        await clickSrc(page,retry);
         check('read retry restores failure',await waitTrue(page,`!${contains(tr(actualLocale,'taskRuns.unavailableStale'))} && ${group}.innerText.includes(${quote(reason)})`,'restored failure'),true);
       }
       await closePage(page);
