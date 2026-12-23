@@ -1072,6 +1072,13 @@ without verified release. Only authenticated retirement changes it to
 outcome and reason remain fixed. No value authorizes a retry or proves
 external effects. The projection contains no journal, process or clock bytes.
 
+The native task GET and `happyranch details` show the task's own status.
+The step stays cancelled even when the run fails. The audit timeline
+retains the row IDs, actors, actions and timestamps. The task response
+and `details --json` use an empty object for the new cancellation and
+host proof payloads. This leaves the stored audits and the separate audit
+reader unchanged. Use the authorized run views for outcome and cleanup.
+
 For each shutdown failure delivered to the current manager session,
 the prompt includes the current `cleanup` value on the corresponding
 `runs` item. The paged reader replays just those failure runs on the

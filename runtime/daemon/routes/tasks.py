@@ -1137,6 +1137,19 @@ async def task_discussion_receipt(task_id: str, key: str, org: OrgDep) -> dict:
     return await discuss(org, task_id, key)
 
 
+# Task details retain the audit timeline. The clock, host identity and
+# custody proofs belong to native replay, not the task presentation.
+_SHUTDOWN_EVIDENCE = frozenset({
+    "sequential_cancel_clock", "sequential_cancel_observed", "sequential_cancel_elapsed",
+    "sequential_cancel_intent", "sequential_cancel_stop_taken", "sequential_cancel_stop_returned",
+    "sequential_cancel_confirmed", "sequential_cancel_expired", "sequential_cancel_failure_observed",
+    "sequential_cancel_prepared_registered", "sequential_cancel_prepared_closed",
+    "sequential_cancel_prepared_released", "sequential_cancel_prepared_retired",
+    "sequential_cancel_cleanup", "sequential_cancel_drained",
+    "sequential_host_bound", "sequential_host_finish", "sequential_host_expected",
+})
+
+
 @router.get("/tasks/{task_id}", response_model=TaskDetailPresentationResponse)
 def get_task(task_id: str, org: OrgDep) -> dict:
     try:
@@ -1199,7 +1212,10 @@ def get_task(task_id: str, org: OrgDep) -> dict:
                 "workflow_presentation": presentation,
                 "task": _task_to_dict(task, org, ChildWaitBudget(), origins),
                 "results": org.db.get_task_results(task_id),
-                "audit_log": audit_log,
+                "audit_log": [
+                    dict(entry, payload={}) if entry["action"] in _SHUTDOWN_EVIDENCE else entry
+                    for entry in audit_log
+                ],
                 "revisit_chain": chain,
                 "direct_revisits": direct_revisits,
                 "predecessor_prior_status": prior_status,

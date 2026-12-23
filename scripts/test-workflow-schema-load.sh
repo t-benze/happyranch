@@ -6198,7 +6198,8 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
             action='continue_same_root', confidence=0.5, uncertainty_codes=[])
 
     @contextmanager
-    def s5fixture(*, admitted=True, annotated=False, recoveries=0, packaged=False, layout='J', maximum_identities=False, document=False, width=2):
+    def s5fixture(*, admitted=True, annotated=False, recoveries=0, packaged=False, layout='J',
+                  maximum_identities=False, document=False, width=2, source_summary=None):
         definition = s3_definition()
         if document:
             for node in definition['nodes']:
@@ -6228,6 +6229,8 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
             f.decision = s4bytes(f.value)
             saved_decision = dict(f.value, _manager_self_evaluation=s5assessment(f.source.current_session_id)) if annotated else f.value
             f.conn.execute('UPDATE task_results SET decision_json=?,confidence_score=80 WHERE id=?', (s4bytes(saved_decision).decode(), result))
+            if source_summary is not None:
+                f.conn.execute('UPDATE task_results SET output_summary=? WHERE id=?', (source_summary, result))
             f.conn.commit()
             f.remaining = GenericLimits(max_visits=3 * width, max_events=8 * width, max_recoveries=width * recoveries, node_revisions={})
             f.captures = prepare_generic_batch(f.org, decision=f.decision, source=f.actor)
@@ -7284,8 +7287,8 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
         return f.db.get_task(child.id)
 
     @contextmanager
-    def s6fixture(*, hold=True, recoveries=0, layout='J', width=2):
-        with s5fixture(recoveries=recoveries, layout=layout, width=width) as f:
+    def s6fixture(*, hold=True, recoveries=0, layout='J', width=2, source_summary=None):
+        with s5fixture(recoveries=recoveries, layout=layout, width=width, source_summary=source_summary) as f:
             s5release(f)
             # These are the actual initially published visit IDs. Dequeue them
             # without driving providers; later assertions inspect new queue IDs.
@@ -16029,9 +16032,58 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 _close_source(f, second)
                 print('PASS V1 retained manager delivery across cleanup', flush=True)
             for manager in (False, True):
-                with s6fixture(hold=False, width=1) as f:
+                with s6fixture(hold=False, width=1, source_summary='Started private workflow') as f:
                     ids = f.ids = s6blaunch(f, 0)
                     number = f.conn.execute('SELECT rowid FROM workflow_seq_runs WHERE id=?', (ids.run_id,)).fetchone()[0]
+                    def task_details(stage):
+                        import httpx
+                        from contextlib import redirect_stdout
+                        from io import StringIO
+                        from cli.main import build_parser
+                        parser = build_parser()
+                        before = tuple(f.conn.iterdump())
+                        for tid in (f.source.id, ids.carrier_task_id, ids.visit_task_id):
+                            url = '/tasks/' + tid
+                            response = asyncio.run(setup_request(f, 'GET', url))
+                            body = response.json()
+                            status = f.db.get_task(tid).status.value
+                            assert (body['task']['task_id'], body['task']['status']) == (tid, status)
+                            presentation = body['workflow_presentation']
+                            assert presentation['is_step'] == (tid == ids.visit_task_id)
+                            assert presentation['is_carrier'] == (tid == ids.carrier_task_id)
+                            if tid == ids.carrier_task_id and stage == 'expired':
+                                assert status == ('failed' if manager else 'cancelled')
+                            expected = f.db.get_audit_logs(tid)
+                            evidence = [entry for entry in expected
+                                if entry['action'].startswith(('sequential_cancel_', 'sequential_host_'))]
+                            if tid == ids.visit_task_id and stage != 'before':
+                                assert status == 'cancelled' and 'sequential_cancel_clock' in {
+                                    row['action'] for row in evidence}
+                            for entry in evidence:
+                                assert entry['payload']
+                                entry['payload'] = {}
+                            assert body['audit_log'] == expected, ('V1 task detail exposed native proof', stage, tid)
+                            def get(path):
+                                if path == '/api/v1/orgs':
+                                    return httpx.Response(200, json={'orgs': [{'slug': 'scratch'}]})
+                                if path == '/api/v1/orgs/scratch/identities':
+                                    return httpx.Response(200, json={'identities': []})
+                                assert path == '/api/v1/orgs/scratch' + url, path
+                                return response
+                            for options in ([], ['--json']):
+                                args = parser.parse_args(['details', tid, '--org', 'scratch', *options])
+                                output = StringIO()
+                                with patch('cli.commands.tasks.OpcClient.from_env') as client, redirect_stdout(output):
+                                    client.return_value.get.side_effect = get
+                                    args.func(args)
+                                text = output.getvalue()
+                                if options:
+                                    assert json.loads(text) == body
+                                else:
+                                    assert f'Task:       {tid}' in text and f'Status:     {status}' in text
+                        assert tuple(f.conn.iterdump()) == before
+                        print('PASS V1 task GET and details text/JSON', manager, stage, flush=True)
+                    task_details('before')
                     def cancellation_view(failed):
                         detail = asyncio.run(s7read(f, path + '/' + ids.run_id))
                         run = detail['run']
@@ -16055,10 +16107,12 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                         assert s6bcancel(f, ids.carrier_task_id)['ok']
                     anchor = json.loads(s6bclock(f, ids, start)[1])['upper']
                     cancellation_view(False)
+                    task_details('pending')
                     due = dict(anchor, utc_us=anchor['utc_us']+60000000, elapsed_us=anchor['elapsed_us']+60000000)
                     with patch.object(clocks, '_sample', return_value=due):
                         drain_source_cancellations(f.org, f.source.id)
                     cancellation_view(True)
+                    task_details('expired')
                     print('PASS V1 expiry projections manager=', manager, flush=True)
             definition = s3_definition()
             dev, review, qa = definition['nodes']

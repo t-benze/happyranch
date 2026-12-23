@@ -6665,6 +6665,11 @@ It also checks the manager prompt on two separate admissions. An explicit
 wait retains the failure while another run is active. The later prompt must
 show verified cleanup after the original closes, preserve the failure notice
 and refuse a damaged drain receipt.
+Before cancellation, while pending and after expiry it also compares native
+task GETs for the source, carrier and step with stored status and audit rows.
+It feeds those responses through the shipping `details` parser and text and
+JSON renderers using a private client. New shutdown evidence payloads must
+stay out of the response while the audit timeline stays intact.
 
 THR-404 group 7b extends the existing `--s6b=cancel_source_all_runs`,
 `--s6b=source_failed` and `--s6b=unknown_effect_kept` private cases on Python 3.14
