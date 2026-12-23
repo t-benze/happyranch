@@ -179,6 +179,8 @@ class Conversation:
         self.resolved = set()
         self.calls = {}
         self.pending: tuple[str | int, str] | None = None
+        self.kinds: dict[str, str] = {}
+        self.final_id: str | None = None
         self.open = {}
         self.finished = set()
         self.final = self.usage = None
@@ -203,6 +205,11 @@ class Conversation:
             require(turn["items"] == [] and self.turn_event in (None, self.turn))
             self.reserve(self.turn)
 
+    def _bind_item(self, key: str, kind: str) -> None:
+        # A delta can identify an item before either lifecycle notification.
+        require(identifier(key) and key not in self.finished)
+        require(self.kinds.setdefault(key, kind) == kind)
+
     def tool(self, frame: dict) -> str | None:
         require(self.turn and not self.final and self.pending is None and set(frame) == {"id", "method", "params"})
         key, p = frame["id"], frame["params"]
@@ -211,7 +218,8 @@ class Conversation:
                 and p["threadId"] == self.thread and p["turnId"] == self.turn
                 and p.get("supportedResultFormat") in (None, "structuredContent"))
         call = p["callId"]
-        require(identifier(call) and call not in self.calls and call not in self.finished)
+        self._bind_item(call, "dynamicToolCall")
+        require(call not in self.calls)
         args = self._arguments(p)
         require(self.open.get(call) == ("dynamicToolCall", args))
         self.requests.add(key)
@@ -304,14 +312,14 @@ class Conversation:
         require(not self.final)
         if method in ("item/agentMessage/delta", "item/reasoning/summaryTextDelta",
                       "item/reasoning/textDelta", "item/reasoning/summaryPartAdded"):
-            require(identifier(p["itemId"]) and p["itemId"] not in self.finished)
+            kind = "agentMessage" if method == "item/agentMessage/delta" else "reasoning"
+            self._bind_item(p["itemId"], kind)
             return
         require(method in ("item/started", "item/completed"))
         item = p["item"]
         kind, key = item["type"], item["id"]
-        require(identifier(key) and key not in self.finished and kind in (
-            "userMessage", "reasoning", "dynamicToolCall", "agentMessage"))
-        require(kind == "dynamicToolCall" or key not in self.calls)
+        require(kind in ("userMessage", "reasoning", "dynamicToolCall", "agentMessage"))
+        self._bind_item(key, kind)
         detail = None
         if kind == "dynamicToolCall":
             detail = self._arguments(item)
@@ -323,6 +331,9 @@ class Conversation:
             require(all(item.get(k) is None for k in ("delivery", "questions", "moderation", "memoryCitation")))
             detail = item.get("phase")
             require(detail in (None, "commentary", "final_answer") and type(item["text"]) is str)
+            if detail == "final_answer":
+                require(self.final_id in (None, key))
+                self.final_id = key
         if method == "item/started":
             require(key not in self.open and key not in self.calls)
             if kind == "dynamicToolCall":

@@ -546,8 +546,167 @@ async def test_disclosure_barrier(venue, monkeypatch, case):
 
 
 @pytest.mark.parametrize("summary", [False, True])
+@pytest.mark.parametrize("fault,stage", [
+    ("matched", "read"),
+    *((fault, stage) for fault in ("input", "finals") for stage in ("read", "write", "partial", "late")),
+])
+async def test_identity_barrier(venue: tuple, monkeypatch: pytest.MonkeyPatch, summary: bool,
+                                fault: str, stage: str) -> None:
+    body = "😀" * 24000 if stage == "partial" else "scope-only"
+    history = await sample(venue, body)
+    owner = Owner(history, phase="summary", speaker=LEAD) if summary else Owner(history)
+    peer = Peer(owner)
+    before = state(venue[0])
+    value = dict(disposition="unresolved", takeaway="ok", unresolved=["missing"], supporting=[]) if summary else FINISH
+    reads = []
+    prefix = b""
+    response = b""
+    injected = False
+
+    def inject() -> None:
+        nonlocal injected
+        if fault == "input":
+            peer.notify("item/agentMessage/delta", itemId="input", delta="stream")
+        elif fault == "finals":
+            for key in ("final", "second"):
+                peer.notify("item/started", item=dict(type="agentMessage", id=key, phase="final_answer", text=""))
+        injected = True
+
+    page = SubthreadAttempt.page
+
+    def observe(attempt: SubthreadAttempt, cursor: str | None) -> bytes:
+        reads.append(cursor)
+        data = page(attempt, cursor)
+        if stage == "write":
+            inject()
+        return data
+
+    monkeypatch.setattr(SubthreadAttempt, "page", observe)
+
+    def exchange(p: Peer) -> None:
+        nonlocal prefix, response
+        user = echo(p.begin().decode())
+        p.notify("item/started", item=user)
+        call = p.announce(cursor=None)
+        with owner.lock:
+            p.call()
+            if stage == "read":
+                inject()
+        if stage == "partial":
+            assert select.select([p.reader], [], [], 3)[0]
+            with owner.lock:
+                inject()
+                prefix = os.read(p.reader.fileno(), 131072)
+                assert prefix.startswith(b'{"id":0,"result":') and b"\n" not in prefix
+            return
+        if not p.reader.peek(1):
+            return
+        # Consume even an unexpected response and test acceptance independently.
+        assert p.response(0) == wire(dict(rows=[dict(seq=1, speaker="founder", offset=0, text=body)],
+                                          next=None, end=True))
+        response = wire(p.trace[-1]) + b"\n"  # Peer.read checked byte equality.
+        with owner.lock:
+            p.notify("item/completed", item=dict(call, status="completed", success=True))
+            if stage == "late":
+                inject()
+            p.notify("item/completed", item=user)
+            p.final(value)
+            p.complete()
+
+    outcome = peer.run(exchange, expect_close=stage == "partial")
+    assert injected and not owner.lock.locked() and state(venue[0]) == before
+    accepted = fault == "matched"
+    complete = accepted or stage == "late"
+    assert bool(prefix) == (stage == "partial")
+    expected = "Summary" if summary else "Answer"
+    # The exact scope-only response checked above occupies 195 bytes including LF.
+    observed = (reads, len(response), len(peer.extra), type(outcome.candidate).__name__, outcome.uncertain)
+    assert observed == (
+        [None] if accepted or stage != "read" else [], 195 if complete else 0,
+        0, expected if accepted else "NoneType", not accepted,
+    ), (observed, len(prefix))
+    if accepted:
+        assert (outcome.candidate.takeaway if summary else outcome.candidate.answer) == "ok"
+
+
+AGENT_DELTA = "item/agentMessage/delta"
+REASONING = {
+    "item/reasoning/textDelta": dict(contentIndex=0, delta="stream"),
+    "item/reasoning/summaryTextDelta": dict(summaryIndex=0, delta="stream"),
+    "item/reasoning/summaryPartAdded": dict(summaryIndex=0),
+}
+
+
+async def test_item_order(venue: tuple, monkeypatch: pytest.MonkeyPatch) -> None:
+    history = await sample(venue)
+    before = state(venue[0])
+    page = SubthreadAttempt.page
+    reads = []
+
+    def observe(attempt: SubthreadAttempt, cursor: str | None) -> bytes:
+        reads.append(cursor)
+        return page(attempt, cursor)
+
+    monkeypatch.setattr(SubthreadAttempt, "page", observe)
+    agent = dict(type="agentMessage", id="x", phase="commentary", text="note")
+    reasoning = dict(type="reasoning", id="x", summary=[], content=[])
+    first = dict(agent, id="second", phase="final_answer", text="")
+    final = dict(first, id="final")
+    leaks = []
+
+    def check(label: str, events: list, *, before_call: bool = False) -> None:
+        reads.clear()
+        peer = Peer(Owner(history))
+
+        def queued(p: Peer) -> None:
+            user = echo(p.begin().decode(), id="x")
+            with p.owner.lock:
+                if not before_call:
+                    p.announce(cursor=None)
+                    p.call()
+                for method, data in events:
+                    if method in ("item/started", "item/completed"):
+                        p.notify(method, item=user if data == "user" else data)
+                    else:
+                        p.notify(method, itemId=data, **REASONING.get(method, dict(delta="stream")))
+                if before_call:
+                    p.announce("x", cursor=None)
+                    p.call(callId="x")
+
+        outcome = peer.run(queued, expect_close=True)
+        assert not peer.owner.lock.locked() and state(venue[0]) == before
+        assert outcome.candidate is None and outcome.uncertain
+        if reads or peer.extra:
+            leaks.append((label, len(reads), len(peer.extra)))
+
+    for method in (AGENT_DELTA, *REASONING):
+        delta = (method, "x")
+        other = reasoning if method == AGENT_DELTA else agent
+        same = agent if method == AGENT_DELTA else reasoning
+        check(f"closed then {method}", [("item/completed", same), delta])
+        for name, item in (("opposite", other), ("user", "user")):
+            start = ("item/started", item)
+            done = ("item/completed", item)
+            check(f"{method} then {name} start", [delta, start])
+            check(f"{method} then {name} completion", [delta, done])
+            check(f"{name} start then {method}", [start, delta])
+            check(f"{name} finished then {method}", [done, delta])
+        check(f"{method} then tool", [delta], before_call=True)
+        check(f"pending tool then {method}", [(method, "call_0")])
+    for method in REASONING:
+        check(f"agent then {method}", [(AGENT_DELTA, "x"), (method, "x")])
+        check(f"{method} then agent", [(method, "x"), (AGENT_DELTA, "x")])
+    check("reverse finals", [("item/started", first), ("item/started", final)])
+    check("duplicate start", [("item/started", first), ("item/started", first)])
+    check("final to commentary", [("item/started", first), ("item/completed", dict(agent, id="second"))])
+    check("other final completion", [("item/started", first),
+                                      ("item/completed", dict(final, text=wire(FINISH).decode()))])
+    assert not leaks, str(leaks)
+
+
+@pytest.mark.parametrize("summary", [False, True])
 @pytest.mark.parametrize("case", [
-    "clean", "moderation", "delivery", "questions", "memoryCitation", "completion-questions",
+    "stream", "clean", "moderation", "delivery", "questions", "memoryCitation", "completion-questions",
     "completion-memoryCitation", "commentary-first", "final-first", "kind", "different-id", "duplicate",
 ])
 async def test_agent_stages(venue, summary, case):
@@ -561,6 +720,25 @@ async def test_agent_stages(venue, summary, case):
         start = dict(type="agentMessage", id="final", phase="final_answer", text="", startedAtMs=1,
                      delivery=None, moderation=None, questions=None, memoryCitation=None)
         metadata = dict(moderation={"moderated": True}, delivery="async", questions=["more"], memoryCitation={})
+        if case == "stream":
+            # The RPC id may coincide with an item id. The call id may not.
+            p.announce(cursor=None)
+            p.call("final", callId="call_0")
+            assert p.response("final") == wire(dict(rows=[dict(seq=1, speaker="founder", offset=0,
+                                                              text="scope-only")], next=None, end=True))
+            p.notify("item/completed", item=dict(type="dynamicToolCall", id="call_0", tool="history_page",
+                                                arguments={"cursor": None}, status="completed", success=True))
+            note = dict(type="agentMessage", id="note", text="note", phase="commentary")
+            thought = dict(type="reasoning", id="thought", summary=[], content=[])
+            p.notify(AGENT_DELTA, itemId="note", delta="stream")
+            p.notify("item/completed", item=note)
+            for method, fields in REASONING.items():
+                p.notify(method, itemId="thought", **fields)
+            p.notify("item/started", item=thought)
+            p.notify("item/reasoning/textDelta", itemId="thought", contentIndex=0, delta="more")
+            p.notify("item/completed", item=thought)
+            p.notify(AGENT_DELTA, itemId="final", delta="ignored")
+            del start["phase"]
         if case in metadata:
             start[case] = metadata[case]
         if case == "commentary-first":
@@ -586,8 +764,12 @@ async def test_agent_stages(venue, summary, case):
                 p.final(value, id="later")
             p.complete()
 
-    outcome = Peer(owner).run(stages)
-    if case == "clean":
+    peer = Peer(owner)
+    before = state(venue[0])
+    outcome = peer.run(stages)
+    assert not peer.extra and not owner.lock.locked() and state(venue[0]) == before
+    if case in ("clean", "stream"):
+        assert type(outcome.candidate).__name__ == ("Summary" if summary else "Answer")
         assert (outcome.candidate.takeaway if summary else outcome.candidate.answer) == "ok"
         assert not outcome.uncertain
     else:

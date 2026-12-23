@@ -152,11 +152,19 @@ text, byte for byte in UTF-8. Compare with the original rendered bytes.
 Allow omitted or empty `text_elements` and absent or null `clientId`.
 A completion alone undergoes the same checks.
 
+The first observation of an item ID binds its kind for the turn. Agent
+text deltas and reasoning text, summary text or summary part events bind
+the kind even without a start. A history call uses its announced item ID
+through completion. The JSON-RPC request ID is separate. Finished item IDs
+stay closed.
+
 For each `agentMessage`, reject moderation, asynchronous delivery, questions
 or memory citations at either stage. A clean completion cannot repair a
 contradictory start. Match item kind and ID and preserve any explicit phase.
 A start may have empty text and no phase. Streamed text never substitutes
-for the completed final.
+for the completed final. The first explicit `final_answer` phase reserves
+that item ID. Refuse a different explicit final immediately at start or
+completion, even while the first is still streaming.
 
 Process queued notifications before reading a page and before each write
 fragment. Refuse contradictory items or status and discard any unsent
