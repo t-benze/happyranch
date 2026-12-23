@@ -6655,6 +6655,13 @@ plus OpenAPI `--check` use the durable jobs boundary and authenticated receipt
 before publication.
 
 
+The private `WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --s7a=held_cause`
+selector checks the served engine-2 cancellation projection. It compares
+run detail, the org list and lists for the source, carrier and step before
+and at expiry under Founder and manager cancellation. It keeps ordinary
+failure and positive cancellation separate. The fixture uses a controlled
+deadline and checks read-only SQL and unchanged storage on every GET.
+
 THR-404 group 7b extends the existing `--s6b=cancel_source_all_runs`,
 `--s6b=source_failed` and `--s6b=unknown_effect_kept` private cases on Python 3.14
 and 3.12. Run, for example,

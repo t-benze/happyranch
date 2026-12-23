@@ -8,7 +8,7 @@ import re
 import asyncio
 import sqlite3
 import time
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 from typing import Any, Callable, Literal
 
 from runtime.workflows.sequential_contracts import (
@@ -557,6 +557,14 @@ class GenericHoldView(Closed):
     cause: GenericHoldCause
 
 
+class CancellationView(Closed):
+    origin: Literal['founder_cancel', 'source_terminal', 'manager_cancel']
+    step_task_id: str
+    timing_uncertain: bool
+    reason: Literal['Shutdown unconfirmed'] | None
+    cleanup: Literal['pending', 'exhausted', 'verified']
+
+
 class GenericRunView(Closed):
     abi: Literal['@2'] = '@2'
     history_label: Literal['current_v2'] = 'current_v2'
@@ -574,6 +582,7 @@ class GenericRunView(Closed):
     progress: Literal['queued', 'executing', 'result_pending_settlement', 'cancelling'] | None
     active_visit_id: str | None
     hold: GenericHoldView | None
+    cancellation: CancellationView | None
     visits: int
     result_events: int
     stored_events: int
@@ -845,6 +854,58 @@ def _projection_authority(conn: sqlite3.Connection, authority: Any, capture: Any
     budget.check()
 
 
+def _cancellation_view(conn: sqlite3.Connection, run: dict, visits: list[dict], events: list[dict],
+                       budget: _ReadBudget) -> CancellationView | None:
+    """Only after full or selected replay in this same read snapshot."""
+    from runtime.workflows import sequential_cancel_clock as clock
+    from runtime.workflows.sequential_cancel_cleanup import failure_cleanup
+
+    if run['progress'] != 'cancelling' and run['terminal_outcome'] not in ('failed', 'cancelled'):
+        return None
+    budget.work(len(events))
+    last = next(item for item in events if item['id'] == run['last_event_id'])
+    pending = run['progress'] == 'cancelling'
+    if not pending and last['kind'] != 'cancellation_finished':
+        return None
+    body = _decode(last['event_bytes'], budget)
+    # Immediate cancellation has its own origin or manager actor. A later
+    # finish inherits that identity from the preceding immutable fence.
+    deferred = not pending and 'actor' not in body and 'origin' not in body
+    fence = body
+    if deferred:
+        budget.work(len(events))
+        prior = next(item for item in events if item['sequence'] == last['sequence'] - 1)
+        fence = _decode(prior['event_bytes'], budget)
+    visit = visits[-1]  # ordinal order, including a previously held step
+    uncertain = False
+    cleanup = 'pending' if pending else 'verified'
+    reason = None
+    if 'shutdown' in body:
+        uncertain = body['shutdown']['uncertain']
+        reason = clock.SHUTDOWN_REASON
+        cleanup = failure_cleanup(conn, visit, budget)
+    elif pending or deferred:
+        link = fence.get('cancel_clock', {})
+        # The upper observation belongs to the batch anchor, not each step.
+        budget.reserve(1024)
+        with closing(conn.execute(
+                "SELECT EXISTS(SELECT 1 FROM main.audit_log INDEXED BY idx_audit_log_task_id "
+                "WHERE task_id=(SELECT task_id FROM main.audit_log WHERE id=?) AND action=?), "
+                "EXISTS(SELECT 1 FROM main.audit_log INDEXED BY idx_audit_log_task_id WHERE task_id=? AND action=?)",
+                (link.get('batch'), clock._OBSERVED, visit['task_id'], clock._RETURNED))) as rows:
+            budget.candidate()
+            observed, returned = rows.fetchone()
+        uncertain = not observed
+        if 'stop' in link and not returned:
+            cleanup = 'pending'
+        if deferred and visit['session_id'] is None and 'confirmation' not in body:
+            # A human business close, including a historical one, proves
+            # no retirement. Only the linked form can authenticate a drain.
+            cleanup = 'verified' if 'human' in body and clock._drain_row(conn, visit, budget) else 'pending'
+    return CancellationView(origin=fence['origin']['kind'] if 'origin' in fence else 'manager_cancel',
+        step_task_id=visit['task_id'], timing_uncertain=uncertain, reason=reason, cleanup=cleanup)
+
+
 def _generic_run_view(conn: sqlite3.Connection, row: dict, start: Any, visits: list[dict], events: list[dict],
                       budget: _ReadBudget) -> GenericRunView:
     budget.work(len(events))
@@ -862,6 +923,7 @@ def _generic_run_view(conn: sqlite3.Connection, row: dict, start: Any, visits: l
         ('id', 'definition_id', 'settings_id', 'state', 'terminal_outcome', 'progress', 'active_visit_id')},
         definition=start.definition, settings=start.settings, initiator_task_id=row['source_task_id'],
         initiator_agent_id=row['source_principal'], hold=hold, visits=row['visit_count'],
+        cancellation=_cancellation_view(conn, row, visits, events, budget),
         result_events=sum(event['kind'] == 'transition' for event in events),
         stored_events=row['event_count'], recoveries=row['recovery_count'],
         tasks=links + tuple(TaskLink(task_id=v['task_id'], relationship='visit', visit_id=v['id']) for v in visits))

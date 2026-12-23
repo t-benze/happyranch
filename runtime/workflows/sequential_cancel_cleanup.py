@@ -96,6 +96,23 @@ def history(conn: sqlite3.Connection, visit: dict, event: str, budget: _ReadBudg
             last = dict(expected, id=ordinal)
 
 
+def failure_cleanup(conn: sqlite3.Connection, visit: dict, budget: _ReadBudget) -> str:
+    """Read the tip already authenticated by validate_expiry in this snapshot."""
+    if clock._drain_row(conn, visit, budget):
+        return 'verified'
+    budget.reserve(8192)
+    with closing(conn.execute(
+            "SELECT payload FROM main.audit_log INDEXED BY idx_audit_log_task_id "
+            "WHERE task_id=? AND action=? ORDER BY id DESC LIMIT 1", (visit['task_id'], _ACTION))) as rows:
+        budget.candidate()
+        row = rows.fetchone()
+    if row is not None:
+        last = _decode(row[0].encode(), budget)
+        if last['slot'] == len(_DELAYS) and last['state'] == 'returned':
+            return 'exhausted'
+    return 'pending'
+
+
 def _original(org: Any, visit: dict, last: dict) -> clock.InitialStop | None:
     """Called under the DB lock. Never reconstruct an invocation from a stored PID or SID."""
     from runtime.orchestrator.host_supervisor import CancellationToken

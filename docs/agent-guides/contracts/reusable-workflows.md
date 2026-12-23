@@ -1056,6 +1056,22 @@ stays cancelled. A pending member carrier fails. The addressed inbox entry
 is derived from the stored terminal event and warns the manager to report the
 blocker, continue unrelated work and await verified release and normal approval
 for conflicting use. This business outcome grants no native clearance.
+
+The authorized v2 run list, task-linked lists and detail return the same
+nullable `run.cancellation` facts on each engine-2 summary. The origin is
+`founder_cancel`, `source_terminal` or `manager_cancel`. The original
+`step_task_id` stays visible after deselection. A missing batch observation
+sets `timing_uncertain` on deferred cancellation. Only shutdown failure sets
+`reason` to **Shutdown unconfirmed**. An ordinary failure has no cancellation.
+
+Read `cleanup` separately from the outcome. It stays `pending` during a
+deferred decision, an outstanding Stop or an unresolved human close.
+After failure it becomes `exhausted` when the sixth active attempt returns
+without verified release. Only authenticated retirement changes it to
+`verified`. Refreshing the same run can show that change while the failed
+outcome and reason remain fixed. No value authorizes a retry or proves
+external effects. The projection contains no journal, process or clock bytes.
+
 An original cancellation owner returning after failure must authenticate the
 shutdown event, its predecessor and the linked step receipts. The original
 visit may record a late positive terminal receipt and then its native outer

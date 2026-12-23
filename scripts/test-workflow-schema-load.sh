@@ -15945,6 +15945,40 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 assert len(mixed['runs']) == 3 and {item['state'] for item in mixed['runs']} == {'running', 'held', 'finished'}, 'plural_links: later source result or mixed state lost'
                 assert [item['id'] for item in mixed['runs']] == sorted(item['id'] for item in mixed['runs'])
         elif case == 'held_cause':
+            from runtime.workflows import sequential_cancel_clock as clocks
+            from runtime.workflows.sequential_cancellation_tail import drain_source_cancellations
+            for manager in (False, True):
+                with s6fixture(hold=False, width=1) as f:
+                    ids = f.ids = s6blaunch(f, 0)
+                    number = f.conn.execute('SELECT rowid FROM workflow_seq_runs WHERE id=?', (ids.run_id,)).fetchone()[0]
+                    def cancellation_view(failed):
+                        detail = asyncio.run(s7read(f, path + '/' + ids.run_id))
+                        run = detail['run']
+                        assert (run['id'], run['display_id']) == (ids.run_id, f'RUN-{number}')
+                        assert run.get('cancellation') == dict(
+                            origin='manager_cancel' if manager else 'founder_cancel',
+                            step_task_id=ids.visit_task_id, timing_uncertain=False,
+                            reason='Shutdown unconfirmed' if failed else None, cleanup='pending'), (
+                            'V1 missing cancellation or leaked native evidence', manager, failed, run.get('cancellation'))
+                        assert (run['terminal_outcome'], run['progress']) == (
+                            ('failed', None) if failed else (None, 'cancelling'))
+                        if failed:
+                            assert detail['visits'][-1]['state'] == 'cancelled'
+                        for url in (path, *('/tasks/'+task+'/sequential-workflows'
+                                for task in (f.source.id, ids.carrier_task_id, ids.visit_task_id))):
+                            assert asyncio.run(s7read(f, url))['runs'] == [run], ('V1 projection mismatch', url)
+                    start = time.time_ns() // 1000
+                    if manager:
+                        s6land(f, 's7-expiry', dict(action='workflow_control', workflow=s4command(f, 'cancel')))
+                    else:
+                        assert s6bcancel(f, ids.carrier_task_id)['ok']
+                    anchor = json.loads(s6bclock(f, ids, start)[1])['upper']
+                    cancellation_view(False)
+                    due = dict(anchor, utc_us=anchor['utc_us']+60000000, elapsed_us=anchor['elapsed_us']+60000000)
+                    with patch.object(clocks, '_sample', return_value=due):
+                        drain_source_cancellations(f.org, f.source.id)
+                    cancellation_view(True)
+                    print('PASS V1 expiry projections manager=', manager, flush=True)
             definition = s3_definition()
             dev, review, qa = definition['nodes']
             dev['id'], qa['id'] = 'dev', 'qa'
@@ -16028,6 +16062,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
             with s4fixture() as f:
                 queued = asyncio.run(s7read(f, path + '/' + f.ids.run_id))
                 assert queued['run']['state'] == 'running' and queued['run']['progress'] == 'queued'
+                assert queued['run']['cancellation'] is None
                 s4closed(f, f.ids.visit_id, summary=s4bsummary(), terminal='success', positive=False)
                 pending = asyncio.run(s7read(f, path + '/' + f.ids.run_id))
                 assert pending['run']['state'] == 'running' and pending['run']['progress'] == 'result_pending_settlement'
@@ -16038,7 +16073,9 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 assert cancelling['run']['active_visit_id'] == f.ids.visit_id and cancelling['run']['terminal_outcome'] is None
                 s4outer(f, f.ids.visit_id)
                 s4finish(f)
-                assert asyncio.run(s7read(f, path + '/' + f.ids.run_id))['run']['terminal_outcome'] == 'cancelled'
+                closed = asyncio.run(s7read(f, path + '/' + f.ids.run_id))['run']
+                assert closed['terminal_outcome'] == 'cancelled'
+                assert closed['cancellation']['reason'] is None and closed['cancellation']['cleanup'] == 'verified'
             with s5fixture() as f:
                 s5release(f)
                 for index, outcome in enumerate(('pause', 'reject')):
@@ -16051,6 +16088,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                         assert detail['run']['state'] == 'held' and detail['run']['hold']['cause'] == 'declared_edge'
                     else:
                         assert detail['visits'][0]['destination'] == dict(kind='fail')
+                        assert detail['run']['cancellation'] is None
                         assert detail['run']['state'] == 'finished' and detail['run']['terminal_outcome'] == 'failed'
             with s4fixture() as f:
                 changed = replace(f.agents['s3_author'], executor='opencode', model='provider/model', reasoning_effort=None)
