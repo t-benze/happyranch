@@ -18400,6 +18400,8 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                         assert moves._reservations[inv.identity] is reservation and reservation.owner_live
                         assert not reservation.cleanup_failed and not reservation.possible_launch
                         assert not any(e['id'] == inv.identity for e in store.row_uncommitted(root)['journal']['entries'])
+                        assert not f.conn.execute('SELECT 1 FROM audit_log WHERE task_id=? AND action=?',
+                            (task_id, 'sequential_cancel_prepared_released')).fetchone(), 'premature release'
                         snapshot = dr_inventory(f)
                         try:
                             s4finish(f)
@@ -18410,6 +18412,35 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                         assert dr_inventory(f) == snapshot
                 return result
 
+
+            outer = f.dispatcher.outer_settled
+            releases = []
+            def after_release(original, **facts):
+                from runtime.workflows.sequential_refusals import HistoryRefusal
+                assert original is inv and work.owner[1] is owner and not work.run.done()
+                assert moves._reservations.get(inv.identity) is None and not reservation.owner_live
+                assert facts['release_disposition']['removed'] is True
+                snapshot = dr_inventory(f)
+                changed = dict(facts['release_disposition'], owner_id='another-owner')
+                try:
+                    outer(original, **dict(facts, release_disposition=changed))
+                except HistoryRefusal as exc:
+                    assert exc.code == 'cancelled_preparation_conflict', exc.code
+                    releases.append('refused')
+                assert dr_inventory(f) == snapshot, 'substituted reservation published release'
+                outer(original, **facts)
+                releases.extend(row[0] for row in f.conn.execute('SELECT id FROM audit_log WHERE task_id=? AND action=?',
+                    (task_id, 'sequential_cancel_prepared_released')))
+                snapshot = dr_inventory(f)
+                outer(original, **facts)
+                assert dr_inventory(f) == snapshot, 'duplicate release wrote again'
+                try:
+                    s4finish(f)
+                except HistoryRefusal as exc:
+                    assert exc.code == 'hold_unsettled', exc.code
+                else:
+                    raise AssertionError('release confirmed shutdown before worker retirement')
+                assert dr_inventory(f) == snapshot
 
             @contextmanager
             def before_writer(key, **kwargs):
@@ -18443,7 +18474,8 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
             state = DaemonState(runtime=RuntimeDir(f.root.parent.parent), settings=Settings())
             state.orgs['scratch'] = f.org
             try:
-                with patch.object(TaskInvocation, 'close', after_close), patch.object(
+                with patch.object(f.dispatcher, 'outer_settled', after_release), patch.object(
+                        TaskInvocation, 'close', after_close), patch.object(
                         TaskInvocation, 'prepare', after_prepare), patch.object(
                         store, 'writer', before_writer), patch.object(
                         f.dispatcher, 'queue_admission_allowed', before_check), patch.object(
@@ -18525,7 +18557,8 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                         assert not inv.preparation_effects_entered and not inv.admitted and not inv.attempt_committed
                         assert s4row(f, 'workflow_seq_runs', run['id']) == stopped
                         previous = clock['intent']
-                        for stage in ('registered', 'closed'):
+                        assert len(releases) == 2 and releases[0] == 'refused', (origin, cut, 'release evidence', releases)
+                        for stage in ('registered', 'closed', 'released'):
                             receipt, = f.conn.execute('SELECT * FROM audit_log WHERE task_id=? AND action=?',
                                 (task_id, 'sequential_cancel_prepared_' + stage))
                             prior = s4row(f, 'audit_log', previous)
@@ -18535,6 +18568,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                                 owner=expected['owner'], generation=entry['generation'], previous=previous,
                                 digest=hashlib.sha256(prior['payload'].encode()).hexdigest())
                             previous = receipt['id']
+                        assert previous == releases[1]
                         if registered:
                             capture, = inv._sequential_cancel_owners
                             assert capture.observations == {inv.identity: False} and capture.incomplete

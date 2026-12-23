@@ -575,6 +575,11 @@ class SequentialDispatcher:
             return
         if invocation.owner != 'sequential' or invocation.workflow_dispatcher is not self:
             return
+        if getattr(invocation, '_cancelled_close', None) is not None:
+            if not failed:
+                from runtime.workflows.sequential_cancel_prepared import record_release
+                record_release(invocation, cleanup, native_entry, close_disposition, release_disposition)
+            return
         from runtime.workflows.sequential_jobs import outer_wait
         if outer_wait(self, invocation, failed=failed, cleanup=cleanup, native_entry=native_entry,
                 close_disposition=close_disposition, release_disposition=release_disposition):

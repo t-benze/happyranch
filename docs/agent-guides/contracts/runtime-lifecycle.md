@@ -2372,9 +2372,14 @@ A failed worker or skipped run retains the existing uncertain fallback.
 After a safe outer cleanup, the journal writer rechecks ownership and
 records registration and close in the same transaction that removes
 the entry. The two step audits link to the intent and to each other
-by row ID and payload digest. Neither proves reservation release or
-queue retirement. A direct automatic finish without a committed witness
-must remain unsettled before expiry, including between close and release.
+by row ID and payload digest. After the reservation owner actually
+removes the reservation, the same worker checks its release disposition,
+the committed close, the original queue binding and the journal under
+the dispatcher writer. It links one release audit to that close. Exact
+duplicate observations write nothing. A missing reservation alone proves
+nothing. The release still precedes queue retirement. A direct automatic
+finish without a committed witness must remain unsettled before expiry,
+both before release and while the released worker is still returning.
 
 Source loss is observed through existing source settlement, member tails and
 continuation rediscovery. Source failure/cancellation/supersession remains

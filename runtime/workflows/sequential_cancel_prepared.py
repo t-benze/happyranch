@@ -5,13 +5,16 @@ from contextlib import closing
 import hashlib
 import sqlite3
 from typing import Any
+from weakref import ref
 
 from runtime.workflows.sequential_cancel_clock import _digest, _fence, _insert, _link
 from runtime.workflows.sequential_engine import _engine_rows, _identity
 from runtime.workflows.sequential_history import _ReadBudget, _bytes, _require, _sql_budget
 
 _CONFLICT = 'cancelled_preparation_conflict'
-_STAGES = ('sequential_cancel_prepared_registered', 'sequential_cancel_prepared_closed')
+_CLOSE = ('sequential_cancel_prepared_registered', 'sequential_cancel_prepared_closed')
+_RELEASE = 'sequential_cancel_prepared_released'
+_STAGES = (*_CLOSE, _RELEASE)
 
 
 def _payload(stage: str, custody: dict, previous: int, raw: bytes) -> bytes:
@@ -20,30 +23,34 @@ def _payload(stage: str, custody: dict, previous: int, raw: bytes) -> bytes:
 
 
 def validate_close(conn: sqlite3.Connection, visit: dict, link: dict, intent: bytes, budget: _ReadBudget) -> None:
-    """Both original observations commit with journal removal, or neither does."""
-    budget.reserve(16384)
+    """Registration and close are atomic. Release can follow only that pair."""
+    previous, raw = link['intent'], intent
+    custody = link['custody']
+    count = 0
     with closing(conn.execute(
             "SELECT id,agent=?,action,CASE WHEN typeof(payload)='text' AND length(CAST(payload AS BLOB)) "
             "BETWEEN 1 AND 2048 THEN payload END FROM audit_log INDEXED BY idx_audit_log_task_id "
-            "WHERE task_id=? AND action IN (?,?) ORDER BY id LIMIT 3",
+            "WHERE task_id=? AND action IN (?,?,?) ORDER BY id LIMIT 4",
             (visit['principal'], visit['task_id'], *_STAGES))) as rows:
-        pair = rows.fetchall()
-    if not pair:
-        return
-    custody = link['custody']
-    _require(len(pair) == 2 and custody is not None and 'owner' in custody and 'stop' not in link
-             and 'host' not in link and not custody['repositories']['count'], _CONFLICT)
-    previous, raw = link['intent'], intent
-    for action, stage, row in zip(_STAGES, ('registered', 'closed'), pair, strict=True):
-        budget.candidate()
-        key, own, kind, payload = row
-        raw = _payload(stage, custody, previous, raw)
-        _require(key > previous and own == 1 and kind == action and payload == raw.decode(), _CONFLICT)
-        previous = key
+        while True:
+            budget.reserve(8192)
+            row = rows.fetchone()
+            if row is None:
+                break
+            budget.candidate()
+            key, own, kind, payload = row
+            _require(count < len(_STAGES) and kind == _STAGES[count] and own == 1 and key > previous
+                     and custody is not None and 'owner' in custody and 'stop' not in link
+                     and 'host' not in link and not custody['repositories']['count'], _CONFLICT)
+            raw = _payload(('registered', 'closed', 'released')[count], custody, previous, raw)
+            _require(payload == raw.decode(), _CONFLICT)
+            previous = key
+            count += 1
+    _require(count != 1, _CONFLICT)
 
 
 def _original(dispatcher: Any, conn: sqlite3.Connection, owner: dict, inv: Any, entry: dict,
-              budget: _ReadBudget) -> tuple[dict, dict]:
+              budget: _ReadBudget, *, released: bool = False) -> tuple[dict, dict]:
     from runtime.workflows.sequential_dispatch import _native_task
     from runtime.workflows.sequential_business_hold import generic_closed_visit
 
@@ -53,16 +60,23 @@ def _original(dispatcher: Any, conn: sqlite3.Connection, owner: dict, inv: Any, 
     original = owner.get('cancelled_original')
     _require(original is not None and original[0] is owner and original[1] is inv
              and original[2] is reservation and len(owners) == 1 and owners.get(id(owner)) is owner and owner['invocation'] is inv
-             and owner['binding']['native'] == entry and entry['phase'] == 'prepared' and not entry['context']
+             and owner['binding'] == dict(owner_id=inv.identity, claim_identity=inv.identity,
+                 queue_generation=entry['generation'], native=entry)
+             and entry['id'] == inv.identity and entry['session_id'] == inv.session_id
+             and entry['agent'] == inv.agent and entry['task_id'] == key and entry['phase'] == 'prepared' and not entry['context']
              and inv.prepare_complete and not inv.preparation_effects_entered and not inv.commit_entered
              and not inv.admitted and not inv.attempt_committed and not inv.unsettled and not inv.launch_observed
              and not inv.preparation_cause and not getattr(inv, 'sequential_failure', False)
              and not getattr(inv, 'cancel_control', None) and not inv._repository_preparations
              and not inv._repository_worker_active and not inv._repository_effect_intervals
-             and not inv._repository_retained_effects and reservation.owner_live
+             and not inv._repository_retained_effects and reservation.owner_live is (not released)
+             and reservation.coordinator is inv.orch._team_moves and reservation.owner_id == inv.identity
+             and reservation.session_id == inv.session_id and reservation.identity.agent_id == inv.agent
+             and reservation.identity.org_slug == org.slug and reservation.task_id == key
              and not reservation.cleanup_failed and not reservation.possible_launch
              and not reservation.repository_obligations and not reservation.repository_evidence
-             and inv.orch._team_moves._reservations.get(inv.identity) is reservation
+             and (inv.identity not in inv.orch._team_moves._reservations if released else
+                  inv.orch._team_moves._reservations.get(inv.identity) is reservation)
              and org.sessions is inv.orch._sessions and org.sessions.get_active(key, inv.agent) is None
              and not org.sessions.iter_task_cancel_controls(key) and not org.sessions.iter_task_pids(key), _CONFLICT)
     visits = _engine_rows(conn, 'workflow_seq_visits', budget, 'task_id=?', (key,))
@@ -148,9 +162,54 @@ def record_close(inv: Any, entry: dict, cleanup: Any) -> None:
             visit, link = _original(dispatcher, conn, owner, inv, entry, budget)
             _require(_digest(link) == saved and link['custody']['journal'] == _digest([_digest(entry)])
                      and not conn.execute('SELECT 1 FROM audit_log INDEXED BY idx_audit_log_task_id '
-                         'WHERE task_id=? AND action IN (?,?) LIMIT 1', (inv.task.id, *_STAGES)).fetchone(), _CONFLICT)
+                         'WHERE task_id=? AND action IN (?,?,?) LIMIT 1', (inv.task.id, *_STAGES)).fetchone(), _CONFLICT)
             previous, _, raw = _receipts(conn, inv.task.id, budget)[_INTENT]
-            for action, stage in zip(_STAGES, ('registered', 'closed'), strict=True):
+            for action, stage in zip(_CLOSE, ('registered', 'closed'), strict=True):
                 raw = _payload(stage, link['custody'], previous, raw)
                 previous = _insert(conn, visit, action, raw.decode())
             budget.check()
+            # This pin alone cannot establish that the enclosing journal writer
+            # committed. The returning worker must read the close back by ID.
+            inv._cancelled_close = (ref(work), saved, previous, raw)
+
+
+def record_release(inv: Any, cleanup: Any, entry: dict, close: dict, release: dict) -> None:
+    """Publish the actual release in the original frame, before worker retirement."""
+    from runtime.daemon.queue import _worker_frame
+
+    worker, saved, previous, raw = inv._cancelled_close
+    work = worker()
+    dispatcher = inv.workflow_dispatcher
+    _require(work is not None and getattr(_worker_frame, 'work', None) is work
+             and work.attachment is dispatcher.org and work in dispatcher.org._native_task_users
+             and work.owner[0] is dispatcher and work.item[:2] == (dispatcher.org.slug, inv.task.id)
+             and cleanup is not None and cleanup.kind == 'safe' and not cleanup.processes
+             and entry is not None and close is not None and close['removed'] is True
+             and close['invocation'] is entry and release is not None and release['removed'] is True
+             and release == dict(owner_id=inv.identity, task_id=inv.task.id, agent=inv.agent,
+                 session_id=inv.session_id, removed=True, owner_live=False, cleanup_failed=False,
+                 possible_launch=False, quiescent=False), _CONFLICT)
+    with dispatcher._writer() as conn:
+        budget = _ReadBudget()
+        with _sql_budget(conn, budget):
+            visit, link = _original(dispatcher, conn, work.owner[1], inv, entry, budget, released=True)
+            _require(_digest(link) == saved and link['custody']['journal'] == _digest([_digest(entry)])
+                     and not inv.store.live_for_task(inv.task.id) and not inv.move_reservation.quiescent, _CONFLICT)
+            row = inv.store.row_uncommitted(inv.store.root_uncommitted(inv.task.id)['id'])
+            _require(row is not None, _CONFLICT)
+            for current in row['journal']['entries']:
+                budget.step()
+                _require(current['task_id'] != inv.task.id and current['id'] != inv.identity, _CONFLICT)
+            # _fence validated every existing stage including any duplicate
+            # observation. Require the exact close this worker just committed.
+            budget.reserve(1024)
+            with closing(conn.execute(
+                    'SELECT EXISTS(SELECT 1 FROM audit_log INDEXED BY idx_audit_log_task_id '
+                    'WHERE task_id=? AND action=?) FROM audit_log WHERE id=? AND task_id=? AND action=? AND payload=?',
+                    (inv.task.id, _RELEASE, previous, inv.task.id, _CLOSE[-1], raw.decode()))) as rows:
+                budget.candidate()
+                result = rows.fetchone()
+            _require(result is not None, _CONFLICT)
+            if not result[0]:
+                payload = _payload('released', link['custody'], previous, raw)
+                _insert(conn, visit, _RELEASE, payload.decode())
