@@ -117,6 +117,10 @@ async def source_page_cases(ns: dict) -> None:
         await ns['dr_post'](f, dict(action='workflow_wait', run_ids=[target], consume_notifications=[]))
         print('PASS PR3 source_continuation own-current SID/CLI/no-write/empty-not-done/addressed damage/strict transport', flush=True)
 
+    if not ns["pr2_classic"]:
+        for mode in ('fanout', 'partial', 'late', 'early', 'consuming'):
+            await asyncio.to_thread(_retained_failure, ns, mode)
+
 
 def header_boundary(ns: dict, f: object, delivered: dict, live: object) -> None:
     """33-header projection boundary; never claims 33 starts passed the cap."""
@@ -185,3 +189,328 @@ def header_boundary(ns: dict, f: object, delivered: dict, live: object) -> None:
         finally:
             saved.backup(f.conn)
     print('PASS D35 prompt full delivered32 + header32/33 marker, continuation and addressed member; synthetic projection only', flush=True)
+
+
+def _retained_failure(ns: dict, mode: str) -> None:
+    """S5 writer setup, S6 native wait and admission. No live hosts."""
+    import time
+    from scripts.workflow_run_baseline import _measure
+    from scripts.workflow_run_write_cases import _refused
+    from runtime.infrastructure.db.tasks import RetryClaim
+    from runtime.orchestrator.task_pause import TaskInvocation
+    from runtime.workflows import sequential_cancel_clock as clocks
+    from runtime.workflows.sequential_cancellation_tail import drain_source_cancellations
+    from runtime.workflows.sequential_initiator import consume_decision_uncommitted
+    from runtime.workflows.sequential_start import admit_batch_uncommitted, prepare_generic_batch
+
+    with ns['s5fixture'](admitted=False) as f:
+        source, principal = f.source.id, f.source.assigned_agent
+        # Operation keys chosen before admission so the event-3 failure sorts
+        # strictly above every event-2 hold for this actual fixture identity.
+        numbers = [*range(1, 7), 8, 9, *range(11, 17), *range(18, 21), 22,
+                   *range(24, 34), 36, 37, 39, 40]
+        print('S5 manager delivery', mode, flush=True)
+        partial, consuming = mode == 'partial', mode == 'consuming'
+        consumed = []
+        for group in range(5):
+            sid = f'retained-start-{group}'
+            f.source = ns['s6sid'](f, sid)
+            if group:
+                page = ns['s5page'](f, sid, write=True)['notifications']
+                assert len(page) == 1 + 7 * group
+                returns = len(page) if consuming else 2 if partial and group == 4 else 1
+                assert sum(item['kind'] == 'returned' for item in page) == returns
+                consumed = [item['notification_id'] for item in page
+                            if item['run_id'] == f.batch_ids[-1].run_id and item['kind'] == 'returned']
+                assert len(consumed) == 1
+            keys = [f'page-{n:02}' for n in numbers[group*7:group*7+7]]
+            if partial and group == 4:
+                keys.append('page-41')  # Lower arrival, deferred until after the full snapshot.
+            keys.append(f'return-{group+1}' if group < 4 else 'page-07')
+            decision = ns['s4bytes'](dict(action='workflow_start', consume_notifications=consumed,
+                workflows=[dict(f.command, operation_key=key) for key in keys]))
+            result = f.conn.execute('INSERT INTO task_results(task_id,agent,session_id,status,decision_json,created_at) '
+                'VALUES (?,?,?,?,?,?)', (source, principal, sid, 'completed', decision.decode(),
+                '2026-12-03T00:00:00+00:00')).lastrowid
+            f.conn.commit()
+            actor = RetryClaim.from_task(f.source, result_row_id=result)
+            captures = prepare_generic_batch(f.org, decision=decision, source=actor)
+            with f.org.workflow_authority.admission_writer(captures[0].authority) as writer:
+                f.batch_ids = admit_batch_uncommitted(writer, f.db, org_slug='scratch', source=actor,
+                    decision=decision, captures=captures, authority=f.org.workflow_authority,
+                    remaining=tuple(f.remaining for _ in keys))
+                if not group:
+                    assert not ns['snapshot_delivery'](writer, source, principal, sid)['notifications']
+                consume_decision_uncommitted(writer, initiator_task_id=source, principal=principal,
+                    session_id=sid, result_id=result, decision=decision, apply=lambda: dict(
+                        action='workflow_start', run_ids=[item.run_id for item in f.batch_ids]))
+            ns['s5release'](f)
+            for index, f.ids in enumerate(f.batch_ids[:-1]):
+                if keys[index] == 'page-41':
+                    continue
+                if consuming or (partial and keys[index] == 'page-27'):
+                    ns['s5finish'](f, index)
+                    continue
+                summary = ns['s4bytes'](dict(format='workflow-sequential-callback@2', outcome='pause',
+                    content_base64='', findings=['held'])).decode()
+                ns['s4closed'](f, f.ids.visit_id, summary=summary, terminal='success')
+                ns['s4baccept'](f)
+            if group < 4:
+                ns['s5finish'](f, -1)
+            print('S5 retained batch', group, len(keys), flush=True)
+
+        f.ids = target = ns['s6blaunch'](f, -1)
+        before = time.time_ns() // 1000
+        assert ns['s6bcancel'](f, target.carrier_task_id)['ok']
+        upper = json.loads(ns['s6bclock'](f, target, before)[1])['upper']
+        sid = 'retained-first'
+        due = dict(upper, elapsed_us=upper['elapsed_us']+60000000, utc_us=upper['utc_us']+60000000)
+        def expire():
+            with patch.object(clocks, '_sample', return_value=due):
+                drain_source_cancellations(f.org, source)
+        def key_for(run):
+            key, = f.conn.execute('SELECT notification_id FROM workflow_seq_inbox WHERE run_id=?',
+                                  (run.run_id,)).fetchone()
+            return key
+        def pending():
+            return [r[0] for r in f.conn.execute('SELECT notification_id FROM workflow_seq_pending '
+                                                 'ORDER BY notification_id')]
+        if mode == 'early':
+            expire()
+        ns['s6sid'](f, sid)
+        page = ns['s5page'](f, sid, write=True)['notifications']
+        keys = [item['notification_id'] for item in page]
+        assert len(set(keys)) == len(page) == 32 and keys == sorted(keys)
+        count = 32 if consuming else 1 if partial else 0
+        assert [item['kind'] for item in page] == ['held'] * (32-count) + ['returned'] * count
+        subset = keys[32-count:]
+        remaining = keys[:32-count]
+        if partial:
+            ns['s5finish'](f, -2)
+            lower = key_for(f.batch_ids[-2])
+            assert lower < keys[-1] and lower not in keys
+            remaining = sorted([*remaining, lower])
+        if mode != 'early':
+            expire()
+        failure = key_for(target)
+        assert keys[-1] < failure
+        assert pending() == sorted([*remaining, *subset, failure])
+        assert ns['s5page'](f, sid)['notifications'] == page
+        join = None
+        if mode == 'fanout':
+            join = _fanout_return(ns, f, sid, page)
+            sid = join.session_id
+            assert pending() == [*keys, failure]
+        wait = dict(action='workflow_wait', run_ids=[page[0]['run_id']])
+        refusals = [(dict(wait, consume_notifications=[failure]), 'initiator_consume_not_delivered')]
+        if not consuming:
+            refusals.extend(((wait, 'initiator_consume_unhandled_hold'),
+                             (dict(action='done'), 'workflow_done_outstanding')))
+        else:
+            refusals.append((dict(action='done'), 'workflow_shutdown_pending'))
+        for bad, cause in refusals:
+            before_rows = tuple(f.conn.iterdump())
+            _refused(lambda: ns['s6callback'](f, sid, bad), 'workflow_seq_' + cause)
+            assert tuple(f.conn.iterdump()) == before_rows, cause
+        first_wait = dict(wait, consume_notifications=subset)
+        if mode == 'late':
+            _interrupt_callback(ns, f, sid, first_wait)
+        previous = ns['s6callback'](f, sid, first_wait)
+        if join is not None:
+            _close_source(f, join)
+        edges = f.conn.execute('SELECT c.notification_id FROM workflow_seq_consumed_notifications c '
+            'JOIN workflow_seq_consumption_receipts r ON r.id=c.receipt_id WHERE r.result_id=? '
+            'ORDER BY c.notification_id', (previous['id'],))
+        assert [item[0] for item in edges] == subset
+        assert pending() == [*remaining, failure]
+        task = f.db.get_task(source)
+        assert task.current_session_id == sid and task.block_kind == 'delegated'
+        invocation = TaskInvocation(f.org.orchestrator, task, principal, 'retained-next')
+        invocation.prepare()
+        if mode == 'late' or partial:
+            _damaged_predecessor(ns, f, invocation, previous['id'], sid, page, failure, subset)
+        if mode == 'late':
+            def interrupt():
+                rows = f.conn.execute('SELECT notification_id FROM workflow_seq_inbox_deliveries '
+                    'WHERE session_id=?', (invocation.session_id,)).fetchall()
+                assert [r[0] for r in rows] == [failure]
+                raise ValueError('stop after snapshot')
+            before_rows = tuple(f.conn.iterdump())
+            with patch.object(invocation, 'admission_effects', interrupt):
+                _refused(invocation.commit, 'stop after snapshot')
+            assert not invocation.admitted and tuple(f.conn.iterdump()) == before_rows
+            print('PASS M2 interrupted admission rolled back binding and page', flush=True)
+        def admit():
+            assert invocation.commit()
+        record = _measure('retained-' + mode, 32, 'retained_wait_admission', admit)
+        assert record['status'] == 'returned', record['code']
+        delivered = ns['s5page'](f, invocation.session_id)['notifications']
+        assert [item['notification_id'] for item in delivered] == [failure], (
+            'retained wait starved shutdown failure', len(delivered), delivered[0]['kind'] if delivered else None)
+        prompt = f.db._workflow_continuation.prompt_context(f.db.get_task(source))
+        notice, = json.loads(prompt.splitlines()[-1])['page']['notifications']
+        assert notice['notification_id'] == failure and notice['cause'] == 'Shutdown unconfirmed'
+        last_wait = dict(action='workflow_wait', run_ids=[target.run_id], consume_notifications=[failure])
+        last_sid = invocation.session_id
+        if mode == 'late':
+            _interrupt_callback(ns, f, last_sid, last_wait)
+        row = ns['s6callback'](f, last_sid, last_wait)
+        edge, = f.conn.execute('SELECT r.result_id FROM workflow_seq_consumed_notifications c '
+            'JOIN workflow_seq_consumption_receipts r ON r.id=c.receipt_id WHERE c.notification_id=?',
+            (failure,)).fetchall()
+        assert edge[0] == row['id']
+        assert pending() == remaining
+        print('PASS M2 retained wait delivers and consumes only shutdown failure', mode, flush=True)
+
+        def replay():
+            def unexpected():
+                raise AssertionError('replayed wait effect')
+            with ns['s5reopen'](f) as conn:
+                before = conn.total_changes
+                for session, result, decision in ((sid, previous, first_wait), (last_sid, row, last_wait)):
+                    saved, = conn.execute('SELECT receipt_bytes FROM workflow_seq_consumption_receipts '
+                                          'WHERE result_id=?', (result['id'],)).fetchone()
+                    assert consume_decision_uncommitted(conn, initiator_task_id=source, principal=principal,
+                        session_id=session, result_id=result['id'], decision=ns['s4bytes'](decision),
+                        apply=unexpected) == saved
+                assert conn.total_changes == before
+            assert pending() == remaining
+            print('PASS M2 two immutable wait receipts on reopen', mode, flush=True)
+        if consuming:
+            replay()
+            return
+
+        # Private writer fixture only. Synthetic positive original closure
+        # between admissions, as for the S6 source owner.
+        for next_sid in ('after-short-tail', 'after-exhaustion'):
+            _close_source(f, invocation)
+            invocation = TaskInvocation(f.org.orchestrator, f.db.get_task(source), principal, next_sid)
+            invocation.prepare()
+            record = _measure('retained-' + mode, 32, next_sid, admit)
+            assert record['status'] == 'returned', record['code']
+            wrapped = ns['s5page'](f, next_sid)['notifications']
+            assert [item['notification_id'] for item in wrapped] == remaining
+            if not partial:
+                assert wrapped == page
+            if next_sid == 'after-exhaustion':
+                replay()
+            if next_sid == 'after-short-tail':
+                ns['s6callback'](f, next_sid, dict(wait, consume_notifications=[]))
+        print('PASS M2 retained wait wraps after short tail and exact exhaustion', mode, flush=True)
+
+
+def _close_source(f: object, invocation: object) -> None:
+    invocation.unsettled = False
+    invocation.move_reservation.quiescent = True
+    invocation.phase('result_processing', started_at=None, captured_generation=None)
+    assert invocation.close()['removed']
+    f.org.orchestrator._team_moves.release_task(invocation)
+    invocation.store.remove_live(invocation)
+
+
+def _fanout_return(ns: dict, f: object, sid: str, page: list) -> object:
+    """Real ordinary callback, synthetic completed children, real join admission."""
+    from runtime.orchestrator.fanout import FanoutState
+    from runtime.orchestrator.task_pause import TaskInvocation
+    source, principal = f.source.id, f.source.assigned_agent
+    children = [dict(agent=agent, prompt='Independent work') for agent in ('s3_author', 's3_review')]
+    result = ns['s6callback'](f, sid, dict(action='fanout', children=children, width_cap_ack=2))
+    assert json.loads(result['decision_json'])['action'] == 'fanout'
+    assert not f.conn.execute('SELECT 1 FROM workflow_seq_consumption_receipts WHERE result_id=?',
+                              (result['id'],)).fetchone()
+    ids = [ns['s6ordinary'](f, parent=source, task_id='ordinary-' + child['agent'],
+        agent=child['agent'], status='completed', sid='child-' + child['agent']).id for child in children]
+    joined = FanoutState(children_ids=ids, children_details=children, width=2, manager_agent=principal,
+                         join_summary='Independent work finished')
+    f.db.update_task_active_fanout(source, joined.serialize())
+    f.db.update_task(source, block_kind='delegated')
+    invocation = TaskInvocation(f.org.orchestrator, f.db.get_task(source), principal, 'after-fanout')
+    invocation.prepare()
+    assert invocation.commit()
+    assert f.db.get_task(source).active_fanout is None
+    assert ns['s5page'](f, invocation.session_id)['notifications'] == page, 'non-wait advanced delivery'
+    print('PASS M2 ordinary fanout redelivers full prefix without consumption', flush=True)
+    return invocation
+
+
+def _interrupt_callback(ns: dict, f: object, sid: str, decision: dict) -> None:
+    from runtime.workflows import sequential_initiator as initiator
+    from scripts.workflow_run_write_cases import _refused
+    consume = initiator.consume_decision_uncommitted
+    def interrupt(*args, **kwargs):
+        receipt = json.loads(consume(*args, **kwargs))
+        assert receipt['session_id'] == sid and receipt['consume_notifications'] == decision['consume_notifications']
+        raise ValueError('stop after wait receipt')
+    before = tuple(f.conn.iterdump())
+    with patch.object(initiator, 'consume_decision_uncommitted', interrupt):
+        _refused(lambda: ns['s6callback'](f, sid, decision), 'stop after wait receipt')
+    assert tuple(f.conn.iterdump()) == before
+    print('PASS M2 interrupted wait rolled back result, receipt and edges', sid, flush=True)
+
+
+def _damaged_predecessor(ns: dict, f: object, invocation: object, result_id: int,
+                         sid: str, page: list, failure: str, subset: list) -> None:
+    import hashlib
+    import sqlite3
+    from contextlib import closing
+    from runtime.orchestrator.task_pause import DeferredRootPause
+    from runtime.orchestrator.workflow_continuation import observation
+    from runtime.workflows.sequential_history import _ReadBudget, _sql_budget
+    from runtime.workflows.sequential_source_history import session_mode, validate_session
+    from scripts.workflow_run_write_cases import _damage, _refused
+
+    with closing(sqlite3.connect(':memory:')) as saved:
+        f.conn.backup(saved)
+        def reject(table, sql, args, cause, *, readiness=None):
+            try:
+                _damage(f.conn, table, sql, args)
+                before = tuple(f.conn.iterdump())
+                if readiness is None:
+                    _refused(invocation.commit, 'workflow_seq_' + cause)
+                else:
+                    # Eligibility sees the current page before a new SID can bind.
+                    # Independently check its result-bound receipt on reopen.
+                    with ns['s5reopen'](f) as conn:
+                        budget = _ReadBudget()
+                        with _sql_budget(conn, budget):
+                            metadata, narrow = session_mode(conn, budget)
+                            assert narrow
+                            _refused(lambda: validate_session(conn, metadata, f.org.slug, f.source.id,
+                                sid, budget, result_id=result_id), 'workflow_seq_' + cause)
+                    _refused(lambda: observation(f.db, f.source.id), 'workflow_seq_' + readiness)
+                    try:
+                        invocation.commit()
+                    except DeferredRootPause as exc:
+                        assert str(exc) == 'preparation owner changed', str(exc)
+                    else:
+                        raise AssertionError('damaged page passed readiness: ' + readiness)
+                assert not invocation.admitted and tuple(f.conn.iterdump()) == before
+            finally:
+                saved.backup(f.conn)
+            print('PASS M2 damaged predecessor rolled back admission', table, cause, flush=True)
+
+        if subset:
+            reject('workflow_seq_consumed_notifications',
+                'DELETE FROM workflow_seq_consumed_notifications WHERE notification_id=?',
+                (subset[0],), 'initiator_consumption_conflict', readiness='initiator_pending_conflict')
+        else:
+            raw, = f.conn.execute('SELECT receipt_bytes FROM workflow_seq_consumption_receipts '
+                'WHERE result_id=?', (result_id,)).fetchone()
+            receipt = json.loads(raw)
+            assert receipt['effects'] == {'action': 'workflow_wait'} and receipt['consume_notifications'] == []
+            substituted = ns['s4bytes'](dict(receipt, effects={'action': 'workflow_start'}))
+            reject('workflow_seq_consumption_receipts',
+                'UPDATE workflow_seq_consumption_receipts SET receipt_bytes=?, receipt_digest=? WHERE result_id=?',
+                (substituted, hashlib.sha256(substituted).hexdigest(), result_id), 'initiator_effects_invalid')
+            reject('workflow_seq_consumption_receipts',
+                'DELETE FROM workflow_seq_consumption_receipts WHERE result_id=?',
+                (result_id,), 'initiator_receipt_conflict')
+            reject('workflow_seq_consumption_receipts',
+                'UPDATE workflow_seq_consumption_receipts SET decision_digest=? WHERE result_id=?',
+                ('0'*64, result_id), 'digest_invalid')
+            reject('workflow_seq_inbox_deliveries', 'INSERT INTO workflow_seq_inbox_deliveries VALUES (?,?,?)',
+                (f.source.id, sid, failure), 'initiator_page_bounds', readiness='initiator_page_bounds')
+            reject('workflow_seq_pending', 'DELETE FROM workflow_seq_pending WHERE notification_id=?',
+                (page[0]['notification_id'],), 'initiator_pending_conflict', readiness='initiator_pending_conflict')
+            reject('workflow_seq_source_memberships', 'DELETE FROM workflow_seq_source_memberships WHERE run_id=?',
+                (page[0]['run_id'],), 'initiator_membership_conflict', readiness='initiator_membership_conflict')

@@ -12,6 +12,7 @@ import json
 import sqlite3
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from typing import TYPE_CHECKING
 
 from pydantic import ValidationError
 
@@ -26,6 +27,10 @@ from runtime.workflows.sequential_definition import SequentialContractError, _js
 from runtime.workflows.sequential_engine import SequentialRefusal, _engine_context, _engine_rows, _identity
 from runtime.workflows.sequential_history import _ReadBudget, _bytes, _decode, _hashed, _require, _result, _sql_budget
 from runtime.workflows.sequential_reducer import reduce_generic_control, require_generic_event_capacity
+
+
+if TYPE_CHECKING:
+    from runtime.workflows.sequential_cancel_close import HumanClose
 
 
 def parse_control(raw: bytes) -> GenericControl:
@@ -102,6 +107,9 @@ def result_counters(run: dict, compiled: object, visits: list[dict], events: lis
 def prepare_control(org: object, *, command_bytes: bytes, compiled: object) -> ControlCapture:
     """Resolve only the replacement occurrence, outside SQL ownership/leases."""
     command = parse_control(command_bytes)
+    if command.action == 'cancel':
+        from runtime.workflows.sequential_cancel_clock import prepare_clock
+        prepare_clock()
     capture = org.workflow_authority.capture_admission()
     authority = generic_assignment_authority(capture, org_slug=org.slug)
     with org.db.coherent_read_view() as conn:
@@ -154,7 +162,8 @@ def prepare_control(org: object, *, command_bytes: bytes, compiled: object) -> C
 
 def _append_event(conn: sqlite3.Connection, run: dict, *, kind: str, operation_key: str,
                   payload: dict, budget: _ReadBudget, resulting_state: str, cancel: bool = False,
-                  source_visit: str | None = None, source_result: int | None = None) -> str:
+                  source_visit: str | None = None, source_result: int | None = None,
+                  deferred_visit: tuple[object, dict] | None = None) -> str:
     require_generic_event_capacity(run['event_count'], resulting_state=resulting_state, cancel=cancel)
     prior = _engine_rows(conn, 'workflow_seq_events', budget, 'id=?', (run['last_event_id'],))
     _require(len(prior) == 1, 'event_missing')
@@ -162,6 +171,10 @@ def _append_event(conn: sqlite3.Connection, run: dict, *, kind: str, operation_k
     key = _identity('event', run['id'], str(sequence))
     value = dict(format='workflow-sequential-storage-event@2', kind=kind, run_id=run['id'], sequence=sequence,
                  operation_key=operation_key, prior_digest=prior[0]['event_digest'], **payload)
+    if deferred_visit is not None:
+        from runtime.workflows.sequential_run_read_set import cancellation_clock
+        db, visit = deferred_visit
+        value['cancel_clock'] = cancellation_clock(conn).link(db, run, visit, key, value, budget)
     raw = _bytes(value)
     _require(len(raw) <= 49152, 'control_event_bounds')
     conn.execute('INSERT INTO workflow_seq_events '
@@ -232,7 +245,7 @@ def return_limit_target(conn: sqlite3.Connection, run: dict, compiled: object, v
 
 def apply_control_uncommitted(conn: sqlite3.Connection, db: object, *, org_slug: str, compiled: object,
                               actor: RetryClaim, capture: ControlCapture, authority: object,
-                              replacement_task: TaskRecord | None = None) -> bytes:
+                              replacement_task: TaskRecord | None = None, native_pending: bool = False) -> bytes:
     """Return the immutable original receipt bytes, including after later transitions."""
     from runtime.workflows.sequential_business_hold import generic_closed_visit
     command = parse_control(capture.command_bytes)
@@ -287,7 +300,8 @@ def apply_control_uncommitted(conn: sqlite3.Connection, db: object, *, org_slug:
             _require(visit['selected'] == 1, 'generic_outstanding_conflict')
             if visit['session_id'] is None:
                 _require(visit['state'] == 'queued', 'generic_visit_conflict')
-        immediate = disposition == 'cancel' and (visit is None or visit['session_id'] is None)
+        immediate = disposition == 'cancel' and (
+            visit is None or (visit['session_id'] is None and not native_pending))
         # Defensive for invalid histories: a launched cancel needs fence + finish.
         # Valid non-cancel writers leave Running <=4094, so both always fit.
         resulting_state = 'finished' if immediate else 'running'
@@ -340,6 +354,8 @@ def apply_control_uncommitted(conn: sqlite3.Connection, db: object, *, org_slug:
                 and task.block_kind is None and task.blocked_on_job_ids is None and task.revisit_of_task_id is None
                 and task.dispatched_from_thread_id is None and task.zombie_flagged_at is None, 'native_task_not_pristine')
             _require(not _engine_rows(conn, 'tasks', budget, 'id=?', (task.id,)), 'native_identity_conflict')
+            from runtime.workflows.sequential_cancel_clock import require_workspace
+            require_workspace(conn, org_slug, assignment['principal'], budget)
             new_visit = _identity('visit', run['id'], str(run['visit_count'] + 1))
             prior_controls = data['workflow_seq_controls']
             prior_supplement = None
@@ -370,7 +386,8 @@ def apply_control_uncommitted(conn: sqlite3.Connection, db: object, *, org_slug:
         conn.execute('PRAGMA defer_foreign_keys=ON')
         event_id = _append_event(conn, run, kind=kind, operation_key=command.operation_key,
                                   payload=payload, budget=budget, resulting_state=resulting_state,
-                                  cancel=disposition == 'cancel')
+                                  cancel=disposition == 'cancel',
+                                  deferred_visit=(db, visit) if disposition == 'cancel' and not immediate else None)
         if disposition == 'replace':
             assignment_rows = _engine_rows(conn, 'workflow_seq_assignments', budget,
                 'run_id=? AND node_id=?', (run['id'], run['held_node_id']))
@@ -409,6 +426,12 @@ def apply_control_uncommitted(conn: sqlite3.Connection, db: object, *, org_slug:
                   active_visit_id=None, held_node_id=None, held_event_id=None)
             _finish_member_carrier(conn, run)
         else:
+            # Fence the live native task in the same transaction as the
+            # manager result. A cancellation is not terminal evidence.
+            stamp = datetime.now(timezone.utc).isoformat()
+            conn.execute("UPDATE tasks SET status='cancelled',block_kind=NULL,cancelled_at=?,updated_at=? "
+                         "WHERE id=? AND status IN ('pending','in_progress')",
+                         (stamp, stamp, visit['task_id']))
             _move(conn, run, event_id, progress='cancelling')
         receipt = _bytes(dict(format='workflow-sequential-control-receipt@2', run_id=run['id'],
             event_id=event_id, new_visit_id=new_visit,
@@ -508,7 +531,8 @@ def native_cancel_fence_uncommitted(conn: sqlite3.Connection, db: object, *, org
             operation_key='native-cancel-' + str(run['cas']),
             payload=dict(origin=dict(kind=origin, source_task_id=run['source_task_id'], source_status=source[0]['status']),
                 before_cas=run['cas'], visit_id=selected_visit['id'], held_event_id=run['held_event_id']),
-            budget=budget, resulting_state='finished' if immediate else 'running', cancel=True)
+            budget=budget, resulting_state='finished' if immediate else 'running', cancel=True,
+            deferred_visit=None if immediate else (db, visit))
         if immediate:
             _move(conn, run, event_id, state='finished', terminal_outcome='cancelled', progress=None,
                 active_visit_id=None, held_node_id=None, held_event_id=None)
@@ -525,7 +549,8 @@ def native_cancel_fence_uncommitted(conn: sqlite3.Connection, db: object, *, org
 
 def finish_cancellation_uncommitted(conn: sqlite3.Connection, db: object, *, org_slug: str,
                                      run_id: str, expected_cas: int, compiled: object,
-                                     authority: object, capture: object) -> str:
+                                     authority: object, capture: object,
+                                     human: HumanClose | None = None) -> str:
     from runtime.workflows.sequential_business_hold import generic_closed_visit
     budget = _ReadBudget()
     with _sql_budget(conn, budget):
@@ -534,13 +559,42 @@ def finish_cancellation_uncommitted(conn: sqlite3.Connection, db: object, *, org
         _require(run['engine_version'] == 2 and run['state'] == 'running'
                  and run['progress'] == 'cancelling' and run['cas'] == expected_cas, 'cancellation_conflict')
         visit = _engine_rows(conn, 'workflow_seq_visits', budget, 'id=?', (run['active_visit_id'],))[0]
-        proof = generic_closed_visit(conn, run=run, visit=visit, budget=budget, cancellation=True)
+        from runtime.workflows.sequential_cancel_clock import expiry_observation, record_expiry
+        from runtime.workflows.sequential_initiator import wake_uncommitted
+        confirmation, expiry = expiry_observation(conn, run, visit, budget, db)
+        if human is not None:
+            _require(confirmation is None and visit['session_id'] is None, 'cancellation_conflict')
+        if expiry is None:
+            # Empty native state between close and release is not a witness.
+            _require(human is not None or confirmation is not None, 'hold_unsettled')
+            proof = generic_closed_visit(conn, run=run, visit=visit, budget=budget, cancellation=True)
+            if human is not None:
+                _require(proof == dict(kind='never_launched', result_id=None), 'control_cancel_proof')
+            payload = dict(visit_id=visit['id'], closure=proof)
+            if human is not None:
+                payload['human'] = json.loads(human.link)
+            if confirmation is not None:
+                payload['confirmation'] = confirmation
+        else:
+            payload = dict(visit_id=visit['id'], shutdown=record_expiry(conn, run, visit, expiry, budget))
         event = _append_event(conn, run, kind='cancellation_finished', operation_key='cancel-finished-' + str(expected_cas),
-            payload=dict(visit_id=visit['id'], closure=proof), budget=budget, resulting_state='finished', cancel=True)
-        conn.execute("UPDATE workflow_seq_visits SET state='cancelled',selected=0 WHERE id=?", (visit['id'],))
-        _move(conn, run, event, state='finished', terminal_outcome='cancelled', progress=None,
+            payload=payload, budget=budget, resulting_state='finished', cancel=True)
+        conn.execute("UPDATE workflow_seq_visits SET state='cancelled',selected=0 WHERE id=?", (visit['id'],)).close()
+        _move(conn, run, event, state='finished', terminal_outcome='failed' if expiry else 'cancelled', progress=None,
               active_visit_id=None, held_node_id=None, held_event_id=None)
-        _finish_member_carrier(conn, run)
+        if expiry is None:
+            _finish_member_carrier(conn, run)
+        else:
+            stamp = datetime.now(timezone.utc).isoformat()
+            conn.execute("UPDATE tasks SET status='failed',completed_at=?,updated_at=? WHERE id=? AND status='pending' "
+                         "AND EXISTS (SELECT 1 FROM workflow_seq_source_memberships WHERE run_id=?)",
+                         (stamp, stamp, run['carrier_task_id'], run['id'])).close()
+        stored = _engine_rows(conn, 'workflow_seq_events', budget, 'id=?', (event,))[0]
+        wake_uncommitted(conn, run, stored, compiled, {visit['id']: visit}, budget)
+        if human is not None:
+            human.stage(conn, db, capture, visit, event, budget)
     validate_control_write(conn, org_slug=org_slug, deadline=budget.deadline,
         run_ids=frozenset((run['id'],)), source_ids=frozenset((run['source_task_id'],)))
+    if human is not None:
+        human.verify(conn, budget)
     return event

@@ -674,6 +674,8 @@ def _admit_generic_uncommitted(conn: sqlite3.Connection, db: Database, *, org_sl
             settings_row=settings_row, start=start, source=source, carrier_task=carrier_task,
             visit_task=visit_task, original_limits=original_limits, authority=authority,
             capture=capture, assignments=assignments, budget=budget)
+        from runtime.workflows.sequential_cancel_clock import require_workspace
+        require_workspace(conn, org_slug, prepared['entry']['principal'], budget)
         ids = _write_generic_admission(conn, db, prepared)
     validate_selected_run_uncommitted(conn, org_slug=org_slug, run_id=ids.run_id, scope='admission')
     return ids

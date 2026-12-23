@@ -468,8 +468,15 @@ async def reject_job_from_notification(
 def _reject_pending_visit_job(org, original: JobRecord, *, reason: str, reviewer: str) -> bool:
     """The pending admission writer closes only an authentic never-launched job."""
     from runtime.daemon.jobs_runner import _RUNNER_TASKS, _require_job_attachment
+    from runtime.workflows.sequential_jobs import committed_job_drain
     store = org.db._task_pause_store
-    with store.writer(original.task_id) as (_, control):
+    changed_job = False
+
+    def committed():
+        if changed_job:
+            committed_job_drain(org, original.task_id)
+
+    with store.writer(original.task_id, committed=committed) as (_, control):
         _require_job_attachment(org.db, org.slug)
         record = org.db.get_job(original.id)
         if record is None or record.status != JobStatus.PENDING or _job_submission_digest(record) != _job_submission_digest(original):
@@ -479,7 +486,7 @@ def _reject_pending_visit_job(org, original: JobRecord, *, reason: str, reviewer
         if (len(entries) != 1 or (org.db, record.id) in _RUNNER_TASKS
                 or not _authenticated_pending_submission(org, record, entries[0])):
             return False
-        changed = org.db._conn.execute("UPDATE jobs SET status='rejected',reviewed_by=?,reject_reason=?,reviewed_at=? "
+        changed = org.db.execute("UPDATE jobs SET status='rejected',reviewed_by=?,reject_reason=?,reviewed_at=? "
             "WHERE id=? AND status='pending' AND started_at IS NULL AND stdout_path IS NULL AND stderr_path IS NULL",
             (reviewer, reason, _now_iso(), record.id))
         if changed.rowcount != 1:
@@ -488,6 +495,7 @@ def _reject_pending_visit_job(org, original: JobRecord, *, reason: str, reviewer
             dict(script_request_id=record.id, reason=reason))
         control['journal']['entries'].remove(entries[0])
         store.save_journal_uncommitted(control)
+        changed_job = True
     return True
 
 

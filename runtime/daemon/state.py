@@ -947,6 +947,8 @@ class DaemonState:
             raise cancellation
 
     async def _close_all(self) -> None:
+        for org in self._all_orgs_snapshot().values():
+            await org._workflow_stops.drain()
         if self.host_cleanup_recovery is not None:
             await self.host_cleanup_recovery.close()
         await self._drain_attachments()

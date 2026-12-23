@@ -411,13 +411,14 @@ all first visits wait for positive original source settlement.
 Hold/return wakes only the recorded initiator; a run return NEVER completes the
 source or releases its parent. workflow_control uses the existing control@2 CAS
 and held-event identity for retry, bounded rebrief, step-local reassign to a
-permanent principal, or cancel. Unknown launched cancellation remains outstanding
-until original positive closure. Immediate and drained cancellation close only
-the member carrier. workflow_wait consumes only actually delivered notification
+permanent principal, or cancel. A deferred cancellation can fail with
+**Shutdown unconfirmed** while native cleanup remains outstanding. Finishing
+a member does not complete the source. workflow_wait consumes only actually delivered notification
 IDs. A notice for a currently Held run requires same-run workflow_control to
 consume it; omission checks the stored page, while `[]` checks nothing.
-Ordinary done refuses while any run or ordinary dependency remains; only
-the source's own genuine final done closes it and releases its parent once.
+Ordinary done refuses while any run, ordinary dependency or unconsumed shutdown
+failure remains. Only the source's own genuine final done closes it and releases
+its parent once.
 
 R1 double-prime / THR-229: each run retains immutable effective limits
 (definition ∩ original settings ∩ requested lower limits ∩ engine ceilings).
@@ -816,13 +817,285 @@ exception: durable queued/null-SID visit, cancelled task and every independent
 no-admission/no-launch predicate must hold. It uses the existing finish owner,
 retains all journal/native uncertainty, and grants no native cleanup authority.
 [Operator contract](../../operations/sequential-never-launched-close.md).
-Native overlays retain a
-visit's completion timestamp until original terminal observation supplies it.
+An initiating manager's cancel captures the original member owners before
+changing the step. The result transaction stamps the live step Cancelled
+and clears its block. A prepared step without a bound session stays selected
+in Running/cancelling. The carrier stays pending until the member finishes.
+Only the selected live step receives Stop after commit. Earlier terminal
+tasks keep their status and timestamps. For both native and manager fences,
+a newly cancelled step has no completion time until the original terminal
+observation supplies it.
+
+New deferred engine-2 fences carry a versioned `cancel_clock` link. A
+`sequential_cancel_intent` audit row on the step binds the event and
+original visit identity to one `sequential_cancel_clock` row for the batch.
+The link and intent pin the count and digest of that step's job IDs and
+creation times in task index order. Each job must still belong to the
+original principal. Replay checks membership even before closure, so losing a
+row cannot make the remaining jobs appear fully drained. Status, runner
+registration and journal clearance are checked separately at confirmation.
+
+When a deferred visit has an original Stop control, the fence also spends
+the initial delivery in the same transaction. The event links one
+`sequential_cancel_stop_taken` audit on the step to the original intent.
+A tracker control must match the bound session. An original invocation
+can own a prepared control before binding. Its invocation and session
+digest then pins that owner without assigning a session to the step.
+Rollback discards the take. A committed take survives a lost handoff and
+cannot be replayed as a second initial Stop.
+
+After the call ends, the worker records a separate
+`sequential_cancel_stop_returned` audit against that take. It distinguishes
+a normal return from a delivery exception. Neither proves termination or
+a definitive backend failure. A missing return leaves retirement unknown.
+The worker retains the attachment through the audit attempt. Replay
+checks both links and refuses duplicate or mismatched records.
+
+After shutdown failure a still-bound original visit can receive up to six
+cleanup calls through the same opaque attempt. For a bound visit with a
+Stop take, the failure writer samples time immediately after successful
+commit under the database lock. It appends one bounded
+`sequential_cancel_failure_observed` audit on the original step linking
+the exact failure receipt and payload digest. The first retry is due one
+second after this observation. The deadline checkpoint can precede the
+failure commit and cannot start this delay. Loss of the observation
+withholds active retries. Reopening cannot recreate the observation.
+Passive drain still requires its original evidence.
+
+Later delays are 2, 5, 10, 30 and 60 seconds
+from the previous call's retirement. The initial Stop must have returned.
+The live invocation, tracker session, token and original control must still
+match. A changed control or lost registration cannot authorize a call.
+
+Each call first commits a `sequential_cancel_cleanup` claim on the step.
+These bounded records link the failure, target, initial take and return,
+previous record, slot and unique claim. A returned call records its result
+separately. At ten seconds a watchdog may record overdue status once.
+A missing return holds custody even after restart. No elapsed interval
+authorizes takeover. Replay checks the chain and a later drain receipt
+binds its retired tail. A sixth return ends active attempts. Passive
+observation can still establish late drain.
+
+After a shutdown failure, a separate observer can append a single
+`sequential_cancel_drained` receipt to the original step. It checks the
+failed event and fence in the same writer transaction as the observation.
+It requires the original bound session, positive closure, matching host
+evidence where applicable, all original jobs terminal, no remaining
+registrations or journal entries and a return for any initial Stop take.
+The receipt links the run, visit, final event, intent, Stop return and
+digest of the original proofs. Replay checks the durable evidence again.
+Missing or uncertain originals keep custody unresolved. This observation
+cannot grant a resource, authorize disposal, reverse failure, wake the
+manager again or consume a run event.
+
+The original step keeps its worktree during cancellation. After a shutdown
+failure, worktree checks replay the selected run and require the linked drain
+receipt. A human business close leaves unresolved native custody in place.
+All independent worktree protections still apply after a verified drain.
+
+Engine-2 visits for the same permanent agent share one org workspace.
+During cancellation and unresolved shutdown failure, a fresh Start that
+assigns its entry there or a control that allocates a replacement there
+refuses with `cancellation_cleanup_pending`. The writer rolls back the
+request, including other members of a fresh batch. Before allocating any
+member, the writer checks each distinct entry workspace once against the
+shared read budget. Each new request checks again. Exact committed
+replay keeps its existing checks. A queued visit must also pass the
+workspace check at launch. A different agent's workspace remains eligible
+under its own checks. After verified drain, a fresh explicit request must
+still meet the normal authority, session, history and capacity requirements.
+Cleanup never resubmits a refused request.
+
+The writer samples UTC and elapsed microseconds immediately before its last
+clock write and again on successful COMMIT, before unlocking or dispatch.
+On Linux the elapsed sample uses the boot clock with its boot identity when
+available. Without that identity, elapsed time cannot establish continuity
+across a restart. Under the same database lock the writer compares the
+committed lower record and appends one `sequential_cancel_observed` row on
+the anchor step, binding the batch ID and lower digest. It never rewrites
+the committed lower. Replay checks the step's indexed intent even when an
+event lacks the link. A suspended audit pins the bracket digest and verifies
+the original fence and receipts again on resume. A missing upper
+observation leaves only the conservative lower bound. Replay cannot start a
+fresh interval. Neither sample proves shutdown or authorizes resource release.
+Immediate finishes and older events retain their original formats.
+
+For a deferred engine-2 cancellation from before clock links, the recovery
+writer first replays the selected history. It attaches a version 2
+`sequential_cancel_intent` on the original step without rewriting the event.
+A manager control uses the exact actor result's creation time. If the step
+is still live, the writer captures the owner and jobs before stamping it
+Cancelled at recovery time, leaving completion unset. A native cancellation
+uses the step's original cancellation stamp and task audit, or the carrier's
+when the step was already terminal. The actor and rationale in that audit
+must agree with the cancellation note on the same task. The actor remains
+advisory. A later carrier cancellation cannot
+restart the step clock. These precommit timestamps are conservative proxies.
+A valid intent with an unparseable time is due on observation. A conflicting
+owner or missing required evidence refuses reconciliation. The recovered
+intent supplies no native proof or authority to repeat Stop.
+
 No fresh callback acceptance, output selection, graph successor, recovery
 replacement or launch crosses the fence. A precommitted exact step callback may
 replay unchanged; changed bytes refuse. Original positive native terminal and
-outer closure precede the existing finish writer, with cancellation-only digest
-validation even for empty/malformed business output. Member finish and its
+outer closure support a confirmed finish, with cancellation-only digest
+validation even for empty/malformed business output.
+
+A deferred fence can already have complete proof. In that case the fence
+and its step intent both pin a digest of the original closure and ordered
+terminal job IDs and statuses. For later proof the outer, job, settlement
+and cancellation paths can record a separate `sequential_cancel_confirmed`
+step audit before business publication. This observation requires original
+terminal and outer evidence or an authenticated closed wait, drained jobs,
+no remaining job registration and no matching journal entry. A null session
+alone cannot qualify. The observation must precede the deadline strictly.
+The terminal event references the confirmation, and replay validates it
+against the original closure and job rows. A delayed or interrupted notice
+cannot erase a committed timely observation.
+
+When the original outer proof or a closed job wait lands during cancellation,
+the dispatcher retains the org database lock across proof COMMIT and a
+separate confirmation transaction for that member. It reads the committed
+proof and checks the remaining obligations before sampling time. A proof
+commit at the deadline misses the cutoff. A timely observation can survive
+a later confirmation commit. Losing the observation before it commits
+requires a fresh check at the actual observation time.
+
+For a pending visit job, the rejection writer checks for confirmation after
+the job and journal changes commit, before unlocking. For a running job
+captured by cancellation, the original runner must release its output and
+process ownership and finish. Its completion callback keeps the registration
+even if the terminal row committed before cancellation. Such a runner is
+observed only and receives no signal. The registration stays in place
+until a worker can remove that exact registration and check confirmation
+under the same org database lock. A failed observation leaves the original
+job outcome intact. The completion callback keeps one reference per
+released registration on the original database. If its wake is lost,
+[automatic job recovery](jobs-and-cleanup.md#automatic-retained-job-settlement)
+can finish that same handoff. Rollback detaches it. The registry mutex
+covers only the identity checks and registry changes. Stop, waiting for
+runners, root disposal and source publication remain outside the
+confirmation lock scope.
+
+For Linux engine-2 tasks, `sequential_host_bound` records the visit and
+session identity, attempt, request and digests of the original handle and
+target on the real step. A fence that observes this binding pins its audit
+ID and digest. The matching `sequential_host_finish` records the original
+generation's result. Each receipt is limited to 1024 bytes. For a bound
+attempt, confirmation also requires a clean original finish and matching
+terminal or closed-wait handle. A confirmed teardown exception or surviving
+process from the original native record can fail the run before the deadline.
+The same terminal transaction and notice apply. The shutdown payload in that
+case also pins the failure audit ID, category and digest. The expiry audit
+action covers both causes. A later native result cannot rewrite the event.
+
+The first positive terminal proof for a bound Linux invocation also appends
+a version 1 `sequential_host_expected` step audit (1024 bytes maximum).
+It pins the owner and a digest of the record, attempt, invocation, request
+and handle identity. Until the matching binding and clean finish arrive,
+terminal and outer evidence alone cannot confirm cancellation. The positive
+confirmation includes the expectation ID in its proof digest. Replay
+revalidates this link. If the recovered finish is the last missing proof,
+the publisher checks the deadline after its commit under the same org lock.
+
+If the original host binding write was interrupted, recovery can append the
+missing binding and finish together from that native attempt. This leaves
+the earlier cancellation fence unchanged. A binding missing without that
+interruption, or a finish missing after recovery advanced the generation,
+blocks publication. Replayed clean evidence alone cannot confirm shutdown.
+The remaining closure and job requirements and the deadline still apply.
+
+Deadline discovery runs separately from the closed-visit sweep, including
+when the original owner is still live. A pass freezes an upper rowid and
+examines at most 32 keys per page. Pending layouts walk the engine-2
+unfinished index `workflow_seq_headroom_runs`. Classic layouts walk bounded
+rowid ranges including finished rows. The reader closes before any writer.
+A page supplies candidate IDs only. Each cancellation rechecks the committed
+fence and original evidence under the same writers as source rediscovery.
+A refused candidate leaves later keys eligible. After the last page the
+next pass begins from the start, including arrivals behind the cursor.
+A busy or unavailable store can delay a decision without changing its
+original deadline.
+
+After a failed shutdown, a separate pass rediscovers unconsumed manager
+notices even after the run leaves the unfinished index. Each sweep freezes
+the last pending key or, on classic storage, the last inbox rowid. Pages
+of up to 32 keys identify candidates by the failed run and its final
+cancellation event. The reader closes before the normal manager readiness
+check and queue submission. A lost hint, refusal or duplicate leaves the
+notice available for later delivery. This pass cannot run Stop, change the
+recipient or acknowledge a notice.
+
+For a linked fence the cancellation tail also checks for expiry while proofs
+are missing. At 60,000,000 microseconds or later, the finish writer can record
+**Shutdown unconfirmed**. It compares elapsed time on the same identified boot
+and UTC otherwise. A regressed comparison clock gives no extra time.
+
+For an unresolved step, the observation writer appends
+`sequential_cancel_elapsed` to the step audit when the elapsed whole second
+changes, on a boot change and at expiry. It retains the exact microsecond
+reading, caps accumulated time at 60 seconds and links each observation to
+the intent and previous clock digest. The chain has a 120-record limit
+including boot changes. Replay checks the order, actor, time arithmetic
+and digest before using the last observation. A committed expiry observation
+survives rollback of the terminal event and notice. It grants no cleanup
+authority.
+
+After a boot change, use the greater of time since the original UTC anchor
+and the saved elapsed time plus UTC time since the saved reading. A new
+identified boot's uptime also sets a lower bound on that last interval.
+A wall reading earlier than the anchor or the saved reading without boot
+continuity makes the step due immediately. Once the new boot is recorded,
+use its elapsed clock for subsequent readings on that boot.
+
+The versioned `shutdown` payload of `cancellation_finished` references the fence
+and a bounded `sequential_cancel_expired` audit on the step. It contains no
+positive closure. The run fails, the visit stays cancelled, and the step
+receives no synthetic completion timestamp. A previously cancelled carrier
+stays cancelled. A pending member carrier fails. The addressed inbox entry
+is derived from the stored terminal event and warns the manager to report the
+blocker, continue unrelated work and await verified release and normal approval
+for conflicting use. This business outcome grants no native clearance.
+
+The authorized v2 run list, task-linked lists and detail return the same
+nullable `run.cancellation` facts on each engine-2 summary. The origin is
+`founder_cancel`, `source_terminal` or `manager_cancel`. The original
+`step_task_id` stays visible after deselection. A missing batch observation
+sets `timing_uncertain` on deferred cancellation. Only shutdown failure sets
+`reason` to **Shutdown unconfirmed**. An ordinary failure has no cancellation.
+
+Read `cleanup` separately from the outcome. It stays `pending` during a
+deferred decision, an outstanding Stop or an unresolved human close.
+After failure it becomes `exhausted` when the sixth active attempt returns
+without verified release. Only authenticated retirement changes it to
+`verified`. Refreshing the same run can show that change while the failed
+outcome and reason remain fixed. No value authorizes a retry or proves
+external effects. The projection contains no journal, process or clock bytes.
+
+The native task GET and `happyranch details` show the task's own status.
+The step stays cancelled even when the run fails. The audit timeline
+retains the row IDs, actors, actions and timestamps. The task response
+and `details --json` use an empty object for the new cancellation and
+host proof payloads. This leaves the stored audits and the separate audit
+reader unchanged. Use the authorized run views for outcome and cleanup.
+
+For each shutdown failure delivered to the current manager session,
+the prompt includes the current `cleanup` value on the corresponding
+`runs` item. The paged reader replays just those failure runs on the
+shared prompt deadline before reading cleanup in the same snapshot.
+Compatibility readers already replay the source. A later delivery may
+show verified cleanup. The original notice, previous delivery and failure
+outcome stay unchanged. An invalid receipt prevents rendering.
+
+An original cancellation owner returning after failure must authenticate the
+shutdown event, its predecessor and the linked step receipts. The original
+visit may record a late positive terminal receipt and then its native outer
+proof after deselection. Both writers recheck the fenced task, principal,
+session and invocation. Only the genuine terminal receipt can fill the
+cancelled step’s missing completion time. Neither writer changes the failed
+run, accepts a result or sends another notice. Its finalizer keeps root
+teardown incomplete even when the original outer proof has since arrived.
+Member finish and its
 addressed inbox obligation commit together; full affected run/source validation
 uses the original reader budgets and operation deadline. THR-404 group 4 scopes
 the direct fence/finish and human close checks. Group 7b wires the enclosing mixed
@@ -831,6 +1104,10 @@ ABSENCE-OR-COMPLETE certificate described below.
 Human close validates the affected source at immutable receipt replay, before
 finish and after finish/wake/canonical audit insertion. Original never-launched
 proofs and `native_cleanup=unresolved_unchanged` remain unchanged.
+For a clocked, deferred human close, the finish event links the command,
+v1 audit payload, original clock and ownership evidence. Readback checks that
+link even for an unknown key. An immediate engine finish cannot carry a
+founder close receipt. See the [replay rules](../../specs/2026-11-25-seq-never-launched-cancel-close.md#replay-and-racing-engine-activity).
 
 Existing source settlement, continuation rediscovery and native member tails
 observe failed/cancelled/superseded sources and use that same mixed writer.
@@ -945,7 +1222,7 @@ return, parent-wake and terminal thread-tail behavior is retained unchanged.
 S6a supplies live initiator queue/session continuation; S6b above supplies
 owned-run cancellation. R2 Founder setup/admission is separate above; PR1252 remains held.
 
-`snapshot_delivery(conn, initiator_task_id, principal, session_id, cursor=...)`
+`snapshot_delivery(conn, initiator_task_id, principal, session_id, predecessor=...)`
 is called exactly once per genuinely admitted SID, inside its admission
 transaction. It selects at most 32 unconsumed notifications in ascending
 notification-ID order. Existing nonempty deliveries replay without writes.
@@ -954,6 +1231,24 @@ acknowledged or discarded. `delivered_page` reads **only stored deliveries** for
 that task/SID and never selects pending inbox arrivals or inserts deliveries.
 Late arrivals remain pending for a later session. Delivery does not consume, so
 an unacknowledged notification may be delivered to another genuinely admitted SID.
+
+Before any claim can replace the current SID, the admission writer captures
+the task that matched its preparation fingerprint. If that session completed
+a `workflow_wait` and left the source delegated, the writer checks the
+original principal, result, decision, receipt, wait effect, deliveries and
+consumption edges. Each retained key must still be pending. A full page of
+32 with at least one retained key advances past the **last delivered ID**,
+even if that last ID was consumed. If no higher key remains, selection wraps
+to the beginning in the same transaction. A short tail stands alone. Other
+decisions, short pages, fully consumed pages and first adoption use the first
+page. The source cannot supply a position. An explicit empty consumption
+list alone says nothing about page length.
+
+Eligible pending storage checks the preceding wait and the new page on the
+same delivery budget. Each page uses the matched schema, checks references
+by table and compiles each distinct definition once. Classic and compatibility
+readers select from the inbox minus consumed keys and retain complete source
+validation. A failed check rolls back the binding and snapshot together.
 
 **Empty snapshot limitation:** zero delivery rows cannot distinguish an empty
 snapshot from no snapshot call. Write-once for an EMPTY snapshot is a caller
@@ -1103,8 +1398,8 @@ Violation raises the closed `storage_capacity` refusal with the current
 
 Launched Running cancellation (never-held or resumed) persists its fence at
 most at 4095, retains the outstanding visit while original native/outer closure
-is unknown, and records `cancellation_finished` only after positive closure, at
-most at 4096. Those two slots are always available under the invariant. Held or
+is unknown until expiry, and records `cancellation_finished` on closure or
+expiry at most at 4096. Those two slots are always available under the invariant. Held or
 pristine queued cancellation finishes immediately in one slot, including Held
 at 4095. The launched-cancel two-slot refusal is defensive for invalid histories
 already outside the invariant, never an additional refusal for valid writers.
@@ -3736,6 +4031,18 @@ keeps them UNSETTLED. Journal-only originals, prepared/unknown/missing controls,
 unsettled outers and lost originals remain incomplete. No invocation is
 fabricated and no native ownership is cleared to force settlement.
 
+For engine-2 cancellation the callback and result consumer share one locked
+take. The winner, Founder route or terminal-source publisher passes the
+original controls to the org's four Stop workers after COMMIT. Wired tokens
+latch before queueing. A blocked control leaves the other workers, deadline
+and notice services independent. Job drain starts without waiting for Stop.
+Manager publication and terminal-source discovery return after dispatch.
+The Founder response still waits for the ordered list of successful control
+calls in `killed`. Disconnect cannot cancel an accepted control. A return,
+dispatch error or lost publisher alone proves neither teardown nor release.
+An in-flight control prevents org detach and root batch retirement. Shutdown
+joins submitted controls before closing the org database.
+
 The ephemeral `CancelOwners` handoff retains the original root captures through
 COMMIT and original native close/release/family callbacks. One positive of many
 cannot deliver safe disposition. Only all captured owners positive permits the
@@ -4326,7 +4633,8 @@ the existing `workflow-sequential-control@2` command, and `workflow_wait` with
 `run_ids` listing known owned runs. Both accept optional `consume_notifications`
 (maximum 32 distinct delivered IDs), retaining S5's stored-page consumption default
 and existing receipt validation. A wait requires a consumed event or an
-outstanding run/ordinary dependency. Public composition supports unchanged Start@1 and additive read-only @2;
+outstanding run/ordinary dependency, with one exception below.
+Public composition supports unchanged Start@1 and additive read-only @2;
 B2+B3 mount genuine @2 admission and initiator-owned control/wait capabilities.
 
 Database retains ordinary callback authentication, cancellation/recovery, exact
@@ -4345,7 +4653,21 @@ continues unchanged.
 Blocked results (including waits on the initiator's own jobs), failed results and
 ordinary decisions pass through to unchanged native handling without acknowledging
 pending events. Their original native causes remain intact. Ordinary final done
-still rechecks dependencies inside that same writer. An ordinary delegate,
+still rechecks dependencies inside that same writer.
+
+After other dependencies drain, a pending **Shutdown unconfirmed** notice
+blocks done even beyond the current page. HTTP 409
+`workflow_seq_workflow_shutdown_pending` rolls back the result and leaves the
+SID and page intact. Handle delivered notices with `workflow_wait`. Only with
+an empty page and a genuine pending shutdown failure can the same SID park
+without another dependency by explicitly supplying both `run_ids=[]` and
+`consume_notifications=[]`. The empty receipt consumes nothing. Original
+release and fresh admission still precede delivery. Final-turn readiness
+from an earlier receipt alone never qualifies. The pending reader checks a
+matching inbox key against its event, visit, definition and source membership
+on the dependency budget. Compatibility keeps complete source validation.
+
+An ordinary delegate,
 fanout/parallel or then-chain dispatch while a retained native join is unfinished
 refuses with `workflow_seq_workflow_dispatch_join_outstanding` before COMMIT:
 the result and all effects roll back, the join bytes remain unchanged and no

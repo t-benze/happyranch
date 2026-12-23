@@ -21,16 +21,15 @@ from runtime.workflows.sequential_mixed_history import MixedSequentialHistory, r
 def drain_source_cancellations(org: Any, source_task_id: str, *, settlement: bool = False) -> None:
     """Rediscover committed original closure after a cancellation won the tail.
 
-    Missing proofs retain the outstanding owner. The existing finish writer
-    authenticates both proofs and the complete resulting history; no acceptance
-    or allocation is reachable from this path.
+    Missing proofs retain the original native obligation even after business
+    expiry. The finish writer authenticates the resulting history. This path
+    cannot accept results or allocate replacement work.
     """
+    from runtime.workflows.sequential_cancel_clock import prepare_clock
+    prepare_clock()
     from runtime.workflows.sequential_refusals import observe_refusals
     with observe_refusals(org.db, 'cancellation_tail', source_task_id=source_task_id):
-        from runtime.workflows.sequential_definition import compile_generic_definition
-        from runtime.workflows.sequential_initiator import finish_cancel_and_wake_uncommitted
-
-        from runtime.workflows.sequential_refusals import rollback_refusals, capture_admission
+        from runtime.workflows.sequential_refusals import rollback_refusals
         reader = org.db.coherent_read_view()
         if settlement:
             reader = rollback_refusals(org.db, reader)
@@ -49,55 +48,67 @@ def drain_source_cancellations(org: Any, source_task_id: str, *, settlement: boo
                         cursors = org.db._cancellation_tail_cursors = {}
                     keys = []
                     with closing(conn.execute("SELECT rowid, CASE WHEN typeof(id)='text' AND "
-                            "length(CAST(id AS BLOB)) BETWEEN 1 AND 128 THEN id END FROM workflow_seq_runs "
+                            "length(CAST(id AS BLOB)) BETWEEN 1 AND 128 THEN id END, progress='cancelling' FROM workflow_seq_runs "
                             "INDEXED BY workflow_seq_unfinished_source WHERE source_task_id=? "
                             "AND state IN ('running','held') AND rowid>? ORDER BY rowid LIMIT 33",
                             (source_task_id, cursors.get(source_task_id, 0)))) as cursor:
-                        for position, key in cursor:
+                        for position, key, cancelling in cursor:
                             budget.candidate()
                             _require(type(position) is int and position > 0 and type(key) is str and bool(key)
                                 and '\x00' not in key, 'cancellation_discovery_invalid')
                             budget.reserve(512 + 4 * len(key.encode('utf8')))
-                            keys.append((position, key))
+                            keys.append((position, key, cancelling))
                     if len(keys) > 32:
                         cursors[source_task_id] = keys[31][0]
                     else:
                         cursors.pop(source_task_id, None)  # wrap, no lifetime source cache
-                    runs = [dict(id=key) for _, key in keys[:32]]
+                    runs = [dict(id=key) for _, key, cancelling in keys[:32] if cancelling]
                 else:
                     runs = _engine_rows(conn, 'workflow_seq_runs', budget,
                         "source_task_id=? AND state IN ('running','held') AND engine_version=2 "
                         "AND state='running' AND progress='cancelling'", (source_task_id,), columns=('id',))
         for observed in runs:
-            capture = (capture_admission(org.workflow_authority) if settlement else
-                org.workflow_authority.capture_admission())
-            writer = org.workflow_authority.admission_writer(capture)
-            if settlement:
-                writer = rollback_refusals(org.db, writer)
-            with writer as conn:
-                # No discovery/run SQL scope encloses another run's finish.
-                # Start counters and the deadline only after this writer owns its locks.
-                budget = _ReadBudget()
-                with _sql_budget(conn, budget):
-                    run = _engine_rows(conn, 'workflow_seq_runs', budget, 'id=?', (observed['id'],))[0]
-                    if run['state'] != 'running' or run['progress'] != 'cancelling':
-                        continue
-                    proofs = _engine_rows(conn, 'workflow_seq_evidence', budget,
-                        "run_id=? AND visit_id=? AND kind IN ('terminal','outer')", (run['id'], run['active_visit_id']))
-                    if len(proofs) != 2:
-                        visits = _engine_rows(conn, 'workflow_seq_visits', budget, 'id=?', (run['active_visit_id'],))
-                        from runtime.workflows.sequential_jobs import no_launch_closure
-                        if len(visits) != 1 or no_launch_closure(conn, run, visits[0], budget) is None:
-                            continue
-                    visit = _engine_rows(conn, 'workflow_seq_visits', budget, 'id=?', (run['active_visit_id'],))[0]
-                    from runtime.workflows.sequential_jobs import job_drain_ready
-                    if not job_drain_ready(conn, run, visit, budget):
-                        continue
-                    pin = _engine_rows(conn, 'workflow_seq_definitions', budget, 'id=?', (run['definition_id'],))[0]
-                    compiled = compile_generic_definition(pin['definition_bytes'], source_digest=pin['source_digest'])
-                    finish_cancel_and_wake_uncommitted(conn, org.db, org_slug=org.slug, run=run,
-                        compiled=compiled, authority=org.workflow_authority, capture=capture)
-                    budget.check()
+            settle_cancellation(org, observed['id'], settlement=settlement)
+
+
+def settle_cancellation(org: Any, run_id: str, *, settlement: bool) -> None:
+    """Recheck one hint under the existing proof and business writers."""
+    from runtime.workflows.sequential_cancel_clock import expiry_observation, observe_confirmation
+    from runtime.workflows.sequential_definition import compile_generic_definition
+    from runtime.workflows.sequential_initiator import finish_cancel_and_wake_uncommitted
+    from runtime.workflows.sequential_refusals import rollback_refusals, capture_admission
+
+    observe_confirmation(org.workflow_sequential_dispatch, run_id, settlement=settlement)
+    capture = (capture_admission(org.workflow_authority) if settlement else
+        org.workflow_authority.capture_admission())
+    writer = org.workflow_authority.admission_writer(capture)
+    if settlement:
+        writer = rollback_refusals(org.db, writer)
+    with writer as conn:
+        # No discovery/run SQL scope encloses another run's finish.
+        # Start counters and the deadline only after this writer owns its locks.
+        budget = _ReadBudget()
+        with _sql_budget(conn, budget):
+            run = _engine_rows(conn, 'workflow_seq_runs', budget, 'id=?', (run_id,))[0]
+            if run['state'] != 'running' or run['progress'] != 'cancelling':
+                return
+            visit = _engine_rows(conn, 'workflow_seq_visits', budget, 'id=?', (run['active_visit_id'],))[0]
+            confirmation, expiry = expiry_observation(conn, run, visit, budget)
+            if confirmation is None and expiry is None:
+                proofs = _engine_rows(conn, 'workflow_seq_evidence', budget,
+                    "run_id=? AND visit_id=? AND kind IN ('terminal','outer')", (run['id'], visit['id']))
+                if len(proofs) != 2:
+                    from runtime.workflows.sequential_jobs import no_launch_closure
+                    if no_launch_closure(conn, run, visit, budget) is None:
+                        return
+                from runtime.workflows.sequential_jobs import job_drain_ready
+                if not job_drain_ready(conn, run, visit, budget, db=org.db):
+                    return
+            pin = _engine_rows(conn, 'workflow_seq_definitions', budget, 'id=?', (run['definition_id'],))[0]
+            compiled = compile_generic_definition(pin['definition_bytes'], source_digest=pin['source_digest'])
+            finish_cancel_and_wake_uncommitted(conn, org.db, org_slug=org.slug, run=run,
+                compiled=compiled, authority=org.workflow_authority, capture=capture)
+            budget.check()
 
 
 @dataclass(frozen=True)
@@ -110,8 +121,31 @@ class CancelledOwnerDisposition:
     settled: bool
 
 
+def shutdown_visit(conn: sqlite3.Connection, run: dict, visit_id: str | None, budget: _ReadBudget) -> dict:
+    """Authenticate the original visit after failure removed active selection."""
+    run_id = run['id']
+    _require((run['engine_version'], run['state'], run['terminal_outcome'], run['active_visit_id']) ==
+             (2, 'finished', 'failed', None), 'cancelled_owner_stop_required')
+    from runtime.workflows.sequential_cancel_clock import validate_expiry
+    from runtime.workflows.sequential_history import _decode, _hashed
+    events = _engine_rows(conn, 'workflow_seq_events', budget, 'id=? AND run_id=?',
+                          (run['last_event_id'], run_id))
+    _require(len(events) == 1 and events[0]['kind'] == 'cancellation_finished',
+             'cancelled_owner_stop_required')
+    event = events[0]
+    body = _decode(_hashed(event['event_bytes'], event['event_digest']), budget)
+    _require('shutdown' in body and type(body.get('visit_id')) is str
+             and (visit_id is None or body['visit_id'] == visit_id), 'cancelled_owner_stop_required')
+    stopped = _engine_rows(conn, 'workflow_seq_visits', budget, 'id=? AND run_id=?',
+                           (body['visit_id'], run_id))
+    _require(len(stopped) == 1 and stopped[0]['state'] == 'cancelled' and stopped[0]['selected'] == 0,
+             'cancelled_owner_stop_required')
+    validate_expiry(conn, run, stopped[0], event, body, budget)
+    return stopped[0]
+
+
 def _selected(conn: sqlite3.Connection, org: Any, invocation: Any, budget: _ReadBudget,
-              retained_budget: _Budget, *, targeted: bool = True) -> tuple[str, str]:
+              retained_budget: _Budget, *, targeted: bool = True) -> tuple[str, str, bool, bool]:
     native = None
     if targeted:
         from runtime.workflows.sequential_cancel_selection import planning_scope, select_original
@@ -132,11 +166,17 @@ def _selected(conn: sqlite3.Connection, org: Any, invocation: Any, budget: _Read
     _, kind, owner_id, run_id = owners[0]
     with _sql_budget(conn, budget):
         runs = _engine_rows(conn, 'workflow_seq_runs', budget, 'id=?', (run_id,))
-        _require(len(runs) == 1 and (runs[0]['state'] == 'cancelled' or
-            (runs[0].get('engine_version', 1) == 2 and (runs[0]['progress'] == 'cancelling' or
-             (runs[0]['state'], runs[0]['terminal_outcome']) == ('finished', 'cancelled')))),
-            'cancelled_owner_stop_required')
+        _require(len(runs) == 1, 'cancelled_owner_stop_required')
         run = runs[0]
+        generic = run.get('engine_version', 1) == 2
+        shutdown = generic and (run['state'], run['terminal_outcome']) == ('finished', 'failed')
+        if shutdown:
+            shutdown_visit(conn, run, owner_id if kind == 'seq_visit' else None, budget)
+        else:
+            _require(run['state'] == 'cancelled' or (generic and (run['progress'] == 'cancelling' or
+                     (run['state'], run['terminal_outcome']) == ('finished', 'cancelled'))),
+                     'cancelled_owner_stop_required')
+        prepared = False
         if kind == 'seq_source_waiting':
             expected = (run['source_task_id'], run['source_principal'], run['source_session_id'])
             _require(invocation.owner in ('ordinary', 'v2') and owner_id == run_id,
@@ -148,7 +188,21 @@ def _selected(conn: sqlite3.Connection, org: Any, invocation: Any, budget: _Read
                      and invocation.workflow_dispatcher is org.workflow_sequential_dispatch,
                      'cancelled_owner_binding_conflict')
             expected = (visits[0]['task_id'], visits[0]['principal'], visits[0]['session_id'])
-    _require(expected == (invocation.task.id, invocation.agent, invocation.session_id)
+            if generic and expected[2] is None:
+                # A reservation is not a visit binding. Only the captured
+                # original can report this negative pre-admission observation.
+                from runtime.workflows.sequential_cancel_clock import _digest, _fence, _link
+                from runtime.workflows.sequential_engine import _identity
+                key = run['last_event_id'] if run['progress'] == 'cancelling' else _identity(
+                    'event', run_id, str(run['event_count'] - 1))
+                fence, bracket = _fence(conn, run, visits[0], key, budget)
+                custody = _link(fence, bracket, budget).get('custody') if bracket else None
+                _require(custody is not None and custody.get('queue') == 'registered'
+                         and custody['owner'] == _digest([invocation.identity, invocation.session_id])
+                         and not invocation.admitted and not invocation.attempt_committed,
+                         'cancelled_owner_binding_conflict')
+                prepared = True
+    _require(expected == (invocation.task.id, invocation.agent, None if prepared else invocation.session_id)
              and type(invocation.session_id) is str and bool(invocation.session_id),
              'cancelled_owner_binding_conflict')
     columns = native.task_columns
@@ -164,7 +218,7 @@ def _selected(conn: sqlite3.Connection, org: Any, invocation: Any, budget: _Read
     while rows[root][columns.index('parent_task_id')] is not None:
         budget.step()
         root = rows[root][columns.index('parent_task_id')]
-    return run_id, root
+    return run_id, root, shutdown, prepared
 
 
 def cancelled_owner_disposition_uncommitted(conn: sqlite3.Connection, org: Any, invocation: Any, *,
@@ -191,12 +245,14 @@ def cancelled_owner_disposition_uncommitted(conn: sqlite3.Connection, org: Any, 
              and org.workflow_sequential_dispatch is org.orchestrator._workflow_sequential_dispatch
              and org.sessions is org.orchestrator._sessions and type(failed) is bool,
              'cancelled_owner_snapshot_required')
-    run_id, root = _selected(conn, org, invocation, budget, retained_budget, targeted=targeted)
+    run_id, root, shutdown, prepared = _selected(conn, org, invocation, budget, retained_budget, targeted=targeted)
 
     def disposition(settled: bool) -> CancelledOwnerDisposition:
         budget.check()
         return CancelledOwnerDisposition(run_id, invocation.task.id, invocation.identity, settled)
 
+    if prepared:
+        return disposition(False)
     terminal = getattr(invocation, 'native_terminal_observation', None)
     if not (type(native_entry) is dict and type(close_disposition) is dict
             and type(release_disposition) is dict and type(terminal) is dict):
@@ -289,4 +345,5 @@ def cancelled_owner_disposition_uncommitted(conn: sqlite3.Connection, org: Any, 
             or org.sessions.iter_task_cancel_controls(invocation.task.id)
             or org.sessions.iter_task_pids(invocation.task.id)):
         return disposition(False)
-    return disposition(True)
+    # A failed shutdown needs separate durable cleanup before root disposal.
+    return disposition(not shutdown)

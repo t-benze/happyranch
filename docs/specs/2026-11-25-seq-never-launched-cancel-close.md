@@ -109,6 +109,7 @@ Where several fail, return the first in this table's order after replay lookup.
 | No visit-task `audit_log.action` beginning `repository_preparation`, nor `task_native_launch_boundary`, including refused/zero-count boundaries. Query the real task scope, not a reserved SID. Preparation audit reader/emitter: `runtime/infrastructure/db/tasks.py:541,587`; boundary convention: `docs/agent-guides/contracts/runtime-lifecycle.md:540`. | 409 `preparation_audit_present`; 409 `launch_boundary_present` |
 | No `workflow_seq_evidence` matching selected `visit_id` OR `task_id`; no `workflow_seq_outputs` matching either; no `task_results.task_id=visit.task_id`; all visit result/check byte fields null (`result_id,result_bytes,result_digest,verified_checks_bytes,generic_checks_bytes`). No `workflow_seq_events.source_visit_id` naming this visit or any associated result. Schema file `:301,340,359,375`; original terminal/outer emitter: `runtime/workflows/sequential_dispatch.py:493,520`. Source-only outer is validated separately, never borrowed as visit proof. | 409 `workflow_evidence_present`; 409 `callback_result_present` (native/visit result); 409 `workflow_output_present`; 409 `workflow_result_event_present` |
 | Journal is readable; no matching entry has phase possible_launch/running/result_processing/action_started, nonnull started_at/captured_generation, context.recovery_return/job_submission, or context.audit_ids referencing admission/launch evidence. Resolve references from `audit_log.id`; missing/foreign references refuse as evidence_unavailable. Match task across all entries/owners, not just latest SID. Context's closed keys are at `runtime/infrastructure/task_pause_controls.py:157`. Unknown flags alone are handled as below, never converted to clean proof. `task_pause_controls.root_task_id,admission_journal_json`; writes: `runtime/orchestrator/task_pause.py:219,458,672`. | 409 `journal_launch_evidence`; unreadable: 503 `evidence_unavailable` |
+| Fresh close on a linked cancellation must still qualify before the 60-second deadline. An expired finish cannot issue a human receipt. Exact committed replay precedes this check. | 409 `shutdown_unconfirmed` |
 
 Other response codes: existing authentication HTTP401 where applicable;
 HTTP403 `human_only`; HTTP422 `invalid_request`; HTTP409
@@ -159,23 +160,37 @@ and `finish_cancellation_uncommitted` already writes it (`sequential_control.py:
 The missing automatic drain only considers terminal+outer evidence
 (`sequential_cancellation_tail.py:45`); leave that automatic rule unchanged.
 
-Within ONE rollback-safe transaction, after all checks:
+Keep publication lease acquisition, owner check and release inside the business
+writer. Roll back even a replaced stale lease on refusal and on validated POST
+replay. Keep GET read-only. Within ONE rollback-safe transaction, after all checks:
 
-1. Call `finish_cancel_and_wake_uncommitted` (`sequential_initiator.py:525`) with
+1. Derive the next event ID from the run and next sequence. Freeze the canonical
+   command and v1 response bytes on this writer and authority capture.
+   Call `finish_cancel_and_wake_uncommitted` with
    the captured run/CAS, immutable compiled definition and authority capture.
    It appends the normal `cancellation_finished` event/closure, sets the visit
    cancelled/unselected and the run finished/outcome cancelled, clears progress
    and active cursor, increments CAS once, finishes the member carrier as already
    defined, and retains the normal initiator inbox obligation. It does not revive
    a cancelled source task or manufacture terminal/outer/callback evidence.
-2. Insert exactly ONE new operation audit row through
+2. Inside that finish, after wake and a Cancelled outcome check, insert
+   exactly ONE new operation audit row through
    `insert_audit_log_uncommitted` (`runtime/infrastructure/db/audit.py:34`):
    `task_id=<real visit task ID>`, `agent="founder"`,
    `action="sequential_never_launched_cancel_close"`,
    `payload={"command":<canonical body>,"response":<original receipt>}`;
    ordinary generated INTEGER id and aware timestamp. Include the existing
    root journal's SHA256 in the receipt without copying its contents.
-3. Validate resulting complete workflow history and commit all effects together.
+3. Validate the resulting history in both original scopes. Each final
+   validation must find exactly one matching founder audit with the frozen
+   bytes. The outer writer also checks the returned event ID, outcome and
+   receipt against its original request. Release the owned lease and
+   finish budget checks. As the last decision before COMMIT require the original
+   cancellation clock still strictly below 60 seconds. Equality refuses with
+   `shutdown_unconfirmed` and leaves failure publication to deadline service.
+   Only this human business close may use a timely final decision conditional on
+   the same transaction committing, even if COMMIT finishes after expiry.
+   Commit all effects together.
    Any audit/event/validation/CAS failure rolls back the entire operation.
 
 Audit shape follows AGENTS.md (CLAUDE.md's canonical target) architecture/domain
@@ -205,14 +220,36 @@ that proof. No schema/validator relaxation is needed for the normal finish event
 
 ### Replay and racing engine activity
 
+For a clocked deferred human close, keep the `never_launched` closure and
+add a canonical `human` object of at most 2048 bytes to the finish event.
+Version 1 records SHA-256 digests of the command and canonical audit payload,
+the root journal generation, captured authority generation and digest, and a
+commitment to the org, run, pin, assignment, source membership, visit, root
+and checked native task fields. The audit binds the original journal hash,
+CAS pair and deterministic event ID. Keep the original journal hash on replay
+even after lawful journal evolution. Bind the preceding fence ID and digest,
+validated clock digest, uncertainty, UTC cutoff and strict precommit rule.
+The link attests to the writer rule. It cannot reconstruct the final sample
+or the time at which SQLite made the transaction visible.
+
+The versioned fence and intent, or the recovered legacy intent, establish
+the deadline independently of the finish event. A clocked unbound finish
+without engine confirmation requires both the human link and its one audit.
+Immediate engine, confirmed and failed finishes reject human receipts.
+Preserve pre-deadline terminal histories without clock records under their
+original rules. Complete erasure of all independent evidence can leave bytes
+indistinguishable from legacy history.
+
 Scope keys to `(org, run_id, operation_key)`. Locate the real visit task through
 retained `workflow_seq_visits.run_id` even after `active_visit_id` is cleared.
 Bound reads of this action's audits, validate their command/receipt shape and
 unique run/key mapping; duplicate or contradictory receipts refuse. Within the
 writer, look up an exact successful key FIRST: equal canonical command returns
 the original receipt, even though expected CAS is now old. Changed command under
-that key gives `operation_key_conflict`. A different key on an already terminal
-run always gives `already_closed`, with no new audit/event/receipt.
+that key gives `operation_key_conflict`. Before reporting an absent GET key or
+an already closed engine-2 run under a different POST key, validate the scoped
+history. A different POST key on a sound terminal run gives `already_closed`
+without another audit, event or receipt.
 
 `_move` uses `UPDATE … WHERE id=? AND cas=?`, requiring one row
 (`sequential_control.py:171`). If the engine wins first, re-read state/CAS and

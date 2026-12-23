@@ -263,10 +263,9 @@ class WorkflowContinuation:
                 stack.enter_context(self.org.workflow_authority._admission_ownership(authority))
             yield
 
-    def admitted_uncommitted(self, invocation: Any) -> None:
+    def admitted_uncommitted(self, invocation: Any, predecessor: Any) -> None:
         """The single snapshot call site, after a genuinely new SID is bound."""
-        from runtime.workflows.sequential_initiator import snapshot_delivery
-        snapshot_delivery(self.db._conn, invocation.task.id, invocation.agent, invocation.session_id)
+        self.db._snapshot_workflow_delivery_uncommitted(predecessor, invocation.agent, invocation.session_id)
 
     def preflight_start_uncommitted(self, task_id: str) -> None:
         """Reject impossible reservations before the native result/attempt write.
@@ -362,11 +361,13 @@ class WorkflowContinuation:
             # Ordinary decisions never acknowledge the stored delivery page.
             # Done and new dispatch still recheck dependencies under this fence.
             if parsed.action in ('done', 'delegate', 'fanout', 'parallel'):
-                state = observe_dependencies(conn, self.db, task_id)
+                with self.db.coherent_read_view() as view:
+                    state = observe_dependencies(view, self.db, task_id, check_shutdown=parsed.action == 'done')
                 _require(state is not None, 'workflow_dependencies_unavailable')
                 if parsed.action == 'done':
                     _require(not state['has_unfinished'] and not state['ordinary_outstanding'],
                              'workflow_done_outstanding')
+                    _require(not state['pending_shutdown'], 'workflow_shutdown_pending')
                 else:
                     _require(not state['ordinary_join_outstanding'],
                         'workflow_dispatch_join_outstanding')
@@ -417,13 +418,17 @@ class WorkflowContinuation:
         def apply_effects() -> dict:
             addressed = (tuple(parsed.run_ids) if parsed.action == 'workflow_wait' else
                 (parsed.workflow['run_id'],) if parsed.action == 'workflow_control' else ())
-            state = observe_dependencies(conn, self.db, task_id, addressed_run_ids=addressed)
+            empty_wait = (parsed.action == 'workflow_wait' and value.get('run_ids') == []
+                and value.get('consume_notifications') == [])
+            state = observe_dependencies(conn, self.db, task_id, addressed_run_ids=addressed,
+                check_shutdown=empty_wait)
             _require(state is not None, 'workflow_dependencies_unavailable')
             if parsed.action == 'workflow_wait':
                 _require(set(parsed.run_ids) <= set(state['run_ids']), 'workflow_run_not_owned')
                 page = delivered_page(conn, task_id, agent, session_id)
                 consumed = value.get('consume_notifications', [item['notification_id'] for item in page['notifications']])
-                _require(consumed or state['has_unfinished'] or state['ordinary_outstanding'],
+                _require(consumed or state['has_unfinished'] or state['ordinary_outstanding']
+                    or (empty_wait and not page['notifications'] and state['pending_shutdown']),
                          'workflow_wait_without_dependency')
             elif parsed.action == 'workflow_control':
                 from runtime.workflows.sequential_control import apply_control_uncommitted
@@ -439,13 +444,16 @@ class WorkflowContinuation:
                         (parsed.workflow['run_id'],)).fetchone()
                     replacement = TaskRecord(id=self.db.next_task_id(), parent_task_id=run[0],
                         assigned_agent=capture.assignment['principal'], team=task.team, brief='', task_type='subtask')
-                receipt = apply_control_uncommitted(conn, self.db, org_slug=self.org.slug, compiled=compiled,
-                    actor=RetryClaim.from_task(task, result_row_id=result_id), capture=capture,
-                    authority=self.org.workflow_authority, replacement_task=replacement)
-                effects = json.loads(receipt)
+                native_pending = False
                 if parsed.workflow['action'] == 'cancel':
                     from runtime.workflows.sequential_cancel_owners import capture_member_cancel
-                    cancellations[result_id] = capture_member_cancel(self.org, conn, parsed.workflow['run_id'], captures)
+                    handoff = capture_member_cancel(self.org, conn, parsed.workflow['run_id'], captures)
+                    cancellations[result_id] = handoff
+                    native_pending = handoff['native_pending']
+                receipt = apply_control_uncommitted(conn, self.db, org_slug=self.org.slug, compiled=compiled,
+                    actor=RetryClaim.from_task(task, result_row_id=result_id), capture=capture,
+                    authority=self.org.workflow_authority, replacement_task=replacement, native_pending=native_pending)
+                effects = json.loads(receipt)
                 conn.execute("UPDATE tasks SET block_kind='delegated' WHERE id=?", (task_id,))
                 return effects
             elif parsed.action == 'workflow_start':
@@ -480,6 +488,15 @@ class WorkflowContinuation:
             shared = _ReadBudget()
             guidance = {}
             delivered = {item['run_id'] for item in page['notifications']}
+            failures = {item['run_id']: item for item in page['notifications']
+                if item['kind'] == 'cancellation_finished' and item['terminal_outcome'] == 'failed'}
+            if failures and state['source_paged']:
+                # The narrow delivery reader authenticates the immutable notice,
+                # not later retirement. Replay these runs in this same snapshot.
+                # Compatibility observation already replayed the whole source.
+                from runtime.workflows.sequential_control import validate_control_write
+                validate_control_write(conn, org_slug=self.org.slug, deadline=shared.deadline,
+                    run_ids=frozenset(failures))
             with ExitStack() as legacy_scope:
                 if not state['source_paged']:
                     legacy_scope.enter_context(_sql_budget(conn, shared))
@@ -500,6 +517,14 @@ class WorkflowContinuation:
                                                     budget, self.org.slug)[run['definition_id']]
                         history = {table: _rows(conn, 'workflow_seq_' + table, budget, 'run_id=?', (run['id'],))
                             for table in ('visits', 'events', 'controls', 'node_counters')}
+                        if run['id'] in failures:
+                            from runtime.workflows.sequential_cancel_cleanup import failure_cleanup
+                            notice = failures[run['id']]
+                            budget.work(len(history['visits']))
+                            visits = [v for v in history['visits'] if v['id'] == notice['visit_id']]
+                            _require(run['last_event_id'] == notice['event_id'] and len(visits) == 1
+                                and visits[0]['task_id'] == notice['step_task_id'], 'initiator_wake_conflict')
+                            view['cleanup'] = failure_cleanup(conn, visits[0], budget)
                         counters = result_counters(run, compiled, history['visits'], history['events'],
                             history['controls'], history['node_counters'])
                         start = _parse(run['start_bytes'], parse_generic_start, budget)
@@ -643,8 +668,7 @@ class WorkflowContinuation:
         if cancellation is not None:
             failed = False
             try:
-                for _, _, control in cancellation['controls']:
-                    control()
+                cancellation['owners'].dispatch_stops(cancellation['controls'])
             except BaseException:
                 failed = True
                 raise
@@ -725,6 +749,10 @@ class WorkflowContinuation:
         drain_source_cancellations(self.org, task_id, settlement=settlement)
         if terminal:
             return None
+        return self.publish_ready(task_id, queue=queue)
+
+    def publish_ready(self, task_id: str, *, queue: Any = None) -> bool | None:
+        """Publish a source hint without running terminal-source Stop or draining."""
         from runtime.workflows.sequential_engine import _engine_rows
         from runtime.workflows.sequential_history import _ReadBudget, _sql_budget
         from types import SimpleNamespace

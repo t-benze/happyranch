@@ -804,8 +804,11 @@ Keep these live boundaries in every lane:
   Cancellation stops fresh work; already-committed callbacks may only replay
   unchanged, without advance. Visits cannot issue `workflow_control` or
   `workflow_wait`; an eligible ordinary initiator uses those decisions as the
-  workflows skill describes. Final done refuses outstanding owned runs or
-  ordinary dependencies.
+  workflows skill describes. Final done refuses outstanding owned runs,
+  ordinary dependencies and pending shutdown failures. On
+  `workflow_seq_workflow_shutdown_pending` correct with `workflow_wait` in
+  this SID. Handle delivered notices first. Only on an empty page send
+  `run_ids=[]` and `consume_notifications=[]` for fresh delivery.
 
 For an actual original @1/v2 binding, the active command contracts are
 repository resolve/bind (`docs/specs/2026-11-12-sequential-coding-u4c.md` in the happyranch repository)

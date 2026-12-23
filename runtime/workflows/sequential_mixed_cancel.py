@@ -171,6 +171,7 @@ def _cancel_targeted(org: Any, conn: sqlite3.Connection, selection: Any, *, task
         owners = CancelOwners.capture(org, conn, selected, history, budget, saved=None,
             retained_cancelled=any(run['terminal_outcome'] == 'cancelled' or run['progress'] == 'cancelling'
                 for run in runs.values()), targeted=True)
+        owners.plan_stops(conn, controls, history, budget)
         _unchanged(conn, history, budget)
     # There is no enclosing task-walk progress hook or deadline here. A later
     # fence cannot spend the allowance of an earlier or a subsequent fence.
@@ -231,7 +232,7 @@ def _cancel_targeted(org: Any, conn: sqlite3.Connection, selection: Any, *, task
     return dict(tasks=sorted(live), prior={key: TaskStatus(row['status']) for key, row in live.items()},
         block_kinds={key: BlockKind(row['block_kind']) if row['block_kind'] else None for key, row in live.items()},
         controls=controls, teardown_incomplete=owners.incomplete, owners=owners,
-        sequential_tasks=sorted(key for key in live if kinds[key] in _KINDS))
+        engine_two=True, sequential_tasks=sorted(key for key in live if kinds[key] in _KINDS))
 
 
 def _cancel_captured(org: Any, task_id: str, *, cascade: bool, actor: str, rationale: str,
@@ -240,6 +241,8 @@ def _cancel_captured(org: Any, task_id: str, *, cascade: bool, actor: str, ratio
     """One shared native writer for Founder and terminal-source observations."""
     from runtime.orchestrator.run_step import _capture_root_worktree_transition
     _check(type(cascade) is bool and type(actor) is str and bool(actor) and type(rationale) is str)
+    from runtime.workflows.sequential_cancel_clock import prepare_clock
+    prepare_clock()
     before_budget, after_budget = _Budget(), _Budget()
     authority = org.workflow_authority
     from runtime.workflows.sequential_refusals import rollback_refusals
@@ -330,6 +333,7 @@ def _cancel_captured(org: Any, task_id: str, *, cascade: bool, actor: str, ratio
                         from runtime.workflows.sequential_cancel_owners import CancelOwners
                         owners = CancelOwners.capture(org, conn, selected, history, budget, saved=saved,
                             retained_cancelled=retained_cancelled)
+                        owners.plan_stops(conn, controls, history, budget)
                         _unchanged(conn, history, budget)
                 lookup.close()  # Reset read-only composition before any mutation.
                 for run, compiled, key, native_pending in fresh:
@@ -375,6 +379,7 @@ def _cancel_captured(org: Any, task_id: str, *, cascade: bool, actor: str, ratio
     return dict(tasks=sorted(live), prior={key: TaskStatus(row['status']) for key, row in live.items()},
         block_kinds={key: BlockKind(row['block_kind']) if row['block_kind'] else None
                      for key, row in live.items()}, controls=controls, teardown_incomplete=owners.incomplete, owners=owners,
+        engine_two=2 in run_versions.values(),
         sequential_tasks=sorted(key for key, kind, _, _ in history.owners if key in live and kind in _KINDS))
 
 
@@ -423,8 +428,7 @@ def fence_terminal_source(org: Any, task_id: str, *, settlement: bool = False) -
             rationale='initiator_terminal', transitions=_RootWorktreeTransitions(), capture=capture, budget=budget, source_terminal=True, settlement=settlement)
     failed = False
     try:
-        for _, _, control in result['controls']:
-            control()
+        result['owners'].dispatch_stops(result['controls'])
     except BaseException:
         failed = True
         raise

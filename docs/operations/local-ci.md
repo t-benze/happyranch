@@ -900,9 +900,9 @@ stale-selection rejection at the reducer boundary, with zero persisted changes.
 | scratch | Generated counter carrier, first-task and second-visit IDs plus all four retained sequential ID forms pass real scratch preparation/manifest validation, canonical coverage and report discovery; malformed kind/digest/path components remain refused. No cleanup is performed. |
 | rediscovery | Coding v3 first-node real queue → prompt → scratch → launch COMMIT, plus an already-admitted queued/null DB restored into a fresh private runtime and rediscovered by `discover_pause_work` without Save/Allow. Both subprocess boundaries assert running/executing run, running visit/exact SID, in_progress native task/exact SID and rendered brief. Absolute `WORKFLOW_CODING_QUEUED_DB` exports/replays the actual pre-fix refused Coding DB, like the historical Draft export. |
 | successor | Historical Draft and fresh Coding successors through the real queue path after an actual ASGI completion callback and the first invocation's original terminal/outer settlement. Uses the existing real POSIX process-group backend and OS-selected process census around a harmless private sleep subprocess; only provider `_run_command` is stubbed. Persisted callback/result/closure identities and the second ordinary `TASK-NNN` visit launch COMMIT are asserted. This private Linux lifecycle fixture is not Mac platform acceptance. |
-| stale_queue | Genuine initiator cancellation persists finished/cancelled before consuming the stale item for the formerly queued visit. Queue admission/publication and real stale-item consumption refuse it, with no subprocess, SID binding or persisted work/visit/task changes. This tests terminal cancellation rather than only cancelling progress. |
+| stale_queue | Genuine initiator cancellation persists finished/cancelled before consuming the stale item for the formerly queued visit. Queue admission/publication and real stale-item consumption refuse it, with no subprocess, SID binding or persisted work/visit/task changes. The same selector pauses a real queue worker after shell registration and just before the preparation writer on Coding and retained Draft. Both manager and Founder cancellation must finish before any reservation, leave the journal and task inventory unchanged through worker return, and retire the exact queue owner and org attachment. After the journal commits, the selector repeats cancellation before live registration and after queue binding. It also cancels at dispatch and during the final queue check. It compares the original entry, reservation and repository inventory to the deferred event and audit, checks the two linked close receipts and verifies that direct finish refuses before reservation release. It rejects a substituted release owner, checks that the release audit links to the committed close only after actual removal, and compares the full inventory on duplicate observation and direct finish refusal before worker retirement. It requires a safe original cleanup, reservation removal and joined futures while the registered observer still reports incomplete shutdown. It checks the retirement audit after actual queue and attachment removal, the drain barrier during publication, refusal of a substituted release ID and read-only replay. After journal removal and again after reservation release, the worker waits for the settlement sweep to reach the finish writer and refuse early settlement. Reopening each snapshot without the worker checks refusal just before the deadline, failure at equality, retained custody and read-only replay. No backend is entered. After retirement the same cases check observation one microsecond before, at and one microsecond after the deadline, delayed finish, one member notice, read-only repeat and refusal of a missing retirement on replay. Holding the original worker through expiry or a timely human close checks passive drain discovery, unchanged business records and notice, exact replay, rejection of missing or damaged evidence, and both cancellation vetoes before and after clearance. A second history keeps the worker held while the non-root manager consumes the notice, completes and wakes its parent. The result, receipt and single consumption must survive late cleanup. Alongside the direct turn, the scheduled cleanup service runs on private SQLite snapshots from either side of the retirement commit. Two fresh org loads must keep custody without the last receipt or preserve one linked drain with it, without queue hints or active retries. Guest restart and independent worktree checks are separate. |
 | launch_refusals | Historical Draft and fresh Coding through the real queue with five delivery/discovery cycles, zero preparation calls/journal entries, exactly three instruction refusals, Held and only the recorded initiator inbox/wake. The `launch`, `rediscovery` and `successor` cases check successful launch and outer settlement. |
-| never_launched | Human-only never-launched cancellation for historical Draft and fresh Coding with exact durable refusal codes, rollback, replay/readback and 256 retained unknown entries; unchanged automatic tail and stale-launch refusal. |
+| never_launched | Human-only never-launched cancellation for historical Draft and fresh Coding with exact durable refusal codes, rollback, replay/readback and 256 retained unknown entries; unchanged automatic tail and stale-launch refusal. The run detail GET must still show pending cleanup after business close. |
 | close_scope | Human close and replay check selected and sibling damage, unrelated history and native executor evidence under each scope. |
 | parser_budget | Parse the actual ASGI-admitted native SQLite decision after 16384 sequential traversal units on the original ledger; still refuse before a new operation at its existing 65536 ceiling. Coding also admits after 16384 units, then refuses at its finite 32768 ceiling with the same causal code and original ledger. Pure reads leave the full persisted/accounting/queue inventory unchanged. `mixed_return` remains the end-to-end coexistence keeper, unchanged in order and assertions. |
 | final_policy | Real Coding Final binding and prompt, explicit assessment refusal, omission accepted and ordinary source policy retained. |
@@ -2199,6 +2199,14 @@ and registered-reason export without identities, including unavailable reads.
 PYTHONPATH=$PWD uv run --frozen pytest scripts/test_scoped_admission.py -v --tb=short
 PYTHONPATH=$PWD uv run --frozen pytest scripts/test_host_supervisor_outcomes.py -v --tb=short
 ```
+
+The supervisor selection also races two callers of the same finish in
+`test_task_teardown_cause`. It reads the private Linux cleanup record after
+an exception, confirmed survivor, sampling or query failure, generation
+replacement or request/agent mismatch. It checks damaged handle digests on
+reopen. The synthetic backend uses temporary cgroup files and substituted
+process and systemd observations. This covers original cause persistence
+only. It does not exercise workflow delivery or real systemd.
 
 These commands add no required CI lane and do not restore retired Python or Web
 unit suites. Native containment and restart-on-copy QA remain separate evidence;
@@ -6543,12 +6551,20 @@ changed command and missing positive closure retain their original refusal.
 `task_unrelated` now observes scoped direct cancel success while run views and
 the complete default still refuse. `never_launched` retains its full no-launch/journal,
 human authority, CAS, concurrency, audit and transaction-fault table. Its
-post-write fault observer now targets the scoped validator at the same boundary.
+post-write fault observer targets the scoped validator at the same boundary.
+The private Draft and Coding cases also change the committed key, journal
+digest, audit and finish link, including deletion of both link and audit.
+They check full replay and GET/POST under both keys. Coding resumes one-event
+audit pages from separate read-only snapshots and rejects a founder receipt
+attached to an immediate engine finish.
 S4a capacity cursor fixtures retain their explicit missing-prefix isolation
 against that validator; they still prove storage capacity only, never a full
 4094-event history. Keepers include cancel_never_held, cancel_resumed_running,
 cancel_replay_finished, stale_hold_event, control_state_action_matrix and the
-capacity_running_cancel/held_cancel/running_refusal boundaries. Prior G1-G3
+capacity_running_cancel/held_cancel/running_refusal boundaries. For first
+and resumed visits, `--s4a=capacity_running_cancel` checks both positive
+closure and expiry at equality in slot 4096, including the linked shutdown
+receipt and exact control replay. Prior G1-G3
 selectors and real result/authority keepers remain. The [goal-end pass](#goal-end-workflow-schema-pass) stays
 deferred to the final serial head. No required CI check or E2E trigger is added.
 
@@ -6639,10 +6655,55 @@ plus OpenAPI `--check` use the durable jobs boundary and authenticated receipt
 before publication.
 
 
+The private `WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --s7a=held_cause`
+selector checks the served engine-2 cancellation projection. It compares
+run detail, the org list and lists for the source, carrier and step before
+and at expiry under Founder and manager cancellation. It keeps ordinary
+failure and positive cancellation separate. The fixture uses a controlled
+deadline and checks read-only SQL and unchanged storage on every GET.
+It also checks the manager prompt on two separate admissions. An explicit
+wait retains the failure while another run is active. The later prompt must
+show verified cleanup after the original closes, preserve the failure notice
+and refuse a damaged drain receipt.
+Before cancellation, while pending and after expiry it also compares native
+task GETs for the source, carrier and step with stored status and audit rows.
+It feeds those responses through the shipping `details` parser and text and
+JSON renderers using a private client. New shutdown evidence payloads must
+stay out of the response while the audit timeline stays intact.
+
 THR-404 group 7b extends the existing `--s6b=cancel_source_all_runs`,
 `--s6b=source_failed` and `--s6b=unknown_effect_kept` private cases on Python 3.14
 and 3.12. Run, for example,
 `WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --s6b=cancel_source_all_runs`.
+The same selector checks concurrent Founder Stop delivery and both manager
+publishers with a blocked synthetic control. `--s6b=source_failed` checks
+terminal-source rediscovery under that stall. Both selectors read the
+committed initial take from inside the original control, check the separate
+return after the worker exits and remove the take in a private transaction
+to check full and selected replay refusal. The manager cases include an
+unbound prepared invocation whose control raises a delivery exception.
+`--s6b=targeted_restart`
+holds Stop across scheduled expiry and queue publication, including a
+disconnected Founder caller. Both cancellation writers use controlled
+boot changes to check rollback after 40 seconds, retry after interrupted
+notice publication, elapsed time carried through downtime, one tick before
+expiry and equality. The fixture reopens SQLite and checks missing elapsed
+history in full and selected replay. The pre-clock cases exercise a native
+overlay and a later manager control whose selected task was left live.
+They check the original proxy time, real recovery stamp, single notice,
+unchanged fence bytes, refusal of conflicting audit attribution before
+recovery and rejection of changed source evidence on reopen.
+Failed-source rediscovery exercises the original carrier overlay when
+the step has terminal evidence but still lacks outer release. The test
+checks that the source and step stay unchanged. A control result with
+no time zone must expire on first recovery. Undated terminal and outer
+evidence must be observed strictly before the deadline to qualify.
+It also expires a cancelled visit before
+terminal proof and between terminal and outer proof, checks rejection of a
+damaged event chain and compares the failure and notice across late native
+closure and replay. These private checks use controlled clocks and do not
+establish real process containment, resource release or worker admission.
+
 Assertions cover exact live task/audit deltas with disconnected corruption,
 selected source/target proof corruption with exact rollback, terminal-source
 cause preservation, required complete fallback for uncertain native control
@@ -6653,6 +6714,16 @@ refuse with exact rollback and context reset. These extend real SQLite/writer
 fixtures; no mock inventory or production test seam is added. Prior group-1–7R
 keepers and exact clean-head local CI/OpenAPI remain required maker evidence.
 The final serial-head [goal-end pass](#goal-end-workflow-schema-pass) remains a separate root-owned gate.
+
+The private `--s6b=cancel_vs_retry` case also uses the visit-job fixture
+to test workspace exclusion. Independent sources exercise the Start
+batch writer, a later-session retry callback and queue admission before
+expiry, after shutdown failure, after late close and after observed
+drain. It checks rollback, an unrelated agent, missing audits and a
+damaged drain. It traces a three-member Start with two agents to check
+one indexed workspace probe per agent within the batch writer.
+This case uses synthetic native evidence and no provider.
+It does not exercise public Start, daemon restart or owned execution.
 
 PR1 targeted-cancel baseline extends that same S6b venue with
 `--s6b=selection_visit`, `selection_carrier`, `selection_source`,
@@ -6749,7 +6820,98 @@ Pause store and drives the real sweep twice. The proved member finishes, the
 prepared member remains cancelling with its exact journal and no invented proof,
 and duplicate sweep changes nothing. This is a private restart-shaped attachment,
 not a live daemon restart. It records uncontended writer-entry-through-COMMIT
-time on a fresh SQLite fixture with warm process/authority. `targeted_source`
+time on a fresh SQLite fixture with warm process/authority. Additional Founder
+and manager cases use controlled ticks around the 60-second deadline to check
+the cancellation tail, rollback after inbox insertion, exact recipient,
+carrier outcome and damaged expiry receipt. Private source callbacks bracket
+expiry with refused done attempts. Check the unchanged delivery page, same-SID
+wait receipt, fresh delivery, consumption, replay and final done. These SID
+changes use the fixture and do not establish worker admission.
+The scheduled cases run the
+deadline loop without a default executor or queue. On pending and frozen
+classic layouts, interrupt the first terminal transaction after inbox
+insertion and require a later scheduled attempt to commit one failure and
+one notice. An independent reader checks the outcome before the loop joins.
+Restart the loop with a parked source and a bound task queue. Refuse the
+first publication, allow the next two and require one queued source and
+unchanged durable state. This synthetic check excludes daemon lifespan,
+worker admission and live Stop.
+The restart sweep runs after the deadline with proof present at the fence.
+After finish, selected and full replay must reject a changed lower digest
+in the upper receipt and accept the original after rollback. Eligible storage
+also resumes a two-event audit page and rejects a clock change between snapshots.
+On `--pr2-classic`, paged audit must refuse the run and the compatibility
+report must identify the exact excluded run and `old_layout` cause.
+Later closure cases compare the
+last timely tick with equality and one tick late, interrupt notice publication
+and check both readers against a missing or altered confirmation.
+The same selector uses the private visit-job fixture with a completed job
+and an accepted wait. A clean close and a contained execution failure drive
+the wait and outer proof writers respectively. A second SQLite connection
+checks visibility across COMMIT. Controlled ticks at the proof boundary and
+first unlock distinguish delayed proof from delayed confirmation persistence.
+An expired member must retain incomplete teardown through owner settlement.
+With the wait already closed, pending rejection or a controlled running
+job can supply the last proof. The test delays rechecks until after expiry
+and checks the job and confirmation on a second connection at first unlock.
+The reverse order holds the original runner in terminal publication across
+cancellation. Its completed row alone cannot confirm shutdown. Retirement
+must supply the last proof without a signal at each deadline boundary.
+The lost-wake variant also suppresses that handoff and exercises consecutive
+job recovery passes. The separate Linux `--visit-jobs=V22` prior-boot fixture
+uses a synthetic audit witness. Manual Stop and automatic recovery each leave one
+original-actor job failure visible before unlock and after reservation release.
+The retained journal must still prevent confirmation and visit resumption.
+V22 also runs the scheduled observer after expiry and restarts it twice.
+Both retained-journal variants must still lack a drain receipt. With a
+completed synthetic job, a late original close produces one receipt and
+leaves the failure and inbox unchanged. A blocked Stop delays the receipt
+until its return. Full and selected replay must reject a changed proof,
+duplicate receipt or oversized payload. These are private scheduler
+checks without daemon lifespan or a real backend.
+
+The single-run V22 case also uses the disposable Git setup from
+`verify_disk_sweeper.py`. After late native close, the child hook, the
+parent cancellation receipt and a fresh nightly sweep must retain the
+original worktree until scheduled observation records drain. A subsequent
+sweep removes the same clean registration and keeps the task branch.
+
+The V22 synthetic token also exercises a failed initial delivery. Advance
+the synthetic clock from the elapsed checkpoint at 60 seconds to 62
+seconds before admission and separately at failure COMMIT entry. Reopen
+to check the original expiry, failure notice and postcommit observation.
+No claim or call is due through 62.999999 seconds. At 63 seconds only
+the still-bound original may receive a retry after its claim commits.
+Observe the committed claim from inside each of six cleanup calls,
+check all delay boundaries and hold the first call through the watchdog.
+Race two workers for the first scheduled retry. One must return without spending a slot
+while the other is inside the original control. A changed tracker
+control must see no call. A lost return must block drain across scheduler
+restart even after late positive closure. Both history readers must refuse
+a missing intermediate return. Compare the failed run detail projection
+after a lost return, exhaustion and positive late drain. The reason and
+cancelled step must stay fixed across all three cleanup states.
+A refusal after capture must detach the cancellation owner, preserve the
+original registration and roll back the task and workflow changes.
+Interrupting the confirmation transaction must preserve the committed job
+and require a new observation at the actual readback time.
+Before closure the same readers must reject removal of the 33rd job or
+changes to its principal or creation time for either cancellation writer.
+Synthetic Linux attempts in the same selector exercise the original bound
+handle, a missing finish receipt, loss between native and org publication,
+a fresh cleanup service observing a later clean target, and interrupted wake
+publication. The original teardown exception must still fail the run before
+expiry. Both history readers check the failed attempt on reopen. Interrupting
+both binding and finish must recover the original result once. Returning
+during a failed clean publication must retain the original record. Altered
+process checks, invocation or cgroup identity and deletion of an acknowledged
+binding must fail closed. Reverse the order by closing the original visit
+before recovering the clean finish, with and without an interrupted bind.
+An independent connection checks the committed finish and confirmation
+at first unlock, one microsecond before, at and after expiry. Only the
+first case permits cancellation on delayed settlement. Both replay readers
+reject removal of the expected host audit from that confirmation. These
+exercise the writer directly and give no independent scheduling evidence. `targeted_source`
 also checks EXPLAIN on the actual current-result/SID statement: existing run
 source/result and native task/agent/result indexes must both be used.
 `--s7a=mixed_fallback` retains its selected-source native registrar refusals,
@@ -7291,9 +7453,9 @@ and `WORKFLOW_SETUP_BROWSER_FIXTURE` on `--setup-admission=first_save`; combine
 the former under the latter's `paging` member. After `npm ci`,
 `npm run build:local -- --outDir ABS_DIST` in web, run
 `node scripts/w4a-browser-evidence.mjs --slice workflow-setup --workflow-fixture ABS_JSON --workflow-case W08-en-390 --dist ABS_DIST --out ABS_OUTPUT --head SHA`.
-Substitute `W08-en-1440`, `W08-zh-CN-390`, `W08-zh-CN-1440`; each covers both
-Runs and task-banner first/last/denied states, restart, reachable controls and
-late prior-org response rejection. API fixtures are synthetic; schema cases own
+Substitute `W08-en-1440`, `W08-zh-CN-390`, `W08-zh-CN-1440` and append
+`-dark` for dark mode. The Subtasks run list checks page-two shutdown failure,
+denial, retry from page one, reachable controls and late prior-org rejection. API fixtures are synthetic; schema cases own
 authentication/persistence. No live daemon/org, new test venue, dependency or CI
 trigger. Founder msg598/msg605: changed-area selectors/direct callers and both
 hosted lints only; no accumulated/full-schema/100k/per-PR QA campaign.
@@ -7302,7 +7464,22 @@ PR3 D35 continuation uses the existing private schema/ASGI venue:
 `WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --pr3=source_continuation`.
 It covers current SID/CLI audience, unchanged Founder-only task list, no-write
 traces, empty-page unfinished truth, addressed membership damage and the actual
-packaged CLI transport's bounded strict response parsing. Existing
+packaged CLI transport's bounded strict response parsing. On eligible pending
+storage the same selector also runs five private S5 writer batches (8, 8, 8,
+8, 5) with synthetic producer closure. The S6 wait retains 32 Held notices
+with the shutdown failure arriving before or after the snapshot. A partial
+wait consumes only the last return and a sixth member in batch five returns
+below it after the snapshot. A control consumes all 32 ordinary returns.
+An ordinary fanout callback with synthetic completed children must repeat
+the original page at join. After the wait, the next admission must deliver
+only the higher failure, include it in the prompt and consume it once.
+Checks cover read-only receipt replay on reopen, rollback on damaged wait
+records, refused callbacks and interruptions after receipt or snapshot writes.
+Retained notices wrap after the short tail and again at exactly 32, including
+the lower arrival.
+The admission measurements sum distinct ledger charges.
+Public Start, scheduler recovery and real host retirement need separate evidence.
+Existing
 `--pr2-run=source-pages` keeps its notification/delivery/consumption assertions
 and adds all delivered members plus the 32/33 background-header boundary. The
 33-header input changes only displayed projections of real finished rows in a
@@ -7463,7 +7640,12 @@ The existing ordinary-bundle CDP runner supports `--slice workflow-setup`
 legacy ABI/long ID, retained @1 business/repository hold translations and recorded
 recovery restrictions, loading/denied/unavailable plain fallback, focus and no writes)
 and `W10-en-390-light` (queued/executing/finishing, cancelling/cancelled,
-completed/failed, loop-back, initiator finished and Task Pause). Substitute
+completed/failed, loop-back, initiator finished and Task Pause). W09 also
+checks the cancelled step breadcrumb on a failed run. W10 checks cancellation
+in Subtasks, expanded history, run detail and recorded visits, including prior
+completion, failed refresh and cleanup after exhaustion. Use the production
+build for cancellation evidence (`scripts/build_web.sh --production`).
+Substitute
 `zh-CN`, `1440` and `dark` independently. Use the existing first_save exported
 `--workflow-fixture`, `--dist`, `--out`, and exact `--head` arguments. Chrome
 profiles remain under task TMPDIR; on long Linux TMPDIR paths, `--chrome-temp`

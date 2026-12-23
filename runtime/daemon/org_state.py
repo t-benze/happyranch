@@ -10,8 +10,10 @@ from __future__ import annotations
 import asyncio
 import logging
 import sqlite3
+import threading
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -74,6 +76,59 @@ class _OrgBusyError(RuntimeError):
         self.task_ids = task_ids
 
 
+class _WorkflowStops:
+    """Keep the attachment until every submitted original control returns."""
+
+    def __init__(self) -> None:
+        self._lock = threading.RLock()
+        self._pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="workflow-stop")
+        self._pending: set[Future] = set()
+        self._closed = False
+
+    def submit(self, operation: Callable, control: Callable) -> Future:
+        # submit() can enqueue before starting a worker and then raise.
+        # Only an operation linked to a tracked future may touch the org.
+        admitted = False
+        def run() -> bool:
+            with self._lock:
+                if not admitted:
+                    return False
+            return operation(control)
+
+        with self._lock:
+            if self._closed:
+                raise _OrgBusyError("workflow_stops_closed")
+            future = self._pool.submit(run)
+            self._pending.add(future)
+            future.add_done_callback(self._retire)
+            admitted = True
+            return future
+
+    def _retire(self, future: Future) -> None:
+        with self._lock:
+            self._pending.remove(future)
+
+    def assert_idle(self) -> None:
+        with self._lock:
+            if self._pending:
+                raise _OrgBusyError("workflow_stops_in_flight")
+
+    def close_idle(self) -> None:
+        with self._lock:
+            self.assert_idle()
+            self._closed = True
+        self._pool.shutdown()
+
+    async def drain(self) -> None:
+        with self._lock:
+            self._closed = True
+            pending = tuple(self._pending)
+        # Cancellation of a waiter must never cancel an original take.
+        await asyncio.gather(*(asyncio.shield(asyncio.wrap_future(f)) for f in pending),
+                             return_exceptions=True)
+        self.close_idle()
+
+
 @dataclass
 class OrgState:
     slug: str
@@ -114,6 +169,8 @@ class OrgState:
     # live OrgState (daemon process), never per request and never from an OS
     # boot identifier.  It is an ownership marker, not a credential.
     authority_v2_origin_boot_id: str = field(default_factory=lambda: str(uuid.uuid4()))
+
+    _workflow_stops: _WorkflowStops = field(init=False, default_factory=_WorkflowStops, repr=False)
 
     # Event-loop-only: admission and detach/close contain no await. This tracks
     # actual runner callers through native finish, not durable owner clearance.
@@ -206,6 +263,7 @@ class OrgState:
     def _assert_runners_idle(self, *, thread_releases: bool = True) -> None:
         if thread_releases:
             self._assert_thread_releases_idle()
+        self._workflow_stops.assert_idle()
         if self._native_task_users:
             raise _OrgBusyError("native_tasks_in_flight")
         if self._runner_tasks:
@@ -688,6 +746,7 @@ class OrgState:
         self._revoke_cleanup_diagnostics()
         self._assert_cleanup_diagnostics_idle()
         self._assert_runners_idle()
+        self._workflow_stops.close_idle()
         self._runner_admission_closed = True
         # Runtime swap uses this synchronous close path too. Retire its idle
         # dashboard timer so lifespan cannot later join an endless old owner.

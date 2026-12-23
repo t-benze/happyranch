@@ -601,3 +601,78 @@ with module `FairPublication` and distinct task-scratch metadirs:
 Logs: dev_agent/output/TASK-20796/tlc-fair.log, tlc-unfair.log and tlc-stale.log.
 The jar SHA256 is the pinned936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88.
 These model runs are review evidence, never a new CI gate.
+
+## Cancellation deadline and original custody
+
+Run the [pinned TLC command](#run-tlc) with the modules below, one fresh
+private metadir per configuration. Each row names the file without `.cfg`.
+TLC 2.19, OpenJDK 21.0.13.1, 2026-12-23. Counts are generated / distinct.
+The complete small traces are in `dev_agent/output/TASK-23259/18-<config>.log`.
+
+### Original settlement
+
+`SettlementDeadline` extends `SequentialSettlement` from a cancelled P1
+owner. The three clock values stand for one tick before, at and one tick
+after D. Execution failure alone leaves the decision open. Definitive
+teardown failure wins immediately at the writer. Clean closure needs both
+the committed original receipt and a timely observation. The observation
+survives a lost hint and delayed publication. A decision records one
+addressed notice. The original launch count, allowance and result stay
+fixed. A separate transition clears custody only with positive closure.
+
+The clock, decision writer, eligible cleanup publication and independent
+sibling get weak fairness. Stop, receipt creation and observation may stall
+forever. Restart before closure preserves uncertainty. The sibling is an
+independently enabled action, so the check assumes independent scheduling.
+See [visit waits](../job-settlement/README.md#cancellation-across-wait-generations)
+for rotation and [source delivery](../workflow-continuation/README.md)
+for prompt and consumption.
+
+| Configuration | Exit | States | Result |
+| --- | --- | --- | --- |
+| deadline-safe | 0 | 1859 / 500 | Complete at depth 13 |
+| deadline-equal | 12 | 751 / 252 | StrictDeadline, observation at D wins incorrectly |
+| deadline-late | 12 | 913 / 301 | StrictDeadline, observation after D wins incorrectly |
+| deadline-absence | 12 | 216 / 91 | Custody, removal without a receipt |
+| deadline-lost | 13 | 1667 / 500 | Stutters after reopen with Stop pending, sibling done and clock past D |
+| deadline-drain | 13 | 757 / 254 | NoLateDrain witness, Failed persists across release |
+| deadline-saved | 12 | 1109 / 353 | NoDelayedPublication witness, timely observation still pending past D without a hint |
+
+The last two configurations negate reachable states or transitions in
+the safe model. The lost-hint mutant disables durable rediscovery. The
+original `SequentialSettlement` runs retained their results. Both
+`sequential-settlement` and `sequential-settlement-restart` exited 0 at
+1032 / 266. The `-before` variant stalled at 926 / 242 (13) and `-unsafe`
+violated NoFalseHold at 102 / 79 (12).
+
+### Exclusive human close
+
+`HumanDeadline` extends `NeverLaunchedCancelClose` for the eligible
+never-admitted case with a stale lease. Each key represents a complete
+authenticated command and caller generation. Begin, Stage and Gate share
+one exclusive transaction. Only Visible calls HumanClose and changes
+the durable lease. Rollback discards the tentative state. Time can pass
+between Gate and Visible, then the reply can be lost. Readback uses
+the committed key. Expiry waits for resolution of an outstanding writer.
+A business close preserves all unknown journal entries and native custody.
+
+| Configuration | Exit | States | Result |
+| --- | --- | --- | --- |
+| human-safe | 0 | 285 / 102 | Complete at depth 12 |
+| human-early | 12 | 71 / 35 | FinalGate, deadline passes after Begin |
+| human-anonymous | 12 | 64 / 34 | ExactCommand, checked first but committed second |
+| human-stolen | 12 | 64 / 34 | OwnerBound, first command with owner 2 |
+| human-leak | 12 | 8 / 8 | LeaseAtomic, rollback loses stale lease |
+| human-redeem | 12 | 70 / 37 | NoRedemption, aborted commit becomes visible |
+| human-release | 12 | 72 / 37 | Custody, manual close releases original |
+| human-cross | 12 | 113 / 59 | NoCrossingReplay witness at depth 9 |
+
+The crossing witness goes through Gate, Clock, Visible, lost response
+and exact readback in that order. The original proof checks also ran with
+`NeverLaunchedCancelClose`. The safe configuration exited 0 (14 / 11)
+and removing proof violated SafeHumanClose (12, 12 / 9).
+
+Decision assumes a fair clock, a resolving writer and available expiry
+service. Delivery separately assumes a continuing eligible manager.
+These finite abstractions cannot establish authentication, SQLite
+ordering, lock duration, byte limits or real process and queue behavior.

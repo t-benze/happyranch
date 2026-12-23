@@ -5,6 +5,7 @@ never a workflow node result; only an authentic closed segment can be resumed.
 """
 from __future__ import annotations
 
+from contextlib import closing
 import hashlib
 import asyncio
 import json
@@ -431,41 +432,100 @@ def no_launch_closure(conn: sqlite3.Connection, run: dict, visit: dict,
         closed_id=closed_id, closed_digest=_digest(closed))
 
 
-def require_job_drain(conn: sqlite3.Connection, run: dict, visit: dict, budget: _ReadBudget) -> None:
-    """A job status alone cannot certify its original finalizer/containment drain."""
-    from runtime.infrastructure.task_pause_controls import decode_journal, MAX_JOURNAL_BYTES
+def job_membership(conn: sqlite3.Connection, visit: dict, budget: _ReadBudget) -> str:
+    """Pin immutable identities before Stop. Status and registration can still change."""
+    digest = hashlib.sha256()
+    count = 0
+    # Stream in task-index order without sorting or materializing job payloads.
+    # Rowid supplies order only and is never retained as an owner identity.
+    with closing(conn.execute(
+            "SELECT CASE WHEN typeof(id)='text' AND length(CAST(id AS BLOB)) BETWEEN 1 AND 512 THEN id END, "
+            "agent_name=?, CASE WHEN typeof(created_at)='text' AND length(CAST(created_at AS BLOB)) "
+            "BETWEEN 1 AND 128 THEN created_at END FROM jobs INDEXED BY jobs_task_id_idx "
+            "WHERE task_id=? ORDER BY rowid", (visit['principal'], visit['task_id']))) as rows:
+        while True:
+            budget.reserve(4096)
+            row = rows.fetchone()
+            if row is None:
+                break
+            budget.candidate()
+            jid, owner, created = row
+            _require(jid is not None and owner == 1 and created is not None, 'cancellation_clock_conflict')
+            digest.update(_bytes([jid, created]))
+            count += 1
+    return _digest([count, digest.hexdigest()])
+
+
+def drained_jobs(conn: sqlite3.Connection, visit: dict, budget: _ReadBudget, *, db: Any = None) -> str:
+    """Digest the original terminal census. A live publisher also checks registration."""
+    digest = hashlib.sha256()
     cursor = ''
     while True:
-        rows = conn.execute('SELECT id,status FROM jobs WHERE task_id=? AND id>? ORDER BY id LIMIT 32',
-            (visit['task_id'], cursor)).fetchall()
-        if not rows:
-            break
-        for jid, status in rows:
-            budget.step()
-            _require(status in TERMINAL, 'job_wait_jobs_unsettled')
-            cursor = jid
+        with closing(conn.execute("SELECT CASE WHEN typeof(id)='text' AND length(CAST(id AS BLOB)) BETWEEN 1 AND 512 "
+                "THEN id END, CASE WHEN status IN ('completed','failed','rejected') THEN status END "
+                "FROM jobs WHERE task_id=? AND id>? ORDER BY id LIMIT 32", (visit['task_id'], cursor))) as rows:
+            count = 0
+            for jid, status in rows:
+                budget.step()
+                budget.reserve(2048)
+                _require(type(jid) is str and jid > cursor, 'job_wait_native_conflict')
+                _require(status in TERMINAL, 'job_wait_jobs_unsettled')
+                if db is not None:
+                    from runtime.daemon.jobs_runner import _REGISTRATION_LOCK, _RETAINED_SETTLEMENTS, _RUNNER_TASKS
+                    with _REGISTRATION_LOCK:
+                        _require((db, jid) not in _RUNNER_TASKS and (db, jid) not in _RETAINED_SETTLEMENTS,
+                                 'job_wait_jobs_unsettled')
+                digest.update(_bytes([jid, status]))
+                cursor = jid
+                count += 1
+        if count < 32:
+            return digest.hexdigest()
+
+
+def require_job_drain(conn: sqlite3.Connection, run: dict, visit: dict, budget: _ReadBudget, *,
+                      db: Any = None) -> str:
+    """A job status alone cannot certify its original finalizer/containment drain."""
+    from runtime.infrastructure.task_pause_controls import decode_journal, MAX_JOURNAL_BYTES
+    census = drained_jobs(conn, visit, budget, db=db)
     current, seen = visit['task_id'], set()
     while current is not None:
         budget.step()
         _require(current not in seen and len(seen) < 256, 'job_wait_native_conflict')
         seen.add(current)
-        row = conn.execute('SELECT typeof(admission_journal_json),length(CAST(admission_journal_json AS BLOB)) '
-            'FROM task_pause_controls WHERE root_task_id=?', (current,)).fetchone()
-        if row is not None:
-            _require(row[0] == 'text' and row[1] <= MAX_JOURNAL_BYTES, 'job_wait_native_conflict')
-            budget.reserve(24 * row[1] + 512)
-            raw = conn.execute('SELECT admission_journal_json FROM task_pause_controls WHERE root_task_id=?', (current,)).fetchone()[0]
-            _require(not any(entry['task_id'] == visit['task_id'] for entry in decode_journal(raw)['entries']),
+        from runtime.infrastructure.task_pause_journal import read_journal, sharing_journal
+        if sharing_journal(conn, budget):
+            acquired = read_journal(conn, current, budget)
+            journal = acquired[1] if acquired is not None else None
+        else:
+            journal = None
+            with closing(conn.execute('SELECT typeof(admission_journal_json),length(CAST(admission_journal_json AS BLOB)) '
+                    'FROM task_pause_controls WHERE root_task_id=?', (current,))) as rows:
+                row = rows.fetchone()
+            if row is not None:
+                _require(row[0] == 'text' and row[1] <= MAX_JOURNAL_BYTES, 'job_wait_native_conflict')
+                from runtime.workflows._read_exhaustion import journal_charge
+                with journal_charge(budget):
+                    budget.reserve(24 * row[1] + 512)
+                with closing(conn.execute('SELECT admission_journal_json FROM task_pause_controls WHERE root_task_id=?',
+                        (current,))) as rows:
+                    journal = decode_journal(rows.fetchone()[0])
+        if journal is not None:
+            _require(not any(entry['task_id'] == visit['task_id'] for entry in journal['entries']),
                 'job_wait_jobs_unsettled')
-        parent = conn.execute('SELECT parent_task_id FROM tasks WHERE id=?', (current,)).fetchone()
-        _require(parent is not None, 'job_wait_native_conflict')
+        budget.reserve(2048)
+        with closing(conn.execute("SELECT CASE WHEN typeof(parent_task_id)='text' AND "
+                "length(CAST(parent_task_id AS BLOB))<=512 THEN parent_task_id END, "
+                "typeof(parent_task_id) FROM tasks WHERE id=?", (current,))) as rows:
+            parent = rows.fetchone()
+        _require(parent is not None and (parent[1] == 'null' or type(parent[0]) is str), 'job_wait_native_conflict')
         current = parent[0]
+    return census
 
 
-def job_drain_ready(conn: sqlite3.Connection, run: dict, visit: dict, budget: _ReadBudget) -> bool:
+def job_drain_ready(conn: sqlite3.Connection, run: dict, visit: dict, budget: _ReadBudget, *, db: Any) -> bool:
     from runtime.workflows.sequential_refusals import HistoryRefusal
     try:
-        require_job_drain(conn, run, visit, budget)
+        require_job_drain(conn, run, visit, budget, db=db)
     except HistoryRefusal as exc:
         if exc.code == 'job_wait_jobs_unsettled':
             return False  # The original job/native finalizer still owns closure.
@@ -474,11 +534,33 @@ def job_drain_ready(conn: sqlite3.Connection, run: dict, visit: dict, budget: _R
 
 
 def capture_jobs(org: Any, conn: sqlite3.Connection, tasks: dict, journals: dict,
-                 budget: _ReadBudget) -> tuple[dict, bool]:
-    from runtime.daemon.jobs_runner import _RUNNER_TASKS, _validate_registration
+                 budget: _ReadBudget, *, cancelling: bool = False) -> tuple[dict, bool]:
+    from runtime.daemon.jobs_runner import _REGISTRATION_LOCK, _RUNNER_TASKS, _validate_registration
     from runtime.daemon.routes.jobs import _authenticated_pending_submission
     captured, unknown = {}, False
     for task_id in tasks:
+        # A terminal writer can have removed the journal while the registered
+        # runner is still publishing its result. Capture it for observation
+        # only, without loading the output of every historical job.
+        if cancelling:
+            agent = tasks[task_id]['assigned_agent']
+            with closing(conn.execute(
+                    "SELECT CASE WHEN typeof(id)='text' AND length(CAST(id AS BLOB)) BETWEEN 1 AND 512 THEN id END, "
+                    "agent_name=? FROM jobs INDEXED BY jobs_task_id_idx WHERE task_id=? "
+                    "AND status IN ('completed','failed','rejected') ORDER BY rowid",
+                    (agent, task_id))) as rows:
+                for jid, same_agent in rows:
+                    budget.reserve(2048)
+                    _require(jid is not None and same_agent == 1, 'job_wait_native_conflict')
+                    with _REGISTRATION_LOCK:
+                        original = _RUNNER_TASKS.get((org.db, jid))
+                    if original is None:
+                        continue
+                    valid = (original.db is org.db and original.org_slug == org.slug
+                        and (original.job_id, original.task_id, original.agent_id) == (jid, task_id, agent))
+                    captured[jid] = dict(record=None, entry=None, registration=original, valid=valid,
+                        task_id=task_id, agent=agent)
+                    unknown |= not valid
         cursor = ''
         while True:
             rows = conn.execute('SELECT id FROM jobs WHERE task_id=? AND status IN (\'pending\',\'running\') '
@@ -503,30 +585,32 @@ def capture_jobs(org: Any, conn: sqlite3.Connection, tasks: dict, journals: dict
                 else:
                     valid = False
                 captured[jid] = dict(record=record, entry=entries[0] if len(entries) == 1 else None,
-                    registration=original, valid=valid)
+                    registration=original, valid=valid, task_id=task_id, agent=record.agent_name)
                 unknown |= not valid
     for entry in journals.values():
         if entry['owner'] == 'job' and entry['task_id'] in tasks:
             jid = entry['owner_identity'].get('job_id')
-            if jid not in captured:
+            if jid not in captured or captured[jid]['record'] is None:
                 # A terminal row never retires an unknown/finalizing journal.
                 unknown = True
     return captured, unknown
 
 
 def jobs_drained(org: Any, jobs: dict) -> bool:
-    from runtime.daemon.jobs_runner import _RUNNER_TASKS
+    from runtime.daemon.jobs_runner import _REGISTRATION_LOCK, _RETAINED_SETTLEMENTS, _RUNNER_TASKS
     with org.db._lock:
         for jid, saved in jobs.items():
-            record = org.db.get_job(jid)
+            with _REGISTRATION_LOCK:
+                if (org.db, jid) in _RUNNER_TASKS or (org.db, jid) in _RETAINED_SETTLEMENTS:
+                    return False
+            record = org.db.execute("SELECT status IN ('completed','failed','rejected'), task_id=?, agent_name=? "
+                "FROM jobs WHERE id=?", (saved['task_id'], saved['agent'], jid)).fetchone()
             original = saved['registration']
-            if (not saved['valid'] or record is None or record.status.value not in TERMINAL
-                    or record.task_id != saved['record'].task_id or record.agent_name != saved['record'].agent_name
-                    or (org.db, jid) in _RUNNER_TASKS
+            if (not saved['valid'] or record is None or tuple(record) != (1, 1, 1)
                     or original is not None and not original.released):
                 return False
             store = org.db._task_pause_store
-            control = store.row_uncommitted(store.root_uncommitted(record.task_id)['id'])
+            control = store.row_uncommitted(store.root_uncommitted(saved['task_id'])['id'])
             if control and any(entry['owner'] == 'job' and entry['owner_identity'].get('job_id') == jid
                     for entry in control['journal']['entries']):
                 return False
@@ -547,7 +631,7 @@ def start_job_drain(owner: Any) -> None:
         from runtime.infrastructure.async_work import joined_thread
         try:
             for jid, saved in owner.jobs.items():
-                if not saved['valid']:
+                if not saved['valid'] or saved['record'] is None:
                     continue
                 record = org.db.get_job(jid)
                 if record is None or record.status.value in TERMINAL:
@@ -570,7 +654,7 @@ def start_job_drain(owner: Any) -> None:
                 if current is not None and current.status.value == 'pending':
                     await joined_thread(cancel_pending_visit_job, org, saved)
             await joined_thread(owner._drain)
-            for task_id in {item['record'].task_id for item in owner.jobs.values()}:
+            for task_id in {item['task_id'] for item in owner.jobs.values()}:
                 await joined_thread(cancel_recheck, org, task_id)
         except Exception:
             # The owner keeps the original unresolved jobs and root protection.
@@ -635,7 +719,7 @@ def terminal_job_drain(dispatcher: Any, invocation: Any) -> None:
     future.add_done_callback(finished)
 
 
-def cancel_recheck(org: Any, task_id: str) -> None:
+def _observe_job_drain(org: Any, task_id: str) -> str | None:
     from runtime.workflows.recovery import classify_task
     if classify_task(org.db, task_id, org_slug=org.slug).kind != 'seq_visit':
         return
@@ -646,8 +730,26 @@ def cancel_recheck(org: Any, task_id: str) -> None:
         if (run.get('engine_version', 1) != 2 or run['state'] != 'running'
                 or run['progress'] != 'cancelling' or visit['state'] != 'running'):
             return
+    from runtime.workflows.sequential_cancel_clock import observe_confirmation
+    # Observe this job's own member even if it is beyond the current source page.
+    observe_confirmation(dispatcher, run['id'], settlement=True)
+    return run['source_task_id']
+
+
+def committed_job_drain(org: Any, task_id: str) -> None:
+    """Observe under the original DB lock. Never undo a committed job on loss."""
+    try:
+        _observe_job_drain(org, task_id)
+    except Exception:
+        import logging
+        logging.getLogger(__name__).warning('Job drain observation unavailable for %s', task_id)
+
+
+def cancel_recheck(org: Any, task_id: str) -> None:
     from runtime.workflows.sequential_cancellation_tail import drain_source_cancellations
-    drain_source_cancellations(org, run['source_task_id'], settlement=True)
+    source = _observe_job_drain(org, task_id)
+    if source is not None:
+        drain_source_cancellations(org, source, settlement=True)
 
 
 def job_terminal(org: Any, job_id: str) -> None:
@@ -657,13 +759,45 @@ def job_terminal(org: Any, job_id: str) -> None:
     if record is None or record.status.value not in TERMINAL or classify_task(
             org.db, record.task_id, org_slug=org.slug).kind != 'seq_visit':
         return
+    _schedule_job_recheck(org, record.task_id)
+
+
+def _retire_original(owner: Any, original: Any) -> bool:
+    """Only a released registration handed off by its own done callback."""
+    from runtime.daemon.jobs_runner import _REGISTRATION_LOCK, _RUNNER_TASKS
+    org = owner.org
+    with original.db._lock:
+        with _REGISTRATION_LOCK:
+            pending = getattr(original.db, '_cancelled_job_retirements', {})
+            if (org.db is not original.db or original.cancel_owner is not owner
+                    or owner.jobs[original.job_id]['registration'] is not original
+                    or not original.released or pending.get(original) is not owner
+                    or _RUNNER_TASKS.get(original.key) is not original):
+                return False
+            del pending[original]
+            del _RUNNER_TASKS[original.key]
+            original.cancel_owner = None
+        committed_job_drain(org, original.task_id)
+    # A concurrent Stop handoff may already have checked the still
+    # registered job. Do not dispose the root under either lock.
+    owner._drain()
+    return True
+
+
+def retire_cancelled_job(owner: Any, original: Any) -> None:
+    _schedule_job_recheck(owner.org, original.task_id, retire=lambda: _retire_original(owner, original))
+
+
+def _schedule_job_recheck(org: Any, task_id: str, *, retire: Any = None) -> None:
     db = org.db
 
     async def deliver() -> None:
         from runtime.infrastructure.async_work import joined_thread
         with org._runner_lifetime() as admitted:
             if admitted and org.db is db:
-                await joined_thread(cancel_recheck, org, record.task_id)
+                if retire is not None and not await joined_thread(retire):
+                    return
+                await joined_thread(cancel_recheck, org, task_id)
     loop = org.orchestrator._main_loop
     if loop is None or not loop.is_running():
         return
@@ -796,23 +930,30 @@ def outer_wait(dispatcher: Any, invocation: Any, *, failed: bool, cleanup: Any,
             or receipt['terminal_reason'] not in ('success', 'cancelled') or receipt['quiescent'] is not True
             or receipt['survivors'] or receipt['cleanup_status'] not in ('clean', 'term', 'kill')):
         return True
-    with dispatcher._writer() as conn:
-        run, visit, _ = dispatcher._entry(conn, invocation.task.id)
-        row = _row(conn, visit, invocation.session_id)
-        _require(row is not None and row['id'] == identity and accepted_wait(conn, run, visit, row) is not None
-            and (native_entry['id'], native_entry['task_id'], native_entry['agent'], native_entry['session_id'], native_entry['owner'])
-                == (invocation.identity, invocation.task.id, invocation.agent, invocation.session_id, 'sequential')
-            and running.request_id == request.logical_id, 'job_wait_native_owner_conflict')
-        _append(conn, CLOSED, dict(format='workflow-sequential-job-wait-closed@1', **_pins(run, visit, invocation.session_id),
-            wait_result_id=identity, result_digest=_digest(row), invocation_id=invocation.identity,
-            request=capture['request'], receipt=receipt,
-            handle_digest=_digest(dict(token=running.token, request_id=running.request_id, backend=running.backend)),
-            positive=True, tracker_clear=True, native_phase=native_entry['phase'], close_removed=True,
-            release_removed=True, execution_unknown=False))
-        if run['state'] == 'running' and run['progress'] == 'executing' and visit['state'] == 'running':
-            conn.execute("UPDATE tasks SET block_kind='blocked_on_job',blocked_on_job_ids=?,executor_pid=NULL "
-                "WHERE id=? AND status='in_progress' AND current_session_id=? AND cancelled_at IS NULL",
-                (row['waiting_on_job_ids'], invocation.task.id, invocation.session_id))
+    from runtime.workflows.sequential_cancel_clock import observe_confirmation, prepare_clock
+    prepare_clock()
+    # The closed wait can be the last proof. Observe this member under
+    # the same lock even when the next source page will not include it.
+    with dispatcher.org.db._lock:
+        with dispatcher._writer() as conn:
+            run, visit, _ = dispatcher._entry(conn, invocation.task.id)
+            row = _row(conn, visit, invocation.session_id)
+            _require(row is not None and row['id'] == identity and accepted_wait(conn, run, visit, row) is not None
+                and (native_entry['id'], native_entry['task_id'], native_entry['agent'], native_entry['session_id'], native_entry['owner'])
+                    == (invocation.identity, invocation.task.id, invocation.agent, invocation.session_id, 'sequential')
+                and running.request_id == request.logical_id, 'job_wait_native_owner_conflict')
+            _append(conn, CLOSED, dict(format='workflow-sequential-job-wait-closed@1', **_pins(run, visit, invocation.session_id),
+                wait_result_id=identity, result_digest=_digest(row), invocation_id=invocation.identity,
+                request=capture['request'], receipt=receipt,
+                handle_digest=_digest(dict(token=running.token, request_id=running.request_id, backend=running.backend)),
+                positive=True, tracker_clear=True, native_phase=native_entry['phase'], close_removed=True,
+                release_removed=True, execution_unknown=False))
+            if run['state'] == 'running' and run['progress'] == 'executing' and visit['state'] == 'running':
+                conn.execute("UPDATE tasks SET block_kind='blocked_on_job',blocked_on_job_ids=?,executor_pid=NULL "
+                    "WHERE id=? AND status='in_progress' AND current_session_id=? AND cancelled_at IS NULL",
+                    (row['waiting_on_job_ids'], invocation.task.id, invocation.session_id))
+        if run['state'] == 'running' and run['progress'] == 'cancelling':
+            observe_confirmation(dispatcher, run['id'], settlement=True)
     if run['state'] == 'running' and run['progress'] == 'cancelling':
         from runtime.workflows.sequential_cancellation_tail import drain_source_cancellations
         drain_source_cancellations(dispatcher.org, run['source_task_id'], settlement=True)

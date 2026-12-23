@@ -78,19 +78,23 @@ class Fixture:
 
     def worktree(self, name, project="project"):
         self.task(name)
-        repo = self.workspace / 'repos' / project
+        return self.registered_worktree(self.workspace, name, project, self.git)
+
+    @staticmethod
+    def registered_worktree(workspace, name, project, git):
+        repo = workspace / 'repos' / project
         if not repo.exists():
             repo.mkdir(parents=True)
-            self.git(repo,'init','-q')
-            self.git(repo,'config','user.name','Disposable fixture')
-            self.git(repo,'config','user.email','fixture@example.invalid')
+            git(repo,'init','-q')
+            git(repo,'config','user.name','Disposable fixture')
+            git(repo,'config','user.email','fixture@example.invalid')
             (repo / 'source').write_text('committed\n')
             (repo / '.gitignore').write_text('ignored/\n.worktree-guard.json\n')
-            self.git(repo,'add','source','.gitignore')
-            self.git(repo,'commit','-qm','fixture')
+            git(repo,'add','source','.gitignore')
+            git(repo,'commit','-qm','fixture')
         path = repo / '.claude/worktrees' / name
         path.parent.mkdir(parents=True, exist_ok=True)
-        self.git(repo,'worktree','add','-qb',f'task/{name}',str(path))
+        git(repo,'worktree','add','-qb',f'task/{name}',str(path))
         (path / '.worktree-guard.json').write_text(json.dumps(dict(task_id=name,worktree_root=str(path),primary_root=str(repo))))
         return repo,path
 

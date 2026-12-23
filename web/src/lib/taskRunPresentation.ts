@@ -56,7 +56,7 @@ export function taskRunView(detail: GenericSequentialRunDetail | SequentialRunDe
     const assignment = generic && 'assignment_id' in v ? detail.assignments.find(a => a.id === v.assignment_id) : null;
     return { key: v.id, nodeId: v.node_id, role: assignment?.role ?? definition?.nodes.find(n => n.id === v.node_id)?.role ?? v.node_id,
       attempt, taskId: native.task_id, agent: native.principal, state: v.state, outcome: v.outcome,
-      current: detail.run.active_visit_id === v.id, held: detail.run.state === 'held' && heldId === v.id,
+      current: detail.run.active_visit_id === v.id && !(generic && detail.run.progress === 'cancelling'), held: detail.run.state === 'held' && heldId === v.id,
       findings: v.findings, destination: 'destination' in v && v.destination ? v.destination : null,
       revision: 'revision' in v && typeof v.revision === 'number' ? v.revision : null,
       title: nodeTitles[v.node_id] ?? null, outcomeText: choiceLabel(v.node_id, v.outcome),
@@ -77,7 +77,7 @@ export function taskRunView(detail: GenericSequentialRunDetail | SequentialRunDe
     const counter = d?.kind === 'node' ? returnCounters?.find(c => c.nodeId === d.node_id) : undefined;
     step.returnLimitSpent = !!counter && counter.used >= counter.limit;
   }
-  const cancelled = generic ? detail.run.terminal_outcome === 'cancelled' || detail.run.progress === 'cancelling' : detail.run.state === 'cancelled';
+  const cancelled = generic ? !!detail.run.cancellation || detail.run.terminal_outcome === 'cancelled' || detail.run.progress === 'cancelling' : detail.run.state === 'cancelled';
   const control = generic ? detail.controls.find(c => c.action === 'cancel') : undefined;
   const native = generic ? detail.native_cancellations.find(c => c.kind === 'cancelled') : undefined;
   const cancellation: RunCancellation | null = !cancelled ? null : control ? { by: control.actor_principal, origin: 'control' }
@@ -93,7 +93,7 @@ export function taskRunView(detail: GenericSequentialRunDetail | SequentialRunDe
   const index = definition?.nodes.findIndex(n => n.id === node) ?? -1;
   const lastVisit = ordered.at(-1);
   const edge = definition?.nodes.find(n => n.id === lastVisit?.node_id)?.outcomes.find(o => o.outcome === lastVisit?.outcome)?.edge;
-  const failureCause = lastVisit?.findings[0] ?? (edge?.action === 'fail' ? edge.code : null);
+  const failureCause = (generic ? detail.run.cancellation?.reason : null) ?? lastVisit?.findings[0] ?? (edge?.action === 'fail' ? edge.code : null);
   const legacyHold = !generic && detail.run.state === 'held' ? detail.holds.find(h => h.visit_id === heldId) ?? null : null;
   const heldCause = generic ? detail.run.hold?.cause ?? null : legacyHold?.cause ?? null;
   const cancelOnlyTarget = generic ? detail.cancel_only_destination : undefined;

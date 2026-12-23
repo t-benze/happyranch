@@ -1195,10 +1195,13 @@ class WorkflowAuthorityCoordinator:
             conn = self._db._conn
             conn.execute("BEGIN IMMEDIATE")
             try:
-                from runtime.workflows.sequential_run_read_set import run_read_scope
+                from runtime.workflows.sequential_run_read_set import current_cancellation_clock, run_read_scope
                 with run_read_scope(conn):
+                    clock = current_cancellation_clock()
                     yield conn
+                bracket = clock.before_commit()
                 conn.commit()
+                clock.after_commit(bracket)
             except BaseException:
                 conn.rollback()
                 raise

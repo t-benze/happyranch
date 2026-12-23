@@ -1137,6 +1137,19 @@ async def task_discussion_receipt(task_id: str, key: str, org: OrgDep) -> dict:
     return await discuss(org, task_id, key)
 
 
+# Task details retain the audit timeline. The clock, host identity and
+# custody proofs belong to native replay, not the task presentation.
+_SHUTDOWN_EVIDENCE = frozenset({
+    "sequential_cancel_clock", "sequential_cancel_observed", "sequential_cancel_elapsed",
+    "sequential_cancel_intent", "sequential_cancel_stop_taken", "sequential_cancel_stop_returned",
+    "sequential_cancel_confirmed", "sequential_cancel_expired", "sequential_cancel_failure_observed",
+    "sequential_cancel_prepared_registered", "sequential_cancel_prepared_closed",
+    "sequential_cancel_prepared_released", "sequential_cancel_prepared_retired",
+    "sequential_cancel_cleanup", "sequential_cancel_drained",
+    "sequential_host_bound", "sequential_host_finish", "sequential_host_expected",
+})
+
+
 @router.get("/tasks/{task_id}", response_model=TaskDetailPresentationResponse)
 def get_task(task_id: str, org: OrgDep) -> dict:
     try:
@@ -1199,7 +1212,10 @@ def get_task(task_id: str, org: OrgDep) -> dict:
                 "workflow_presentation": presentation,
                 "task": _task_to_dict(task, org, ChildWaitBudget(), origins),
                 "results": org.db.get_task_results(task_id),
-                "audit_log": audit_log,
+                "audit_log": [
+                    dict(entry, payload={}) if entry["action"] in _SHUTDOWN_EVIDENCE else entry
+                    for entry in audit_log
+                ],
                 "revisit_chain": chain,
                 "direct_revisits": direct_revisits,
                 "predecessor_prior_status": prior_status,
@@ -1943,6 +1959,9 @@ async def submit_completion(task_id: str, body: CompletionBody, org: OrgDep, req
                 char in 'abcdefghijklmnopqrstuvwxyz0123456789_' for char in code):
             code = 'sequential_history_unverified' if isinstance(exc, sqlite3.Error) else 'workflow_callback_unavailable'
         refusal = _control_refusal_fields(decision_payload, exc)
+        if isinstance(exc, HistoryRefusal) and exc.code == 'workflow_shutdown_pending':
+            refusal['guidance'] = ('Shutdown unconfirmed. Use workflow_wait in this SID to handle delivered notices. '
+                'Only for an empty page, send run_ids=[] and consume_notifications=[] to await delivery.')
         if refusal.get('cause') == 'unclassified' and not isinstance(exc, sqlite3.Error):
             code = 'workflow_callback_unavailable'
         raise HTTPException(status_code=409, detail={'code': code, **refusal}) from None
@@ -2918,6 +2937,7 @@ async def cancel_task(
     root_transitions = _RootWorktreeTransitions()
     root_tail_failed = False
     mixed_owners = None
+    workflow_stops = []
     try:
         from runtime.infrastructure.audit_logger import AuditLogger
         from runtime.orchestrator.run_step import _kill_jobs_for_terminating_task
@@ -2978,6 +2998,12 @@ async def cancel_task(
             prior_block_kinds = cancellation['block_kinds']
             controls_to_invoke = cancellation['controls']
             mixed_owners = cancellation['owners']
+            if cancellation['engine_two'] and controls_to_invoke:
+                # Transfer every original before the first postcommit await.
+                # A disconnected request cannot cancel a queued sibling.
+                futures = mixed_owners.dispatch_stops(controls_to_invoke)
+                workflow_stops = list(zip(controls_to_invoke, futures, strict=True))
+                controls_to_invoke = []
         elif sequential:
             from runtime.workflows.authority import WorkflowAuthorityError
             from runtime.workflows.sequential_cancel import cancel_selected
@@ -3145,6 +3171,11 @@ async def cancel_task(
                 task = org.db.get_task(tid)
                 if mixed_owners is None and not root_transitions and task is not None and task.parent_task_id is not None:
                     await _await_terminal_task_worktree(org.orchestrator, tid)
+
+        # Preserve the response's ordered list of successful deliveries.
+        for (tid, agent, _), future in workflow_stops:
+            if await asyncio.shield(asyncio.wrap_future(future)):
+                killed.append({"task_id": tid, "agent": agent})
 
         return {
             "ok": True,

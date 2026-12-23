@@ -38,6 +38,43 @@ binding and pending child request; it never invents a provider attempt.
 Each independent cleanup/sampling cause retains its own generation. Fresh native
 proof clears only covered generations through the scoped re-probe path.
 
+The original finish owner publishes a backend exception once, even if Stop
+and the running body both wait for the same result. A Linux task with a bound
+target and matching hashed request may carry a version 1
+`task_teardown_exception` or `task_teardown_survivors` cause beside its
+existing admission cause. The former requires the original finish to raise
+without a receipt. The latter requires a matching live identity in the final
+incomplete observation and the receipt. A later probe cannot create either
+cause. Measurement failure, missing data and the older `cleanup_exception`
+category alone remain inconclusive. The native cause binds the request and
+handle digest to that generation. It grants no signal, release or terminal
+authority. Use a compatible reader while these records exist, since older
+closed readers reject unknown causes and hold admission.
+
+For a bound sequential task the failure cause can also carry its real
+`task_id`. This routes recovery to the step's original binding. The
+publisher compares the runtime, org database, principal, session, attempt,
+request, record, original generation and target before acknowledging a
+failure. Recovery reads the original cause before probing again. A later
+quiescent sample cannot supersede that cause. Business publication runs
+after releasing the cleanup I/O lock. The cancellation tail can recover
+an acknowledged failure if the terminal transaction rolls back.
+
+For a matching sequential clean finish, the native record retains the
+original observation and a version 1 `task_clean` identity until retirement.
+It binds the task, generation, request and handle. Verify the original
+process checks, boot, unit and cgroup identity or verified absence. Only
+the original bound finish can write this evidence. If org publication fails,
+the supervisor transfers the record to recovery on return. Recovery retries
+the original finish before advancing the generation. For a cancelling visit,
+the publisher checks the committed clean finish and all remaining proof in
+a second transaction before releasing the org database lock. A timely
+observation survives delayed business settlement. If observation rolls back,
+the next reader checks the actual time again. A fresh probe remains
+necessary for recovery to release custody. The optional `binding_pending`
+flag records an interrupted original org bind. Both extensions stay within
+the 32 KiB record cap and require compatible readers.
+
 If `HostCleanupRecovery.bind` fails, it retains the generation returned by
 `note_measurement_failure("cleanup_binding_unavailable", cause_id=record_id)`.
 After `finished` proves quiescence with complete remembered-identity coverage,
@@ -1797,6 +1834,36 @@ keeps teardown incomplete; cancellation clears no Pause journal or tracker.
 Existing callback/evidence/advance/queue/launch guards refuse fresh effects after
 the fence; only an already committed exact native callback can drain unchanged.
 
+The daemon lifespan starts a separate cancellation deadline loop. It uses
+two dedicated worker threads, at most one page per attached org in flight
+and the existing org runner admission and startup validation gates. Closing
+runner admission prevents new work. Cancellation joins the submitted work
+before dropping its runner registration or closing databases. The loop
+does not use the default executor, queue workers or host seats. It does
+not invoke Stop or authorize native release.
+
+A second pool of two workers retries queue publication for pending shutdown
+failures. It follows the same attachment lifetime and startup gates. A delayed
+queue receipt cannot occupy an expiry worker. Publication uses the original
+manager readiness and queue checks. Only the manager's admitted decision
+can consume the notice.
+
+A third two-worker pool scans for late closure after shutdown failure.
+It pages at most 32 physical run keys at a time up to a fixed high key,
+including on layouts whose pending index omits finished runs. It follows
+the same runner admission and join rules. Each new pass can rediscover
+finished members without an in-memory handoff. An existing step drain
+receipt suppresses repeat work. This observer never takes over a Stop,
+signals a process or releases native custody.
+
+The observer offers due visit controls to a separate two-worker pool.
+Excess work stays on disk for rediscovery. Each worker keeps runner
+admission through the return write and releases the database lock before
+invoking the original attempt. The supervisor still owns exactly-once
+teardown. A blocked call retains its slot through watchdog expiry and
+shutdown joins it. No retry can follow a token to a replacement attempt
+or reconstruct a control from process metadata.
+
 **Historical U3e-1a settings veto — superseded by U9 Option A.** The following
 paragraph preserves the original venue limitation and evidence, not a current
 newest-generation continuation requirement:
@@ -1887,6 +1954,10 @@ phase writes. It authenticates the live original request/attempt/handle and
 selected visit by key, and encodes only the five stored receipt fields. Its
 transaction reads no source status, ancestors, definition, history or journal;
 it retains the native task/progress projections and original evidence bytes.
+For a bound Linux visit the same transaction appends one step audit,
+`sequential_host_expected`, with the first terminal proof. This records the
+dependency on the original host attempt even if both org publications were
+interrupted. It supplies no shutdown or release proof.
 The source-outer predicate reads a separate small capture taken before encoding:
 the current request/attempt, terminal reason, cleanup-error presence and five
 receipt fields (backend, terminal reason, cleanup status, quiescence and survivor
@@ -1950,6 +2021,19 @@ reader even if the original's narrower ancestry contains only engine-2 rows.
 Old layouts also keep the complete reader; a refused targeted read never falls
 back. Positive observation still covers only that original, and aggregation,
 unknown ownership and root-worktree protections remain independent.
+The [terminal worktree checks](../orchestrator-contracts.md#forward-only-terminal-task-worktrees)
+also require evidence of the original step's cleanup after shutdown failure.
+
+Engine-2 Start, replacement and queue admission check the destination
+agent's workspace in the same database snapshot as their other checks.
+Queue admission runs again under the launch writer. An indexed native
+task lookup checks for an active fence or a failed cancellation missing
+drain. Indexed audit actions identify original tasks for selected replay,
+including human closes and returned or outstanding Stop attempts.
+A drain row alone cannot authorize reuse. The probe and selected replays
+share the caller's read budget and deadline. An unavailable index,
+unreadable proof or exhausted budget cannot establish release.
+
 A state/selection/observation change is not damaged history: only explicitly
 classified SequentialRefusal codes gain containment. A cancelled run's committed
 finish invokes the continuation in original-settlement mode, including other
@@ -2255,6 +2339,76 @@ their outstanding visit and Running/cancelling state; pristine/Held members need
 one event slot. A native overlay does not invent a visit completion timestamp.
 Original terminal/outer observation and the unchanged S4a finish writer close a
 launched member; cancellation-only closure does not parse business output.
+
+A registered queue shell alone has no reservation or journal entry. For @2
+the preparation writer checks the native step cancellation stamp before
+creating either one. If cancellation won, the same unbound shell stays with
+its worker through the terminal return from `run_step` and the normal
+`worker_finished` join. The same check applies if queue admission already
+refused after shell registration. Clean retirement requires the sole original
+shell, matching principal and prior SID, and both Cancelled status and stamp.
+This path supplies no shutdown evidence for an already prepared invocation.
+
+For a deferred @2 visit without a bound SID, the cancellation event and
+step intent record the same custody snapshot, independently of Stop.
+A journal commit can precede live registration. The snapshot counts and
+hashes the original non-job entries. For one matching queue invocation
+and reservation it also records the preparation generation, registration
+stage, invocation and reserved SID digest, and a count and digest of
+repository obligations. Missing or ambiguous ownership cannot identify a
+producer. Replay checks the historical link against the original intent
+even if the journal has changed. A registered original can report an
+unsettled return through this link without binding the reserved SID.
+The snapshot alone grants neither shutdown confirmation nor release.
+
+When cancellation wins after preparation but before any preparation
+effects, only the original queue worker may pass its live invocation
+to the normal `run_step` cleanup path. The handoff checks the queue
+attachment, invocation and reservation by identity, the cancellation
+stamp, the historical journal commitment and the current binding.
+This also applies if dispatch observes the stamp after routing began.
+A failed worker or skipped run retains the existing uncertain fallback.
+
+After a safe outer cleanup, the journal writer rechecks ownership and
+records registration and close in the same transaction that removes
+the entry. The two step audits link to the intent and to each other
+by row ID and payload digest. After the reservation owner actually
+removes the reservation, the same worker checks its release disposition,
+the committed close, the original queue binding and the journal under
+the dispatcher writer. It links one release audit to that close. Exact
+duplicate observations write nothing. A missing reservation alone proves
+nothing. The release still precedes queue retirement. Only the successful
+return through the original queue owner can arm a retirement receipt.
+After joining the run, heartbeat and owner removal, the queue releases
+the native attachment and removes that worker. It tracks the receipt
+write separately through queue drain and the org runner lifetime. The
+writer checks the exact release ID and bytes before linking retirement.
+Loss before publication leaves retirement unconfirmed. A direct automatic
+finish without a committed witness must remain unsettled before expiry,
+both before release and while the released worker is still returning.
+
+For a worker that retired before any preparation effects, the confirmation
+writer checks the committed registration, close, release and retirement
+chain against the original cancellation intent. It rechecks the cancelled
+step, absence of admission and jobs, and the root journal. Only then does
+it sample the clock. An observation strictly before the deadline can finish
+as Cancelled even if publication comes later. At or after the deadline,
+the same retirement cannot establish timely shutdown. Replay requires the
+original retirement to precede the witness. This path records neither a
+human close nor an executor session or completion time.
+
+If expiry or an eligible human close wins first, the cleanup scan still
+visits the original unbound step. After the worker retires, a separate
+writer can record one drain against the terminal receipt, the exact
+retirement and the original fence. It checks the same no-effects proof
+as timely confirmation. The outcome, event, human receipt and manager
+notice stay unchanged. This observation cannot issue Stop or start a retry.
+
+Workspace and worktree checks replay the original evidence before lifting
+the cancellation veto. Timely automatic confirmation suffices. After expiry
+or human close, even physical retirement needs the committed drain. Neither
+path supplies workspace evidence for a never-admitted tree. Independent
+admission and tree protections still apply.
 
 Source loss is observed through existing source settlement, member tails and
 continuation rediscovery. Source failure/cancellation/supersession remains

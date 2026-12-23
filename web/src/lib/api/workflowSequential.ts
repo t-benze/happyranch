@@ -246,7 +246,15 @@ export type GenericHoldCause = 'missing_callback' | 'task_blocked_after_clean_ex
   | 'unknown_outcome' | 'assignee_unavailable' | 'launch_refused' | 'history_allowance_exhausted' | 'revision_limit_exhausted' | 'declared_edge'
   | 'undeclared_outcome' | 'limit_exhausted' | 'settlement_unverified' | 'output_evidence_mismatch'
   | 'exhausted' | 'required_input_unavailable' | 'terminal_evidence_unavailable';
+export interface SequentialCancellation {
+  origin: 'founder_cancel' | 'source_terminal' | 'manager_cancel';
+  step_task_id: string;
+  timing_uncertain: boolean;
+  reason: 'Shutdown unconfirmed' | null;
+  cleanup: 'pending' | 'exhausted' | 'verified';
+}
 export interface GenericSequentialRun {
+  cancellation: SequentialCancellation | null;
   run_number: number; display_id: string;
   abi: '@2'; history_label: 'current_v2'; id: string; definition_id: string; definition: GenericDefinitionPin;
   settings_id: string; settings: SequentialRun['settings']; initiator_task_id: string; initiator_agent_id: string;

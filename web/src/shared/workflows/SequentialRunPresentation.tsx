@@ -5,10 +5,30 @@
  */
 import { Link } from 'react-router-dom';
 import { useTranslation } from '@/hooks/i18n';
+import type { SequentialCancellation } from '@/lib/api/workflowSequential';
 import type { MessageKey } from '@/lib/i18n';
 import type { SequentialRun } from '@/lib/workflowSequentialView';
 import { TONE_CLASS, type Tone } from '@/design-system/patterns/semanticTone';
 import type { RunFacts, Visit } from '@/lib/workflowSequentialView';
+
+const CLEANUP: Record<SequentialCancellation['cleanup'], MessageKey> = {
+  pending: 'seqwf.v2.cleanup.pending', exhausted: 'seqwf.v2.cleanup.exhausted', verified: 'seqwf.v2.cleanup.verified',
+};
+const ORIGIN: Record<SequentialCancellation['origin'], MessageKey> = {
+  founder_cancel: 'seqwf.v2.cancelOrigin.founder', source_terminal: 'seqwf.v2.cancelOrigin.sourceTerminal',
+  manager_cancel: 'seqwf.v2.cancelOrigin.manager',
+};
+
+/** The outcome is immutable. Only the independently verified cleanup can change on refresh. */
+export function CancellationFacts({ value }: { value: SequentialCancellation }): JSX.Element {
+  const { t } = useTranslation();
+  return <span className="text-text-secondary block min-w-0 text-sm wrap-anywhere">
+    {value.reason && <strong className="text-text-primary block">{t('seqwf.v2.shutdownUnconfirmed')}</strong>}
+    <span>{t(ORIGIN[value.origin])} · <code>{value.step_task_id}</code></span>
+    {value.timing_uncertain && <span> · {t('seqwf.v2.timingUncertain')}</span>}
+    <span className="block font-medium">{t(CLEANUP[value.cleanup])}</span>
+  </span>;
+}
 
 const RUN_STATE: Record<SequentialRun['state'], [MessageKey, Tone]> = {
   active: ['seqwf.state.active', 'info'], held: ['seqwf.state.held', 'attention'],

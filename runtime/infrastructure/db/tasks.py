@@ -3325,6 +3325,13 @@ class TasksMixin:
                 self._conn.rollback()
             raise
 
+    def _snapshot_workflow_delivery_uncommitted(
+        self, predecessor: TaskRecord, agent: str, session_id: str,
+    ) -> None:
+        """Join the admission writer with its pre-claim task fingerprint."""
+        from runtime.workflows.sequential_initiator import snapshot_delivery
+        snapshot_delivery(self._conn, predecessor.id, agent, session_id, predecessor=predecessor)
+
     def _try_claim_for_step_uncommitted(
         self, task_id: str, expected_status: TaskStatus,
         expected_block_kind: BlockKind | None, new_count: int,

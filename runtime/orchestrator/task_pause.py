@@ -28,6 +28,10 @@ class DeferredRootPause(Exception):
     """A hold winner, never an ExecutorResult failure or business claim."""
 
 
+class CancelledBeforePreparation(DeferredRootPause):
+    """The queued step was stamped before this shell acquired any custody."""
+
+
 _invocation: ContextVar[TaskInvocation | None] = ContextVar("task_pause_invocation", default=None)
 
 
@@ -229,11 +233,18 @@ class TaskInvocation:
             raise
 
     def _prepare(self) -> None:
+        queued_step = self.owner == "sequential" and self.metadata.get("engine_version") == 2
         if self.owner == "sequential":
             if not self.workflow_dispatcher.queue_admission_allowed(self.task.id, invocation=self):
+                if queued_step:
+                    self.workflow_dispatcher.check_queue_cancellation(self)
                 raise DeferredRootPause("sequential_queue_unavailable")
         with self.store.writer(self.task.id, admission=True) as (root, row):
             self.store.held_uncommitted(self.task.id)
+            if queued_step:
+                # Serialize with both cancellation writers. Until this point
+                # a queue shell alone cannot prevent a pristine finish.
+                self.workflow_dispatcher.check_queue_cancellation(self)
             self.journal_entered = True
             row = row or self.store.ensure_uncommitted(root["id"])
             _observe_settled_producers(self.store, row)
@@ -391,7 +402,8 @@ class TaskInvocation:
             continuation = getattr(self.orch, '_workflow_continuation', None)
             if continuation is None:
                 raise DeferredRootPause('workflow_continuation_unavailable')
-            continuation.admitted_uncommitted(self)
+            # Keep the matched pre-claim owner across early recovery and v2 binds.
+            continuation.admitted_uncommitted(self, current)
         audit_ids: list[int] = []
         if self.task.block_kind == BlockKind.BLOCKED_ON_JOB:
             ids = json.loads(self.task.blocked_on_job_ids or "[]")
@@ -741,6 +753,9 @@ class TaskInvocation:
                 row["journal"]["entries"] = [e for e in row["journal"]["entries"] if e["id"] != self.identity]
                 removed = True
             final = deepcopy(entry)
+            if removed and getattr(self, '_cancelled_preparation', None) is not None:
+                from runtime.workflows.sequential_cancel_prepared import record_close
+                record_close(self, final, cleanup)
             self.store.save_journal_uncommitted(row)
         return dict(removed=removed, invocation=final)
 
