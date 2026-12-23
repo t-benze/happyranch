@@ -329,15 +329,17 @@ def _refuse_coding_metadata(raw: object, *, location: str, budget: _Budget | Non
                                 for _ in text:
                                     budget.step()
                     # json invokes this hook for every nested object, including
-                    # duplicate keys. Ordinary discrimination needs each scalar
-                    # once; budgeted validation retains its original traversal.
+                    # duplicate keys. Check typed scalars and walk each budgeted
+                    # value before insertion, even when a later pair replaces it.
                     if ((key in _CODING_KEYS and _coding_scalar(key, value))
                             or (budget is not None and _coding_value(value, budget))):
                         raise ValueError(f'workflow_coding_data_unsupported: {location}; complete family reader required')
                     result[key] = value
                 return result
             value = json.loads(raw, object_pairs_hook=pairs)
-            if budget is not None and _coding_value(value, budget):
+            # For an object root, pairs already checked every member and
+            # traversed its value. Other roots still need their own walk.
+            if budget is not None and not isinstance(value, dict) and _coding_value(value, budget):
                 raise ValueError(f'workflow_coding_data_unsupported: {location}; complete family reader required')
         except (UnicodeError, json.JSONDecodeError):
             # Mirror JSON's supported UTF8/16/32 input encodings even when the

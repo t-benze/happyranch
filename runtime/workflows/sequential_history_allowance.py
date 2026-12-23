@@ -137,16 +137,17 @@ def require_room(data: dict, own: Room, capacity: Room, *,
 
 
 def native_cancel_room(data: dict, result_width: int, *, pending_callback: bool = True) -> Room:
-    """One covered result-owned cancel in the unchanged native discriminator.
+    """Measure the bare result-owned cancel sample on the native ledger.
 
     The command uses the maximum operation key, a future hold's deterministic
-    event id and 512 Unicode characters. The existing pure discriminator gives
-    its actual token cost (roughly three steps per character). Two native result
+    event id and 512 ASCII characters. The discriminator measures this bare
+    command, including both walks of the nested reason. Two native result
     rows cover a still-arriving callback plus the control: each projected cell
     takes one acquisition step and each non-id cell one metadata step, plus one
     page traversal step per new row. Once original terminal proof has arrived,
     its callback is already charged and is not reserved twice. A hold adds no
-    native result. Six JSON bytes per reason character bound escaped storage.
+    native result. The sample allows six JSON bytes per reason character.
+    It excludes assessment and delivery fields and surrogate-pair expansion.
     These are independent allowance-only terms, never the org reservation.
     """
     from runtime.infrastructure.workflow_coding_schema import _refuse_coding_metadata

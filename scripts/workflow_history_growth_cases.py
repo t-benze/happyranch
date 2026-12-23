@@ -57,6 +57,41 @@ def measure(conn, slug, *, startup=True):
 
 def ledger_cases():
     """Original hard record limits, sticky exhaustion and no new runtime credit."""
+    from runtime.infrastructure.workflow_coding_schema import _refuse_coding_metadata
+    from runtime.workflows._read_exhaustion import ReadExhaustion
+
+    # A pair costs one step plus decoded key/direct string lengths. Each
+    # original value is walked, even if overwritten. Parent walks still see
+    # the surviving nested object, but list strings cost just one node.
+    cases = [
+        ('{}', 1), ('{"x":1}', 4), ('{"xx":1}', 5),
+        ('{"x":"a"}', 5), ('{"x":"ab"}', 6),
+        ('{"x":[[],1,null,"abc"]}', 8), ('{"x":[[],1,null,"abcd"]}', 8),
+        ('{"x":{"y":"z"}}', 13), ('{"x":{"y":"zz"}}', 15),
+        ('{"x":1,"x":2}', 7), ('{"x":[1,2],"x":null}', 9),
+        ('[1,[],true,"x"]', 5), ('[]', 1), ('"abc"', 1),
+    ]
+    for raw, steps in cases:
+        budget = _Budget()
+        _refuse_coding_metadata(raw, location='task_results.decision_json', budget=budget)
+        assert budget.traversed == steps, (raw, budget.traversed, steps)
+
+    # Two decision objects on one allowance. One extra character must still
+    # refuse at the original attempted step, without reclaiming prior work.
+    for delta in (-1, 0, 1):
+        budget = _Budget()
+        for size in (16000, 16760 + delta):
+            raw = json.dumps({'x': 'r' * size})
+            try:
+                _refuse_coding_metadata(raw, location='task_results.decision_json', budget=budget)
+            except ValueError as exc:
+                assert delta == 1 and size == 16761
+                assert isinstance(exc.__cause__, ReadExhaustion) and exc.__cause__.dimension == 'work'
+                assert budget.traversed == 32769
+                break
+        else:
+            assert delta <= 0 and budget.traversed == 32768 + delta
+    print('PASS native metadata pairs, parent walks, duplicates and cumulative work 32767/32768/32769')
     for budget in (_Budget(), _ReadBudget()):
         initial = _cost(budget)
         with budget.startup_accounting():

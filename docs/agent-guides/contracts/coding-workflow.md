@@ -118,7 +118,12 @@ payload validation and original cumulative SQL/deadline limits; this introduces
 no new index or startup hold exception.
 For ordinary unbudgeted discrimination, the JSON pairs hook checks every
 original member once, including nested objects and duplicate/escaped keys.
-Budgeted traversal charges and the malformed-envelope fallback stay unchanged.
+Budgeted discrimination charges the hook for every object and original
+member, including key and direct string characters. It checks typed scalars
+and walks each value before insertion, including values later overwritten.
+A successful object root needs no second walk. Parent walks still revisit
+nested objects. Nonobject roots retain their own walk. Malformed envelopes
+use the same lexical fallback with all earlier charges retained.
 
 The old Coding source capture, settings publication/view and mapping-admission
 library definitions retire after their final old callers. Current native
