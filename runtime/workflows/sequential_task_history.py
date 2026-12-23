@@ -234,7 +234,7 @@ def _native_metadata(conn: sqlite3.Connection, data: dict[str, list[dict]], budg
 
 def _replay(conn: sqlite3.Connection, metadata: dict, data: dict[str, list[dict]], *,
             expected_org_slug: str, budget: _ReadBudget, schema_budget: _ReadBudget,
-            full_settings: bool = False,
+            fresh_fences: dict | None = None, full_settings: bool = False,
             run_batch: dict | None = None,
             retained_budget: _Budget | None = None) -> dict:
     """Unchanged run replay, with separate batch/session validation owners."""
@@ -265,7 +265,11 @@ def _replay(conn: sqlite3.Connection, metadata: dict, data: dict[str, list[dict]
         _require(run['org_slug'] == expected_org_slug and run['definition_id'] in definitions
             and setting is not None and setting['definition_id'] == run['definition_id'], 'run_pin_invalid')
         if run.get('engine_version', 1) == 2:
-            _generic_admission_history(conn, org_slug=expected_org_slug, run=run,
+            fresh_task_id = None
+            if fresh_fences:
+                fresh_task_id = fresh_fences.get((expected_org_slug, run['source_task_id'], run['id'],
+                    run['active_visit_id'], run['last_event_id'], run['cas']))
+            _generic_admission_history(conn, org_slug=expected_org_slug, run=run, fresh_task_id=fresh_task_id,
                 compiled=definitions[run['definition_id']], settings=setting, snapshot=snapshots[setting['id']],
                 data=data, budget=budget, targeted_ownership=run_batch is not None)
         else:
@@ -390,7 +394,7 @@ def _settings_chain(conn: sqlite3.Connection, metadata: dict, data: dict[str, li
 def read_write_history(conn: sqlite3.Connection, *, expected_org_slug: str, deadline: float,
                        run_ids: frozenset[str] = frozenset(), source_ids: frozenset[str] = frozenset(),
                        definition_ids: frozenset[str] = frozenset(), settings_ids: frozenset[str] = frozenset(),
-                       run_write: bool = False,
+                       run_write: bool = False, fresh_fences: dict | None = None,
                        retained_budget: _Budget | None = None) -> ScopedSequentialHistory:
     """Replay explicit roots, selecting run-owned scope only when requested.
 
@@ -433,7 +437,7 @@ def read_write_history(conn: sqlite3.Connection, *, expected_org_slug: str, dead
                             definition_ids=definition_ids, settings_ids=settings_ids, budget=budget)
         definitions = _replay(conn, metadata, data, expected_org_slug=expected_org_slug,
                              budget=budget, schema_budget=observed,
-                             full_settings=not narrow, run_batch=batch if narrow else None,
+                             fresh_fences=fresh_fences, full_settings=not narrow, run_batch=batch if narrow else None,
                              retained_budget=retained_budget)
     budget.check()
     history = SequentialHistory(layout, 'storage readable', tuple(sorted(definitions)),

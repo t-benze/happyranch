@@ -81,7 +81,8 @@ def closed_proof(conn: sqlite3.Connection, run: dict, visit: dict, budget: _Read
     return dict(kind='launch_failed_before_start', result_id=None, receipt_id=identity, receipt_digest=digest)
 
 
-def require_preparation_fence(conn: sqlite3.Connection, run: dict, visit: dict, budget: _ReadBudget) -> None:
+def require_preparation_fence(conn: sqlite3.Connection, run: dict, visit: dict, budget: _ReadBudget,
+                              *, fresh: bool = False) -> None:
     """Validate retained uncertainty for history only. Never supply a closure."""
     rows = history(conn, run, visit, budget)
     _require(len(rows) == 1 and rows[0][1]['stage'] == 'unsettled'
@@ -104,11 +105,21 @@ def require_preparation_fence(conn: sqlite3.Connection, run: dict, visit: dict, 
         _require(type(origin) is dict and origin.get('kind') == 'founder_cancel'
                  and origin.get('source_task_id') == run['source_task_id'] and event.get('visit_id') == visit['id'],
                  'launch_failure_unsettled')
-    _check_native_owner(conn, visit, budget, rows[0][1], unsettled=True, cancelling=cancelling)
+    _check_native_owner(conn, visit, budget, rows[0][1], unsettled=True, stamped=cancelling and not fresh)
+
+
+def _writer_stamp(value: object) -> bool:
+    if type(value) is not str or len(value) not in (25, 32):
+        return False
+    try:
+        stamp = datetime.fromisoformat(value)
+    except ValueError:
+        return False
+    return stamp.tzinfo is timezone.utc and stamp.isoformat() == value
 
 
 def _check_native_owner(conn: sqlite3.Connection, visit: dict, budget: _ReadBudget,
-                        fact: dict, *, unsettled: bool, cancelling: bool = False) -> None:
+                        fact: dict, *, unsettled: bool, stamped: bool = False) -> None:
     from runtime.workflows.sequential_engine import _engine_rows
     native = _engine_rows(conn, 'tasks', budget, 'id=?', (visit['task_id'],))
     _require(len(native) == 1 and native[0]['status'] in ('pending', 'cancelled'), 'launch_failure_native_conflict')
@@ -120,9 +131,13 @@ def _check_native_owner(conn: sqlite3.Connection, visit: dict, budget: _ReadBudg
     if unsettled:
         # The mixed writer validates the fence before stamping the task.
         # Subsequent reads see a cancelled task with the same unknown owner.
-        pending = task['status'] == 'pending' and task['cancelled_at'] is None
-        cancelled = cancelling and task['status'] == 'cancelled' and task['cancelled_at'] is not None
-        _require((pending or cancelled) and task['current_session_id'] is None
+        if stamped:
+            _require(task['status'] == 'cancelled' and _writer_stamp(task['cancelled_at']),
+                     'launch_failure_native_conflict')
+        else:
+            _require(task['status'] == 'pending' and task['cancelled_at'] is None,
+                     'launch_failure_native_conflict')
+        _require(task['current_session_id'] is None
             and task['executor_pid'] is None and task['completed_at'] is None
             and task['block_kind'] is None and task['orchestration_step_count'] == 0,
             'launch_failure_native_conflict')

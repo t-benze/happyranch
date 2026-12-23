@@ -1618,16 +1618,23 @@ with the affected visit fenced. Dispatch remains blocked and consumers that
 require closure still receive `launch_failure_unsettled`. No proof, event,
 result or new invocation is created by validation.
 
-Founder cancellation can mark the source, carrier and queued task cancelled
-while keeping that same preparation unresolved. During the write the task
-is still pending. After the write it has a cancellation timestamp and no
-completion timestamp. Replay accepts both stages only for a running workflow
-with progress `cancelling` and a verified `founder_cancel` event for the
-same source and active visit. The original fingerprint, failure record and
-unknown journal must still match. The visit remains queued and unbound.
-Redispatch, native closure and automatic workflow finish remain blocked.
-Older readers that accept this preparation only at progress `queued` will
-refuse the new history. Keep a compatible reader when rolling back.
+Founder cancellation can cancel the source, carrier and step while the
+workflow remains running with progress `cancelling`. Both mixed cancellation
+paths validate the new fences before stamping the tasks. Only that validation
+may see a pending, unstamped step for a cancelling run. It matches the exact
+org, source, run, active visit, task, new Founder event and resulting CAS.
+A full-source read can revisit earlier moves from the same loop. Ordinary
+reads stay strict even on the writer connection. The writer discards these
+identities before stamping. A refusal rolls back the entire write.
+
+For a cancelling run, committed and checkpoint replay require a cancelled
+step with the writer's UTC `cancelled_at` (seconds or six fractional digits,
+`+00:00`) and no completion timestamp. Both stages require the verified
+`founder_cancel` event for that source and active visit, the original pending
+fingerprint, the recorded failure and the matching unknown journal entry.
+The visit stays queued and unbound. Redispatch, native closure and automatic
+finish stay blocked. A queued-only reader rejects committed cancellation
+history. Keep a compatible reader on rollback and preserve the journal.
 
 An intent/unsettled/closed disposition awaiting settlement, or an unresolved native
 owner, fences fresh queue delivery **before** another SID/reservation/preparation.
