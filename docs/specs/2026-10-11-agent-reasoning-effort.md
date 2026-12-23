@@ -20,6 +20,11 @@ pair. UI drafts bind to their selected CLI through `expected_executor`; stale
 CLI saves refuse before canonical mutation. All existing writer locks,
 invalidation and lifecycle boundaries remain.
 
+Manager edits that retain the provider and executor preserve thread sessions.
+After successful settlement the same worker makes one separate management
+audit attempt before returning, even when the caller cancels. An audit error
+does not undo the published edit. See the [save ordering contract](../agent-guides/contracts/threads-and-naming.md#provider-changes).
+
 Built-ins accept case-preserving fullmatch `[A-Za-z][A-Za-z0-9_-]{0,31}` through shared `model_effort_args` validation; historical catalog values are metadata, not a membership gate. UI uses plain text: blank on explicit Save maps to null/default, without trimming or truncation. Explicit wire/direct empty strings refuse; CLI clear retains its existing meaning. Custom adapters still require approved declared-value membership (at most16 lowercase identifiers); legacy/model-only effort controls remain disabled with saved values visible. Token acceptance proves syntax/transport only, not native model/account support.
 
 With explicit effort, OpenCode requires nonempty provider/model slash components (additional model path segments allowed), no whitespace/control/NUL, at most one # and a nonempty embedded variant byte-equal to effort; it composes one literal `-m provider/model#effort`. Unset preserves the original model transport. Pi recognizes only its existing finite thinking suffix set; arbitrary safe colon suffixes do not become native thinking syntax. Codex keeps one literal quoted config argv element.

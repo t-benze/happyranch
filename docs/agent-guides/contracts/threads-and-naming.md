@@ -60,10 +60,15 @@ in that order from before workspace capture through drained reconciliation and
 compensation. A concurrent memory POST either precedes capture or writes its
 entry and index after compensation. Physical workspace locks stay local to
 synchronous work.
-An unchanged manager update drains reconciliation before publication and writes
-its separate managed audit afterwards. A failure of that audit can leave the
-published definition in place. Founder and manager
-selection changes commit the reset and both applicable audits together.
+
+When a manager update keeps the executor and provider, the original worker
+attempts one separate `agent_managed` audit after successful publication,
+certain native exit, matching retirement and deferred error checks. This
+includes simple replacements and reconciled saves. Cancellation waits for
+the attempt and any rollback before the loop wakes waiters. Audit failure
+leaves the published edit in place. Refused, compensated and uncertain
+writes never take this success path. Founder and manager selection changes
+commit the reset and both applicable audits together.
 After the existing access, team, revision and expected-executor checks, an
 unresolved selection blocks executor switches, founder model saves and manager
 updates, even identical or sparse requests. Check before bootstrap or replacement.

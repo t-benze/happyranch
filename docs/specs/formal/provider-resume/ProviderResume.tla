@@ -7,12 +7,14 @@ core == <<generation, writer, selected, stale, pair, attempts, bad>>
 reply == <<due, lost>>
 memory == <<posted, index, snapshot>>
 VARIABLES phase, reader, batch
-vars == <<core, reply, memory, clean, phase, reader, batch>>
+VARIABLES audit, calls, interrupted
+vars == <<core, reply, memory, clean, phase, reader, batch, audit, calls, interrupted>>
 
 \* generation is a history variable, not stored by the implementation.
 \* Two edits cover A -> B -> A. 3 denotes no owner or no saved pair.
 Init == /\ reader = "none" /\ batch = "none"
         /\ phase = "free"
+        /\ audit = "none" /\ calls = 0 /\ interrupted = FALSE
         /\ clean = FALSE
         /\ due = FALSE /\ lost = FALSE
         /\ posted = 0 /\ index = 0 /\ snapshot = 2
@@ -172,16 +174,32 @@ Tick == /\ batch \in {"acquire","sql","retire"} /\ Escape # batch
         /\ batch' = "ready" /\ UNCHANGED <<core, reply, memory, phase>>
 Advance == /\ IF Site = "none" THEN batch = "none" ELSE batch = "ready"
            /\ WithIndex /\ UNCHANGED phase
-           /\ batch' = IF writer' \in {"idle","uncertain"} THEN "returned" ELSE "none"
-JoinWriter == /\ batch = "returned" /\ batch' = "joined"
+           /\ batch' = CASE Settle /\ audit = "published" -> "owed"
+                            [] writer' \in {"idle","uncertain"} -> "returned"
+                            [] OTHER -> "none"
+
+\* After matching retirement readers may proceed. The async gates still
+\* exclude a successor writer through the audit, original return and wake.
+AuditStep(from, to) == /\ batch = from /\ batch' = to
+                       /\ UNCHANGED <<core, reply, memory, phase>>
+Attempt == AuditStep("owed", "inserting")
+Inserted == AuditStep("inserting", "saved")
+Rejected == AuditStep("inserting", "failed")
+OriginalReturn == batch \in {"saved","failed"} /\ AuditStep(batch, "returned")
+Skip == Escape = "missing" /\ interrupted /\ AuditStep("owed", "returned")
+Duplicate == Escape = "duplicate" /\ AuditStep("saved", "inserting")
+Premature == Escape = "premature" /\ audit = "published" /\ AuditStep("retire", "inserting")
+JoinWriter == /\ batch = "returned"
+              /\ batch' = IF interrupted THEN "cancelledJoin" ELSE "joined"
               /\ UNCHANGED <<core, reply, memory, phase>>
-Signal == /\ batch = "joined" /\ batch' = "none"
+Signal == /\ batch \in {"joined","cancelledJoin"} /\ batch' = "none"
           /\ phase' = IF phase = "waiting" THEN "awake" ELSE phase
           /\ UNCHANGED <<core, reply, memory>>
 EarlyWake == /\ Escape = "wake" /\ batch = "retire" /\ phase = "waiting"
              /\ batch' = "early" /\ phase' = "awake"
              /\ UNCHANGED <<core, reply, memory>>
 WriterAction == Submit \/ Tick \/ Advance \/ JoinWriter \/ Signal \/ EarlyWake
+                \/ Attempt \/ Inserted \/ Rejected \/ OriginalReturn \/ Skip \/ Duplicate \/ Premature
 ReadAction == StartRead \/ ReadTick \/ Mark \/ CancelRead \/ JoinRead
 ReplyAction == Returned \/ Retire \/ Abort \/ Wait \/ Retry \/ Replacement
                \/ BlockLoop \/ Refuse \/ Join
@@ -191,8 +209,28 @@ Step == \/ (WriterAction /\ UNCHANGED reader)
         \/ (ReadAction /\ UNCHANGED batch)
         \/ (Post /\ UNCHANGED <<phase, reader, batch>>)
         \/ (reader = "none" /\ ReplyAction /\ UNCHANGED <<reader, batch>>)
-Next == /\ Step
-        /\ clean' = (CleanExit \/ Settle)
+\* SameWrite represents the unchanged manager case. Only its successful
+\* publication creates a candidate. ExitFailure discharges it without audit.
+Track == /\ audit' = CASE Published -> "published"
+                        [] audit = "published" /\ Settle -> "due"
+                        [] ExitFailure \/ Signal -> "none"
+                        [] Inserted -> "saved"
+                        [] Rejected -> "failed"
+                        [] OTHER -> audit
+         /\ calls' = CASE Attempt \/ Duplicate \/ Premature -> calls + 1
+                        [] Signal -> 0
+                        [] OTHER -> calls
+         /\ interrupted' = IF Signal THEN FALSE ELSE interrupted
+Interrupt == /\ ~interrupted /\ batch \notin {"joined","cancelledJoin"}
+             /\ writer # "idle" \/ batch # "none"
+             /\ interrupted' = TRUE
+             /\ UNCHANGED <<core, reply, memory, clean, phase, reader, batch, audit, calls>>
+Next == Interrupt \/ (Step /\ Track /\ clean' = (CleanExit \/ Settle))
+AuditOrder == /\ calls <= 1
+              /\ audit \in {"none","published"} => calls = 0
+              /\ audit = "due" => batch \in {"owed","inserting"}
+              /\ audit \in {"saved","failed"} => calls = 1
+              /\ batch \in {"returned","joined","cancelledJoin"} => audit \in {"none","saved","failed"}
 Spec == Init /\ [][Next]_vars
 CleanRelease == clean => writer = "idle"
 CompletionKept == ~lost
@@ -217,12 +255,15 @@ Drainable == /\ batch = "none" /\ Site # "none" => ENABLED Submit
              /\ batch = "ready" /\ writer = "idle" => ENABLED Advance
              /\ batch \in {"none","ready"} /\ writer \notin {"idle","held"}
                 /\ (Site = "none" \/ batch = "ready") => ENABLED (Advance /\ Rank' < Rank)
+             /\ batch = "owed" => ENABLED Attempt
+             /\ batch = "inserting" => ENABLED Inserted /\ ENABLED Rejected
+             /\ batch \in {"saved","failed"} => ENABLED OriginalReturn
              /\ batch = "returned" => ENABLED JoinWriter
-             /\ batch = "joined" => ENABLED Signal
+             /\ batch \in {"joined","cancelledJoin"} => ENABLED Signal
              /\ reader = "mark" => ENABLED (Mark \/ CancelRead)
              /\ reader \in {"returned","cancelled"} => ENABLED JoinRead
              /\ phase = "waiting" => writer \notin {"idle","held","uncertain"}
-                                      \/ batch \in {"returned","joined"}
+                                      \/ batch \in {"owed","inserting","saved","failed","returned","joined","cancelledJoin"}
              /\ phase = "awake" => ENABLED Retry
              /\ phase = "worker" => ENABLED (Complete \/ Refuse \/ Wait)
              /\ phase \in {"returning","cancelled"} => ENABLED Join

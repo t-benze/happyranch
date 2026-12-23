@@ -1136,6 +1136,7 @@ async def _selection_worker(operation: Callable[[], dict]) -> dict:
 async def _selection_writer(
     org: OrgState, write: Callable[[_SelectionWrite], dict], *, consumer: str,
     publisher: str, executor: str | None = None, preserve: bool = False, workspace: bool = False,
+    after_settlement: Callable[[dict], None] | None = None,
 ) -> dict:
     """Keep async ownership through one synchronous batch and its original return."""
     from runtime.workflows.profile_coordinator import ProfileCoordinatorError
@@ -1177,6 +1178,10 @@ async def _selection_writer(
             raise change.failure
         if change.admission is not None and interval.native_disposition.uncertain:
             raise RuntimeError("selection writer settlement uncertain")
+        # Finish any separate success audit before the joined worker can
+        # propagate cancellation. A failed audit leaves publication intact.
+        if after_settlement is not None:
+            after_settlement(result)
         return result
 
     async with org.workflow_authority._async_writer_lock, org.teams_lock:
@@ -1428,28 +1433,26 @@ async def manage_agent(slug: str, body: ManageAgentBody, org: OrgDep) -> dict:
                 )
             return {"session_changed": session_changed}
 
-        outcome = await _selection_writer(
+        def audit_update(outcome: dict) -> None:
+            if outcome["session_changed"]:
+                return  # Already audited in the reset transaction.
+            with org.db._lock:
+                if org.db.in_transaction:
+                    raise RuntimeError("manager audit transaction already active")
+                try:
+                    audit.log_agent_managed(
+                        scope_id=scope_id, action="update", name=body.name, source=source, actor=manager_name,
+                    )
+                except BaseException:
+                    if org.db.in_transaction:
+                        org.db.rollback()
+                    raise
+
+        await _selection_writer(
             org, update, publisher="manage_agent_update", consumer=body.name,
             executor=body.executor, preserve=body.executor is None, workspace=True,
+            after_settlement=audit_update,
         )
-        if not outcome["session_changed"]:
-            # Separate from the already published update. An aborted INSERT
-            # must not leave its implicit transaction open.
-            def audit_update() -> dict:
-                with org.db._lock:
-                    if org.db.in_transaction:
-                        raise RuntimeError("manager audit transaction already active")
-                    try:
-                        audit.log_agent_managed(
-                            scope_id=scope_id, action="update", name=body.name, source=source, actor=manager_name,
-                        )
-                    except BaseException:
-                        if org.db.in_transaction:
-                            org.db.rollback()
-                        raise
-                return {}
-
-            await _selection_worker(audit_update)
         return {"ok": True}
 
     elif body.action == ManageAgentAction.terminate:

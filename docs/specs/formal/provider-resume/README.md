@@ -45,6 +45,25 @@ successful retirement or retention on uncertainty. `JoinWriter` precedes
 The model identifies a successor by a new admission after signal. Actual
 event identity, worker submission and deferred errors require runtime probes.
 
+## Separate management audit
+
+For unchanged manager edits, `Published` distinguishes success from
+compensation. Only `Settle` after that success represents certain native
+exit and matching retirement with no deferred error. It leaves `batch`
+at `owed`. The agent is readable now. The async writer gate still prevents
+another writer from submitting. `Attempt` increments the attempt count.
+`Inserted` and `Rejected` represent durable success or failure including
+cleanup. Neither reverses publication. Both precede `OriginalReturn`.
+
+`Interrupt` records cancellation, with repeated requests stuttering.
+`JoinWriter` delivers the recorded interruption only after return. The
+original loop then signals and clears this operation's history. A successor
+can submit before a woken completion retries. `AuditOrder` checks the
+attempt count and disallows returning with a published or unpaid obligation.
+The missing control interrupts and skips directly from owed to returned.
+The duplicate control attempts again after success. The premature control
+attempts at the retirement wait while the writer is still settling.
+
 ## Outstanding work
 
 * `Returned` admits a worker for a completion. Under the DB lock it can
@@ -70,14 +89,15 @@ event identity, worker submission and deferred errors require runtime probes.
   reply step. Without new arrivals, choose a decreasing step from each
   nonterminal writer state. Rank is at most seven. Including initial entry,
   at most eight transitions each need at most two extra steps for submission
-  and tick. Add join and signal for a bound of 26 writer steps on this path.
+  and tick. Add join and signal plus at most three audit steps for a bound of 29 writer
+  steps on this path, excluding the optional interrupt.
   A pending reader needs at most tick, mark or refusal, and join. An awake
   completion can retry, decide, join and retire. These bounds describe
   reachable progress assuming returning calls and a scheduled loop and
   workers. Stuttering and repeated arrivals have no time bound.
 
 The model abstracts file identity, SQL statements, invocation statuses,
-watermarks, process lifetime and the separate unchanged manager audit.
+watermarks, process lifetime and individual audit errors.
 Physical failure and prompt ordering require the corresponding runtime probes.
 
 ## Reproduction
@@ -87,7 +107,7 @@ scratch. Run each configuration from this directory with a fresh state path.
 Expect a counterexample for every unsafe control.
 
 ```sh
-for name in current unsafe unsafe-bootstrap unsafe-same unsafe-refusal unsafe-completion unsafe-index unsafe-block unsafe-split unsafe-select unsafe-acquire unsafe-sql unsafe-retire unsafe-wake
+for name in current unsafe unsafe-bootstrap unsafe-same unsafe-refusal unsafe-completion unsafe-index unsafe-block unsafe-split unsafe-select unsafe-acquire unsafe-sql unsafe-retire unsafe-wake unsafe-missing unsafe-duplicate unsafe-premature
 do
   rc=0
   /usr/bin/java -XX:+UseParallelGC -Xmx512m -cp "$TMPDIR/tla2tools.jar" tlc2.TLC -workers 1 -coverage 1 -fp 0 -seed 1 -metadir "$TMPDIR/states-$name" -config "$name.cfg" ProviderResume || rc=$?
@@ -97,22 +117,26 @@ done
 
 | Configuration | Exit | Generated | Distinct | Depth | Observation |
 | --- | --- | --- | --- | --- | --- |
-| current | 0 | 50398 | 14528 | 57 | All invariants hold |
-| unsafe | 12 | 154 | 86 | 6 | Fenced detects retry after failed undo |
-| unsafe-bootstrap | 12 | 154 | 86 | 6 | Safe detects release after failed undo |
-| unsafe-same | 12 | 1138 | 498 | 9 | Safe detects release after failed unchanged publication |
-| unsafe-refusal | 12 | 3224 | 1231 | 12 | CleanRelease detects a hold after proven refusal and publication |
-| unsafe-completion | 12 | 7348 | 2550 | 15 | CompletionKept detects retirement during unchanged publication |
-| unsafe-index | 12 | 393 | 180 | 7 | WinnerKept detects a POST between capture and restoration |
-| unsafe-block | 12 | 2611 | 1033 | 11 | LoopFree detects a blocked loop |
-| unsafe-split | 12 | 13908 | 4301 | 21 | CompletionKept detects lost work after wake and writer replacement |
+| current | 0 | 151923 | 37366 | 62 | All invariants hold |
+| unsafe | 12 | 241 | 129 | 6 | Fenced detects retry after failed undo |
+| unsafe-bootstrap | 12 | 241 | 129 | 6 | Safe detects release after failed undo |
+| unsafe-same | 12 | 2187 | 827 | 9 | Safe detects release after failed unchanged publication |
+| unsafe-refusal | 12 | 6975 | 2307 | 12 | CleanRelease detects a hold after proven refusal and publication |
+| unsafe-completion | 12 | 16857 | 5010 | 15 | CompletionKept detects retirement during unchanged publication |
+| unsafe-index | 12 | 669 | 284 | 7 | WinnerKept detects a POST between capture and restoration |
+| unsafe-block | 12 | 5306 | 1802 | 11 | LoopFree detects a blocked loop |
+| unsafe-split | 12 | 36829 | 9689 | 21 | CompletionKept detects lost work after wake and writer replacement |
 | unsafe-select | 12 | 4 | 4 | 2 | LoopFree detects synchronous selection |
 | unsafe-acquire | 12 | 3 | 3 | 2 | LoopFree detects synchronous writer registration |
-| unsafe-sql | 12 | 169 | 95 | 6 | LoopFree detects synchronous transaction entry |
-| unsafe-retire | 12 | 172 | 98 | 6 | LoopFree detects synchronous retirement |
-| unsafe-wake | 12 | 5987 | 2145 | 14 | Joined detects wake before retirement |
+| unsafe-sql | 12 | 260 | 138 | 6 | LoopFree detects synchronous transaction entry |
+| unsafe-retire | 12 | 264 | 141 | 6 | LoopFree detects synchronous retirement |
+| unsafe-wake | 12 | 13316 | 4097 | 14 | Joined detects wake before retirement |
+| unsafe-missing | 12 | 11866 | 3680 | 14 | AuditOrder detects cancellation skipping the attempt |
+| unsafe-duplicate | 12 | 16083 | 4833 | 15 | AuditOrder detects a second attempt |
+| unsafe-premature | 12 | 5102 | 1739 | 11 | AuditOrder detects an attempt before retirement |
 
 The safe run reached selection, registration, SQL, retirement, both joins,
 wait, wake, retry, cancellation, staging denial, publication of the original state,
-completion arrival, memory POST and restoration. The controls use the same
+completion arrival, memory POST, restoration, both audit outcomes and
+original return. The controls use the same
 transition system and each enables one escape.
