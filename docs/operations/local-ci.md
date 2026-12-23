@@ -7453,9 +7453,9 @@ and `WORKFLOW_SETUP_BROWSER_FIXTURE` on `--setup-admission=first_save`; combine
 the former under the latter's `paging` member. After `npm ci`,
 `npm run build:local -- --outDir ABS_DIST` in web, run
 `node scripts/w4a-browser-evidence.mjs --slice workflow-setup --workflow-fixture ABS_JSON --workflow-case W08-en-390 --dist ABS_DIST --out ABS_OUTPUT --head SHA`.
-Substitute `W08-en-1440`, `W08-zh-CN-390`, `W08-zh-CN-1440`; each covers both
-Runs and task-banner first/last/denied states, restart, reachable controls and
-late prior-org response rejection. API fixtures are synthetic; schema cases own
+Substitute `W08-en-1440`, `W08-zh-CN-390`, `W08-zh-CN-1440` and append
+`-dark` for dark mode. The Subtasks run list checks page-two shutdown failure,
+denial, retry from page one, reachable controls and late prior-org rejection. API fixtures are synthetic; schema cases own
 authentication/persistence. No live daemon/org, new test venue, dependency or CI
 trigger. Founder msg598/msg605: changed-area selectors/direct callers and both
 hosted lints only; no accumulated/full-schema/100k/per-PR QA campaign.
@@ -7640,7 +7640,12 @@ The existing ordinary-bundle CDP runner supports `--slice workflow-setup`
 legacy ABI/long ID, retained @1 business/repository hold translations and recorded
 recovery restrictions, loading/denied/unavailable plain fallback, focus and no writes)
 and `W10-en-390-light` (queued/executing/finishing, cancelling/cancelled,
-completed/failed, loop-back, initiator finished and Task Pause). Substitute
+completed/failed, loop-back, initiator finished and Task Pause). W09 also
+checks the cancelled step breadcrumb on a failed run. W10 checks cancellation
+in Subtasks, expanded history, run detail and recorded visits, including prior
+completion, failed refresh and cleanup after exhaustion. Use the production
+build for cancellation evidence (`scripts/build_web.sh --production`).
+Substitute
 `zh-CN`, `1440` and `dark` independently. Use the existing first_save exported
 `--workflow-fixture`, `--dist`, `--out`, and exact `--head` arguments. Chrome
 profiles remain under task TMPDIR; on long Linux TMPDIR paths, `--chrome-temp`

@@ -104,6 +104,16 @@ export function createTaskRunGroupingFixture(seed, org) {
       Object.assign(old,{format:'workflow-sequential-history-view@2',run:legacyRun,abi:'@1',history_label:'historical_v1',detail:{format:'workflow-sequential-run-view@1',run:legacyRun,request:'Legacy synthetic run',bindings:roles.map((role,i)=>({role,principal:['s3_author','s3_reviewer','s3_qa','s3_manager'][i]})),inputs:[],holds:[],limits,effective_limits:limits,reducer_counters:legacyRun.counters,visits,outputs:[]}});
       if (state === 'paused') tasks.get(source).pause = {org_slug:org,root_task_id:source,lifecycle_status:'in_progress',held:true,effective_hold:true,generation:1,control_state:'paused',paused_at:'2026-12-11T08:00:00+00:00',resumed_at:null,blockers:[],evidence_complete:true,observed_at:'2026-12-11T08:01:00+00:00'};
     },
+    setShutdown(state, cleanup, status = 'cancelled') {
+      fixture.set(state);
+      const {run, visits} = details.find(d => d.run.run_number === 42);
+      const visit = visits.at(-1);
+      tasks.get(visit.native.task_id).status = status;
+      if (state !== 'cancelling') Object.assign(visit, {state:'cancelled', selected:false});
+      visit.findings = [];
+      run.cancellation = {origin:'founder_cancel', step_task_id:visit.native.task_id,
+        reason:state === 'failed' ? 'Shutdown unconfirmed' : null, cleanup, timing_uncertain:state === 'failed'};
+    },
     setLegacyHold(cause, action) {
       fixture.set('held');
       const old = details.find(d => d.run.run_number === 3);
@@ -176,6 +186,77 @@ export async function runTaskRunGroupingCases(h,{org,fixture:f,selected}) {
   const open=async(route)=>openPage(`${base}/orgs/${org}/${route}`,{width,height:width===390?844:900,init:`${seedLocale(actualLocale)}\nlocalStorage.setItem('happyranch.theme',${quote(actualTheme)});${runOpen}`});
   const shot=async(page,name)=>capture(page,`grouping-${name}-${actualLocale}-${width}-${actualTheme}`,{locale:actualLocale,width,theme:actualTheme,scope:'synthetic HTTP / shipping ordinary bundle'});
   if (selected.startsWith('W10')) {
+    const zh = actualLocale === 'zh-CN';
+    const reason = zh ? '未确认关闭' : 'Shutdown unconfirmed';
+    const cleanupText = zh ? {pending:'清理待确认', exhausted:'清理尝试次数已用尽', verified:'已确认清理'}
+      : {pending:'Cleanup pending', exhausted:'Cleanup attempts exhausted', verified:'Cleanup verified'};
+    const group = "[...document.querySelectorAll('main section[aria-labelledby]')].find(s=>s.querySelector('h3 button')?.textContent.includes('RUN-42'))";
+    const detail = "document.querySelector('main section[aria-labelledby=seqwf-v2-state]')";
+    const verify = async (page, root, state, cleanup, name) => {
+      const shown = text => `${root}?.innerText.includes(${quote(text)})`;
+      check(name+' cleanup visible', await waitTrue(page, shown(cleanupText[cleanup]), name+' cleanup'), true);
+      check(name+' outcome', await evaluate(page, shown(tr(actualLocale,'taskRuns.'+state))), true);
+      check(name+' failure reason', await evaluate(page, shown(reason)), state === 'failed');
+      for (const [key,text] of Object.entries(cleanupText)) check(name+' '+key, await evaluate(page, shown(text)), key === cleanup);
+      check(name+' origin', await evaluate(page, shown(tr(actualLocale,'seqwf.v2.cancelOrigin.founder'))), true);
+      check(name+' timing', await evaluate(page, shown(tr(actualLocale,'seqwf.v2.timingUncertain'))), state === 'failed');
+      check(name+' no retry or current visit', await evaluate(page, `!${root}.querySelector('[aria-current=step]') && !${shown(tr(actualLocale,'taskRuns.retry'))}`), true);
+      check(name+' fits', await evaluate(page, `${overflow} && ${root}.scrollWidth <= ${root}.clientWidth + 1`), true);
+    };
+    const start = ledger.length;
+    for (const [state, cleanup, status = 'cancelled'] of [
+      ['cancelling','pending'], ['failed','pending'], ['failed','exhausted'],
+      ['cancelled','verified'], ['cancelled','pending'], ['cancelling','pending','completed'],
+    ]) {
+      const name = `shutdown-${state}-${cleanup}-${status}`;
+      beginCase(selected+'-'+name, 'Run shutdown and native step have independent recorded facts');
+      g.setShutdown(state, cleanup, status);
+      let page = await open('tasks/'+g.source);
+      await verify(page, group, state, cleanup, name);
+      const row = `${group}.querySelector('a[href$="/tasks/TASK-4206"]').closest('li')`;
+      const native = tr(actualLocale,'taskRuns.nativeStatus',{status:tr(actualLocale,'taskRuns.'+status)});
+      check(name+' native status', await waitTrue(page, `${row}.innerText.includes(${quote(native)})`, 'native status'),true);
+      check(name+' no false path failure', await evaluate(page, `!${group}.textContent.includes(${quote(tr(actualLocale,'taskRuns.pathFailed'))}) && !${group}.textContent.includes(${quote(tr(actualLocale,'taskRuns.pathActive'))})`), true);
+      await evaluate(page,`${group}.querySelector('h3').scrollIntoView({block:'start'})`);
+      await shot(page,name+'-group');
+      check(name+' keyboard step link',await evaluate(page,`(()=>{const a=${row}.querySelector('a');a.scrollIntoView({block:'center'});a.focus();return a.tabIndex===0 && document.activeElement===a;})()`),true);
+      await shot(page,name+'-history');
+      if (state === 'failed' && cleanup === 'pending') {
+        g.setRead('network-last');
+        await evaluate(page,"window.dispatchEvent(new Event('visibilitychange')); true");
+        check('late page error marked stale',await waitTrue(page,contains(tr(actualLocale,'taskRuns.unavailableStale')),'stale failure'),true);
+        check('retained failure still visible',await evaluate(page,`${group}.innerText.includes(${quote(reason)})`),true);
+        await shot(page,name+'-stale');
+        g.setRead('ok');
+        await clickSrc(page,`[...document.querySelectorAll('main button')].find(b=>b.textContent===${quote(tr(actualLocale,'taskRuns.retry'))})`);
+        check('read retry restores failure',await waitTrue(page,`!${contains(tr(actualLocale,'taskRuns.unavailableStale'))} && ${group}.innerText.includes(${quote(reason)})`,'restored failure'),true);
+      }
+      await closePage(page);
+      page = await open('workflows/runs/synthetic-run-42');
+      await verify(page, detail, state, cleanup, name+' detail');
+      const step = `document.querySelector('main ol a[href$="/tasks/TASK-4206"]').closest('li')`;
+      check(name+' run detail native status', await waitTrue(page, `${step}.innerText.includes(${quote(tr(actualLocale,'taskRuns.'+status))})`, 'run detail native status'),true);
+      check(name+' no active visit',await evaluate(page,"!document.querySelector('main [aria-current=step]')"),true);
+      await evaluate(page,`${detail}.scrollIntoView({block:'center'})`);
+      await shot(page,name+'-detail');
+      const recorded = "document.querySelector('main section[aria-labelledby=seqwf-v2-visits] details')";
+      await evaluate(page,`${recorded}.open=true`);
+      const visit = `${recorded}.querySelector('a[href$="/tasks/TASK-4206"]').closest('li')`;
+      check(name+' recorded visit',await evaluate(page,`${visit}.innerText.includes(${quote(tr(actualLocale,state==='cancelling'?'taskRuns.cancelling':'taskRuns.cancelled'))}) && !${visit}.innerText.includes(${quote(tr(actualLocale,'seqwf.activeNow'))})`), true);
+      await evaluate(page,`${visit}.scrollIntoView({block:'center'})`);
+      await shot(page,name+'-visit');
+      if (state === 'failed' && cleanup === 'exhausted') {
+        g.details.find(d=>d.run.run_number===42).run.cancellation.cleanup='verified';
+        await cdp.send('Page.reload',{},page.sessionId);
+        await verify(page,detail,state,'verified',name+' late proof');
+        await evaluate(page,`${detail}.scrollIntoView({block:'center'})`);
+        check('late proof keeps native cancellation',await waitTrue(page,`${step}.innerText.includes(${quote(tr(actualLocale,'taskRuns.cancelled'))})`,'late step'),true);
+        await shot(page,name+'-released');
+      }
+      await closePage(page);
+      check('shutdown views issue no workflow mutations',ledger.slice(start).some(r=>r.method!=='GET'&&r.path.includes('/workflows/')),false);
+      endCase();
+    }
     const labels={queued:'taskRuns.queued',executing:'taskRuns.executing',finishing:'taskRuns.finishing',cancelling:'taskRuns.cancelling',cancelled:'taskRuns.cancelled',completed:'taskRuns.completed',failed:'taskRuns.failed',loopback:'taskRuns.executing','initiator-finished':'taskRuns.completed',paused:'taskRuns.paused','two-held':'taskRuns.heldMany'};
     for(const [state,key] of Object.entries(labels)) {
       beginCase(selected+'-'+state,'Recorded run state stays independent of native task state');
@@ -195,6 +276,14 @@ export async function runTaskRunGroupingCases(h,{org,fixture:f,selected}) {
     return;
   }
   if (selected.startsWith('W11')) { await runV4FixCases(h,{f:g,selected,actualLocale,width,open,shot,contains,overflow,noCarrier}); return; }
+  beginCase(selected+'-shutdown-step','Cancelled visit linked to failed run');
+  g.setShutdown('failed','pending');
+  const stepPage=await open('tasks/TASK-4206');
+  check('step banner reason',await waitTrue(stepPage,contains(actualLocale==='zh-CN'?'未确认关闭':'Shutdown unconfirmed'),'shutdown step banner'),true);
+  check('step, run, cleanup',await evaluate(stepPage,`${contains(tr(actualLocale,'taskRuns.cancelled'))} && ${contains(tr(actualLocale,'taskRuns.failed'))} && ${contains(tr(actualLocale,'seqwf.v2.cleanup.pending'))} && ${overflow} && ${noCarrier}`),true);
+  check('step links failed run',await evaluate(stepPage,`Boolean(document.querySelector('nav a[href$="/workflows/runs/synthetic-run-42"]'))`),true);
+  await shot(stepPage,'shutdown-step');
+  await closePage(stepPage); endCase();
   beginCase(selected,'THR336 carrier-free grouping, attempts, breadcrumb, fallback, focus and responsive layout');
   const from=ledger.length;
   g.set('held');

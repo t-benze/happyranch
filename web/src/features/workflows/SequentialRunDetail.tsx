@@ -14,7 +14,7 @@ import { useSequentialDefinition, useSequentialRunV2 } from '@/hooks/workflows';
 import type { GenericSequentialRunDetail, SequentialAssignment, SequentialControlRecord } from '@/shared/workflows/SequentialTaskBanner';
 import type { MessageKey } from '@/lib/i18n';
 import { deriveRun, genericVisitAssignments, parseDefinition, taskLinks, type DefView, type RunFacts, type SequentialRunDetail as Detail, type Visit } from '@/lib/workflowSequentialView';
-import { OutcomeBadge, RunHeadlineText, RunStateBadge, useRecordedToken, useVisitState } from '@/shared/workflows/SequentialRunPresentation';
+import { CancellationFacts, OutcomeBadge, RunHeadlineText, RunStateBadge, useRecordedToken, useVisitState } from '@/shared/workflows/SequentialRunPresentation';
 import { GenericRunState, HistoricalLabel, HoldFacts, isAccessRefusal, isProjectionUnavailable, Pill } from '@/shared/workflows/SequentialTaskBanner';
 import { AgentReported, EngineAuthenticated, ReadOnlyNote, RunTaskLinks, StaleNotice, TaskRef, V2ReadState } from '@/shared/workflows/SequentialCommon';
 import { reviewDiagnostic } from '@/shared/workflows/workflowDiagnostics';
@@ -76,11 +76,12 @@ function GenericLoaded({ slug, detail }: { slug: string; detail: Generic }): JSX
     <section aria-labelledby="seqwf-v2-state" className="border-border-default bg-surface-raised mt-4 rounded-lg border p-4 text-sm wrap-anywhere">
       <h2 id="seqwf-v2-state" className="text-h2 text-text-primary">{t('seqwf.currentState')}</h2>
       <div className="mt-2"><GenericRunState run={run} /></div>
+      {run.cancellation && <CancellationFacts value={run.cancellation} />}
       {detail.latest_refusal && <p role="status" className="text-feedback-warning mt-3">
         {t('seqwf.refusal.latest')} {renderWorkflowRefusal(detail.latest_refusal, t)}
       </p>}
       {run.state === 'held' && run.hold && <div className="mt-3"><HoldFacts hold={run.hold} /></div>}
-      {run.active_visit_id && <p className="text-text-muted mt-2 text-xs">{t('seqwf.v2.activeVisit', { visit: run.active_visit_id })}</p>}
+      {run.progress !== 'cancelling' && run.active_visit_id && <p className="text-text-muted mt-2 text-xs">{t('seqwf.v2.activeVisit', { visit: run.active_visit_id })}</p>}
       <div className="mt-3"><RunTaskLinks tasks={run.tasks} base={base} /></div>
     </section>
     <section aria-labelledby="seqwf-v2-pins" className="mt-4 text-sm wrap-anywhere">
@@ -113,7 +114,7 @@ function GenericLoaded({ slug, detail }: { slug: string; detail: Generic }): JSX
       {detail.visits.length === 0 ? <p className="text-text-muted mt-2">{t('seqwf.v2.visitsEmpty')}</p>
         : <ul className="mt-2 flex flex-col gap-3">{genericVisitAssignments(detail).map(({ visit, assignment }) =>
           <GenericVisit key={visit.id} visit={visit} assignment={assignment} outputs={detail.outputs.filter(o => o.visit_id === visit.id)}
-            base={base} active={run.active_visit_id === visit.id} />)}</ul>}
+            base={base} active={run.active_visit_id === visit.id} cancelling={run.progress === 'cancelling'} />)}</ul>}
       </details>
       {orphanOutputs.length > 0 && <div className="mt-3"><p className="text-text-muted text-xs">{t('seqwf.v2.otherOutputs')}</p>
         {orphanOutputs.map(o => <OutputItem key={o.id} o={o} />)}</div>}
@@ -172,8 +173,9 @@ function Assignments({ detail }: { detail: Generic }): JSX.Element {
 }
 
 type GenericVisitRecord = Generic['visits'][number];
-function GenericVisit({ visit, assignment, outputs, base, active }: { visit: GenericVisitRecord; assignment: SequentialAssignment | null;
-  outputs: Generic['outputs']; base: string; active: boolean }): JSX.Element {
+function GenericVisit({ visit, assignment, outputs, base, active: selected, cancelling }: { visit: GenericVisitRecord; assignment: SequentialAssignment | null;
+  outputs: Generic['outputs']; base: string; active: boolean; cancelling: boolean }): JSX.Element {
+  const active = selected && !cancelling;
   const { t } = useTranslation();
   const visitState = useVisitState();
   const n = visit.native;
@@ -181,7 +183,7 @@ function GenericVisit({ visit, assignment, outputs, base, active }: { visit: Gen
   return <li aria-current={active ? 'step' : undefined} className={`bg-surface-raised rounded-md border p-3 wrap-anywhere ${active ? 'border-accent-default' : 'border-border-default'}`}>
     <div className="flex flex-wrap items-center gap-2">
       <span className="font-medium">{t('seqwf.v2.visitHeading', { ordinal: visit.ordinal, node: visit.node_id })}</span>
-      <span className="text-text-muted text-xs">{visitState(visit.state)}</span>
+      <span className="text-text-muted text-xs">{selected && cancelling ? t('taskRuns.cancelling') : visitState(visit.state)}</span>
       {visit.selected && <Pill tone="neutral">{t('seqwf.v2.selected')}</Pill>}
       {active && <span className="text-accent-default text-xs font-medium">{t('seqwf.activeNow')}</span>}
     </div>

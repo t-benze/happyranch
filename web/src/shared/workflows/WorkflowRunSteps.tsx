@@ -7,7 +7,7 @@ import { IdentityName } from '@/shared/identities/IdentityName';
 import { StatusBadge, STATUS_TONE } from '@/design-system/patterns/StatusBadge';
 import { Pill, PROGRESS } from './SequentialTaskBanner';
 import type { MessageKey } from '@/lib/i18n';
-import type { TaskRecord } from '@/lib/api/types';
+import type { TaskRecallNode, TaskRecord } from '@/lib/api/types';
 import type { GenericSequentialRun } from '@/lib/api/workflowSequential';
 import type { RunStep } from '@/lib/taskRunPresentation';
 
@@ -111,7 +111,8 @@ function Destination({ step, nodeLabel }: { step: RunStep; nodeLabel: (nodeId: s
  * visit task ID truncates inside its link and keeps the full ID in the title. */
 const VISIT_GRID = 'grid grid-cols-[2.5rem_minmax(0,1fr)_minmax(0,7.5rem)] gap-x-3 @2xl:grid-cols-[3rem_minmax(0,1.2fr)_minmax(0,1fr)_minmax(0,2.4fr)_minmax(0,9rem)]';
 /** Wide panes show five columns; a narrow pane (e.g. 1024px window with the side rail) stacks each visit. */
-export function VisitHistory({ runLabel, visits, base, heldCause, progress = null, nodeTitles = {}, cancelOnlyTarget = null }: {
+export function VisitHistory({ runLabel, visits, base, heldCause, cancellingTask, recalledSteps, progress = null, nodeTitles = {}, cancelOnlyTarget = null }: {
+  cancellingTask?: string | null; recalledSteps?: TaskRecallNode[];
   runLabel: string; visits: RunStep[]; base: string; heldCause: string | null; progress?: GenericSequentialRun['progress'];
   /** Pinned custom node titles (run-view@2 `nodes`); absent keeps the P1 role labels. */
   nodeTitles?: Record<string, string>;
@@ -122,6 +123,10 @@ export function VisitHistory({ runLabel, visits, base, heldCause, progress = nul
   const roleLabel = useWorkflowRoleLabel();
   const stepName = useStepName();
   const outcomeLabel = useOutcomeLabel();
+  // While the visit is fenced, use the existing classified recall. A stale live
+  // snapshot cannot prove the step's terminal status. Avoid an extra task GET.
+  const recalled = cancellingTask && recalledSteps?.find(n => n.task_id === cancellingTask)?.status;
+  const terminal = recalled && ['cancelled', 'completed', 'failed', 'superseded'].includes(recalled) ? recalled : null;
   const roleOf = new Map(visits.map(v => [v.nodeId, v.role]));
   const nodeLabel = (nodeId: string) => nodeTitles[nodeId] || roleLabel(roleOf.get(nodeId) ?? nodeId);
   const th = 'text-text-secondary text-xs font-semibold tracking-wider uppercase';
@@ -167,7 +172,9 @@ export function VisitHistory({ runLabel, visits, base, heldCause, progress = nul
           </span> : noOutcome ? <span className="text-attention-text inline-flex items-center gap-1 font-medium"><CirclePause size={14} aria-hidden="true" />{noOutcome}</span>
             : step.current ? <span className="text-info inline-flex items-center gap-1 font-medium"><Clock size={14} aria-hidden="true" /><span className="text-text-primary">{t(progressKey ?? 'taskRuns.inProgress')}</span></span>
               : step.taskId ? <span className="text-text-secondary font-medium">{t('taskRuns.noOutcome')}</span> : null}
-          {!step.outcome && !step.current && step.taskId && <NativeStatusFact taskId={step.taskId} />}
+          {!step.outcome && !step.current && step.taskId && (step.taskId === cancellingTask
+            ? <p className="text-text-secondary mt-0.5 text-xs wrap-anywhere">{terminal ? t('taskRuns.nativeStatus', { status: t(TASK_STATUS[terminal]!) }) : t('taskRuns.statusUnavailable')}</p>
+            : <NativeStatusFact taskId={step.taskId} />)}
           {step.findings.map((finding, j) => <p key={j} className="text-text-secondary mt-0.5 wrap-anywhere">{finding}</p>)}
           {requested && <p className="bg-attention-soft border-feedback-warning mt-2 flex gap-2 rounded-md border border-dashed px-3 py-2 text-xs wrap-anywhere">
             <Undo2 size={14} className="text-attention-text mt-0.5 shrink-0" aria-hidden="true" />

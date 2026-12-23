@@ -136,6 +136,17 @@ in detail headers, rails and lineage also use primary text on info fills; their
 status words and shared global tones stay unchanged.
 
 
+For an engine-2 cancellation, the Subtasks row, step context and run detail
+show the recorded origin, step ID, timing uncertainty when present and cleanup
+separately from the run outcome. While Cancelling, the selected visit identifies
+the shutdown target. Do not mark it active. The expanded history uses the
+classified recall for that step during shutdown, showing status unavailable
+if the terminal fact is missing. Preserve earlier terminal facts. A failed run
+with “Shutdown unconfirmed” leaves the cancelled step Cancelled. Cleanup can
+remain pending even on a Cancelled run after human close. Exhausted attempts
+are distinct from verified cleanup. A later confirmation changes cleanup only.
+No retry of the work is implied.
+
 ## File send receipt and reconciliation (P5-A)
 
 JSON thread compose/compose-as-agent/reply/send may include closed
