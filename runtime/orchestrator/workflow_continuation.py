@@ -488,6 +488,15 @@ class WorkflowContinuation:
             shared = _ReadBudget()
             guidance = {}
             delivered = {item['run_id'] for item in page['notifications']}
+            failures = {item['run_id']: item for item in page['notifications']
+                if item['kind'] == 'cancellation_finished' and item['terminal_outcome'] == 'failed'}
+            if failures and state['source_paged']:
+                # The narrow delivery reader authenticates the immutable notice,
+                # not later retirement. Replay these runs in this same snapshot.
+                # Compatibility observation already replayed the whole source.
+                from runtime.workflows.sequential_control import validate_control_write
+                validate_control_write(conn, org_slug=self.org.slug, deadline=shared.deadline,
+                    run_ids=frozenset(failures))
             with ExitStack() as legacy_scope:
                 if not state['source_paged']:
                     legacy_scope.enter_context(_sql_budget(conn, shared))
@@ -508,6 +517,14 @@ class WorkflowContinuation:
                                                     budget, self.org.slug)[run['definition_id']]
                         history = {table: _rows(conn, 'workflow_seq_' + table, budget, 'run_id=?', (run['id'],))
                             for table in ('visits', 'events', 'controls', 'node_counters')}
+                        if run['id'] in failures:
+                            from runtime.workflows.sequential_cancel_cleanup import failure_cleanup
+                            notice = failures[run['id']]
+                            budget.work(len(history['visits']))
+                            visits = [v for v in history['visits'] if v['id'] == notice['visit_id']]
+                            _require(run['last_event_id'] == notice['event_id'] and len(visits) == 1
+                                and visits[0]['task_id'] == notice['step_task_id'], 'initiator_wake_conflict')
+                            view['cleanup'] = failure_cleanup(conn, visits[0], budget)
                         counters = result_counters(run, compiled, history['visits'], history['events'],
                             history['controls'], history['node_counters'])
                         start = _parse(run['start_bytes'], parse_generic_start, budget)

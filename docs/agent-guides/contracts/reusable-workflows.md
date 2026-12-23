@@ -1072,6 +1072,14 @@ without verified release. Only authenticated retirement changes it to
 outcome and reason remain fixed. No value authorizes a retry or proves
 external effects. The projection contains no journal, process or clock bytes.
 
+For each shutdown failure delivered to the current manager session,
+the prompt includes the current `cleanup` value on the corresponding
+`runs` item. The paged reader replays just those failure runs on the
+shared prompt deadline before reading cleanup in the same snapshot.
+Compatibility readers already replay the source. A later delivery may
+show verified cleanup. The original notice, previous delivery and failure
+outcome stay unchanged. An invalid receipt prevents rendering.
+
 An original cancellation owner returning after failure must authenticate the
 shutdown event, its predecessor and the linked step receipts. The original
 visit may record a late positive terminal receipt and then its native outer

@@ -339,6 +339,16 @@ async def run_cases(fixture: Callable[..., Any], installed: Callable[..., Any],
                 assert response.json() == receipt and inventory(f) == closed
                 await post(dict(command, expected_cas=0), status=409, code='operation_key_conflict')
                 await post(dict(command, operation_key='different'), status=409, code='already_closed')
+                detail = await f.client.get('/api/v1/orgs/scratch/workflows/sequential/views/v2/runs/' + run['id'],
+                    headers=f.auth)
+                assert detail.status_code == 200, (identity, detail.status_code, detail.text)
+                view = detail.json()
+                assert view['run']['terminal_outcome'] == 'cancelled' and view['visits'][-1]['state'] == 'cancelled'
+                assert view['run']['cancellation'] == dict(origin='founder_cancel', step_task_id=tid,
+                    timing_uncertain=False, reason=None, cleanup='pending'), (
+                    'V1 human close is not native release', identity, view['run']['cancellation'])
+                assert inventory(f) == closed
+                print('PASS V1 human close pending custody', identity, flush=True)
                 # Drive the real thin CLI/client through this ASGI application.
                 from cli.main import build_parser
                 loop = asyncio.get_running_loop()

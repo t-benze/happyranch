@@ -408,7 +408,11 @@ acknowledge the page.
 **Shutdown unconfirmed** means the run failed and cleanup may still be pending.
 Report the blocker, run and step. Keep effects unverified. Continue independent
 work. Never retry automatically. Wait for verified release and normal approval
-before conflicting work.
+before conflicting work. For a delivered shutdown failure, match its
+`run_id` to the prompt's `runs` entry. Read `cleanup` there. Both `pending`
+and `exhausted` leave custody unresolved. A later prompt may show
+`verified` for the same failure. The original notice still applies and
+external effects remain unverified.
 
 A pending shutdown failure blocks successful `done` even beyond the stored page.
 On HTTP 409 `workflow_seq_workflow_shutdown_pending`, the result rolled back.

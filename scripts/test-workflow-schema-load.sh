@@ -2878,6 +2878,16 @@ if sys.argv[1:] in ([], ['--assignments']):
                     f.conn.rollback()
         return check, damaged
 
+    def visit_job_failure_view(f, expected):
+        from runtime.workflows.sequential_views import read_projection_v2
+        detail = f.call(read_projection_v2(f.org, kind='run', selected=f.ids.run_id))
+        view = detail.model_dump(mode='json')
+        assert view['run']['terminal_outcome'] == 'failed' and view['visits'][-1]['state'] == 'cancelled'
+        assert view['run']['cancellation'] == dict(origin='founder_cancel', step_task_id=f.task_id,
+            timing_uncertain=False, reason='Shutdown unconfirmed', cleanup=expected), (
+            'V1 wrong cleanup after failure', expected, view['run']['cancellation'])
+        print('PASS V1 failed run with cleanup', expected, flush=True)
+
     def visit_job_custody(f, *, retained, release=None, disposal=False, conflict=None):
         """The scheduled lane must rediscover a failed member without a handoff."""
         from runtime.daemon import cancellation_deadlines as service
@@ -2971,6 +2981,8 @@ if sys.argv[1:] in ([], ['--assignments']):
                                 digest=hashlib.sha256(returned[1].encode()).hexdigest())
                         assert first is None or first == rows, 'C2 repeated original drain'
                         first = rows
+            if disposal:
+                visit_job_failure_view(f, 'verified')
             if worktree:
                 worktree(False)
                 with s5reopen(f) as other:
@@ -3263,7 +3275,9 @@ if sys.argv[1:] in ([], ['--assignments']):
                 assert reader.execute("SELECT 1 FROM audit_log WHERE task_id=? AND action='sequential_cancel_drained'",
                     (f.task_id,)).fetchone() is None, 'C1 certified lost cleanup return'
                 read_sequential_history(reader, expected_org_slug=f.org.slug)
+            visit_job_failure_view(f, 'pending')
         if mode == 'exhaust':
+            visit_job_failure_view(f, 'exhausted')
             visit_job_close(f, terminal_reason=TerminalReason.CANCELLED)
             with s5reopen(f) as reader:
                 def selected():
@@ -15947,6 +15961,73 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
         elif case == 'held_cause':
             from runtime.workflows import sequential_cancel_clock as clocks
             from runtime.workflows.sequential_cancellation_tail import drain_source_cancellations
+            from runtime.daemon.routes.tasks import cancel_task, CancelBody
+            from runtime.platform.session_backend import TerminalReason
+            from runtime.workflows.sequential_refusals import HistoryRefusal
+            from scripts.workflow_source_page_cases import _close_source
+            with visit_job_fixture() as f:
+                visit_job_queue(f)
+                start = time.time_ns() // 1000
+                f.call(cancel_task(f.task_id, CancelBody(), f.org))
+                anchor = json.loads(s6bclock(f, f.ids, start)[1])['upper']
+                due = dict(anchor, utc_us=anchor['utc_us']+60000000, elapsed_us=anchor['elapsed_us']+60000000)
+                with patch.object(clocks, '_sample', return_value=due):
+                    drain_source_cancellations(f.org, f.source.id)
+                def admit_manager(sid):
+                    task = f.db.get_task(f.source.id)
+                    invocation = TaskInvocation(f.org.orchestrator, task, task.assigned_agent, sid)
+                    invocation.prepare()
+                    assert invocation.commit()
+                    return invocation
+                def manager_prompt():
+                    task = f.db.get_task(f.source.id)
+                    return _build_agent_prompt(f.org.orchestrator, task, task.assigned_agent)
+                def check_prompt(text, cleanup):
+                    context = json.loads(text.split('Workflow events (stored delivery for this session):\n')[-1])
+                    notice, = context['page']['notifications']
+                    assert (notice['cause'], notice['step_task_id'], notice['effect_disposition']) == (
+                        'Shutdown unconfirmed', f.task_id, 'unverified')
+                    assert 'blocker' in notice['diagnostic']
+                    runs = {item['run_id']: item for item in context['runs']}
+                    assert runs[f.batch_ids[1].run_id]['state'] == 'running'
+                    failed = runs[f.ids.run_id]
+                    assert failed['terminal_outcome'] == 'failed' and failed.get('cleanup') == cleanup, (
+                        'V1 manager cleanup', cleanup, failed.get('cleanup'))
+                    return notice
+                def saved(table):
+                    return list(map(tuple, f.conn.execute('SELECT * FROM '+table+' ORDER BY rowid')))
+                first = admit_manager('manager-before-drain')
+                inbox, delivery = saved('workflow_seq_inbox'), saved('workflow_seq_inbox_deliveries')
+                before = manager_prompt()
+                notice = check_prompt(before, 'pending')
+                s6callback(f, first.session_id, dict(action='workflow_wait',
+                    run_ids=[f.batch_ids[1].run_id], consume_notifications=[]))
+                _close_source(f, first)
+                visit_job_close(f, terminal_reason=TerminalReason.CANCELLED)
+                clocks.observe_drain(f.org, f.ids.run_id)
+                second = admit_manager('manager-after-drain')
+                assert second.session_id != first.session_id
+                assert check_prompt(manager_prompt(), 'verified') == notice
+                assert check_prompt(before, 'pending') == notice
+                assert saved('workflow_seq_inbox') == inbox and not saved('workflow_seq_consumed_notifications')
+                redelivered = saved('workflow_seq_inbox_deliveries')
+                assert len(delivery) == 1 and redelivered[:-1] == delivery
+                key, raw = f.conn.execute("SELECT id,payload FROM audit_log WHERE task_id=? "
+                    "AND action='sequential_cancel_drained'", (f.task_id,)).fetchone()
+                bad = raw.replace(json.loads(raw)['proof'], '0'*64)
+                f.conn.execute('UPDATE audit_log SET payload=? WHERE id=?', (bad, key))
+                f.conn.commit()
+                try:
+                    manager_prompt()
+                except HistoryRefusal as exc:
+                    assert exc.code == 'cancellation_clock_conflict', exc.code
+                else:
+                    raise AssertionError('V1 manager trusted damaged cleanup')
+                finally:
+                    f.conn.execute('UPDATE audit_log SET payload=? WHERE id=?', (raw, key))
+                    f.conn.commit()
+                _close_source(f, second)
+                print('PASS V1 retained manager delivery across cleanup', flush=True)
             for manager in (False, True):
                 with s6fixture(hold=False, width=1) as f:
                     ids = f.ids = s6blaunch(f, 0)
