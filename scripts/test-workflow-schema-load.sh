@@ -18358,7 +18358,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
         assert all(row[2] == 3 and row[3] == 'held' for row in observed), 'refusal cap failed to hold at three'
         assert all(row[4] == [row[5]] for row in observed), 'wake must address only recorded initiator'
 
-    async def dr_cancel_queue_preparation(context, origin, cut, *, late=None):
+    async def dr_cancel_queue_preparation(context, origin, cut, *, late=None, finish_source=False):
         import threading
         import time
         from runtime.daemon.cancellation_deadlines import _cleanup_turn
@@ -18404,6 +18404,21 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                     "action='sequential_never_launched_cancel_close'", (task_id,)))
                 assert len(human) == int(late == 'human')
                 return current, final, tuple(notice), [tuple(row) for row in human]
+
+            def disposition(source=f):
+                task = s4row(source, 'tasks', run['source_task_id'])
+                assert task['status'] == 'completed' and task['current_session_id'] == 'draft-done'
+                edge, = source.conn.execute('SELECT * FROM workflow_seq_consumed_notifications')
+                notice, = source.conn.execute('SELECT notification_id FROM workflow_seq_inbox WHERE event_id=?',
+                    (stopped['last_event_id'],))
+                assert (edge['initiator_task_id'], edge['session_id'], edge['notification_id']) == (
+                    task['id'], 'draft-drain', notice[0])
+                receipt = s4row(source, 'workflow_seq_consumption_receipts', edge['receipt_id'])
+                result = s4row(source, 'task_results', receipt['result_id'])
+                assert result['task_id'] == task['id'] and result['session_id'] == edge['session_id']
+                value = json.loads(receipt['receipt_bytes'])
+                assert value['consume_notifications'] == [notice[0]] and value['effects'] == {'action': 'workflow_wait'}
+                return task, tuple(edge), receipt, result
 
             def drain_rows(source=f):
                 return list(source.conn.execute("SELECT * FROM audit_log WHERE task_id=? AND "
@@ -18498,6 +18513,8 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                         assert not cold.conn.execute("SELECT 1 FROM audit_log WHERE task_id=? AND "
                             "action='sequential_cancel_cleanup'", (task_id,)).fetchone()
                         protection(not retired, cold)
+                        if finish_source:
+                            assert disposition(cold) == consumed
                         with s5reopen(cold) as reader:
                             image = reader.serialize()
                 print('PASS A4 cold cleanup twice', context.__name__, origin, late, retired, flush=True)
@@ -18733,6 +18750,16 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                                     'cancelled' if late == 'human' else 'failed')
                                 protection(True)
                                 assert _cleanup_turn(f.org, None) == (None, []) and not drain_rows()
+                                if finish_source:
+                                    assert work.run is None and reservation.owner_live
+                                    await dr_done(f)
+                                    consumed = disposition()
+                                    queued_after_done = s6queue(f)
+                                    assert queued_after_done.count('s5-parent') == 1
+                                    assert set(queued_after_done) <= {f.source.id, 's5-parent'}
+                                    assert not work.preparation.done() and reservation.owner_live
+                                    assert terminal() == saved and not drain_rows()
+                                    protection(True)
                         else:
                             assert (stopped['state'], stopped['terminal_outcome']) == ('finished', 'cancelled')
                         assert f.db.get_task(task_id).status == 'cancelled'
@@ -18745,7 +18772,11 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                         assert work.owner[1] is owner and not f.dispatcher._queue_live
                         for future in (work.preparation, work.run, work.retirement):
                             assert future.done() and not future.cancelled() and future.exception() is None
-                        assert reserve.call_count == 1 and not launch.called
+                        if finish_source:
+                            assert [call.args[0].task.id for call in reserve.call_args_list] == [task_id, f.source.id]
+                            assert not launch.called
+                        else:
+                            assert reserve.call_count == 1 and not launch.called
                         if routed:
                             dispatch.assert_called_once_with(task_id)
                         else:
@@ -18764,7 +18795,10 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                         assert len(releases) == 2 and releases[0] == 'refused', (origin, cut, 'release evidence', releases)
                         assert retirements == [releases[1]], (origin, cut, 'missing retirement after join', retirements)
                         assert work.task not in f.org._runner_tasks
-                        if late:
+                        if finish_source:
+                            assert s6queue(f) == queued_after_done and disposition() == consumed
+                            assert f.queue.pending_slugs() == {f.org.slug}
+                        elif late:
                             # Terminal publication may already have queued the source.
                             queued = s6queue(f)
                             assert queued in ([], [f.source.id]), (origin, late, queued)
@@ -18841,7 +18875,11 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                             for retired in (False, True):
                                 await cold_drain(retired, drain['payload'])
                             assert dr_inventory(f) == snapshot
-                            print('PASS A4 late drain', context.__name__, origin, late, flush=True)
+                            if finish_source:
+                                assert disposition() == consumed and s6queue(f) == queued_after_done
+                                print('PASS A4 drain after source done', context.__name__, origin, late, flush=True)
+                            else:
+                                print('PASS A4 late drain', context.__name__, origin, late, flush=True)
                             return
                         if cut == 'journal':
                             assert list(gaps) == ['closed', 'released']
@@ -19102,7 +19140,9 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                     for context in (seq_fixture, installed_run):
                         for origin in ('manager', 'founder'):
                             for late in ('expiry', 'human'):
-                                asyncio.run(dr_cancel_queue_preparation(context, origin, 'journal', late=late))
+                                for finish_source in (True, False):
+                                    asyncio.run(dr_cancel_queue_preparation(context, origin, 'journal', late=late,
+                                        finish_source=finish_source))
                             for cut in ('shell', 'writer', 'journal', 'registered', 'dispatch', 'admission'):
                                 asyncio.run(dr_cancel_queue_preparation(context, origin, cut))
                 else:
