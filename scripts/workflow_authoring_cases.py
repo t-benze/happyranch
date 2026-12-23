@@ -557,6 +557,8 @@ def compare_layouts(conn: sqlite3.Connection) -> None:
                 seed.executemany('INSERT INTO tasks(id,status,assigned_agent,team,brief,created_at,updated_at) '
                     'VALUES (?,?,?,?,?,?,?)', ((f'ordinary-{i}', 'completed', 's3_author', 'engineering',
                     'Synthetic ordinary task', when, when) for i in range(23000)))
+                seed.executemany("INSERT INTO workflow_task_ownership(task_id,org_slug,version,kind,owner_id) "
+                    "VALUES (?,?,1,'legacy',NULL)", ((f'ordinary-{i}', ORG) for i in range(23000)))
                 seed.executemany('INSERT INTO task_results(task_id,agent,session_id,status,created_at) '
                     'VALUES (?,?,?,?,?)', ((f'ordinary-{i%23000}', 's3_author', f'private-{i}', 'completed', when)
                     for i in range(43000)))
