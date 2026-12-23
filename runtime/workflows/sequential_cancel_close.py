@@ -19,7 +19,7 @@ from runtime.workflows.sequential_contracts import Closed
 from runtime.workflows.sequential_control import validate_control_write
 from runtime.workflows.sequential_definition import _json, compile_generic_definition
 from runtime.workflows.sequential_engine import _engine_rows, _identity
-from runtime.workflows.sequential_history import _ReadBudget, _bytes, _sql_budget
+from runtime.workflows.sequential_history import _ReadBudget, _bytes, _decode, _sql_budget
 from runtime.workflows.sequential_initiator import finish_cancel_and_wake_uncommitted
 
 ACTION = 'sequential_never_launched_cancel_close'
@@ -76,6 +76,7 @@ class HumanClose:
     task_id: str
     event_id: str
     payload: bytes
+    link: bytes
 
     def stage(self, conn: sqlite3.Connection, db: Any, capture: object, visit: dict,
               event: str, budget: _ReadBudget) -> None:
@@ -101,6 +102,10 @@ class HumanClose:
             (self.task_id, len(self.payload), self.payload, self.run_id, ACTION))) as cursor:
             matches = [row[0] for row in cursor]
         require(matches == [1], 'evidence_unavailable', 503)
+        rows = _engine_rows(conn, 'workflow_seq_events', budget, 'id=?', (self.event_id,),
+                            columns=('event_bytes',))
+        require(len(rows) == 1 and _bytes(_decode(rows[0]['event_bytes'], budget).get('human')) == self.link,
+                'evidence_unavailable', 503)
 
 
 def _object(raw: bytes) -> dict:
@@ -131,16 +136,23 @@ def _exists(conn: sqlite3.Connection, sql: str, args: tuple, budget: _ReadBudget
     return conn.execute('SELECT EXISTS(' + sql + ')', args).fetchone()[0] == 1
 
 
-def _receipt(conn: sqlite3.Connection, run: dict, key: str, command: CancelCloseCommand | None,
-             budget: _ReadBudget) -> dict | None:
+def _receipt(conn: sqlite3.Connection, run: dict, key: str | None, command: CancelCloseCommand | None,
+             budget: _ReadBudget) -> tuple[dict, int] | None:
     # Retained task/visit identities survive clearing the active cursor.
-    rows = conn.execute('SELECT a.id,a.task_id,a.agent,typeof(a.payload),length(CAST(a.payload AS BLOB)) '
-        'FROM audit_log a JOIN workflow_seq_visits v ON v.task_id=a.task_id '
-        'WHERE v.run_id=? AND a.action=? ORDER BY a.id LIMIT 129', (run['id'], ACTION)).fetchall()
+    with closing(conn.execute(
+            "SELECT a.id,a.agent='founder',typeof(a.payload),length(CAST(a.payload AS BLOB)) "
+            "FROM workflow_seq_visits v CROSS JOIN audit_log a INDEXED BY idx_audit_log_task_id "
+            "WHERE v.run_id=? AND a.task_id=v.task_id AND a.action=? ORDER BY a.id LIMIT 129",
+            (run['id'], ACTION))) as cursor:
+        rows = []
+        for row in cursor:
+            budget.candidate()
+            budget.reserve(512)
+            rows.append(tuple(row))
     require(len(rows) <= 128, 'evidence_unavailable', 503)
     found, keys = None, set()
-    for audit_id, task_id, agent, kind, size in rows:
-        require(agent == 'founder' and kind == 'text' and type(size) is int and size <= 16384, 'evidence_unavailable', 503)
+    for audit_id, founder, kind, size in rows:
+        require(founder == 1 and kind == 'text' and type(size) is int and size <= 16384, 'evidence_unavailable', 503)
         budget.reserve(48 * size + 512)
         saved = _json(conn.execute('SELECT CAST(payload AS BLOB) FROM audit_log WHERE id=?',
             (audit_id,)).fetchone()[0], 16384)
@@ -153,25 +165,26 @@ def _receipt(conn: sqlite3.Connection, run: dict, key: str, command: CancelClose
         except ValueError:
             raise CancelCloseError('evidence_unavailable', 503) from None
         require(prior.run_id == run['id'] and prior.operation_key not in keys
-            and receipt['run_id'] == run['id'] and receipt['task_id'] == task_id
+            and receipt['run_id'] == run['id']
             and receipt['operation_key'] == prior.operation_key
             and receipt['before_cas'] == prior.expected_cas and receipt['after_cas'] == prior.expected_cas + 1
             and (run['state'], run['terminal_outcome'], run['cas'], run['last_event_id']) ==
                 ('finished', 'cancelled', receipt['after_cas'], receipt['event_id']), 'evidence_unavailable', 503)
         links = conn.execute('SELECT 1 FROM workflow_seq_visits v JOIN workflow_seq_events e ON e.run_id=v.run_id '
+            "JOIN audit_log a ON a.task_id=v.task_id "
             "WHERE v.id=? AND v.run_id=? AND v.task_id=? AND v.state='cancelled' AND v.selected=0 "
-            "AND e.id=? AND e.kind='cancellation_finished'", (receipt['visit_id'], run['id'], task_id,
-                receipt['event_id'])).fetchone()
+            "AND e.id=? AND e.kind='cancellation_finished' AND a.id=?", (receipt['visit_id'], run['id'],
+                receipt['task_id'], receipt['event_id'], audit_id)).fetchone()
         require(links is not None, 'evidence_unavailable', 503)
         keys.add(prior.operation_key)
-        if prior.operation_key == key:
+        if key is None or prior.operation_key == key:
             require(command is None or prior == command, 'operation_key_conflict')
-            found = receipt
+            found = receipt, audit_id
     require(len(keys) <= 1, 'evidence_unavailable', 503)
     return found
 
 
-def _journal(conn: sqlite3.Connection, org_slug: str, task: dict, budget: _ReadBudget) -> str:
+def _root(conn: sqlite3.Connection, task: dict, budget: _ReadBudget) -> str:
     root, seen = task, set()
     while root['parent_task_id'] is not None:
         budget.step()
@@ -180,27 +193,31 @@ def _journal(conn: sqlite3.Connection, org_slug: str, task: dict, budget: _ReadB
         parents = _engine_rows(conn, 'tasks', budget, 'id=?', (root['parent_task_id'],), columns=('id', 'parent_task_id'))
         require(len(parents) == 1, 'history_conflict')
         root = parents[0]
+    return root['id']
+
+
+def _journal(conn: sqlite3.Connection, org_slug: str, task: dict, root: str, budget: _ReadBudget) -> tuple[str, int]:
     from runtime.infrastructure.task_pause_journal import read_journal, sharing_journal
     shared = sharing_journal(conn, budget)
     if shared:
-        acquired = read_journal(conn, root['id'], budget)
+        acquired = read_journal(conn, root, budget)
         require(acquired is not None, 'evidence_unavailable', 503)
         raw, journal = acquired
         generation, held, version = conn.execute('SELECT generation,held,schema_version '
-            'FROM task_pause_controls WHERE root_task_id=?', (root['id'],)).fetchone()
+            'FROM task_pause_controls WHERE root_task_id=?', (root,)).fetchone()
     else:
         size = conn.execute('SELECT typeof(admission_journal_json),length(CAST(admission_journal_json AS BLOB)) '
-            'FROM task_pause_controls WHERE root_task_id=?', (root['id'],)).fetchone()
+            'FROM task_pause_controls WHERE root_task_id=?', (root,)).fetchone()
         require(size is not None and size[0] == 'text' and size[1] <= MAX_JOURNAL_BYTES, 'evidence_unavailable', 503)
         budget.reserve(48 * size[1] + 512)
         raw, generation, held, version = conn.execute('SELECT admission_journal_json,generation,held,schema_version FROM task_pause_controls '
-            'WHERE root_task_id=?', (root['id'],)).fetchone()
+            'WHERE root_task_id=?', (root,)).fetchone()
         journal = decode_journal(raw)
     require(version == 1 and type(generation) is int and generation >= 0
         and held == generation % 2, 'evidence_unavailable', 503)
     for entry in journal['entries']:
         budget.step()
-        require(entry['org'] == org_slug and entry['root_task_id'] == root['id']
+        require(entry['org'] == org_slug and entry['root_task_id'] == root
             and entry['generation'] <= generation, 'evidence_unavailable', 503)
         if entry['task_id'] != task['id']:
             continue
@@ -215,11 +232,11 @@ def _journal(conn: sqlite3.Connection, org_slug: str, task: dict, budget: _ReadB
             require(not (audit[1] in ('session_start', 'authority_policy_session_binding',
                 'authority_policy_selector_session_binding', 'task_native_launch_boundary')
                 or audit[1].startswith('repository_preparation')), 'journal_launch_evidence')
-    return hashlib.sha256(raw.encode()).hexdigest()
+    return hashlib.sha256(raw.encode()).hexdigest(), generation
 
 
 def _proof(conn: sqlite3.Connection, org_slug: str, run: dict, command: CancelCloseCommand,
-           budget: _ReadBudget) -> tuple[dict, str]:
+           budget: _ReadBudget) -> tuple[dict, dict, str, str, int]:
     require(run['engine_version'] == 2, 'unsupported_engine', 422)
     require(run['state'] != 'finished', 'already_closed')
     require((run['state'], run['progress'], run['terminal_outcome']) ==
@@ -230,6 +247,13 @@ def _proof(conn: sqlite3.Connection, org_slug: str, run: dict, command: CancelCl
     require(len(visits) == 1 and (visits[0]['selected'], visits[0]['state'], visits[0]['session_id']) ==
         (1, 'queued', None), 'visit_not_never_bound')
     visit = visits[0]
+    task = _no_admission(conn, visit, budget)
+    root = _root(conn, task, budget)
+    digest, generation = _journal(conn, org_slug, task, root, budget)
+    return visit, task, root, digest, generation
+
+
+def _no_admission(conn: sqlite3.Connection, visit: dict, budget: _ReadBudget) -> dict:
     tasks = _engine_rows(conn, 'tasks', budget, 'id=?', (visit['task_id'],))
     require(len(tasks) == 1 and tasks[0]['assigned_agent'] == visit['principal'], 'history_conflict')
     task, tid = tasks[0], visit['task_id']
@@ -258,7 +282,77 @@ def _proof(conn: sqlite3.Connection, org_slug: str, run: dict, command: CancelCl
         (visit['id'], tid), budget), 'workflow_output_present')
     require(not _exists(conn, 'SELECT 1 FROM workflow_seq_events WHERE source_visit_id=? OR source_result_id IN '
         '(SELECT id FROM task_results WHERE task_id=?)', (visit['id'], tid), budget), 'workflow_result_event_present')
-    return visit, _journal(conn, org_slug, task, budget)
+    return {key: task[key] for key in ('id', 'parent_task_id', 'status', 'cancelled_at', 'completed_at',
+        'assigned_agent', 'current_session_id', 'executor_pid', 'orchestration_step_count')}
+
+
+def _human_link(conn: sqlite3.Connection, run: dict, visit: dict, task: dict, root: str,
+                command: dict, payload: bytes, generation: int, authority: dict,
+                fence: dict, bracket: dict, budget: _ReadBudget) -> bytes:
+    from runtime.workflows.sequential_cancel_clock import _digest, _INTERVAL_US
+    members = _engine_rows(conn, 'workflow_seq_source_memberships', budget, 'run_id=?', (run['id'],))
+    budget.reserve(16384 + 2 * len(payload))
+    anchor = bracket['upper'] or bracket['lower']
+    require(anchor['utc_us'] is not None and 'confirmed' not in bracket
+            and bracket.get('elapsed', {}).get('spent_us', 0) < _INTERVAL_US, 'shutdown_unconfirmed')
+    owner = _digest([run['org_slug'], run['id'], run['definition_id'], run['settings_id'],
+        run['assignment_snapshot_digest'], run['source_task_id'], run['source_principal'], members,
+        visit['id'], visit['assignment_id'], visit['principal'], task, root, generation, authority])
+    raw = _bytes(dict(version=1, command=_digest(command), audit=hashlib.sha256(payload).hexdigest(),
+        owner=owner, generation=generation, authority=authority, fence=fence['id'], prior=fence['event_digest'],
+        clock=_digest(bracket), uncertain=bracket['upper'] is None,
+        cutoff_utc_us=anchor['utc_us'] + _INTERVAL_US, rule='strict_precommit'))
+    require(len(raw) <= 2048, 'evidence_unavailable', 503)
+    return raw
+
+
+def validate_human_close(conn: sqlite3.Connection, run: dict, visit: dict, event: dict,
+                         body: dict, bracket: dict | None, budget: _ReadBudget) -> None:
+    """Verify both directions. Never replace historical journal bytes with today's."""
+    from runtime.workflows.sequential_history import _require
+    from runtime.workflows.sequential_refusals import HistoryRefusal
+    conflict = 'human_close_conflict'
+    try:
+        match = _receipt(conn, run, None, None, budget)
+        if bracket is None:
+            # Pre-deadline terminal history can have a v1 audit or an engine close.
+            _require('human' not in body, conflict)
+            return
+        _require(match is not None and type(body.get('human')) is dict and visit['session_id'] is None,
+                 conflict)
+        receipt, audit = match
+        link = body['human']
+        generation, authority = link.get('generation'), link.get('authority')
+        _require(type(generation) is int and generation >= 0 and type(authority) is dict
+            and authority.keys() == {'generation', 'digest'} and type(authority['generation']) is int
+            and authority['generation'] >= 0 and type(authority['digest']) is str
+            and re.fullmatch('[0-9a-f]{64}', authority['digest']) is not None, conflict)
+        command = dict(run_id=run['id'], operation_key=receipt['operation_key'], expected_cas=run['cas'] - 1)
+        payload = _bytes(dict(command=command, response=receipt))
+        _require(receipt['visit_id'] == visit['id'] and receipt['task_id'] == visit['task_id']
+            and event['id'] == _identity('event', run['id'], str(run['event_count']))
+            and event['source_visit_id'] is None and event['source_result_id'] is None
+            and event['operation_key'] == 'cancel-finished-' + str(command['expected_cas'])
+            and body['visit_id'] == visit['id'] and body['closure'] == dict(kind='never_launched', result_id=None)
+            and body.keys() == {'format', 'kind', 'run_id', 'sequence', 'operation_key', 'prior_digest',
+                                'visit_id', 'closure', 'human'}, conflict)
+        task = _no_admission(conn, visit, budget)
+        root = _root(conn, task, budget)
+        _require(_exists(conn, 'SELECT 1 FROM task_pause_controls WHERE root_task_id=? AND generation>=?',
+                         (root, generation), budget), conflict)
+        from runtime.workflows.sequential_cancel_clock import _fence, _link, _OBSERVED
+        key = _identity('event', run['id'], str(run['event_count'] - 1))
+        fence, observed = _fence(conn, run, visit, key, budget)
+        clock = _link(fence, bracket, budget)
+        if bracket['upper'] is not None:
+            _require(_exists(conn, 'SELECT 1 FROM audit_log WHERE task_id=(SELECT task_id FROM audit_log WHERE id=?) '
+                'AND action=? AND id>? AND id<?', (clock['batch'], _OBSERVED, clock['intent'], audit), budget), conflict)
+        _require(observed == bracket and fence['event_digest'] == event['prior_digest']
+            and audit > max(clock['intent'], bracket.get('elapsed', {}).get('receipt', 0))
+            and _bytes(link) == _human_link(conn, run, visit, task, root, command, payload,
+                generation, authority, fence, bracket, budget), conflict)
+    except CancelCloseError as exc:
+        raise HistoryRefusal(conflict) from exc
 
 
 def close_uncommitted(org: Any, conn: sqlite3.Connection, capture: Any, *, run_id: str,
@@ -268,12 +362,13 @@ def close_uncommitted(org: Any, conn: sqlite3.Connection, capture: Any, *, run_i
     require(len(runs) == 1, 'run_not_found', 404)
     run = runs[0]
     replay = _receipt(conn, run, key, command, budget)
-    if replay is not None:
+    if replay is not None or (run['engine_version'] == 2 and (command is None or run['state'] == 'finished')):
         validate_control_write(conn, org_slug=org.slug, deadline=budget.deadline,
             run_ids=frozenset((run_id,)), source_ids=frozenset((run['source_task_id'],)))
-        return replay, False
+    if replay is not None:
+        return replay[0], False
     require(command is not None, 'operation_not_found', 404)
-    visit, digest = _proof(conn, org.slug, run, command, budget)
+    visit, task, root, digest, generation = _proof(conn, org.slug, run, command, budget)
     validate_control_write(conn, org_slug=org.slug, deadline=budget.deadline,
         run_ids=frozenset((run_id,)), source_ids=frozenset((run['source_task_id'],)))
     pins = _engine_rows(conn, 'workflow_seq_definitions', budget, 'id=?', (run['definition_id'],))
@@ -281,7 +376,7 @@ def close_uncommitted(org: Any, conn: sqlite3.Connection, capture: Any, *, run_i
     compiled = compile_generic_definition(pins[0]['definition_bytes'], source_digest=pins[0]['source_digest'])
     from runtime.workflows.sequential_cancel_clock import _fence
     from runtime.workflows.sequential_run_read_set import cancellation_clock
-    _, bracket = _fence(conn, run, visit, run['last_event_id'], budget, recover=True)
+    fence, bracket = _fence(conn, run, visit, run['last_event_id'], budget, recover=True)
     clock = cancellation_clock(conn)
     require(bool(bracket) and 'confirmed' not in bracket and clock.human_deadline is None,
         'evidence_unavailable', 503)
@@ -291,8 +386,11 @@ def close_uncommitted(org: Any, conn: sqlite3.Connection, capture: Any, *, run_i
         visit_id=visit['id'], task_id=visit['task_id'], operation_key=key, before_cas=run['cas'],
         after_cas=run['cas'] + 1, event_id=event_id, state='finished', terminal_outcome='cancelled',
         journal_sha256=digest, native_cleanup='unresolved_unchanged').model_dump()
-    human = HumanClose(conn, capture, run_id, visit['id'], visit['task_id'], event_id,
-        _bytes(dict(command=command.model_dump(), response=receipt)))
+    payload = _bytes(dict(command=command.model_dump(), response=receipt))
+    authority = dict(generation=capture.ready.generation, digest=capture.ready.snapshot_digest)
+    link = _human_link(conn, run, visit, task, root, command.model_dump(), payload, generation,
+                       authority, fence, bracket, budget)
+    human = HumanClose(conn, capture, run_id, visit['id'], visit['task_id'], event_id, payload, link)
     actual = finish_cancel_and_wake_uncommitted(conn, org.db, org_slug=org.slug, run=run,
         compiled=compiled, authority=org.workflow_authority, capture=capture, human=human)
     # A fresh command must never turn an expired finish into a human

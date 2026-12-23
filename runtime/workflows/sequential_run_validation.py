@@ -858,6 +858,16 @@ def _generic_control_replay(conn: sqlite3.Connection, *, org_slug: str, run: dic
         deferred = event['kind'] == 'cancelled' or (
             event['kind'] == 'control' and event['id'] in cancellations)
         _require(deferred or 'cancel_clock' not in body, 'cancellation_clock_conflict')
+        _require('human' not in body or (cancel_append and 'origin' not in body
+            and 'shutdown' not in body and 'confirmation' not in body), 'human_close_conflict')
+        if cancel_append and ('origin' in body or 'shutdown' in body or 'confirmation' in body
+                              or event['id'] in cancellations):
+            from runtime.workflows.sequential_cancel_close import ACTION
+            budget.step()
+            with closing(conn.execute(
+                    "SELECT 1 FROM workflow_seq_visits v CROSS JOIN audit_log a INDEXED BY idx_audit_log_task_id "
+                    "WHERE v.run_id=? AND a.task_id=v.task_id AND a.action=? LIMIT 1", (run['id'], ACTION))) as rows:
+                _require(rows.fetchone() is None, 'human_close_conflict')
         if deferred:
             from runtime.workflows.sequential_cancel_clock import validate_clock
             active = next((v for v in seen_visits if v['id'] == current['active_visit_id']), None)
@@ -1078,6 +1088,9 @@ def _generic_control_replay(conn: sqlite3.Connection, *, org_slug: str, run: dic
                         'cancellation_clock_conflict')
                     _require(body['closure'] == generic_closed_visit(conn, run=run, visit=visit, budget=budget,
                         cancellation=True), 'control_cancel_proof')
+                    if visit['session_id'] is None and confirmation is None:
+                        from runtime.workflows.sequential_cancel_close import validate_human_close
+                        validate_human_close(conn, run, visit, event, body, bracket, budget)
                     closed_visits.add(visit['id'])
                     outcome = 'cancelled'
                 current.update(state='finished', terminal_outcome=outcome, active_visit_id=None,

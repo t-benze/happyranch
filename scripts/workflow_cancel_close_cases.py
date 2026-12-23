@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import contextmanager, redirect_stdout
+from contextlib import closing, contextmanager, redirect_stdout
 from io import StringIO
 from pathlib import Path
 import os
@@ -21,6 +21,19 @@ from runtime.workflows.sequential_cancellation_tail import drain_source_cancella
 from runtime.workflows.sequential_history import _ReadBudget, read_sequential_history
 
 PATH = '/api/v1/orgs/scratch/workflows/sequential/cancel-close-never-launched'
+
+
+@contextmanager
+def _event_damage(conn: sqlite3.Connection) -> Any:
+    triggers = [tuple(row) for row in conn.execute(
+        "SELECT name,sql FROM sqlite_schema WHERE type='trigger' AND tbl_name='workflow_seq_events'")]
+    for name, _ in triggers:
+        conn.execute('DROP TRIGGER "' + name + '"')
+    try:
+        yield
+    finally:
+        for _, sql in triggers:
+            conn.execute(sql)
 
 
 async def run_cases(fixture: Callable[..., Any], installed: Callable[..., Any],
@@ -351,6 +364,79 @@ async def run_cases(fixture: Callable[..., Any], installed: Callable[..., Any],
                 # Concurrent same-key requests serialize to the original receipt.
                 responses = await asyncio.gather(post(), post())
                 assert all(r.json() == receipt for r in responses) and inventory(f) == closed
+                # Corrupt committed evidence, including syntactically valid replacements.
+                from runtime.workflows.sequential_refusals import HistoryRefusal
+                f.conn.backup(saved)
+                def canonical(value: dict) -> bytes:
+                    return json.dumps(value, sort_keys=True, separators=(',', ':'), ensure_ascii=False).encode()
+                event = f.conn.execute('SELECT event_bytes FROM workflow_seq_events WHERE id=?',
+                    (receipt['event_id'],)).fetchone()[0]
+                from runtime.workflows import sequential_logical_audit as pages
+                def page(position: dict) -> tuple:
+                    with closing(sqlite3.connect(f.db.path)) as reader, patch.object(pages, 'PAGE_ROWS', 1):
+                        reader.execute('PRAGMA foreign_keys=ON')
+                        reader.execute('PRAGMA query_only=ON')
+                        reader.execute('BEGIN')
+                        return pages.check_page(reader, 'scratch', 'events', position)
+                if context is fixture:
+                    rowid = f.conn.execute('SELECT rowid FROM workflow_seq_runs WHERE id=?', (run['id'],)).fetchone()[0]
+                    start = dict(after=rowid-1, high=rowid, marks=[])
+                    _, admitted, count = page(start)
+                    assert count == 1 and admitted['marks'][0]['sequence'] == 1
+                    _, fenced, count = page(admitted)
+                    assert count == 1 and fenced['marks'][0]['sequence'] == 2
+                    assert page(fenced)[1:] == (pages.initial_position('events'), 1)
+                for defect in ('key', 'journal', 'missing', 'strip', 'both', 'clock', 'owner'):
+                    changed = json.loads(event)
+                    if defect in ('key', 'journal'):
+                        alt = dict(command=command, response=receipt)
+                        if defect == 'key':
+                            alt = dict(command=dict(command, operation_key='other'), response=dict(receipt, operation_key='other'))
+                        else:
+                            alt['response'] = dict(receipt, journal_sha256='a'*64)
+                        f.conn.execute('UPDATE audit_log SET payload=? WHERE action=?', (canonical(alt).decode(), ACTION))
+                    if defect in ('missing', 'both'):
+                        f.conn.execute('DELETE FROM audit_log WHERE action=?', (ACTION,))
+                    if defect in ('strip', 'both', 'clock', 'owner'):
+                        if defect in ('strip', 'both'):
+                            del changed['human']
+                        else:
+                            changed['human'][defect] = 'f'*64
+                        raw = canonical(changed)
+                        with _event_damage(f.conn):
+                            f.conn.execute('UPDATE workflow_seq_events SET event_bytes=?,event_digest=? WHERE id=?',
+                                (raw, hashlib.sha256(raw).hexdigest(), receipt['event_id']))
+                    f.conn.commit()
+                    damaged = inventory(f)
+                    if context is fixture:
+                        try:
+                            page(fenced)
+                        except pages.PageFailure as exc:
+                            assert exc.reason == 'logical_page_invalid', (defect, exc.reason)
+                        else:
+                            raise AssertionError(('checkpoint accepted changed close', defect))
+                    for key in ('other', command['operation_key']):
+                        result = await f.client.get(status_path, params={'operation_key': key}, headers=f.auth)
+                        assert result.status_code == 503 and result.json()['detail']['code'] == 'evidence_unavailable', (
+                            defect, key, result.status_code, result.text)
+                        assert inventory(f) == damaged
+                        await post(dict(command, operation_key=key), status=503, code='evidence_unavailable')
+                    try:
+                        read_sequential_history(f.conn, expected_org_slug='scratch')
+                    except HistoryRefusal as exc:
+                        assert exc.code == 'human_close_conflict', (defect, exc.code)
+                    else:
+                        raise AssertionError(('full history accepted changed close', defect))
+                    assert inventory(f) == damaged
+                    saved.backup(f.conn)
+                    if context is fixture:
+                        assert page(fenced)[1:] == (pages.initial_position('events'), 1)
+                    assert (await post()).json() == receipt and inventory(f) == closed
+                    print('PASS H1 linked close', identity, defect, flush=True)
+                link = json.loads(event)['human']
+                assert len(canonical(link)) <= 2048 and link['version'] == 1
+                assert link['command'] == hashlib.sha256(canonical(command)).hexdigest()
+                assert link['audit'] == hashlib.sha256(canonical(dict(command=command, response=receipt))).hexdigest()
                 f.conn.execute("UPDATE audit_log SET payload='{}' WHERE action=?", (ACTION,)); f.conn.commit()
                 await post(status=503, code='evidence_unavailable')
                 print('PASS cancel-close accept/replay/readback/rollback/256-unknowns/ordinary-tail', identity, flush=True)
@@ -366,6 +452,31 @@ async def run_cases(fixture: Callable[..., Any], installed: Callable[..., Any],
         response = await f.client.post(PATH, json=dict(operation_key='late-human',run_id=run['id'],expected_cas=0), headers=f.auth)
         assert response.status_code == 409 and response.json()['detail']['code'] == 'already_closed'
         assert inventory(f) == before
+
+        # A valid-looking audit cannot turn the pristine engine win into a human close.
+        from runtime.workflows.sequential_refusals import HistoryRefusal
+        cas, event_id = f.conn.execute('SELECT cas,last_event_id FROM workflow_seq_runs WHERE id=?',
+            (run['id'],)).fetchone()
+        request = dict(operation_key='other', run_id=run['id'], expected_cas=cas-1)
+        forged = dict(version=1, code='cancel_closed', committed=True, run_id=run['id'],
+            task_id=f.ids.visit_task_id, visit_id=f.ids.visit_id, state='finished', terminal_outcome='cancelled',
+            event_id=event_id, before_cas=cas-1, after_cas=cas, operation_key='other',
+            journal_sha256='a'*64, native_cleanup='unresolved_unchanged')
+        f.db.insert_audit_log_uncommitted(f.ids.visit_task_id, 'founder', ACTION,
+            dict(command=request, response=forged), canonical_payload=True)
+        f.conn.commit()
+        damaged = inventory(f)
+        status_path = '/api/v1/orgs/scratch/workflows/sequential/runs/' + run['id'] + '/cancel-close-never-launched'
+        response = await f.client.get(status_path, params={'operation_key': 'other'}, headers=f.auth)
+        assert response.status_code == 503 and response.json()['detail']['code'] == 'evidence_unavailable', response.text
+        try:
+            read_sequential_history(f.conn, expected_org_slug='scratch')
+        except HistoryRefusal as exc:
+            assert exc.code == 'human_close_conflict', exc.code
+        else:
+            raise AssertionError('full history accepted founder receipt on pristine finish')
+        assert inventory(f) == damaged
+        print('PASS H1 pristine engine finish rejects unrelated founder audit', flush=True)
 
 
 async def run_scope_cases(fixture: Callable[..., Any], start: Callable[..., Any],
@@ -391,13 +502,8 @@ async def run_scope_cases(fixture: Callable[..., Any], start: Callable[..., Any]
             command = dict(operation_key='scope-human-close', run_id=run['id'], expected_cas=current['cas'])
 
             def damage_event(run_id: str) -> None:
-                triggers = [tuple(row) for row in f.conn.execute(
-                    "SELECT name,sql FROM sqlite_schema WHERE type='trigger' AND tbl_name='workflow_seq_events'")]
-                for name, _ in triggers:
-                    f.conn.execute('DROP TRIGGER "' + name + '"')
-                f.conn.execute('UPDATE workflow_seq_events SET event_digest=? WHERE run_id=?', ('0'*64, run_id))
-                for _, sql in triggers:
-                    f.conn.execute(sql)
+                with _event_damage(f.conn):
+                    f.conn.execute('UPDATE workflow_seq_events SET event_digest=? WHERE run_id=?', ('0'*64, run_id))
                 f.conn.commit()
 
             if defect == 'unrelated':

@@ -220,14 +220,36 @@ that proof. No schema/validator relaxation is needed for the normal finish event
 
 ### Replay and racing engine activity
 
+For a clocked deferred human close, keep the `never_launched` closure and
+add a canonical `human` object of at most 2048 bytes to the finish event.
+Version 1 records SHA-256 digests of the command and canonical audit payload,
+the root journal generation, captured authority generation and digest, and a
+commitment to the org, run, pin, assignment, source membership, visit, root
+and checked native task fields. The audit binds the original journal hash,
+CAS pair and deterministic event ID. Keep the original journal hash on replay
+even after lawful journal evolution. Bind the preceding fence ID and digest,
+validated clock digest, uncertainty, UTC cutoff and strict precommit rule.
+The link attests to the writer rule. It cannot reconstruct the final sample
+or the time at which SQLite made the transaction visible.
+
+The versioned fence and intent, or the recovered legacy intent, establish
+the deadline independently of the finish event. A clocked unbound finish
+without engine confirmation requires both the human link and its one audit.
+Immediate engine, confirmed and failed finishes reject human receipts.
+Preserve pre-deadline terminal histories without clock records under their
+original rules. Complete erasure of all independent evidence can leave bytes
+indistinguishable from legacy history.
+
 Scope keys to `(org, run_id, operation_key)`. Locate the real visit task through
 retained `workflow_seq_visits.run_id` even after `active_visit_id` is cleared.
 Bound reads of this action's audits, validate their command/receipt shape and
 unique run/key mapping; duplicate or contradictory receipts refuse. Within the
 writer, look up an exact successful key FIRST: equal canonical command returns
 the original receipt, even though expected CAS is now old. Changed command under
-that key gives `operation_key_conflict`. A different key on an already terminal
-run always gives `already_closed`, with no new audit/event/receipt.
+that key gives `operation_key_conflict`. Before reporting an absent GET key or
+an already closed engine-2 run under a different POST key, validate the scoped
+history. A different POST key on a sound terminal run gives `already_closed`
+without another audit, event or receipt.
 
 `_move` uses `UPDATE … WHERE id=? AND cas=?`, requiring one row
 (`sequential_control.py:171`). If the engine wins first, re-read state/CAS and

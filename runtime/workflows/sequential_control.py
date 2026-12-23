@@ -569,6 +569,8 @@ def finish_cancellation_uncommitted(conn: sqlite3.Connection, db: object, *, org
             if human is not None:
                 _require(proof == dict(kind='never_launched', result_id=None), 'control_cancel_proof')
             payload = dict(visit_id=visit['id'], closure=proof)
+            if human is not None:
+                payload['human'] = json.loads(human.link)
             if confirmation is not None:
                 payload['confirmation'] = confirmation
         else:

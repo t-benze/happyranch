@@ -39,6 +39,11 @@ The same scope is revalidated before returning an original receipt and after
 finish/wake/canonical audit insertion. The finish writer and the close operation
 each check the staged audit against the exact command and receipt bytes.
 A missing, duplicate or altered audit aborts the transaction.
+A new deferred close also records a bounded link to that audit in the finish
+event. Readback checks the link and the cancellation clock before reporting
+a receipt or an unknown key. If they disagree, preserve the original operation
+key and report the evidence failure. The journal hash describes the journal
+at close, even if later native work changes it.
 Disconnected payload corruption is
 excluded. Authority and original budgets/deadlines remain unchanged. Source
 outer proof is separate. Unknown/producer_settled alone proves no cleanup.

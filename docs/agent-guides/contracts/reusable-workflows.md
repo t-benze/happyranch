@@ -1073,6 +1073,10 @@ ABSENCE-OR-COMPLETE certificate described below.
 Human close validates the affected source at immutable receipt replay, before
 finish and after finish/wake/canonical audit insertion. Original never-launched
 proofs and `native_cleanup=unresolved_unchanged` remain unchanged.
+For a clocked, deferred human close, the finish event links the command,
+v1 audit payload, original clock and ownership evidence. Readback checks that
+link even for an unknown key. An immediate engine finish cannot carry a
+founder close receipt. See the [replay rules](../../specs/2026-11-25-seq-never-launched-cancel-close.md#replay-and-racing-engine-activity).
 
 Existing source settlement, continuation rediscovery and native member tails
 observe failed/cancelled/superseded sources and use that same mixed writer.

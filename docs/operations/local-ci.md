@@ -6551,7 +6551,12 @@ changed command and missing positive closure retain their original refusal.
 `task_unrelated` now observes scoped direct cancel success while run views and
 the complete default still refuse. `never_launched` retains its full no-launch/journal,
 human authority, CAS, concurrency, audit and transaction-fault table. Its
-post-write fault observer now targets the scoped validator at the same boundary.
+post-write fault observer targets the scoped validator at the same boundary.
+The private Draft and Coding cases also change the committed key, journal
+digest, audit and finish link, including deletion of both link and audit.
+They check full replay and GET/POST under both keys. Coding resumes one-event
+audit pages from separate read-only snapshots and rejects a founder receipt
+attached to an immediate engine finish.
 S4a capacity cursor fixtures retain their explicit missing-prefix isolation
 against that validator; they still prove storage capacity only, never a full
 4094-event history. Keepers include cancel_never_held, cancel_resumed_running,
