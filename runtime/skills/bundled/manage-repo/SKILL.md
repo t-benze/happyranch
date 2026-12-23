@@ -68,9 +68,12 @@ worktrees, missing/unreadable/cyclic Git metadata in an existing clone, and
 failed/timed-out Git checks also refuse; no force override exists. Submodule
 edits count as dirty even when local/global Git configuration hides them.
 
-A failed clone/pull on add/update returns HTTP 502 after saving the frontmatter
-entry and refreshing workspace metadata. Repeating **add** returns 409 because
-the entry is already saved. After a 502 from a failed clone, recover as follows:
+When clone/pull returns a failure on add/update, HTTP 502 follows the save
+and metadata refresh. An exception during cloning can leave the saved entry
+without refreshed metadata. Inspect the saved URL and clone first. Repeating
+**add** for a saved key returns 409. If the URL is correct, restore access and
+ask the operator to run `init-agent` and check each key. For a wrong URL after
+a 502 from a failed clone, use these steps:
 
 1. Inspect the saved entry and `repos/<name>/`. Check that the leftover folder
    has no `.git` and contains nothing you need (normally it is empty).
@@ -96,8 +99,10 @@ budget. One database stall of up to five seconds (the in-process lock or SQLite
 writer lock), together with the worst legal kill time, leaves time for original end/closure records and launch with incomplete
 repositories false/stale. A ten-second-or-longer command-end stall or an unproven
 end still refuses; intermediate or repeated stalls close only with complete proof.
-If the prompt warns a repo is stale, fetch and read `origin/<branch>`
-explicitly; never reset the primary checkout.
+Refresh results and workspace readiness do not verify source. For requested
+source, follow **make-worktree** when available and use the verified full
+commit ID even after a successful pull. Never read from a shared tracking
+ref or switch or reset the primary. Stop and report missing prerequisites.
 
 ## Error handling
 

@@ -3395,6 +3395,10 @@ scripts/build_web.sh --production # production UI flag profile
 happyranch web [--no-open]
 ```
 
+`happyranch web` also reports known host cleanup discovery blocks on stderr
+with or without `--no-open`. Health shows the last known reason and appropriate
+checks. PID status alone does not indicate admission readiness.
+
 `scripts/build_web.sh` defaults to `npm run build:local`: development UI flag
 defaults, then optional gitignored `web/config/features.local.json`, then the
 existing explicit `VITE_ENABLE_KB_COMPOSE` compatibility input. It writes
@@ -3407,6 +3411,15 @@ development defaults plus the KB input, ignoring the local file. The flags chang
 UI visibility only: daemon settings, scheduler, API and CLI behavior do not depend
 on them. See
 `web/ARCHITECTURE.md` § Build-time UI flags.
+
+After uv preflight, the launcher requests mode `0700` for a new daemon home
+before opening `daemon.log`. Direct Python startup, offline maintenance,
+registry writes, token creation and default runtime provisioning use the same
+leaf creation mode. The selected path still comes from a nonempty
+`HAPPYRANCH_DAEMON_HOME` or defaults to `~/.happyranch`. Missing ancestors
+and runtime directories retain their ordinary creation defaults. Existing
+directories, including a concurrent creator's directory, keep their mode and
+owner. A group- or world-writable home blocks cleanup discovery across all orgs.
 
 `scripts/daemon.sh start` preserves the previous PID for transition proof and
 launches the daemon. Lock-owning Python startup removes the stale port; the launcher
@@ -4688,6 +4701,22 @@ attestation keeps its already-quiescent fallback predicate. See the
 [host recovery protocol](../specs/2026-08-24-host-resource-concurrency.md) for bounds and crash semantics.
 
 ### Cleanup status in Health (#1944 C12)
+
+If discovery cannot verify the inventory, new tasks and replies across all
+orgs stay queued even when the daemon can serve Health. Check the local WARNING
+for the selected directory and verified mode when available. Warnings use the
+daemon's secret masking and appear once on entry or a material change, including
+a changed mode. The optional `discovery_reason` is the last substantiated
+problem during rechecks, including busy or stopped observations.
+
+For `home_mode`, first confirm the selected daemon home and service ownership,
+then remove group and other write on that directory alone. Existing 0755 homes
+are supported. For `spool_mode`, verify the owned cleanup directory requires
+0700. Ask an administrator to resolve a different owner or unsafe path. Check
+storage and access if verification fails. Preserve unknown, invalid, foreign
+and pending records for investigation. Avoid recursive permission changes.
+Running recovery rechecks automatically. No restart is required for a mode
+correction and unrelated holds may remain.
 
 The existing metrics/public-health `host_sessions.residue.cleanup_recovery`
 projection reports the real recovery task, full outstanding/cause counts, fixed

@@ -35,6 +35,7 @@ async def finish_thread_archive(
     audit_committed: bool = False,
 ) -> str:
     """Publish the existing transcript/path/audit/SSE after native COMMIT."""
+    from runtime.daemon.task_discussion_reads import message_cards
     from runtime.infrastructure.audit_logger import AuditLogger
 
     msgs = org.db.list_thread_messages(thread.id, limit=10000)
@@ -42,7 +43,9 @@ async def finish_thread_archive(
         thread_id=thread.id, subject=thread.subject, started_at=thread.started_at,
         archived_at=archived_at, participants=participants,
         turns_used=thread.turns_used, forwarded_from_id=thread.forwarded_from_id,
-        summary=summary, rendered_transcript='', messages=msgs, guest_labels={
+        summary=summary, rendered_transcript='', messages=msgs,
+        discussion_cards=message_cards(org.db, thread.id, msgs),
+        guest_labels={
             guest["id"]: guest["label"] for guest in org.db.list_thread_guests(thread.id)
         },
     )

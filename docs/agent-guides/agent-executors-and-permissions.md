@@ -881,11 +881,24 @@ content is archived in a worktree-local ``primary-recovery.tar.gz``. Recovery
 files stay inside the task worktree (never ``/tmp``) and are removed after
 successful inspection and restore; all path-bearing commands are shell-quoted via
 ``shlex.quote()``. It never suggests destructive commands. The delivered
-skill computes the workspace root as 5 parents above the task worktree
-(``$WORKTREE_ROOT/../../../../..``) and locates the guard under
+skill starts in the assigned workspace and locates the guard under
 ``.claude/skills/`` then ``.agents/skills/``, failing loudly if neither
 exists. It is a narrow, non-permission tool with no DB, API, schema, audit,
 auth, notification, or sandbox footprint.
+
+All four adapters include **Available Repositories** even without repo
+skills. Ordinary work needs no source action. Launch refresh is best effort.
+Neither readiness nor a successful pull verifies a revision. A physical
+`.git` directory or gitfile can enable repo skills even in an unrelated
+clone. Only `AgentDef.repos` supplies the authorized key and URL.
+
+For requested source follow [make-worktree](../../runtime/skills/bundled/make-worktree/SKILL.md#setup)
+when available. Verify the literal and effective origin and the requested
+full ref or exact pin. Use verified full commit IDs for file-only reads
+(no checkout), checkout and diff endpoints. Edits require a guarded worktree.
+Stop dependent work and report missing prerequisites. Each owner checks actual bytes, HEAD
+and current claims again at handoff. Review and QA set up attached before
+detaching at the selected PR head. The guard alone cannot prove freshness.
 
 Setup requires a nonempty owning `--task-id`, equal to the canonical worktree
 folder basename, with branch exactly `task/<task_id>`. Missing IDs, mismatches,

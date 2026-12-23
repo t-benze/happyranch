@@ -751,10 +751,12 @@ newlines/marker, excluding separator and note; reserve the quoted marker and kee
 the longest valid source prefix. Genuine task/dream/callback proof and authentic
 delivery debt/outage require actual evidence, never inference from static/mock checks.
 
-A Founder question may include a frozen task discussion card. Use it as
+A Founder MESSAGE may carry a frozen task discussion card without any
+authored text. New cards identify the selected step and root by ID, status
+and link. Older cards may include headings and summaries. Use the card as
 historical context for the selected step and root. To fit the prompt limit,
 the runner may show only task references or omit the card. The complete
-card stays on the thread message. Only the question routes
+card stays on the thread message. Only authored message text routes
 mentions. The card grants no task or thread authority. Do not restart work
 or post a duplicate outcome. A later `task_discussion_result` SYSTEM row
 reports the root status and ID without requesting a reply.

@@ -147,6 +147,27 @@ See the [Linux release handbook](../../../operations/linux-release-handbook.md#l
 
 The CLI does not take a runtime path — every command operates on whichever container is currently active. Use `happyranch use` to switch.
 
+### Checking repository setup
+
+`init-agent` tries configured repositories in order. A failed clone or
+fast-forward pull can print `repo_failed`, followed by `repo_ready` for another
+repository. If workspace setup succeeds, the CLI still prints `Done.` and
+exits 0. A setup exception or invalid readiness marker stops the stream with
+`error` and the CLI exits 1.
+
+The CLI prints phases without repository keys. In the original
+`POST /api/v1/orgs/{slug}/agents/init` event stream, match each `repo_ready`
+or `repo_failed` to its `agent` and `repo`. If you only have CLI output, check
+each key in `org/agents/<name>.md` against the agent's `repos/<key>/` directory.
+Check for a missing clone, local changes, the current branch and its upstream.
+Preserve local work if the histories have diverged.
+
+Before using source, independently match the authorized path and URL to the
+literal and effective fetch and push origins. Verify the requested full commit
+ID and read that commit. For a current branch, match the advertised full ref
+and recheck it at use and handoff. Even a successful pull can follow a different
+upstream.
+
 ## Founder primitives
 
 | Command | Description |
@@ -299,8 +320,15 @@ participants list, and a chronological message log.
 scripts/build_web.sh               # local UI flag profile; builds web/dist/
 scripts/build_web.sh --production  # production UI flag profile; builds web/dist/
 happyranch web                     # opens http://127.0.0.1:<port>/ in your browser
-happyranch web --no-open           # print the URL only
+happyranch web --no-open           # print the URL and SSH hint without opening a browser
 ```
+
+Both forms can warn on stderr when cleanup checks block new tasks and
+replies across organizations. Opening the UI still works. Check Health for
+the last reported problem. If group or other users can write to the daemon
+home, verify the selected directory and owner before removing those write
+permissions on that directory alone. Preserve cleanup records for review.
+`scripts/daemon.sh status` checks process liveness only.
 
 The localhost SPA renders the full threads inbox (compose / reply / invite /
 archive / extend / resume / SSE-driven live updates) and is the
@@ -496,14 +524,24 @@ happyranch manage-repo --org <slug> remove --agent <name> --repo-name docs
 happyranch manage-repo --org <slug> update --agent <name> --repo-name docs --url https://github.com/user/docs-v2.git
 ```
 
+An add can save the repository entry before Git fails. HTTP 502 reports
+that the entry was saved and workspace metadata refreshed. An exception
+can leave the saved entry without that refresh. Inspect both the definition
+and the clone before taking action. If the URL is correct and access was
+temporarily unavailable, restore access and use the [setup checks](#checking-repository-setup)
+with `init-agent`. Repeating a saved add returns 409.
+
 ## Enrolling new agents
 
 A team manager with an active task session can enroll own-team workers with
 `happyranch manage-agent --org <slug> --from-file /absolute/payload.json`.
 Successful enrollment creates an active agent immediately and provisions its
 workspace and repositories. No founder approval step remains.
-`agent_setup_incomplete` reports `agent_created: true`; repair with
-`happyranch init-agent --org <slug> <name>` rather than enrolling again.
+If you see `agent_setup_incomplete` with `agent_created: true`, check the active
+roster, team membership and saved repository entries. Keep the existing agent.
+After resolving the cause, run `happyranch init-agent --org <slug> <name>`
+and [check each repository](#checking-repository-setup), even after `Done.`.
+Do not enroll the agent again.
 Legacy pending records use the [offline promotion procedure](../../../operations/legacy-agent-promotion.md).
 
 Agent names must be lowercase with underscores only (e.g., `content_writer`, `seo_agent`).
@@ -541,6 +579,11 @@ scripts/daemon.sh start    # start in background (binds to localhost:8765)
 scripts/daemon.sh status   # check if running
 scripts/daemon.sh stop --force     # graceful shutdown (default daemon needs --force)
 ```
+
+On first start, HappyRanch requests owner-only permissions (`0700`) for a new
+daemon home (`~/.happyranch` by default). It leaves existing permissions alone.
+A group- or world-writable home prevents new tasks and thread replies from
+starting across all organizations.
 
 The daemon binds to port **8765** by default. Override with `HAPPYRANCH_DAEMON_PORT=<n>` before starting if that port is taken.
 `scripts/daemon.sh start` waits up to 120 seconds for the daemon's public

@@ -61,7 +61,7 @@ def _unfinished(ns: dict[str, Any]) -> None:
     from scripts.workflow_run_baseline import _batch, _measure, _operations, _source
     records = []
     for operation in _OPERATIONS:
-        for width in ((1, 2, 3) if ns['pr2_classic'] else (1, 2, 3, 8)):
+        for width in (1, 2, 3, 8):
             with ns['s5fixture'](admitted=False, recoveries=2) as f:
                 _anchor(f)
                 target = f.source.id
@@ -90,12 +90,12 @@ def _unfinished(ns: dict[str, Any]) -> None:
         for operation in _OPERATIONS:
             group = [row for row in records if row['operation'] == operation]
             h = [row['headroom']['consumed'] for row in group]
-            assert h == [0, 0, 0] or h[0] < h[1] < h[2], (operation, h)
+            assert not any(h) or h[0] < h[1] < h[2] < h[3], (operation, h)
     else:
         # D33 cap removal: TOTAL cost, including every nested meter/reserve.
         _flat(records)
         assert all(row['headroom']['org_acquisitions'] == 0 for row in records), 'D33 cap removal: eligible org H acquired'
-    print('PASS acceptance1 D33 cap removal; total eligible cost flat, compatibility H grows', flush=True)
+    print('PASS acceptance1 D33 cap removal; total eligible cost flat, classic scalar scan grows', flush=True)
 
 
 def _ordinary(ns: dict[str, Any]) -> None:

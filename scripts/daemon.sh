@@ -113,7 +113,9 @@ cmd_start() {
 
     _preflight_uv || exit 1
     cd "$SCRIPT_DIR"
-    mkdir -p "$HAPPYRANCH_HOME"
+    # Redirection opens daemon.log before Python startup can create the home.
+    HAPPYRANCH_DAEMON_HOME="$HAPPYRANCH_HOME" uv run python -c \
+        'from runtime.daemon.paths import ensure_daemon_home; ensure_daemon_home()'
     if [[ -f "$PID_FILE" ]]; then
         pid=$(cat "$PID_FILE")
         if kill -0 "$pid" 2>/dev/null; then

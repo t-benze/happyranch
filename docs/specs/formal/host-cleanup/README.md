@@ -1,5 +1,52 @@
 # Host cleanup recovery: bounded Model F
 
+## Cleanup discovery and deferred task publication (#1981)
+
+In the native scenario, `Discover` delivers the three records of a
+verified inventory. `Discovery.tla` expands the proof required for that
+abstraction. As in `BoundedLookup`, it freezes the native scenario and
+checks a separate state space. Two pages cover two immutable attempts of
+one task. Each page installs the corresponding outstanding cause before
+comparison. A retry can see a previously retired slot empty. A page yield
+allows continuation, while a failed partial scan restarts from the beginning.
+Even the last page can lose owner or mode trust, change identity, signature
+or publication epoch, or end with invalid evidence.
+
+`DiscoveryMatches` checks the captured generation. On later passes starting
+without a token, the last raise must also be unchanged. `Interfere` permits
+one newer generation, including a raise and clear between absent samples.
+The failed-pass generation saturates separately, outside this interference
+window. A warning records failure and survives stale comparison. No guard
+reads it. `PublishTask` requires coverage of both attempts and closure.
+Retirement removes only the published, checked attempt's cause. An independent
+hold and capacity still gate both queued grants.
+
+`EventualEligibleAdmission` assumes eventual stable readable inventory,
+available capacity, satisfied closure and native obligations, and release
+of the independent hold. Scan steps and grants have weak fairness. Publication
+and exact retirement have strong fairness because they can become eligible
+only on recurring completed turns. Nothing forces external readiness. The
+model abstracts storage writes, fresh native observations on immutable rows
+and the exact task outcome. The executable cases own row replacement, timing,
+budgets, diagnostic content and actual persistence. The model does not change
+the scoped admission policy.
+
+Run the pinned command below for each row with a fresh absolute state
+directory and `-config <file> Discovery`. Retain the original `HostCleanup`
+matrix below as separate controls. These checks supply review evidence only.
+
+| Config | Expected exit and witness |
+| --- | --- |
+| `discovery.cfg` | 0, safety and conditional progress |
+| `discovery-partial.cfg` | 12, `StableVerifiedClear` after the first page |
+| `discovery-owner.cfg` | 12, `StableVerifiedClear` after owner trust fails at exit |
+| `discovery-mode.cfg` | 12, `StableVerifiedClear` after mode trust fails at exit |
+| `discovery-stale.cfg` | 12, `NewerDiscoveryPreserved` on clearing a newer token |
+| `discovery-aba.cfg` | 12, `NewerDiscoveryPreserved` on accepting interrupted absence |
+| `discovery-suffix.cfg` | 12, `TaskPublicationCovered` before the sibling is seen |
+| `discovery-stale-publish.cfg` | 12, `TaskPublicationCovered` despite a rejected comparison |
+| `discovery-need-token.cfg` | 13, `EventualEligibleAdmission` when a deferred publication or retirement cannot proceed after clearance |
+
 ## Pre-claim reply cancellation (#2210)
 
 `ReplyWaiter.tla` follows one fenced pair-lock cancellation through restart.

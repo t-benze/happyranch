@@ -49,6 +49,7 @@ import { classifyAgentError, renderAgentError, type AgentErrorView, type Transla
 
 interface AgentDetailPaneProps {
   agentName: string;
+  teamUrl: (team: string) => string;
   onClose: () => void;
   /** Called when the user clicks Start Thread for this agent. */
   onStartThread?: () => void;
@@ -111,7 +112,7 @@ function useAccountabilityMetrics(agentName: string) {
   return { tasksQuery, done, total };
 }
 
-export function AgentDetailPane({ agentName, onClose, onStartThread, onRetired }: AgentDetailPaneProps): JSX.Element {
+export function AgentDetailPane({ agentName, teamUrl, onClose, onStartThread, onRetired }: AgentDetailPaneProps): JSX.Element {
   const { slug } = useParams<{ slug: string }>();
   const { t, locale, render } = useTranslation();
   const agentsQuery = useAgentsList();
@@ -476,8 +477,12 @@ export function AgentDetailPane({ agentName, onClose, onStartThread, onRetired }
             <span className="bg-surface-sunken border-border-default rounded-full border px-2 py-px text-xs font-medium">
               {agent?.role ?? '…'}
             </span>
-            <span className="tabular-nums">
-              {agent?.team ?? '—'}
+            <span className="min-w-0 tabular-nums wrap-anywhere">
+              {agent?.team ? (
+                <Link className="text-accent-text focus-visible:ring-ring inline-flex min-h-8 max-w-full items-center rounded-sm underline underline-offset-2 focus-visible:ring-2 focus-visible:outline-none" to={teamUrl(agent.team)}>
+                  {agent.team}
+                </Link>
+              ) : '—'}
               {teamsQuery.data?.teams.some((entry) => entry.name === agent?.team && entry.manager_kind === 'human')
                 ? ` · ${t('agents.team.founderManaged')}` : ''}
             </span>

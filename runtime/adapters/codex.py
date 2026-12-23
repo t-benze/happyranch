@@ -16,6 +16,16 @@ class CodexAdapter:
     Every element and order is pinned to the Phase-0 cmd-baseline contract.
     """
 
+    def child_stdio_argv(self, *, cli_path: str, sandbox_mode: str) -> tuple[str, ...]:
+        """Direct app-server only. Model and effort belong to the later RPCs."""
+        if sandbox_mode not in ("workspace-write", "read-only", "danger-full-access"):
+            raise ValueError("unsupported child sandbox mode")
+        return (
+            cli_path, "-c", f'sandbox_mode="{sandbox_mode}"',
+            "-c", "sandbox_workspace_write.network_access=true",
+            "app-server", "--stdio",
+        )
+
     def build_argv(
         self,
         cli_path: str,

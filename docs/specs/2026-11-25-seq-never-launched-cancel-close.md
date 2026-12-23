@@ -185,10 +185,13 @@ human command/response receipt shape (`runtime/daemon/routes/tasks.py:352`).
 Use a real task ID; add no scope prefix and change no column meaning. Do not
 route this through generic Database workflow logic or machine-global audit.
 
-Cancellation reservations are **computed**, not rows to delete:
-`sequential_history.py:873–902` reserves 16 MiB plus identity overhead only for
-unfinished running/held v2 runs. The terminal transition makes the next coherent
-read stop reserving for this run. No counter repair or cap change is needed.
+Cancellation reservations are computed from unfinished Running and Held v2
+runs. Close authenticates history without a future reserve. On the next
+reserve-enabled read, the finished run drops out. Classic reserves the largest
+remaining individual delta, so finishing a smaller member or one of two tied
+leaders leaves the reserve unchanged. Pending fallback keeps the sum and
+eligible pending writers check each addressed run separately. No counter
+repair or cap change is needed.
 
 Never call `reconcile-preparation`, `settle_live`, `restore_pause_preparations`,
 native cleanup or journal writers here. Do not delete/rewrite/settle any unknown,

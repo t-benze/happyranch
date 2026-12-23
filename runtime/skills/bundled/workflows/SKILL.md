@@ -101,9 +101,9 @@ happyranch workflows sequential start-compose --org ORG --session-id SID --from-
 ```
 
 The file accepts **1–8** members with distinct stable operation keys. This is a
-batch-size bound. Eligible orgs have no run-count admission limit. Compatibility
-orgs (old layout, any engine-1 or retained/unsupported operational family) retain
-summed cancellation reservations and their cap. The atomic 1–8 batch syntax and
+batch-size bound. Classic and eligible pending layouts have no run-count admission limit.
+Each cancellation must fit independently. Pending compatibility mode (engine-1
+or retained/unsupported work) still sums reservations. The atomic 1–8 batch syntax and
 unchanged per-run, payload and native-journal bounds still apply; a genuine bound
 refuses the whole batch. Do not split a refused batch to evade a bound.
 
@@ -311,8 +311,9 @@ the exact head used as the starting point. A new task creates its own canonical
 folder and `task/<own_task_id>` branch from that head, with its own guard ID;
 never check out the predecessor branch or name the folder after it. Follow the
 [make-worktree continuation recipe](../make-worktree/SKILL.md#ownership-on-retries-and-continuations):
-fast-forward push `task/<own_task_id>:task/<predecessor_task_id>` to the existing
-PR and read back its full head SHA against the new commit. Same-task resumptions
+fast-forward push the verified full local commit to
+`refs/heads/task/<predecessor_task_id>` and recheck the full PR identity,
+base and head against live observations. Same-task resumptions
 verify the retained guard baseline. If references cannot be verified or
 ownership prevents continuation, return BLOCK with the conflict; do not silently
 restart from main.
@@ -482,8 +483,7 @@ run's fence uses the per-run core on the exact pending layout only after indexed
 checks exclude engine-1 and retained/unsupported work. It replays that run in
 full, validates its original batch and every command's definition/settings/receipt pins, and point-checks
 its own inbox pending facts. Other runs' events are outside this write's scope.
-Eligible admission has no run-count limit; compatibility keeps its cap. Native
-journal and per-run/payload bounds stay. Retained/engine-1/old-layout families
+Native journal and per-run/payload bounds stay. Retained/engine-1/old-layout families
 select their unchanged compatibility path before mutation; refusal never causes
 fallback. Member-only capture uses the same lookup for exactly its own carrier
 and visits; source, siblings and ordinary descendants stay outside its set.
@@ -501,8 +501,9 @@ replay validate that entire page and exact consumed set across runs. These
 source-session writes have no cancellation reservation; original source-outer
 publication validates only its current-result batch. Eligible run writers each
 read OWN and apply the unchanged cancellation reserve on that run’s fresh meter,
-never summed with another run. Compatibility keeps summed headroom and its cap;
-all budgets stay.
+never summed with another run. Classic writes still validate the affected source
+and all unfinished identities. The largest individual cancellation must fit the
+remaining budget. Pending compatibility mode still sums reservations.
 Fresh initialization creates the pending layout. Existing classic orgs stay
 on the classic layout. There is currently no supported upgrade path to pending.
 Eligible SQL-meter scopes now share native journal data by root and exact stored

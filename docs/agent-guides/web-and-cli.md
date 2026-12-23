@@ -3684,7 +3684,11 @@ The shipped frontend surface is `web/src/features/settings/SettingsPage.tsx` (le
 
 ### Agents page
 
-The Agents page (`web/src/features/agents/`) shows the active agent roster. Enrollment approval controls are retired. The mounted detail pane serves desktop and mobile; the retained drawer component shares the prompt editor without a new mount. Agent details include:
+The Agents page (`web/src/features/agents/`) opens on Active. Teams (THR-446) lists registered teams in server order, including empty teams and only an existing human-managed Default. Expand a team to see its workers and their descriptions. Managers remain visible and never count as workers. The human Founder is plain text. Profile links use permanent IDs verified against the active roster. While the team list or roster refreshes, cached team names can still expand, but member links and counts wait for both reads to settle. A failed team read offers Retry. Missing or inconsistent roster data leaves affected counts or links unavailable, with read-only recovery. Browsing never provisions a team.
+
+The org Agents inbox uses `?view=teams&team=<encoded name>` for one expanded team. An active profile links back to its team. The page brings the selected team into view once on entry. Late names leave the reader’s scroll position and keyboard focus in place. Browser Back from a team member restores the originating entry’s expansion and page-column scroll position, including on repeated Forward and Back or when names arrive late. Switching orgs clears the saved positions. First-agent selection runs only on Active. Terminated retains `?view=terminated&source=<permanent ID>`.
+
+Enrollment approval controls are retired. The mounted detail pane serves desktop and mobile; the retained drawer component shares the prompt editor without a new mount. Agent details include:
 
 - **Repositories** — `repos` map from org/agents/<name>.md frontmatter (THR-095), shown as badge chips in the detail header.
 - **System prompt** — collapsible, with Edit / Save / Cancel. The founder-only `PUT /agents/{agent_name}/system-prompt` accepts exactly `system_prompt` and the matching lowercase 64-hex `expected_revision` from `GET /agents`. Description remains read-only.
@@ -3857,6 +3861,14 @@ scripts/daemon.sh status
 scripts/daemon.sh stop --force     # graceful shutdown (default daemon needs --force)
 happyranch web [--no-open]
 ```
+
+Both `happyranch web` forms use the same five-second health GET. A known
+discovery problem on a wired, blocked host adds a fixed warning to stderr.
+It describes the last known problem, the impact on tasks and replies across
+organizations and a targeted check. The URL, browser or SSH hints and normal
+exit behavior still apply. An older or malformed success body adds no advice.
+Shell status checks PID liveness and shows the port when available. It cannot
+establish whether sessions can start.
 
 Daemon startup acquires `daemon.lock` before state/sweeps and reports duplicate
 lock refusal in `daemon.log`. Never unlink the lock. Stop reports success only
@@ -4742,8 +4754,10 @@ expired Git probes return 409 with paths/reasons, leaving config and clone intac
 An existing clone with missing, unreadable or cyclic Git metadata also refuses;
 an absent clone directory can proceed. Submodule edits count as dirty despite
 local/global ignore settings.
-Add/update clone or pull failure returns 502 after saving frontmatter and
-refreshing metadata; the CLI exits 1 and displays that saved-state warning.
+When add/update clone or pull returns `False`, the route returns 502 after
+saving frontmatter and refreshing metadata. The CLI displays the saved-state
+warning and exits 1. An exception escaping the clone step can leave the
+saved entry without a metadata refresh or that warning.
 Inspect `org/agents/<agent-id>.md` and `repos/<name>/.git` after a failed or
 ambiguous result. Re-add returns 409 because the entry is already saved; there
 is no automatic mutation retry. After a 502 from a failed clone:
@@ -6044,7 +6058,10 @@ Task detail, list and roots expose `discussion` with `root_id` and `kind`
 and `archived`. Manual links carry current `delivery` and any withholding
 `reason`. The native dispatch and origin fields keep their existing meanings.
 Thread tasks include [manual metadata](features-and-invariants.md#founder-task-discussions-thr-441).
-Thread detail and paged messages expose `discussion_card` on the exact question.
+Thread detail and paged messages expose `discussion_card` on the exact Founder MESSAGE.
+Plain `threads show` and archive Markdown include the frozen selected and root
+IDs, statuses and links at that sequence, even without authored text. A shared
+ID appears once as the root. Neither reader copies card headings or summaries.
 Page through its receipt sequence when needed. Delayed SYSTEM messages keep
 `system_payload.kind_tag=task_discussion_result`, `root_id` and `status` with
 a separate message-level `root_href`.
@@ -6053,8 +6070,10 @@ Use the existing Founder bearer without agent, invocation or session bindings.
 All three calls use `/api/v1/orgs/{slug}/tasks/{task_id}/discussion` and
 no-store responses.
 
-1. POST `/preview` with exact `question` and either `new {subject, agent_ids}`
-   (permanent IDs) or `existing {thread_id}`. Review eligibility, audience,
+1. POST `/preview` with a string `question` and either `new {subject, agent_ids}`
+   (permanent IDs) or `existing {thread_id}`. An empty or whitespace-only
+   string means no authored body. All other text is preserved exactly.
+   This exception applies only to task discussions. Check eligibility, audience,
    absent owner, selected and root cards, permanent whole-tree warning,
    later internal history access and inline or delayed outcome. Only an
    eligible preview returns a digest and Unix-second expiry five minutes out.
@@ -6063,9 +6082,9 @@ no-store responses.
    one agent needs an active definition and workspace. Any unresolved ID or
    an entirely inactive roster returns `agent_unavailable`. New threads require
    every chosen agent to be eligible. A classification change invalidates
-   confirmation. Only eligible agents receive the question. Delayed delivery
+   confirmation. Only eligible agents receive the arrival. Delayed delivery
    skips the confirmed inactive IDs and withholds on a later retirement.
-   A former name anywhere in the question takes precedence over unknown
+   A former name anywhere in the message takes precedence over unknown
    mentions on preview and confirmation. HTTP 409 `former_name` provides
    `current_name` and `canonical_id`. Edit the draft and preview again.
    Other changes to confirmation facts can return HTTP 409 `preview_changed`.
@@ -6077,7 +6096,7 @@ no-store responses.
    An identical retry returns the original receipt even after expiry.
    Changed commands cannot reuse a key.
 3. After an uncertain response GET `/receipts/{key}`. A committed receipt
-   gives the thread, selected and root IDs, question message ID, sequence
+   gives the thread, selected and root IDs, Founder message ID, sequence
    and original delivery decision. While the operation may still commit,
    `uncertain` means retain the draft and check again. Only a serialized
    read at or after expiry can return `absent`. A backward clock adjustment
@@ -6114,39 +6133,43 @@ defines the disclosure and delivery rules.
   thread searches the loaded open thread pages by subject or ID. A failed
   first page or **Load more** shows a localized error with **Retry** (the
   list owner's `retry()`), keeps loaded rows, search, selection and the
-  question, and disables Load more until the retry succeeds. Preview is
-  automatic, debounced and effect-free; every edit (including the subject)
-  needs a fresh preview. It shows readers (current guest seats use the thread
-  rail's translated seat states, unknown codes verbatim; ended seats are listed
-  separately and are not counted as readers), absent assignee, the selected step
-  (a link to the server `href`, opened in a new tab so the draft stays), the
-  top-level task, the permanent whole-tree warning, the later-reader note and
-  either the exact reviewed summary (or **Summary not available**) or the
-  delayed-result rule. Send is enabled only for the current eligible preview.
-  An expiring preview is refreshed automatically at most three times per
-  unchanged draft; a preview that already looks expired on arrival (device
-  clock ahead of the server) is not auto-refreshed and shows **Refresh
-  preview** while Send stays available. A preview that expires after the
-  three automatic refreshes disables Send until **Refresh preview** returns a
-  newer eligible preview. The server still enforces expiry. The buttons read **Create
-  thread and send** and **Link and send**. Cancel sends nothing.
+  message, and disables Load more until the retry succeeds.
+- **Optional Message / 消息.** The selected step opens in a new tab. The
+  composer identifies the permanent whole-tree link and later history access.
+  Readers, inactive participants, guest seats, absent assignee and conditional
+  delivery appear beside the destination controls. Ended seats are separate.
+  No preview panel or second confirmation appears. Only the current eligible
+  automatic, debounced, read-only check enables **Create thread and send** or
+  **Link and send**. Returning to old input requires a fresh check. Cancel
+  commits nothing. Web blocks older responses with a non-ID selected or root
+  heading, inline summary or fallback label before sending.
+  Checks renew automatically up to three times per unchanged draft. After
+  that, expiry disables submission until **Check again** succeeds. A result
+  already expired by the device clock offers that action without looping
+  and keeps submission available. The server enforces expiry.
 - **Recovery.** Before sending, the exact command is stored in `localStorage`
   under its stable target identity (`browser` or desktop `kind:id`), org,
   selected step and request key, so tabs never overwrite each other and
-  another Host never sees or resolves it. A definitive refusal (a 4xx other
+  another Host never sees or resolves it. Pending and undelivered forms retain
+  only the active destination’s inputs. Switching to an existing thread leaves
+  the stored subject and agents empty. A new thread stores a null thread ID.
+  Recovery and refused drafts use the server’s whitespace rules, including
+  U+0085 and U+001C–U+001F. Blank messages have no text block or Copy action.
+  The command keeps the exact input for proof and receipt matching.
+  A definitive refusal (a 4xx other
   than 408 or 499, or a coded 503) clears only that record, keeps the text and
   shows the reason. `preview_changed` and `already_linked` require a fresh
-  preview. The refused, unsent text is also kept **per tab**
+  preview. A blank refusal leaves any other saved text intact.
+  Refused nonblank text is kept **per tab**
   (`refusedDraft.ts`): synchronously after the commit response, at most one
   draft per target, org and selected step is written to `sessionStorage`
   (never `localStorage`, no locks, listeners or cross-tab coordination; a
   duplicated tab gets its own copy). It holds only the active destination's
-  reviewed fields (new thread: subject, agents and question; existing thread:
-  thread ID and question), never the preview digest, request key or command.
+  draft fields (subject and agents or thread ID, plus the message), never the preview digest, request key or command.
   `org_secret_content_refused` and `reserved_content`, from the commit or a
   preview, keep nothing and remove the tab's copy for that step, as do a
   successful send and **Discard**. Matching is by submitted destination and
-  question: the tab's copy is resolved through the same path that builds the
+  message: the tab's copy is resolved through the same path that builds the
   preview and commit body (recipients resolved to agent IDs with the current
   agent list, so `qa_engineer` and `qa_engineer, ` match) and compared with
   the body actually sent. When **Send** starts a commit whose submitted body
@@ -6156,7 +6179,7 @@ defines the disclosure and delivery rules.
   delivered copy is left after a receipt proves delivery. The existing
   pending-command write still precedes the commit request; only this new
   tab-storage work follows commit initiation, with no await or storage step
-  added before it. A copy with a different destination or question, or one
+  added before it. A copy with a different destination or message, or one
   that cannot be resolved (unknown recipient, blank field), stays stored. A
   renewed definitive refusal writes the text again. Reopening
   **Discuss task** for the step in the same tab (for example after a reload)
@@ -6174,7 +6197,7 @@ defines the disclosure and delivery rules.
   refusal, refreshes the task and thread views through the provider's
   `settled` invalidation (once per winner per tab) and hides **Discuss task**
   in the header and Tasks-list cell for the selected step and root it names.
-  It never navigates, resends or reports the losing question as delivered.
+  It never navigates, resends or reports the losing message as delivered.
   A former name refreshes identities and names the current name and
   permanent ID; a code-only `invalid_body_mention` uses the localized
   fallback. Any other failure is resolved by the receipt read, never by
@@ -6194,7 +6217,7 @@ defines the disclosure and delivery rules.
   task and thread views. It never closes a composer, discards its text or
   navigates. `uncertain` keeps **Check again**. `absent` keeps the draft as not
   sent and then reads the task again from the server before offering any
-  action: a linked tree shows the winning thread (copy or discard), an
+  action: a linked tree shows the winning thread (copy nonblank text or discard), an
   unlinked tree offers **Edit and send**, and a failed or unavailable read
   offers **Check again**. The offer follows the newest task data: a winner in
   the page's current task read (a linked tree never unlinks) replaces a
@@ -6223,8 +6246,11 @@ defines the disclosure and delivery rules.
   ordinary queries, so a late, superseded read cannot replace a newer link
   (for example after the send was confirmed). Sending still needs the
   explicit Send.
-- **Thread transcript.** A Founder question with `discussion_card` shows the
-  frozen card beneath it. The step link opens the selected task, the top-level
+- **Thread transcript.** One Founder MESSAGE anchors the frozen card,
+  sequence and responder receipts. Only nonblank text gets a bubble, including
+  during cardless replay. Recovery also omits empty text and copy actions.
+  New inline cards show status and link without a summary notice. Historical
+  headings, summaries and explicit unavailable labels remain readable. The step link opens the selected task, the top-level
   task is listed when different, and the inline outcome or the conditional
   delayed rule follows (status and link once on finish, skipped if readers
   changed or the thread was archived). Tail replay rows never move the REST
@@ -7282,7 +7308,14 @@ poll. The dot is never colour alone: the accessible name becomes
 ## Health cleanup notice (#1944 C12)
 
 The Health page consumes optional `host_sessions.residue.cleanup_recovery` from
-its existing 15s metrics poll. Checking/retrying says “Checking that a previous
+its existing 15s metrics poll. Health and Work now show a known discovery
+problem as the last reported finding with localized guidance. Fresh active
+checks explain the pause on new tasks and replies across all organizations.
+Publication, survivors and watch pressure remain visible. A stopped checker
+makes no retry promise. After a failed refresh or stale source, show cached
+findings as historical and omit the next check. Missing measurements never
+mean clear. Unknown discovery codes are ignored. With no known finding,
+checking/retrying says “Checking that a previous
 session has fully stopped; auto-retrying.” / “正在确认之前的会话已完全停止；系统会自动重试。”
 Survivor and pending-evidence variants explain paused new sessions and automatic
 checks/publication; unavailable recovery promises no retry. Known counts and
@@ -7292,7 +7325,9 @@ Observed inotify watch pressure adds plain-language file-watch-capacity context.
 No manual recovery action, route, new request or dependency is introduced.
 
 The public mirror shares fixed state/reason/count/time/cause fields and exposes
-no org/unit/PID/secret/raw-error detail. Null counts/times mean an unavailable
+no org/unit/PID/secret/raw-error detail. Optional `discovery_reason` reports
+the last substantiated inventory problem independently of `host_cause`. It
+may remain while busy or stopped. Absence alone makes no admission claim. Null counts/times mean an unavailable
 observation. See the [host notice contract](../specs/2026-08-24-host-resource-concurrency.md#cleanup-recovery-notice-1944-c12)
 for coordinator truth and read-only detector limits. Existing browser evidence
 `web/scripts/w4a-browser-evidence.mjs --slice host-cleanup` covers every variant in

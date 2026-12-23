@@ -1,19 +1,25 @@
 """Original-tail and initial-startup preparation proof; never reconstruct a live owner."""
 from __future__ import annotations
 
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 from copy import deepcopy
+import hashlib
 import json
 import logging
 import os
+import re
 import sqlite3
 from pathlib import Path
 import stat
 import time
-from typing import Any
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict
 
 from runtime.daemon.lifetime_lock import LockProof
 from runtime.infrastructure.db.tasks import _repository_require
+from runtime.infrastructure.host_cleanup_store import CleanupOwner, HostCleanupRecord
+from runtime.infrastructure.task_pause_controls import decode_journal
 from runtime.orchestrator.task_pause import fingerprint
 from runtime.orchestrator.workspace_adapters import _repo_directory, _repo_refresh_lease, _repo_refresh_repository
 
@@ -278,7 +284,16 @@ class _RepositoryCheck:
         return {'repository': str(common), 'worktree': str(worktree), 'state': 'registered'}
 
 
-def _ownerless_obligations(orch: Any, original: dict, history: list[dict]) -> tuple[list[dict], list[dict]]:
+def _unique(pairs: list[tuple[str, Any]]) -> dict:
+    result = {}
+    for key, value in pairs:
+        _repository_require(key not in result)
+        result[key] = value
+    return result
+
+
+def _ownerless_obligations(orch: Any, original: dict, history: list[dict], *,
+                           attempt_id: str | None = None) -> tuple[list[dict], list[dict]]:
     """Positive prepared phase proves no executor; child absence is never inferred."""
     _repository_require(original['phase'] == 'prepared' and original['owner'] != 'job'
         and not original['context'].get('execution_unknown') and original['started_at'] is None
@@ -311,16 +326,10 @@ def _ownerless_obligations(orch: Any, original: dict, history: list[dict]) -> tu
         "length(CAST(payload AS BLOB))<=8192 THEN payload END FROM audit_log WHERE task_id=? AND action IN "
         "('task_native_launch_boundary','session_start') ORDER BY id LIMIT 129", (original['task_id'],)).fetchall()
     _repository_require(len(rows) <= 128, 'evidence_unavailable', 503)
-    def unique(pairs: list[tuple[str, Any]]) -> dict:
-        result = {}
-        for key, value in pairs:
-            _repository_require(key not in result)
-            result[key] = value
-        return result
     from runtime.orchestrator.launch_refusals import _LIMIT, validate_preparation_cause
     for action, raw in rows:
         _repository_require(type(raw) is str and len(raw.encode()) <= 8192, 'evidence_unavailable', 503)
-        boundary = json.loads(raw, object_pairs_hook=unique)
+        boundary = json.loads(raw, object_pairs_hook=_unique)
         _repository_require(type(boundary) is dict and type(boundary.get('session_id')) is str
             and 0 < len(boundary['session_id']) <= 256)
         if action == 'task_native_launch_boundary':
@@ -332,6 +341,7 @@ def _ownerless_obligations(orch: Any, original: dict, history: list[dict]) -> tu
             if boundary['kind'] == 'refused':
                 validate_preparation_cause(boundary.get('first_cause'))
         _repository_require(not (boundary.get('invocation_id') == original['id']
+            or attempt_id is not None and boundary.get('attempt_id') == attempt_id
             or boundary['session_id'] == original['session_id']), 'conflicting_launch_boundary')
     for events in streams.values():
         for event in events:
@@ -363,6 +373,9 @@ class StartupPreparations:
     def __init__(self, orch: Any, proof: LockProof | None) -> None:
         self.orch, self.proof, self.used = orch, proof, False
         self.records: tuple[dict, ...] = ()
+        # Task cleanup freezes its audit boundary before this sweep. Only
+        # receipts committed by this exact sweep may cross that boundary.
+        self.closed: dict[int, bytes] = {}
         if type(proof) is not LockProof or proof.proven is not True:
             return
         store = getattr(orch._db, '_task_pause_store', None)
@@ -463,9 +476,144 @@ class StartupPreparations:
                 # This is a new closing receipt, NOT a fabricated native closed
                 # event. Preserve both original prepared and restored unknown
                 # facts verbatim, then use normal closure's journal removal.
-                db.insert_audit_log_uncommitted(original['task_id'], 'daemon', STARTUP_ACTION,
-                    {'version': 1, 'original': original, 'restored': current,
-                     'lock_reason': self.proof.reason, 'children': children,
-                     'repositories': repository_checks, 'history_ids': [r['id'] for r in history]})
+                receipt = {'version': 1, 'original': original, 'restored': current,
+                    'lock_reason': self.proof.reason, 'children': children,
+                    'repositories': repository_checks, 'history_ids': [r['id'] for r in history]}
+                audit_id = db.insert_audit_log_uncommitted(original['task_id'], 'daemon', STARTUP_ACTION, receipt)
                 row['journal']['entries'] = [e for e in row['journal']['entries'] if e['id'] != original['id']]
                 store.save_journal_uncommitted(row)
+            self.closed[audit_id] = hashlib.sha256(json.dumps(receipt).encode()).digest()
+
+
+class _RepositoryReceipt(BaseModel):
+    model_config = ConfigDict(strict=True, extra='forbid')
+    repository: str
+    worktree: str
+    state: Literal['absent', 'registered']
+
+
+class _StartupClosure(BaseModel):
+    model_config = ConfigDict(strict=True, extra='forbid')
+    version: Literal[1]
+    original: dict
+    restored: dict
+    lock_reason: Literal['earlier_lock_holders_gone', 'previous_pid_confirmed_dead']
+    children: list[dict]
+    repositories: list[_RepositoryReceipt]
+    history_ids: list[int]
+
+
+def _startup_receipt(orch: Any, owner: CleanupOwner, cutoff: int) -> tuple[int, _StartupClosure] | None:
+    """Resolve the task from the daemon receipt, never a unit name or PID."""
+    # v1 spool records lack task IDs. Use the action index and refuse an
+    # ambiguous or incomplete inventory, including duplicates after capture.
+    match, size, count = None, 0, 0
+    with orch._db.coherent_read_view() as conn, closing(conn.execute(
+        "SELECT id,task_id,agent,CASE WHEN typeof(payload)='text' AND "
+        "length(CAST(payload AS BLOB))<=65536 THEN payload END FROM audit_log "
+        "INDEXED BY idx_audit_log_action WHERE action=? ORDER BY id LIMIT 4097", (STARTUP_ACTION,))) as rows:
+        for audit_id, task_id, agent, raw in rows:
+            count += 1
+            if count > 4096 or type(raw) is not str:
+                return None
+            size += len(raw.encode())
+            if size > 2 * 1024 * 1024:
+                return None
+            value = json.loads(raw, object_pairs_hook=_unique)
+            original = value['original']
+            if original['id'] != owner.preparation_id and original['session_id'] != owner.session_id:
+                continue
+            if (match is not None or agent != 'daemon' or type(value['version']) is not int
+                    or original['id'] != owner.preparation_id or original['session_id'] != owner.session_id
+                    or original['task_id'] != task_id or original['agent'] != owner.agent_id
+                    or original['org'] != owner.org or original['owner'] != 'ordinary'):
+                return None
+            if audit_id > cutoff:
+                startup = getattr(orch, '_startup_preparations', None)
+                if (not isinstance(startup, StartupPreparations) or startup.orch is not orch
+                        or startup.closed.get(audit_id) != hashlib.sha256(raw.encode()).digest()):
+                    return None
+            match = audit_id, _StartupClosure.model_validate(value)
+    return match
+
+
+def startup_child_closed(orch: Any, record: HostCleanupRecord, cutoff: int) -> bool:
+    """Rebind an already closed preparation to a freshly inspected Git child.
+
+    Called at publication and again at retirement under the host coordinator.
+    This path has no task, journal, audit or retry effects.
+    """
+    target, owner, db = record.target, record.owner, orch._db
+    if (target is None or not target.prelaunch_absent or target.invocation_id is None
+            or record.reserved_unit != target.unit or owner.thread_id is not None):
+        return False
+    with db._memory_collection_read_budget(), db.coherent_read_view() as conn:
+        if conn.execute("SELECT 1 FROM tasks WHERE assigned_agent=? AND current_session_id=? LIMIT 1",
+                        (owner.agent_id, owner.session_id)).fetchone():
+            return False
+        found = _startup_receipt(orch, owner, cutoff)
+        if found is None:
+            return False
+        audit_id, receipt = found
+        original = receipt.original
+        decode_journal(json.dumps({'version': 1, 'entries': [original]}, allow_nan=False))
+        restored = deepcopy(original)
+        restored.update(phase='unknown', started_at=None, captured_generation=None)
+        restored['context']['execution_unknown'] = True
+        task_id = original['task_id']
+        task = db.get_task(task_id)
+        if (json.dumps(receipt.restored, sort_keys=True, allow_nan=False) != json.dumps(restored, sort_keys=True)
+                or task is None or task.assigned_agent != owner.agent_id or task.cancelled_at is not None):
+            return False
+        expected = original['fingerprint']
+        # Shutdown can fail a later job-wait continuation while this older Git
+        # child is fenced. Preserve its failure and require the same task step,
+        # prior session, job IDs, parent, assignment and brief.
+        if (expected['status'] == 'in_progress' and expected['block_kind'] == 'blocked_on_job'
+                and expected['jobs'] and task.status.value == 'failed' and task.completed_at is not None):
+            expected = dict(expected, status='failed', block_kind=None)
+        if fingerprint(task) != expected:
+            return False
+        store = db._task_pause_store
+        root = store.root_uncommitted(task_id)
+        control = store.row_uncommitted(root['id'])
+        if (root['id'] != original['root_task_id'] or control is None or control['held']
+                or owner.preparation_id in store._live or owner.preparation_id in orch._team_moves._reservations
+                or any(e['id'] == owner.preparation_id or e['session_id'] == owner.session_id
+                       for e in control['journal']['entries'])):
+            return False
+
+        history = db.repository_preparation_history_uncommitted(task_id)
+        if [row['id'] for row in history if row['id'] < audit_id] != receipt.history_ids:
+            return False
+        selected = []
+        for row in history:
+            event = row['event']
+            binding = event['owner']
+            if (binding['invocation_id'] == owner.preparation_id or binding['session_id'] == owner.session_id
+                    or binding['attempt_id'] == owner.attempt_id):
+                if (row['id'] > cutoff or row['id'] >= audit_id or binding['invocation_id'] != owner.preparation_id
+                        or binding['session_id'] != owner.session_id or binding['attempt_id'] != owner.attempt_id):
+                    return False
+                selected.append(row)
+        # Recheck prepared-only history and child proof. The startup writer
+        # already inspected the repositories under their Git leases.
+        repositories, children = _ownerless_obligations(orch, original, selected, attempt_id=owner.attempt_id)
+        if (json.dumps(children, sort_keys=True) != json.dumps(receipt.children, sort_keys=True, allow_nan=False)
+                or len(repositories) != len(receipt.repositories)
+                or {repo['path'] for repo in repositories} != {check.repository for check in receipt.repositories}):
+            return False
+        repo_root = orch._paths.workspaces_dir / owner.agent_id / 'repos'
+        for check in receipt.repositories:
+            repo = Path(check.worktree).parent.parent.parent
+            if (repo.parent != repo_root or repo.name in {'.', '..'}
+                    or check.worktree != str(repo / '.claude' / 'worktrees' / task_id)):
+                return False
+        # The request ID identifies the command within this preparation. The
+        # kernel start identity binds its root even when a PID is later reused.
+        starts = [row['event'] for row in selected if row['event']['phase'] == 'started'
+                  and re.fullmatch(r'happyranch-session-' + row['event']['request_ref'] + r'-[0-9a-f]{8}\.scope',
+                                   target.unit)]
+        return len(starts) == 1 and any(
+            p.pid == starts[0]['pid'] and hashlib.sha256(p.start_identity.encode()).hexdigest() == starts[0]['start_pin']
+            for p in target.original_processes)

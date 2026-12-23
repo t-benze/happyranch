@@ -100,7 +100,7 @@ async def org(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[
             write_canonical_instruction_pair(state.root / "workspaces" / "worker", "Synthetic initialized prompt.\n")
             monkeypatch.setattr(runner, "materialize_workspace_skills", lambda *a, **k: [])
             monkeypatch.setattr(runner, "validate_workspace_skills_integrity", lambda *a, **k: None)
-            monkeypatch.setattr(runner, "refresh_workspace_repos", lambda *a, **k: [])
+            monkeypatch.setattr(runner, "refresh_workspace_repos", lambda *a, **k: {})
             monkeypatch.setattr(runner, "resolve_managed_skills_index", lambda **k: "")
             monkeypatch.setattr(runner, "render_current_time_line", lambda *a: "2026-11-14T00:00Z")
             monkeypatch.setattr(runner, "THREAD_PROMPT_MAX_BYTES", BOUND, raising=False)

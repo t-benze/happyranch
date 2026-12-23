@@ -33,7 +33,7 @@ import { cn } from '@/lib/utils';
 import { useTranslation } from '@/hooks/i18n';
 import type { Locale, MessageKey, MessageParams } from '@/lib/i18n';
 import { formatDateShapeFor } from '@/lib/i18n/format';
-import { ContextBand, HealthWarnings, WorkNowPanel, type LiveClock } from './HealthPanels';
+import { CleanupSummary, ContextBand, HealthWarnings, sourceViews, WorkNowPanel, type LiveClock } from './HealthPanels';
 import { TrendsSection } from './HealthTrends';
 import { HTTP_RING_SIZE, LateLoopsCard, ReceiptsCard, RunStepBackendCard } from './HealthDiagnostics';
 import {
@@ -48,22 +48,16 @@ import {
   type EvidenceView,
 } from './HealthEvidence';
 
-function CleanupNotice({ host, unavailable }: { host: MetricsSnapshot['host_sessions']; unavailable: boolean }): JSX.Element | null {
+function CleanupNotice({ host, stale }: { host: MetricsSnapshot['host_sessions']; stale: boolean }): JSX.Element | null {
   const { t, locale } = useTranslation();
   const recovery = host?.residue.cleanup_recovery;
   // An older daemon supplies no recovery claim. Clear states need no notice.
-  if (!host || !recovery || !host.residue.admission_blocked) return null;
-  const stopped = unavailable || recovery.state === 'unavailable';
-  const key = stopped ? 'health.cleanup.unavailable'
-    : recovery.reason === 'unrelated_block' ? 'health.cleanup.unrelated'
-    : recovery.state === 'publishing_evidence' ? 'health.cleanup.publication'
-    : recovery.reason === 'survivors_present' ? 'health.cleanup.survivors'
-    : 'health.cleanup.checking';
+  if (!host?.wired || !recovery || !host.residue.admission_blocked) return null;
+  const stopped = stale || recovery.state === 'unavailable';
   const time = (value: string): string => formatDateShapeFor(locale, new Date(value), 'dateTime');
   return (
     <aside aria-label={t('health.cleanup.title')} className="border-border-default bg-surface-raised text-text-primary mb-8 min-w-0 rounded-lg border p-4 text-sm break-words">
-      <p>{t(key)}</p>
-      {!stopped && recovery.host_cause === 'inotify_watch_pressure' && <p className="mt-2">{t('health.cleanup.inotify')}</p>}
+      <CleanupSummary recovery={recovery} stale={stale} />
       <p className="text-text-secondary mt-2">{t('health.cleanup.counts', {
         outstanding: recovery.outstanding_count === null ? '—' : fmtInt(recovery.outstanding_count, locale),
         causes: recovery.cause_count === null ? '—' : fmtInt(recovery.cause_count, locale),
@@ -391,6 +385,8 @@ export function HealthPage(): JSX.Element {
   }, [location.pathname, location.search, view, selectedAt, returnFocusId]);
   const onRestored = useCallback(() => setListRestore(null), []);
   const clock: LiveClock = { asOf: snapshot?.as_of, receivedAt: liveQ.dataUpdatedAt, now };
+  const cleanupStale = liveQ.isError || snapshot?.sources?.host_residue?.status !== 'fresh'
+    || sourceViews(snapshot, clock).find((source) => source.name === 'host_residue')?.freshness !== 'fresh';
   const windowLabel = t(win.label);
   const duration = (seconds: number | null | undefined): string => fmtMs(seconds, t, locale);
 
@@ -415,10 +411,10 @@ export function HealthPage(): JSX.Element {
           windowControl={<WindowToggle winIdx={winIdx} onChange={onChangeWindow} />}
         />
         <HealthWarnings live={liveQ} history={historyQ} clock={clock} />
-        <CleanupNotice host={snapshot?.host_sessions} unavailable={liveQ.isError} />
+        <CleanupNotice host={snapshot?.host_sessions} stale={cleanupStale} />
 
         <div className="mb-8">
-          <WorkNowPanel snapshot={snapshot} loading={loading} clock={clock} />
+          <WorkNowPanel snapshot={snapshot} loading={loading} clock={clock} cleanupStale={cleanupStale} />
         </div>
 
         {/* 4. Trends on a real time axis, then 5. supporting diagnostics. */}

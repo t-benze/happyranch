@@ -15,15 +15,46 @@ import time
 from typing import Any, Callable
 import uuid
 
+from runtime.cleanup_guidance import DISCOVERY_GUIDANCE
 from runtime.infrastructure.host_cleanup_store import (
-    CleanupCause, CleanupOwner, HostCleanupError, HostCleanupPending, HostCleanupRecord, HostCleanupStore,
+    CleanupCause, CleanupOwner, DirectoryFailure, DiscoveryReason, HostCleanupError,
+    HostCleanupPending, HostCleanupRecord, HostCleanupStore,
 )
+from runtime.org_secrets.output import logging_snapshot, mask
 from runtime.orchestrator.host_supervisor import AdmissionScope, ScopeProof, cleanup_scope
 from runtime.platform.linux_systemd import LinuxSystemdBackend
 from runtime.platform.session_backend import CleanupIdentity, BackendPrepareError, CleanupObservation, CleanupStatus, CleanupTarget, PendingHandle
 
 BACKOFF = (1.0, 2.0, 5.0, 10.0, 30.0, 60.0)
 logger = logging.getLogger(__name__)
+
+
+def _warning(problem: DiscoveryReason, path: Path, mode: int | None) -> str:
+    """Mask before escaping or clipping. The daemon's closed formatter still applies."""
+    text = f"{DISCOVERY_GUIDANCE[problem.name.lower()]} New tasks and replies cannot start across all orgs."
+    if mode is not None:
+        text += f" Mode {mode:04o}."
+    snapshot = logging_snapshot()
+    if snapshot is None:
+        return text
+    # Use an inert quoted path even for controls, bidi and shell syntax.
+    parts = []
+    size = 0
+    for char in mask(str(path), snapshot):
+        if char.isprintable() and char not in '"\'\\`$;&|<>()!':
+            part = char
+        else:
+            part = f"\\u{ord(char):04x}" if ord(char) <= 65535 else f"\\U{ord(char):08x}"
+        size += len(part.encode())
+        if size > 700:
+            parts.append("...")
+            break
+        parts.append(part)
+    message = text + ' Path "' + "".join(parts) + '".'
+    # Very short mask values can expand substantially on delivery.
+    if len(mask(message, snapshot).encode()) > 1024:
+        return text if len(mask(text, snapshot).encode()) <= 1024 else "Cleanup discovery blocked."
+    return message
 
 
 class HostCleanupRecovery:
@@ -64,7 +95,11 @@ class HostCleanupRecovery:
         self._closed = False
         self._task = None
         self._stop = None
-        self._discovery_generation = self.accountant.note_measurement_failure(
+        self._diagnosis: tuple[DiscoveryReason, bool, int | None] | None = None
+        self._pending_since: dict[str, tuple[tuple[int, ...], HostCleanupRecord, float]] = {}
+        self._scan_pending: dict[str, tuple[tuple[int, ...], HostCleanupRecord, float]] = {}
+        self._scan_problem: DiscoveryReason | None = None
+        self.accountant.note_measurement_failure(
             "cleanup_discovery", cause_id="cleanup_discovery", scope=AdmissionScope())
         supervisor._cleanup_recovery = self
 
@@ -530,13 +565,82 @@ class HostCleanupRecovery:
                 self._live.pop(record.record_id, None)
                 self._producers.pop(record.record_id, None)
 
+    @property
+    def discovery_reason(self) -> str | None:
+        diagnosis = self._diagnosis
+        return diagnosis[0].name.lower() if diagnosis else None
+
+    def _report_problem(self, problem: DiscoveryReason, *, home: bool = False,
+                        mode: int | None = None, stable: bool = False) -> None:
+        diagnosis = problem, home, mode
+        if self._diagnosis == diagnosis:
+            return
+        if self._diagnosis and not stable:
+            previous = self._diagnosis[0]
+            if problem == DiscoveryReason.DIRECTORY_UNAVAILABLE and previous != problem:
+                return
+            if problem < DiscoveryReason.DIRECTORY_UNSAFE and previous > problem:
+                return
+        self._diagnosis = diagnosis
+        path = self.store.home if home else self.store.home/"host-cleanup"
+        try:
+            logger.warning(_warning(problem, path, mode))
+        except Exception:
+            # A diagnostic formatter failure cannot interrupt proof or retries.
+            pass
+
+    def _observe_pending(self, record: HostCleanupRecord, signature: tuple[int, ...], now: float) -> None:
+        key = record.record_id
+        previous = self._pending_since.get(key)
+        if previous is None or previous[:2] != (signature, record):
+            self._pending_since[key] = (signature, record, now)
+        elif key not in self._scan_pending and now - previous[2] >= 60:
+            self._scan_problem = self._scan_problem or DiscoveryReason.PERSISTENT_PENDING
+        self._scan_pending[key] = self._pending_since[key]
+
+    def _forget_pending_age(self, key: str) -> None:
+        self._pending_since.pop(key, None)
+        self._scan_pending.pop(key, None)
+
     def _discover(self) -> None:
         try:
             if self._cursor is None:
                 self._inventory_complete = False
-                self._cursor = self.store.discover()
-            page = next(self._cursor)
-            records, complete = page.records, page.complete
+                self._scan_token = self.accountant.discovery_token()
+                self._scan_problem = None
+                self._scan_unreadable = False
+                self._scan_pending = {}
+                self._cursor = self.store.discover(monotonic=self.monotonic)
+            try:
+                page = next(self._cursor)
+            except StopIteration as end:
+                # An invalid terminal page exhausts on the following turn.
+                self._cursor = None
+                if end.value is True:
+                    self._pending_since = self._scan_pending
+                    if self._scan_problem:
+                        # Enumeration excludes an unknown name, but an unreadable
+                        # file could still contain the prior foreign/invalid record.
+                        previous = self._diagnosis[0] if self._diagnosis else None
+                        inconclusive = self._scan_unreadable and previous in (
+                            DiscoveryReason.FOREIGN_RECORD, DiscoveryReason.INVALID_RECORD)
+                        self._report_problem(self._scan_problem, mode=0o700, stable=not inconclusive)
+                return
+            self._scan_unreadable |= page.unreadable
+            if page.problem:
+                self._scan_problem = max(self._scan_problem or page.problem, page.problem)
+            for record, (signature, observed_at) in zip(page.pending, page.pending_sightings, strict=True):
+                self._observe_pending(record, signature, observed_at)
+            # Only an enumerated pending name can preserve age through
+            # unreadability. Never qualify it without a fresh matching read.
+            for key in page.unreadable_pending:
+                if key in self._pending_since:
+                    self._scan_pending[key] = self._pending_since[key]
+            records = page.records
+            for record in records:
+                # This committed record had no pending peer. Do not
+                # transfer age across disappearance or alter recovery custody.
+                self._forget_pending_age(record.record_id)
             self._pending.update((record.record_id, record) for record in page.pending)
             for record in (*page.records, *page.pending):
                 retained = self._unpublished.get(record.record_id)
@@ -544,8 +648,10 @@ class HostCleanupRecovery:
                         and record.record_id not in self._prelaunch_returns):
                     self._unpublished.pop(record.record_id, None)
             if page.unavailable:
-                self._discovery_generation = self.accountant.note_measurement_failure(
+                self.accountant.note_measurement_failure(
                     "cleanup_discovery", cause_id="cleanup_discovery", scope=AdmissionScope())
+                if self._scan_problem:
+                    self._report_problem(self._scan_problem, mode=0o700)
             with self._lock:
                 for record in records:
                     if self._observed.get(record.record_id) != record:
@@ -562,24 +668,38 @@ class HostCleanupRecovery:
                             generation=record.generation, scope=AdmissionScope(), owner=record.owner, revision=record)
                     self._records[record.record_id] = record
                     self._due.setdefault(record.record_id, self.monotonic())
-            if complete:
-                # Exhaust normally so descriptor-relative home/directory
-                # identity checks execute before discovery can be cleared.
+            if page.complete:
+                # Register every record cause before the matching compare-clear.
                 try:
                     next(self._cursor)
-                except StopIteration:
-                    pass
-                self._cursor = None
-                self._inventory_complete = True
-                self.accountant.handle_successful_reprobe(cause_id="cleanup_discovery",
-                                                          generation=self._discovery_generation)
-        except (OSError, HostCleanupError, StopIteration) as exc:
+                except StopIteration as end:
+                    self._cursor = None
+                    if end.value is not True:
+                        self.accountant.note_measurement_failure(
+                            "cleanup_discovery", cause_id="cleanup_discovery", scope=AdmissionScope())
+                        return
+                else:
+                    raise HostCleanupError("unexpected extra cleanup page")
+                self._pending_since = {}
+                generation, _ = self._scan_token
+                if generation is None:
+                    self._inventory_complete = self.accountant.discovery_token() == self._scan_token
+                else:
+                    self._inventory_complete = self.accountant.handle_successful_reprobe(
+                        cause_id="cleanup_discovery", generation=generation).accepted
+                if self._inventory_complete:
+                    self._diagnosis = None
+        except (OSError, HostCleanupError) as exc:
             self._inventory_complete = False
+            self.accountant.note_measurement_failure(
+                "cleanup_discovery", cause_id="cleanup_discovery", scope=AdmissionScope())
             if self._cursor is not None:
                 self._cursor.close()
             self._cursor = None
-            self._discovery_generation = self.accountant.note_measurement_failure(
-                "cleanup_discovery", cause_id="cleanup_discovery", scope=AdmissionScope())
+            if isinstance(exc, DirectoryFailure):
+                self._report_problem(exc.reason, home=exc.home, mode=exc.mode)
+            else:
+                self._report_problem(DiscoveryReason.DIRECTORY_UNAVAILABLE)
 
     def _track_spawn_absence(self, record: HostCleanupRecord,
                               prior: tuple[CleanupObservation, ...]) -> None:
@@ -632,6 +752,7 @@ class HostCleanupRecovery:
                                 self.store.publish(record, expected=expected)
                         del self._unpublished[key]
                         self._pending.pop(key, None)
+                        self._forget_pending_age(key)
                         closed = self._prelaunch_returns.pop(key, None)
                         if closed is not None:
                             closed = record.model_copy(update={"generation": record.generation + 1,
@@ -656,6 +777,7 @@ class HostCleanupRecovery:
                         observation = self._inspect(record)
                         self.store.reconcile_pending(record, observation)
                         del self._pending[record.record_id]
+                        self._forget_pending_age(record.record_id)
                         closed = self._prelaunch_returns.pop(record.record_id, None)
                         if closed is not None:
                             closed = record.model_copy(update={"generation": record.generation + 1,

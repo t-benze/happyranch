@@ -102,16 +102,18 @@ selected FK target probes, native payload discrimination, replay and H still
 consume the original C ledger. Both ledgers retain their original limits and
 absolute deadline; schema work cannot consume the data cancellation reservation.
 
-For S4a H, `read_cancellation_headroom` selects only scalar identities of **all**
-unfinished @2 runs (`running` or `held`), including `progress=cancelling`, and
-validates their selected active-visit relation. It does not replay unrelated
-payloads or reserve capacity. The caller combines any hypothetical additions
-and applies the unchanged `_reserve_generic_cancellation` once on its original,
-already-charged C ledger. Each unfinished run still reserves 16MiB + 128 copies
-of known identity bytes, 32 rows, 4096 work and 65536 SQL steps. Three is a
-nominal fit, not a promised capacity: earlier ledger use and long identities can
-refuse earlier. Caller-supplied retained budgets are preserved and only this
-read's deltas are charged into C. No allowance or deadline is reset or enlarged.
+For classic and pending fallback writers, `read_cancellation_headroom`
+selects scalar identities of **all** unfinished @2 runs (Running or Held),
+including cancelling runs, and validates each selected active visit. The
+scan charges the caller without replaying unrelated payloads. Each future
+cancellation costs 16 MiB plus 128 times the UTF-8 identity length, 32 rows,
+4097 work steps (including the byte reservation) and 65536 SQL steps.
+Classic checks the largest single delta against the remaining allowance once,
+even on ties. An empty set costs no reserve. Pending fallback and unscoped
+primitive calls keep the sum. Eligible pending writers keep separate addressed
+reads and growth checks without the org scan. A complete reserve-enabled read
+uses its already acquired rows on its cumulative data ledger. No allowance,
+retained charge or deadline changes.
 
 For the group-2 writers below, excluded unrelated payloads no longer consume
 that write's C ledger; large selected closures and all-run scalar H remain
@@ -141,13 +143,15 @@ settlement root below. Group 7b mixed callers use the
 separate ABSENCE-OR-COMPLETE composition below.
 Original @1 admission also authenticates its selected closure/settings chain.
 
-Preflight resolves the actual selected definition/settings IDs and validates
-them with its source closure. It reads all unfinished scalar H on its original
-preflight ledger, appends the hypothetical members, and calls the unchanged
-reservation once. Batch admission does the same before allocation on its
-original batch ledger. Post-allocation admission validates the affected state
-and reserves H on its original resulting-reader ledger/deadline. None of these
-reads survives a mutation or replaces the original native admission checks.
+On classic and pending fallback, preflight and batch preallocation each
+replay the affected source and selected pins on a separate C ledger with the
+caller's deadline. Each outer ledger retains prior work and pays for both the
+scalar scan and H including every proposed member. After insertion and on
+exact replay, each selected admission validation charges affected history,
+scan and persisted H together on its resulting reader's ledger. Nested SQL
+scopes clamp deadlines to their enclosing deadline. Post-insert validations
+start outside the allocation SQL scope and have individual deadlines. No read
+survives a mutation or replaces native admission checks.
 
 Group-2 isolation and timings cover preflight and direct admission or equivalent
 validation only. Group 3 below removes the remaining initiator complete-reader
@@ -170,8 +174,8 @@ delivered to the genuine SID can be consumed. Exact receipt replay remains inert
 
 Non-cancel generic dispatch (including its replay branches) and business hold
 pass the actual run and source. Full affected replay includes sibling wait
-members and original receipts/settings; all-unfinished scalar H still reserves
-on the resulting reader's original ledger. Held/returned wakes, carrier closure,
+members and original receipts/settings. Classic charges the scan and largest
+delta on the resulting reader's original ledger. Held/returned wakes, carrier closure,
 source/parent independence, authority/assignment, rollback, errors and audit
 shapes remain unchanged. Unrelated payload corruption no longer vetoes these
 scoped phases. No allowance or deadline is raised.
@@ -194,8 +198,8 @@ all sibling wait members, earlier batches, historical proofs/receipts and the
 selected settings chains. Original direct-control receipt replay authenticates
 that same affected history before returning immutable receipt bytes; original
 actor task/principal/SID/INTEGER result and changed-command checks retain precedence.
-Replacement controls reserve scalar H for ALL unfinished runs on the original
-resulting-reader ledger. Cancellation and inert receipt replay omit future H;
+Classic replacement controls scan every unfinished run and reserve the
+largest H on the original resulting-reader ledger. Cancellation and inert receipt replay omit future H;
 current event capacity, CAS and expected Held-event proofs remain unchanged.
 
 Never-launched close uses the same roots at original receipt replay, before
@@ -352,8 +356,8 @@ Only `sequential_initiator.settle_source_runs`'s final validation call now
 supplies the actual source ID. The existing explicit-source graph replays all
 same-source members and the full wait set, including earlier SIDs/batches,
 settings chains, original native links and consumption receipts. After replay,
-the existing validator reserves scalar H for ALL unfinished @2 runs on the
-resulting reader's original ledger and deadline. It does not select only the
+classic validation charges the scan of all unfinished @2 runs and the largest
+H on the resulting reader's original ledger and deadline. It does not select only the
 matching-SID members whose outer proofs were just written.
 
 Sibling or prior-receipt corruption and capacity exhaustion refuse with the

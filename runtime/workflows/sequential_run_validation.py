@@ -308,7 +308,7 @@ def validate_selected_run_uncommitted(conn: sqlite3.Connection, *, org_slug: str
             _generic_admission_history(conn, org_slug=org_slug, run=run, compiled=compiled, settings=setting,
                 snapshot=snapshot, data=generic, budget=budget,
                 targeted_ownership=use_run_read_set(conn, 'workflow_seq_pending' in metadata, budget))
-            # Eligible OWN replay/reserve; compatibility keeps source closure and summed H.
+            # Eligible OWN replay/reserve. Classic keeps source closure and independent reserves.
             # Original admission replay and native checks above remain mandatory.
             from runtime.workflows.sequential_control import validate_control_write
             validate_control_write(conn, org_slug=org_slug, deadline=budget.deadline,
@@ -1185,7 +1185,16 @@ def _generic_native_history(conn: sqlite3.Connection, run: dict, visits: list[di
         proofs = [row for row in evidence if row['visit_id'] == visit['id']]
         _require(len({row['kind'] for row in proofs}) == len(proofs), 'generic_evidence_conflict')
         if visit['session_id'] is None:
-            generic_closed_visit(conn, run=run, visit=visit, budget=budget)
+            from runtime.workflows.sequential_refusals import HistoryRefusal
+            try:
+                generic_closed_visit(conn, run=run, visit=visit, budget=budget)
+            except HistoryRefusal as exc:
+                if exc.code != 'launch_failure_unsettled':
+                    raise
+                # A recorded preparation failure can be both valid history and
+                # an active fence. Every consumer needing closure still refuses.
+                from runtime.workflows.sequential_launch_failures import require_preparation_fence
+                require_preparation_fence(conn, run, visit, budget)
             _require(not proofs and visit['state'] in ('queued', 'held', 'cancelled'), 'generic_native_session_conflict')
             continue
         _require(visit['state'] != 'queued' and native[0][2] in ('in_progress', 'completed', 'failed', 'cancelled'),

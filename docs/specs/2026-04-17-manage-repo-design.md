@@ -53,15 +53,28 @@ Success is `200 {"ok": true}`. Errors use a JSON `detail` field:
 | Remove/update of an unconfigured repo | 404 |
 | Duplicate add | 409 |
 | Unsafe/unverifiable linked worktree, or existing writer/admission conflict | 409 |
-| Clone or pull fails after frontmatter save | 502 |
+| Clone or pull returns `False` after save and metadata refresh completes | 502 |
 
 A nonzero `git pull --ff-only` exit returns `False` from `clone_repo`, with stderr
 logged. A failed clone/pull marks the existing native disposition uncertain.
 The frontmatter remains saved; workspace reconciliation finishes under
 `_finish_consumer_write` before the HTTP 502 propagates. Its detail explicitly
 says the frontmatter entry WAS saved but clone/pull failed. The CLI prints that
-failure and exits 1. Existing init/enrollment/approval callers continue to mark
-`False` uncertain; init additionally emits `repo_failed`.
+failure and exits 1. An exception escaping the clone step after save skips
+that refresh and the defined 502 response.
+
+Init marks a returned `False` uncertain, emits `repo_failed` with the key
+and continues. Successful workspace bootstrap and marker validation can
+still yield `done` and `all_done`. An escaping setup exception or invalid
+marker ends the stream with `error`. See the [operator checks](../manual/pages/04-reference/01-commands.md#checking-repository-setup).
+
+Manager enrollment publishes the active definition and membership first.
+After a returned `False`, setup continues, then records the enrollment audit
+under the original manager and task before returning 500
+`agent_setup_incomplete`. An escaping setup exception skips that audit.
+Both failures retain the agent. Repair with `init-agent` after inspection.
+Clean writers settle. Partial or exceptional effects leave the original
+writer unknown, even after a separate successful repair.
 
 After failed/ambiguous transport or a failure response, inspect canonical
 frontmatter and `repos/<name>/.git` before acting again. Never automatically
@@ -102,8 +115,10 @@ budget. One database stall of up to five seconds (the in-process lock or SQLite
 writer lock), together with the worst legal kill time, leaves time for original end/closure records and launch with incomplete
 repositories false/stale. A ten-second-or-longer command-end stall or an unproven
 end still refuses; intermediate or repeated stalls close only with complete proof.
-Agents warned of stale source fetch and read `origin/<branch>` explicitly
-and never reset the primary checkout. Refresh observations, runner/unload/runtime
+For requested source, follow [make-worktree](../../runtime/skills/bundled/make-worktree/SKILL.md#setup)
+and use the verified full commit ID regardless of refresh status. Never rely
+on a tracking ref or switch or reset the primary. Stop and report missing
+prerequisites. Refresh observations, runner/unload/runtime
 replacement fencing and shutdown lifetime details already live in
 [the lifecycle contract](../agent-guides/contracts/runtime-lifecycle.md).
 They are implementation context, not additional repo-mutation steps.
@@ -119,8 +134,12 @@ worktrees, failed pull returns, and failed clone/pull HTTP/CLI results. Writer
 and metadata bootstrap are isolated test dependencies; the real drained-write
 helper and canonical file writes execute. No live daemon or retired units run.
 
+The [active enrollment check](../operations/local-ci.md#active-agent-enrollment-thr-423)
+also exercises init, enrollment, repair and add with real writer admission,
+workspace generation and independent SQLite reads.
+
 ## Out of scope
 
 Batch operations, force deletion, remote fetch during preservation checks,
 protection of primary-worktree changes or unused local branches, and changes to
-enrollment/approval success responses.
+active enrollment success responses.

@@ -39,7 +39,7 @@ and physical corruption. `--s6b=all` exports and consumes one private 100-run
 history in order. The two pinned legacy byte checks run separately because
 their aggregates exclude them. The classic pairs use the original input
 layout, with the views check selected directly through S7a. Both cap inputs
-run so that the fourth-run refusal and eligible admission are checked. The allowance-layout
+check fourth-run admission. The allowance-layout
 and chain-ids cases need Git object `bc2a9ef3b60a972b9053115796a61fc2cdddda33`
 (the pre-#2005 reader) locally for their private archives.
 
@@ -114,15 +114,20 @@ in `docs/specs/formal/workspace-cleanup` with `CensusRead.cfg`, module
 D33 cap removal renews `--start2=capacity` (real atomic HTTP batches4/8),
 `--s7a=start_preflight` (eight independent prospective meters and exact replay),
 `--pr2-run=batch-width`, four `--pr2-run=admission-{shared,distinct}-{batch,successive}`
-selectors (eligible widths1..8, every member cancelled independently), and
+selectors (widths 1–8, every member cancelled independently), and
 `--start2=prompt`. Run with the supported prefix
 `WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh`.
-`--pr2-classic` retains compatibility negatives in the same keepers. All original
-per-run/payload/native-journal bounds and constants remain; these are focused
-selectors, not an added per-PR suite. `--s7a=write_headroom` checks four actual
-admitted OWN meters; `--pr2-baseline=cap` keeps the classic fourth-run refusal
-and now continues eligible admission; `--pr2-run=acceptance-unfinished` asserts
-flat TOTAL cost (all nested meters) at1/2/3/8 unfinished.
+Add `--pr2-classic` to exercise classic storage. All original per-run, payload
+and native journal bounds remain. `--s7a=write_headroom` checks four separate
+OWN meters on eligible storage and the largest individual cancellation against
+precharged classic byte, work, row, SQL and deadline limits. `--pr2-baseline=cap`
+checks fourth-run admission. On pending storage, `--s7a=start_preflight`
+also admits three or four members before adding a terminal engine-1 run.
+The original batch replays and publishes at three. At four, replay refuses
+and publication keeps the committed source proofs without queueing visits.
+`--pr2-run=acceptance-unfinished` checks 1, 2, 3
+and 8 unfinished runs. Eligible total cost stays flat. Classic storage still
+charges the scalar scan of unfinished identities.
 `--pr2-layout=plans` retains headroom index/cursor proof and forbids eligible H
 acquisition. `--s6b=history_limits` retains every raw compatibility/sticky-ledger
 check and adds real eligible OWN application. With no supplied history fixture,
@@ -144,7 +149,7 @@ proves atomic refusal, not successful200-run cancellation or live restart.
 No product cap or allowance is patched to seed the population.
 `--s6b=targeted_size5000` retains the point and cascade cost checks
 with four genuinely admitted runs on eligible layouts (classic fixtures retained).
-`--s7a=source_outer_capacity` admits four real eligible runs without a reserve
+`--s7a=source_outer_capacity` admits four runs on either layout without a reserve
 patch, then exhausts the actual remaining validation meter AFTER original proofs;
 its typed refusal preserves those proofs and every business/native/queue row.
 `--sequential=never_launched` retains complete-reader before/Finished-zero observations
@@ -322,7 +327,7 @@ The existing private schema venue accepts
 for the nested/reset meter observer check, `--pr2-baseline=smoke` for one healthy
 input across fourteen operations/readers, `--pr2-baseline=matrix` for the
 three-size dimensional measurements, and `--pr2-baseline=cap` for fourth-run
-admission. Use `--pr2-classic --pr2-baseline=cap` for the fourth-run refusal. The matrix finishes historical runs through the
+admission. Use `--pr2-classic --pr2-baseline=cap` for the classic layout. The matrix finishes historical runs through the
 real writers before starting more; native callbacks and closure observations
 remain synthetic. It does not start a provider or daemon.
 
@@ -397,9 +402,11 @@ unchanged. `--pr2-run=mixed-pins` requires a healthy two-definition original
 batch to admit atomically, retaining native metadata and all original batch pin checks.
 `--pr2-run=mixed-lifecycle` extends it with each run's advance/hold/retry/cancel
 and same-batch versus other-batch definition/settings/receipt damage.
+Classic cancellation refuses damage in an earlier batch of the same source
+without committing effects. Eligible pending cancellation isolates that batch.
+Both layouts isolate another source and accept the restored healthy input.
 `--pr2-run=batch-width` records fixed-width costs at one and eight distinct pins.
-At width eight, only the classic layout expects refusal. The eligible layout
-checks admission of all eight runs and cancellation of one run.
+Both layouts check admission of all eight runs and cancellation of one run.
 
 `--pr2-run=source-forty` finishes and consumes40 real runs through the existing
 private writers, then compares start, advance, native cancellation, source
@@ -880,7 +887,7 @@ stale-selection rejection at the reducer boundary, with zero persisted changes.
 | discovery, eligibility | Full and exact-selected v2 catalog, registration/unsaved/Disabled/Allowed/required-candidate matrix, composer and fresh callback refusal, advisory compose-then-Disable. |
 | audience | Coding source audience refusals and `--start2=audience` (thread/wake/dream/recovery/foreign/native ownership). |
 | setup, invalid_settings | Founder Coding setup, first Save Disabled, explicit admission, operation recovery and role/pin/bounds/CAS negatives. |
-| compose, assignments, admission, batch | Actual CLI compose@2, role/step overrides, authentic thread-origin native admission, mixed identities, second-member rollback and D33 atomic admission at widths four and eight with zero-write refusal on classic layouts. |
+| compose, assignments, admission, batch | Actual CLI compose@2, role/step overrides, authentic thread-origin native admission, mixed identities, second-member rollback and D33 atomic admission at widths four and eight on both layouts. |
 | addressed_output, returned_findings, exhaustion | Addressed immutable document and private recipient, canonical review approval, attributed REQUEST_CHANGES/history/invalidation, authored two-return exhaustion and lower revision1 exhaustion before attempt3. Source later done owns parent release. |
 | callback_bounds | Actual callback parser/actor/SID negatives, native INTEGER result identity and reducer output-result/stale-selection negatives, exact1MiB document/48KiB JSON acceptance through settlement/progression, +1-byte refusal and undeclared REVISE hold. |
 | controls, mixed_return, replay | BLOCK/timeout holds, genuine initiator controls and final return, Coding QA REVISE coexistence, both completion orders and ordinary chain/fanout barriers, later wait-set reuse, original replay after Save/Disable and private reopen. |
@@ -1160,6 +1167,10 @@ receipts and an owned native process-group backend (no service installation).
 It exercises prepared-only closure/normal continuation, registered task worktrees,
 linked-repository admin locks, proof/repository refusals,
 atomic rollback/no same-boot retry, and candidate-local grown-history exhaustion.
+The focused `PreparationStartupTests.test_prepared_child_cleanup` case replays
+an interrupted Git child through the cleanup store with synthetic native
+observations. It checks same-sweep and prior receipts, refusal on conflicting
+evidence before retirement, and unchanged database contents after release.
 It starts no task executor, serving daemon or retired unit/integration suite.
 
 ## Focused native terminal observation regression
@@ -1413,6 +1424,12 @@ Armed-generation file-fsync and post-replace directory-fsync keepers exercise bo
 uncertain durable outcomes. Ordinary retries settle only with genuine no-launch
 acknowledgement and new native absence; unreadable queries and failed abandon
 keep the global block, including after reconstruction.
+
+For #1981 the service selection also exercises repeated unsafe-home turns,
+ordered inventory faults, pending age, page bounds and final descriptor trust.
+It checks masked warnings at the service boundary. The projection selection
+covers public, authenticated and stored observations via the standalone fixtures.
+Task recovery injects discovery generation races before prior-boot publication.
 An event-controlled real cancel/finalizer race holds receipt publication (including
 publisher failure) and observes no early producer/control/lease retirement.
 Shipping app lifespan holds native recovery I/O while the real org DB remains
@@ -1454,6 +1471,22 @@ It starts no live daemon, provider or general integration.
 ```bash
 uv run --frozen python -B -m unittest scripts.test_thread_startup_release.HostCleanupRecoveryTests -v
 ```
+
+For #1981, select the three queue cases from the same standalone class.
+
+```bash
+uv run --frozen python -B -m unittest scripts.test_thread_startup_release.HostCleanupRecoveryTests.test_discovery_queue scripts.test_thread_startup_release.HostCleanupRecoveryTests.test_discovery_arm scripts.test_thread_startup_release.HostCleanupRecoveryTests.test_discovery_breadth -v
+```
+
+Each case runs in a fresh private child with a restricted environment. The
+first two use real task and thread producers and callback routes through
+in-process ASGI. They observe the same two tickets across denial and recovery
+twice. The thread provider checks the committed claim and range on a separate
+read-only SQLite connection before submitting its only reply. The first case
+uses finite POSIX processes. The second uses controlled Linux scope and census
+observations, including refusal before launch. The last checks six admission
+leases across two orgs. These checks start no listener or external provider.
+Real systemd launch and restart evidence remain with independent copy QA.
 
 For #2210, run the synthetic startup and shutdown cases together:
 
@@ -1502,6 +1535,14 @@ trigger or required check. Static lint does not establish behavioral acceptance.
 ```sh
 uv run --frozen python -B -m unittest scripts.test_daemon_lock scripts.test_job_shutdown -v
 ```
+
+For first creation alone, run
+`uv run --frozen python -B -m unittest scripts.test_daemon_lock.DaemonHomeTests -v`.
+Disposable children observe mkdir before its caller resumes under masks
+002, 000, 022 and 077. The shell fixture samples the selected directory
+before append and exits at settings or the controlled daemon child. A
+separate creator wins the leaf race before the helper retries. These checks
+do not start a serving daemon or exercise the native Mac app.
 
 These standalone checks use real flock descriptors and owned subprocesses,
 including SIGKILL release, duplicate main refusal without startup writes, the
@@ -1662,7 +1703,10 @@ repositories beneath the task's effective `TMPDIR` (use workspace-owned task
 scratch, not `/tmp`). They observe missing/empty IDs, folder/branch disagreement,
 detached HEAD and renamed/final paths refusing without snapshot/config/exclude
 writes; matching ownership records canonical roots and retains primary-edit
-detection through continuation verification. No existing worktrees, daemon,
+detection through continuation verification. The same venue runs the bundled
+Bash selection, read and checkout commands with a local bare origin and
+interleaved shared Git ref changes, checking actual content and registration.
+No existing worktrees, daemon,
 retired Python units, general integration or Product E2E are exercised.
 
 ## Focused workspace memory bootstrap coverage
@@ -6180,14 +6224,10 @@ counts; read requests also reject traced DML/DDL/COMMIT. Eight-member compositio
 uses explicit partitions, including 131072 request bytes; exact262144/+1 CLI
 response bytes,32/33 notification IDs and deadline/row/work/byte/SQL exhaustion uses test-side bounded controls on existing ledgers. Catalog reuse is
 private reviewed-resource isolation. This does not prove AC1.
-The 1–8 bound is syntax/composition only. Compatibility retains summed
-cancellation reservations; `capacity` keeps its four/eight-member zero-write
-refusals there. Eligible `capacity` now admits atomic batches of four and eight
-under independent OWN reserves, with unchanged genuine finite bounds.
-`admission` keeps the downstream three-member fixture and observes genuine
-pre-result call-budget exhaustion with zero writes on eligible layouts; classic
-retains its 2+2 count refusal. Eligible 2+2 success is owned by `capacity`.
-`related_sources` admits both independent callbacks; classic retains one winner. Public recovery cases drive genuine result/receipt/native writers and
+The 1–8 bound applies to batch size. On both classic and eligible layouts,
+`capacity` admits atomic batches of four and eight. `admission` checks genuine
+pre-result call-budget exhaustion with zero writes. `related_sources` admits
+both independent callbacks. Public recovery cases drive genuine result/receipt/native writers and
 synthetic positive native closure through source done; they prove no provider
 containment, live deployment or genuine pilot.
 Retired Python units and Web Vitest NOT RUN; general integration SKIPPED under
@@ -6319,7 +6359,7 @@ Lint and Web Lint (Node 24); no CI trigger/check or Product E2E change follows.
 | F1 / atomicity | Fault only the optional specific-cause label on an authentic-shaped closed tuple; persist fallback Held/inbox and replay after restoring classification. SQL refusal between deferred inbox and Held rolls back both; retry commits exactly one pair |
 | P0 | Original synchronous pre-reservation frame; no reservation/journal/effects/launch entered; explicit not-created intent/closed facts |
 | P1 | Original clean prepared invocation; unsuccessful return and actual queue_started → _run_agent → run_step_impl throws at AgentDef resolution/executor construction, real safe outer cleanup, observed close/release removal, one causal initiator inbox; actual cleanup failure and sticky unknown remain fenced |
-| P2 | No complete original scratch certificate is currently available: unproved P2 stays U, never a positive receipt or inferred compensation proof |
+| P2 | After source release the restart reader accepts a single unsettled preparation with its matching unknown journal. Missing, conflicting or duplicate evidence refuses. Dispatch and closure remain blocked. |
 | U0 | Actual original reservation call interrupted before preparation certainty; same unresolved journal/invocation retained |
 | U1/U2 | Controlled original-frame false returns/throws after preparation effects remain unknown; actual integrity/scratch failed-return wiring is NOT RUN in this fixture |
 | U3/U4 | Entered launch writer and committed possible-launch retain unknown; no positive receipt from a failed commit or absent PID |
@@ -6428,10 +6468,16 @@ THR-404 group 2 extends the same table with `--s7a=start_admission`,
 real direct @1/@2 admission/replay and the real continuation preflight method:
 persisted graph, different-source corruption isolation, affected earlier
 hash/pin refusal with allocation rollback, original key/body/INTEGER
-result/principal/SID and one-run-per-source refusals. D33 keeps classic
-three/four-run capacity refusal and checks eight independent prospective members
-on eligible layouts, excluding unfinished members on other sources. The
-existing `task_unrelated` case now expects scoped admission success while
+result/principal/SID and one-run-per-source refusals. Both layouts check eight prospective members. Classic reads
+all unfinished identities. The two-existing, two-proposed case prices the
+scan and largest classic delta as task numbers grow from three digits to four,
+including exact fit and one byte short at preflight, allocation, resulting
+validation and replay. Pending fallback keeps the sum with active or terminal
+engine-1 history. Default `--start2=capacity` checks the same fallback at the
+HTTP boundary with four refused and three accepted. Eligible layouts exclude
+other sources. `--start2=related_sources` checks two concurrent two-member
+batches in each writer order and reads the committed groups independently.
+The existing `task_unrelated` case now expects scoped admission success while
 the complete default/full views still refuse the same damage (group 4 adds cancel
 success). Original S5
 `batch_all_or_none`, assignment `independence`, Start2 `admission`/`capacity`,
@@ -6463,15 +6509,23 @@ THR-404 Group A adds `--s7a=source_outer_positive`, `source_outer_negative`,
 `--s7a=` prefix), on Python3.12/3.14. They drive the original @2 source outer
 writer, persisted proof polarity/identity and first-visit queue eligibility;
 same-source earlier-SID/batch/receipt refusal, unrelated-run isolation,
-compatibility all-unfinished H exhaustion, eligible actual remaining-call exhaustion,
+actual exhaustion of the remaining validation budget on both layouts,
 byte-exact replay and post-proof validation rollback
 before publication. Refusal keeps exactly the original result's source-outer rows
 (original bytes, digest, key, identity and polarity); every prior row, every other
 snapshot table and the queue remain unchanged. The injected later-validation
 RuntimeError still propagates; a legitimate retry publishes each first visit
 once from the kept proofs. The source fixture derives the small terminal capture
-from its own receipt. The capacity fixture suppresses reservation only while constructing
-four private unfinished runs, then restores it before the actual settlement.
+from its own receipt. Positive, negative, replay and rollback also cover four
+current members. Replay separately releases one later member alongside three
+earlier ones, including a Held run. It also releases three current runs alongside
+one earlier Held run with its original proof and notice. A synthetic positive
+visit closure then drives startup settlement, periodic sweeps and result replay.
+One transition must create one queued review visit and one pending queue item
+without advancing a sibling. The capacity fixture admits four unfinished
+runs with normal reservations, consumes remaining credit during validation and
+retries publication from the committed proof. A reopened dump checks all other
+tables, including allocators, alongside exact queue membership.
 Native containment/close/release observations are simulated by the existing S5
 fixture; these are not live provider or contended-lock acceptance. S5
 `source_outer_all_runs` and `later_sid_no_batch_settle`, G1–G7b keepers, local CI
@@ -6783,6 +6837,15 @@ npm run build:local -- --outDir <absolute-task-scratch>/dist-local
 node scripts/w4a-browser-evidence.mjs --slice host-cleanup --dist <absolute-task-scratch>/dist-local --out <absolute-task-output>/browser --head <exact-head>
 ```
 
+The host-cleanup slice also covers both Health views for each known discovery
+code, malformed and unknown codes, simultaneous pressure or publication, busy
+and stopped checks, stale or failed reads, scoped holds and recurrence after
+clearance. On long Linux scratch paths, keep the profile under task TMPDIR
+and pass `--chrome-temp` with an exclusive short private socket directory.
+`HostCleanupProjectionTests.test_discovery_cli` uses the real web parser and
+isolated HTTP transport to verify stderr, the one health GET, URL, browser
+and exit handling.
+
 All checking/retrying, survivor, publication failure, stopped/unavailable, missing,
 clear, cleanup-resolved/unrelated and inotify-cause states run in en/zh-CN at
 390x844 and 1440x900. The runner retains screenshots/digests, counts/time/copy and
@@ -7017,11 +7080,14 @@ D11 admission-bound evidence uses the same venue with
 `--pr2-run=admission-shared-batch`, `--pr2-run=admission-distinct-batch`,
 `--pr2-run=admission-shared-successive` and
 `--pr2-run=admission-distinct-successive`. Each starts from an empty source,
-enumerates widths1..8 using real Start@2 admission, and asserts main's maximum
-of3 for these inputs. Successive cases retain genuinely Held unfinished runs
-across source sessions. Every admitted member is independently cancelled from
-the identical pre-cancel database snapshot; siblings stay unchanged and each
-cancel adds one inbox row. Refused admission changes no row. Distinct cases
+enumerates widths 1 through 8 using real Start@2 admission and requires all
+eight widths to fit on classic and eligible pending. Successive cases retain
+Held runs across source sessions. Widths four and eight also cover released
+batches before and after Hold and queued starts on independent sources.
+Each member is cancelled from the identical pre-cancel database snapshot
+with fresh owners. Siblings stay unchanged, each cancel adds one inbox row
+and replay is inert. Batch widths two, four and eight also check ordered
+admission replay, reordered commands and damaged membership. Distinct cases
 reuse the mixed-pin fixture's exact synthetic definition/settings rows; product
 budgets and the reservation are unchanged. Meter records include every nested
 ledger, so their sum is an operation cost, not a run-owned allowance. These
@@ -7081,7 +7147,8 @@ pointing at an unchanged main archive to compare classic charging. It proves
 missing/wrong/extra layout refusal and genuine finite reference exhaustion.
 The small-meter cases change only test-side fresh allowance capacity, leaving
 caller meters and native constants unchanged; D33 changes eligible application
-to per-addressed reservation, with compatibility summed H retained.
+to per-addressed reservation. Classic checks the largest individual reserve
+and pending compatibility mode still sums reservations.
 Boundary, native exhaustion and maximum callback/identity room cases use real
 product constants. Full schema, retired units and Product E2E are excluded.
 
@@ -7370,6 +7437,11 @@ retired Python unit suite is added. It starts no daemon/provider or cleanup.
 standalone synthetic-org ASGI/SQLite fixture, without daemon lifespan or provider
 launches. It observes manager own-team refusal, active roster/identity publication,
 removed approve/reject routes and retained setup failure with duplicate refusal.
+Separate private Git cases exercise ordered init events and CLI output,
+fast-forward and divergence, offline repair, invalid readiness, manager
+enrollment and add after save. They compare returned failures with escaping
+errors, check actual workspace inputs and reopen SQLite to match each live
+writer to its active and terminal audit rows.
 It is separate from the retired Python unit suite and the skipped integration suite.
 
 `uv run --frozen python -B -m scripts.test_legacy_agent_promotion` drives the
@@ -7507,3 +7579,83 @@ WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --start2=p
 WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --start2=p4_max
 WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --start2=p4_closure
 ```
+
+## Manual identity-rename v1 support
+
+Only an authorized, serialized qualification after independent approval may use
+this branch selection. Confirm the reviewed head and available allocation first.
+Do not dispatch from a workflow visit or retry an uncertain start.
+
+```bash
+gh workflow run attachment-focused-qa.yml --repo t-benze/happyranch --ref REVIEWED_BRANCH -f selection=identity-rename -f expected_sha=FULL_HEAD_SHA
+```
+
+The sole running job must be **Identity rename v1** on a disposable GitHub
+Ubuntu 24.04 X64 runner, attempt 1. Check the API run, jobs (other jobs must
+be skipped), branch, event SHA, workflow revision, runner and job IDs against
+`admission.json`. Stop on selector refusal or drift. Keep the original run ID.
+The manual job does not change required checks or authorize a product rollout.
+
+From a clean support checkout with uv available, the finite command below
+runs the parent's interpreter probe offline in a temporary directory. It checks
+sorted and reordered JSON amid other output and rejects missing, duplicate,
+malformed or mismatched observations. It also exercises synthetic stop, digest,
+combined error, listing and authenticated partial disposal cuts with file
+stand-ins. It starts no daemon and cannot prove hosted cleanup.
+
+```bash
+python3 -B tests/helpers/identity_rename/controls.py
+```
+
+The driver streams the depth-one Git objects and pinned uv into two bounded
+tmpfs volumes. Setup alone downloads frozen dependencies and builds the SPA.
+It uses the image's existing tools without an extra /usr copy. No desktop
+or browser coverage is claimed. Offline work runs only
+`tests/integration/test_identity_rename_delivery.py::test_v1_source` then
+`::test_v1_reader`, each through a fresh integration parent with real platform
+selection. Each bounded log must contain exactly one interpreter observation
+matching the source, revision, resolved executable, SHA-256, environment prefix
+and full Python version. The private runtime and canonical store travel together.
+The source consumes range 1, queues 2–3, and closes. The reader verifies the
+sealed tree and working copy before opening, checks v1, consumes 2–3 and
+restarts at idle.
+Only deterministic registered stubs may reach the pinned CLI.
+
+All stages share 1,620 seconds from job start, including 120 reserved for
+cleanup. Acquisition, init, preparation and both parents together have ceilings
+of 120, 60, 600 and 780 seconds respectively. Require the full work window
+before launch. Check cgroup, exit, memory and space receipts. Scratch is
+4 GiB/200,000 inodes and evidence 192 MiB/10,000. Work files are limited to
+8 MiB each and the final export to 256 MiB/14,000 entries.
+
+Authenticate the downloaded archive digest against Actions metadata before
+extracting into a fresh private directory outside the clean reviewed checkout.
+Reject duplicate, unsafe, hidden or additional entries. For a successful run use
+
+```bash
+python3 -B tests/helpers/identity_rename/hosted.py verify ABSOLUTE_EXTRACTED_DIRECTORY FULL_HEAD_SHA RUN_ID
+```
+
+Check both JUnit projections, parent order, hashed callbacks, acknowledged
+ranges, exhausted queue and closure independently. Only projections and hashes
+leave scratch. A nonzero work result remains failed after verified partial
+export and disposal. For any uncertain stop, export or absence, inspect
+`operation.json` for the first error, later errors, stage, exact IDs, names,
+last verified removals and original expiry. Report unresolved resources to
+engineering management. Never infer absence from an inspect error, remove
+dependent storage on uncertainty, extend expiry or assume tmpfs survival.
+No temporary host scripts are generated. Missing receipts or a partial upload
+leave qualification incomplete.
+
+## Private Sub-threads history and input
+
+From a guarded checkout after `uv sync --frozen`, use a fresh task-private
+temporary directory and the frozen interpreter. No daemon lifespan, listener,
+provider, browser or integration suite runs here.
+
+```sh
+env -i HOME="$TMPDIR" TMPDIR="$TMPDIR" PATH="$PWD/.venv/bin:/usr/bin:/bin" .venv/bin/python -B -m pytest scripts/test_subthread_input.py -q --tb=short -p no:cacheprovider
+```
+
+This exercises the [private read contract](../specs/2026-12-22-subthreads.md)
+including a real ordinary parent queue and decline with synthetic provider I/O.
