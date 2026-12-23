@@ -565,6 +565,8 @@ def finish_cancellation_uncommitted(conn: sqlite3.Connection, db: object, *, org
         if human is not None:
             _require(confirmation is None and visit['session_id'] is None, 'cancellation_conflict')
         if expiry is None:
+            # Empty native state between close and release is not a witness.
+            _require(human is not None or confirmation is not None, 'hold_unsettled')
             proof = generic_closed_visit(conn, run=run, visit=visit, budget=budget, cancellation=True)
             if human is not None:
                 _require(proof == dict(kind='never_launched', result_id=None), 'control_cancel_proof')

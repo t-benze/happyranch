@@ -753,6 +753,9 @@ class TaskInvocation:
                 row["journal"]["entries"] = [e for e in row["journal"]["entries"] if e["id"] != self.identity]
                 removed = True
             final = deepcopy(entry)
+            if removed and getattr(self, '_cancelled_preparation', None) is not None:
+                from runtime.workflows.sequential_cancel_prepared import record_close
+                record_close(self, final, cleanup)
             self.store.save_journal_uncommitted(row)
         return dict(removed=removed, invocation=final)
 

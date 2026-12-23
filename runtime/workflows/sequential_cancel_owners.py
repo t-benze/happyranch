@@ -163,6 +163,7 @@ class CancelOwners:
     dispatched: bool = False
     stops: dict[str, InitialStop] = field(default_factory=dict)
     custody: dict[str, dict] = field(default_factory=dict)
+    prepared: list[tuple] = field(default_factory=list, repr=False)
 
     def plan_stops(self, conn: sqlite3.Connection, controls: list, history: Any, budget: _ReadBudget) -> None:
         """Only deferred engine-2 fences consume these transaction-local plans."""
@@ -324,7 +325,13 @@ class CancelOwners:
                                 unknown |= owned and not (state['cleanup_recorded'] and state['cleanup']) and key not in bound_tasks
         budget.reserve(1024 * (len(originals) + len(journals)))
         custody = {key: _custody(org, entries, budget) for key, entries in preparations.items()}
-        return cls(org, originals, bool(unknown), targeted=targeted, jobs=jobs, custody=custody)
+        capture = cls(org, originals, bool(unknown), targeted=targeted, jobs=jobs, custody=custody)
+        for key, census in custody.items():
+            if 'owner' in census:
+                owner, = org.workflow_sequential_dispatch._queue_live[key].values()
+                inv = owner['invocation']
+                capture.prepared.append((owner, inv, inv.move_reservation))
+        return capture
 
     @property
     def incomplete(self) -> bool:
@@ -336,6 +343,9 @@ class CancelOwners:
         """Publish only to the captured originals; rollback removes this handoff."""
         self.transitions = transitions
         captures.callback(self._rollback)
+        for original in self.prepared:
+            # An equal-looking replacement is not the original live producer.
+            original[0].setdefault('cancelled_original', original)
         from runtime.daemon.jobs_runner import _REGISTRATION_LOCK, _RUNNER_TASKS
         for saved in self.jobs.values():
             original = saved['registration']
@@ -350,6 +360,9 @@ class CancelOwners:
 
     def _rollback(self) -> None:
         if not self.committed:
+            for original in self.prepared:
+                if original[0].get('cancelled_original') is original:
+                    del original[0]['cancelled_original']
             from runtime.daemon.jobs_runner import _REGISTRATION_LOCK, _RUNNER_TASKS
             for saved in self.jobs.values():
                 original = saved['registration']

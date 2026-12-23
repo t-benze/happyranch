@@ -343,6 +343,8 @@ def validate_clock(conn: sqlite3.Connection, run: dict, visit: dict, event: str,
     if 'custody' in link:
         _validate_custody(link['custody'])
         expected['custody'] = link['custody']
+        from runtime.workflows.sequential_cancel_prepared import validate_close
+        validate_close(conn, visit, link, _bytes(expected), budget)
     if 'proof' in link:
         _require(type(link['proof']) is str and len(link['proof']) == 64 and _CONFIRMED not in receipts, _CONFLICT)
         expected['proof'] = link['proof']

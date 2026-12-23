@@ -1312,6 +1312,9 @@ def _run_step_owned(orch: "Orchestrator", task_id: str, metadata: dict | None = 
         return _run_step_body(orch, task_id, metadata)
     task = orch._db.get_task(task_id)
     if task is None or task.cancelled_at is not None or task.status in TERMINAL_STATES:
+        if task is not None and task.cancelled_at is not None:
+            from runtime.workflows.sequential_cancel_prepared import handoff
+            handoff(orch, task_id)
         return
     from runtime.workflows.recovery import classify_task, route_owned_task
     if classify_task(orch._db, task_id, org_slug=orch._slug).kind not in ("legacy", "seq_source_wait_set"):

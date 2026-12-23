@@ -2361,6 +2361,21 @@ even if the journal has changed. A registered original can report an
 unsettled return through this link without binding the reserved SID.
 The snapshot alone grants neither shutdown confirmation nor release.
 
+When cancellation wins after preparation but before any preparation
+effects, only the original queue worker may pass its live invocation
+to the normal `run_step` cleanup path. The handoff checks the queue
+attachment, invocation and reservation by identity, the cancellation
+stamp, the historical journal commitment and the current binding.
+This also applies if dispatch observes the stamp after routing began.
+A failed worker or skipped run retains the existing uncertain fallback.
+
+After a safe outer cleanup, the journal writer rechecks ownership and
+records registration and close in the same transaction that removes
+the entry. The two step audits link to the intent and to each other
+by row ID and payload digest. Neither proves reservation release or
+queue retirement. A direct automatic finish without a committed witness
+must remain unsettled before expiry, including between close and release.
+
 Source loss is observed through existing source settlement, member tails and
 continuation rediscovery. Source failure/cancellation/supersession remains
 terminal, with addressed unconsumed events reported as `initiator_terminal`.

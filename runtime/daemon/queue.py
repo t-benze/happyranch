@@ -47,6 +47,11 @@ _QueueItem = tuple[str, str, dict | None]
 _native_publication_puts: ContextVar[list[Future] | None] = ContextVar("task_queue_native_puts", default=None)
 
 
+# Bind the actual worker, not a task ID or caller-supplied metadata, for
+# the synchronous cancellation return before normal workflow dispatch.
+_worker_frame = threading.local()
+
+
 @dataclass(eq=False)
 class _NativeWork:
     """One queue delivery, owned beyond cancellation of its consumer."""
@@ -61,6 +66,14 @@ class _NativeWork:
     owner: object = None
     abandoned: bool = False
     failures: list[BaseException] = field(default_factory=list)
+
+    def run_step(self) -> None:
+        previous = getattr(_worker_frame, 'work', None)
+        _worker_frame.work = self
+        try:
+            self.call("run_step", *self.item)()
+        finally:
+            _worker_frame.work = previous
 
     def call(self, method: str, *args: object) -> Callable[[], object]:
         callback = getattr(self.dispatcher, method)
@@ -422,7 +435,7 @@ class TaskQueue:
             if not self._stopping and not work.abandoned:
                 hb = asyncio.create_task(self._heartbeat(work))
                 work.run = loop.run_in_executor(
-                    None, work.call("run_step", slug, task_id, metadata),
+                    None, work.run_step,
                 )
                 await self._join_native(work, work.run)
         except BaseException as exc:

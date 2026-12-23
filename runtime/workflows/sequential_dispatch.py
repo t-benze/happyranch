@@ -1162,9 +1162,17 @@ class SequentialDispatcher:
                       if owner['invocation'] is not None and owner['binding'] is not None]
             _check(len(owners) == 1)
             invocation = owners[0]['invocation']
+            from runtime.workflows.sequential_cancel_prepared import handoff
+            if task.cancelled_at is not None and handoff(self.org.orchestrator, task_id):
+                return
             _check(invocation is invocation.store._live.get(invocation.identity)
                    and invocation.task.id == task_id and fingerprint(invocation.task) == fingerprint(task))
-        _check(self.queue_admission_allowed(task_id, invocation=invocation), 'sequential_queue_unavailable')
+        if not self.queue_admission_allowed(task_id, invocation=invocation):
+            with self._reader() as conn:
+                if (_native_task(conn, task_id)['cancelled_at'] is not None
+                        and handoff(self.org.orchestrator, task_id)):
+                    return
+            raise SequentialRefusal('sequential_queue_unavailable')
         token = _invocation.set(invocation)
         failed = False
         try:
