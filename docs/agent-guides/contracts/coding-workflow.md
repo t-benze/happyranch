@@ -125,7 +125,10 @@ Only selected native result decisions may omit the final object walk,
 after full source replay or when every run in a nonempty addressed set
 has been verified as engine 2 and finished or running with cancellation
 in progress. Active run-owned growth and its cancellation sample keep
-the original traversal. Parent walks still revisit nested objects.
+the original traversal. On selected decisions the parent still visits
+each node and member for depth accounting. It omits a repeated scalar
+check and character scan only when both the key and any direct string
+value fit the covered 512-character size. Longer pairs keep both scans.
 Nonobject roots retain their own walk. Malformed envelopes use the same
 lexical fallback with all earlier charges retained.
 

@@ -62,15 +62,20 @@ def ledger_cases():
     from runtime.workflows._read_exhaustion import ReadExhaustion
 
     # A pair costs one step plus decoded key/direct string lengths. Each
-    # original value is walked, even if overwritten. Parent walks still see
-    # the surviving nested object, but list strings cost just one node.
+    # original value is walked, even if overwritten. Selected parents still
+    # visit nodes and members for depth, without rescanning characters.
     # Default replay and the cancellation sample also walk the final
     # object. Only selected decisions can omit this last traversal.
     cases = [
+        (json.dumps({'x': {'y': 'a' * 512}}), 1554, 522),
+        (json.dumps({'x': {'y': 'a' * 513}}), 1557, 1037),
+        (json.dumps({'x': {'a' * 512: 'y'}}), 1554, 522),
+        (json.dumps({'x': {'a' * 513: 'y'}}), 1557, 1037),
         ('{}', 2, 1), ('{"x":1}', 8, 4), ('{"xx":1}', 10, 5),
         ('{"x":"a"}', 10, 5), ('{"x":"ab"}', 12, 6),
         ('{"x":[[],1,null,"abc"]}', 16, 8), ('{"x":[[],1,null,"abcd"]}', 16, 8),
-        ('{"x":{"y":"z"}}', 21, 13), ('{"x":{"y":"zz"}}', 24, 15),
+        ('{"x":{"y":"z"}}', 21, 11), ('{"x":{"y":"zz"}}', 24, 12),
+        ('{"x":[{"y":"z"}]}', 23, 12), (r'{"x":{"y":"z"},"\u0078":1}', 20, 14),
         ('{"x":1,"x":2}', 11, 7), ('{"x":[1,2],"x":null}', 13, 9),
         ('[1,[],true,"x"]', 5, 5), ('[]', 1, 1), ('"abc"', 1, 1),
     ]

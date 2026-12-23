@@ -7192,7 +7192,8 @@ retained native-row cap plus nested/sticky exhaustion on both existing ledgers.
 The fresh fixture accounts for 50 sequential identities, four decision
 candidates, four source rereads and four completion audits. The caller
 finishes at 8112 rows. `--s6b=history_ledger` compares default and selected
-decision traversal and checks cumulative exhaustion alongside retained
+decision traversal, including nested keys and values at 512 and 513
+characters, and checks cumulative exhaustion alongside retained
 row and byte charges.
 
 Use the existing private schema-shell selector:

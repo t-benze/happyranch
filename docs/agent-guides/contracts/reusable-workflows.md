@@ -3587,8 +3587,13 @@ run-owned selections where replay proves every addressed engine-2 run
 finished or running with cancelling progress. The decision precedes batch
 header substitution. Recognition still sees the whole batch. Empty,
 active and mixed run-owned selections keep the original traversal.
-Nested revisits, duplicates, nonobject roots and malformed fallback
-spend the same cumulative allowance.
+For the same selected decisions, parent walks retain all recursive
+entries and member steps. The inner hook already checked every pair,
+including overwritten values. A parent skips a second scalar and text
+scan for keys and direct string values of at most 512 characters each.
+Longer pairs retain their full cost to preserve hard cancellation
+refusals. Nonobject roots and malformed fallback keep their own scans
+on the same cumulative allowance.
 
 The task walk begins after request locks. Every run's fence has separate counters
 and a fresh deadline outside the task walk scope. All fences, native stamps,

@@ -190,7 +190,7 @@ def _coding_scalar(key: str, value: object, *, incomplete: bool = False) -> bool
             or (incomplete and any(item.startswith(value) for item in (*prefixes, *values))))
 
 
-def _coding_value(value: object, budget: _Budget | None) -> bool:
+def _coding_value(value: object, budget: _Budget | None, checked_pairs: bool = False) -> bool:
     """Recognize reserved typed metadata, not mentions in document prose."""
     if budget is not None:
         budget.step()
@@ -198,14 +198,22 @@ def _coding_value(value: object, budget: _Budget | None) -> bool:
         for key, item in value.items():
             if budget is not None:
                 budget.step()
-                for text in (key, item):
-                    if isinstance(text, str):
-                        for _ in text:
-                            budget.step()
-            if _coding_scalar(key, item) or _coding_value(item, budget):
+            # The pairs hook already checked every occurrence. Only elide
+            # repeated scalar scans within the covered 512-character envelope.
+            # Longer text retains its original hard refusal path. Keep every
+            # recursive entry, including arrays, for the depth guard.
+            if not checked_pairs or len(key) > 512 or (isinstance(item, str) and len(item) > 512):
+                if budget is not None:
+                    for text in (key, item):
+                        if isinstance(text, str):
+                            for _ in text:
+                                budget.step()
+                if _coding_scalar(key, item):
+                    return True
+            if _coding_value(item, budget, checked_pairs):
                 return True
     if isinstance(value, list):
-        return any(_coding_value(item, budget) for item in value)
+        return any(_coding_value(item, budget, checked_pairs) for item in value)
     return False
 
 
@@ -333,7 +341,7 @@ def _refuse_coding_metadata(raw: object, *, location: str, budget: _Budget | Non
                     # duplicate keys. Check typed scalars and walk each budgeted
                     # value before insertion, even when a later pair replaces it.
                     if ((key in _CODING_KEYS and _coding_scalar(key, value))
-                            or (budget is not None and _coding_value(value, budget))):
+                            or (budget is not None and _coding_value(value, budget, verified_decision))):
                         raise ValueError(f'workflow_coding_data_unsupported: {location}; complete family reader required')
                     result[key] = value
                 return result
