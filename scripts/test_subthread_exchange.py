@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 from runtime.daemon.subthread_exchange import Evidence, Prepared
-from runtime.daemon.subthread_input import Admission, Reply
+from runtime.daemon.subthread_input import Admission, Reply, SubthreadAttempt
 from runtime.infrastructure.subthread_history import SubthreadHistory, Unavailable
 from scripts.test_subthread_input import (
     LATE, LEAD, QUESTION, SID, compose, parent_run, post, rights, seed, state, venue,
@@ -420,6 +420,216 @@ async def test_confirmations(venue):
 
 
 FINISH = dict(answer="ok", target=None, reason=None)
+
+
+def echo(text, **changes):
+    item = dict(type="userMessage", id="input", content=[dict(type="text", text=text)])
+    item.update(changes)
+    return item
+
+
+@pytest.mark.parametrize("case", ["matched", "substitution", "second-id"])
+async def test_large_echo(venue, case):
+    row = "oldest-private" + "h" * 50000
+    assert len(row.encode()) == 50014
+    question = "Q" * 490000
+    peer = Peer(Owner(await sample(venue, row), question=question))
+
+    def exchange(p):
+        raw = p.begin()
+        expected = wire(dict(question=question, discussion="child", lead=LEAD, invitees=["keeper"],
+                             speaker="keeper", phase="opening", remaining=2, replies=[], history=[], omitted=1))
+        matches = raw == expected
+        assert matches
+        text = raw.decode()
+        if case != "substitution":
+            p.notify("item/started", item=echo(text, startedAtMs=1))
+            p.notify("item/completed", item=echo(text, clientId=None, completedAtMs=2,
+                                                content=[dict(type="text", text=text, text_elements=[])]))
+        if case != "matched":
+            bad = echo("replacement") if case == "substitution" else echo(text, id="another")
+            # Queue the call before the host can consume the last echo byte.
+            line = wire(dict(method="item/completed", params=dict(threadId=p.sid, turnId=p.turn, item=bad)))
+            p.send(line)
+            with p.owner.lock:
+                p.send(b"\n")
+                item = p.announce(cursor=None)
+                p.call()
+            if not p.reader.peek(1):
+                return
+            page = p.response(0)
+            p.notify("item/completed", item=dict(item, status="completed", success=True))
+        else:
+            page = p.page(arguments={"cursor": None})
+        assert page == wire(dict(rows=[dict(seq=1, speaker="founder", offset=0, text=row)], next=None, end=True))
+        p.final(dict(FINISH, answer=json.loads(page)["rows"][0]["text"][:14]))
+        p.complete()
+
+    outcome = peer.run(exchange)
+    assert not peer.extra
+    if case == "matched":
+        assert outcome.candidate.answer == "oldest-private" and not outcome.uncertain
+    else:
+        assert (len(peer.trace), outcome.candidate, outcome.uncertain) == (5, None, True)
+
+
+@pytest.mark.parametrize("case", [
+    "start", "changed", "normalized", "additional", "image", "spans", "client", "second",
+    "wrong-thread", "wrong-turn", "before-write", "partial", "late", "moderated", "async",
+])
+async def test_disclosure_barrier(venue, monkeypatch, case):
+    # Only the blocked write needs a long page. Keep queued echoes small
+    # enough to send while the owner gate prevents a read.
+    body = "😀" * 24000 if case == "partial" else "scope-only"
+    peer = Peer(Owner(await sample(venue, body)))
+    reads = []
+    page = SubthreadAttempt.page
+
+    def observe(attempt, cursor):
+        reads.append(cursor)
+        data = page(attempt, cursor)
+        if case == "before-write":
+            peer.notify("item/completed", item=echo("replacement"))
+        return data
+
+    monkeypatch.setattr(SubthreadAttempt, "page", observe)
+
+    def contradict(p):
+        text = p.begin().decode()
+        part = dict(type="text", text=text)
+        bad = {
+            "normalized": echo(text.replace("e\u0301", "é")),
+            "additional": echo(text, content=[part, part]),
+            "image": echo(text, content=[dict(type="image", url="other")]),
+            "spans": echo(text, content=[dict(part, text_elements=[{"byteRange": [0, 1]}])]),
+            "client": echo(text, clientId="unexpected"),
+            "second": echo(text, id="another"),
+            "wrong-thread": echo(text),
+            "wrong-turn": echo(text),
+            "moderated": dict(type="agentMessage", id="final", text="", moderation={"moderated": True}),
+            "async": dict(type="agentMessage", id="final", text="", delivery="async"),
+        }.get(case, echo("replacement"))
+        if case in ("changed", "partial", "late"):
+            p.notify("item/started", item=echo(text))
+        if case == "second":
+            p.notify("item/completed", item=echo(text))
+        if case == "late":
+            with p.owner.lock:
+                p.notify("item/completed", item=bad)
+                p.final(FINISH)
+                p.complete()
+            return
+        p.announce(cursor=None)
+        if case == "before-write":
+            p.call()
+            return
+        if case == "partial":
+            p.call()
+            assert select.select([p.reader], [], [], 3)[0]
+        with p.owner.lock:
+            if case != "partial":
+                p.call()
+            if case == "wrong-thread":
+                p.sid = "other"
+            if case == "wrong-turn":
+                p.turn = "other"
+            stage = "started" if case in ("start", "moderated", "async") else "completed"
+            p.notify("item/" + stage, item=bad)
+            if case == "partial":
+                prefix = os.read(p.reader.fileno(), 131072)
+                assert prefix.startswith(b'{"id":0,"result":') and b"\n" not in prefix
+
+    outcome = peer.run(contradict, expect_close=True)
+    assert reads == ([None] if case in ("before-write", "partial") else [])
+    assert len(peer.extra) == 0
+    assert outcome.candidate is None and outcome.uncertain
+
+
+@pytest.mark.parametrize("summary", [False, True])
+@pytest.mark.parametrize("case", [
+    "clean", "moderation", "delivery", "questions", "memoryCitation", "completion-questions",
+    "completion-memoryCitation", "commentary-first", "final-first", "kind", "different-id", "duplicate",
+])
+async def test_agent_stages(venue, summary, case):
+    history = await sample(venue)
+    owner = Owner(history, phase="summary", speaker=LEAD) if summary else Owner(history)
+    value = dict(disposition="unresolved", takeaway="ok", unresolved=["missing"], supporting=[]) if summary else FINISH
+
+    def stages(p):
+        p.timestamped = True
+        text = p.begin().decode()
+        start = dict(type="agentMessage", id="final", phase="final_answer", text="", startedAtMs=1,
+                     delivery=None, moderation=None, questions=None, memoryCitation=None)
+        metadata = dict(moderation={"moderated": True}, delivery="async", questions=["more"], memoryCitation={})
+        if case in metadata:
+            start[case] = metadata[case]
+        if case == "commentary-first":
+            start["phase"] = "commentary"
+        if case == "kind":
+            start["type"] = "reasoning"
+        if case == "different-id":
+            start["id"] = "another"
+        with p.owner.lock:
+            p.notify("item/completed", item=echo(text))
+            p.notify("item/started", item=start)
+            if case == "duplicate":
+                p.notify("item/started", item=start)
+            p.notify("item/agentMessage/delta", itemId="final", delta="stream")
+            fields = {}
+            if case.startswith("completion-"):
+                key = case.removeprefix("completion-")
+                fields[key] = metadata[key]
+            if case == "final-first":
+                fields["phase"] = "commentary"
+            p.final(value, completedAtMs=2, **fields)
+            if case == "final-first":
+                p.final(value, id="later")
+            p.complete()
+
+    outcome = Peer(owner).run(stages)
+    if case == "clean":
+        assert (outcome.candidate.takeaway if summary else outcome.candidate.answer) == "ok"
+        assert not outcome.uncertain
+    else:
+        assert outcome.candidate is None and outcome.uncertain
+
+
+@pytest.mark.parametrize("field,limit", [
+    ("reason", 2048), ("issue", 2048), ("count", 32), ("takeaway", 32768), ("json", 131072),
+])
+@pytest.mark.parametrize("delta", [-1, 0, 1])
+async def test_consumer_limits(venue, field, limit, delta):
+    history = await sample(venue)
+    size = limit + delta
+    text = "é" * (size // 2) + "x" * (size % 2)
+    owner = Owner(history)
+    if field in ("issue", "count", "takeaway"):
+        owner = Owner(history, phase="summary", speaker=LEAD, replies=(Reply("child", "a", "keeper", "yes"),))
+        issues = ["missing", text] if field == "issue" else [str(i) for i in range(size if field == "count" else 1)]
+        value = dict(disposition="unresolved", takeaway=text if field == "takeaway" else "ok",
+                     unresolved=issues, supporting=["a"])
+    else:
+        value = dict(FINISH, target=LEAD, reason=text if field == "reason" else "ok")
+
+    def consume(p):
+        p.begin()
+        raw = wire(value)
+        if field == "json":
+            raw = raw.ljust(size)
+            assert len(raw) == size
+        p.final(raw.decode())
+        p.complete(items=[])
+
+    outcome = Peer(owner).run(consume)
+    result = outcome.candidate
+    if delta > 0:
+        assert result is None and outcome.uncertain
+    elif owner.grant.phase == "summary":
+        assert result.supporting == ("a",) and result.unresolved == tuple(issues)
+        assert result.takeaway == value["takeaway"] and not outcome.uncertain
+    else:
+        assert result.answer == "ok" and result.target == LEAD and result.reason == value["reason"]
+        assert not outcome.uncertain
 
 
 async def test_tools(venue):

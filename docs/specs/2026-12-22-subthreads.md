@@ -146,10 +146,23 @@ full turn request has left the host, including before its acknowledgment.
 Once submitted, idle is premature until the released final. Idle may then
 arrive on either side of turn completion. Activity cannot restart.
 
+An input echo is optional. Each reported `userMessage` start or completion
+must identify the same item on this turn and contain only the submitted
+text, byte for byte in UTF-8. Compare with the original rendered bytes.
+Allow omitted or empty `text_elements` and absent or null `clientId`.
+A completion alone undergoes the same checks.
+
+For each `agentMessage`, reject moderation, asynchronous delivery, questions
+or memory citations at either stage. A clean completion cannot repair a
+contradictory start. Match item kind and ID and preserve any explicit phase.
+A start may have empty text and no phase. Streamed text never substitutes
+for the completed final.
+
 Process queued notifications before reading a page and before each write
-fragment. If status contradicts that sequence, `serverRequest/resolved`
-names the pending RPC or `item/completed` closes its dynamic call before
-the response line is fully written, refuse and discard any unsent bytes.
+fragment. Refuse contradictory items or status and discard any unsent
+bytes. Do the same if `serverRequest/resolved` names the pending RPC or
+`item/completed` closes its dynamic call before the response line is fully
+written.
 The last readiness check observes queued input. The two pipes provide
 no atomic ordering for a concurrent peer write after that check.
 

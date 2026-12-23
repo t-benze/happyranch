@@ -93,7 +93,7 @@ class Prepared:
             require(self.grant.attempt == evidence.attempt)
             self.attempt = SubthreadAttempt(history, owner.admission)
             self.prompt = self.attempt.render()
-            self.dialog = Conversation(evidence, self._reserve)
+            self.dialog = Conversation(evidence, self._reserve, self.prompt)
             self._reserve(self.grant.attempt)
             require(len(encode(self._turn("x" * 128))) + 1 <= FRAME)
             self._verify()

@@ -167,9 +167,11 @@ def _rpc(key: object) -> bool:
 class Conversation:
     """At most one outgoing frame awaited at a time. No tool dispatch table."""
 
-    def __init__(self, expected: Any, reserve: Callable[[str], None]) -> None:
+    def __init__(self, expected: Any, reserve: Callable[[str], None], prompt: bytes) -> None:
         self.expected = expected
         self.reserve = reserve
+        self.prompt = prompt
+        self.user_id = None
         self.thread = self.turn = None
         self.submitted = False
         self.thread_event = self.turn_event = None
@@ -225,6 +227,17 @@ class Conversation:
         cursor = args.get("cursor")
         require(cursor is None or (type(cursor) is str and re.fullmatch("[0-9a-f]{32}", cursor)))
         return args
+
+    def _echo(self, item: dict) -> None:
+        require(set(item) <= {"type", "id", "content", "clientId", "startedAtMs", "completedAtMs"}
+                and item.get("clientId") is None and self.user_id in (None, item["id"]))
+        content = item["content"]
+        require(type(content) is list and len(content) == 1)
+        part = content[0]
+        require(type(part) is dict and set(part) <= {"type", "text", "text_elements"}
+                and part["type"] == "text" and part.get("text_elements", []) == []
+                and type(part["text"]) is str and part["text"].encode() == self.prompt)
+        self.user_id = item["id"]
 
     def notify(self, frame: dict, waiting: str | None) -> None:
         require(set(frame) <= {"method", "params", "emittedAtMs"})
@@ -299,25 +312,35 @@ class Conversation:
         require(identifier(key) and key not in self.finished and kind in (
             "userMessage", "reasoning", "dynamicToolCall", "agentMessage"))
         require(kind == "dynamicToolCall" or key not in self.calls)
-        args = self._arguments(item) if kind == "dynamicToolCall" else None
+        detail = None
+        if kind == "dynamicToolCall":
+            detail = self._arguments(item)
+        elif kind == "userMessage":
+            self._echo(item)
+        elif kind == "agentMessage":
+            require(set(item) <= {"type", "id", "text", "phase", "moderation", "delivery", "questions",
+                                  "memoryCitation", "startedAtMs", "completedAtMs"})
+            require(all(item.get(k) is None for k in ("delivery", "questions", "moderation", "memoryCitation")))
+            detail = item.get("phase")
+            require(detail in (None, "commentary", "final_answer") and type(item["text"]) is str)
         if method == "item/started":
             require(key not in self.open and key not in self.calls)
             if kind == "dynamicToolCall":
                 require(item["status"] == "inProgress")
                 require(all(kind_name != "dynamicToolCall" for kind_name, _ in self.open.values()))
-            self.open[key] = kind, args
+            self.open[key] = kind, detail
             return
         require(self.pending is None or key != self.pending[1])
         if key in self.open:
-            require(self.open.pop(key) == (kind, args))
+            started_kind, started_detail = self.open.pop(key)
+            require(started_kind == kind)
+            # A streaming start can omit phase. An explicit phase binds completion.
+            require(started_detail is None or started_detail == detail)
         self.finished.add(key)
         if kind == "dynamicToolCall":
-            require(key in self.calls and self.calls[key] == args
+            require(key in self.calls and self.calls[key] == detail
                     and item["status"] == "completed" and item["success"] is True)
         elif kind == "agentMessage":
-            require(set(item) <= {"type", "id", "text", "phase", "moderation", "delivery", "questions",
-                                  "memoryCitation", "startedAtMs", "completedAtMs"})
-            require(all(item.get(k) is None for k in ("delivery", "questions", "moderation", "memoryCitation")))
             require(item["phase"] in ("commentary", "final_answer"))
             if item["phase"] == "final_answer":
                 require(not self.open and not self.more)
