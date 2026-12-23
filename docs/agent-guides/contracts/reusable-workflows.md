@@ -3595,6 +3595,20 @@ Longer pairs retain their full cost to preserve hard cancellation
 refusals. Nonobject roots and malformed fallback keep their own scans
 on the same cumulative allowance.
 
+Only full-source replay without substituted batch headers on a cumulative
+native ledger can reuse plural start work. Each parsed member keeps its
+original immutable encoding through the operation-key match (128 bytes
+reserved per reference). Unequal originals still take the strict parse
+and structural comparison. Within one native scan, only the last compiled
+definition can be reused. Each request reserves 1024 bytes for the key
+and its handling. Comparison checks the types and values of the row ID,
+identity, version, both digests, four ABI pins and complete definition
+bytes, charging each field visited. A miss pays for compilation in full.
+Every command still verifies the pin, original settings, limits, assignments,
+membership and residual metadata. The next scan starts cold, including
+after a refusal. Complete, startup and retained inventory checks stay
+independent.
+
 The task walk begins after request locks. Every run's fence has separate counters
 and a fresh deadline outside the task walk scope. All fences, native stamps,
 audits and owner attachments still share one admission transaction; Stop follows

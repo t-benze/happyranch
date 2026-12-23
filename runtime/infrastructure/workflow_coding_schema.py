@@ -315,7 +315,7 @@ def _refuse_coding_metadata(raw: object, *, location: str, budget: _Budget | Non
                            sequential: dict | None = None, result_id: int | None = None,
                            recognition_budget: _Budget | None = None,
                            compile_pin: Callable | None = None,
-                           verified_decision: bool = False) -> None:
+                           verified_decision: bool = False, retain_originals: bool = False) -> None:
     def original() -> None:
         # None is ordinary discrimination, independent of mapping/queued enrollment.
         # Selected coding rows pass their enclosing budget unchanged, including fallback.
@@ -370,7 +370,7 @@ def _refuse_coding_metadata(raw: object, *, location: str, budget: _Budget | Non
         from runtime.workflows.sequential_start_metadata import recognized_start
         if recognized_start(raw, location=location, result_id=result_id, sequential=sequential,
                             budget=recognition_budget if budget is None else budget, reserved=_coding_scalar,
-                            compile_pin=compile_pin):
+                            compile_pin=compile_pin, retain_originals=retain_originals):
             return None
         raise
 

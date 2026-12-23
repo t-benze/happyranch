@@ -396,7 +396,10 @@ separate evidence.
 `--pr2-run=choice` traces the two compatibility questions across real run
 validators and cancel, checks a new transaction acquires them again, compares
 classic/engine-1/retained fallback data and costs, and propagates a denied
-question. Its paired cost connections disable prepared-statement caching so
+question. It also compares native bytes for the same two active siblings
+under run-owned and full-source replay and repeats the full read on the
+same ledger to check that compilation starts cold.
+Its paired cost connections disable prepared-statement caching so
 cumulative VM tick phases match; product meters and nested accounting remain
 unchanged. `--pr2-run=mixed-pins` requires a healthy two-definition original
 batch to admit atomically, retaining native metadata and all original batch pin checks.

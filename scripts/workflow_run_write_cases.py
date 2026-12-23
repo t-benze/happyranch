@@ -446,6 +446,32 @@ def _choice_cases(ns: dict[str, Any]) -> None:
 
     _compatibility_queue_cases(ns)
 
+    # The same two active siblings are selected either way. Only full
+    # source validation can retain paid originals and the last compilation.
+    from runtime.workflows.coding_authority_history import _Budget
+    with ns['s5fixture'](recoveries=2) as f:
+        runs = frozenset(ids.run_id for ids in f.batch_ids)
+        assert len(runs) == 2
+        before = tuple(f.conn.iterdump())
+        with f.db.coherent_read_view() as conn:
+            meter = _Budget()
+            costs = []
+            for narrow in (True, False, False):
+                opening = meter.consumed
+                selected = read_write_history(conn, expected_org_slug='scratch',
+                    deadline=time.monotonic() + 5, run_ids=runs, run_write=narrow, retained_budget=meter)
+                assert selected.run_owned == narrow and set(selected.history.run_ids) == runs
+                assert {row['start_operation_key']: row['start_bytes'] for row in selected.data['workflow_seq_runs']} == {
+                    command['operation_key']: ns['s4bytes'](command) for command in f.value['workflows']}
+                costs.append(meter.consumed - opening)
+            # Two canonical reconstructions and one repeated compilation,
+            # less two retained references and two typed key comparisons.
+            saved = 2 * (12 * len(f.decision.decode()) + 4096) + 48 * len(f.compiled.raw) + 512
+            assert costs[0] - costs[1] == saved - 2 * (128 + 1024), (costs, saved)
+            assert costs[1] == costs[2], costs
+        assert tuple(f.conn.iterdump()) == before
+        print('PASS PR2 native plural original and compile charges', costs, flush=True)
+
     def questions(statements: list[str]) -> tuple[int, int]:
         return (sum(sql.startswith('SELECT source_result_id FROM workflow_seq_runs WHERE engine_version=1 LIMIT 1')
                     for sql in statements),

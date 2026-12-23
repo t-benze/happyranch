@@ -17,6 +17,7 @@ from runtime.infrastructure.workflow_sequential_ownership import (
     read_sequential_owner, validate_sequential_ownership,
 )
 from runtime.infrastructure.workflow_sequential_schema import sequential_tables
+from runtime.workflows.sequential_definition import GenericCompiledDefinition
 from runtime.workflows.sequential_history import (
     SequentialHistory, _ReadBudget, _auxiliary, _decode, _definitions, _hashed, _native_contract,
     _outputs, _read_layout, _require, _run_history, _settings, _sql_budget,
@@ -156,7 +157,7 @@ def _graph(conn: sqlite3.Connection, metadata: dict, task_id: str | None, budget
 
 def _native_metadata(conn: sqlite3.Connection, data: dict[str, list[dict]], budget: _ReadBudget, *,
                      schema_budget: _ReadBudget,
-                     verified_decisions: bool = False,
+                     verified_decisions: bool = False, full_source: bool = False,
                      retained_budget: _Budget | None = None) -> None:
     """Retain old Coding discrimination on the native rows in this graph.
 
@@ -193,6 +194,34 @@ def _native_metadata(conn: sqlite3.Connection, data: dict[str, list[dict]], budg
         for reference in (proof, proof.get('callback')):
             if reference is not None and reference.get('result_id') is not None:
                 results.add(reference['result_id'])
+    # Only this cumulative invocation owns the last successful compile.
+    # Never extend it into record settlement or substituted batch headers.
+    cumulative_source = full_source and not legacy._settle_records
+    last: tuple[tuple, GenericCompiledDefinition] | None = None
+
+    def compile_native(row: dict) -> GenericCompiledDefinition:
+        nonlocal last
+        from runtime.workflows.sequential_definition import compile_generic_definition
+        from runtime.workflows.sequential_start_metadata import _reserve, _step
+
+        # Prepay tuple storage, comparison, replacement and release. The
+        # immutable scalars and frozen compilation remain fully charged.
+        _reserve(legacy, 1024)
+        key = (row['id'], row['identity'], row['version'], row['definition_digest'],
+               row['source_digest'], row['compiler_pin'], row['validator_pin'],
+               row['interpreter_pin'], row['capability_pin'], row['definition_bytes'])
+        if last is not None:
+            for current, previous in zip(key, last[0], strict=True):
+                _step(legacy)
+                if type(current) is not type(previous) or current != previous:
+                    break
+            else:
+                return last[1]
+        _reserve(legacy, 48 * len(row['definition_bytes']) + 512)
+        compiled = compile_generic_definition(row['definition_bytes'], source_digest=row['source_digest'])
+        last = key, compiled
+        return compiled
+
     try:
         for table, identities in (('tasks', tasks), ('task_results', results)):
             with _sql_budget(conn, schema_budget):
@@ -215,8 +244,11 @@ def _native_metadata(conn: sqlite3.Connection, data: dict[str, list[dict]], budg
                         decision = table == 'task_results' and column == 'decision_json'
                         _refuse_coding_metadata(raw, location=table + '.' + column, budget=legacy,
                             sequential=data if decision else None, result_id=row[0] if decision else None,
-                            verified_decision=decision and verified_decisions)
+                            verified_decision=decision and verified_decisions,
+                            retain_originals=decision and cumulative_source,
+                            compile_pin=compile_native if decision and cumulative_source else None)
     finally:
+        last = None
         budget.consumed += legacy.consumed - opening[0]
         budget.accepted_rows += legacy.accepted_rows - opening[1]
         budget.traversed += legacy.traversed - opening[2]
@@ -310,7 +342,8 @@ def _replay(conn: sqlite3.Connection, metadata: dict, data: dict[str, list[dict]
     # Active run-owned reads feed require_room. Preserve their original
     # work even if another addressed run has already discharged.
     _native_metadata(conn, native, budget, schema_budget=schema_budget, retained_budget=retained_budget,
-                     verified_decisions=full_source if run_batch is None else discharged)
+                     verified_decisions=full_source if run_batch is None else discharged,
+                     full_source=full_source and run_batch is None)
     return definitions
 
 
