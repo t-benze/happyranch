@@ -5,6 +5,7 @@ stay unsettled. Only the original settle_live finally supplies observations.
 """
 from __future__ import annotations
 
+import hashlib
 import logging
 import sqlite3
 from concurrent.futures import Future
@@ -15,9 +16,9 @@ from typing import Any
 from runtime.infrastructure.task_pause_controls import decode_journal
 from runtime.workflows.coding_authority_history import _Budget
 from runtime.workflows.sequential_cancel import _check
-from runtime.workflows.sequential_cancel_clock import InitialStop
+from runtime.workflows.sequential_cancel_clock import InitialStop, _digest
 from runtime.workflows.sequential_engine import SequentialRefusal, _engine_rows
-from runtime.workflows.sequential_history import _ReadBudget, _sql_budget
+from runtime.workflows.sequential_history import _ReadBudget, _bytes, _sql_budget
 
 
 def capture_member_cancel(org: Any, conn: sqlite3.Connection, run_id: str, captures: Any) -> dict:
@@ -86,6 +87,63 @@ def capture_member_cancel(org: Any, conn: sqlite3.Connection, run_id: str, captu
         return dict(controls=controls, owners=owners, native_pending=pending)
 
 
+def _custody(org: Any, entries: list[dict], budget: _ReadBudget) -> dict:
+    """Snapshot committed preparation under the cancellation writer, including pre-registration."""
+    from runtime.orchestrator.task_pause import TaskInvocation, fingerprint
+
+    digests = []
+    for entry in entries:
+        budget.step()
+        raw = _bytes(entry)
+        budget.reserve(2 * len(raw) + 256)
+        digests.append(hashlib.sha256(raw).hexdigest())
+    census = dict(version=1, count=len(entries), journal=_digest(sorted(digests)))
+    if len(entries) != 1:
+        return census
+    entry = entries[0]
+    task, identity = entry['task_id'], entry['id']
+    dispatcher = org.workflow_sequential_dispatch
+    if dispatcher is None:
+        return census
+    owners = dispatcher._queue_live.get(task, {})
+    if len(owners) != 1:
+        return census
+    owner = next(iter(owners.values()))
+    inv = owner['invocation']
+    if (not isinstance(inv, TaskInvocation) or owners.get(id(owner)) is not owner
+            or inv.orch is not org.orchestrator or inv.workflow_dispatcher is not dispatcher
+            or inv.store is not org.db._task_pause_store or inv.task.id != task or inv.identity != identity
+            or entry['owner'] != 'sequential' or inv.owner != entry['owner'] or entry['org'] != org.slug
+            or entry['agent'] != inv.agent or entry['session_id'] != inv.session_id
+            or entry['fingerprint'] != fingerprint(inv.task) or not inv.reserve_entered or not inv.journal_entered):
+        return census
+    moves = inv.orch._team_moves
+    reservation = inv.move_reservation
+    if (reservation is None or moves._reservations.get(identity) is not reservation
+            or reservation.coordinator is not moves or not reservation.owner_live
+            or reservation.owner_id != identity or reservation.task_id != task
+            or reservation.session_id != inv.session_id or reservation.identity.org_slug != org.slug
+            or reservation.identity.agent_id != inv.agent):
+        return census
+    binding = owner['binding']
+    live = inv.store._live.get(identity)
+    if binding is None:
+        if live is not None or inv.prepare_complete:
+            return census
+    elif (live is not inv or binding['owner_id'] != identity or binding['claim_identity'] != identity
+          or binding['queue_generation'] != entry['generation']
+          or any(binding['native'][k] != entry[k] for k in ('id', 'agent', 'task_id', 'root_task_id',
+              'owner', 'session_id', 'fingerprint', 'generation'))):
+        return census
+    obligations = reservation.repository_obligations
+    for key in obligations:
+        budget.step()
+        budget.reserve(256 + 8 * len(key))
+    return dict(census, owner=_digest([identity, inv.session_id]), generation=entry['generation'],
+                queue='registered' if binding is not None else 'journal',
+                repositories=dict(count=len(obligations), digest=_digest(obligations)))
+
+
 @dataclass
 class CancelOwners:
     org: Any
@@ -104,13 +162,19 @@ class CancelOwners:
     pending_stops: int = 0
     dispatched: bool = False
     stops: dict[str, InitialStop] = field(default_factory=dict)
+    custody: dict[str, dict] = field(default_factory=dict)
 
     def plan_stops(self, conn: sqlite3.Connection, controls: list, history: Any, budget: _ReadBudget) -> None:
         """Only deferred engine-2 fences consume these transaction-local plans."""
-        if not controls:
+        if not controls and not self.custody:
             return
         from runtime.workflows.sequential_run_read_set import cancellation_clock
         clock = cancellation_clock(conn)
+        for key, census in self.custody.items():
+            _check(key not in clock.custody)
+            clock.custody[key] = census
+        if not controls:
+            return
         budget.reserve(128 * len(history.owners))
         visits = set()
         for key, kind, _, _ in history.owners:
@@ -148,6 +212,7 @@ class CancelOwners:
         bindings = {key: (kind, owner, instance) for key, kind, owner, instance in history.owners}
         kinds = {key: binding[0] for key, binding in bindings.items()}
         originals, journals = {}, {}
+        preparations: dict[str, list[dict]] = {}
         roots = history.root_task_ids
         if store is not None:
             for root in roots:
@@ -168,6 +233,9 @@ class CancelOwners:
                         if entry['task_id'] in tasks:
                             _check(entry['id'] not in journals and (targeted or len(journals) < 512))
                             journals[entry['id']] = entry
+                            key = entry['task_id']
+                            if kinds[key] == 'seq_visit' and tasks[key]['current_session_id'] is None and entry['owner'] != 'job':
+                                preparations.setdefault(key, []).append(entry)
             candidates = ((identity, invocation) for key in tasks
                 for identity, invocation in store.live_for_task(key)) if targeted else store._live.items()
             for identity, invocation in candidates:
@@ -255,7 +323,8 @@ class CancelOwners:
                                 owned = state['claim'] is not None or state.get('queue_owner') is not None or state['host'] is not None
                                 unknown |= owned and not (state['cleanup_recorded'] and state['cleanup']) and key not in bound_tasks
         budget.reserve(1024 * (len(originals) + len(journals)))
-        return cls(org, originals, bool(unknown), targeted=targeted, jobs=jobs)
+        custody = {key: _custody(org, entries, budget) for key, entries in preparations.items()}
+        return cls(org, originals, bool(unknown), targeted=targeted, jobs=jobs, custody=custody)
 
     @property
     def incomplete(self) -> bool:

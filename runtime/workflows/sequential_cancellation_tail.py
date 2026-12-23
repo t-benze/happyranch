@@ -145,7 +145,7 @@ def shutdown_visit(conn: sqlite3.Connection, run: dict, visit_id: str | None, bu
 
 
 def _selected(conn: sqlite3.Connection, org: Any, invocation: Any, budget: _ReadBudget,
-              retained_budget: _Budget, *, targeted: bool = True) -> tuple[str, str, bool]:
+              retained_budget: _Budget, *, targeted: bool = True) -> tuple[str, str, bool, bool]:
     native = None
     if targeted:
         from runtime.workflows.sequential_cancel_selection import planning_scope, select_original
@@ -176,6 +176,7 @@ def _selected(conn: sqlite3.Connection, org: Any, invocation: Any, budget: _Read
             _require(run['state'] == 'cancelled' or (generic and (run['progress'] == 'cancelling' or
                      (run['state'], run['terminal_outcome']) == ('finished', 'cancelled'))),
                      'cancelled_owner_stop_required')
+        prepared = False
         if kind == 'seq_source_waiting':
             expected = (run['source_task_id'], run['source_principal'], run['source_session_id'])
             _require(invocation.owner in ('ordinary', 'v2') and owner_id == run_id,
@@ -187,7 +188,21 @@ def _selected(conn: sqlite3.Connection, org: Any, invocation: Any, budget: _Read
                      and invocation.workflow_dispatcher is org.workflow_sequential_dispatch,
                      'cancelled_owner_binding_conflict')
             expected = (visits[0]['task_id'], visits[0]['principal'], visits[0]['session_id'])
-    _require(expected == (invocation.task.id, invocation.agent, invocation.session_id)
+            if generic and expected[2] is None:
+                # A reservation is not a visit binding. Only the captured
+                # original can report this negative pre-admission observation.
+                from runtime.workflows.sequential_cancel_clock import _digest, _fence, _link
+                from runtime.workflows.sequential_engine import _identity
+                key = run['last_event_id'] if run['progress'] == 'cancelling' else _identity(
+                    'event', run_id, str(run['event_count'] - 1))
+                fence, bracket = _fence(conn, run, visits[0], key, budget)
+                custody = _link(fence, bracket, budget).get('custody') if bracket else None
+                _require(custody is not None and custody.get('queue') == 'registered'
+                         and custody['owner'] == _digest([invocation.identity, invocation.session_id])
+                         and not invocation.admitted and not invocation.attempt_committed,
+                         'cancelled_owner_binding_conflict')
+                prepared = True
+    _require(expected == (invocation.task.id, invocation.agent, None if prepared else invocation.session_id)
              and type(invocation.session_id) is str and bool(invocation.session_id),
              'cancelled_owner_binding_conflict')
     columns = native.task_columns
@@ -203,7 +218,7 @@ def _selected(conn: sqlite3.Connection, org: Any, invocation: Any, budget: _Read
     while rows[root][columns.index('parent_task_id')] is not None:
         budget.step()
         root = rows[root][columns.index('parent_task_id')]
-    return run_id, root, shutdown
+    return run_id, root, shutdown, prepared
 
 
 def cancelled_owner_disposition_uncommitted(conn: sqlite3.Connection, org: Any, invocation: Any, *,
@@ -230,12 +245,14 @@ def cancelled_owner_disposition_uncommitted(conn: sqlite3.Connection, org: Any, 
              and org.workflow_sequential_dispatch is org.orchestrator._workflow_sequential_dispatch
              and org.sessions is org.orchestrator._sessions and type(failed) is bool,
              'cancelled_owner_snapshot_required')
-    run_id, root, shutdown = _selected(conn, org, invocation, budget, retained_budget, targeted=targeted)
+    run_id, root, shutdown, prepared = _selected(conn, org, invocation, budget, retained_budget, targeted=targeted)
 
     def disposition(settled: bool) -> CancelledOwnerDisposition:
         budget.check()
         return CancelledOwnerDisposition(run_id, invocation.task.id, invocation.identity, settled)
 
+    if prepared:
+        return disposition(False)
     terminal = getattr(invocation, 'native_terminal_observation', None)
     if not (type(native_entry) is dict and type(close_disposition) is dict
             and type(release_disposition) is dict and type(terminal) is dict):

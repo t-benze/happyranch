@@ -18358,7 +18358,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
         assert all(row[2] == 3 and row[3] == 'held' for row in observed), 'refusal cap failed to hold at three'
         assert all(row[4] == [row[5]] for row in observed), 'wake must address only recorded initiator'
 
-    async def dr_cancel_before_reservation(context, origin, cut):
+    async def dr_cancel_queue_preparation(context, origin, cut):
         import threading
         from runtime.daemon.dispatcher import Dispatcher
         from runtime.daemon.routes.tasks import CancelBody, cancel_task
@@ -18379,10 +18379,26 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 entered.set()
                 assert resume.wait(15), 'cancellation did not release preparation'
 
+            prepared = cut in ('journal', 'registered')
+            # OrgState.load has no daemon attachment. Use the actual private
+            # tracker for original cancellation observations, as in 7b.
+            f.org.orchestrator._sessions = f.org.sessions
+            from runtime.orchestrator.task_pause import TaskInvocation
+            prepare = TaskInvocation.prepare
+
+            @contextmanager
             def before_writer(key, **kwargs):
                 if cut == 'writer' and key == task_id and kwargs.get('admission'):
                     barrier()
-                return writer(key, **kwargs)
+                with writer(key, **kwargs) as state:
+                    yield state
+                if cut == 'journal' and key == task_id and kwargs.get('admission'):
+                    barrier()
+
+            def after_prepare(inv):
+                prepare(inv)
+                if cut == 'registered' and inv.task.id == task_id:
+                    barrier()
 
             allowed = f.dispatcher.queue_admission_allowed
             def before_check(key, *, invocation=None):
@@ -18393,7 +18409,8 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
             state = DaemonState(runtime=RuntimeDir(f.root.parent.parent), settings=Settings())
             state.orgs['scratch'] = f.org
             try:
-                with patch.object(store, 'writer', before_writer), patch.object(
+                with patch.object(TaskInvocation, 'prepare', after_prepare), patch.object(
+                        store, 'writer', before_writer), patch.object(
                         f.dispatcher, 'queue_admission_allowed', before_check), patch.object(
                         moves, 'reserve_task_uncommitted', wraps=moves.reserve_task_uncommitted) as reserve, patch.object(
                         f.dispatcher, 'dispatch', side_effect=AssertionError('cancelled visit routed')) as dispatch:
@@ -18404,20 +18421,66 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                         assert work.attachment is f.org and work in f.org._native_task_users
                         owner, = f.dispatcher._queue_live[task_id].values()
                         inv = owner['invocation']
-                        assert owner['binding'] is None and not inv.journal_entered and not inv.reserve_entered
+                        if prepared:
+                            assert inv.journal_entered and inv.reserve_entered
+                            reservation = moves._reservations[inv.identity]
+                            assert reservation is inv.move_reservation and reservation.owner_live
+                            assert not reservation.repository_obligations and not reservation.possible_launch
+                            assert (store._live.get(inv.identity) is inv) == (cut == 'registered')
+                            with f.db._lock:
+                                root = store.root_uncommitted(task_id)['id']
+                                entry = inv._entry(store.row_uncommitted(root))
+                            assert entry['session_id'] == reservation.session_id == inv.session_id
+                            assert entry['id'] == reservation.owner_id == inv.identity
+                            assert entry['phase'] == 'prepared'
+                            if cut == 'journal':
+                                assert owner['binding'] is None
+                            else:
+                                assert owner['binding']['native'] == entry
+                        else:
+                            assert owner['binding'] is None and not inv.journal_entered and not inv.reserve_entered
                         if origin == 'manager':
                             await f.sid('private-cancel-before-reservation')
                             await dr_post(f, dict(action='workflow_control', workflow=s4command(f, 'cancel')))
                         else:
                             await cancel_task(f.ids.carrier_task_id, CancelBody(rationale='private stale shell'), f.org)
                         stopped = s4row(f, 'workflow_seq_runs', run['id'])
-                        assert (stopped['state'], stopped['terminal_outcome']) == ('finished', 'cancelled')
+                        if prepared:
+                            assert (stopped['state'], stopped['progress']) == ('running', 'cancelling')
+                            event = s4row(f, 'workflow_seq_events', stopped['last_event_id'])
+                            clock = json.loads(event['event_bytes'])['cancel_clock']
+                            assert 'stop' not in clock
+                            audit = s4row(f, 'audit_log', clock['intent'])
+                            assert (audit['task_id'], audit['agent'], audit['action']) == (
+                                task_id, inv.agent, 'sequential_cancel_intent')
+                            def digest(value):
+                                return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False,
+                                    separators=(',', ':')).encode()).hexdigest()
+                            expected = dict(version=1, count=1, journal=digest([digest(entry)]),
+                                owner=digest([inv.identity, inv.session_id]), generation=entry['generation'],
+                                queue=cut, repositories=dict(count=0, digest=digest({})))
+                            assert clock.get('custody') == expected, (origin, cut, 'prepared original missing from fence')
+                            assert json.loads(audit['payload']).get('custody') == expected, 'intent lost prepared original'
+                        else:
+                            assert (stopped['state'], stopped['terminal_outcome']) == ('finished', 'cancelled')
                         assert f.db.get_task(task_id).status == 'cancelled'
                         assert s4row(f, 'workflow_seq_visits', f.ids.visit_id)['session_id'] is None
                         before = dr_inventory(f)
                     finally:
                         resume.set()
                         await worker
+                    if prepared:
+                        assert work.owner[1] is owner and not f.dispatcher._queue_live
+                        for future in (work.preparation, work.run, work.retirement):
+                            assert future.done() and not future.cancelled() and future.exception() is None
+                        assert reserve.call_count == 1 and not dispatch.called
+                        assert owner['binding']['native'] == entry
+                        assert not work.failures and not f.queue._native_work and not f.org._native_task_users, work.failures
+                        if cut == 'registered':
+                            capture, = inv._sequential_cancel_owners
+                            assert capture.observations == {inv.identity: False} and capture.incomplete
+                        print('PASS A4 prepared fence', context.__name__, origin, cut, flush=True)
+                        return
                     assert not reserve.called, (origin, 'late reservation after pristine finish')
                     assert not inv.journal_entered and not inv.reserve_entered and inv.move_reservation is None
                     assert inv.identity not in store._live and inv.identity not in moves._reservations
@@ -18602,8 +18665,8 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                     asyncio.run(dr_cancelled_launch())
                     for context in (seq_fixture, installed_run):
                         for origin in ('manager', 'founder'):
-                            for cut in ('shell', 'writer'):
-                                asyncio.run(dr_cancel_before_reservation(context, origin, cut))
+                            for cut in ('shell', 'writer', 'journal', 'registered'):
+                                asyncio.run(dr_cancel_queue_preparation(context, origin, cut))
                 else:
                     asyncio.run(sequential_test(case))
                 print('PASS sequential',case,'private ASGI/native venue; provider NOT RUN',flush=True)

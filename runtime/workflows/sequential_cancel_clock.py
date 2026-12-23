@@ -148,6 +148,7 @@ class CancellationClock:
     batch: int | None = None
     anchor: str | None = None
     stops: dict[str, InitialStop] = field(default_factory=dict)
+    custody: dict[str, dict] = field(default_factory=dict)
     human_deadline: dict | None = None
     cleanup_start: tuple[int, str] | None = None
 
@@ -168,7 +169,11 @@ class CancellationClock:
         complete = _complete(self.conn, db, run, visit, budget)
         if complete is not None:
             link['proof'] = value['proof'] = complete
-        link['intent'] = _insert(self.conn, visit, _INTENT, _bytes(value).decode())
+        if visit['session_id'] is None:
+            link['custody'] = value['custody'] = self.custody.get(visit['task_id'])
+        raw = _bytes(value)
+        _require(len(raw) <= 1024, _CONFLICT)
+        link['intent'] = _insert(self.conn, visit, _INTENT, raw.decode())
         stop = self.stops.get(visit['task_id'])
         if stop is not None:
             budget.reserve(8192)
@@ -258,6 +263,30 @@ def _sample_valid(sample: object) -> bool:
             and all(c in '0123456789abcdef' for c in sample['boot']))))
 
 
+def _validate_custody(value: object) -> None:
+    """A historical census is not a grant. The original journal may since have changed."""
+    if value is None:
+        return
+
+    def digest(item: object) -> bool:
+        return type(item) is str and len(item) == 64 and all(c in '0123456789abcdef' for c in item)
+
+    def count(item: object) -> bool:
+        return type(item) is int and 0 <= item < 2**63
+
+    fields = {'version', 'count', 'journal'}
+    _require(type(value) is dict and type(value.get('version')) is int and value['version'] == 1
+             and count(value.get('count')) and value['count'] > 0 and digest(value.get('journal')), _CONFLICT)
+    if value.keys() == fields:
+        return
+    repos = value.get('repositories')
+    _require(value.keys() == fields | {'owner', 'generation', 'queue', 'repositories'}
+             and value['count'] == 1 and digest(value['owner']) and count(value['generation'])
+             and value['queue'] in ('journal', 'registered') and type(repos) is dict
+             and repos.keys() == {'count', 'digest'} and count(repos['count']) and digest(repos['digest'])
+             and (repos['count'] or repos['digest'] == _digest({})), _CONFLICT)
+
+
 def validate_clock(conn: sqlite3.Connection, run: dict, visit: dict, event: str,
                    body: dict, budget: _ReadBudget) -> dict | None:
     """Check both directions, including apparently legacy deferred events."""
@@ -276,8 +305,11 @@ def validate_clock(conn: sqlite3.Connection, run: dict, visit: dict, event: str,
             _require(not receipts and rows.fetchone() is None, _CONFLICT)
         return None
     link = body['cancel_clock']
-    _require(type(link) is dict and link.keys() - {'proof', 'host', 'stop', 'invocation'} == {'version', 'batch', 'intent', 'jobs'}
-        and all(type(v) is int and 0 < v < 2**63 for k, v in link.items() if k not in ('proof', 'jobs', 'host', 'invocation'))
+    required = {'version', 'batch', 'intent', 'jobs'}
+    if visit['session_id'] is None:
+        required.add('custody')
+    _require(type(link) is dict and link.keys() - {'proof', 'host', 'stop', 'invocation'} == required
+        and all(type(v) is int and 0 < v < 2**63 for k, v in link.items() if k not in ('proof', 'jobs', 'host', 'invocation', 'custody'))
         and link['version'] == 1 and link['batch'] < link['intent'], _CONFLICT)
     budget.reserve(4096)
     with closing(conn.execute(
@@ -308,6 +340,9 @@ def validate_clock(conn: sqlite3.Connection, run: dict, visit: dict, event: str,
     _require(('host' in link) == bool(binding) and _bytes(link.get('host')) == _bytes(binding), _CONFLICT)
     if binding:
         expected['host'] = binding
+    if 'custody' in link:
+        _validate_custody(link['custody'])
+        expected['custody'] = link['custody']
     if 'proof' in link:
         _require(type(link['proof']) is str and len(link['proof']) == 64 and _CONFIRMED not in receipts, _CONFLICT)
         expected['proof'] = link['proof']
@@ -320,6 +355,8 @@ def validate_clock(conn: sqlite3.Connection, run: dict, visit: dict, event: str,
             identity = link['invocation']
             _require(type(identity) is str and len(identity) == 64
                 and all(c in '0123456789abcdef' for c in identity), _CONFLICT)
+            if (link.get('custody') or {}).get('owner') is not None:
+                _require(link['custody']['owner'] == identity, _CONFLICT)
             target['invocation'] = identity
         else:
             _require(bool(visit['session_id']), _CONFLICT)

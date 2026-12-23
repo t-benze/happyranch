@@ -2349,6 +2349,18 @@ refused after shell registration. Clean retirement requires the sole original
 shell, matching principal and prior SID, and both Cancelled status and stamp.
 This path supplies no shutdown evidence for an already prepared invocation.
 
+For a deferred @2 visit without a bound SID, the cancellation event and
+step intent record the same custody snapshot, independently of Stop.
+A journal commit can precede live registration. The snapshot counts and
+hashes the original non-job entries. For one matching queue invocation
+and reservation it also records the preparation generation, registration
+stage, invocation and reserved SID digest, and a count and digest of
+repository obligations. Missing or ambiguous ownership cannot identify a
+producer. Replay checks the historical link against the original intent
+even if the journal has changed. A registered original can report an
+unsettled return through this link without binding the reserved SID.
+The snapshot alone grants neither shutdown confirmation nor release.
+
 Source loss is observed through existing source settlement, member tails and
 continuation rediscovery. Source failure/cancellation/supersession remains
 terminal, with addressed unconsumed events reported as `initiator_terminal`.
