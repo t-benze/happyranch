@@ -147,6 +147,7 @@ class CancellationClock:
     batch: int | None = None
     anchor: str | None = None
     stops: dict[str, InitialStop] = field(default_factory=dict)
+    human_deadline: dict | None = None
 
     def link(self, db: object, run: dict, visit: dict, event: str, body: dict, budget: _ReadBudget) -> dict:
         _require(self.conn.in_transaction, _CONFLICT)
@@ -173,7 +174,13 @@ class CancellationClock:
         return link
 
     def before_commit(self) -> dict | None:
-        """Seal the private placeholder in the original writer's last update."""
+        """Seal a new fence or make the final decision on a prior human close."""
+        if self.human_deadline is not None:
+            from runtime.workflows.sequential_cancel_close import CancelCloseError
+            _require(self.batch is None and self.conn.in_transaction, _CONFLICT)
+            if _due(self.human_deadline, _sample(_boot)):
+                raise CancelCloseError('shutdown_unconfirmed')
+            return None
         if self.batch is None:
             return None
         value = dict(version=1, lower=_sample(_boot))

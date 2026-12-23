@@ -89,6 +89,25 @@ async def run_cases(fixture: Callable[..., Any], installed: Callable[..., Any],
                 assert not f.conn.execute('SELECT 1 FROM audit_log WHERE action=?', (ACTION,)).fetchall()
             print('PASS T3 fresh human close refused at D without receipt', identity, flush=True)
 
+            # Stage the real receipt while timely. Only the clock advances
+            # after the write, before the final validation and commit.
+            insert = f.db.insert_audit_log_uncommitted
+            for offset in (0, 1):
+                observed = dict(due, utc_us=due['utc_us']-3, elapsed_us=due['elapsed_us']-3)
+                staged = []
+                def advance_after_audit(*args: Any, **kwargs: Any) -> Any:
+                    result = insert(*args, **kwargs)
+                    if args[2] == ACTION:
+                        assert f.conn.in_transaction
+                        staged.append(args[0])
+                        observed.update(utc_us=due['utc_us']+offset, elapsed_us=due['elapsed_us']+offset)
+                    return result
+                with patch.object(clocks, '_sample', side_effect=lambda boot: observed.copy()), \
+                        patch.object(f.db, 'insert_audit_log_uncommitted', advance_after_audit):
+                    refusal = await post(status=409, code='shutdown_unconfirmed')
+                assert staged == [tid] and refusal.json()['detail']['committed'] is False
+                print('PASS T3 after audit D+', offset, identity, flush=True)
+
             for invalid in ({}, dict(command, extra=1), dict(command, expected_cas=True),
                     dict(command, expected_cas=-1), dict(command, operation_key='bad\n'),
                     dict(command, run_id='bad'), dict(command, operation_key='a'*129)):
@@ -218,12 +237,41 @@ async def run_cases(fixture: Callable[..., Any], installed: Callable[..., Any],
 
                 event_count = f.conn.execute('SELECT count(*) FROM workflow_seq_events').fetchone()[0]
                 from runtime.workflows import sequential_task_history as selected_owner
+                # Move to D-1 after release, then cross D only inside SQLite
+                # COMMIT. Exact replay must roll back even with no stale owner.
+                timeline = []
+                tick = -3
+                release = f.org.workflow_authority._release_lease
+                def after_release(*args: Any, **kwargs: Any) -> None:
+                    nonlocal tick
+                    release(*args, **kwargs)
+                    if tick == -3:
+                        tick = -1
+                        timeline.append('released')
+                def sample(boot: str | None) -> dict:
+                    timeline.append(tick)
+                    return dict(due, utc_us=due['utc_us']+tick, elapsed_us=due['elapsed_us']+tick)
+                def trace(statement: str) -> None:
+                    nonlocal tick
+                    if statement.strip().upper() == 'COMMIT':
+                        timeline.append('commit')
+                        tick = 1
+                    elif tick == -1:
+                        timeline.append('sql')
                 # D33 cap removal: the real eligible finish mutation never needs H.
                 with patch.object(selected_owner, 'read_cancellation_headroom',
-                        side_effect=AssertionError('D33 cap removal: eligible close selected org H')):
-                    responses = await asyncio.gather(f.client.post(PATH, json=command, headers=f.auth),
-                        f.client.post(PATH, json=command, headers=f.auth))
+                        side_effect=AssertionError('D33 cap removal: eligible close selected org H')), \
+                        patch.object(f.org.workflow_authority, '_release_lease', after_release), \
+                        patch.object(clocks, '_sample', sample):
+                    f.conn.set_trace_callback(trace)
+                    try:
+                        responses = await asyncio.gather(f.client.post(PATH, json=command, headers=f.auth),
+                            f.client.post(PATH, json=command, headers=f.auth))
+                    finally:
+                        f.conn.set_trace_callback(None)
                 assert all(r.status_code == 200 for r in responses), [r.text for r in responses]
+                assert -3 in timeline and timeline[timeline.index('released'):] == ['released', -1, 'commit'], timeline
+                print('PASS T3 final gate and commit crossing', timeline, identity, flush=True)
                 receipt = responses[0].json()
                 assert responses[1].json() == receipt
                 assert (receipt['before_cas'], receipt['after_cas']) == (current['cas'], current['cas']+1)
@@ -326,6 +374,16 @@ async def run_scope_cases(fixture: Callable[..., Any], start: Callable[..., Any]
                 damage_event(run['id'] if defect == 'selected_event' else next(row['id'] for row in runs if row['id'] != run['id']))
             elif defect == 'native':
                 f.conn.execute('UPDATE tasks SET executor_pid=123 WHERE id=?', (tid,)); f.conn.commit()
+            def stale_lease() -> None:
+                f.conn.execute('INSERT INTO workflow_publication_leases VALUES (?,?,?)',
+                    (f.org.workflow_authority.namespace, 'private-stale', 2147483647))
+                f.conn.commit()
+            if defect == 'valid':
+                stale_lease()
+                prior = inventory(f)
+                refused = await f.client.post(PATH, json=dict(command, expected_cas=current['cas']+1), headers=f.auth)
+                assert refused.status_code == 409 and refused.json()['detail']['code'] == 'stale_state'
+                assert inventory(f) == prior, 'refusal discarded the stale publication lease'
             before = inventory(f)
             response = await f.client.post(PATH, json=command, headers=f.auth)
             if defect in ('selected_event', 'native') or (classic and defect == 'sibling_event'):
@@ -339,6 +397,10 @@ async def run_scope_cases(fixture: Callable[..., Any], start: Callable[..., Any]
                 audit = f.conn.execute('SELECT task_id,agent,payload FROM audit_log WHERE action=?', (ACTION,)).fetchall()
                 expected = json.dumps(dict(command=command, response=receipt), sort_keys=True, separators=(',', ':'), ensure_ascii=False)
                 assert len(audit) == 1 and tuple(audit[0]) == (tid, 'founder', expected), 'canonical original audit bytes changed'
+                if defect == 'valid':
+                    assert not f.conn.execute('SELECT 1 FROM workflow_publication_leases WHERE namespace=?',
+                        (f.org.workflow_authority.namespace,)).fetchall()
+                    stale_lease()
                 closed = inventory(f)
                 for body in (command, dict(command, expected_cas=command['expected_cas']+1)):
                     replay = await f.client.post(PATH, json=body, headers=f.auth)

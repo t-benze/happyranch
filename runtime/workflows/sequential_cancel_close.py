@@ -32,6 +32,10 @@ class CancelCloseError(ValueError):
         super().__init__(code)
 
 
+class _Replay(Exception):
+    """Return a validated POST receipt only after rolling back the lease."""
+
+
 def require(ok: bool, code: str, status: int = 409) -> None:
     if not ok:
         raise CancelCloseError(code, status)
@@ -219,7 +223,7 @@ def _proof(conn: sqlite3.Connection, org_slug: str, run: dict, command: CancelCl
 
 
 def close_uncommitted(org: Any, conn: sqlite3.Connection, capture: Any, *, run_id: str,
-                      key: str, command: CancelCloseCommand | None, budget: _ReadBudget) -> dict:
+                      key: str, command: CancelCloseCommand | None, budget: _ReadBudget) -> tuple[dict, bool]:
     """Caller owns the authority writer/read snapshot; no native settlement."""
     runs = _engine_rows(conn, 'workflow_seq_runs', budget, 'id=? AND org_slug=?', (run_id, org.slug))
     require(len(runs) == 1, 'run_not_found', 404)
@@ -228,7 +232,7 @@ def close_uncommitted(org: Any, conn: sqlite3.Connection, capture: Any, *, run_i
     if replay is not None:
         validate_control_write(conn, org_slug=org.slug, deadline=budget.deadline,
             run_ids=frozenset((run_id,)), source_ids=frozenset((run['source_task_id'],)))
-        return replay
+        return replay, False
     require(command is not None, 'operation_not_found', 404)
     visit, digest = _proof(conn, org.slug, run, command, budget)
     validate_control_write(conn, org_slug=org.slug, deadline=budget.deadline,
@@ -236,6 +240,13 @@ def close_uncommitted(org: Any, conn: sqlite3.Connection, capture: Any, *, run_i
     pins = _engine_rows(conn, 'workflow_seq_definitions', budget, 'id=?', (run['definition_id'],))
     require(len(pins) == 1, 'history_conflict')
     compiled = compile_generic_definition(pins[0]['definition_bytes'], source_digest=pins[0]['source_digest'])
+    from runtime.workflows.sequential_cancel_clock import _fence
+    from runtime.workflows.sequential_run_read_set import cancellation_clock
+    _, bracket = _fence(conn, run, visit, run['last_event_id'], budget, recover=True)
+    clock = cancellation_clock(conn)
+    require(bool(bracket) and 'confirmed' not in bracket and clock.human_deadline is None,
+        'evidence_unavailable', 503)
+    clock.human_deadline = bracket
     event_id = finish_cancel_and_wake_uncommitted(conn, org.db, org_slug=org.slug, run=run,
         compiled=compiled, authority=org.workflow_authority, capture=capture)
     # A fresh command must never turn an expired finish into a human
@@ -251,7 +262,7 @@ def close_uncommitted(org: Any, conn: sqlite3.Connection, capture: Any, *, run_i
     validate_control_write(conn, org_slug=org.slug, deadline=budget.deadline,
         run_ids=frozenset((run_id,)), source_ids=frozenset((run['source_task_id'],)))
     budget.check()
-    return receipt
+    return receipt, True
 
 
 async def operation(org: Any, *, run_id: str, key: str, command: CancelCloseCommand | None,
@@ -280,13 +291,20 @@ async def operation(org: Any, *, run_id: str, key: str, command: CancelCloseComm
             revalidate()
             if command is None:
                 with org.db.coherent_read_view() as conn, _sql_budget(conn, budget):
-                    return close_uncommitted(org, conn, capture, run_id=run_id, key=key, command=None, budget=budget)
+                    receipt, _ = close_uncommitted(org, conn, capture, run_id=run_id, key=key, command=None, budget=budget)
+                    return receipt
             owner = 'workflow-admission:' + uuid.uuid4().hex
-            authority._acquire_lease(owner)
             try:
-                with authority._admission_transaction() as conn, _sql_budget(conn, budget):
-                    authority._validate_admission_uncommitted(conn, capture)
-                    revalidate()
-                    return close_uncommitted(org, conn, capture, run_id=run_id, key=key, command=command, budget=budget)
-            finally:
-                authority._release_lease(owner)
+                with authority._admission_transaction() as conn:
+                    with _sql_budget(conn, budget):
+                        authority._acquire_lease(owner, writer=conn)
+                        authority._validate_admission_uncommitted(conn, capture)
+                        revalidate()
+                        receipt, fresh = close_uncommitted(org, conn, capture, run_id=run_id,
+                            key=key, command=command, budget=budget)
+                        authority._release_lease(owner, writer=conn)
+                    if not fresh:
+                        raise _Replay(receipt)
+            except _Replay as replay:
+                return replay.args[0]
+            return receipt

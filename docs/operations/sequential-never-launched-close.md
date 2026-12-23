@@ -53,6 +53,13 @@ cancellation deadline. It commits no human receipt or clearance. Preserve the
 original journal and report the blocker. An already committed receipt remains
 readable under its exact key after the deadline.
 
+The POST acquires, checks and releases its publication lease inside the same
+writer. A refusal or exact replay rolls back lease changes, including replacement
+of a dead owner. A fresh human close must still be timely after validation and
+lease release, immediately before calling COMMIT. Only a successful commit makes
+that decision effective. COMMIT itself can return after the deadline. This rule
+applies only to the never-admitted business close and supplies no shutdown proof.
+
 Success atomically writes the existing cancellation finish/member/inbox and one
 `sequential_never_launched_cancel_close` audit under the real visit task, with
 `agent=founder`, canonical command and original receipt. It frees computed

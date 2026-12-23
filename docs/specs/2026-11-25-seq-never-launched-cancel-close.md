@@ -160,7 +160,9 @@ and `finish_cancellation_uncommitted` already writes it (`sequential_control.py:
 The missing automatic drain only considers terminal+outer evidence
 (`sequential_cancellation_tail.py:45`); leave that automatic rule unchanged.
 
-Within ONE rollback-safe transaction, after all checks:
+Keep publication lease acquisition, owner check and release inside the business
+writer. Roll back even a replaced stale lease on refusal and on validated POST
+replay. Keep GET read-only. Within ONE rollback-safe transaction, after all checks:
 
 1. Call `finish_cancel_and_wake_uncommitted` (`sequential_initiator.py:525`) with
    the captured run/CAS, immutable compiled definition and authority capture.
@@ -176,7 +178,13 @@ Within ONE rollback-safe transaction, after all checks:
    `payload={"command":<canonical body>,"response":<original receipt>}`;
    ordinary generated INTEGER id and aware timestamp. Include the existing
    root journal's SHA256 in the receipt without copying its contents.
-3. Validate resulting complete workflow history and commit all effects together.
+3. Validate resulting complete workflow history, release the owned lease and
+   finish budget checks. As the last decision before COMMIT require the original
+   cancellation clock still strictly below 60 seconds. Equality refuses with
+   `shutdown_unconfirmed` and leaves failure publication to deadline service.
+   Only this human business close may use a timely final decision conditional on
+   the same transaction committing, even if COMMIT finishes after expiry.
+   Commit all effects together.
    Any audit/event/validation/CAS failure rolls back the entire operation.
 
 Audit shape follows AGENTS.md (CLAUDE.md's canonical target) architecture/domain
