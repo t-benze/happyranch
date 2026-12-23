@@ -2340,6 +2340,15 @@ one event slot. A native overlay does not invent a visit completion timestamp.
 Original terminal/outer observation and the unchanged S4a finish writer close a
 launched member; cancellation-only closure does not parse business output.
 
+A registered queue shell alone has no reservation or journal entry. For @2
+the preparation writer checks the native step cancellation stamp before
+creating either one. If cancellation won, the same unbound shell stays with
+its worker through the terminal return from `run_step` and the normal
+`worker_finished` join. The same check applies if queue admission already
+refused after shell registration. Clean retirement requires the sole original
+shell, matching principal and prior SID, and both Cancelled status and stamp.
+This path supplies no shutdown evidence for an already prepared invocation.
+
 Source loss is observed through existing source settlement, member tails and
 continuation rediscovery. Source failure/cancellation/supersession remains
 terminal, with addressed unconsumed events reported as `initiator_terminal`.

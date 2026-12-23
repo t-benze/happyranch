@@ -28,6 +28,10 @@ class DeferredRootPause(Exception):
     """A hold winner, never an ExecutorResult failure or business claim."""
 
 
+class CancelledBeforePreparation(DeferredRootPause):
+    """The queued step was stamped before this shell acquired any custody."""
+
+
 _invocation: ContextVar[TaskInvocation | None] = ContextVar("task_pause_invocation", default=None)
 
 
@@ -229,11 +233,18 @@ class TaskInvocation:
             raise
 
     def _prepare(self) -> None:
+        queued_step = self.owner == "sequential" and self.metadata.get("engine_version") == 2
         if self.owner == "sequential":
             if not self.workflow_dispatcher.queue_admission_allowed(self.task.id, invocation=self):
+                if queued_step:
+                    self.workflow_dispatcher.check_queue_cancellation(self)
                 raise DeferredRootPause("sequential_queue_unavailable")
         with self.store.writer(self.task.id, admission=True) as (root, row):
             self.store.held_uncommitted(self.task.id)
+            if queued_step:
+                # Serialize with both cancellation writers. Until this point
+                # a queue shell alone cannot prevent a pristine finish.
+                self.workflow_dispatcher.check_queue_cancellation(self)
             self.journal_entered = True
             row = row or self.store.ensure_uncommitted(root["id"])
             _observe_settled_producers(self.store, row)

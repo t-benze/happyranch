@@ -974,8 +974,23 @@ class SequentialDispatcher:
     def heartbeat(self, task_id: str, identity: Any = None) -> None:
         pass
 
+    def check_queue_cancellation(self, invocation: Any) -> None:
+        """Read the step stamp in the preparation writer or after refused admission."""
+        from runtime.orchestrator.task_pause import CancelledBeforePreparation
+        task = invocation.task
+        with self._reader() as conn:
+            current = _native_task(conn, task.id)
+            if current['cancelled_at'] is None and current['status'] != 'cancelled':
+                return
+            owners = self._queue_live.get(task.id, {})
+            _check(len(owners) == 1 and current['cancelled_at'] is not None and current['status'] == 'cancelled'
+                   and current['assigned_agent'] == invocation.agent and current['current_session_id'] == task.current_session_id)
+            owner = next(iter(owners.values()))
+            _check(owner['invocation'] is invocation and owner['binding'] is None)
+            raise CancelledBeforePreparation('sequential_queue_cancelled')
+
     def queue_started(self, task_id: str) -> dict:
-        from runtime.orchestrator.task_pause import TaskInvocation, release_live
+        from runtime.orchestrator.task_pause import CancelledBeforePreparation, TaskInvocation, release_live
         _check(self.queue_admission_allowed(task_id), 'sequential_queue_unavailable')
         if self._hold_pristine_history(task_id):
             owner = dict(invocation=None, binding=None, history_allowance_hold=True)
@@ -1008,7 +1023,7 @@ class SequentialDispatcher:
                 return owner
             raise
         invocation = TaskInvocation(self.org.orchestrator, task, task.assigned_agent,
-            sid, owner='sequential')
+            sid, owner='sequential', metadata={'engine_version': run.get('engine_version', 1)})
         invocation.workflow_dispatcher = self
         if job_wait is not None:
             invocation.sequential_job_wait = job_wait
@@ -1021,6 +1036,11 @@ class SequentialDispatcher:
         try:
             invocation.prepare()
         except BaseException as exc:
+            if (isinstance(exc, CancelledBeforePreparation) and run.get('engine_version', 1) == 2
+                    and not invocation.journal_entered and not invocation.reserve_entered):
+                # Keep the original unbound shell through run_step's terminal
+                # return. worker_finished owns removal after the real join.
+                return owner
             if not getattr(invocation, 'sequential_failure_retained', False):
                 self.queue_finished(task_id, owner)
             if invocation.move_reservation is not None:
