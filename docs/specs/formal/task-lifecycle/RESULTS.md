@@ -1,3 +1,22 @@
+# Founder cancellation during unresolved preparation — 2026-12-23
+
+TASK-23330 used the [pinned TLC recipe](README.md#run-tlc) with TLC 2.19
+(`5a47802`), Java 21.0.13.1, a private task metadir, one worker,
+fingerprint 0, seed 1 and `-config preparation-fence-cancel.cfg PreparationFenceCancel`.
+Earlier setup errors (exit 75) yielded no proof. Permissive replay violated
+`DamageRefused` after commit, D1 damage and restart loaded a pending task
+(exit 12, 20 generated, 15 distinct, depth 5). The restored model exited 0
+with 62 generated states, 23 distinct and depth 6.
+
+The writer can roll back or commit a stamped cancellation. Separate durable
+inputs revert the step to pending, corrupt or remove the stamp, change origin,
+or remove or replace the journal. Restart covered both healthy reads and all
+six damaged reads. Dispatch and settlement attempts were denied on both
+loaded histories. Pristine and proven-closed owners are unreachable here.
+The model covers one unresolved visit. The private S4b fixture exercises
+the actual timestamp parser, multiple runs and checkpoint replay. Neither
+check establishes host process death.
+
 # D38 light startup — 2026-12-07 Asia/Shanghai (TASK-20810)
 
 TLC2.19, Java21.0.13.1, pinned jar SHA256
