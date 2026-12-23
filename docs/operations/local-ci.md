@@ -6815,8 +6815,13 @@ Restart the loop with a parked source and a bound task queue. Refuse the
 first publication, allow the next two and require one queued source and
 unchanged durable state. This synthetic check excludes daemon lifespan,
 worker admission and live Stop.
-The restart sweep runs after the
-deadline with proof present at the fence. Later closure cases compare the
+The restart sweep runs after the deadline with proof present at the fence.
+After finish, selected and full replay must reject a changed lower digest
+in the upper receipt and accept the original after rollback. Eligible storage
+also resumes a two-event audit page and rejects a clock change between snapshots.
+On `--pr2-classic`, paged audit must refuse the run and the compatibility
+report must identify the exact excluded run and `old_layout` cause.
+Later closure cases compare the
 last timely tick with equality and one tick late, interrupt notice publication
 and check both readers against a missing or altered confirmation.
 The same selector uses the private visit-job fixture with a completed job

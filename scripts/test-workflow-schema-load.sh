@@ -8601,9 +8601,19 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
             assert bracket['lower']['elapsed_us'] <= bracket['upper']['elapsed_us']
             return link['batch'], s4bytes(bracket)
 
-    def s6bclock_damage(f, ids):
+    def s6bclock_read(conn, ids, fault):
         from runtime.workflows.sequential_refusals import HistoryRefusal
         from runtime.workflows.sequential_run_validation import validate_selected_run_uncommitted
+        for read in (lambda: validate_selected_run_uncommitted(conn, org_slug='scratch', run_id=ids.run_id, scope='cancel'),
+                     lambda: read_sequential_history(conn, expected_org_slug='scratch')):
+            try:
+                read()
+            except HistoryRefusal as exc:
+                assert fault not in ('missing', None) and exc.code == 'cancellation_clock_conflict', (fault, exc.code)
+            else:
+                assert fault in ('missing', None), 'H1 damaged clock accepted: ' + fault
+
+    def s6bclock_damage(f, ids):
         event = f.conn.execute('SELECT id,event_bytes FROM workflow_seq_events WHERE run_id=? ORDER BY sequence DESC LIMIT 1',
             (ids.run_id,)).fetchone()
         body = json.loads(event[1])
@@ -8633,14 +8643,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                         conn.execute(ddl)
                 else:
                     conn.execute('DELETE FROM audit_log WHERE id=?', (link['intent'],))
-                for read in (lambda: validate_selected_run_uncommitted(conn, org_slug='scratch', run_id=ids.run_id, scope='cancel'),
-                             lambda: read_sequential_history(conn, expected_org_slug='scratch')):
-                    try:
-                        read()
-                    except HistoryRefusal as exc:
-                        assert fault != 'missing' and exc.code == 'cancellation_clock_conflict', (fault, exc.code)
-                    else:
-                        assert fault == 'missing', 'H1 damaged clock accepted: ' + fault
+                s6bclock_read(conn, ids, fault)
         print('PASS H1 selected/full lower-only, duplicate, oversize, mismatch, stripped marker, missing intent', flush=True)
 
     def s6bclock_loss(manager):
@@ -9805,15 +9808,46 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
     def s6bclock_checkpoint(f, ids):
         from runtime.workflows import sequential_logical_audit as audit
         key = f.conn.execute('SELECT rowid FROM workflow_seq_runs WHERE id=?', (ids.run_id,)).fetchone()[0]
-        def page(position):
+        row = f.conn.execute("SELECT id,payload FROM audit_log WHERE action='sequential_cancel_observed'").fetchone()
+        # The final event now points back to the cancellation fence. Both
+        # replay paths must still validate the original batch after restart.
+        with s5reopen(f) as conn:
+            s6bclock_read(conn, ids, None)
+            mismatch = json.loads(row[1])
+            mismatch['lower'] = '0' * 64 if mismatch['lower'] != '0' * 64 else '1' * 64
+            conn.execute('UPDATE audit_log SET payload=? WHERE id=?', (s4bytes(mismatch).decode(), row[0]))
+            s6bclock_read(conn, ids, 'lower digest')
+        with s5reopen(f) as conn:
+            s6bclock_read(conn, ids, None)
+        print('PASS H1 post-finish selected/full lower digest substitution and rollback', flush=True)
+
+        def page(position, reader=audit.check_page):
             with s5reopen(f) as conn, patch.object(audit, 'PAGE_ROWS', 2):
                 conn.row_factory = None
                 conn.execute('PRAGMA query_only=ON')
-                return audit.check_page(conn, 'scratch', 'events', position)
-        _, saved, count = page(dict(after=key-1, high=key, marks=[]))
+                return reader(conn, 'scratch', 'events', position)
+        start = dict(after=key-1, high=key, marks=[])
+        if pr2_classic:
+            from runtime.workflows.sequential_logical_inventory import compatibility_page
+            try:
+                page(start)
+            except ValueError as exc:
+                assert str(exc) == 'audit_compatibility', exc
+            else:
+                raise AssertionError('H1 classic cancellation admitted to paged audit')
+            try:
+                page(start, compatibility_page)
+            except audit.PageFailure as exc:
+                assert exc.reason == 'not_audited_compatibility', exc.reason
+                assert exc.job['causes'] == ['old_layout'] and exc.job['count'] == 1
+                assert exc.job['keys'] == [ids.run_id], 'H1 classic exclusion lost cancelled run'
+            else:
+                raise AssertionError('H1 classic exclusion reported complete')
+            print('PASS H1 classic cancellation excluded with exact run and layout', flush=True)
+            return
+        _, saved, count = page(start)
         assert count == 2 and saved['marks'][0]['sequence'] == 2
         assert page(saved)[2] == 1
-        row = f.conn.execute("SELECT id,payload FROM audit_log WHERE action='sequential_cancel_observed'").fetchone()
         altered = json.loads(row[1])
         altered['upper']['utc_us'] += 1
         s6bdamage(f, 'audit_log', 'UPDATE audit_log SET payload=? WHERE id=?', (s4bytes(altered).decode(), row[0]))
