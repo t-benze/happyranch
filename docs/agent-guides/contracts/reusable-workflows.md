@@ -3578,8 +3578,36 @@ stamp. Planning pins a savepoint, query_only, total_changes and both schema
 cookies without a whole-table copy. Owner capture uses selected-task original
 invocation lookups, genuine roots and indexed current-result/SID reads; unknown
 owners and journals retain their uncertainty.
-Native callback metadata on selected tasks still uses its existing discriminator
-and exact saved-Start recognition; an older selected-source result is included.
+Native callback metadata on selected tasks includes older selected-source
+results and retains exact saved-Start recognition. The budgeted discriminator
+checks every object pair and walks its value before insertion. Only
+successfully decoded objects in selected task_results.decision_json can
+omit the final walk. This applies to full source graphs and to nonempty
+run-owned selections where replay proves every addressed engine-2 run
+finished or running with cancelling progress. The decision precedes batch
+header substitution. Recognition still sees the whole batch. Empty,
+active and mixed run-owned selections keep the original traversal.
+For the same selected decisions, parent walks retain all recursive
+entries and member steps. The inner hook already checked every pair,
+including overwritten values. A parent skips a second scalar and text
+scan for keys and direct string values of at most 512 characters each.
+Longer pairs retain their full cost to preserve hard cancellation
+refusals. Nonobject roots and malformed fallback keep their own scans
+on the same cumulative allowance.
+
+Only full-source replay without substituted batch headers on a cumulative
+native ledger can reuse plural start work. Each parsed member keeps its
+original immutable encoding through the operation-key match (128 bytes
+reserved per reference). Unequal originals still take the strict parse
+and structural comparison. Within one native scan, only the last compiled
+definition can be reused. Each request reserves 1024 bytes for the key
+and its handling. Comparison checks the types and values of the row ID,
+identity, version, both digests, four ABI pins and complete definition
+bytes, charging each field visited. A miss pays for compilation in full.
+Every command still verifies the pin, original settings, limits, assignments,
+membership and residual metadata. The next scan starts cold, including
+after a refusal. Complete, startup and retained inventory checks stay
+independent.
 
 The task walk begins after request locks. Every run's fence has separate counters
 and a fresh deadline outside the task walk scope. All fences, native stamps,
@@ -4467,12 +4495,14 @@ the reservation step), 32 rows and 65536 SQL steps. Separate hold room is
 + 128 identity copies; 4096 work, 32 rows, 65536 SQL steps. It is never added
 to the org-wide sum. The event term covers three acquisition/materialization
 copies, two 24-copy decode passes (replay and wake derivation), and one canonical
-reconstruction copy. The narrower native 16 MiB/32768-work ledger also leaves
-room for a 128-character key and 512-character cancel reason, measured by the
-unchanged discriminator, plus only still-future native rows. Each new row adds
-its acquisition and metadata steps and page traversal; an already-arrived
-callback is not reserved again. Six JSON bytes per reason character cover
-escaped storage. All existing constants, parser and run limits stay unchanged.
+reconstruction copy. The narrower native 16 MiB/32768-work ledger estimates
+room for a 128-character key and 512-character cancel reason using
+a bare command with the full traversal and adding still-future native
+rows. Each new row adds acquisition, metadata and page traversal steps.
+An already-arrived callback is not reserved again. The calculation allows
+six JSON bytes per reason character. It omits the assessment, delivered IDs
+and extra surrogate-pair escapes in a native decision. All existing constants,
+parser and run limits stay unchanged.
 
 Pending proof room is derived before a growth write leaves a queued or running
 visit outstanding. The pinned 1 MiB document maximum bounds every generic output

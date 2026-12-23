@@ -9,6 +9,7 @@ import json
 import os
 import sqlite3
 import time
+from collections import Counter
 from pathlib import Path
 from unittest.mock import patch
 
@@ -57,6 +58,53 @@ def measure(conn, slug, *, startup=True):
 
 def ledger_cases():
     """Original hard record limits, sticky exhaustion and no new runtime credit."""
+    from runtime.infrastructure.workflow_coding_schema import _refuse_coding_metadata
+    from runtime.workflows._read_exhaustion import ReadExhaustion
+
+    # A pair costs one step plus decoded key/direct string lengths. Each
+    # original value is walked, even if overwritten. Selected parents still
+    # visit nodes and members for depth, without rescanning characters.
+    # Default replay and the cancellation sample also walk the final
+    # object. Only selected decisions can omit this last traversal.
+    cases = [
+        (json.dumps({'x': {'y': 'a' * 512}}), 1554, 522),
+        (json.dumps({'x': {'y': 'a' * 513}}), 1557, 1037),
+        (json.dumps({'x': {'a' * 512: 'y'}}), 1554, 522),
+        (json.dumps({'x': {'a' * 513: 'y'}}), 1557, 1037),
+        ('{}', 2, 1), ('{"x":1}', 8, 4), ('{"xx":1}', 10, 5),
+        ('{"x":"a"}', 10, 5), ('{"x":"ab"}', 12, 6),
+        ('{"x":[[],1,null,"abc"]}', 16, 8), ('{"x":[[],1,null,"abcd"]}', 16, 8),
+        ('{"x":{"y":"z"}}', 21, 11), ('{"x":{"y":"zz"}}', 24, 12),
+        ('{"x":[{"y":"z"}]}', 23, 12), (r'{"x":{"y":"z"},"\u0078":1}', 20, 14),
+        ('{"x":1,"x":2}', 11, 7), ('{"x":[1,2],"x":null}', 13, 9),
+        ('[1,[],true,"x"]', 5, 5), ('[]', 1, 1), ('"abc"', 1, 1),
+    ]
+    for raw, original, selected in cases:
+        budget = _Budget()
+        _refuse_coding_metadata(raw, location='task_results.decision_json', budget=budget)
+        assert budget.traversed == original, (raw, budget.traversed, original)
+        budget = _Budget()
+        _refuse_coding_metadata(raw, location='task_results.decision_json', budget=budget,
+                                verified_decision=True)
+        assert budget.traversed == selected, (raw, budget.traversed, selected)
+
+    # Two decision objects on one allowance. One extra character must still
+    # refuse at the original attempted step, without reclaiming prior work.
+    for delta in (-1, 0, 1):
+        budget = _Budget()
+        for size in (16000, 16760 + delta):
+            raw = json.dumps({'x': 'r' * size})
+            try:
+                _refuse_coding_metadata(raw, location='task_results.decision_json', budget=budget,
+                                        verified_decision=True)
+            except ValueError as exc:
+                assert delta == 1 and size == 16761
+                assert isinstance(exc.__cause__, ReadExhaustion) and exc.__cause__.dimension == 'work'
+                assert budget.traversed == 32769
+                break
+        else:
+            assert delta <= 0 and budget.traversed == 32768 + delta
+    print('PASS native metadata pairs, parent walks, duplicates and cumulative work 32767/32768/32769')
     for budget in (_Budget(), _ReadBudget()):
         initial = _cost(budget)
         with budget.startup_accounting():
@@ -106,14 +154,67 @@ def ledger_cases():
     print('PASS startup per-record bounds, retained charges, sticky exhaustion; runtime cumulative', flush=True)
 
 
+def _expected_acquisitions(f):
+    """Fresh F registers the two Coding releases plus the fixture definition."""
+    from runtime.workflows.sequential_engine import _identity
+
+    coding = 'release/happyranch/coding'
+    definitions = {
+        (coding, 2): _identity('definition', 'a3b012d117c5905a1bac3c67a3158a8b1afa5a571acdba73c876ac7de24f790c'),
+        (coding, 3): _identity('definition', '65b1045adf4f204f918a70a281b5a3c8cae7eaa7d9b603a3e7f3bd6242581dae'),
+        ('release/synthetic/assignments', 1): 's3-definition',
+    }
+    assert {(r['identity'], r['version']): r['id']
+            for r in f.conn.execute('SELECT * FROM workflow_seq_definitions')} == definitions
+    expected = Counter()
+
+    def sequential(table, *key):
+        expected['workflow_seq_' + table, True, key] += 1
+
+    sequential('schema_versions', 2)
+    for key in definitions.values():
+        sequential('definitions', key)
+    sequential('settings', 's3-settings')
+    sequential('settings_operations', 's3-operation')
+    for n in range(4):
+        source = 'growth-source-' + str(n)
+        run = _identity('run', f.org.slug, 's3_manager', source, 'growth-start-' + str(n))
+        wait = _identity('wait-set', f.org.slug, source)
+        sequential('runs', run)
+        sequential('visits', _identity('visit', run, '1'))
+        for node in ('develop', 'review', 'final'):
+            sequential('assignments', _identity('assignment', run, node, '1'))
+        sequential('events', _identity('event', run, '1'))
+        cancelled = _identity('event', run, '2')
+        sequential('events', cancelled)
+        sequential('outbox', _identity('outbox', run, '1'))
+        sequential('source_wait_sets', wait)
+        sequential('source_memberships', wait, run)
+        sequential('inbox', source, _identity('wake', cancelled))
+
+        result, = f.conn.execute('SELECT * FROM task_results WHERE task_id=?', (source,))
+        audit, = f.conn.execute("SELECT * FROM audit_log WHERE task_id=? AND action='completion_report'", (source,))
+        report = completion_report_from_result_row(source, dict(result), fallback_agent='s3_manager')
+        assert json.loads(audit['payload']) == report.model_dump(mode='json')
+        # The candidate by rowid and the nested source by id are distinct reads.
+        expected['task_results', True, (result['id'],)] += 1
+        expected['task_results', False, (result['id'],)] += 1
+        expected['audit_log', False, (audit['id'],)] += 1
+    assert len(expected) == 50 + 4 + 4 + 4
+    return expected
+
+
 def row_cases(fixture):
     """Actual transient metadata and retained native rows share the original cap."""
     from runtime.infrastructure.workflow_schema import _structure_cells
     from runtime.workflows._read_exhaustion import exhausted
     from runtime.workflows.coding_authority_history import _CALL_ROW_LIMIT, _bounded_rows
 
+    from runtime.workflows import coding_authority_history
+
     with fixture(layout='F') as f:
         generate(f, 4)
+        acquisitions = _expected_acquisitions(f)
         expected = {row[0] for row in f.conn.execute('SELECT id FROM workflow_seq_runs')}
         for startup in (False, True):
             deadline = time.monotonic() + 5
@@ -124,14 +225,24 @@ def row_cases(fixture):
             # native result metadata must fit each record, not accumulate.
             data.accepted_rows = 8000
             retained = _Budget()
-            history = read_sequential_history(f.conn, expected_org_slug=f.org.slug,
-                startup=startup, deadline=deadline, retained_budget=retained,
-                _budgets=(observed, reference, data, legacy))
+            seen = Counter()
+
+            def observe(conn, table, columns, allowed, budget, **kwargs):
+                for row in _bounded_rows(conn, table, columns, allowed, budget, **kwargs):
+                    if budget is retained:
+                        seen[table, kwargs.get('with_rowid', False), kwargs['args']] += 1
+                    yield row
+
+            with patch.object(coding_authority_history, '_bounded_rows', observe):
+                history = read_sequential_history(f.conn, expected_org_slug=f.org.slug,
+                    startup=startup, deadline=deadline, retained_budget=retained,
+                    _budgets=(observed, reference, data, legacy))
             assert set(history.run_ids) == expected and len(expected) == 4
             assert 8000 < data.accepted_rows <= _CALL_ROW_LIMIT, 'caller row credit was reset'
-            # This four-run fixture has 51 complete sequential candidates, four
-            # native result candidates, four retained sources and four audits.
-            assert retained.accepted_rows == 63, 'retained Coding source/audit row charges changed'
+            assert seen == acquisitions, (seen - acquisitions, acquisitions - seen)
+            assert retained.traversed == 2 * 50  # build and enroll each expected key
+            assert retained.accepted_rows == 50 + 4 + 4 + 4
+            assert data.accepted_rows == 8000 + 50 + retained.accepted_rows <= _CALL_ROW_LIMIT == 8192
             print('PASS complete reader preserves incoming and retained rows; transient rows settle', startup, flush=True)
 
     with sqlite3.connect(':memory:') as conn:

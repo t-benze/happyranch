@@ -17,6 +17,7 @@ from runtime.infrastructure.workflow_sequential_ownership import (
     read_sequential_owner, validate_sequential_ownership,
 )
 from runtime.infrastructure.workflow_sequential_schema import sequential_tables
+from runtime.workflows.sequential_definition import GenericCompiledDefinition
 from runtime.workflows.sequential_history import (
     SequentialHistory, _ReadBudget, _auxiliary, _decode, _definitions, _hashed, _native_contract,
     _outputs, _read_layout, _require, _run_history, _settings, _sql_budget,
@@ -156,6 +157,7 @@ def _graph(conn: sqlite3.Connection, metadata: dict, task_id: str | None, budget
 
 def _native_metadata(conn: sqlite3.Connection, data: dict[str, list[dict]], budget: _ReadBudget, *,
                      schema_budget: _ReadBudget,
+                     verified_decisions: bool = False, full_source: bool = False,
                      retained_budget: _Budget | None = None) -> None:
     """Retain old Coding discrimination on the native rows in this graph.
 
@@ -192,6 +194,34 @@ def _native_metadata(conn: sqlite3.Connection, data: dict[str, list[dict]], budg
         for reference in (proof, proof.get('callback')):
             if reference is not None and reference.get('result_id') is not None:
                 results.add(reference['result_id'])
+    # Only this cumulative invocation owns the last successful compile.
+    # Never extend it into record settlement or substituted batch headers.
+    cumulative_source = full_source and not legacy._settle_records
+    last: tuple[tuple, GenericCompiledDefinition] | None = None
+
+    def compile_native(row: dict) -> GenericCompiledDefinition:
+        nonlocal last
+        from runtime.workflows.sequential_definition import compile_generic_definition
+        from runtime.workflows.sequential_start_metadata import _reserve, _step
+
+        # Prepay tuple storage, comparison, replacement and release. The
+        # immutable scalars and frozen compilation remain fully charged.
+        _reserve(legacy, 1024)
+        key = (row['id'], row['identity'], row['version'], row['definition_digest'],
+               row['source_digest'], row['compiler_pin'], row['validator_pin'],
+               row['interpreter_pin'], row['capability_pin'], row['definition_bytes'])
+        if last is not None:
+            for current, previous in zip(key, last[0], strict=True):
+                _step(legacy)
+                if type(current) is not type(previous) or current != previous:
+                    break
+            else:
+                return last[1]
+        _reserve(legacy, 48 * len(row['definition_bytes']) + 512)
+        compiled = compile_generic_definition(row['definition_bytes'], source_digest=row['source_digest'])
+        last = key, compiled
+        return compiled
+
     try:
         for table, identities in (('tasks', tasks), ('task_results', results)):
             with _sql_budget(conn, schema_budget):
@@ -213,8 +243,12 @@ def _native_metadata(conn: sqlite3.Connection, data: dict[str, list[dict]], budg
                     else:
                         decision = table == 'task_results' and column == 'decision_json'
                         _refuse_coding_metadata(raw, location=table + '.' + column, budget=legacy,
-                            sequential=data if decision else None, result_id=row[0] if decision else None)
+                            sequential=data if decision else None, result_id=row[0] if decision else None,
+                            verified_decision=decision and verified_decisions,
+                            retain_originals=decision and cumulative_source,
+                            compile_pin=compile_native if decision and cumulative_source else None)
     finally:
+        last = None
         budget.consumed += legacy.consumed - opening[0]
         budget.accepted_rows += legacy.accepted_rows - opening[1]
         budget.traversed += legacy.traversed - opening[2]
@@ -234,7 +268,7 @@ def _native_metadata(conn: sqlite3.Connection, data: dict[str, list[dict]], budg
 
 def _replay(conn: sqlite3.Connection, metadata: dict, data: dict[str, list[dict]], *,
             expected_org_slug: str, budget: _ReadBudget, schema_budget: _ReadBudget,
-            full_settings: bool = False,
+            full_settings: bool = False, full_source: bool = False,
             run_batch: dict | None = None,
             retained_budget: _Budget | None = None) -> dict:
     """Unchanged run replay, with separate batch/session validation owners."""
@@ -259,6 +293,9 @@ def _replay(conn: sqlite3.Connection, metadata: dict, data: dict[str, list[dict]
         marks = _read_selected(conn, metadata, 'workflow_task_ownership', budget,
             'version IN (2,3) AND (' + predicate + ')', args)
         _require(all(row['task_id'] in native_tasks for row in marks), 'ownership_relation_conflict')
+    # Only the addressed rows have replayable state. Batch headers below
+    # are for recognition and can include unaddressed siblings.
+    discharged = run_batch is not None and bool(runs)
     for run in runs.values():
         budget.step()
         setting = settings.get(run['settings_id'])
@@ -268,7 +305,10 @@ def _replay(conn: sqlite3.Connection, metadata: dict, data: dict[str, list[dict]
             _generic_admission_history(conn, org_slug=expected_org_slug, run=run,
                 compiled=definitions[run['definition_id']], settings=setting, snapshot=snapshots[setting['id']],
                 data=data, budget=budget, targeted_ownership=run_batch is not None)
+            if run['state'] != 'finished' and not (run['state'] == 'running' and run['progress'] == 'cancelling'):
+                discharged = False
         else:
+            discharged = False
             rv = [row for row in visits.values() if row['run_id'] == run['id']]
             re = [row for row in events.values() if row['run_id'] == run['id']]
             budget.work(len(visits) + len(events) + len(rv) * max(1, len(rv).bit_length())
@@ -299,7 +339,11 @@ def _replay(conn: sqlite3.Connection, metadata: dict, data: dict[str, list[dict]
     native = data if run_batch is None else dict(data,
         workflow_seq_runs=run_batch['workflow_seq_runs'],
         workflow_seq_source_memberships=run_batch['workflow_seq_source_memberships'])
-    _native_metadata(conn, native, budget, schema_budget=schema_budget, retained_budget=retained_budget)
+    # Active run-owned reads feed require_room. Preserve their original
+    # work even if another addressed run has already discharged.
+    _native_metadata(conn, native, budget, schema_budget=schema_budget, retained_budget=retained_budget,
+                     verified_decisions=full_source if run_batch is None else discharged,
+                     full_source=full_source and run_batch is None)
     return definitions
 
 
@@ -333,7 +377,7 @@ def read_task_history(conn: sqlite3.Connection, *, expected_org_slug: str,
             budget.check()
             return SequentialHistory(layout, 'storage readable', (), ())
         definitions = _replay(conn, metadata, data, expected_org_slug=expected_org_slug,
-                              budget=budget, schema_budget=observed)
+                              budget=budget, schema_budget=observed, full_source=True)
         runs = {row['id']: row for row in data['workflow_seq_runs']}
         budget.check()
         return SequentialHistory(layout, 'storage readable', tuple(sorted(definitions)), tuple(sorted(runs)))
@@ -433,7 +477,7 @@ def read_write_history(conn: sqlite3.Connection, *, expected_org_slug: str, dead
                             definition_ids=definition_ids, settings_ids=settings_ids, budget=budget)
         definitions = _replay(conn, metadata, data, expected_org_slug=expected_org_slug,
                              budget=budget, schema_budget=observed,
-                             full_settings=not narrow, run_batch=batch if narrow else None,
+                             full_settings=not narrow, full_source=not narrow, run_batch=batch if narrow else None,
                              retained_budget=retained_budget)
     budget.check()
     history = SequentialHistory(layout, 'storage readable', tuple(sorted(definitions)),

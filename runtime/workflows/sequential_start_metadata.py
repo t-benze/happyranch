@@ -213,13 +213,15 @@ def _residual(value: object, budget: _Budget, reserved: Callable[[str, object], 
     return True
 
 
-def _original(command: dict, raw: object, source_size: int, budget: _Budget) -> bool:
+def _original(command: dict, raw: object, source_size: int, budget: _Budget,
+              canonical: bytes | None = None) -> bool:
     # Existing complete sequential validation requires canonical original bytes.
     # Exact canonical equality avoids a second parser/model tree. Noncanonical
     # contexts still take the full strict parse on the current record allowance.
-    _reserve(budget, 12 * source_size + 4096)
-    canonical = json.dumps(command, ensure_ascii=False, sort_keys=True,
-                           separators=(',', ':'), allow_nan=False).encode('utf8')
+    if canonical is None:
+        _reserve(budget, 12 * source_size + 4096)
+        canonical = json.dumps(command, ensure_ascii=False, sort_keys=True,
+                               separators=(',', ':'), allow_nan=False).encode('utf8')
     _step(budget)
     if type(raw) is bytes and raw == canonical:
         return True
@@ -228,7 +230,8 @@ def _original(command: dict, raw: object, source_size: int, budget: _Budget) -> 
 
 def recognized_start(raw: object, *, location: str, result_id: int | None,
                      sequential: dict | None, budget: _Budget | None,
-                     reserved: Callable[[str, object], bool], compile_pin: Callable | None = None) -> bool:
+                     reserved: Callable[[str, object], bool], compile_pin: Callable | None = None,
+                     retain_originals: bool = False) -> bool:
     """Classify only a fully matched callback with a clean residual inventory.
 
     Call only after retaining the original Coding refusal. Every reservation is
@@ -243,7 +246,8 @@ def recognized_start(raw: object, *, location: str, result_id: int | None,
         try:
             value = _json(raw, budget)
             if 'workflows' in value:
-                return _recognized_plural(value, raw, result_id, sequential, budget, reserved, compile_pin)
+                return _recognized_plural(value, raw, result_id, sequential, budget, reserved, compile_pin,
+                                          retain_originals)
             _require(set(value) in ({'action', 'workflow'}, {'action', 'workflow', '_manager_self_evaluation'})
                      and value['action'] == 'workflow_start')
             if '_manager_self_evaluation' in value:
@@ -296,7 +300,7 @@ def recognized_start(raw: object, *, location: str, result_id: int | None,
 
 def _recognized_plural(value: dict, raw: object, result_id: int, sequential: dict,
                        budget: _Budget, reserved: Callable[[str, object], bool],
-                       compile_pin: Callable | None = None) -> bool:
+                       compile_pin: Callable | None, retain_originals: bool) -> bool:
     """Closed @2 family branch on the caller's original finite budget.
 
     No Coding parser or special bundle branch is used. Only the exact outer
@@ -353,7 +357,14 @@ def _recognized_plural(value: dict, raw: object, result_id: int, sequential: dic
                 validate_generic_start(command, compiled, original_limits=snapshot.limits)
                 settings.append((row, snapshot))
         _require(len(settings) == 1)
-        commands.append((item, command, definition, compiled, settings[0]))
+        # The parser reads immutable bytes into a separate tree. The first
+        # encoding stays paid on the cumulative native ledger. Keep it with
+        # its own item through the keyed match, never in row order.
+        if retain_originals:
+            _reserve(budget, 128)
+            commands.append((item, command, definition, compiled, settings[0], command_raw))
+        else:
+            commands.append((item, command, definition, compiled, settings[0]))
     referenced = []
     for row in sequential.get('workflow_seq_runs', ()):
         _step(budget)
@@ -366,9 +377,13 @@ def _recognized_plural(value: dict, raw: object, result_id: int, sequential: dic
         candidates = [item for item in commands if item[1].operation_key == row['start_operation_key']]
         _require(len(candidates) == 1 and row['engine_version'] == 2 and row['start_operation_key'] not in matched)
         matched.add(row['start_operation_key'])
-        item, command, definition, compiled, (setting, snapshot) = candidates[0]
+        if retain_originals:
+            item, command, definition, compiled, (setting, snapshot), canonical = candidates[0]
+        else:
+            item, command, definition, compiled, (setting, snapshot) = candidates[0]
+            canonical = None
         _require(row['definition_id'] == definition['id'] and row['settings_id'] == setting['id']
-            and _original(item, row['start_bytes'], len(raw), budget))
+            and _original(item, row['start_bytes'], len(raw), budget, canonical))
         resolved = _json(row['assignment_snapshot_bytes'], budget)
         validate_assignment_snapshot(resolved, compiled, command, org_slug=row['org_slug'])
         members = []

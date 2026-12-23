@@ -190,7 +190,7 @@ def _coding_scalar(key: str, value: object, *, incomplete: bool = False) -> bool
             or (incomplete and any(item.startswith(value) for item in (*prefixes, *values))))
 
 
-def _coding_value(value: object, budget: _Budget | None) -> bool:
+def _coding_value(value: object, budget: _Budget | None, checked_pairs: bool = False) -> bool:
     """Recognize reserved typed metadata, not mentions in document prose."""
     if budget is not None:
         budget.step()
@@ -198,14 +198,22 @@ def _coding_value(value: object, budget: _Budget | None) -> bool:
         for key, item in value.items():
             if budget is not None:
                 budget.step()
-                for text in (key, item):
-                    if isinstance(text, str):
-                        for _ in text:
-                            budget.step()
-            if _coding_scalar(key, item) or _coding_value(item, budget):
+            # The pairs hook already checked every occurrence. Only elide
+            # repeated scalar scans within the covered 512-character envelope.
+            # Longer text retains its original hard refusal path. Keep every
+            # recursive entry, including arrays, for the depth guard.
+            if not checked_pairs or len(key) > 512 or (isinstance(item, str) and len(item) > 512):
+                if budget is not None:
+                    for text in (key, item):
+                        if isinstance(text, str):
+                            for _ in text:
+                                budget.step()
+                if _coding_scalar(key, item):
+                    return True
+            if _coding_value(item, budget, checked_pairs):
                 return True
     if isinstance(value, list):
-        return any(_coding_value(item, budget) for item in value)
+        return any(_coding_value(item, budget, checked_pairs) for item in value)
     return False
 
 
@@ -306,7 +314,8 @@ def _malformed_coding_value(text: str, budget: _Budget | None) -> bool:
 def _refuse_coding_metadata(raw: object, *, location: str, budget: _Budget | None,
                            sequential: dict | None = None, result_id: int | None = None,
                            recognition_budget: _Budget | None = None,
-                           compile_pin: Callable | None = None) -> None:
+                           compile_pin: Callable | None = None,
+                           verified_decision: bool = False, retain_originals: bool = False) -> None:
     def original() -> None:
         # None is ordinary discrimination, independent of mapping/queued enrollment.
         # Selected coding rows pass their enclosing budget unchanged, including fallback.
@@ -329,15 +338,19 @@ def _refuse_coding_metadata(raw: object, *, location: str, budget: _Budget | Non
                                 for _ in text:
                                     budget.step()
                     # json invokes this hook for every nested object, including
-                    # duplicate keys. Ordinary discrimination needs each scalar
-                    # once; budgeted validation retains its original traversal.
+                    # duplicate keys. Check typed scalars and walk each budgeted
+                    # value before insertion, even when a later pair replaces it.
                     if ((key in _CODING_KEYS and _coding_scalar(key, value))
-                            or (budget is not None and _coding_value(value, budget))):
+                            or (budget is not None and _coding_value(value, budget, verified_decision))):
                         raise ValueError(f'workflow_coding_data_unsupported: {location}; complete family reader required')
                     result[key] = value
                 return result
             value = json.loads(raw, object_pairs_hook=pairs)
-            if budget is not None and _coding_value(value, budget):
+            # pairs already checked every typed key and traversed every
+            # original value. Keep the final walk for active growth and
+            # its cancellation sample, and always for nonobject roots.
+            if (budget is not None and not (verified_decision and isinstance(value, dict))
+                    and _coding_value(value, budget)):
                 raise ValueError(f'workflow_coding_data_unsupported: {location}; complete family reader required')
         except (UnicodeError, json.JSONDecodeError):
             # Mirror JSON's supported UTF8/16/32 input encodings even when the
@@ -357,7 +370,7 @@ def _refuse_coding_metadata(raw: object, *, location: str, budget: _Budget | Non
         from runtime.workflows.sequential_start_metadata import recognized_start
         if recognized_start(raw, location=location, result_id=result_id, sequential=sequential,
                             budget=recognition_budget if budget is None else budget, reserved=_coding_scalar,
-                            compile_pin=compile_pin):
+                            compile_pin=compile_pin, retain_originals=retain_originals):
             return None
         raise
 
