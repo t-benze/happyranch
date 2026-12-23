@@ -367,9 +367,7 @@ def _native_allowance(ns: dict[str, Any]) -> None:
                 f.conn.backup(saved)
                 refused = False
                 accepted = sqlite3.connect(':memory:')
-                # Keep the original 7000..10500 points and continue to the legal
-                # text limit when the object-root saving moves the boundary.
-                for length in (*range(7000, 16385, 250), 16384):
+                for length in range(7000, 10501, 250):
                     saved.backup(f.conn)
                     changes = {'supplement': 's' * length} if action == 'rebrief' else {'reason': 'r' * length}
                     command = ns['s4command'](f, action, **changes)

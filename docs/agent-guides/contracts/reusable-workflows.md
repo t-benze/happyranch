@@ -3580,10 +3580,15 @@ invocation lookups, genuine roots and indexed current-result/SID reads; unknown
 owners and journals retain their uncertainty.
 Native callback metadata on selected tasks includes older selected-source
 results and retains exact saved-Start recognition. The budgeted discriminator
-checks every object pair and walks its value before insertion. It omits a
-final walk only for a successfully decoded object root. Nested revisits,
-duplicates, nonobject roots and malformed fallback spend the same cumulative
-allowance.
+checks every object pair and walks its value before insertion. Only
+successfully decoded objects in selected task_results.decision_json can
+omit the final walk. This applies to full source graphs and to nonempty
+run-owned selections where replay proves every addressed engine-2 run
+finished or running with cancelling progress. The decision precedes batch
+header substitution. Recognition still sees the whole batch. Empty,
+active and mixed run-owned selections keep the original traversal.
+Nested revisits, duplicates, nonobject roots and malformed fallback
+spend the same cumulative allowance.
 
 The task walk begins after request locks. Every run's fence has separate counters
 and a fresh deadline outside the task walk scope. All fences, native stamps,
@@ -4473,7 +4478,7 @@ to the org-wide sum. The event term covers three acquisition/materialization
 copies, two 24-copy decode passes (replay and wake derivation), and one canonical
 reconstruction copy. The narrower native 16 MiB/32768-work ledger estimates
 room for a 128-character key and 512-character cancel reason using
-a bare command with the same discriminator and adding still-future native
+a bare command with the full traversal and adding still-future native
 rows. Each new row adds acquisition, metadata and page traversal steps.
 An already-arrived callback is not reserved again. The calculation allows
 six JSON bytes per reason character. It omits the assessment, delivered IDs

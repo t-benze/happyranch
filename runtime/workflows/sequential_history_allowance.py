@@ -141,7 +141,7 @@ def native_cancel_room(data: dict, result_width: int, *, pending_callback: bool 
 
     The command uses the maximum operation key, a future hold's deterministic
     event id and 512 ASCII characters. The discriminator measures this bare
-    command, including both walks of the nested reason. Two native result
+    command, including the final object walk as in active growth. Two native result
     rows cover a still-arriving callback plus the control: each projected cell
     takes one acquisition step and each non-id cell one metadata step, plus one
     page traversal step per new row. Once original terminal proof has arrived,

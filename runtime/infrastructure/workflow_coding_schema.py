@@ -306,7 +306,8 @@ def _malformed_coding_value(text: str, budget: _Budget | None) -> bool:
 def _refuse_coding_metadata(raw: object, *, location: str, budget: _Budget | None,
                            sequential: dict | None = None, result_id: int | None = None,
                            recognition_budget: _Budget | None = None,
-                           compile_pin: Callable | None = None) -> None:
+                           compile_pin: Callable | None = None,
+                           verified_decision: bool = False) -> None:
     def original() -> None:
         # None is ordinary discrimination, independent of mapping/queued enrollment.
         # Selected coding rows pass their enclosing budget unchanged, including fallback.
@@ -337,9 +338,11 @@ def _refuse_coding_metadata(raw: object, *, location: str, budget: _Budget | Non
                     result[key] = value
                 return result
             value = json.loads(raw, object_pairs_hook=pairs)
-            # For an object root, pairs already checked every member and
-            # traversed its value. Other roots still need their own walk.
-            if budget is not None and not isinstance(value, dict) and _coding_value(value, budget):
+            # pairs already checked every typed key and traversed every
+            # original value. Keep the final walk for active growth and
+            # its cancellation sample, and always for nonobject roots.
+            if (budget is not None and not (verified_decision and isinstance(value, dict))
+                    and _coding_value(value, budget)):
                 raise ValueError(f'workflow_coding_data_unsupported: {location}; complete family reader required')
         except (UnicodeError, json.JSONDecodeError):
             # Mirror JSON's supported UTF8/16/32 input encodings even when the

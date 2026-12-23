@@ -276,7 +276,8 @@ def read_mixed_write_history_uncommitted(conn: sqlite3.Connection, *, org_slug: 
             _settings_chain(conn, metadata, data, org_slug=org_slug, definition_ids=frozenset(),
                             settings_ids=frozenset(), budget=budget)
             definitions = _replay(conn, metadata, data, expected_org_slug=org_slug, budget=budget,
-                                  schema_budget=observed, full_settings=True, retained_budget=retained_budget)
+                                  schema_budget=observed, full_settings=True, full_source=True,
+                                  retained_budget=retained_budget)
         opening = retained_budget.consumed, retained_budget.accepted_rows, retained_budget.traversed
         try:
             with _sql_budget(conn, legacy):

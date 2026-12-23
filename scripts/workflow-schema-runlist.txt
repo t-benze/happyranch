@@ -1,5 +1,5 @@
 # Goal-end order, long groups first. Each full/conditional line is one argv.
-# 789 spellings (129 full, 1 conditional, 15 on-demand, 536 subsets, 108 aliases).
+# 790 spellings (129 full, 1 conditional, 15 on-demand, 537 subsets, 108 aliases).
 # Five additional classic pairs bring the plan to 134 processes (135 with --notifications).
 # Default (no arguments) is covered by its component groups, including every
 # visit job and the startup tail. Do not repeat the serial invocation.
@@ -210,7 +210,7 @@ subset --sequential=all --sequential=compose,assignments,admission,batch,address
 subset --sequential=all --sequential=controls,mixed_return,replay,ledgers,retired_routes,hashes,prompts,settings_isolation
 subset --sequential=all --sequential=setup_list,setup_procedure,launch,render,scratch,rediscovery,successor,stale_queue
 subset --sequential=all --sequential=launch_refusals,never_launched,close_scope,parser_budget,final_policy,allocation,allocation_race,retained_ids
-subset --sequential=all --sequential=numbering
+subset --sequential=all --sequential=numbering,ordinary_return
 subset --fresh-catalog --fresh-catalog=historical,registration,route
 subset --generic-abi --generic-abi=bounded_cycle,document_limit,generic_outcome,json_limit,legacy_bytes
 subset --generic-abi --generic-abi=node_limit
