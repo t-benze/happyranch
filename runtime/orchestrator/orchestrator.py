@@ -1603,6 +1603,9 @@ class Orchestrator:
                                    started_at=None, captured_generation=None)
         from runtime.skills.usage import observe_skill_use
 
+        # Keep usage and session_end on the same invocation even if the agent
+        # changes executors before the result reaches the step consumer.
+        result.task_executor = provider
         observe_skill_use(
             self._db, result, org_slug=self._paths.root.name, agent_name=agent_name,
             task_id=task_id, session_context="task", executor=provider,

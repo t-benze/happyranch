@@ -1719,7 +1719,7 @@ def _finish_step_return(orch: "Orchestrator", task: TaskRecord, agent: str, resu
             task_id=task_id,
             agent=agent,
             session_id=result.session_id,
-            executor=orch._resolve_executor_name(agent),
+            executor=result.task_executor,
             token_usage=result.token_usage,
             scope_type="task",
             scope_id=task_id,
@@ -1760,7 +1760,7 @@ def _finish_step_return(orch: "Orchestrator", task: TaskRecord, agent: str, resu
                     db.insert_session_token_usage(
                         task_id=task_id, agent=agent,
                         session_id=recovery_result.session_id,
-                        executor=orch._resolve_executor_name(agent),
+                        executor=recovery_result.task_executor,
                         token_usage=recovery_result.token_usage,
                         scope_type="task", scope_id=task_id,
                         thread_id=task.dispatched_from_thread_id,
@@ -1818,7 +1818,7 @@ def _finish_step_return(orch: "Orchestrator", task: TaskRecord, agent: str, resu
                             db.insert_session_token_usage(
                                 task_id=task_id, agent=agent,
                                 session_id=recovery_result.session_id,
-                                executor=orch._resolve_executor_name(agent),
+                                executor=recovery_result.task_executor,
                                 token_usage=recovery_result.token_usage,
                                 scope_type="task", scope_id=task_id,
                                 thread_id=task.dispatched_from_thread_id,

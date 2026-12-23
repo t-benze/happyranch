@@ -96,6 +96,8 @@ class ExecutorResult:
     provider_launched: bool = False
     # Bounded observation input only; never used for outcome or token accounting.
     skill_use_capture: SkillUseCapture | None = field(default=None, repr=False, compare=False)
+    # Task accounting only. Set by the owner of the launch, never by the CLI.
+    task_executor: str | None = field(default=None, init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         for name in ('stdout_tail', 'stderr_tail', 'error', 'terminal_error', 'human_error', 'terminal_error_notice'):
