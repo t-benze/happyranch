@@ -28,7 +28,7 @@ ROOT = Path("/tmp/parent-source")
 CONTROL = Path("/tmp/control")
 NS = ("pid", "user", "mnt", "cgroup", "ipc", "net", "uts")
 RECEIVER = "scripts/subthread_parent_receiver.py"
-DIGEST = "85063e7670de7a9d2bbadaf89080c92a914cbd16f4ff84e68d1ad0ece72f17c9"
+DIGEST = "0d9e4d0f98b38504468febe4425bc7e5e4d85181fbfd8d5923741902cd6f41bc"
 BASE = {"LANG": "C.UTF-8", "PATH": "/usr/bin:/bin"}
 BUS = {"XDG_RUNTIME_DIR": str(USER), "DBUS_SESSION_BUS_ADDRESS": f"unix:path={USER}/bus"}
 
@@ -280,7 +280,8 @@ def run() -> None:
             if (scratch / name).is_file():
                 print(name, (scratch / name).read_text().strip(), flush=True)
     require(code == 0 and all((scratch / f).is_file() for f in ("reaped", "bwrap", "facts")), "control_incomplete")
-    children = json.loads((scratch / "facts").read_text())["children"]
+    facts = json.loads((scratch / "facts").read_text())
+    children = facts["children"]
     for name in ("owner", "manifest", "moved", "ready", "counts", "facts", "reaped", "bwrap"):
         (scratch / name).unlink()
     scratch.rmdir()
@@ -296,6 +297,13 @@ def run() -> None:
         require(row["accepted"] == (row["case"] not in rejected)
                 and row["uncertain"] == (row["case"] in ("early", "nonzero", "late")),
                 "directed_terminal_" + row["case"])
+    failures = [f'{row["case"]}-{row["seq"]}-usage' for row in facts["reentry"]
+                if row["outputs"] != [2 for start in row["starts"] if start["exit"] == 0]]
+    if not facts["old_answer"] or not facts["reconstructed"]["accepted"]:
+        failures.append("frozen_reentry_answer")
+    require(not failures, "reentry_mismatch " + " ".join(failures))
+    require([len(row["starts"]) for row in facts["reentry"]] ==
+            [1, 2, 1, 2, 1, 2, 1, 1, 1, 1, 1, 2, 1, 2, 1, 2, 1, 4], "reentry_start_counts")
 
 
 if __name__ == "__main__":

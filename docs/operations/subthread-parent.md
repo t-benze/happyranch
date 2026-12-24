@@ -105,9 +105,58 @@ quiescent attempt per invocation. The drain and custody checks also run
 on failure before the database closes. A failed turn never counts as a
 successful callback.
 
-Expect 19 entries and 19 quiescent receipts, three thread and 16 other,
+The original schedule requires 19 entries and 19 quiescent receipts, three thread and 16 other,
 with zero version probes. Eight child candidates survive. The other eight
 starts include the rejected submission and seven failure controls.
+
+## Reentry controls
+
+After the original drain, nine more threads each establish a distinct
+session by declining #1. Each #2 wake holds one claim and one runtime
+session through all its processes. Check the receiver’s actual resume
+argument, delivery range and ordered history digest, normalizing only
+message timestamps. Fresh execs use new provider IDs. The original ledger
+ID remains reserved.
+
+| Second wake | Starts | Terminal result and saved session |
+| --- | ---: | --- |
+| Exact eviction, fresh decline | 2 | Declined with new ID through #2 |
+| Exact eviction, fresh failure or clean miss | 2 each | Failed with ID cleared at #1 |
+| Wrong eviction ID or bare 429 | 1 each | Failed with original ID at #1 |
+| Clean miss, fresh corrective decline | 2 | Declined with new ID through #2 |
+| Two clean misses | 2 | Failed with ID cleared at #1 |
+| Rate limit, successful resume | 2 | Declined with original ID through #2 |
+| Repeated rate limits | 4 | Failed with original ID at #1 |
+
+At fresh fallback entry an independent SQLite reader must already see the
+cleared pointer, unchanged watermark and matching thread eviction audit.
+A clean fallback miss ends the wake. Only an initial clean miss gets a
+corrective prompt. Successful exits without a callback leave delivery
+unacknowledged. Compare each attempt’s reported usage to the parsed result.
+The first usage row wins for a given scope, agent and runtime session.
+
+For each failed start require exactly one receiver error line. The only
+optional diagnostic is the preceding systemd announcement for that exact
+unit and invocation ID. Count announcements separately. The runner still
+sees the full tail. Even a veto triggered by digits in the launcher line
+must stop the eviction proof.
+
+A nonzero exit with rate limit text exercises host re-admission. Observe
+release and the persisted ordinal during each configured backoff of 5,
+15 and 45 seconds before waiting for the next receiver. The same host
+schedule bounds retries. Count each generation and receipt, including
+failures, independently of callback count.
+
+Finally reassemble the original nominated lead turn after #20 with a new
+attempt and the same #18 review and reply prefix. Reject reserved identities
+and missing context before launch. Check the exact frames, oldest page,
+typed answer and unchanged ordinary state. This tests private reconstruction
+from retained inputs within one process lifetime.
+
+Across both schedules require 47 entries, distinct generations, clean
+receipts and releases, with 30 ordinary starts and 17 child starts, zero
+probes and 12 additional declines over 18 additional wakes.
+
 This does not exercise activation, durable recovery,
 model-side isolation, a 20-message projection, daemon lifespan or general
 integration. The number 20 is a parent sequence number.
