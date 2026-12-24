@@ -284,4 +284,11 @@ Drainable == /\ ~ReaderOwns /\ batch = "none" /\ Site # "none" => ENABLED Submit
 Safe == ~bad /\ pair \in {generation,3}
 Fenced == /\ writer # "idle" => ~(ENABLED Launch \/ ENABLED Complete \/ ENABLED Read \/ ENABLED Bootstrap)
           /\ writer \notin {"idle","workspace"} => ~(ENABLED Enter \/ ENABLED SameSelection)
+Recovery == INSTANCE RecoveryProof WITH s <- phase, Fault <- Escape
+RecoveryStep == /\ (IF clean THEN Recovery!Move ELSE Recovery!Start)
+                /\ clean' = TRUE
+                /\ UNCHANGED <<core, reply, memory, reader, batch, captured,
+                               audit, calls, interrupted>>
+RecoverySpec == Init /\ [][RecoveryStep]_vars
+RecoverySafe == IF clean THEN Recovery!Safe ELSE TRUE
 =============================================================================

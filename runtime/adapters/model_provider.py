@@ -68,6 +68,8 @@ def normalize_selection(
     """Return transport values only. Retain the authored pair in files and audits."""
     mode = descriptor.provider_mode
     validate_provider_id(mode, provider)
+    if mode in ("prefix", "flag") and model == "":
+        model = None
     if model is not None:
         _safe(model)
     if mode == "platform":

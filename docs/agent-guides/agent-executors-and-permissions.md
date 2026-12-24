@@ -771,6 +771,12 @@ explicit selection. Native settings can also affect routing and
 continues to apply. No selection changes global settings, permissions or
 the executor used for throttling.
 
+Changing or clearing Model provider can prevent an outstanding Codex
+completion recovery. The original clean return records the exact requested
+provider, including Default. The runtime checks that selection again at
+launch. If it cannot prove a match, it refuses the continuation. A later
+settings change cannot authorize replay of a spent recovery.
+
 **THR-095:** Model is declared in the **org/agents/<name>.md frontmatter**
 (``AgentDef.model``) — the single authoritative store. The workspace
 ``agent.yaml`` is no longer read or written for model resolution. The

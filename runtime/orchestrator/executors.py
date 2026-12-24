@@ -35,6 +35,16 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+@dataclass(frozen=True)
+class _CodexOrigin:
+    """Server-owned selection. Absence of this object is never Default."""
+    org: str
+    task_id: str
+    agent: str
+    session_id: str
+    requested_model_provider: str | None
+
+
 @dataclass
 class ExecutorResult:
     """Outcome of a subprocess execution. Completion data lives in the DB.
@@ -98,6 +108,7 @@ class ExecutorResult:
     skill_use_capture: SkillUseCapture | None = field(default=None, repr=False, compare=False)
     # Task accounting only. Set by the owner of the launch, never by the CLI.
     task_executor: str | None = field(default=None, init=False, repr=False, compare=False)
+    _codex_origin: _CodexOrigin | None = field(default=None, init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         for name in ('stdout_tail', 'stderr_tail', 'error', 'terminal_error', 'human_error', 'terminal_error_notice'):
@@ -1163,6 +1174,7 @@ def _run_command(
     session_prompt: str | None = None,
     on_deadline: Callable[[dict], None] | None = None,
     claude_platform: str | None = None,
+    task_dispatch=None,
 ) -> ExecutorResult:
     """Run one agent subprocess under the per-provider throttle (issue #85).
 
@@ -1302,16 +1314,32 @@ def _run_command(
                 reader = getattr(thread_owner, 'prompt_reader', None)
                 body = reader() if reader is not None else session_prompt
                 input_text = _session_preamble(org_slug, workspace, secret_values=secret_values) + body
+            from runtime.platform.isolation import _TaskCommand, _expected_command
+            from runtime.orchestrator.task_pause import RecoveryRefused
+            marker = None
+            if task_dispatch is not None:
+                command = _TaskCommand(cmd)
+                command.spawn = lambda argv, opts: task_dispatch.spawn(argv, opts, sid)
+                marker = _expected_command.set(command)
+            else:
+                command = cmd
             try:
-                proc = isolation.launch_executor(
-                    cmd,
-                    cwd=workspace,
-                    env=launch_env,
-                    stdin=subprocess.PIPE if input_text is not None else subprocess.DEVNULL,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                    text=True,
-                )
+                try:
+                    proc = isolation.launch_executor(
+                        command,
+                        cwd=workspace,
+                        env=launch_env,
+                        stdin=subprocess.PIPE if input_text is not None else subprocess.DEVNULL,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE,
+                        text=True,
+                    )
+                finally:
+                    if marker is not None:
+                        _expected_command.reset(marker)
+            except RecoveryRefused as exc:
+                return ExecutorResult(success=False, duration_seconds=0, session_id=sid,
+                                      error=str(exc), failure_category="pre_launch")
             except PlatformIsolationError as exc:
                 return ExecutorResult(
                     success=False,
@@ -1893,6 +1921,7 @@ class CodexExecutor:
             running=running,
             throttle_backoff_seconds=throttle_backoff_seconds,
             recovery_deadline_monotonic=recovery_deadline_monotonic,
+            task_dispatch=getattr(self, "_task_dispatch", None),
         )
 
     def build_launch_spec(

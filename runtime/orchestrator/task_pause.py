@@ -24,6 +24,33 @@ from runtime.infrastructure.task_pause_controls import PauseControlError, TaskPa
 from runtime.models import BlockKind, TaskRecord, TaskStatus
 
 
+class RecoveryRefused(Exception):
+    """Fixed diagnostic for the original step's conditional failure writer."""
+
+
+def check_recovery_selection(orch, task, agent, result):
+    from runtime.orchestrator.orchestrator import AgentUnavailableError
+    from runtime.orchestrator.task_selection import resolve_task_selection, TaskSelectionError
+    from runtime.orchestrator.team_move import DeferredTeamMove
+    from runtime.orchestrator.executors import _CodexOrigin
+    import time
+
+    origin = result._codex_origin
+    if origin is None or origin != _CodexOrigin(
+            orch._slug, task.id, agent, result.session_id, origin.requested_model_provider):
+        raise RecoveryRefused("original selection unverifiable")
+    try:
+        with orch._task_selection(agent, time.monotonic() + 5):
+            selected = orch._resolve_agent_def(agent)
+            if selected.executor != "codex" or selected.model_provider != origin.requested_model_provider:
+                raise RecoveryRefused("executor or provider changed")
+            resolve_task_selection(selected, task.model_override, task.reasoning_effort_override)
+    except TaskSelectionError as exc:
+        raise RecoveryRefused("invalid effective model or reasoning effort") from exc
+    except (AgentUnavailableError, DeferredTeamMove) as exc:
+        raise RecoveryRefused("agent selection unavailable") from exc
+
+
 class DeferredRootPause(Exception):
     """A hold winner, never an ExecutorResult failure or business claim."""
 
@@ -151,7 +178,9 @@ class TaskInvocation:
     unsettled: bool = False
     admitted: bool = False
     attempt_committed: bool = False
+    codex_original: bool = False
     recovery_deadline: float | None = None
+    recovery_proof: dict | None = field(default=None, repr=False)
     admission_effects: Callable[[], None] | None = None
     publish_binding: Callable[[], None] | None = None
     final_prompt: Callable[[], Any] | None = None
@@ -163,6 +192,7 @@ class TaskInvocation:
     launch_observed: bool = False
     preparation_cause: dict | None = None
     commit_entered: bool = False
+    commit_unknown: bool = False
     reserve_entered: bool = False
     journal_entered: bool = False
     prepare_complete: bool = False
@@ -232,7 +262,7 @@ class TaskInvocation:
         if self.owner == "sequential":
             if not self.workflow_dispatcher.queue_admission_allowed(self.task.id, invocation=self):
                 raise DeferredRootPause("sequential_queue_unavailable")
-        with self.store.writer(self.task.id, admission=True) as (root, row):
+        with self.store.writer(self.task.id, admission=True, invocation=self) as (root, row):
             self.store.held_uncommitted(self.task.id)
             self.journal_entered = True
             row = row or self.store.ensure_uncommitted(root["id"])
@@ -240,8 +270,6 @@ class TaskInvocation:
             entries = row["journal"]["entries"]
             if any(e["task_id"] == self.task.id and e["owner"] != "job" and not e["context"].get("producer_settled") for e in entries):
                 raise DeferredRootPause("invocation already owned")
-            self.reserve_entered = True
-            self.move_reservation = self.orch._team_moves.reserve_task_uncommitted(self)
             entries.append({"id": self.identity, "org": self.store.org_slug, "root_task_id": root["id"],
                             "task_id": self.task.id, "agent": self.agent, "session_id": self.session_id,
                             "owner": self.owner, "owner_identity": {key: self.metadata[key] for key in
@@ -249,6 +277,13 @@ class TaskInvocation:
                             "fingerprint": fingerprint(self.task), "generation": row["generation"],
                             "phase": "prepared", "retry": {}, "context": {}, "started_at": None,
                             "captured_generation": None})
+            # A pure capacity loser never entered move reservation. Validate
+            # this entry separately even when the prior row is already full.
+            from runtime.infrastructure.task_pause_controls import decode_journal
+            decode_journal(json.dumps({"version": 1, "entries": entries[-1:]}))
+            self.store.price_uncommitted(row)
+            self.reserve_entered = True
+            self.move_reservation = self.orch._team_moves.reserve_task_uncommitted(self)
             self.store.save_journal_uncommitted(row)
         with self.store.db._lock:
             self.store.register_live(self)
@@ -345,6 +380,8 @@ class TaskInvocation:
             if "authority_v2_generation" in entry["owner_identity"]:
                 _authenticate_deferred_v2(self.store, entry)
             proof = entry["context"]["recovery_return"]
+            if proof != self.recovery_proof or "selection_version" not in proof:
+                raise PauseControlError("pause_control_unavailable")
             arguments = dict(task_id=self.task.id, agent=self.agent,
                              origin_session_id=proof["origin_session_id"], recovery_session_id=self.session_id)
             claimed_at = datetime.now(timezone.utc)
@@ -428,8 +465,10 @@ class TaskInvocation:
         lease = sessions.binding_lease(self.task.id, self.agent) if sessions else nullcontext()
         won = False
         recovery_deadline = self.recovery_deadline
+        upgrade = {}
         def record_commit() -> None:
             if won:
+                self.store._promises.update(upgrade)
                 self.admitted = self.attempt_committed = self.unsettled = True
                 self.move_reservation.possible_launch = True
                 self.move_reservation.quiescent = False
@@ -438,12 +477,13 @@ class TaskInvocation:
                     # claim after COMMIT. Rollback publishes no budget, and
                     # wall-clock movement cannot extend the live interval.
                     self.recovery_deadline = recovery_deadline
+                    self.recovery_proof = deepcopy(entry["context"]["recovery_return"])
                 if ctx is not None:
                     ctx._task_pause_launch_committed = True
         cancelled_binding = None
         with lease:
             with self.store.writer(self.task.id,
-                    commit_guard=ctx._lock if ctx is not None else None, committed=record_commit, admission=True) as (_, row):
+                    commit_guard=ctx._lock if ctx is not None else None, committed=record_commit, admission=True, invocation=self) as (_, row):
                 if row is None:
                     raise PauseControlError("pause_control_unavailable")
                 try:
@@ -459,6 +499,9 @@ class TaskInvocation:
                 entry = self._entry(row)
                 if ctx is not None and ctx._terminal_reason is not None:
                     return False
+                if self.owner in {"ordinary", "v2"}:
+                    upgrade[(self.identity, self.session_id)] = (self.codex_original, False, False)
+                    self.store.price_uncommitted(row, upgrade=upgrade)
                 if not self.admitted:
                     recovery_deadline = self._business_uncommitted(entry)
                 else:
@@ -493,6 +536,21 @@ class TaskInvocation:
         if getattr(self, "after_binding", None) is not None:
             self.after_binding()
         return True
+
+    def price_launch(self, *, reclaim=False):
+        """Reserve action output before effects or the captured split before spawn."""
+        key = (self.identity, self.session_id)
+        with self.store.writer(self.task.id, admission=True) as (_, row):
+            entry = self._entry(row)
+            if (not self.attempt_committed or self.store._live.get(self.identity) is not self
+                    or entry["session_id"] != self.session_id or key not in self.store._promises
+                    or (not reclaim and "cleanup" not in entry["context"])):
+                raise PauseControlError("pause_control_unavailable")
+            upgrade = {key: (self.codex_original, reclaim, not reclaim)}
+            self.store.price_uncommitted(row, upgrade=upgrade)
+            # No durable mutation here. A lost read receipt may retain a
+            # conservative promise but never authorizes the following effect.
+            self.store._promises.update(upgrade)
 
     def finalize(self) -> Any:
         if self.final_prompt is not None:
@@ -530,15 +588,33 @@ class TaskInvocation:
         from runtime.orchestrator.team_move import DeferredTeamMove
         if not (self.admitted and self.owner == "recovery"):
             self._begin_launch_attempt()
-        with self.store.writer(self.task.id, admission=True) as (_, row):
+        def publish():
+            swap()
+            self.store._promises.pop((self.identity, self.session_id), None)
+            self.task, self.owner, self.session_id = current, "recovery", proof["recovery_session_id"]
+            self.admitted = self.attempt_committed = self.unsettled = False
+            self.recovery_proof = deepcopy(proof)
+
+        with self.store.writer(self.task.id, admission=True, committed=publish, invocation=self) as (_, row):
             entry = self._entry(row)
             proof = entry["context"].get("recovery_return")
+            current = self.orch._db.get_task(self.task.id)
+            if (current is None or current.cancelled_at is not None
+                    or current.status != TaskStatus.IN_PROGRESS or current.assigned_agent != self.agent
+                    or current.current_session_id != result.session_id
+                    or self.store._live.get(self.identity) is not self):
+                raise DeferredRootPause("completion recovery owner changed")
             if self.admitted and self.owner == "recovery":
                 # Duplicate delivery must not convert a spent/live recovery
                 # back into an unclaimed preparation or erase its attempt.
                 raise PauseControlError("pause_control_unavailable")
             unknown_owner = None
             if proof is None:
+                if (self.store._promises.get((self.identity, self.session_id)) != (True, False, True)
+                        or entry["session_id"] != result.session_id or self.session_id != result.session_id
+                        or self.owner not in {"ordinary", "v2"} or not self.admitted
+                        or current.orchestration_step_count != entry["fingerprint"]["count"] + 1):
+                    raise PauseControlError("pause_control_unavailable")
                 if (self.unsettled or entry["phase"] == "unknown" or entry["context"].get("execution_unknown")
                         or (self.move_reservation is not None and self.move_reservation.cleanup_failed)):
                     # This actual return ends the original producer, not its
@@ -555,25 +631,31 @@ class TaskInvocation:
                     entry["context"].pop("producer_settled", None)
                 proof = dict(origin_session_id=result.session_id, provider_session_id=result.agent_session_id,
                              duration_seconds=result.duration_seconds, recovery_session_id=self.orch._build_session_id(),
-                             deadline_at=None)
+                             deadline_at=None, selection_version=2, origin_executor="codex",
+                             requested_model_provider=result._codex_origin.requested_model_provider)
                 entry["context"]["recovery_return"] = proof
-            self.orch._team_moves.recovery_uncommitted(self, proof["recovery_session_id"], unknown_owner)
-            current = self.orch._db.get_task(self.task.id)
+            elif (proof != self.deferred_entry["context"]["recovery_return"]
+                    or entry["fingerprint"] != fingerprint(current)):
+                raise PauseControlError("pause_control_unavailable")
+            swap = self.orch._team_moves.recovery_uncommitted(self, proof["recovery_session_id"], unknown_owner)
             entry["phase"], entry["owner"] = "recovery_deferred", "recovery"
             entry["retry"] = {}
             entry["fingerprint"] = fingerprint(current)
             entry["session_id"] = proof["recovery_session_id"]
             entry["started_at"] = entry["captured_generation"] = None
             self.store.save_journal_uncommitted(row)
-        self.task, self.owner, self.session_id = current, "recovery", proof["recovery_session_id"]
-        self.admitted = self.attempt_committed = self.unsettled = False
         try:
-            with self.store.db._lock:
+            with self.store.writer(self.task.id) as (_, row):
+                if self.store.db.get_latest_task_result(self.task.id, self.agent, result.session_id) is not None:
+                    self._entry(row)["phase"] = "result_processing"
+                    self.store.save_journal_uncommitted(row)
+                    return False, result, None
                 self.store.held_uncommitted(self.task.id)
         except PauseControlError as exc:
             if exc.detail["code"] == "root_paused":
                 raise DeferredRootPause("root_paused") from exc
             raise
+        check_recovery_selection(self.orch, current, self.agent, result)
         prompt = ("Your previous turn ended without a HappyRanch completion callback. "
                   "Submit the required callback now using the current task/session "
                   f"binding task={self.task.id} session={self.session_id} and the "
@@ -584,9 +666,9 @@ class TaskInvocation:
             recovery_result, recovery_report = self.orch._run_agent(
                 self.task.id, self.agent, prompt, runtime_session_id=self.session_id,
                 resume_session_id=proof["provider_session_id"], origin_runtime_session_id=proof["origin_session_id"],
-                timeout_seconds_override=120, recovery=True)
+                timeout_seconds_override=120, recovery=True, recovery_origin=result._codex_origin)
             return self.admitted, recovery_result, recovery_report
-        except (DeferredRootPause, DeferredTeamMove, PauseControlError):
+        except (DeferredRootPause, DeferredTeamMove, PauseControlError, RecoveryRefused):
             raise
         except Exception as exc:
             result.success = False
@@ -613,7 +695,7 @@ class TaskInvocation:
         def committed() -> None:
             if unknown_owner is not None:
                 self.orch._team_moves.retry_uncommitted(self, unknown_owner)
-        with self.store.writer(self.task.id, admission=True, committed=committed) as (_, row):
+        with self.store.writer(self.task.id, admission=True, committed=committed, invocation=self) as (_, row):
             entry = self._entry(row)
             prior = entry["retry"]
             if prior and prior["boundary"] != boundary:
@@ -713,7 +795,10 @@ class TaskInvocation:
     def close(self, *, cleanup: Any = None) -> dict:
         # Read sticky uncertainty and commit its disposition under the SAME
         # native writer. A later read/removal gap cannot erase new uncertainty.
-        with self.store.writer(self.task.id) as (_, row):
+        def closed():
+            self.store._promises.pop((self.identity, self.session_id), None)
+
+        with self.store.writer(self.task.id, committed=closed, invocation=self) as (_, row):
             entry = self._entry(row)
             reservation = self.move_reservation
             move_unknown = reservation is not None and (reservation.cleanup_failed
@@ -919,6 +1004,9 @@ def origin_guard(org: Any, task_id: str | None):
 
 
 def release_live(invocation: TaskInvocation, *, failed: bool = False) -> None:
+    if invocation.commit_unknown:
+        # Neither proposed owner can release the other's durable preparation.
+        raise PauseControlError("pause_control_unavailable")
     if getattr(invocation, 'sequential_failure_settled', False):
         return
     with invocation.store.db._lock:

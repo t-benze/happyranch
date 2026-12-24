@@ -8,6 +8,7 @@ from contextvars import ContextVar
 from typing import Any
 
 logger = logging.getLogger(__name__)
+_recovery_dispatch = ContextVar("task_recovery_dispatch", default=None)
 
 # Audit action strings emitted by the throttle (issue #85 layer-1 surfacing).
 # Additive action+payload via the existing ``insert_audit_log`` — no new
@@ -108,15 +109,29 @@ class ProviderThrottle:
         """
         if self._spacing_seconds <= 0:
             return
-        with self._spacing_lock_for(provider):
+        recovery = _recovery_dispatch.get() if provider == "codex" else None
+        lock = self._spacing_lock_for(provider)
+        if recovery is None:
+            lock.acquire()
+        else:
+            while not lock.acquire(timeout=recovery.wait_slice()):
+                pass
+        try:
             last = self._last_launch.get(provider)
             now = self._monotonic()
             if last is not None:
                 wait = self._spacing_seconds - (now - last)
                 if wait > 0:
-                    self._sleep(wait)
+                    if recovery is None:
+                        self._sleep(wait)
+                    else:
+                        while wait > 0:
+                            self._sleep(min(wait, recovery.wait_slice()))
+                            wait = self._spacing_seconds - (self._monotonic() - last)
                     now = self._monotonic()
             self._last_launch[provider] = now
+        finally:
+            lock.release()
 
     def run_contained(
         self,
@@ -175,13 +190,17 @@ class ProviderThrottle:
             return launch()
         from runtime.orchestrator.thread_move import current_thread_preparation
         abort_owner = current_thread_preparation()
+        recovery = _recovery_dispatch.get() if provider == "codex" else None
         sem = self._semaphore_for(provider)
         ceiling = self.ceiling_for(provider)
         slot_owned = False
 
         def acquire_slot() -> None:
             nonlocal slot_owned
-            if abort_owner is None:
+            if recovery is not None:
+                while not sem.acquire(timeout=recovery.wait_slice()):
+                    pass
+            elif abort_owner is None:
                 sem.acquire()
             else:
                 abort_owner.before_fifo()
@@ -208,6 +227,8 @@ class ProviderThrottle:
             schedule = (
                 self._backoff_seconds if backoff_seconds is None else tuple(backoff_seconds)
             )
+            if recovery is not None:
+                schedule = ()
             attempts = 1 + len(schedule)
             result: Any = None
             from runtime.orchestrator.task_pause import current_invocation

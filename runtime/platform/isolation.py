@@ -55,6 +55,7 @@ import stat
 import subprocess
 import sys
 from abc import ABC, abstractmethod
+from contextvars import ContextVar
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
@@ -192,6 +193,13 @@ class PlatformIsolation(ABC):
 
 
 # ── Same-owner POSIX implementation ─────────────────────────────────
+
+
+class _TaskCommand(list):
+    """Private direct-launch marker. Never infer task ownership from argv."""
+
+
+_expected_command = ContextVar("expected_task_command", default=None)
 
 
 class _PosixSameOwnerIsolation(PlatformIsolation):
@@ -609,16 +617,16 @@ class _PosixSameOwnerIsolation(PlatformIsolation):
         base_env = os.environ.copy()
         base_env.update(env)
 
+        expected = _expected_command.get()
+        arguments = list(cmd)
+        options = dict(cwd=str(cwd), stdin=stdin, stdout=stdout, stderr=stderr,
+                       text=text, env=base_env)
         try:
-            return subprocess.Popen(
-                list(cmd),
-                cwd=str(cwd),
-                stdin=stdin,
-                stdout=stdout,
-                stderr=stderr,
-                text=text,
-                env=base_env,
-            )
+            if expected is not None or isinstance(cmd, _TaskCommand):
+                if expected is None or cmd is not expected:
+                    raise PlatformIsolationError("executor_launch_failed", "task dispatch mismatch")
+                return expected.spawn(arguments, options)
+            return subprocess.Popen(arguments, **options)
         except (OSError, subprocess.SubprocessError) as exc:
             raise PlatformIsolationError(
                 "executor_launch_failed",

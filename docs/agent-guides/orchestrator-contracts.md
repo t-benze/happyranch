@@ -5073,6 +5073,24 @@ restart/legacy Pause entries and historical unknowns remain unknown; periodic/
 startup do not re-probe those entries. Terminal status/PID absence never proves
 closure. See the [job scope contract](contracts/jobs-and-cleanup.md#linux-job-scopes-thr-307-seq513). Only affirmative failure before runner entry closes a no-launch reservation.
 
+For a clean built-in Codex omission, the server retains the requested Model provider from the original launch. The private Pause journal keeps its outer version. A new `recovery_return` adds all three fields `selection_version` (integer 2), `origin_executor` (codex) and `requested_model_provider` (validated ID or explicit null for Default). A legacy five-field record is readable but does not prove Default. Partial extensions and invalid values fail journal validation. Selection evidence never comes from a later settings read or an audit projection. A changed executor or provider prevents continuation and the current owner records a conditional refusal. A preclaim hold preserves the unspent opportunity. Existing callbacks and ownership take precedence.
+
+The Pause writer prices retained entries and their pending count and escaped-byte growth before accepting a new preparation. An ordinary built-in Codex launch also needs space to retain the original unknown alongside its recovery. Cleanup suffix capture precedes the final split calculation. A lost commit response requires checking the stored journal, task and recovery episode before changing the in-memory owner. Unknown ownership blocks release.
+
+For a Linux scope, the first process waits for a separate target decision. Its PID records native launch only. The worker checks the original scope, waiting image and selection before each write of the argument frame, including after backpressure. The one-second handshake deadline also bounds authorization. A cancellation or timeout observed before permission stops the transfer. The worker requires complete argument readback and never repeats an uncertain permission write. Normal prompt delivery requires evidence of replacement on the same live process. The selection exclusion ends on proved handoff or verified closure. Process exit, the containment receipt and durable producer settlement are separate observations.
+
+On a lost Linux launch return, check whether the host actually bound the
+original handle. A bound interruption uses the original cancellation and
+finish owner. An unbound waiting child receives EOF without permission.
+Retirement requires the original child wait, closed streams, watcher exit,
+the same boot and scope generation, a terminal unit, an empty hierarchy
+and no surviving remembered processes. Only the matching registration
+can be removed. A second abandon cannot retry an uncertain stop. Even
+after local withdrawal, a host that entered the backend without a receipt
+retains its original guardian and cleanup obligation.
+
+Before upgrading, let verified pre-feature Default work settle naturally on its unchanged original owner. A hold can delay the upgrade. Never infer Default from a five-field recovery record. Downgrading is unsupported. Keep older software away from extended records even after the provider is cleared. See [Model provider compatibility](runtime-and-configuration.md#model-provider-compatibility).
+
 Unclaimed completion recovery retains the actual original return and SIDs while held, with no running deadline. Its 120-second deadline is pinned atomically with the accepted real admission/claim, binding and launch journal. Preclaim/admission waiting spends nothing; claimed recovery retains its expiry across Resume, duplicates, retry and restart, including committed no-launch failure. Unresolved original host/tree evidence is separately retained under the original session/owner/generation before recovery conversion. It remains an unknown drain blocker after callbacks, terminal lifecycle, restart or quiescent recovery, without owning a new producer. Known-quiescent originals add no unknown blocker, and deferred unclaimed recovery alone is not execution.
 
 

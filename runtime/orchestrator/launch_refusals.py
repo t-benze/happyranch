@@ -266,6 +266,13 @@ def defer_held_preparation(invocation: Any, exc: Exception) -> bool:
     return False
 
 
+def settle_capacity(invocation, exc: Exception) -> bool:
+    """Only a committed, exact pure admission debit retires this delivery."""
+    exc.capacity_owner = invocation
+    exc.retired = False
+    return settle_refusal(invocation, exc, prepared=False) or exc.retired
+
+
 def settle_refusal(invocation, exc: Exception, *, prepared: bool) -> bool:
     """Record an actual refusal; return True only for this exact FAILED owner.
 
@@ -318,14 +325,34 @@ def settle_refusal(invocation, exc: Exception, *, prepared: bool) -> bool:
                        "first_cause": first, "refusal": safe_cause("native_admission", exc),
                        "disposition": "unclosed_preparation" if prepared else "bounded_admission"}
             db.insert_audit_log(invocation.task.id, invocation.agent, _ACTION, payload)
+        capacity = not prepared and getattr(exc, "capacity_owner", None) is invocation
+        if capacity:
+            store = invocation.store
+            row = store.row_uncommitted(store.root_uncommitted(invocation.task.id)["id"])
+            if (invocation.identity in store._live or invocation.identity in invocation.orch._team_moves._reservations
+                    or (invocation.identity, invocation.session_id) in store._promises
+                    or row and any(e["id"] == invocation.identity for e in row["journal"]["entries"])
+                    or payload["invocation_id"] != invocation.identity or payload["session_id"] != invocation.session_id
+                    or payload["disposition"] != "bounded_admission" or db.in_transaction):
+                raise RuntimeError("launch_refusal_persistence_unavailable")
+            receipt = db.execute(
+                "SELECT payload FROM audit_log WHERE task_id=? AND action=? ORDER BY id DESC LIMIT 1",
+                (invocation.task.id, _ACTION)).fetchone()
+            if receipt is None or json.loads(receipt[0]) != payload:
+                raise RuntimeError("launch_refusal_persistence_unavailable")
         if count < _LIMIT and not prepared:
+            if capacity:
+                exc.retired = True
             return False
         note = (f"launch_refused: {payload['disposition']}; attempts={count}; "
                 f"first_stage={first['stage']}; inspect task_native_launch_boundary audit "
                 "and resolve preparation/storage failure before an explicit manager retry")
     # Recheck the winner inside _fail; slow terminal effects stay outside
     # the ledger lock. Audit COMMIT by itself never proves terminal failure.
-    _fail(invocation.orch, invocation.task.id, note=note, current_owner=lambda: _current(invocation, refusal=True))
+    won = _fail(invocation.orch, invocation.task.id, note=note,
+                current_owner=lambda: _current(invocation, refusal=True))
+    if not won:
+        return False
     with db._lock:
         current = db.get_task(invocation.task.id)
         failed = current is not None and current.status == TaskStatus.FAILED and current.note == note

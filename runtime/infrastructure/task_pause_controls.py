@@ -91,6 +91,21 @@ class PauseControlError(Exception):
             self.detail["generation"] = generation
 
 
+def _recovery_shape(proof: dict) -> bool:
+    legacy = {"origin_session_id", "provider_session_id", "duration_seconds",
+              "recovery_session_id", "deadline_at"}
+    if set(proof) == legacy:
+        return True
+    if (set(proof) != legacy | {"selection_version", "origin_executor", "requested_model_provider"}
+            or type(proof["selection_version"]) is not int or proof["selection_version"] != 2
+            or proof["origin_executor"] != "codex"):
+        return False
+    if proof["requested_model_provider"] is not None:
+        from runtime.adapters.model_provider import validate_provider_id
+        validate_provider_id("config", proof["requested_model_provider"])
+    return True
+
+
 def decode_journal(raw: str) -> dict[str, Any]:
     try:
         if len(raw.encode()) > MAX_JOURNAL_BYTES:
@@ -179,7 +194,8 @@ def decode_journal(raw: str) -> dict[str, Any]:
             if "recovery_return" in context:
                 proof = context["recovery_return"]
                 if (not isinstance(proof, dict)
-                        or set(proof) != {"origin_session_id", "provider_session_id", "duration_seconds", "recovery_session_id", "deadline_at"}
+                        or not _recovery_shape(proof) or proof["recovery_session_id"] != e["session_id"]
+                        or proof["origin_session_id"] == proof["recovery_session_id"]
                         or e["owner"] != "recovery"
                         or (proof["deadline_at"] is None and e["phase"] in {"possible_launch", "running"})
                         or any(not isinstance(proof[k], str) or not proof[k] or len(proof[k]) > 1024
@@ -289,11 +305,93 @@ def install_pause_schema(db: Any, *, org_slug: str) -> None:
             raise
 
 
+class JournalCapacity(PauseControlError):
+    """A well-formed proposal cannot fit alongside retained obligations."""
+
+    def __init__(self):
+        super().__init__("pause_control_unavailable")
+
+
+def _canonical(value):
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
+
+
+_STAMP = "9999-12-31T23:59:59.999999+00:00"
+_CONVERSATION_BYTES = 1024 * 12
+
+
+def _closure_peak(entry, *, reclaim=False):
+    # ASCII-escaped JSON. One diagnostic append uses at most two bytes per
+    # source byte (including the quotes, backslashes and literal newlines).
+    ctx = entry["context"]
+    lines = ctx.setdefault("cleanup", {"suffix_lines": []})["suffix_lines"]
+    remaining = 65536 - sum(len(line.encode()) for line in lines)
+    extra = 2 * remaining + 3 if remaining else 0
+    if reclaim:
+        # Before splitlines(keepends=True), allow six escaped bytes plus
+        # framing for every source byte. A later diagnostic shares that cap.
+        extra = 9 * remaining
+    ctx.update(execution_unknown=True, producer_settled=True)
+    entry.update(phase="result_processing", captured_generation=MAX_GENERATION,
+                 started_at=_STAMP, generation=MAX_GENERATION)
+    if len(ctx.get("audit_ids", ())) <= 2:
+        ctx["audit_ids"] = [MAX_GENERATION, MAX_GENERATION]
+    if entry["retry"]:
+        entry["retry"]["ordinal"] = entry["retry"]["budget"]
+    proof = ctx.get("recovery_return")
+    if proof is not None and proof["deadline_at"] is None:
+        proof["deadline_at"] = _STAMP
+    return len(_canonical(entry)) + extra
+
+
+def _journal_peak(entries, promises):
+    """Count materialized entries once, replacing each by its own worst case."""
+    count = len(entries)
+    size = len('{"entries":[],"version":1}') + max(0, count - 1)
+    for entry in entries:
+        width = len(_canonical(entry))
+        ctx = entry["context"]
+        key = (entry["id"], entry["session_id"])
+        split, reclaim, ready = promises.get(key, (False, False, False))
+        if (entry["owner"] != "job" and not ctx.get("producer_settled")
+                and (entry["phase"] != "unknown" or key in promises)):
+            single = _closure_peak(deepcopy(entry), reclaim=reclaim and "cleanup" not in ctx)
+            width = max(width, single)
+            if split and entry["owner"] in {"ordinary", "v2"}:
+                count += 1
+                if ready:
+                    # A returned original can leave an independent unknown.
+                    # Its replacement carries the post-step fingerprint and
+                    # copied suffix, but not the original retry schedule.
+                    old = deepcopy(entry)
+                    old["id"] = "0" * 32
+                    new = deepcopy(entry)
+                    new.update(owner="recovery", session_id="sess-" + "0" * 32, retry={})
+                    fp = new["fingerprint"]
+                    fp.update(status="in_progress", count=fp["count"] + 1,
+                              agent=entry["agent"], session_id=entry["session_id"], block_kind=None)
+                    for name in ("jobs", "fanout"):
+                        if len(_canonical(fp[name])) < 4:
+                            fp[name] = None
+                    new["context"]["recovery_return"] = dict(
+                        origin_session_id=entry["session_id"], provider_session_id="",
+                        recovery_session_id=new["session_id"], deadline_at=_STAMP,
+                        duration_seconds=0, selection_version=2, origin_executor="codex",
+                        requested_model_provider="a" * 64)
+                    width = max(width, _closure_peak(old) + 1 + _closure_peak(new)
+                                + _CONVERSATION_BYTES + 31)
+        size += width
+    return count, size
+
+
 class TaskPauseStore:
     def __init__(self, db: Any, org_slug: str) -> None:
         self.db, self.org_slug = db, org_slug
         self._gates_lock = threading.Lock()
         self._gates: dict[str, threading.RLock] = {}
+        # Only live upgrades need extra memory. Single preparations and
+        # deferred returns reconstruct their closure costs from the row.
+        self._promises: dict[tuple[str, str], tuple[bool, bool, bool]] = {}
         self._live: dict[str, Any] = {}
         self._live_tasks: dict[str, dict[str, Any]] = {}
 
@@ -393,8 +491,56 @@ class TaskPauseStore:
             raise PauseControlError("root_paused", root_task_id=root["id"], generation=row["generation"])
         return root, row
 
+    def _writer_image(self, root_id, task_id):
+        # Read raw values rather than a journal cache or selected task fields.
+        # Row identity includes audit ids, attempt, SIDs and the exact proof.
+        db = self.db
+        return (
+            db.execute("SELECT * FROM task_pause_controls WHERE root_task_id=?", (root_id,)).fetchone(),
+            db.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone(),
+            db.execute("SELECT * FROM task_completion_recoveries WHERE task_id=? ORDER BY id DESC LIMIT 1",
+                       (task_id,)).fetchone(),
+            db.execute("SELECT id FROM audit_log WHERE task_id=? ORDER BY id DESC LIMIT 1", (task_id,)).fetchone(),
+        )
+
+    def _commit_owner(self, task_id, root_id, before, invocation):
+        """Resolve a lost COMMIT return before publishing any in-memory swap."""
+        after = self._writer_image(root_id, task_id)
+        try:
+            self.db.commit()
+        except BaseException as failure:
+            try:
+                self.db.rollback()
+                self.db.execute("BEGIN IMMEDIATE")
+                actual = self._writer_image(root_id, task_id)
+                self.db.rollback()
+                if actual != before and actual != after:
+                    raise PauseControlError("pause_control_unavailable")
+            except BaseException:
+                invocation.commit_unknown = True
+                if invocation.move_reservation is not None:
+                    invocation.move_reservation.failed_cleanup()
+                raise
+            if actual == before:
+                # Only initial preparation reserves before COMMIT. The original
+                # move and DB gates still exclude a successor. Never release
+                # the earlier owner of an aborted conversion or retry.
+                if (before != after and invocation.reserve_entered
+                        and not invocation.prepare_complete and not invocation.admitted
+                        and not invocation.preparation_effects_entered
+                        and invocation.identity not in self._live
+                        and invocation.move_reservation is not None):
+                    invocation.orch._team_moves.release_task(invocation)
+                raise
+            # Publish a positively identified after-image exactly once. Never
+            # swallow interruption or give a later attempt a fresh deadline.
+            if not isinstance(failure, Exception):
+                return failure
+        return None
+
     @contextmanager
-    def writer(self, task_id: str, *, commit_guard: Any = None, committed: Any = None, admission: bool = False) -> Iterator[tuple[dict, dict | None]]:
+    def writer(self, task_id: str, *, commit_guard: Any = None, committed: Any = None, admission: bool = False,
+               invocation: Any = None) -> Iterator[tuple[dict, dict | None]]:
         with self.db._lock:
             root_id = self.root_uncommitted(task_id)["id"]
         move = getattr(self.db, "_team_move_coordinator", None)
@@ -409,10 +555,19 @@ class TaskPauseStore:
                     root = self.root_uncommitted(task_id)
                     if root["id"] != root_id:
                         raise PauseControlError("pause_control_unavailable")
+                    reconcile = invocation is not None and invocation.owner in {"ordinary", "v2", "recovery"}
+                    if reconcile:
+                        before = self._writer_image(root_id, task_id)
                     yield root, self.row_uncommitted(root_id)
-                    self.db._conn.commit()
+                    interrupted = None
+                    if reconcile:
+                        interrupted = self._commit_owner(task_id, root_id, before, invocation)
+                    else:
+                        self.db._conn.commit()
                     if committed is not None:
                         committed()
+                    if interrupted is not None:
+                        raise interrupted
                 except BaseException:
                     self.db._conn.rollback()
                     raise
@@ -433,10 +588,24 @@ class TaskPauseStore:
         invalidate_journal(self.db._conn)
         return self.db._conn.execute(sql, args)
 
+    def price_uncommitted(self, row, *, upgrade=None, shrinking=False):
+        journal = row["journal"]
+        raw = _canonical(journal)
+        promises = self._promises if upgrade is None else {**self._promises, **upgrade}
+        count, size = _journal_peak(journal["entries"], promises)
+        if count > MAX_ENTRIES or size > MAX_JOURNAL_BYTES:
+            if not shrinking:
+                raise JournalCapacity()
+            prior = decode_journal(row["admission_journal_json"])
+            old_count, old_size = _journal_peak(prior["entries"], self._promises)
+            if count > old_count or size > old_size:
+                raise JournalCapacity()
+        decode_journal(raw)
+        return raw
+
     def save_journal_uncommitted(self, row: dict) -> None:
         """Persist canonical bytes only when different, under the caller's writer."""
-        raw = json.dumps(row["journal"], sort_keys=True, separators=(",", ":"), allow_nan=False)
-        decode_journal(raw)
+        raw = self.price_uncommitted(row, shrinking=True)
         self.write_control_uncommitted("UPDATE task_pause_controls SET admission_journal_json=? WHERE root_task_id=? AND admission_journal_json<>?",
                               (raw, row["root_task_id"], raw))
 

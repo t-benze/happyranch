@@ -147,3 +147,122 @@ wait, wake, retry, cancellation, staging denial, publication of the original sta
 completion arrival, memory POST, restoration, both audit outcomes and
 original return. The controls use the same
 transition system and each enables one escape.
+
+## Private completion recovery
+
+Use the same TLC command above with each `recovery-*.cfg`. These select
+`RecoverySpec`. The first transition chooses a component in `RecoveryProof`.
+It uses the phase variable for the component record and the clean bit for
+initialization. All other variables are constant. The original specification
+and its fault configurations still use their original transitions.
+
+* **Capacity.** Two owners compete for two to four slots after fixed siblings.
+  One more sibling can arrive. A single costs one unit and a split costs
+  three, with four to seven units available. These classes distinguish exact
+  fit and overflow. Concrete escaping, cleanup arrays and maxima require
+  separate serializer checks.
+* **Ownership.** A lost conversion return resolves by the durable image.
+  Two opens preserve that image. Hold, original acceptance and recovery
+  claim compete before terminal settlement. Only failure can lead to its
+  failure tail. A separate three-delivery model checks native pin retirement
+  against an uncertain write.
+* **Launch.** A veto latches until permission. Wrapper, bind, native start,
+  stage, transfer, writer loss, replacement, communication and closure are
+  different states. Release requires a live replacement or joined closure.
+  A separate saved cancellation races bind and shutdown finish. It distinguishes
+  a reconciliation claim from finish and counts attempts independently of
+  the pending write and lost return.
+* **Lost launch return.** The withdrawal component starts at installation.
+  It branches on actual host binding. Membership, boot and registration
+  changes share a lost-identity state because each must block retirement.
+  Four independent join obligations precede disposition. A second abandon
+  observes the same result. The leak, name, reboot, keeper and repeat
+  controls respectively require a receipt on the unbound path, stop a
+  replacement, release on lost identity, retire the keeper without a
+  receipt and repeat an effect. The model checks safety at return and
+  assumes the bounded owner reaches a decision. It does not model
+  kernel timing or prove liveness.
+* **Operation.** The transfer and restore examples below are model
+  experiments only. Downgrading is unsupported. Older software must stay
+  off extended records even after the provider is cleared.
+  In the model, the old owner settles before transfer. Four shifts represent
+  K, F, K, F while strict readers are excluded. The job component races
+  runner and backstop after reap, distinguishing pump completion, registration
+  removal, generation change, terminal tail and wake.
+
+* **Displaced cancellation.** One saved call crosses a binding change.
+  Capture, wake and entry are separate from the read of the binding.
+  Closing entry drains admitted calls. Shutdown finish does not claim
+  the error tail. Pending generation 4 can leave either predecessor 3
+  or replacement 4 on disk. Rediscovery and late delivery remain possible
+  after return. Forgetting the closed decision adds a cause without
+  changing disk. Other controls retarget the snapshot, duplicate a claim,
+  retry an uncertain write or require the publisher's lease to reconcile.
+* **Reopening.** The roll component adds release and a compatible open
+  after each of four transfers and a restore. A strict fallback after
+  release or loss of retirement at restore violates exclusion. This assumes
+  an operator inventory and abstracts each verified stop into EX acquisition.
+* **Launch and edit.** One editor contends with an armed attempt. A
+  competing winner can arrive before permission or during unwind.
+  The controls cover expiry in throttle, generation loss, early reset,
+  wrong executable, duplicate communicator or finish, unknown terminal
+  result, stranded keeper, overwrite and a disabled editor. Enabledness
+  tests the next step under progress assumptions. It cannot prove that a
+  scheduler eventually takes it. The editor and lease cases use different
+  owners and test different blocking dependencies.
+
+Each adverse configuration injects one fault. Run `recovery-none` expecting exit 0.
+Every other recovery configuration should reach a violation of
+`RecoverySafe` with exit 12. The independent components avoid a Cartesian
+product of unrelated schedules. They do not prove cross-component races,
+real process identity, byte bounds, clock expiry, fairness, shutdown progress,
+lease ordering, or actual installation compatibility.
+
+| Configuration | Exit | Generated | Distinct | Depth |
+| --- | --- | --- | --- | --- |
+| recovery-bind | 12 | 584 | 435 | 5 |
+| recovery-cycle | 12 | 1148 | 794 | 7 |
+| recovery-double | 12 | 856 | 603 | 6 |
+| recovery-drain | 12 | 277 | 236 | 4 |
+| recovery-duplicate | 12 | 2350 | 1343 | 10 |
+| recovery-eager | 12 | 278 | 236 | 4 |
+| recovery-escape | 12 | 858 | 605 | 6 |
+| recovery-expired | 12 | 1595 | 1019 | 8 |
+| recovery-fallback | 12 | 1165 | 799 | 7 |
+| recovery-finish | 12 | 591 | 440 | 5 |
+| recovery-forget | 12 | 2635 | 1513 | 12 |
+| recovery-held | 12 | 926 | 648 | 6 |
+| recovery-hup | 12 | 1806 | 1108 | 8 |
+| recovery-keeper | 12 | 2124 | 1245 | 9 |
+| recovery-late | 12 | 1350 | 894 | 7 |
+| recovery-leak | 12 | 2124 | 1245 | 9 |
+| recovery-loan | 12 | 2775 | 1601 | 14 |
+| recovery-loser | 12 | 1347 | 890 | 7 |
+| recovery-name | 12 | 446 | 350 | 5 |
+| recovery-none | 0 | 3076 | 1796 | 23 |
+| recovery-oldgen | 12 | 2946 | 1713 | 17 |
+| recovery-overwrite | 12 | 2987 | 1739 | 18 |
+| recovery-prebind | 12 | 1353 | 896 | 7 |
+| recovery-reader | 12 | 1310 | 869 | 7 |
+| recovery-reboot | 12 | 2395 | 1362 | 10 |
+| recovery-receipt | 12 | 2183 | 1270 | 9 |
+| recovery-repeat | 12 | 2399 | 1365 | 10 |
+| recovery-resend | 12 | 942 | 660 | 6 |
+| recovery-reset | 12 | 2343 | 1339 | 10 |
+| recovery-restore | 12 | 3075 | 1795 | 23 |
+| recovery-retarget | 12 | 2792 | 1615 | 14 |
+| recovery-retry4 | 12 | 1635 | 1040 | 8 |
+| recovery-script | 12 | 2701 | 1551 | 13 |
+| recovery-shared | 12 | 915 | 639 | 6 |
+| recovery-signal | 12 | 910 | 638 | 6 |
+| recovery-stale | 12 | 1805 | 1107 | 8 |
+| recovery-starve | 12 | 2702 | 1552 | 13 |
+| recovery-steal | 12 | 465 | 367 | 5 |
+| recovery-strand | 12 | 2946 | 1713 | 17 |
+| recovery-swallow | 12 | 567 | 421 | 5 |
+| recovery-swap | 12 | 282 | 240 | 4 |
+| recovery-tail | 12 | 2178 | 1265 | 9 |
+| recovery-throw | 12 | 568 | 422 | 5 |
+| recovery-twice | 12 | 2773 | 1599 | 14 |
+| recovery-unknown | 12 | 2943 | 1711 | 17 |
+| recovery-wake | 12 | 2181 | 1268 | 9 |

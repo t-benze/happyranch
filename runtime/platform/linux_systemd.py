@@ -81,6 +81,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Callable
 
 from runtime.platform.enforcement_policy import enforcement_policy_for
+from runtime.platform._codex_gate import _current, _TaskOwner, _TaskPending, _TaskRunning, _TaskArgs
 from runtime.platform.process_census import (
     LinuxProcReader,
     ProcessTreeCensus,
@@ -210,6 +211,8 @@ class _LaunchState:
     observation: _KernelObservation | None = None
     capture_done: threading.Event = field(default_factory=threading.Event)
     cleanup_processes: tuple[CleanupIdentity, ...] = ()
+    watcher: threading.Thread | None = None
+    task_attempt: object | None = None
 
 
 @dataclass(frozen=True)
@@ -298,6 +301,13 @@ class LinuxSystemdBackend:
         env = dict(os.environ)
         if spec_env:
             env.update(spec_env)
+        token = _current.get()
+        expected = token is not None and token.attempt is not None and token.attempt.pending.token == unit
+        if expected or isinstance(argv, _TaskArgs):
+            if not expected or not isinstance(argv, _TaskArgs):
+                raise BackendLaunchError("Codex scope marker lost")
+            return token.attempt.create(cmd, dict(cwd=spec_cwd or ".", env=env, stdin=spec_stdin,
+                                                  stdout=spec_stdout, stderr=spec_stderr, text=spec_text), argv)
         return subprocess.Popen(
             cmd,
             cwd=spec_cwd or ".",
@@ -837,11 +847,17 @@ class LinuxSystemdBackend:
             # capture with its pop so no authenticated launch member can arrive
             # after finish has already taken a root-only identity snapshot.
             target = self._capture_cleanup_target(running, state)
+            if state.task_attempt is not None and target != state.task_attempt.target:
+                raise BackendError("Codex cleanup binding changed")
             state.cleanup_processes = target.original_processes
             return target
 
-    def _capture_cleanup_target(self, running: RunningHandle, state: _LaunchState) -> CleanupTarget:
+    def _capture_cleanup_target(
+        self, running: RunningHandle, state: _LaunchState, *, cutoff: float | None = None,
+    ) -> CleanupTarget:
         deadline = self._monotonic() + 2.0
+        if cutoff is not None:
+            deadline = min(deadline, cutoff)
         before = self._cleanup_unit(state.unit, deadline)
         root_process = self._reader.read_process(running.root_pid)
         if (root_process is None or root_process.start_identity != running.start_identity
@@ -981,13 +997,22 @@ class LinuxSystemdBackend:
         if not request.logical_id:
             raise BackendPrepareError("logical_id is required")
         unit = f"{_UNIT_PREFIX}{request.logical_id}-{uuid.uuid4().hex[:8]}.scope"
-        return PendingHandle(
+        owner = _current.get()
+        guarded = owner is not None and owner.request is request
+        if isinstance(getattr(request, "cancellation", None), _TaskOwner) and (
+                not guarded or request.cancellation is not owner):
+            raise BackendPrepareError("Codex scope owner unavailable")
+        pending = (_TaskPending if guarded else PendingHandle)(
             backend=_BACKEND_NAME,
             token=unit,
             request_id=request.logical_id,
             invocation_kind=request.invocation_kind,
             executor_profile=request.executor_profile,
         )
+
+        if guarded:
+            owner.prepare(self, request, pending)
+        return pending
 
     def launch(self, pending: PendingHandle, spec) -> RunningHandle:
         """Launch *spec.argv* into the per-session scope and verify it landed.
@@ -1009,13 +1034,17 @@ class LinuxSystemdBackend:
         and never confused with this session policy.
         """
         unit = pending.token
+        token = _current.get()
+        attempt = token.attempt if token is not None and token.attempt is not None and token.attempt.pending is pending else None
+        if isinstance(pending, _TaskPending) != (attempt is not None):
+            raise BackendLaunchError("Codex pending handle mismatch")
         policy = enforcement_policy_for(pending.invocation_kind)
         properties = policy.systemd_properties()
         try:
             proc = self._systemd_run_scope(
                 unit,
                 self._slice_name,
-                tuple(spec.argv),
+                _TaskArgs(spec.argv) if attempt else tuple(spec.argv),
                 properties=properties,
                 spec_stdin=spec.stdin,
                 spec_stdout=spec.stdout,
@@ -1029,6 +1058,8 @@ class LinuxSystemdBackend:
                 f"cannot start systemd-run for scope {unit}: {exc}"
             ) from exc
         cg = self._wait_for_cgroup(unit, proc)
+        if cg is None and attempt:
+            raise BackendLaunchError("Codex scope unavailable")
         if cg is None:
             # The scope never materialized while the process is still alive.
             if proc.poll() is None:
@@ -1072,6 +1103,8 @@ class LinuxSystemdBackend:
         # the scope's cgroup — a guaranteed limit that did not land is a
         # containment failure, never a silent best-effort claim.
         ok, evidence = self._session_limits_applied(cg, policy)
+        if not ok and attempt:
+            raise BackendLaunchError("Codex scope limits unavailable")
         if not ok:
             self._safe_stop(unit)
             proc.kill()
@@ -1083,17 +1116,14 @@ class LinuxSystemdBackend:
         identity = self._census.start_identity(root_pid) or ""
         binding = self._cleanup_unit(unit, self._monotonic() + self._max_launch_wait)
         if binding.result != "ok" or binding.cgroup != cg or not binding.invocation:
+            if attempt:
+                raise BackendLaunchError("Codex scope generation unavailable")
             self._safe_stop(unit)
             proc.kill()
             raise BackendLaunchError("scope generation could not be verified")
         state = _LaunchState(unit=unit, cgroup=cg, root_pid=root_pid, started_at=self._monotonic(),
                              invocation_id=binding.invocation)
-        with self._launched_lock:
-            self._launched[unit] = state
-        # The exit-watcher captures authoritative kernel counters at the
-        # process-exit instant, while the scope's cgroup is still valid.
-        self._start_exit_capture(state, proc)
-        return RunningHandle(
+        running = (_TaskRunning if attempt else RunningHandle)(
             backend=_BACKEND_NAME,
             token=unit,
             request_id=pending.request_id,
@@ -1103,6 +1133,26 @@ class LinuxSystemdBackend:
             invocation_kind=pending.invocation_kind,
             executor_profile=pending.executor_profile,
         )
+
+        if attempt:
+            state.task_attempt = attempt
+            try:
+                attempt.capture(running, state)
+            except Exception:
+                raise BackendLaunchError("Codex scope identity unavailable") from None
+        with self._launched_lock:
+            if attempt and unit in self._launched:
+                raise BackendLaunchError("Codex scope already registered")
+            self._launched[unit] = state
+            if attempt:
+                attempt.registered = True
+        self._start_exit_capture(state, proc)
+        if attempt:
+            try:
+                attempt.verify()
+            except Exception:
+                raise BackendLaunchError("Codex waiting image unavailable") from None
+        return running
 
     def _start_exit_capture(
         self, state: _LaunchState, proc: subprocess.Popen
@@ -1148,8 +1198,17 @@ class LinuxSystemdBackend:
             return
         pid = proc.pid
 
+        # Pin the task child before it can be reaped by the worker. Keep
+        # the existing waitid fallback when pidfd is unavailable.
+        pinned = None
+        if state.task_attempt is not None:
+            try:
+                pinned = os.pidfd_open(pid)
+            except OSError:
+                pass
+
         def watch() -> None:
-            pidfd: int | None = None
+            pidfd: int | None = pinned
             fds: dict[str, int] = {}
             try:
                 fds = self._open_observation_fds(cg)
@@ -1162,7 +1221,8 @@ class LinuxSystemdBackend:
                 try:
                     # Deterministic exit notification: the kernel wakes this
                     # thread the moment the contained process exits.
-                    pidfd = os.pidfd_open(pid)
+                    if state.task_attempt is None:
+                        pidfd = os.pidfd_open(pid)
                 except OSError:
                     pidfd = None
                 if pidfd is not None:
@@ -1236,9 +1296,15 @@ class LinuxSystemdBackend:
                 state.observation = observation
                 state.capture_done.set()
 
-        threading.Thread(
+        state.watcher = threading.Thread(
             target=watch, name=f"hr-exit-capture-{state.unit}", daemon=True
-        ).start()
+        )
+        try:
+            state.watcher.start()
+        except BaseException:
+            if pinned is not None and state.watcher.ident is None:
+                os.close(pinned)
+            raise
 
     def _open_observation_fds(self, cg: str) -> dict[str, int]:
         """Open the authoritative kernel counter files while the cgroup is
@@ -1380,6 +1446,10 @@ class LinuxSystemdBackend:
         unit = running.token
         started = self._monotonic()
         with self._launched_lock:
+            if isinstance(running, _TaskRunning):
+                owned = self._launched.get(unit)
+                if owned is None or owned.task_attempt is None or owned.task_attempt.running is not running:
+                    raise BackendError("Codex scope owner unavailable")
             state = self._launched.pop(unit, None)
         if state is None:
             state = _LaunchState(unit=unit, cgroup="", root_pid=running.root_pid, started_at=started)
@@ -1406,7 +1476,14 @@ class LinuxSystemdBackend:
         deadline = started + max(grace_seconds, 0.0)
         kill_deadline = deadline + min(max(grace_seconds, 0.0), 2.0)
 
+        generation_lost = False
+
         def command(*args: str, until: float) -> None:
+            nonlocal generation_lost
+            if state.task_attempt is not None:
+                if generation_lost or not state.task_attempt.owns_unit(until):
+                    generation_lost = True
+                    return
             remaining = until - self._monotonic()
             if remaining > 0:
                 self._systemctl(*args, timeout=remaining)
@@ -1415,12 +1492,17 @@ class LinuxSystemdBackend:
         remembered_complete = True
 
         def observe(until: float) -> CleanupObservation:
-            nonlocal remembered_complete
+            nonlocal remembered_complete, generation_lost
             originals = state.cleanup_processes or (
                 (CleanupIdentity(pid=running.root_pid, start_identity=running.start_identity),)
                 if running.start_identity else ())
-            result = self._observe_cleanup(unit, cg, until, originals=originals,
+            target = state.task_attempt.target if state.task_attempt is not None else None
+            result = self._observe_cleanup(unit, cg, until, target, originals=originals,
                 expected_invocation=state.invocation_id, remembered_processes=tuple(remembered))
+            if target is not None and (
+                    generation_lost or not result.identity_matches or result.boot_id != target.boot_id):
+                generation_lost = True
+                result = result.model_copy(update={"identity_matches": False})
             # survivor_checks carries the earlier authenticated set even when
             # this final query fails or sees a replacement. Only matching samples
             # can add current members; recovery must retain the earlier checks.
@@ -1622,6 +1704,51 @@ class LinuxSystemdBackend:
             cleanup_observation=cleanup_observation,
         )
 
+    def _withdraw_task(self, attempt, deadline: float) -> None:
+        """Retire a definitely unbound inert launch without a host receipt."""
+        state, target = attempt.state, attempt.target
+        unit = attempt.pending.token
+        if (not target or not target.boot_id or not target.invocation_id
+                or state.task_attempt is not attempt or target.unit != unit
+                or attempt.running.process is not attempt.process or attempt.gate.sent):
+            raise BackendLaunchError("Codex scope identity unresolved")
+
+        def check_registration():
+            current = self._launched.get(unit)
+            if current is not state and (current is not None or attempt.registered):
+                raise BackendLaunchError("Codex scope registration changed")
+
+        remembered = set(state.cleanup_processes)
+
+        def observe():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise BackendLaunchError("Codex withdrawal expired")
+            result = self.inspect_cleanup(target, remaining, remembered_processes=tuple(remembered))
+            if (not result.identity_matches or result.boot_id != target.boot_id
+                    or not result.process_checks_complete or time.monotonic() >= deadline):
+                raise BackendLaunchError("Codex scope generation unresolved")
+            remembered.update(result.members)
+            return result
+
+        with self._launched_lock:
+            check_registration()
+        result = observe()
+        if not result.quiescent and not result.unit_terminal:
+            if not attempt.owns_unit(deadline):
+                raise BackendLaunchError("Codex scope replaced")
+            with self._launched_lock:
+                check_registration()
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or self._systemctl("stop", unit, timeout=remaining)[0]:
+                raise BackendLaunchError("Codex scope stop unresolved")
+        if not observe().quiescent or attempt.control._ctx.running() is not None:
+            raise BackendLaunchError("Codex withdrawal incomplete")
+        with self._launched_lock:
+            check_registration()
+            if self._launched.get(unit) is state:
+                del self._launched[unit]
+
     def abandon(self, pending: PendingHandle) -> None:
         """Close a prepared-but-never-launched handle.
 
@@ -1629,6 +1756,14 @@ class LinuxSystemdBackend:
         launch), but a failed launch may have left a partial scope — stop it
         best-effort and drop any recorded state."""
         unit = pending.token
+        owner = _current.get()
+        if isinstance(pending, _TaskPending) or (
+                owner is not None and owner.attempt is not None and owner.attempt.pending.token == unit):
+            if (owner is None or owner.attempt is None or owner.attempt.pending is not pending
+                    or owner.attempt.backend is not self):
+                raise BackendError("Codex abandonment owner unavailable")
+            owner.attempt.close()
+            return
         with self._launched_lock:
             self._launched.pop(unit, None)
         self._safe_stop(unit)

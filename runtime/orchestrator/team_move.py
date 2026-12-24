@@ -142,7 +142,7 @@ class TeamMoveCoordinator:
             return existing
 
     @contextmanager
-    def selection_window(self, agent: str, deadline: float) -> Iterator[None]:
+    def selection_window(self, agent: str, deadline: float, *, dispatch=None) -> Iterator[None]:
         """Exclude a settings publication from synchronous task snapshots.
 
         Enter outside move, roster and DB locks. Only the membership update
@@ -161,8 +161,10 @@ class TeamMoveCoordinator:
             yield
         finally:
             with condition:
-                self._selecting.remove(agent)
-                condition.notify_all()
+                # Never let a lost native creation return stand for abandonment.
+                if dispatch is None or not dispatch.creation_unknown:
+                    self._selecting.remove(agent)
+                    condition.notify_all()
 
     def bind_teams(self, reader: Callable[[], Any]) -> None:
         # Server registry, no request/display-name resolver and no file reads.
@@ -195,7 +197,7 @@ class TeamMoveCoordinator:
             raise DeferredTeamMove("team_move_task_owner_unavailable")
         return agent
 
-    def recovery_uncommitted(self, invocation: Any, session_id: str, unknown_owner: str | None) -> None:
+    def recovery_uncommitted(self, invocation: Any, session_id: str, unknown_owner: str | None) -> Callable[[], None]:
         """Actual return hands preparation to its genuine recovery SID.
 
         An uncertain original tree/callback keeps its separate original Pause
@@ -204,18 +206,23 @@ class TeamMoveCoordinator:
         prior = invocation.move_reservation
         if prior is None or self._reservations.get(invocation.identity) is not prior:
             raise DeferredTeamMove("team_move_preparation_missing")
-        if unknown_owner is not None:
-            self._reservations.pop(invocation.identity)
-            prior.owner_id, prior.owner_live = unknown_owner, False
-            self._reservations[unknown_owner] = prior
-            invocation.move_reservation = TaskPreparation(self, prior.identity,
-                invocation.identity, invocation.task.id, session_id)
-            self._reservations[invocation.identity] = invocation.move_reservation
-        elif prior.cleanup_failed or (prior.possible_launch and not prior.quiescent):
+        if unknown_owner is None and (prior.cleanup_failed or (prior.possible_launch and not prior.quiescent)):
             raise DeferredTeamMove("team_move_preparation_unsettled")
-        else:
-            prior.session_id = session_id
-            prior.possible_launch = prior.quiescent = False
+        replacement = (TaskPreparation(self, prior.identity, invocation.identity, invocation.task.id, session_id)
+                       if unknown_owner is not None else None)
+
+        def publish() -> None:
+            # Still under the same move gate and DB lock, after durable conversion.
+            if replacement is not None:
+                prior.owner_id, prior.owner_live = unknown_owner, False
+                self._reservations[unknown_owner] = prior
+                invocation.move_reservation = replacement
+                self._reservations[invocation.identity] = replacement
+            else:
+                prior.session_id = session_id
+                prior.possible_launch = prior.quiescent = False
+
+        return publish
 
     def reserve_task_uncommitted(self, invocation: Any) -> TaskPreparation:
         if self._task_execution_agent_uncommitted(invocation.task) != invocation.agent:

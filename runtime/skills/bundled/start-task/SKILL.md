@@ -679,7 +679,11 @@ is required to adopt this operating rule.
 When the supplied runtime binding is a completion-recovery turn, use that
 fresh binding only to report already-performed work or observe an actual
 task-owned job wait. Do not execute the ordinary brief, create work, or submit
-new jobs. Ordinary resumed turns retain their normal policy.
+new jobs. The built-in Codex recovery requires a confirmed match to the
+original executor and requested Model provider, including Default. The
+runtime supplies a new binding on the same conversation. Never attempt
+a manual replay after refusal. Ordinary resumed turns retain their normal
+policy.
 
 The orchestrator daemon spawns you with a prompt of this form:
 

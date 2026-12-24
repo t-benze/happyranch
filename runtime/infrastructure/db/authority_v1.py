@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
+from contextlib import closing
 from datetime import datetime, timezone
 
 from runtime.infrastructure.db._shared import (
@@ -901,46 +902,55 @@ class AuthorityV1Mixin:
         now = _now().isoformat()
         self._conn.execute("BEGIN")
         try:
-            cur = self._conn.execute(
-                "UPDATE authority_continue_envelopes "
-                "SET state = 'violated', consumed_at = ?, updated_at = ? "
-                "WHERE id = ? AND state = 'active'",
-                (now, now, env["id"]),
-            )
-            if cur.rowcount != 1:
+            won = self._abort_continue_uncommitted(env, root_task_id, audit_agent, error, now)
+            if won:
+                self._conn.commit()
+            else:
                 self._conn.rollback()
-                return False
-            payload: dict = {
-                "envelope_id": env["id"],
-                "candidate_id": env["candidate_id"],
-                "root_task_id": root_task_id,
-                "decision_family": "aborted",
-                "clause_id": env["clause_id"],
-                "action": env["action"],
-                "policy_id": env["policy_id"],
-                "policy_version": env["policy_version"],
-                "policy_digest": env["policy_digest"],
-                "causal_event_id": env["causal_event_id"],
-                "causal_event_digest": env["causal_event_digest"],
-                "state": "violated",
-                "error": error[:500],
-            }
-            self._conn.execute(
-                "INSERT INTO audit_log (task_id, agent, action, payload, timestamp) "
-                "VALUES (?, ?, ?, ?, ?)",
-                (
-                    root_task_id,
-                    audit_agent,
-                    "authority_continue_envelope_violated",
-                    json.dumps(payload),
-                    now,
-                ),
-            )
-            self._conn.commit()
-            return True
+            return won
         except Exception:
             self._conn.rollback()
             raise
+
+    def _abort_continue_uncommitted(self, env, root_task_id, audit_agent, error, now):
+        """Share the same conditional violation and audit with a caller-owned failure."""
+        if not self._conn.in_transaction:
+            raise RuntimeError("continuation closure requires an owned writer")
+        with closing(self._conn.execute(
+            "UPDATE authority_continue_envelopes "
+            "SET state = 'violated', consumed_at = ?, updated_at = ? "
+            "WHERE id = ? AND state = 'active'",
+            (now, now, env["id"]),
+        )) as cur:
+            if cur.rowcount != 1:
+                return False
+        payload: dict = {
+            "envelope_id": env["id"],
+            "candidate_id": env["candidate_id"],
+            "root_task_id": root_task_id,
+            "decision_family": "aborted",
+            "clause_id": env["clause_id"],
+            "action": env["action"],
+            "policy_id": env["policy_id"],
+            "policy_version": env["policy_version"],
+            "policy_digest": env["policy_digest"],
+            "causal_event_id": env["causal_event_id"],
+            "causal_event_digest": env["causal_event_digest"],
+            "state": "violated",
+            "error": error[:500],
+        }
+        self._conn.execute(
+            "INSERT INTO audit_log (task_id, agent, action, payload, timestamp) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (
+                root_task_id,
+                audit_agent,
+                "authority_continue_envelope_violated",
+                json.dumps(payload),
+                now,
+            ),
+        ).close()
+        return True
 
     def _authority_candidate_from_row(self, row) -> AuthorityCandidate:
         return AuthorityCandidate(

@@ -3521,6 +3521,23 @@ reference lacks the index can refuse full-schema comparison; do not claim it
 is downgrade compatible, drop the index live, or rewrite failed attempt residue.
 Merged source alone proves neither installed schema nor live settings repair.
 
+## Model provider compatibility
+
+Downgrading is unsupported. Keep older software, including offline tools,
+away from extended records even after clearing the provider. Clearing the
+setting affects future requests and leaves historical evidence intact.
+
+Before upgrading, let verified pre-feature Default work settle naturally
+on its unchanged original installation. A paused opportunity can delay
+the upgrade indefinitely. A legacy recovery record alone cannot establish
+Default. Never backfill the selection from current settings, strip proof
+fields or force a drain.
+
+On the same version, reopening preserves the original executor and
+requested provider, including an explicit null for Default. Resume must
+verify that selection before continuing the conversation. Failed settings
+writes still require compensation.
+
 ## Running Tests
 
 For current retained-lane boundaries, see
