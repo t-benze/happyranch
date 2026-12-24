@@ -1,6 +1,6 @@
-# Sub-threads · private history and input
+# Sub-threads · private history, input and stdio
 
-THR-447 S1 R covers synchronous reads and serialization only. No daemon
+THR-447 S1 R covers private reads and one owned duplex exchange. No daemon
 entry point calls these modules. They create no membership, task, session,
 invocation, audit record, durable discussion or right to inspect a parent.
 
@@ -93,6 +93,124 @@ prompt_too_large. Pages remain available for older rows. A retry requires
 fresh assembly. No ambient context or prior session enters the envelope.
 
 [Standalone checks](../operations/local-ci.md#private-sub-threads-history-and-input)
-supply synthetic admission. Real owner gates, supervised transport,
-negotiation and hook evidence, final wire sizing, typed result consumption,
-durable settlement and product exposure remain separate work.
+supply synthetic admission and a deterministic in-process peer.
+
+## Private stdio handoff
+
+`Prepared(history, owner)` is the prelaunch check. It reserves an attempt,
+renders once through SubthreadAttempt and checks the escaped frame bound.
+Mandatory overflow still raises `prompt_too_large`. The caller keeps the
+prepared object private. Bind exactly one fresh process to that reservation
+before handing its unused binary pipes to `exchange(process)`. No daemon,
+launcher, registry, policy or parent-session path calls it.
+
+The trusted owner implements the following contract off the event loop.
+
+* Serialize admission, rights, source changes, content rules, cancellation,
+  process custody and evidence changes with the same timed lock. Supply
+  bounded local observations and immutable evidence. `current(None)` covers
+  preflight. Thereafter return evidence only for the very same process,
+  streams, attempt and live grant. Return None on loss, cancellation, expiry,
+  unsupported or unverified state. Advance generation even across restoration.
+  Reserve attempt, thread and turn identities atomically across prior attempts
+  and parent sessions. Reject reuse and keep the reservations after failure.
+* Bind the actual build, configuration, dependencies, inputs, effective
+  defaults and hook generation through exit. Require independent proof
+  of isolation, clean inputs, all mandatory checks enabled and passing,
+  no injection, ambient read, export, rewriting, extra execution or added
+  context. Only a known empty listed inventory qualifies here. Built-ins
+  can be hidden. The inventory alone never supplies evidence. No checks
+  are switched off. The owner supplies exact serialized effective policies,
+  including network settings and profile provenance. This slice handles
+  assigned effort with read-only or workspace-write evidence.
+* Refresh the grant at every wait and recheck the reviewed projection and
+  content before each read, each nonblocking release including partial
+  writes, and final acceptance. Hold the gate through the release syscall,
+  never through a pipe wait. A revoked prefix cannot be recalled. Discard
+  the rest. Revalidate again before any later use of a returned candidate.
+
+The experimental JSON lines contract follows [rust-v0.179.0](https://github.com/openai/codex/tree/def35dcf1e9d26e96d542cbe87d9db15d088cb6b/codex-rs/app-server-protocol).
+Initialize, acknowledge experimental startup on a fresh isolated root and
+confirm hooks/list on its loaded ID before sending any scoped content.
+Startup effort may be null. Always send assigned turn effort. Send the
+rendered JSON as the only text. The single history_page function accepts
+only a cursor. Null or omitted starts at the beginning. Require explicit
+end once reading begins. Require a single open `dynamicToolCall` from
+`item/started` with the same ID, function and exact arguments as the
+RPC. Omitted and null namespaces both denote the standalone function.
+Reject a bare RPC or overlapping announcements before reading a page.
+
+Notifications may carry an `emittedAtMs` signed 64-bit integer. Use pipe
+order for correlation. The fresh thread may report active only after the
+full turn request has left the host, including before its acknowledgment.
+Once submitted, idle is premature until the released final. Idle may then
+arrive on either side of turn completion. Activity cannot restart.
+
+An input echo is optional. Each reported `userMessage` start or completion
+must identify the same item on this turn and contain only the submitted
+text, byte for byte in UTF-8. Compare with the original rendered bytes.
+Allow omitted or empty `text_elements` and absent or null `clientId`.
+A completion alone undergoes the same checks.
+
+The first observation of an item ID binds its kind for the turn. Agent
+text deltas and reasoning text, summary text or summary part events bind
+the kind even without a start. A history call uses its announced item ID
+through completion. The JSON-RPC request ID is separate. Finished item IDs
+stay closed.
+
+For each `agentMessage`, reject moderation, asynchronous delivery, questions
+or memory citations at either stage. A clean completion cannot repair a
+contradictory start. Match item kind and ID and preserve any explicit phase.
+A start may have empty text and no phase. Streamed text never substitutes
+for the completed final. The first explicit `final_answer` phase reserves
+that item ID. Refuse a different explicit final immediately at start or
+completion, even while the first is still streaming.
+
+Process queued notifications before reading a page and before each write
+fragment. Refuse contradictory items or status and discard any unsent
+bytes. Do the same if `serverRequest/resolved` names the pending RPC or
+`item/completed` closes its dynamic call before the response line is fully
+written.
+The last readiness check observes queued input. The two pipes provide
+no atomic ordering for a concurrent peer write after that check.
+
+One released final_answer followed by matching successful completion can
+yield an unpublished candidate. A repeated summary item must agree. Reject
+pending items, moderation, async delivery, conflicting or late finals.
+An answer uses null target and reason to finish, or one different selected
+member (including the lead) and a reason while allowance remains. Three
+null fields decline. A lead summary cites unique committed IDs. Resolved
+requires support and no issues. Disagreement requires at least two IDs
+and outstanding issues. Unresolved requires issues and cites no IDs when
+there are zero replies. Answers and takeaways allow 32768 UTF-8 bytes,
+reasons and each of up to 32 issues allow 2048, final JSON allows 131072.
+Count the latest cumulative total once, never sum repeated snapshots or
+add the last increment again. Missing usage stays unknown. A submitted
+turn without an accepted result carries uncertainty.
+
+### Transport bounds
+
+The 524288-byte inner JSON already escapes controls. Quoting it again
+can at most double each byte. The fixed schema, one bounded effort and
+128-byte thread ID fit in another 4096 bytes including LF, checked before
+launch. Pages similarly need at most twice 65536 plus framing. The shared
+24 MiB budget covers stdin, stdout and stderr, leaving room after twice
+the 8 MiB page cap, 128 small response wrappers and one maximum prompt.
+Exhaustion refuses regardless of direction. A single line including LF
+allows 1052672 bytes, with at most one additional 65536-byte read buffer.
+Parse up to 4096 incoming frames with 24 levels of nesting. Keep one
+outbound frame, bounded ID sets and one final. Discard stderr up to 256 KiB.
+
+The synchronous pump checks readiness in 50 ms intervals, with a ten-second
+idle budget, a one-second owner lock budget and the earlier of the owner's
+monotonic deadline and 300 seconds. Existing bounded history checks still
+apply. Close stdin on completion and drain both streams to EOF before
+accepting. Close all owned streams on exit. No background reader survives.
+Supervisor terminal status, kill and reap remain the caller's responsibility.
+No result establishes process success or authorizes publication.
+
+The focused peer observes real anonymous pipes and typed consumption.
+Its owner, process, hook evidence, grants, server behavior, parent provider
+and committed prefixes are synthetic. Native preparation, registered
+execution, real custody, model-side inputs and managed hook qualification,
+durability, settlement and product exposure remain unproved.
