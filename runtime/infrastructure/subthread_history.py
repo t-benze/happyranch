@@ -11,6 +11,7 @@ import sqlite3
 from collections.abc import Callable
 from contextlib import closing
 from dataclasses import astuple, dataclass
+from datetime import datetime
 from time import monotonic
 from typing import TYPE_CHECKING, Any
 
@@ -90,8 +91,9 @@ SELECT m.seq, substr(CAST(m.speaker AS BLOB),1,129),
        m.decline_reason IS NOT NULL AND m.body_markdown IS NULL AND m.system_payload_json IS NULL,
        CASE WHEN m.kind='message' AND m.sent_from_task_id IS NULL
             THEN substr(CAST(m.body_markdown AS BLOB),1,?) END,
-       i.id IS NOT NULL, i.agent_name=m.speaker AND i.status='consumed'
-           AND i.consumed_at IS NOT NULL,
+       i.id IS NOT NULL, i.agent_name=m.speaker AND i.status='consumed',
+       CASE WHEN typeof(i.consumed_at)='text'
+            THEN substr(CAST(i.consumed_at AS BLOB),1,129) END,
        i.purpose='reply', i.purpose IN ('task_followup','bootstrap')
 FROM thread_messages AS m INDEXED BY idx_thread_messages_thread_seq
 LEFT JOIN thread_invocations AS i INDEXED BY idx_thread_invocations_reply_message
@@ -200,7 +202,7 @@ def _read(db: Database, scope: Rights, cutoff: int | None) -> _Projection:
                 seen = 0
                 for message in messages:
                     seen += 1
-                    seq, name, kind, task, special, decline, body, linked, consumed, reply, excluded = message
+                    seq, name, kind, task, special, decline, body, linked, consumed, stamp, reply, excluded = message
                     require(seq == seen and monotonic() < deadline)
                     speaker = name.decode()
                     # Historical declines had a send audit too. Pair before
@@ -233,7 +235,10 @@ def _read(db: Database, scope: Rights, cutoff: int | None) -> _Projection:
                     if speaker == "founder":
                         require(not linked)
                     else:
-                        require(linked and consumed)
+                        # As for participant stamps, fetch one extra byte to detect
+                        # overflow. Parse the complete value as _row_to_invocation does.
+                        require(linked and consumed and stamp and len(stamp) <= 128)
+                        datetime.fromisoformat(stamp.decode())
                         if excluded:
                             continue
                         require(reply)
