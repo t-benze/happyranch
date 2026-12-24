@@ -2,6 +2,12 @@
 
 ## Sub-threads private history (THR-447)
 
+The [private Start writer](../../specs/2026-12-22-subthreads.md#private-start-and-reconciliation)
+is only called explicitly on synthetic scratch databases. A passive miss
+remains uncertain. Explicit reconciliation returns an authorized decision
+or permanently closes the missing key. No ordinary thread, membership,
+invocation, charge or notification is created.
+
 [The private S1 contract](../../specs/2026-12-22-subthreads.md) covers a
 reviewed projection, child input and one private pipe exchange. Opening setup fixes the parent cutoff.
 Founder renames preserve the reviewed cutoff when the audit trail connects

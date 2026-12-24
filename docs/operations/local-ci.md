@@ -7660,6 +7660,14 @@ env -i HOME="$TMPDIR" TMPDIR="$TMPDIR" PATH="$PWD/.venv/bin:/usr/bin:/bin" .venv
 This exercises the [private read contract](../specs/2026-12-22-subthreads.md)
 including a real ordinary parent queue and decline with synthetic provider I/O.
 
+For the disconnected Start writer, use the same isolated fixture. This
+covers disposable installation, contention, retry, closure and recovery
+of receipts. It cannot establish installed compatibility or live access.
+
+```sh
+env -i HOME="$TMPDIR" TMPDIR="$TMPDIR" PATH="$PWD/.venv/bin:/usr/bin:/bin" .venv/bin/python -B -m pytest scripts/test_subthread_intent.py -q --tb=short -p no:cacheprovider
+```
+
 For the private duplex exchange and ordinary prompt controls, use the same
 isolated environment. These commands are focused developer checks only.
 
