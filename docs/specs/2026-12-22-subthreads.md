@@ -1,4 +1,4 @@
-# Sub-threads · private history, input, stdio and Start
+# Sub-threads · private history, input, stdio, Start and logical turns
 
 THR-447 S1 covers private reads and supervised duplex exchanges for a
 serial discussion. No daemon entry point calls these modules.
@@ -354,3 +354,71 @@ requires reconciliation. Never automatically resend. Current permission
 to inspect a decision cannot renew an old submission. Missing or damaged
 evidence blocks use. Detection of complete history loss requires independent
 provenance outside the affected store. See the [finite model](formal/subthread-intent/README.md).
+
+## Private logical turns
+
+An actual reviewed Start also writes the first current obligation in
+`st_progress`. Only the exact expanded disposable catalog qualifies.
+An older layout needs a different fresh fixture. Never install from a
+read, infer a missing obligation or migrate an old discussion. The original
+receipt, child, event seal, role order, question, text, deadline, attempt
+limit, first opening and reserved budget stay immutable through Stop,
+completion, lost returns and replay.
+
+`runtime.infrastructure.subthread_turns.Turns` accepts only a synthetic
+owner on this isolated store. It checks scope, intent binding, child and
+both neighbors and revalidates the full original Start. Current generation
+and deadline must match the original for logical operations. Fresh receipt
+lookup after restoration cannot revive an old reservation. Retain the
+stable file, truthful gate and immutable review assumptions above. The
+owner supplies bounded synchronous in-memory observations under that gate.
+It must exclude changes to content, policy, custody, identity and authority
+through return. Neither a current row nor a claimed identifier proves this.
+
+1. Read the current version. Reserve that exact obligation once. Record
+   preparation, session and attempt correlations, version, slot and speaker.
+   These are logical fixture identities. To reserve a successor the owner
+   must independently attest closure of the exact previous reservation.
+   A callback leaves that correlation in custody. No code here grants
+   execution, clears a real owner, schedules retries or records physical
+   launches or usage.
+2. Reconstruct the ordinary private reader at the stored cutoff and render
+   the full question and accepted prefix with SubthreadAttempt. No new tail,
+   parent pair state or previous child session is used. Return this private
+   observation only after commit. Mandatory overflow leaves the reservation
+   with no input. Only an explicit matching prompt_too_large failure can
+   consume it as a failed slot. Never truncate the prefix.
+3. A result names the complete pending reservation. Decode the bounded
+   UTF-8 final with the private protocol and check the candidate against
+   the outstanding Admission. Invalid or late submissions leave the debt
+   unchanged. An explicit final failure by the matching owner spends that
+   opportunity. An inline target at zero invalidates the whole candidate.
+   A separate late proposal cannot displace a previously accepted answer.
+4. Open in frozen invitee order. Keep the earliest valid nomination through
+   later openings, even an opening from its target. Debit each directed
+   reservation before use. Only the first directed answer can nominate
+   the second. Decline or failure adds no answer. Neither revives losing
+   nominations. A separate lead summary cites committed IDs. Preserve
+   disagreement and outstanding issues. Zero answers requires unresolved.
+   Failed summary retains the exact answers and a closed failure reason.
+5. Stop at the current version freezes the prefix and preserves custody.
+   Finished, unresolved and stopped absorb later writes. Use authorized
+   readback for duplicates or lost returns. Start replay still returns
+   the same identity. No archive hook, resume or ordinary writer participates.
+
+Each change appends a redacted versioned step and any private accepted final,
+then compares and replaces the current row in the same immediate writer.
+The progress seal covers the original seal, current fields, ordered steps
+and versioned hashes of exact final bytes. Check this even for receipt
+replay. Missing current state, holes or loss of a suffix refuse access.
+The witness cannot detect coordinated replacement or whole-file rollback.
+With N invitees there are at most N+3 reservations, as many accepted
+finals (131072 bytes each), and 2(N+3)+1 steps including Stop. The one-use
+SQL bounds above apply per transaction. The first view supports prompt,
+parser and content checks outside SQL. Recheck the exact family and current
+authority in the effect transaction and through release. An uncertain
+commit, disposal or release requires readback. Expiry withholds new work
+and results. It never establishes failure, cleanup or a new attempt.
+
+See the [finite schedules](formal/subthread-intent/README.md#logical-turns).
+No installed compatibility, startup, settlement or product access follows.

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import math
 import re
 import secrets
@@ -124,6 +125,17 @@ _SCHEMA = (
         summary TEXT NOT NULL, attempts INTEGER NOT NULL CHECK(attempts>0)) WITHOUT ROWID, STRICT""",
     """CREATE TABLE st_event (intent TEXT PRIMARY KEY REFERENCES st_receipt,
         kind TEXT NOT NULL CHECK(kind IN ('started','closed')), seal TEXT NOT NULL) WITHOUT ROWID, STRICT""",
+    """CREATE TABLE st_progress (intent TEXT PRIMARY KEY REFERENCES st_child,
+        version INTEGER NOT NULL, phase TEXT NOT NULL, slot INTEGER NOT NULL, speaker TEXT NOT NULL,
+        remaining INTEGER NOT NULL, answers INTEGER NOT NULL, seal TEXT NOT NULL)
+        WITHOUT ROWID, STRICT""",
+    """CREATE TABLE st_step (intent TEXT REFERENCES st_child, version INTEGER,
+        kind TEXT NOT NULL, slot INTEGER NOT NULL, speaker TEXT NOT NULL,
+        preparation TEXT NOT NULL, session TEXT NOT NULL, attempt TEXT NOT NULL,
+        reply TEXT NOT NULL, PRIMARY KEY(intent,version)) WITHOUT ROWID, STRICT""",
+    """CREATE TABLE st_final (intent TEXT REFERENCES st_child, version INTEGER,
+        body BLOB NOT NULL CHECK(length(body) BETWEEN 1 AND 131072),
+        PRIMARY KEY(intent,version)) WITHOUT ROWID, STRICT""",
 )
 
 
@@ -282,8 +294,54 @@ def _seal(key: str, scope: Scope, result: Receipt, child: tuple, budget: tuple, 
     return hashlib.sha256(encode((key, astuple(scope), astuple(result), child, budget, agents))).hexdigest()
 
 
+@dataclass(frozen=True, repr=False)
+class Ledger:
+    original: str
+    agents: tuple[str, ...]
+    generation: int
+    deadline: int
+    current: tuple
+    steps: tuple = ()
+    finals: tuple = ()
+
+    def seal(self) -> str:
+        # The Start seal binds the intent, role order and immutable budget.
+        # Hash each bounded raw final separately, including its version.
+        finals = [(v, hashlib.sha256(raw).hexdigest()) for v, raw in self.finals]
+        return hashlib.sha256(encode((self.original, self.current, self.steps, finals))).hexdigest()
+
+    def content(self) -> tuple:
+        values = []
+        for _, raw in self.finals:
+            data = json.loads(raw.decode())
+            values.append((raw, data, encode(data)))
+        return tuple(values)
+
+
+def _ledger(c: sqlite3.Connection, key: str, agents: tuple, generation: int,
+            deadline: int, original: str, end: float) -> Ledger:
+    # Reserve and settle once per slot, with at most one Stop.
+    slots = len(agents) + 2
+    row, = _sql(c, "SELECT * FROM st_progress WHERE intent=?", key)
+    require(len(row[2]) <= 16 and len(row[4]) <= 128 and len(row[-1]) == 64)
+    current = row[1:-1]
+    steps = []
+    with closing(c.cursor()) as cursor:
+        cursor.execute("SELECT * FROM st_step WHERE intent=? ORDER BY version LIMIT ?", (key, 2 * slots + 2))
+        for i, step in enumerate(cursor, 2):
+            require(i <= 2 * slots + 2 and step[1] == i and monotonic() < end
+                    and all(len(field) <= 128 for field in (step[2], *step[4:])))
+            steps.append(step[1:])
+    require(current[0] == len(steps) + 1)
+    finals = _sql(c, "SELECT version,body FROM st_final WHERE intent=? ORDER BY version LIMIT ?", key, slots + 1)
+    require(len(finals) <= slots and all(0 < len(raw) <= 131072 for _, raw in finals))
+    ledger = Ledger(original, agents, generation, deadline, current, tuple(steps), tuple(finals))
+    require(ledger.seal() == row[-1] and monotonic() < end)
+    return ledger
+
+
 def _existing(c: sqlite3.Connection, key: str, proof: Authority, end: float,
-              submission: tuple | None) -> tuple[Receipt, _Projection | None, str, bool]:
+              submission: tuple | None) -> tuple[Receipt, _Projection | None, str, bool, Ledger | None]:
     """Validate the complete keyed family, including orphaned evidence on a miss."""
     records = _sql(c, "SELECT scope,status FROM st_receipt WHERE intent=?", key)
     events = _sql(c, "SELECT kind,seal FROM st_event WHERE intent=?", key)
@@ -292,15 +350,17 @@ def _existing(c: sqlite3.Connection, key: str, proof: Authority, end: float,
     budgets = _sql(c, "SELECT owed,openings,followups,summary,attempts FROM st_budget WHERE intent=?", key)
     scope, r = proof.scope, proof.rights
     if not children:
+        for table in ("st_progress", "st_step", "st_final"):
+            require(not _sql(c, f"SELECT 1 FROM {table} WHERE intent=? LIMIT 1", key))
         require(not budgets and not _sql(c, "SELECT 1 FROM st_role WHERE intent=? LIMIT 1", key)
                 and not _sql(c, "SELECT 1 FROM st_text WHERE intent=? LIMIT 1", key))
         if not records:
             require(not events)
-            return Receipt("unknown"), None, "", False
+            return Receipt("unknown"), None, "", False, None
         result = Receipt("closed")
         require(records == [(encode(astuple(scope)), "closed")]
                 and events == [("closed", _seal(key, scope, result, (), (), ()))])
-        return result, None, "", False
+        return result, None, "", False, None
     require(records == [(encode(astuple(scope)), "started")])
     child, = children
     identity, parent, question, cutoff, generation, policy, deadline, raw, members, digest, replies, state, version = child
@@ -329,7 +389,8 @@ def _existing(c: sqlite3.Connection, key: str, proof: Authority, end: float,
     if submission is not None:
         require(original == r)
         mismatch = submission != (question, agents[1:], projection, digest, replies) or deadline != proof.deadline
-    return result, projection, question, mismatch
+    ledger = _ledger(c, key, agents, generation, deadline, events[0][1], end)
+    return result, projection, question, mismatch, ledger
 
 
 def _write(c: sqlite3.Connection, key: str, proof: Authority, submission: tuple | None,
@@ -353,8 +414,11 @@ def _write(c: sqlite3.Connection, key: str, proof: Authority, submission: tuple 
             cursor.executemany("INSERT INTO st_text VALUES(?,?,?,?)", ((key, *row) for row in projection.rows))
         budget = (invitees[0], len(invitees), 2, r.lead, proof.attempts)
         _sql(c, "INSERT INTO st_budget VALUES(?,?,?,?,?,?)", key, *budget)
-    _sql(c, "INSERT INTO st_event VALUES(?,?,?)", key, result.status,
-         _seal(key, scope, result, child, budget, agents))
+    original = _seal(key, scope, result, child, budget, agents)
+    _sql(c, "INSERT INTO st_event VALUES(?,?,?)", key, result.status, original)
+    if submission is not None:
+        ledger = Ledger(original, agents, r.generation, proof.deadline, (1, "opening", 1, agents[1], 2, 0))
+        _sql(c, "INSERT INTO st_progress VALUES(?,?,?,?,?,?,?,?)", key, *ledger.current, ledger.seal())
     _sql(c, "INSERT INTO st_occupancy VALUES(?,?,?)", key, following, _edge(key, following))
     with closing(c.cursor()) as cursor:
         cursor.execute("""UPDATE st_occupancy SET successor=?,digest=?
@@ -495,7 +559,7 @@ class IntentStore:
                         require(actual == review.projection and replies == review.replies
                                 and _digest(proof.rights, actual) == review.digest)
                     neighbors = _neighbors(c, key)
-                    result, prior, text, mismatch = _existing(c, key, proof, end, submission)
+                    result, prior, text, mismatch, ledger = _existing(c, key, proof, end, submission)
                     if prior is None and not submission:
                         # No draft to project. The opener still proves origin,
                         # roster and the complete bounded parent audit stream.
@@ -508,6 +572,9 @@ class IntentStore:
                 committed = wrote
                 if prior is not None:
                     _check_text(self.org, prior, text)
+                    if ledger and ledger.finals:
+                        limit = _content(self.org, prior, ledger.content())
+                        require(monotonic() < limit)
             # Even a conflict must not expose an existing key before both
             # content policy and the final authority check have succeeded.
             if mismatch:

@@ -119,6 +119,14 @@ def unit(owner: Owner, key: str, status: str, rows: list, cutoff: int = 1) -> Re
     assert query(org, "SELECT * FROM st_text WHERE intent=? ORDER BY seq", k) == [(k, *row) for row in rows]
     seal = hashlib.sha256(compact([k, binding, [status, identity], child, budget, agents])).hexdigest()
     assert query(org, "SELECT * FROM st_event WHERE intent=?", k) == [(k, status, seal)]
+    progress = []
+    if identity:
+        current = (1, "opening", 1, "other", 2, 0)
+        witness = hashlib.sha256(compact([seal, current, [], []])).hexdigest()
+        progress = [(k, *current, witness)]
+    assert query(org, "SELECT * FROM st_progress WHERE intent=?", k) == progress
+    for table in ("st_step", "st_final"):
+        assert not query(org, f"SELECT * FROM {table} WHERE intent=?", k)
     return Receipt(status, identity)
 
 
@@ -156,6 +164,8 @@ def check(org: Any, key: str, receipt: Receipt, expected: list) -> None:
     assert query(org, "SELECT owed,openings,followups,summary,attempts FROM st_budget WHERE intent=?", key) == [
         ("other", 2, 2, "worker", 1)]
     assert query(org, "SELECT kind FROM st_event WHERE intent=?", key) == [("started",)]
+    assert query(org, "SELECT version,phase,slot,speaker,remaining,answers FROM st_progress WHERE intent=?", key) == [
+        (1, "opening", 1, "other", 2, 0)]
 
 
 @pytest.mark.parametrize("excluded", [12, 4])
@@ -573,7 +583,9 @@ async def test_layout_and_history(venue: Any) -> None:
                     altered.lookup(owner.scope, key)
                 assert not copy.in_transaction
     assert original(org) == before
-    for damage in ("DROP TABLE st_text; DROP TABLE st_role; DROP TABLE st_budget; DROP TABLE st_child;"
+    for damage in ("DROP TABLE st_step; DROP TABLE st_final; DROP TABLE st_progress",
+                   "DROP TABLE st_step; DROP TABLE st_final; DROP TABLE st_progress;"
+                   "DROP TABLE st_text; DROP TABLE st_role; DROP TABLE st_budget; DROP TABLE st_child;"
                    "DROP TABLE st_event; DROP TABLE st_receipt; DROP TABLE st_occupancy; DROP TABLE st_version",
                    "DROP TABLE st_occupancy; CREATE TABLE st_occupancy(prefix TEXT PRIMARY KEY,digest TEXT)",
                    "DROP INDEX st_distinct",
@@ -740,7 +752,8 @@ async def test_faults(venue: Any) -> None:
     for fault in ("CREATE TABLE st_version", "CREATE TABLE st_occupancy", "CREATE TABLE st_receipt",
                   "CREATE TABLE st_child", "CREATE UNIQUE INDEX st_identity", "CREATE TABLE st_role",
                   "CREATE UNIQUE INDEX st_distinct", "CREATE TABLE st_text", "CREATE TABLE st_budget",
-                  "CREATE TABLE st_event", "INSERT INTO st_version", "INSERT INTO st_occupancy", "before"):
+                  "CREATE TABLE st_event", "CREATE TABLE st_progress", "CREATE TABLE st_step",
+                  "CREATE TABLE st_final", "INSERT INTO st_version", "INSERT INTO st_occupancy", "before"):
         with patch.object(sqlite3, "connect", factory), pytest.raises(Unavailable):
             owner.open().initialize()
         assert not query(org, "SELECT name FROM sqlite_schema WHERE name GLOB 'st_*'")
@@ -780,7 +793,7 @@ async def test_faults(venue: Any) -> None:
             db._conn.set_progress_handler(None, 0)
     empty_ranges = query(org, "SELECT * FROM st_occupancy ORDER BY source")
     faults = ("factory", "fetch", "partial_text", "budget", "cursor", "before", "miss", "duplicate", "partial", "UPDATE st_occupancy",
-              *("INSERT INTO st_" + table for table in ("receipt", "role", "text", "child", "event", "budget",
+              *("INSERT INTO st_" + table for table in ("receipt", "role", "text", "child", "event", "budget", "progress",
                                                         "occupancy")))
     for action, fault in ([(send, f) for f in faults] + [
             (lambda: store.reconcile(owner.scope, key), f)
@@ -1052,7 +1065,8 @@ async def test_bounds(venue: Any) -> None:
         key = new_key(owner.scope)
         check(org, key, store.start(store.review(), key, QUESTION, PAIR), expected)
 
-    for table in ("st_text", "st_budget", "st_role", "st_event", "st_receipt", "st_child"):
+    for table in ("st_text", "st_budget", "st_role", "st_event", "st_receipt", "st_child",
+                  "st_progress", "st_step", "st_final"):
         plan = query(org, "EXPLAIN QUERY PLAN SELECT * FROM " + table + " WHERE intent=?", "x")
         assert any("SEARCH " + table in step[-1] for step in plan)
     for length in (98303, 98304, 98305):
@@ -1275,7 +1289,8 @@ async def test_reply_replacement(venue: Any) -> None:
 
 def decisions(org: Any) -> tuple:
     return tuple(query(org, "SELECT * FROM st_" + table + " ORDER BY 1,2")
-                 for table in ("receipt", "event", "budget", "text", "role", "child", "occupancy", "version"))
+                 for table in ("receipt", "event", "budget", "text", "role", "child",
+                               "progress", "step", "final", "occupancy", "version"))
 
 
 @pytest.mark.parametrize("status", ["closed", "started"])
@@ -1299,7 +1314,7 @@ async def test_selective_loss(venue: Any, status: str) -> None:
     with closing(sqlite3.connect(org.db.path)) as c:
         c.execute("PRAGMA foreign_keys=ON")
         if status == "started":
-            for table in ("role", "text", "budget", "child"):
+            for table in ("role", "text", "budget", "progress", "child"):
                 assert c.execute("DELETE FROM st_" + table + " WHERE intent=?", (lost_key,)).rowcount > 0
         assert c.execute("DELETE FROM st_event WHERE intent=?", (lost_key,)).rowcount == 1
         assert c.execute("DELETE FROM st_receipt WHERE intent=?", (lost_key,)).rowcount == 1
@@ -1885,7 +1900,8 @@ async def test_damaged_interval(venue: Any, tmp_path: Path, damage: str, status:
 
     before = original(trial)
     results: dict[str, Receipt] = {}
-    expected: dict[str, list] = {t: [] for t in ("receipt", "event", "child", "role", "text", "budget")}
+    expected: dict[str, list] = {t: [] for t in (
+        "receipt", "event", "child", "role", "text", "budget", "progress", "step", "final")}
     family = tuple(expected)
     expected["version"] = [(1, "local", "alpha")]
     edges = {digit: "" for digit in "0123456789abcdef"}
@@ -2109,7 +2125,7 @@ async def test_damaged_interval(venue: Any, tmp_path: Path, damage: str, status:
     with closing(trial.db):
         tab = owner.install()
         catalog = query(trial, "SELECT * FROM sqlite_schema ORDER BY name")
-        cookie = owner.scratch.schema_version + 10  # eight tables and two unique indexes
+        cookie = owner.scratch.schema_version + 13  # eleven tables and two unique indexes
         assert not owner.scratch.fresh
         assert {r[1] for r in catalog if r[1].startswith("st_")} == {
             "st_" + name for name in (*family, "occupancy", "version", "identity", "distinct")}
@@ -2147,7 +2163,7 @@ async def test_damaged_interval(venue: Any, tmp_path: Path, damage: str, status:
                         remove = []
                         if damage not in ("receipt", "orphan"):
                             if status == "started":
-                                remove.extend(["role", "text", "budget", "child"])
+                                remove.extend(["role", "text", "budget", "progress", "child"])
                             remove.append("event")
                         if damage != "receipt":
                             remove.append("receipt")
