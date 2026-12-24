@@ -28,7 +28,7 @@ ROOT = Path("/tmp/parent-source")
 CONTROL = Path("/tmp/control")
 NS = ("pid", "user", "mnt", "cgroup", "ipc", "net", "uts")
 RECEIVER = "scripts/subthread_parent_receiver.py"
-DIGEST = "0d9e4d0f98b38504468febe4425bc7e5e4d85181fbfd8d5923741902cd6f41bc"
+DIGEST = "c498d32477e885c56394e0429256d9b1382964c712f4ba7e88cb40322025aa46"
 BASE = {"LANG": "C.UTF-8", "PATH": "/usr/bin:/bin"}
 BUS = {"XDG_RUNTIME_DIR": str(USER), "DBUS_SESSION_BUS_ADDRESS": f"unix:path={USER}/bus"}
 
@@ -81,7 +81,7 @@ def controllers(group: Path, manifest: dict, scratch: Path) -> None:
     report(scratch, "moved", {"count": len(original)})
 
 
-def scope(scratch: Path, unit: str) -> None:
+def scope(scratch: Path, unit: str, streams: bool) -> None:
     relative = Path(Path("/proc/self/cgroup").read_text().strip().removeprefix("0::"))
     require(re.fullmatch(r"parenttest-[a-f0-9]{32}\.scope", unit) and relative.name == unit
             and relative.is_absolute() and ".." not in relative.parts, "wrong_scope")
@@ -95,7 +95,7 @@ def scope(scratch: Path, unit: str) -> None:
             python.resolve(strict=True).is_relative_to(base / "bin"), "python_target")
     manifest = dict(host_pid=os.getpid(), namespaces={n: os.readlink("/proc/self/ns/" + n) for n in NS},
                     cgroup=identity(group), group=str(group), python=identity(python), source=identity(SOURCE),
-                    digest=DIGEST)
+                    digest=DIGEST, streams=streams)
     report(scratch, "manifest", manifest)
     argv = ["/usr/bin/bwrap", "--die-with-parent", "--new-session", "--unshare-user", "--uid",
             str(os.getuid()), "--gid", str(os.getgid()), "--unshare-pid", "--unshare-cgroup",
@@ -116,16 +116,19 @@ def scope(scratch: Path, unit: str) -> None:
         argv += ["--setenv", key, value]
     argv += ["--chdir", str(ROOT), str(ROOT / ".venv/bin/python"), "-IB",
              str(ROOT / "scripts" / Path(__file__).name), "inside"]
+    started = None
     child = subprocess.Popen(argv)
     try:
         until(lambda: (scratch / "ready").exists() or child.poll() is not None, "namespace_timeout", 30)
         require(child.poll() is None and json.loads((scratch / "ready").read_text()) == manifest["namespaces"],
                 "namespace_refused")
         controllers(group, manifest, scratch)
+        started = time.monotonic()
         require(child.wait(timeout=210) == 0, "private_control_failed")
     finally:
         qa.stop_owned(child)
-        report(scratch, "bwrap", {"exit": child.returncode})
+        report(scratch, "bwrap", {"exit": child.returncode, "wait_ms": int(1000 * (time.monotonic() - started))
+                                   if started is not None else None})
 
 
 def isolated(manifest: dict) -> None:
@@ -196,7 +199,7 @@ def inside() -> None:
         qa.system_manager_endpoints_hidden()
         from scripts.test_subthread_parent import entries, exercise
         try:
-            facts = exercise(manifest["digest"])
+            facts = exercise(manifest["digest"], manifest["streams"])
         finally:
             pids, versions = entries()
             report(CONTROL, "counts", {"entries": len(pids), "versions": versions})
@@ -247,7 +250,7 @@ def check_absent(child: subprocess.Popen, scratch: Path, unit: str, env: dict) -
     require(group is not None and child.returncode is not None, "scope_closure_unproven")
 
 
-def run() -> None:
+def run(streams: bool) -> None:
     require(os.getuid() != 0 and sys.flags.isolated and __debug__ and
             Path(sys.prefix) == SOURCE / ".venv" and Path.cwd() == SOURCE, "locked_checkout_required")
     tmp = Path(os.environ["TMPDIR"])
@@ -265,6 +268,8 @@ def run() -> None:
     env = dict(BASE, **BUS, HOME=str(scratch))
     command = ["systemd-run", "--user", "--scope", "--unit=" + unit, "--property=Delegate=cpu memory pids",
                "--", sys.executable, "-IB", __file__, "scope", unit]
+    if streams:
+        command.append("--streams")
     child = subprocess.Popen(command, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                              stderr=subprocess.DEVNULL)
     try:
@@ -288,6 +293,20 @@ def run() -> None:
     os.close(lock)
     # Check returned candidates after even the outer teardown has been witnessed.
     print("verified scratch removal", flush=True)
+    if streams:
+        require([row["case"] for row in children] ==
+                ["first-opening", "second-opening", "no-stdin", "no-stderr"], "stream_schedule")
+        failures = []
+        for row, ambient in zip(children[:2], (False, True), strict=True):
+            if not (row["accepted"] and row["reviewed"] and row["ambient"] is ambient
+                    and row["frames"] == 6 and row["usage"] == 11 and not row["uncertain"]):
+                failures.append(row["case"])
+        for row in children[2:]:
+            if not (row["exchanges"] == row["frames"] == 0 and row["exit"] == 6 and row["usage"] is None
+                    and not row["accepted"] and not row["uncertain"]):
+                failures.append(row["case"])
+        require(not failures, "stream_mismatch " + " ".join(failures))
+        return
     expected = ["first-opening", "fresh-opening", "fresh-reply", "first-reply", "first-summary",
                 "reject", "second-opening", "second-reply", "second-summary", "hook", "lost", "early", "nonzero",
                 "bind", "missing", "late"]
@@ -308,15 +327,15 @@ def run() -> None:
 
 if __name__ == "__main__":
     os.umask(0o077)
-    if len(sys.argv) == 1:
+    if sys.argv[1:] in ([], ["--streams"]):
         # Defer catchable interruption until owned cleanup has finished.
         interrupted = []
         for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
             signal.signal(sig, lambda number, frame: interrupted.append(number))
-        run()
+        run(bool(sys.argv[1:]))
         sys.exit(int(bool(interrupted)))
     stage = sys.argv[1]
-    if stage == "scope" and len(sys.argv) == 3:
+    if stage == "scope" and len(sys.argv) >= 3 and sys.argv[3:] in ([], ["--streams"]):
         directory = Path.home()
         require(directory.resolve(strict=True) == directory and directory.name.startswith(sys.argv[2] + "-")
                 and directory.stat().st_mode & 0o077 == 0 and directory.stat().st_uid == os.getuid()
@@ -330,7 +349,7 @@ if __name__ == "__main__":
         if stage == "inside":
             inside()
         else:
-            scope(directory, sys.argv[2])
+            scope(directory, sys.argv[2], bool(sys.argv[3:]))
     except Exception as exc:
         import traceback
         frames = traceback.extract_tb(exc.__traceback__)

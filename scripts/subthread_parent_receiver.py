@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import select
+import stat
 import sys
 import time
 from uuid import UUID
@@ -30,11 +31,31 @@ def child(args: list[str]) -> None:
     pid, cwd = os.getpid(), str(Path.cwd())
     sid, turn = f"root-{pid}", f"turn-{pid}"
     received = []
+    pipes = [stat.S_ISFIFO(os.fstat(i).st_mode) for i in range(3)]
+    # Independent observations only. Never send ambient values or file bodies.
+    names = ("HOME PATH PWD TMPDIR HAPPYRANCH_PROJECT_ROOT HAPPYRANCH_DAEMON_HOME HAPPYRANCH_ORG_SLUG "
+             "HAPPYRANCH_RUNTIME_SESSION_ID PYTHONDONTWRITEBYTECODE TEST_ONLY "
+             "CODEX_INTERNAL_APP_SERVER_REMOTE_CONTROL_DISABLED XDG_CACHE_HOME UV_CACHE_DIR PIP_CACHE_DIR "
+             "npm_config_cache NODE_COMPILE_CACHE GOCACHE PARENT_CONTEXT CHILD_OVERLAY").split()
+    environment = {name: os.getenv(name) for name in names}
+    files = {}
+    for name in ("AGENTS.md", "CLAUDE.md", ".agents/skills/thread/SKILL.md", ".claude/skills/thread/SKILL.md",
+                 "task_history.md", "memory/_index.md", "memory/MEM-001-note.md", "saved-session",
+                 "sibling-history", "workspace-note", ".happyranch/cache/xdg/previous"):
+        path = Path(name)
+        files[name] = hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None
+    inputs = hashlib.sha256(json.dumps([sys.argv, cwd, environment, files], sort_keys=True).encode()).hexdigest()
 
     def read() -> dict:
         raw = sys.stdin.buffer.readline(1052673)
         if not raw and not received:
-            send_event(pid=pid, trace=[])
+            if not pipes[0]:
+                # /dev/null gives immediate EOF, even before binding. Stay alive
+                # until the host releases its stdout reader. Send no stdout.
+                poll = select.poll()
+                poll.register(sys.stdout, 0)
+                assert poll.poll(10000) == [(1, select.POLLERR)]
+            send_event(pid=pid, trace=[], inputs=inputs, pipes=pipes)
             raise SystemExit(6)
         assert raw.endswith(b"\n")
         received.append([len(raw), hashlib.sha256(raw).hexdigest()])
@@ -71,7 +92,9 @@ def child(args: list[str]) -> None:
           sandbox={"type": "workspaceWrite", "networkAccess": True}))
     hooks = read()
     # Report hashes only over the private observation FIFO.
-    send_event(pid=pid, runtime=os.environ["HAPPYRANCH_RUNTIME_SESSION_ID"], cwd=cwd, path=sys.argv[0],
+    assert pipes == [True, True, True]
+    send_event(pid=pid, inputs=inputs, ambient="CHILD_OVERLAY" in os.environ,
+               runtime=os.environ["HAPPYRANCH_RUNTIME_SESSION_ID"], cwd=cwd, path=sys.argv[0],
                digest=hashlib.sha256(Path(__file__).read_bytes()).hexdigest(), trace=received)
     control = LEDGER / f"control-{pid}"
     deadline = time.monotonic() + 10

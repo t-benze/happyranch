@@ -10,8 +10,8 @@ import subprocess
 import sys
 import time
 from collections import Counter
-from collections.abc import Awaitable, Callable
-from contextlib import closing
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import ExitStack, closing, contextmanager
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -27,7 +27,7 @@ from runtime.daemon import paths, thread_runner
 from runtime.daemon.app import create_app
 from runtime.daemon.state import DaemonState
 from runtime.daemon.subthread_attempt import DirectedTurn, Window
-from runtime.daemon.subthread_exchange import Evidence
+from runtime.daemon.subthread_exchange import Evidence, Prepared
 from runtime.daemon.subthread_input import Admission, Reply
 from runtime.daemon.subthread_protocol import Answer, Summary
 from runtime.infrastructure.subthread_history import Pager, SubthreadHistory, Unavailable
@@ -180,9 +180,93 @@ def trace(pid: int, rows: list, discussion: str, phase: str, prefix: list) -> li
     ]
 
 
+def context_files(speaker: str, seeded: bool) -> dict[str, str | None]:
+    return {
+        "task_history.md": f"prior-child-{speaker}\n" if seeded else "Synthetic history.\n",
+        "memory/_index.md": f"index-{speaker}\n" if seeded else "Synthetic index.\n",
+        "memory/MEM-001-note.md": ("---\nid: MEM-001\nslug: note\ntopic: notes\nprovenance: directive\n"
+                                   f"title: reminder-{speaker}\n---\nmemory-{speaker}\n") if seeded else None,
+        "saved-session": "ordinary-" + (LEDGER / "session").read_text() if seeded else None,
+        "sibling-history": f"sibling-{speaker}\n" if seeded else None,
+        "workspace-note": f"workspace-{speaker}\n" if seeded else None,
+        ".happyranch/cache/xdg/previous": f"cache-{speaker}\n" if seeded else None,
+    }
+
+
+@contextmanager
+def seeded_context(root: Path, backend: LinuxSystemdBackend) -> Iterator[None]:
+    """Serial synthetic fixture only. Keep managed skills under real preparation."""
+    with ExitStack() as restore:
+        for speaker in ("keeper", LEAD):
+            workspace = root / "workspaces" / speaker
+            definition = root / "org/agents" / f"{speaker}.md"
+            original = definition.read_bytes()
+            restore.callback(definition.write_bytes, original)
+            restore.callback(write_canonical_instruction_pair, workspace, (workspace / "AGENTS.md").read_text())
+            definition.write_bytes(original + f"role-{speaker}\n".encode())
+            for name, value in context_files(speaker, True).items():
+                path = workspace / name
+                assert value is not None and not path.is_symlink()
+                if path.exists():
+                    assert name in ("memory/_index.md", "task_history.md")
+                    restore.callback(path.write_bytes, path.read_bytes())
+                else:
+                    restore.callback(path.unlink, missing_ok=True)
+                path.write_text(value)
+                assert path.read_text() == value
+        launch = backend.launch
+
+        def overlay(pending: Any, spec: Any) -> Any:
+            # Add an inert input only after refresh. Existing keys must still
+            # come from the admitted spec, including the fresh runtime ID.
+            assert "CHILD_OVERLAY" not in spec.env and spec.env["PARENT_CONTEXT"] == "ambient-parent"
+            assert os.environ["HAPPYRANCH_RUNTIME_SESSION_ID"] == "stale-parent"
+            with patch.dict(os.environ, CHILD_OVERLAY="overlay-" + Path(spec.cwd).name):
+                return launch(pending, spec)
+
+        restore.enter_context(patch.object(backend, "launch", overlay))
+        assert "PARENT_CONTEXT" not in os.environ and "CHILD_OVERLAY" not in os.environ
+        with patch.dict(os.environ, PARENT_CONTEXT="ambient-parent", HAPPYRANCH_RUNTIME_SESSION_ID="stale-parent"):
+            yield
+        assert "CHILD_OVERLAY" not in os.environ and "PARENT_CONTEXT" not in os.environ
+
+
+def expected_inputs(workspace: Path, runtime: str, seeded: bool) -> str:
+    """Fixture contract, independent of the retained spec and receiver."""
+    speaker = workspace.name
+    cwd = str(workspace)
+    argv = [str(BINARY), "-c", 'sandbox_mode="workspace-write"', "-c",
+            "sandbox_workspace_write.network_access=true", "app-server", "--stdio"]
+    env = dict(HOME="/tmp/home", PATH="/usr/bin:/bin", PWD=cwd, TMPDIR="/tmp",
+               HAPPYRANCH_PROJECT_ROOT="/tmp/parent-source", HAPPYRANCH_DAEMON_HOME="/tmp/daemon",
+               HAPPYRANCH_ORG_SLUG="alpha", HAPPYRANCH_RUNTIME_SESSION_ID=runtime,
+               PYTHONDONTWRITEBYTECODE="1", TEST_ONLY="rotated-fixture",
+               CODEX_INTERNAL_APP_SERVER_REMOTE_CONTROL_DISABLED="1",
+               PARENT_CONTEXT="ambient-parent" if seeded else None,
+               CHILD_OVERLAY="overlay-" + speaker if seeded else None)
+    for key, folder in (("XDG_CACHE_HOME", "xdg"), ("UV_CACHE_DIR", "uv"), ("PIP_CACHE_DIR", "pip"),
+                        ("npm_config_cache", "npm"), ("NODE_COMPILE_CACHE", "node-compile"), ("GOCACHE", "go-build")):
+        path = workspace / ".happyranch/cache" / folder
+        assert path.is_dir() and path.resolve() == path
+        env[key] = str(path)
+    files = context_files(speaker, seeded)
+    instructions = (workspace / "AGENTS.md").read_text()
+    assert "Synthetic role." in instructions
+    for marker in ("role-" + speaker, "reminder-" + speaker):
+        assert (marker in instructions) == seeded
+    files["AGENTS.md"] = files["CLAUDE.md"] = instructions
+    skill = (BINARY.parents[1] / "runtime/skills/bundled/thread/SKILL.md").read_text()
+    assert skill
+    for folder in (".agents", ".claude"):
+        files[folder + "/skills/thread/SKILL.md"] = skill
+    hashes = {name: hashlib.sha256(value.encode()).hexdigest() if value is not None else None
+              for name, value in files.items()}
+    return hashlib.sha256(json.dumps([argv, cwd, env, hashes], sort_keys=True).encode()).hexdigest()
+
+
 async def directed(daemon: DaemonState, fd: int, digest: str, old: SubthreadHistory, expected: list,
                    pids: list[int], generations: set[str],
-                   children: list[dict]) -> Callable[[set[str]], Awaitable[bool]]:
+                   children: list[dict], streams: bool) -> Callable[[set[str]], Awaitable[bool]]:
     org, host = daemon.orgs["alpha"], daemon.host_supervisor
     sessions = {row[0] for row in org.db.execute("SELECT session_id FROM thread_invocations")}
     sessions.add((LEDGER / "session").read_text())
@@ -190,7 +274,7 @@ async def directed(daemon: DaemonState, fd: int, digest: str, old: SubthreadHist
     window = Window(org, sessions)
     before = snapshot(org)
     retained: list[tuple[Admission, list]] = []
-    rotated = False
+    rotated = seeded = False
     later = expected + [(19, "founder", LATE)]
 
     async def submit(mode: str, history: SubthreadHistory, rows: list, grant: Admission,
@@ -201,10 +285,12 @@ async def directed(daemon: DaemonState, fd: int, digest: str, old: SubthreadHist
         workspace = org.root / "workspaces" / speaker
         deadline = time.monotonic() + 45
         valid = True
-        revoked = False
+        revoked = reviewed = False
 
         def inspect(launch: Any) -> tuple[Admission, Evidence]:
-            nonlocal rotated, revoked
+            nonlocal rotated, revoked, reviewed
+            if owner.terminal is not None:
+                reviewed = True
             if mode == "late" and owner.terminal is not None:
                 revoked = True
                 raise Unavailable()
@@ -240,13 +326,15 @@ async def directed(daemon: DaemonState, fd: int, digest: str, old: SubthreadHist
             assert grant.attempt in window.ids and before == snapshot(org)
             return None
         require(owner.reservation.state.agent_id == speaker, "wrong_reserved_speaker")
-        if mode in ("bind", "missing"):
+        missing = {"missing": "stdout", "no-stdin": "stdin", "no-stderr": "stderr"}.get(mode)
+        if mode == "bind" or missing:
             # Interpose only on this launch. Keep the original backend and handle.
             launch = host._backend.launch
 
             def interrupt(pending: Any, spec: Any) -> Any:
-                if mode == "missing":
-                    return launch(pending, replace(spec, stdout=subprocess.DEVNULL))
+                if missing:
+                    assert spec.stdin == spec.stdout == spec.stderr == subprocess.PIPE
+                    return launch(pending, replace(spec, **{missing: subprocess.DEVNULL}))
                 handle = launch(pending, spec)
                 # Cancel after the actual executable enters, before bind_running.
                 while handle.root_pid not in entries()[0] and time.monotonic() < deadline - 30:
@@ -254,7 +342,8 @@ async def directed(daemon: DaemonState, fd: int, digest: str, old: SubthreadHist
                 owner.cancel()
                 return handle
 
-            with patch.object(host._backend, "launch", interrupt):
+            with (patch.object(host._backend, "launch", interrupt),
+                  patch.object(Prepared, "exchange", autospec=True, side_effect=Prepared.exchange) as exchange):
                 runner = asyncio.create_task(owner.run(daemon))
                 result = await asyncio.wait_for(runner, 45)
             handle = owner.handle
@@ -274,22 +363,47 @@ async def directed(daemon: DaemonState, fd: int, digest: str, old: SubthreadHist
             assert not result.uncertain and result.candidate is result.usage is None
             assert window.ids == prior | {grant.attempt, handle.request_id, record.owner.preparation_id}
             assert owner.runner is runner and runner.done() and handle.process.returncode != 0
-            assert handle.process.stdin.closed and handle.process.stderr.closed
+            assert not reviewed and not owner.terminal.cleanup_error
+            observation = owner.terminal.receipt.cleanup_observation
+            assert observation.quiescent and observation.unit == record.target.unit == handle.token
+            assert observation.boot_id == record.target.boot_id
+            assert not observation.invocation_id or observation.invocation_id == generation
+            assert tuple(c.original for c in observation.original_checks) == record.target.original_processes
+            assert any(p.pid == pid and p.start_identity == handle.start_identity
+                       for p in record.target.original_processes)
+            assert record.owner.attempt_id == grant.attempt and record.phase == "bound"
+            assert handle.process.wait(timeout=0) == handle.process.returncode
+            assert handle.token not in host._backend._launched
+            exchange.assert_not_called()
+            frames = 0
+            names = ("stdin", "stdout", "stderr")
+            for name in names:
+                stream = getattr(handle.process, name)
+                if name == missing:
+                    assert stream is None
+                else:
+                    assert stream is not None and stream.closed
             reason = owner.terminal.terminal_reason.value
             if mode == "bind":
                 assert reason == "cancelled" and owner.stop.cancelled and owner.terminal.payload is None
                 assert handle.process.stdout.closed and not hasattr(owner, "streams")
             else:
-                assert reason == "failure" and handle.process.stdout is None
-                assert handle.process.returncode == 6 and await receive(fd, runner) == dict(pid=pid, trace=[])
+                assert reason == "failure" and not owner.stop.cancelled and not owner.terminal.retry_worthy
+                assert handle.process.returncode == owner.terminal.payload.returncode == 6
+                assert [name for name, _, _ in owner.streams] == list(names[:names.index(missing)])
+                eof = await receive(fd, runner)
+                frames = len(eof["trace"])
+                assert eof == dict(pid=pid, trace=[], pipes=[name != missing for name in names],
+                                   inputs=expected_inputs(workspace, owner.reservation.state.session_id, seeded))
             units = command(["systemctl", "--user", "list-units", "--all", "--plain", "--no-legend", handle.token], 3)
             assert units.returncode == 0 and not units.stdout.strip()
             group = Path("/sys/fs/cgroup") / record.target.expected_cgroup.lstrip("/")
             assert group.name == handle.token and not group.exists()
             assert snapshot(org) == before
             org._assert_runners_idle()
-            children.append(dict(case=mode, frames=0, exit=handle.process.returncode, reason=reason,
-                                 usage=None, uncertain=False, accepted=False))
+            children.append(dict(case=mode, frames=frames, exit=handle.process.returncode, reason=reason,
+                                 usage=result.usage, uncertain=result.uncertain, accepted=result.candidate is not None,
+                                 exchanges=exchange.call_count))
             return None
         runner = asyncio.create_task(owner.run(daemon))
         try:
@@ -317,6 +431,10 @@ async def directed(daemon: DaemonState, fd: int, digest: str, old: SubthreadHist
             for folder in (".agents", ".claude"):
                 assert (workspace / folder / "skills/thread/SKILL.md").is_file()
             assert owner.assignment[0].name == speaker
+            assert event["ambient"] is seeded
+            assert event["inputs"] == expected_inputs(workspace, owner.reservation.state.session_id, seeded)
+            if seeded:
+                assert event["inputs"] != expected_inputs(workspace, "stale-parent", True)
             assert owner.context._move_identity == (org.slug, speaker, event["runtime"])
             oracle = trace(pid, rows, discussion, grant.phase, prefix)
             assert event["trace"] == oracle[:4] and snapshot(org) == before
@@ -342,6 +460,16 @@ async def directed(daemon: DaemonState, fd: int, digest: str, old: SubthreadHist
         if count == 6:
             corrupt = trace(pid, rows[1:], discussion, grant.phase, prefix)
             assert all(a != b for a, b in zip(final["trace"][4:], corrupt[4:]))
+            if seeded:
+                # Perturb one observed frame at a time, never the live exchange.
+                seq, author, text = rows[0]
+                contaminated = [(seq, author, text + "ambient-parent"), *rows[1:]]
+                wrong = trace(pid, contaminated, discussion, grant.phase, prefix)
+                for index in (4, 5):
+                    damaged = final["trace"].copy()
+                    damaged[index] = wrong[index]
+                    with pytest.raises(AssertionError):
+                        check_frames(damaged)
         if mode == "reconstructed":
             for wrong in ([], [dict(prefix[0], text="fresh|oldest")],
                           [dict(prefix[0], text="parent-final-20")]):
@@ -375,11 +503,13 @@ async def directed(daemon: DaemonState, fd: int, digest: str, old: SubthreadHist
         reason = "failure" if mode in ("reject", "hook", "lost", "early", "nonzero") else "success"
         assert owner.terminal.terminal_reason.value == reason and owner.terminal.payload.returncode == code
         assert result.usage == (11 if count == 6 else None)
-        children.append(dict(case=mode, frames=count, exit=code, reason=reason, usage=result.usage,
+        children.append(dict(case=mode, frames=len(final["trace"]), exit=code, reason=reason, usage=result.usage,
+                             ambient=event["ambient"], reviewed=reviewed,
                              uncertain=result.uncertain, accepted=result.candidate is not None))
         assert snapshot(org) == before and entries()[0] == pids
         assert not host.active_count() and not any(Path("/tmp/daemon/host-cleanup").iterdir())
         org._assert_runners_idle()
+        assert reviewed == (reason == "success")
         assert revoked == (mode == "late")
         if reason == "failure" or revoked:
             assert result.candidate is None and result.uncertain == (mode in ("early", "nonzero", "late"))
@@ -390,12 +520,18 @@ async def directed(daemon: DaemonState, fd: int, digest: str, old: SubthreadHist
     async def series(name: str, history: SubthreadHistory, rows: list) -> None:
         opening = Admission(history.digest, name, name + "-opening", ("keeper",), QUESTION,
                             "opening", "keeper", 2, ())
-        if name == "second":
+        if name == "second" and not streams:
             # Refuse before turn/start on the real loaded hook exchange. Explicit new assembly.
             await submit("reject", history, rows, replace(opening, attempt="reject"), [])
         answer = await submit(name + "-opening", history, rows, opening, [])
         first_fact = name + "|" + rows[0][2]
         assert answer == Answer(first_fact, LEAD, "check latest")
+        if streams:
+            if name == "first":
+                return
+            for case in ("no-stdin", "no-stderr"):
+                await submit(case, history, rows, replace(opening, attempt=case), [])
+            return
         first = Reply(name, uuid4().hex, "keeper", answer.answer)
         prefix = [dict(id=first.id, speaker="keeper", text=first_fact)]
         reply = replace(opening, attempt=name + "-reply", phase="follow_up", speaker=answer.target,
@@ -434,8 +570,14 @@ async def directed(daemon: DaemonState, fd: int, digest: str, old: SubthreadHist
             for case in ("hook", "lost", "early", "nonzero", "bind", "missing", "late"):
                 await submit(case, history, rows, replace(reply, attempt=case), prefix[:1])
 
-    await series("first", old, expected)
-    await series("second", old, expected)
+    try:
+        await series("first", old, expected)
+        seeded = True
+        with seeded_context(org.root, host._backend):
+            await series("second", old, expected)
+    finally:
+        if rotated:
+            store_for(org.root).mutate("replace", "TEST_ONLY", "private-canary", str(uuid4()))
     assert rotated and entries() == (pids, 0)
     # A surplus failed start must count even if it produced no answer.
     def check_starts(starts: list[int]) -> None:
@@ -445,7 +587,6 @@ async def directed(daemon: DaemonState, fd: int, digest: str, old: SubthreadHist
     check_starts(observed)
     with pytest.raises(AssertionError):
         check_starts([*observed, max(observed) + 1])
-    store_for(org.root).mutate("replace", "TEST_ONLY", "private-canary", str(uuid4()))
 
     async def reconstruct(identities: set[str]) -> bool:
         nonlocal before
@@ -467,7 +608,8 @@ async def directed(daemon: DaemonState, fd: int, digest: str, old: SubthreadHist
         await submit("gap", old, expected, replace(reply, attempt="gap", replies=()), [], refuse=True)
         store_for(org.root).mutate("replace", "TEST_ONLY", "rotated-fixture", str(uuid4()))
         try:
-            result = await submit("reconstructed", old, expected, replace(reply, attempt="reconstructed"), prefix)
+            with seeded_context(org.root, host._backend):
+                result = await submit("reconstructed", old, expected, replace(reply, attempt="reconstructed"), prefix)
         finally:
             store_for(org.root).mutate("replace", "TEST_ONLY", "private-canary", str(uuid4()))
         assert before == snapshot(org)
@@ -514,7 +656,7 @@ def settled(daemon: DaemonState, tokens: list[str], children: list[dict]) -> int
     return receipts["quiescent_count"]
 
 
-async def ordinary(daemon: DaemonState, client: httpx.AsyncClient, fd: int, digest: str) -> dict:
+async def ordinary(daemon: DaemonState, client: httpx.AsyncClient, fd: int, digest: str, streams: bool) -> dict:
     org = daemon.orgs["alpha"]
     db, host = org.db, daemon.host_supervisor
     workspace = org.root / "workspaces" / LEAD
@@ -639,7 +781,7 @@ async def ordinary(daemon: DaemonState, client: httpx.AsyncClient, fd: int, dige
         fresh_count = verify_private_reads(org, parent, expected, old, before[2][0])
         assert before == (snapshot(org), entries(), db.get_thread_session(parent, LEAD))
         drained(19)
-        reconstruct = await directed(daemon, fd, digest, old, expected, pids, generations, children)
+        reconstruct = await directed(daemon, fd, digest, old, expected, pids, generations, children, streams)
         drained(19)
         assert snapshot(org) == before[0] and db.get_thread_session(parent, LEAD) == before[2]
         await post(client, f"/{parent}/send", body_markdown="parent-final-20")
@@ -657,6 +799,10 @@ async def ordinary(daemon: DaemonState, client: httpx.AsyncClient, fd: int, dige
             count = settled(daemon, tokens, children)
             assert entries() == (pids, 0) and len(set(pids)) == len(pids) == count
     drained(20)
+    if streams:
+        assert count == len(generations) == len(pids) == 7 and len(children) == 4
+        return dict(turns=turns, children=children, entries=len(pids), generations=len(generations),
+                    versions=entries()[1], settled=count, releases=host._admission.released_total())
     assert count == len(generations) == len(pids) == 19 and len(children) == 16
     facts = dict(turns=turns, generations=len(generations), entries=len(pids), versions=entries()[1],
                  frozen=len(frozen), fresh=fresh_count, settled=count, children=children.copy())
@@ -1010,7 +1156,7 @@ async def reentry(daemon: DaemonState, client: httpx.AsyncClient, fd: int, diges
     return facts
 
 
-async def schedule(digest: str) -> dict:
+async def schedule(digest: str, streams: bool) -> dict:
     daemon = DaemonState.from_runtime(fixture(digest), Settings())
     try:
         assert set(daemon.orgs) == {"alpha", "beta"}
@@ -1029,7 +1175,7 @@ async def schedule(digest: str) -> dict:
         try:
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=create_app(daemon)),
                                          base_url="http://synthetic.test", headers=HEADERS) as client:
-                facts = await ordinary(daemon, client, fd, digest)
+                facts = await ordinary(daemon, client, fd, digest, streams)
                 snapshot = entries()
         finally:
             os.close(fd)
@@ -1039,10 +1185,10 @@ async def schedule(digest: str) -> dict:
     return facts
 
 
-def exercise(digest: str) -> dict:
+def exercise(digest: str, streams: bool) -> dict:
     require(__debug__ and Path("/proc/1/comm").read_text().strip() == "bwrap"
             and Path(__file__).resolve().parent == BINARY.parent and Path.home() == Path("/tmp/home")
             and os.environ.get("HAPPYRANCH_DAEMON_HOME") == "/tmp/daemon", "private_only")
     LEDGER.mkdir(mode=0o700)
     with guardian_test_scope(), patch.object(OSKeyring, "read", return_value=b"s" * 32):
-        return asyncio.run(schedule(digest))
+        return asyncio.run(schedule(digest, streams))
