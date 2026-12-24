@@ -130,123 +130,142 @@ def _founder_start(data: dict) -> str:
 
 def _read(db: Database, scope: Rights, cutoff: int | None) -> _Projection:
     deadline = monotonic() + 1
+    # Reject nested transactions, including same-thread uncommitted state.
+    require(db._lock.acquire(timeout=1))
+    try:
+        require(not db.in_transaction)
+        with db.coherent_read_view() as c:
+            return _project(c, scope, cutoff, deadline)
+    finally:
+        db._lock.release()
+
+
+def _project(c: sqlite3.Connection, scope: Rights, cutoff: int | None, deadline: float) -> _Projection:
+    """Borrow only inside the owning coherent view or immediate writer."""
     parent = scope.parent
     sends: dict[int, tuple[str, str]] = {}
     audited_subject: str | None = None
     original_start = False
     rows = []
     size = audit_bytes = 0
-    # Reject nested transactions, including same-thread uncommitted state.
-    require(db._lock.acquire(timeout=1))
-    try:
-        require(not db.in_transaction)
-        with db.coherent_read_view() as c:
-            with closing(c.execute("""
-                SELECT substr(CAST(subject AS BLOB),1,65537),
-                       (SELECT max(seq) FROM thread_messages WHERE thread_id=t.id)
-                FROM threads t WHERE id=? AND status='open' AND archived_at IS NULL
-                AND composed_by='founder' AND composed_from_task_id IS NULL
-                AND composed_from_dream_id IS NULL AND forwarded_from_id IS NULL
-                AND forwarded_from_kind IS NULL
-                AND NOT EXISTS (SELECT 1 FROM task_thread_links WHERE thread_id=t.id)
-                AND NOT EXISTS (SELECT 1 FROM thread_guests WHERE thread_id=t.id)
-            """, (parent,))) as threads:
-                thread = threads.fetchone()
-                require(thread is not None)
-                subject, latest = thread
-                if cutoff is None:
-                    cutoff = latest
-                require(type(cutoff) is int and 1 <= cutoff <= SCAN and type(latest) is int and latest >= cutoff)
-            with closing(c.execute("""
-                SELECT substr(CAST(agent_name AS BLOB),1,129), substr(CAST(added_at AS BLOB),1,129)
-                FROM thread_participants WHERE thread_id=? ORDER BY agent_name LIMIT ?
-            """, (parent, MAX_AGENTS + 1))) as participants:
-                roster = participants.fetchall()
-                members = tuple((name.decode(), stamp.decode()) for name, stamp in roster)
-                require(len(members) <= MAX_AGENTS and all(identifier(n) and len(t) <= 128 for n, t in members))
-                require(scope.lead in dict(members))
-            with closing(c.execute(_AUDIT, (parent, AUDITS + 1))) as events:
-                count = 0
-                for action, actor, raw in events:
-                    count += 1
-                    require(count <= AUDITS and monotonic() < deadline)
-                    if action is None:
-                        continue
-                    require(type(raw) is str and type(actor) is str)
-                    audit_bytes += len(raw.encode())
-                    require(audit_bytes <= 4 * TOTAL)
-                    data = json.loads(raw, object_pairs_hook=_unique)
-                    require(type(data) is dict)
-                    if action == "thread_started":
-                        require(audited_subject is None and actor == "founder")
-                        audited_subject = _founder_start(data)
-                        original_start = "composed_by" not in data
-                    elif action == "thread_renamed":
-                        # Presentation changes leave the message cutoff alone.
-                        # Follow every committed transition, even a rename back.
-                        new = data["new_subject"]
-                        require(actor == "founder" and audited_subject is not None
-                                and data["old_subject"] == audited_subject
-                                and type(new) is str and new and new.strip() == new
-                                and new != audited_subject)
-                        audited_subject = new
-                    else:
-                        seq = data["seq"]
-                        require(type(seq) is int and 0 < seq <= latest)
-                        if seq <= cutoff:
-                            require(seq not in sends and data["kind"] in ("message", "decline"))
-                            sends[seq] = actor, data["kind"]
-            require(audited_subject is not None and audited_subject.encode() == subject
-                    and sends.get(1) == ("founder", "message"))
-            with closing(c.execute(_MESSAGES, (ROW + 1, parent, cutoff, SCAN + 1))) as messages:
-                seen = 0
-                for message in messages:
-                    seen += 1
-                    seq, name, kind, task, special, decline, body, linked, consumed, stamp, reply, excluded = message
-                    require(seq == seen and monotonic() < deadline)
-                    speaker = name.decode()
-                    # Historical declines had a send audit too. Pair before
-                    # filtering so neither kind can vouch for the other.
-                    send = sends.get(seq)
-                    if send is not None:
-                        require(send == (speaker, kind))
-                    if seen == 1:
-                        require(kind == "message" and speaker == "founder"
-                                and not task and not special and not linked)
-                        if original_start:
-                            require(body and body.decode().strip())
-                    if kind == "decline" and (send is not None or decline):
-                        require(send is not None and decline and not task and not linked
-                                and identifier(speaker) and speaker != "founder")
-                    if kind != "message" or special or speaker.startswith("guest:"):
-                        continue
-                    if task:
-                        require(not linked and speaker != "founder")
-                        continue
-                    if body is None:
-                        continue
-                    require(len(body) <= ROW)
-                    size += len(body)
-                    require(size <= TOTAL)
-                    text = body.decode()
-                    if not text.strip():
-                        continue
-                    require(send is not None and identifier(speaker))
-                    if speaker == "founder":
-                        require(not linked)
-                    else:
-                        # As for participant stamps, fetch one extra byte to detect
-                        # overflow. Parse the complete value as _row_to_invocation does.
-                        require(linked and consumed and stamp and len(stamp) <= 128)
-                        datetime.fromisoformat(stamp.decode())
-                        if excluded:
-                            continue
-                        require(reply)
-                    rows.append((seq, speaker, text))
-                require(seen == cutoff and monotonic() < deadline)
-    finally:
-        db._lock.release()
+    with closing(c.execute("""
+        SELECT substr(CAST(subject AS BLOB),1,65537),
+               (SELECT max(seq) FROM thread_messages WHERE thread_id=t.id)
+        FROM threads t WHERE id=? AND status='open' AND archived_at IS NULL
+        AND composed_by='founder' AND composed_from_task_id IS NULL
+        AND composed_from_dream_id IS NULL AND forwarded_from_id IS NULL
+        AND forwarded_from_kind IS NULL
+        AND NOT EXISTS (SELECT 1 FROM task_thread_links WHERE thread_id=t.id)
+        AND NOT EXISTS (SELECT 1 FROM thread_guests WHERE thread_id=t.id)
+    """, (parent,))) as threads:
+        thread = threads.fetchone()
+        require(thread is not None)
+        subject, latest = thread
+        if cutoff is None:
+            cutoff = latest
+        require(type(cutoff) is int and 1 <= cutoff <= SCAN and type(latest) is int and latest >= cutoff)
+    with closing(c.execute("""
+        SELECT substr(CAST(agent_name AS BLOB),1,129), substr(CAST(added_at AS BLOB),1,129)
+        FROM thread_participants WHERE thread_id=? ORDER BY agent_name LIMIT ?
+    """, (parent, MAX_AGENTS + 1))) as participants:
+        roster = participants.fetchall()
+        members = tuple((name.decode(), stamp.decode()) for name, stamp in roster)
+        require(len(members) <= MAX_AGENTS and all(identifier(n) and len(t) <= 128 for n, t in members))
+        require(scope.lead in dict(members))
+    with closing(c.execute(_AUDIT, (parent, AUDITS + 1))) as events:
+        count = 0
+        for action, actor, raw in events:
+            count += 1
+            require(count <= AUDITS and monotonic() < deadline)
+            if action is None:
+                continue
+            require(type(raw) is str and type(actor) is str)
+            audit_bytes += len(raw.encode())
+            require(audit_bytes <= 4 * TOTAL)
+            data = json.loads(raw, object_pairs_hook=_unique)
+            require(type(data) is dict)
+            if action == "thread_started":
+                require(audited_subject is None and actor == "founder")
+                audited_subject = _founder_start(data)
+                original_start = "composed_by" not in data
+            elif action == "thread_renamed":
+                # Presentation changes leave the message cutoff alone.
+                # Follow every committed transition, even a rename back.
+                new = data["new_subject"]
+                require(actor == "founder" and audited_subject is not None
+                        and data["old_subject"] == audited_subject
+                        and type(new) is str and new and new.strip() == new
+                        and new != audited_subject)
+                audited_subject = new
+            else:
+                seq = data["seq"]
+                require(type(seq) is int and 0 < seq <= latest)
+                if seq <= cutoff:
+                    require(seq not in sends and data["kind"] in ("message", "decline"))
+                    sends[seq] = actor, data["kind"]
+    require(audited_subject is not None and audited_subject.encode() == subject
+            and sends.get(1) == ("founder", "message"))
+    with closing(c.execute(_MESSAGES, (ROW + 1, parent, cutoff, SCAN + 1))) as messages:
+        seen = 0
+        for message in messages:
+            seen += 1
+            seq, name, kind, task, special, decline, body, linked, consumed, stamp, reply, excluded = message
+            require(seq == seen and monotonic() < deadline)
+            speaker = name.decode()
+            # Historical declines had a send audit too. Pair before
+            # filtering so neither kind can vouch for the other.
+            send = sends.get(seq)
+            if send is not None:
+                require(send == (speaker, kind))
+            if seen == 1:
+                require(kind == "message" and speaker == "founder"
+                        and not task and not special and not linked)
+                if original_start:
+                    require(body and body.decode().strip())
+            if kind == "decline" and (send is not None or decline):
+                require(send is not None and decline and not task and not linked
+                        and identifier(speaker) and speaker != "founder")
+            if kind != "message" or special or speaker.startswith("guest:"):
+                continue
+            if task:
+                require(not linked and speaker != "founder")
+                continue
+            if body is None:
+                continue
+            require(len(body) <= ROW)
+            size += len(body)
+            require(size <= TOTAL)
+            text = body.decode()
+            if not text.strip():
+                continue
+            require(send is not None and identifier(speaker))
+            if speaker == "founder":
+                require(not linked)
+            else:
+                # As for participant stamps, fetch one extra byte to detect
+                # overflow. Parse the complete value as _row_to_invocation does.
+                require(linked and consumed and stamp and len(stamp) <= 128)
+                datetime.fromisoformat(stamp.decode())
+                if excluded:
+                    continue
+                require(reply)
+            rows.append((seq, speaker, text))
+        require(seen == cutoff and monotonic() < deadline)
     return _Projection(cutoff, members, tuple(rows))
+
+
+def _content(org: OrgState, projection: _Projection, extra: object) -> float:
+    deadline = monotonic() + 3
+    try:
+        # Bound both store lookup and the per-org mutex/file lease.
+        # current_values raises on unreadable records. Only matching uses this snapshot.
+        store = store_for(org.root, deadline=deadline)
+        values = store.current_values(deadline=deadline)
+        snapshot = Snapshot(0, "available", tuple(v.encode() for v in values.values()))
+        refuse(snapshot, projection.rows, extra)
+    except SecretError:
+        raise Unavailable() from None
+    return deadline
 
 
 class SubthreadHistory:
@@ -290,16 +309,7 @@ class SubthreadHistory:
             raise Unavailable() from None
 
     def _check_content(self, extra: object) -> None:
-        deadline = monotonic() + 3
-        try:
-            # Bound both store lookup and the per-org mutex/file lease.
-            # current_values raises on unreadable records. Only matching uses this snapshot.
-            store = store_for(self._org.root, deadline=deadline)
-            values = store.current_values(deadline=deadline)
-            snapshot = Snapshot(0, "available", tuple(v.encode() for v in values.values()))
-            refuse(snapshot, self._snapshot.rows, extra)
-        except SecretError:
-            raise Unavailable() from None
+        deadline = _content(self._org, self._snapshot, extra)
         require(self._current() == self.scope and monotonic() < deadline)
 
     def verify(self, extra: object) -> None:

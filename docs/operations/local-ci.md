@@ -7678,6 +7678,26 @@ env -i HOME="$TMPDIR" TMPDIR="$TMPDIR" PATH="$PWD/.venv/bin:/usr/bin:/bin" .venv
 This exercises the [private read contract](../specs/2026-12-22-subthreads.md)
 including a real ordinary parent queue and decline with synthetic provider I/O.
 
+For the disconnected Start writer, use the same isolated fixture. This
+covers disposable installation, contention, retry, closure and recovery
+of receipts. It checks both indexed neighbors, deletion gaps, concurrent
+writers, independent prefix bounds and required audit exhaustion. Allow
+time for separate database fixtures and two reopens. The [finite model](../specs/formal/subthread-intent/README.md)
+checks schedules separately. Neither establishes installed compatibility
+or live access.
+
+In `test_damaged_interval`, keep the synthetic source separate from the
+trial file. Check the damaged gap before probing the missing key. Exercise
+both insertion orders, independent durable reads and fresh commits in
+intact gaps. With orphaned dependents, close the original owner and expect
+two failed acquisitions at foreign-key validation. Use separate files with
+clean foreign keys to check two successful reopens and initialization
+without repair. Never disable enforcement on a service connection.
+
+```sh
+env -i HOME="$TMPDIR" TMPDIR="$TMPDIR" PATH="$PWD/.venv/bin:/usr/bin:/bin" .venv/bin/python -B -m pytest scripts/test_subthread_intent.py -q --tb=short -p no:cacheprovider
+```
+
 For the private duplex exchange and ordinary prompt controls, use the same
 isolated environment. These commands are focused developer checks only.
 

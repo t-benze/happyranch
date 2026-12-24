@@ -1,4 +1,4 @@
-# Sub-threads · private history, input and stdio
+# Sub-threads · private history, input, stdio and Start
 
 THR-447 S1 covers private reads and supervised duplex exchanges for a
 serial discussion. No daemon entry point calls these modules.
@@ -253,3 +253,104 @@ and committed prefixes are synthetic. The separate Linux check exercises
 native preparation and supervised custody with a simulated external server.
 Model-side isolation, installed hook qualification, durability, settlement
 and product exposure remain unproved.
+
+## Private Start and reconciliation
+
+The disconnected IntentStore is for a disposable database with a known
+original schema and explicit fresh or reopened provenance. Only initialize
+may create its tables. No load, route or ordinary thread action calls it.
+The synthetic owner must retain org lifetime, stable scratch identity,
+policy, content and membership through release. It must advance generation
+even for temporary revocations. These conditions are assumptions about
+the caller. They provide no production admission or downgrade protection.
+The caller supplies a trusted pre-extension catalog and schema cookie
+captured on a known disposable image. Mark it reopened after installation.
+A missing family on reopen is a refusal. A changed cookie prevents reuse
+of the virgin evidence after dropping the family. Neither the cookie nor
+the scratch path alone establishes provenance.
+
+Each deliberate submission gets one opaque key. It combines a random
+256-bit nonce with a SHA-256 checksum over that nonce and the intended
+target, org, Founder and parent. The entire string identifies the intent.
+Only its SHA-256 digest indexes storage across all parents. A different
+checksum changes the key. This public binding confers no access or proof
+of identity. The owner checks current authority and verifies the binding
+before any decision read, including passive lookup. A foreign key always
+gets the same refusal, even if unused. A genuine local miss remains unknown.
+Keep the original Review, question and ordered invitees for an unchanged retry after proven rollback.
+Check content outside SQL. Under the database lock a short-lived connection
+uses BEGIN IMMEDIATE to validate the storage family and recompute the exact
+reviewed prefix. Compare the projection, membership and authority with
+the server-owned review, including the exact invocation IDs and consumption
+stamps for included replies. At review and on every use, including a miss,
+require each participant stamp to be complete UTF-8 TEXT of 1–128 bytes
+accepted by datetime.fromisoformat. Compare original bytes without date
+normalization or a freshness cutoff. The S1 digest still covers the same fields.
+Check current content before returning an existing decision or conflict.
+The winner stores its receipt, identity, question, snapshot,
+ordered roles, first owed opening, frozen budget, reserved summary and
+redacted event in one commit. No turn starts and no parent row changes.
+
+On virgin installation, seed one anchor per lowercase hexadecimal digit.
+Reject the earlier disposable layout. Never rebuild links from receipts.
+Each receipt has a separate link at its digest. The anchor and each link
+name the immediate successor within that digit, or the empty string at
+the end. Seal each with SHA-256 of compact UTF-8 JSON
+`["st-edge-v1",digit,source,successor]`. Use the digit as the anchor
+source. These consistency witnesses convey no authority.
+
+Check all 16 anchors at open and use. Seek strict predecessor, exact
+presence and strict successor independently in the receipt and link
+primary keys, in binary order between the digit and its next ASCII
+character. Require agreement. A miss requires a direct edge from
+predecessor to successor. A hit requires both edges through the key.
+Validate the queried family even on a miss. Splice a new link and replace
+exactly one predecessor matching its previous successor and seal in the
+same immediate transaction as the decision. Each seek returns at most
+one row. Index work grows logarithmically and storage grows linearly.
+There is no per-digit decision quota. Losing a contiguous interval leaves
+its incoming edge and blocks insertion in that gap. This local check
+cannot repair lost bytes, detect coordinated replacement of independent
+evidence, or protect against whole-image rollback or old writers.
+
+With an existing owner, losing a receipt and its link leaves the incoming
+edge pointing at the missing key. Insertion on either side and reads of the
+affected endpoints fail before family validation. Other intact gaps remain
+usable. An isolated missing event or budget blocks the affected family.
+A bad outgoing seal blocks only operations consuming that edge.
+
+Orphaned children or events also fail the shared database constructor's
+file-wide foreign-key check. No private operation runs after that failure.
+On a separate file with intact foreign keys, local damage can survive
+successful reopening and explicit initialization. Neither step repairs
+the missing facts or resolves a pending submission.
+
+A fresh review reads through latest. Requestless absence and closure need
+the opener through position one. A submitted Start always proves its own
+cutoff, even on a hit. A stored winner independently requires its complete
+prefix and content clearance before disclosure or conflict. Later text or
+positions exceeding a new review's bounds do not invalidate a shorter
+prefix. All paths still check current membership, origin and the parent
+audit stream, including later candidates. More than 16,384 candidates,
+65,536 bytes in one relevant payload or 4 MiB in aggregate withholds even
+an opener-only answer. No fence is created by refusal. Recover with fresh
+authority and the same key if proof returns. Permanent audit exhaustion
+can leave a key unresolved despite restored access and transport.
+Resolving that limitation remains a prerequisite for exposure.
+
+The isolated writer uses a one-second database budget including acquisition
+and a busy timeout of at most 250 ms. The private connection is discarded
+after each operation. The caller supplies the discussion deadline and
+attempt budget (1–128). These are fixture limits. The question is bounded
+to 96 KiB of UTF-8. Existing input and prompt limits still apply separately.
+A failed commit followed by proven rollback leaves no decision. Uncertain
+commit, failed cleanup or failed release after writing requires reconciliation.
+
+A passive miss remains unknown. Explicit reconciliation returns the current
+authorized decision or closes an absent key permanently without a draft.
+A late submission cannot revive a closed key. After losing a form, obtain
+a fresh review before deliberately starting again. A lost acknowledgment
+requires reconciliation. Never automatically resend. Current permission
+to inspect a decision cannot renew an old submission. Missing or damaged
+evidence blocks use. Detection of complete history loss requires independent
+provenance outside the affected store. See the [finite model](formal/subthread-intent/README.md).
