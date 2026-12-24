@@ -79,6 +79,7 @@ def child(args: list[str]) -> None:
         assert time.monotonic() < deadline
         time.sleep(.01)
     mode = control.read_text()
+    assert mode in ("ok", "early", "lost", "hook", "nonzero", "reconstructed")
     if mode == "lost":
         assert sys.stdin.buffer.read(1) == b""
         send_event(trace=received)
@@ -150,14 +151,24 @@ def main() -> None:
     thread, = re.findall(rb'(?:participating in|Continuing) thread (THR-\d+):', raw)
     session = LEDGER / "session"
     resume = args[:2] == ["exec", "resume"]
-    if session.exists():
-        sid = session.read_text()
-    else:
-        sid = str(UUID(bytes=hashlib.sha256(token).digest()[:16], version=4))
+    # The original run remembers its first session. A new exec is never
+    # allowed to inherit that ID, even on the same logical invocation.
+    sid = args[2] if resume else str(UUID(bytes=hashlib.sha256(
+        token + str(os.getpid()).encode()).digest()[:16], version=4))
+    if not session.exists():
         with session.open("x") as stream:
             stream.write(sid)
+    # Digest the entire history block, normalizing only timestamps.
+    history = raw.split(b"\n---\n", 1)[-1].split(b"\n\nYou have been invoked because:", 1)[0]
+    history = re.sub(r"(?m)^(\[Message \d+ — founder) · [0-9T.+:-]+\]$", r"\1]", history.decode())
     payload = dict(pid=os.getpid(), token=token.decode(), parent=thread.decode(),
-                   sid=sid, resume=resume, matches=resume and args[2] == sid,
+                   sid=sid, resume=resume, matches=resume and args[2] == session.read_text(),
+                   full=b"Full message history follows." in raw,
+                   delta=b"New activity since your last turn follows." in raw,
+                   nudge=b"Your invocation_token (still valid): " + token in raw,
+                   history=hashlib.sha256(history.encode()).hexdigest(),
+                   ranges=re.findall(r"You are asked to respond to messages (\d+) through (\d+)",
+                                     raw.decode()),
                    tail=args[3:] if resume else args[1:], exec=args[:1] == ["exec"],
                    digest=hashlib.sha256(Path(sys.argv[0]).read_bytes()).hexdigest(),
                    path=sys.argv[0], cwd=str(Path.cwd()), slug=os.getenv("HAPPYRANCH_ORG_SLUG"),
@@ -171,7 +182,22 @@ def main() -> None:
         if time.monotonic() >= deadline:
             raise TimeoutError
         time.sleep(.02)
+    mode = (LEDGER / f"consumed-{os.getpid()}").read_text()
+    if mode in ("evict", "wrong"):
+        assert resume
+        attempted = args[2] if mode == "evict" else "00000000-0000-4000-8000-000000000000"
+        print(f"Error: thread/resume: thread/resume failed: no rollout found for thread id {attempted} "
+              "(code -32600)", file=sys.stderr)
+        raise SystemExit(1)
+    if mode in ("fail", "bare", "limit"):
+        print({"fail": "synthetic failure", "bare": "429", "limit": "rate limit"}[mode], file=sys.stderr)
+        raise SystemExit(1)
+    assert mode in ("", "decline", "miss")
     print(json.dumps({"type": "thread.started", "thread_id": sid}), flush=True)
+
+    if mode:
+        print(json.dumps(dict(type="turn.completed", usage=dict(
+            input_tokens=13 if mode == "miss" else 17, output_tokens=2, cached_input_tokens=3))), flush=True)
 
 
 if __name__ == "__main__":

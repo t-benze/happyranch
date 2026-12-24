@@ -5,9 +5,13 @@ import asyncio
 import hashlib
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 import time
+from collections import Counter
+from collections.abc import Awaitable, Callable
+from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -177,13 +181,15 @@ def trace(pid: int, rows: list, discussion: str, phase: str, prefix: list) -> li
 
 
 async def directed(daemon: DaemonState, fd: int, digest: str, old: SubthreadHistory, expected: list,
-                   pids: list[int], generations: set[str], children: list[dict]) -> None:
+                   pids: list[int], generations: set[str],
+                   children: list[dict]) -> Callable[[set[str]], Awaitable[bool]]:
     org, host = daemon.orgs["alpha"], daemon.host_supervisor
     sessions = {row[0] for row in org.db.execute("SELECT session_id FROM thread_invocations")}
     sessions.add((LEDGER / "session").read_text())
     sessions.update(sid for _, _, sid in org.sessions.iter_active())
     window = Window(org, sessions)
     before = snapshot(org)
+    retained: list[tuple[Admission, list]] = []
     rotated = False
     later = expected + [(19, "founder", LATE)]
 
@@ -323,7 +329,7 @@ async def directed(daemon: DaemonState, fd: int, digest: str, old: SubthreadHist
                 await asyncio.to_thread(revoke)
             pending = control.with_suffix(".pending")
             pending.write_text("hook" if mode == "reject" else
-                               mode if mode in ("hook", "lost", "early", "nonzero") else "ok")
+                               mode if mode in ("hook", "lost", "early", "nonzero", "reconstructed") else "ok")
             pending.rename(control)
             final = await receive(fd, runner)
         finally:
@@ -336,6 +342,13 @@ async def directed(daemon: DaemonState, fd: int, digest: str, old: SubthreadHist
         if count == 6:
             corrupt = trace(pid, rows[1:], discussion, grant.phase, prefix)
             assert all(a != b for a, b in zip(final["trace"][4:], corrupt[4:]))
+        if mode == "reconstructed":
+            for wrong in ([], [dict(prefix[0], text="fresh|oldest")],
+                          [dict(prefix[0], text="parent-final-20")]):
+                with pytest.raises(AssertionError):
+                    check_frames(trace(pid, rows, discussion, grant.phase, wrong))
+            with pytest.raises(AssertionError):
+                check_frames(trace(pid, later, discussion, grant.phase, prefix))
         if mode == "first-reply":
             # Change just one witness at a time. Compare to the same independent oracle.
             for damaged in (trace(pid, later, discussion, grant.phase, prefix),
@@ -388,6 +401,7 @@ async def directed(daemon: DaemonState, fd: int, digest: str, old: SubthreadHist
         reply = replace(opening, attempt=name + "-reply", phase="follow_up", speaker=answer.target,
                         remaining=opening.remaining - 1, replies=(first,), nominating_reply_id=first.id)
         if name == "first":
+            retained.append((reply, prefix.copy()))
             fresh = SubthreadHistory(org, lambda: rights(history.scope.parent))
             assert fresh.cutoff == 19 and read_all(fresh) == later and snapshot(org) == before
             await series("fresh", fresh, later)
@@ -432,6 +446,34 @@ async def directed(daemon: DaemonState, fd: int, digest: str, old: SubthreadHist
     with pytest.raises(AssertionError):
         check_starts([*observed, max(observed) + 1])
     store_for(org.root).mutate("replace", "TEST_ONLY", "private-canary", str(uuid4()))
+
+    async def reconstruct(identities: set[str]) -> bool:
+        nonlocal before
+        (reply, prefix), = retained
+        before = snapshot(org)
+        assert read_all(Pager(old)) == expected and old.cutoff == 18
+        with window.lock:
+            window.ids.update(identities)
+        evicted = json.loads(org.db.execute(
+            "SELECT payload FROM audit_log WHERE action='agent_session_evicted_fallback' ORDER BY id"
+        ).fetchone()[0])["stale_session_id"]
+        assert evicted in identities
+        # Real prior attempt, child root, parent provider, evicted provider and
+        # runtime identities all belong to this serial window's exclusion set.
+        for used in (reply.attempt, f"root-{pids[2]}", (LEDGER / "session").read_text(),
+                     evicted, org.db.execute("SELECT session_id FROM thread_invocations ORDER BY id DESC").fetchone()[0]):
+            assert used in window.ids
+            await submit("reserved", old, expected, replace(reply, attempt=used), prefix, refuse=True)
+        await submit("gap", old, expected, replace(reply, attempt="gap", replies=()), [], refuse=True)
+        store_for(org.root).mutate("replace", "TEST_ONLY", "rotated-fixture", str(uuid4()))
+        try:
+            result = await submit("reconstructed", old, expected, replace(reply, attempt="reconstructed"), prefix)
+        finally:
+            store_for(org.root).mutate("replace", "TEST_ONLY", "private-canary", str(uuid4()))
+        assert before == snapshot(org)
+        return result == Answer("oldest|" + expected[-1][2], None, None)
+
+    return reconstruct
 
 
 def settled(daemon: DaemonState, tokens: list[str], children: list[dict]) -> int:
@@ -597,7 +639,7 @@ async def ordinary(daemon: DaemonState, client: httpx.AsyncClient, fd: int, dige
         fresh_count = verify_private_reads(org, parent, expected, old, before[2][0])
         assert before == (snapshot(org), entries(), db.get_thread_session(parent, LEAD))
         drained(19)
-        await directed(daemon, fd, digest, old, expected, pids, generations, children)
+        reconstruct = await directed(daemon, fd, digest, old, expected, pids, generations, children)
         drained(19)
         assert snapshot(org) == before[0] and db.get_thread_session(parent, LEAD) == before[2]
         await post(client, f"/{parent}/send", body_markdown="parent-final-20")
@@ -615,8 +657,357 @@ async def ordinary(daemon: DaemonState, client: httpx.AsyncClient, fd: int, dige
             count = settled(daemon, tokens, children)
             assert entries() == (pids, 0) and len(set(pids)) == len(pids) == count
     drained(20)
-    return dict(turns=turns, generations=len(generations), entries=len(pids), versions=entries()[1],
-                frozen=len(frozen), fresh=fresh_count, settled=count, children=children)
+    assert count == len(generations) == len(pids) == 19 and len(children) == 16
+    facts = dict(turns=turns, generations=len(generations), entries=len(pids), versions=entries()[1],
+                 frozen=len(frozen), fresh=fresh_count, settled=count, children=children.copy())
+    baseline = Counter(daemon.host_session_store.snapshot()["by_terminal_reason"])
+    identities = {r[0] for r in db.execute("SELECT session_id FROM thread_invocations")}
+    identities.add((LEDGER / "session").read_text())
+    facts["reentry"] = await reentry(daemon, client, fd, digest, pids, generations, tokens, identities)
+    prior = snapshot(org)
+    try:
+        facts["old_answer"] = await reconstruct(identities)
+    finally:
+        await daemon._drain_thread_releases()
+        assert prior == snapshot(org) and entries() == (pids, 0)
+        assert not host.active_count() and not host._backend._launched
+        org._assert_runners_idle()
+        assert not any(Path("/tmp/daemon/host-cleanup").iterdir())
+    receipts = daemon.host_session_store.snapshot()
+    assert len(set(pids)) == len(pids) == len(generations) == 47 and len(tokens) == 21
+    assert receipts["by_terminal_reason"] == baseline + Counter(success=17, failure=6, rate_limited=5)
+    assert receipts["by_invocation_kind"] == {"thread": 30, "other": 17}
+    assert receipts["published_total"] == receipts["quiescent_count"] == 47
+    assert receipts["by_cleanup_status"] == {"clean": 47}
+    assert host._admission.admitted_total() == host._admission.released_total() == 47
+    facts.update(reconstructed=children[-1], total_entries=len(pids), total_generations=len(generations),
+                 total_quiescent=receipts["quiescent_count"], releases=host._admission.released_total())
+    return facts
+
+
+# Signals per physical start of the second wake. The first wake always
+# declines successfully, leaving its own real, resumable provider session.
+REENTRY = {
+    "recover": ("evict", "decline"),
+    "fallback-failure": ("evict", "fail"),
+    "fallback-miss": ("evict", "miss"),
+    "wrong-id": ("wrong",),
+    "bare-number": ("bare",),
+    "corrected": ("miss", "decline"),
+    "double-miss": ("miss", "miss"),
+    "readmitted": ("limit", "decline"),
+    "spent": ("limit", "limit", "limit", "limit"),
+}
+BACKOFF = (5, 15, 45)
+
+
+def eviction_line(target: str) -> str:
+    return f"Error: thread/resume: thread/resume failed: no rollout found for thread id {target} (code -32600)"
+
+
+def committed(org: Any, parent: str, pair: tuple, evicted: str | None) -> None:
+    # A read through the writer could see an uncommitted invalidation.
+    uri = (org.root / "happyranch.db").as_uri() + "?mode=ro"
+    with closing(sqlite3.connect(uri, uri=True)) as reader:
+        reader.execute("BEGIN").close()
+        assert reader.execute(
+            "SELECT agent_session_id, last_resumed_seq FROM thread_participants "
+            "WHERE thread_id=? AND agent_name=?", (parent, LEAD)).fetchall() == [pair]
+        events = reader.execute(
+            "SELECT task_id, agent, payload FROM audit_log WHERE task_id=? AND "
+            "action='agent_session_evicted_fallback'", (parent,)).fetchall()
+        if evicted is None:
+            assert not events
+        else:
+            (scope, agent, raw), = events
+            audit = json.loads(raw)
+            assert (scope, agent, audit["executor"], audit["stale_session_id"]) == (parent, LEAD, "codex", evicted)
+            assert audit["error"] == "Command exited with code 1: " + eviction_line(evicted)
+
+
+def closed_attempt(host: Any, context: Any, group: Path, signal: str, sid: str) -> int:
+    handle, receipt = context.running(), context.receipt()
+    process = handle.process
+    assert context not in host._admission.ownerships_snapshot() and not context.cleanup_error()
+    assert not group.exists() and handle.token not in host._backend._launched
+    unit = command(["systemctl", "--user", "list-units", "--all", "--plain", "--no-legend", handle.token], 3)
+    assert unit.returncode == 0 and not unit.stdout.strip()
+    assert all(pipe.closed for pipe in (process.stdin, process.stdout, process.stderr))
+    assert receipt.cleanup_observation.unit == handle.token and receipt.quiescent and not receipt.survivors
+    assert receipt.cleanup_status.value == "clean" and receipt.invocation_kind == "thread"
+    success = signal in ("miss", "decline")
+    reason = "success" if success else "rate_limited" if signal == "limit" else "failure"
+    assert receipt.terminal_reason == context.terminal_reason() == reason
+    result = context.launch_result().payload
+    assert result.provider_launched and result.session_id == context._cleanup_record.owner.session_id
+    assert result.returncode == process.returncode == (0 if success else 1)
+    assert result.success == success and result.rate_limited == (signal == "limit")
+    receiver = ""
+    if success:
+        assert result.agent_session_id == sid
+        usage = result.token_usage
+        assert (usage.input_tokens, usage.cache_read_tokens) == (10 if signal == "miss" else 14, 3)
+    else:
+        assert result.token_usage is None and result.agent_session_id is None
+        if signal in ("evict", "wrong"):
+            target = sid if signal == "evict" else "00000000-0000-4000-8000-000000000000"
+            assert (target == sid) == (signal == "evict")
+            receiver = eviction_line(target)
+        else:
+            receiver = {"bare": "429", "limit": "rate limit", "fail": "synthetic failure"}[signal]
+        assert result.human_error_inspected and result.human_error == receiver
+        assert result.error == "Command exited with code 1: " + receiver
+        receiver += "\n"
+
+    # systemd-run can announce the scope before exec. Both fields were
+    # verified against the live unit. Accept no other bytes on this pipe.
+    generation = context._cleanup_record.target.invocation_id
+    launcher = f"Running as unit: {handle.token}; invocation ID: {generation}\n"
+    require(result.stderr_tail in (receiver, launcher + receiver), "unexpected_stderr")
+    announced = result.stderr_tail == launcher + receiver
+    if signal in ("evict", "wrong"):
+        if announced and any(code in launcher for code in ("401", "402", "403", "429")):
+            require(False, "launcher_veto")
+        assert thread_runner._is_codex_session_evicted(result, sid) == (signal == "evict")
+    return int(announced)
+
+
+async def reentry(daemon: DaemonState, client: httpx.AsyncClient, fd: int, digest: str,
+                  pids: list[int], generations: set[str], tokens: list[str], identities: set[str]) -> list:
+    org, host = daemon.orgs["alpha"], daemon.host_supervisor
+    db, queue, admission = org.db, org.thread_queue, host._admission
+    threads = db._team_move_coordinator.threads
+    facts: list[dict] = []
+    attempts: set[str] = set()
+
+    def idle() -> None:
+        with db._lock:
+            assert not threads.live and not threads.controls
+            assert [r[0] for r in db.execute("SELECT invocation_token FROM thread_invocations ORDER BY id")] == tokens
+            assert not db.execute("SELECT 1 FROM thread_invocation_dispatches").fetchall()
+            assert not db.execute("SELECT 1 FROM thread_reply_delivery_state WHERE "
+                                  "queued_invocation_token IS NOT NULL OR running_invocation_token IS NOT NULL").fetchall()
+        assert not queue.size and not queue._published_once_tokens
+        org._assert_runners_idle()
+        assert entries() == (pids, 0) and len(set(pids)) == len(pids) == len(generations)
+        assert not host.active_count() and not host.team_move_census("alpha", (LEAD,))
+        assert not host._backend._launched and not any(Path("/tmp/daemon/host-cleanup").iterdir())
+        assert admission.admitted_total() == admission.released_total() == len(pids)
+        receipts = daemon.host_session_store.snapshot()
+        assert receipts["published_total"] == receipts["quiescent_count"] == len(pids)
+        assert receipts["by_cleanup_status"] == {"clean": len(pids)}
+
+    async def wake(case: str, parent: str, seq: int, plan: tuple[str, ...], saved: str | None) -> str:
+        assert queue.size == 1 and _resolve_binary("codex") == str(BINARY)
+        job = await asyncio.wait_for(queue.get(), 2)
+        token = job.invocation_token
+        assert token not in tokens and job.org_slug == "alpha"
+        tokens.append(token)
+        assert db.get_reply_delivery_state(parent, LEAD).queued_invocation_token == token
+        owner = None
+        observed = []
+        expected = []
+        runtime = None
+        runner = asyncio.create_task(thread_runner.run_invocation(
+            org_state=org, invocation_token=token, settings=daemon.settings, host_supervisor=host))
+        try:
+            for index, signal in enumerate(plan):
+                phase = "initial" if not index or plan[0] == "limit" else (
+                    "fallback" if plan[0] == "evict" else "nudge")
+                ordinal = index if phase == "initial" else 0
+                resume = seq == 2 and phase == "initial"
+                if ordinal:
+                    # Observe release and durable budget spend during the real
+                    # sleep. Wait out the schedule separately from FIFO I/O.
+                    async with asyncio.timeout(15):
+                        while owner.state.ordinal != ordinal:
+                            assert not runner.done()
+                            await asyncio.sleep(.02)
+                    with db._lock:
+                        waiting = threads.store.read_uncommitted(owner.inv)
+                        assert waiting.ordinal == ordinal and waiting.schedule == BACKOFF
+                        assert waiting.attempts[-1].quiescent and not owner.attempt_open
+                    assert not host.active_count() and admission.released_total() == len(pids)
+                    assert not admission.ownerships_snapshot() and entries() == (pids, 0)
+                    await asyncio.sleep(BACKOFF[ordinal - 1] - 1)
+                    assert entries() == (pids, 0) and not host.active_count()
+                event = await receive(fd, runner)
+                pid, sid = event["pid"], event["sid"]
+                handle, group, generation = live_scope(host, pid)
+                context, = admission.ownerships_snapshot()
+                assert generation not in generations and pid not in pids
+                assert admission.released_total() == len(pids) and admission.admitted_total() == len(pids) + 1
+                pids.append(pid)
+                generations.add(generation)
+                assert entries() == (pids, 0) and context.running() is handle and handle.request_id == parent
+                assert context._move_identity == ("alpha", LEAD, parent) and context.terminal_reason() is None
+                assert event["token"] == token and event["parent"] == parent and event["slug"] == "alpha"
+                assert event["path"] == str(BINARY) and event["digest"] == digest and event["custody"]
+                assert event["cwd"] == str(org.root / "workspaces" / LEAD) and event["exec"]
+                assert event["resume"] == resume and not event["matches"]
+                if resume:
+                    assert sid == saved
+                else:
+                    assert sid and sid not in identities
+                    identities.add(sid)
+                sandbox = ["-c", 'sandbox_mode="workspace-write"'] if resume else ["--sandbox", "workspace-write"]
+                assert event["tail"] == ["-m", "gpt-5", "-c", 'model_reasoning_effort="medium"', *sandbox,
+                                         "-c", "sandbox_workspace_write.network_access=true",
+                                         "--skip-git-repo-check", "--json", "-"]
+                assert 0 < event["size"] <= 524288 and event["delta"] == resume and event["full"] != resume
+                assert event["nudge"] == (phase == "nudge") and event["ranges"] == [[str(seq), str(seq)]]
+                rows = [2] if resume else list(range(1, seq + 1))
+                history = "\n".join(f"[Message {n} — founder]\nreentry-{case}-{n}\n---" for n in rows)
+                assert event["history"] == hashlib.sha256(history.encode()).hexdigest()
+                committed(org, parent, (None if phase == "fallback" else saved, seq - 1),
+                          saved if phase == "fallback" else None)
+                inv = db.get_pending_invocation(token)
+                assert inv.started_at and inv.session_id == event["runtime"] and inv.agent_name == LEAD
+                assert (inv.thread_id, inv.triggering_seq, inv.executor, inv.model) == (parent, seq, "codex", "gpt-5")
+                delivery = db.get_reply_delivery_state(parent, LEAD)
+                assert delivery.running_invocation_token == token and delivery.queued_invocation_token is None
+                assert (delivery.running_from_seq, delivery.running_through_seq, delivery.acknowledged_through_seq
+                        ) == (seq, seq, seq - 1)
+                assert queue._published_once_tokens == {token} and not queue.size
+                with db._lock:
+                    if owner is None:
+                        owner = threads.live[inv.id]
+                        runtime = inv.session_id
+                        assert runtime not in identities
+                        identities.add(runtime)
+                    assert runtime == inv.session_id and threads.live == {inv.id: owner}
+                    assert owner.owner_live and owner.claimed and owner.attempt_open
+                    assert owner.secret_snapshot[:2] == ("alpha", org.root / "workspaces" / LEAD)
+                    assert owner.last_spec.env.secret_values == ("private-canary",)
+                    assert owner.last_spec.env["HAPPYRANCH_RUNTIME_SESSION_ID"] == runtime
+                    control = owner.abort_control
+                    assert threads.controls == {inv.id: control} and not control.token.cancelled
+                    assert control.worker_running and control.launched and control.token._control._ctx is context
+                    state = threads.store.read_uncommitted(inv)
+                    assert state == owner.state and state.retry_initialized and state.schedule == BACKOFF
+                    assert (state.phase, state.ordinal, state.boundary) == (phase, ordinal, "host")
+                    assert len(state.attempts) == index + 1 and all(a.quiescent for a in state.attempts[:-1])
+                    attempt = state.attempts[-1]
+                    assert attempt.possible_launch and attempt.launched and not attempt.settled
+                    assert attempt.attempt_id not in attempts
+                    attempts.add(attempt.attempt_id)
+                    expected.append((attempt.attempt_id, phase, ordinal))
+                    record = context._cleanup_record
+                    assert record.phase == "bound" and record.target.invocation_id == generation
+                    assert record.target.unit == handle.token and record.owner.invocation_id == inv.id
+                    assert record.owner.thread_id == parent and record.owner.agent_id == LEAD
+                    assert (record.owner.session_id, record.owner.preparation_id, record.owner.attempt_id
+                            ) == (runtime, state.preparation_id, attempt.attempt_id)
+                observed.append((context, group, signal, sid))
+                if signal == "decline":
+                    response = await post(client, f"/{parent}/decline", thread_id=parent, speaker=LEAD,
+                                          invocation_token=token, in_response_to_seq=seq)
+                    assert response["status"] == db.get_invocation_any_status(token).status == "declined"
+                else:
+                    assert db.get_pending_invocation(token) is not None
+                assert handle.process.poll() is None
+                pending = LEDGER / f"consumed-{pid}.pending"
+                pending.write_text(signal)
+                pending.rename(LEDGER / f"consumed-{pid}")
+        finally:
+            try:
+                await asyncio.wait_for(runner, 45)
+            except BaseException:
+                queue.release_once(job)
+                raise
+            else:
+                queue.acknowledge_once(job)
+            finally:
+                try:
+                    announcements = sum(closed_attempt(host, *item) for item in observed)
+                finally:
+                    idle()
+
+        expected_lines = 0 if plan[0] in ("evict", "wrong") else len(plan)
+        require(announcements == expected_lines, "unexpected_launcher_count")
+        assert runner.done() and not owner.owner_live and not owner.attempt_open
+        assert owner._original_returned and owner._invocation_workers
+        assert all(w.returned.is_set() and w.key == control.key for w in owner._invocation_workers)
+        assert not control.worker_running and not control.failure and not control.token.cancelled
+        assert control.dispatch_future is None and not control.children
+        with db._lock:
+            final = threads.store.read_uncommitted(inv)
+            assert final.producer_settled and not final.deferred and not final.unknown
+            assert final.retry_initialized and final.schedule == BACKOFF and final.ordinal == ordinal
+            assert [(a.attempt_id, a.phase, a.ordinal) for a in final.attempts] == expected
+            assert all(a.possible_launch and a.launched and a.settled and a.quiescent and a.boundary == "host"
+                       and (a.executor, a.model) == ("codex", "gpt-5") for a in final.attempts)
+        success = plan[-1] == "decline"
+        end = db.get_invocation_any_status(token)
+        assert end.status == ("declined" if success else "failed") and end.consumed_at and end.session_id == runtime
+        if not success:
+            reason = "no_callback_after_reprompt: rc=0" if case == "double-miss" else (
+                "no_callback: rc=0" if case == "fallback-miss" else "no_callback: rc=1")
+            assert end.decline_reason.startswith(reason)
+        ack = seq if success else 1
+        stored = sid if success else None if plan[0] in ("evict", "miss") else saved
+        committed(org, parent, (stored, ack), saved if plan[0] == "evict" else None)
+        delivery = db.get_reply_delivery_state(parent, LEAD)
+        assert delivery.acknowledged_through_seq == ack and delivery.required_through_seq == seq
+        assert db.get_thread_max_message_seq(parent) == db.get_thread(parent).turns_used == seq
+        events = list(db.execute("SELECT action, payload FROM audit_log WHERE task_id=? AND agent=? "
+                                 "AND action IN ('thread_reply_wake_claimed','thread_reply_wake_settled') ORDER BY id",
+                                 (parent, LEAD)))
+        assert [r[0] for r in events] == ["thread_reply_wake_claimed", "thread_reply_wake_settled"] * seq
+        claim, settlement = [json.loads(r[1]) for r in events[-2:]]
+        assert (claim["token_prefix"], claim["from_seq"], claim["through_seq"]) == (token[:8], seq, seq)
+        assert (settlement["outcome"], settlement["covered_from_seq"], settlement["covered_through_seq"],
+                settlement["acknowledged_through_seq"], settlement["retry_required"]) == (
+                    "decline" if success else "failed", seq, seq, ack, not success)
+        terminal = list(db.execute(
+            "SELECT action FROM audit_log WHERE task_id=? AND agent=? "
+            "AND action IN ('thread_decline_consumed','thread_invocation_failed') ORDER BY id", (parent, LEAD)))
+        assert [r[0] for r in terminal] == ["thread_decline_consumed"] * ack + (
+            [] if success else ["thread_invocation_failed"])
+        # Per-attempt parser evidence above is distinct from the unique
+        # (scope, agent, runtime session) row. A nudge keeps the first write.
+        usage = list(map(tuple, db.execute(
+            "SELECT input_tokens, output_tokens, cache_read_tokens, scope_id, agent, executor, "
+            "scope_type, thread_id, invocation_purpose FROM session_token_usage WHERE session_id=?", (runtime,))))
+        expected_input = 10 if "miss" in plan else 14 if success else None
+        outputs = [c.launch_result().payload.token_usage.output_tokens
+                   for c, _, m, _ in observed if m in ("decline", "miss")]
+        assert usage == ([(expected_input, outputs[0], 3, parent, LEAD, "codex", "thread", parent, "reply")]
+                         if expected_input else [])
+        facts.append(dict(case=case, seq=seq, status=end.status, ack=ack, usage_rows=len(usage), outputs=outputs,
+                          launcher_lines=announcements,
+                          starts=[dict(phase=a.phase, ordinal=a.ordinal, reason=c.terminal_reason().value,
+                                       exit=c.running().process.returncode, callback=m == "decline")
+                                  for a, (c, _, m, _) in zip(final.attempts, observed, strict=True)]))
+        return sid
+
+    log_level = "SYSTEMD_LOG_LEVEL"
+    try:
+        require(log_level not in os.environ, "ambient_log_level")
+        for case, plan in REENTRY.items():
+            parent = await compose(client, f"reentry-{case}-1")
+            first = await wake(case, parent, 1, ("decline",), None)
+            await post(client, f"/{parent}/send", body_markdown=f"reentry-{case}-2")
+            if case in ("recover", "fallback-failure", "fallback-miss", "wrong-id"):
+                # The seed has drained. Keep random unit digits out of these
+                # clean classifier inputs without touching captured stderr.
+                require(log_level not in os.environ, "ambient_log_level")
+                try:
+                    os.environ[log_level] = "notice"
+                    await wake(case, parent, 2, plan, first)
+                finally:
+                    removed = os.environ.pop(log_level, None)
+                    require(removed == "notice" and log_level not in os.environ, "log_level_restore")
+            else:
+                await wake(case, parent, 2, plan, first)
+    finally:
+        await daemon._drain_thread_releases()
+        idle()
+    assert len(facts) == 18 and len(attempts) == 27 and len(pids) == 46
+    assert sum(f["status"] == "declined" for f in facts) == 12
+    assert len(db.execute("SELECT id FROM audit_log WHERE action='agent_session_evicted_fallback'").fetchall()) == 3
+    assert not db.execute("SELECT 1 FROM audit_log WHERE action='executor_rate_limit_backoff'").fetchall()
+    return facts
 
 
 async def schedule(digest: str) -> dict:
