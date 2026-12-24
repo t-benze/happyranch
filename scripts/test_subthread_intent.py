@@ -75,7 +75,7 @@ async def test_decision(venue: Any, excluded: int) -> None:
     owner = Owner(org, parent)
     store = owner.install()
     review = store.review()
-    key = new_key()
+    key = new_key(owner.scope)
     assert store.lookup(owner.scope, key) == Receipt("unknown")
     # Abort after writing the receipt but before completing the child.
     with patch("runtime.infrastructure.subthread_intent._seal", side_effect=ValueError), pytest.raises(Unavailable):
@@ -92,7 +92,7 @@ async def test_decision(venue: Any, excluded: int) -> None:
         (parent, 18, 1, owner.live.deadline, "policy")]
     await post(client, f"/{parent}/rename", subject="renamed")
     assert store.start(review, key, QUESTION, PAIR) == store.lookup(owner.scope, key) == result
-    another = new_key()
+    another = new_key(owner.scope)
     fresh = store.start(store.review(), another, QUESTION, PAIR)
     check(org, another, fresh, expected + [(19, "founder", LATE)])
     assert fresh.child != result.child
@@ -103,7 +103,7 @@ async def test_decision(venue: Any, excluded: int) -> None:
     await post(client, f"/{parent}/send", body_markdown=mixed,
                attachments=[dict(attachment_id=uploaded.json()["attachment_id"])])
     with patch.object(org.db, "_attachments_for_messages", side_effect=AssertionError("hydration")):
-        third = new_key()
+        third = new_key(owner.scope)
         check(org, third, store.start(store.review(), third, QUESTION, PAIR),
               expected + [(19, "founder", LATE), (20, "founder", mixed)])
     with pytest.raises(Conflict):
@@ -114,7 +114,7 @@ async def test_authority(venue: Any) -> None:
     org, client = venue
     owner = Owner(org, await compose(client))
     store = owner.install()
-    review, key = store.review(), new_key()
+    review, key = store.review(), new_key(owner.scope)
     good = owner.live
     for text, who in [("  ", PAIR), ("private-canary", PAIR), (QUESTION, ()), (QUESTION, ("worker",)),
                       (QUESTION, ("other", "other")), (QUESTION, ("missing",))]:
@@ -140,7 +140,7 @@ async def test_authority(venue: Any) -> None:
     owner.live = replace(good, rights=replace(good.rights, common=("other",)))
     narrowed = store.review()
     with pytest.raises(Unavailable):
-        store.start(narrowed, new_key(), QUESTION, PAIR)
+        store.start(narrowed, new_key(owner.scope), QUESTION, PAIR)
     for bad in [replace(good, scope=replace(owner.scope, **{k: "wrong"}))
                 for k in ("org", "parent", "target", "viewer")] + [
         replace(good, expires=0), replace(good, policy="new"), replace(good, allowed=False),
@@ -159,7 +159,7 @@ async def test_authority(venue: Any) -> None:
     assert store.reconcile(owner.scope, key) == result
     assert query(org, "SELECT kind FROM st_event") == [("started",)]
     # With a valid scope even an existence conflict waits for content clearance.
-    restored, other_key = store.review(), new_key()
+    restored, other_key = store.review(), new_key(owner.scope)
     store.start(restored, other_key, QUESTION, PAIR)
     with pytest.raises(Conflict):
         store.start(restored, other_key, "new question", PAIR)
@@ -180,7 +180,7 @@ async def test_writers(venue: Any, first: str, second: str) -> None:
     parent = await compose(client)
     owner = Owner(org, parent)
     store = owner.install()
-    key, review = new_key(), store.review()
+    key, review = new_key(owner.scope), store.review()
     before = state(org)
     assert store.lookup(owner.scope, key) == Receipt("unknown")
     assert query(org, "SELECT * FROM st_receipt") == []
@@ -249,10 +249,10 @@ async def test_writers(venue: Any, first: str, second: str) -> None:
         assert query(org, "SELECT kind FROM st_event") == [(winner.status,)]
         assert state(org) == before
     for _ in range(2):
-        deliberate = new_key()
+        deliberate = new_key(owner.scope)
         result = store.start(review, deliberate, QUESTION, PAIR)
         check(org, deliberate, result, [(1, "founder", "first")])
-    dropped = new_key()
+    dropped = new_key(owner.scope)
     assert store.lookup(owner.scope, dropped) == Receipt("unknown")
     assert store.reconcile(owner.scope, dropped) == Receipt("closed")
     assert store.start(review, dropped, QUESTION, PAIR) == Receipt("closed")
@@ -293,21 +293,22 @@ async def test_layout_and_history(venue: Any) -> None:
     before = original(org)
     owner = Owner(org, parent)
     with pytest.raises(Unavailable):
-        owner.open().lookup(owner.scope, new_key())
+        owner.open().lookup(owner.scope, new_key(owner.scope))
     assert original(org) == before and not query(org, "SELECT name FROM sqlite_schema WHERE name GLOB 'st_*'")
     with pytest.raises(Unavailable):
         IntentStore(org, replace(owner.scratch, fresh=False), owner.gate, lambda: owner.live).initialize()
     assert original(org) == before
     store = owner.install()
     store.initialize()
-    review, key = store.review(), new_key()
+    review, key = store.review(), new_key(owner.scope)
     result = store.start(review, key, QUESTION, PAIR)
     check(org, key, result, expected)
     assert original(org) == before
     guest = replace(owner.live, scope=replace(owner.scope, parent=archived), rights=rights(archived))
     with pytest.raises(Unavailable):
         IntentStore(org, owner.scratch, owner.gate, lambda: guest).review()
-    for damage in ("DELETE FROM st_event", "DELETE FROM st_receipt", "DELETE FROM st_text WHERE seq=1",
+    for damage in ("UPDATE st_occupancy SET digest=printf('%064d', 0)",
+                   "DELETE FROM st_event", "DELETE FROM st_receipt", "DELETE FROM st_text WHERE seq=1",
                    "UPDATE st_budget SET openings=1", "UPDATE st_child SET question='changed'",
                    "UPDATE st_role SET agent='unknown' WHERE ordinal=1",
                    "UPDATE thread_invocations SET consumed_at='bad' WHERE reply_message_seq=2",
@@ -332,11 +333,12 @@ async def test_layout_and_history(venue: Any) -> None:
                 assert not copy.in_transaction
     assert original(org) == before
     for damage in ("DROP TABLE st_text; DROP TABLE st_role; DROP TABLE st_budget; DROP TABLE st_child;"
-                   "DROP TABLE st_event; DROP TABLE st_receipt; DROP TABLE st_version",
+                   "DROP TABLE st_event; DROP TABLE st_receipt; DROP TABLE st_occupancy; DROP TABLE st_version",
                    "DROP INDEX st_distinct",
                    "DROP INDEX st_distinct; CREATE UNIQUE INDEX st_distinct ON st_role(agent,intent)",
                    "CREATE TRIGGER corrupt AFTER INSERT ON st_receipt BEGIN SELECT 1; END",
                    "DROP TABLE st_text", "DROP TABLE st_text; CREATE TABLE st_text(intent TEXT PRIMARY KEY)",
+                   "DELETE FROM st_occupancy WHERE prefix='a'",
                    "DELETE FROM st_version", "DROP TABLE st_version; CREATE TABLE st_version(version INTEGER, target, org); INSERT INTO st_version VALUES(2,'local','alpha')"):
         with TemporaryDirectory() as folder:
             path = Path(folder) / "happyranch.db"
@@ -441,13 +443,14 @@ async def test_faults(venue: Any) -> None:
         owner.open().initialize()
     assert not query(org, "SELECT name FROM sqlite_schema WHERE name GLOB 'st_*'")
     store = owner.install()
-    review, key = store.review(), new_key()
+    review, key = store.review(), new_key(owner.scope)
 
     def send() -> Receipt:
         return store.start(review, key, QUESTION, PAIR)
 
-    for fault in ("factory", "budget", "cursor", "before", *("INSERT INTO st_" + table for table in
-                                        ("receipt", "role", "text", "child", "event", "budget"))):
+    empty_ranges = query(org, "SELECT * FROM st_occupancy ORDER BY prefix")
+    for fault in ("factory", "budget", "cursor", "before", "UPDATE st_occupancy",
+                  *("INSERT INTO st_" + table for table in ("receipt", "role", "text", "child", "event", "budget"))):
         observed.clear()
         with patch.object(sqlite3, "connect", factory), pytest.raises(Unavailable) as error:
             send()
@@ -460,6 +463,7 @@ async def test_faults(venue: Any) -> None:
             handles[-1].cursor()
         for table in ("receipt", "role", "text", "child", "event", "budget"):
             assert query(org, "SELECT * FROM st_" + table) == []
+        assert query(org, "SELECT * FROM st_occupancy ORDER BY prefix") == empty_ranges
         with closing(connect(db.path, timeout=0)) as writer:
             writer.execute("BEGIN IMMEDIATE")
             writer.rollback()
@@ -487,12 +491,12 @@ async def test_faults(venue: Any) -> None:
         send()
     assert query(org, "SELECT owed FROM st_budget") == [("other",)]
     check(org, key, send(), [(1, "founder", "first")])
-    lost = new_key()
+    lost = new_key(owner.scope)
     with patch.object(sqlite3, "connect", factory), pytest.raises(Lost):
         store.reconcile(owner.scope, lost)
     assert store.lookup(owner.scope, lost) == Receipt("closed")
     for fault in ("dispose", "expire"):
-        extra = new_key()
+        extra = new_key(owner.scope)
         saved = owner.live
         with patch.object(sqlite3, "connect", factory), pytest.raises(Lost):
             store.start(review, extra, QUESTION, PAIR)
@@ -511,7 +515,7 @@ async def test_gate(venue: Any) -> None:
     org, client = venue
     owner = Owner(org, await compose(client))
     store = owner.install()
-    review, key = store.review(), new_key()
+    review, key = store.review(), new_key(owner.scope)
     ready = Barrier(2)
 
     def attempt() -> Receipt:
@@ -575,7 +579,7 @@ async def test_bounds(venue: Any) -> None:
 
     def freeze() -> None:
         db.commit()
-        key = new_key()
+        key = new_key(owner.scope)
         check(org, key, store.start(store.review(), key, QUESTION, PAIR), expected)
 
     for table in ("st_text", "st_budget", "st_role", "st_event", "st_receipt", "st_child"):
@@ -583,7 +587,7 @@ async def test_bounds(venue: Any) -> None:
         assert any("SEARCH " + table in step[-1] for step in plan)
     for length in (98303, 98304, 98305):
         text = "x" * (length - 4) + "😀"
-        key = new_key()
+        key = new_key(owner.scope)
         if length > 98304:
             with pytest.raises(Unavailable):
                 store.start(store.review(), key, text, PAIR)
@@ -611,7 +615,7 @@ async def test_bounds(venue: Any) -> None:
     reviewed = store.review()
     db.insert_audit_log(task_id=parent, agent="founder", action="unrelated")
     with pytest.raises(Unavailable):
-        store.start(reviewed, new_key(), QUESTION, PAIR)
+        store.start(reviewed, new_key(owner.scope), QUESTION, PAIR)
     parent = await compose(client)
     owner.scope = replace(owner.scope, parent=parent)
     owner.live = replace(owner.live, scope=owner.scope, rights=rights(parent))
@@ -670,7 +674,7 @@ async def test_historical_schema(venue: Any, tmp_path: Path) -> None:
         before = original(source)
         owner = Owner(source, "open")
         store = owner.install()
-        review, key = store.review(), new_key()
+        review, key = store.review(), new_key(owner.scope)
         with patch("runtime.infrastructure.subthread_intent._seal", side_effect=ValueError), pytest.raises(Unavailable):
             store.start(review, key, QUESTION, PAIR)
         assert original(source) == before and not query(source, "SELECT * FROM st_receipt")
@@ -689,7 +693,7 @@ async def test_reply_replacement(venue: Any) -> None:
     owner = Owner(org, parent)
     store = owner.install()
     review = store.review()
-    key = new_key()
+    key = new_key(owner.scope)
     db = org.db
     stamp, = query(org, "SELECT consumed_at FROM thread_invocations WHERE reply_message_seq=2")
     changed = "2025-07-08T12:34:56+00:00"
@@ -712,3 +716,178 @@ async def test_reply_replacement(venue: Any) -> None:
     with pytest.raises(Unavailable):
         store.reconcile(owner.scope, key)
     check(org, key, result, expected)
+
+
+def decisions(org: Any) -> tuple:
+    return tuple(query(org, "SELECT * FROM st_" + table + " ORDER BY 1,2")
+                 for table in ("receipt", "event", "budget", "text", "role", "child"))
+
+
+@pytest.mark.parametrize("status", ["closed", "started"])
+async def test_selective_loss(venue: Any, status: str) -> None:
+    org, client = venue
+    owner = Owner(org, await compose(client))
+    store = owner.install()
+    review = store.review()
+    key, sibling = new_key(owner.scope), new_key(owner.scope)
+    before = original(org)
+    survivor = store.start(review, sibling, QUESTION, PAIR)
+    check(org, sibling, survivor, [(1, "founder", "first")])
+    retained = decisions(org)
+    result = (store.reconcile(owner.scope, key) if status == "closed"
+              else store.start(review, key, QUESTION, PAIR))
+    assert result.status == status and store.lookup(owner.scope, key) == result
+    digest = hashlib.sha256(key.encode()).hexdigest()
+    with closing(sqlite3.connect(org.db.path)) as c:
+        c.execute("PRAGMA foreign_keys=ON")
+        if status == "started":
+            for table in ("role", "text", "budget", "child"):
+                assert c.execute("DELETE FROM st_" + table + " WHERE intent=?", (digest,)).rowcount > 0
+        assert c.execute("DELETE FROM st_event WHERE intent=?", (digest,)).rowcount == 1
+        assert c.execute("DELETE FROM st_receipt WHERE intent=?", (digest,)).rowcount == 1
+        c.commit()
+    assert decisions(org) == retained
+    ranges = query(org, "SELECT * FROM st_occupancy ORDER BY prefix")
+    for _ in range(2):
+        with closing(Database(org.db.path)) as db:
+            again = owner.open(reopen(org, db))
+            again.initialize()
+            for operation in (again.lookup, again.reconcile):
+                with pytest.raises(Unavailable):
+                    operation(owner.scope, key)
+            with pytest.raises(Unavailable):
+                again.start(review, key, QUESTION, PAIR)
+            assert not db.in_transaction
+        assert decisions(org) == retained and original(org) == before
+        assert query(org, "SELECT * FROM st_occupancy ORDER BY prefix") == ranges
+        check(org, sibling, survivor, [(1, "founder", "first")])
+
+
+async def test_membership(venue: Any) -> None:
+    org, client = venue
+    parent = await compose(client)
+    owner = Owner(org, parent)
+    store = owner.install()
+    key = new_key(owner.scope)
+
+    def stamp(value: str | bytes) -> None:
+        org.db.execute("UPDATE thread_participants SET added_at=? WHERE thread_id=?", (value, parent))
+        org.db.commit()
+
+    stamp("2026-01-01")
+    good = store.review()
+    stamp("changed")
+    with pytest.raises(ValueError):
+        org.db.list_thread_participants(parent)
+    # At byte 129 the decoded character count still fits, and the prefix
+    # parses as a date-time. Extra fractional digits must not disappear.
+    prefix = "2026-01-01😀12:34:56.".ljust(126, "1")
+    assert len(prefix.encode()) == 129
+    for invalid in ("changed", "", b"2026-01-01", prefix, prefix + "junk"):
+        stamp(invalid)
+        before = state(org), decisions(org)
+        with pytest.raises(Unavailable):
+            store.review()
+        with pytest.raises(Unavailable):
+            store.start(good, key, QUESTION, PAIR)
+        for operation in (store.lookup, store.reconcile):
+            with pytest.raises(Unavailable):
+                operation(owner.scope, key)
+        assert (state(org), decisions(org)) == before
+    org.db.execute("UPDATE thread_participants SET added_at=CAST(X'FF' AS TEXT) WHERE thread_id=?", (parent,))
+    org.db.commit()
+    with pytest.raises(Unavailable):
+        store.review()
+    assert query(org, "SELECT hex(added_at) FROM thread_participants WHERE thread_id=?", parent) == [("FF",)]
+    assert not query(org, "SELECT * FROM st_receipt")
+
+    for valid in ("2026-01-01", "2026-01-01T12:34:56.123456+08:00", prefix[:-1]):
+        stamp(valid)
+        assert org.db.list_thread_participants(parent)
+        review, key = store.review(), new_key(owner.scope)
+        assert review.projection.members == (("worker", valid),)
+        result = store.start(review, key, QUESTION, PAIR)
+        check(org, key, result, [(1, "founder", "first")])
+        stamp(valid.encode())  # Same decoded bytes, wrong storage class.
+        before = state(org), decisions(org)
+        for operation in (store.lookup, store.reconcile):
+            with pytest.raises(Unavailable):
+                operation(owner.scope, key)
+        assert (state(org), decisions(org)) == before
+        stamp(valid)
+        assert store.lookup(owner.scope, key) == result
+
+
+@pytest.mark.parametrize("status", ["closed", "started"])
+async def test_foreign_key(venue: Any, status: str) -> None:
+    org, client = venue
+    owner = Owner(org, await compose(client))
+    other = await compose(client)
+    store = owner.install()
+    a = owner.live
+    b = replace(a, scope=replace(a.scope, parent=other), rights=rights(other))
+    review, key = store.review(), new_key(owner.scope)
+
+    def observe() -> tuple:
+        owner.live = b
+        before = state(org), decisions(org)
+        assert store.lookup(b.scope, new_key(b.scope)) == Receipt("unknown")
+        try:
+            receipt = store.lookup(b.scope, key)
+            outcome = (receipt.status, receipt.child)
+        except Unavailable as exc:
+            outcome = (type(exc), exc.args)
+        own = store.review()
+        with pytest.raises(Unavailable, match="^history_unavailable$"):
+            store.start(own, key, QUESTION, PAIR)
+        with pytest.raises(Unavailable, match="^history_unavailable$"):
+            store.reconcile(b.scope, key)
+        assert (state(org), decisions(org)) == before
+        owner.live = a
+        return outcome
+
+    absent = observe()
+    winner = (store.reconcile(a.scope, key) if status == "closed"
+              else store.start(review, key, QUESTION, PAIR))
+    assert winner.status == status
+    assert observe() == absent == (Unavailable, ("history_unavailable",))
+    assert store.reconcile(a.scope, key) == winner
+    if status == "closed":
+        assert store.start(review, key, QUESTION, PAIR) == Receipt("closed")
+        assert not query(org, "SELECT * FROM st_budget")
+    else:
+        with pytest.raises(Conflict):
+            store.start(review, key, "different", PAIR)
+        check(org, key, winner, [(1, "founder", "first")])
+    owner.live = replace(a, rights=replace(a.rights, generation=3))
+    with pytest.raises(Unavailable):
+        store.start(review, key, QUESTION, PAIR)
+    assert store.reconcile(a.scope, key) == winner
+
+
+async def test_range_capacity(venue: Any) -> None:
+    org, client = venue
+    owner = Owner(org, await compose(client))
+    store = owner.install()
+    review = store.review()
+    groups: dict[str, list[str]] = {}
+    for _ in range(16 * 32 + 1):
+        key = new_key(owner.scope)
+        prefix = hashlib.sha256(key.encode()).hexdigest()[0]
+        group = groups.setdefault(prefix, [])
+        group.append(key)
+        if len(group) == 33:
+            break
+    for key in group[:32]:
+        assert store.reconcile(owner.scope, key) == Receipt("closed")
+    assert store.lookup(owner.scope, group[0]) == Receipt("closed")
+    extra = group[32]
+    assert store.lookup(owner.scope, extra) == Receipt("unknown")
+    before = decisions(org)
+    with pytest.raises(Unavailable):
+        store.reconcile(owner.scope, extra)
+    with pytest.raises(Unavailable):
+        store.start(review, extra, QUESTION, PAIR)
+    assert decisions(org) == before
+    fresh = next(keys[0] for p, keys in groups.items() if p != prefix)
+    check(org, fresh, store.start(review, fresh, QUESTION, PAIR), [(1, "founder", "first")])

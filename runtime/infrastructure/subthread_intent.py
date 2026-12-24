@@ -10,6 +10,7 @@ import tempfile
 from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
 from dataclasses import astuple, dataclass, replace
+from datetime import datetime
 from pathlib import Path
 from time import monotonic, time
 from typing import TYPE_CHECKING, Any
@@ -73,8 +74,22 @@ class Lost(RuntimeError):
     """Commit or release uncertain. Reconcile, never resubmit automatically."""
 
 
-def new_key() -> str:
-    return secrets.token_hex(32)
+def _correlation(scope: Scope, nonce: str) -> str:
+    # The entire string identifies the intent. Changing the binding changes
+    # the key. This checksum is public and supplies no authority.
+    return nonce + hashlib.sha256(encode((nonce, astuple(scope)))).hexdigest()
+
+
+def new_key(scope: Scope) -> str:
+    return _correlation(scope, secrets.token_hex(32))
+
+
+_PREFIXES = "0123456789abcdef"
+_RANGE_LIMIT = 32
+
+
+def _occupancy(keys: list[str]) -> str:
+    return hashlib.sha256(encode(keys)).hexdigest()
 
 
 # WITHOUT ROWID gives every lookup an intent-first key without implicit
@@ -82,6 +97,8 @@ def new_key() -> str:
 _SCHEMA = (
     """CREATE TABLE st_version (version INTEGER PRIMARY KEY CHECK(version=1),
         target TEXT NOT NULL, org TEXT NOT NULL) WITHOUT ROWID, STRICT""",
+    """CREATE TABLE st_occupancy (prefix TEXT PRIMARY KEY, digest TEXT NOT NULL)
+        WITHOUT ROWID, STRICT""",
     """CREATE TABLE st_receipt (intent TEXT PRIMARY KEY, scope BLOB NOT NULL,
         status TEXT NOT NULL CHECK(status IN ('started','closed'))) WITHOUT ROWID, STRICT""",
     """CREATE TABLE st_child (intent TEXT PRIMARY KEY REFERENCES st_receipt,
@@ -134,6 +151,8 @@ def _layout(c: sqlite3.Connection, scratch: Scratch, scope: Scope, install: bool
         for statement in _SCHEMA:
             _sql(c, statement)
         _sql(c, "INSERT INTO st_version VALUES(1,?,?)", scope.target, scope.org)
+        for prefix in _PREFIXES:
+            _sql(c, "INSERT INTO st_occupancy VALUES(?,?)", prefix, _occupancy([]))
         observed = catalog()
     expected = list(base)
     for statement in _SCHEMA:
@@ -145,6 +164,23 @@ def _layout(c: sqlite3.Connection, scratch: Scratch, scope: Scope, install: bool
             expected.append(("index", name, table.split("(")[0], statement))
     require(observed == tuple(sorted(expected, key=lambda row: row[1])))
     require(_sql(c, "SELECT * FROM st_version LIMIT 2") == [(1, scope.target, scope.org)])
+
+    prefixes = _sql(c, "SELECT prefix FROM st_occupancy ORDER BY prefix LIMIT 17")
+    require(prefixes == [(p,) for p in _PREFIXES])
+
+
+def _range_keys(c: sqlite3.Connection, prefix: str) -> list[str]:
+    # One bounded primary-key range. The witness is separate from every
+    # keyed family, including the last remaining receipt in this range.
+    rows = _sql(c, """
+        SELECT CASE WHEN length(CAST(intent AS BLOB)) = 64 THEN intent END
+        FROM st_receipt WHERE intent >= ? AND intent < ? ORDER BY intent LIMIT ?
+    """, prefix, chr(ord(prefix) + 1), _RANGE_LIMIT + 1)
+    keys = [key for key, in rows]
+    require(len(keys) <= _RANGE_LIMIT and all(type(k) is str and re.fullmatch("[0-9a-f]{64}", k)
+                                              for k in keys))
+    require(_sql(c, "SELECT digest FROM st_occupancy WHERE prefix=?", prefix) == [(_occupancy(keys),)])
+    return keys
 
 
 def _authorized(proof: Authority, scope: Scope) -> None:
@@ -190,6 +226,16 @@ def _digest(r: Rights, projection: _Projection) -> str:
 
 def _capture(c: sqlite3.Connection, rights: Rights, cutoff: int | None, end: float) -> tuple[_Projection, str]:
     projection = _project(c, rights, cutoff, end)
+    # S1 reads a prefix of the stamp. S2 needs the complete original
+    # TEXT, including its storage class and byte bound, in this snapshot.
+    stamps = _sql(c, """
+        SELECT CASE WHEN typeof(added_at)='text' AND length(CAST(added_at AS BLOB)) BETWEEN 1 AND 128
+                    THEN added_at END
+        FROM thread_participants WHERE thread_id=? ORDER BY agent_name LIMIT ?
+    """, rights.parent, MAX_AGENTS + 1)
+    require(stamps == [(stamp,) for _, stamp in projection.members])
+    for stamp, in stamps:
+        datetime.fromisoformat(stamp)
     # Bind the exact witnesses behind included replies in the same snapshot.
     # A different, well-formed consumption stamp can leave S1 text unchanged.
     needed = {seq for seq, speaker, _ in projection.rows if speaker != "founder"}
@@ -265,7 +311,8 @@ def _existing(c: sqlite3.Connection, key: str, proof: Authority, end: float,
 
 
 def _write(c: sqlite3.Connection, key: str, proof: Authority, submission: tuple | None,
-           identity: str) -> Receipt:
+           identity: str, keys: list[str]) -> Receipt:
+    require(len(keys) < _RANGE_LIMIT)
     scope, r = proof.scope, proof.rights
     result = Receipt("closed") if submission is None else Receipt("started", identity)
     _sql(c, "INSERT INTO st_receipt VALUES(?,?,?)", key, encode(astuple(scope)), result.status)
@@ -286,6 +333,7 @@ def _write(c: sqlite3.Connection, key: str, proof: Authority, submission: tuple 
         _sql(c, "INSERT INTO st_budget VALUES(?,?,?,?,?,?)", key, *budget)
     _sql(c, "INSERT INTO st_event VALUES(?,?,?)", key, result.status,
          _seal(key, scope, result, child, budget, agents))
+    _sql(c, "UPDATE st_occupancy SET digest=? WHERE prefix=?", _occupancy(sorted([*keys, key])), key[0])
     return result
 
 
@@ -403,7 +451,8 @@ class IntentStore:
         committed = False
         try:
             with self._owner(scope) as proof:
-                require(type(key) is str and re.fullmatch("[0-9a-f]{64}", key))
+                require(type(key) is str and re.fullmatch("[0-9a-f]{128}", key)
+                        and key == _correlation(proof.scope, key[:64]))
                 key = hashlib.sha256(key.encode()).hexdigest()
                 submission = None
                 if request is not None:
@@ -412,19 +461,20 @@ class IntentStore:
                     _question(question, invitees, proof.rights)
                     _check_text(self.org, review.projection, question)
                     submission = (question, invitees, review.projection, review.digest, review.replies)
-                identity = new_key() if submission else ""
+                identity = secrets.token_hex(32) if submission else ""
                 with self._transaction(proof) as (c, end):
                     if submission:
                         actual, replies = _capture(c, proof.rights, review.projection.cutoff, end)
                         require(actual == review.projection and replies == review.replies
                                 and _digest(proof.rights, actual) == review.digest)
+                    keys = _range_keys(c, key[0])
                     result, prior, text, mismatch = _existing(c, key, proof, end, submission)
                     if prior is None and not submission:
-                        _project(c, proof.rights, None, end)
+                        _capture(c, proof.rights, None, end)
                     if result.status == "unknown" and (close or submission):
                         if submission:
                             require(time() < proof.deadline)
-                        result = _write(c, key, proof, submission, identity)
+                        result = _write(c, key, proof, submission, identity, keys)
                         wrote = True
                 committed = wrote
                 if prior is not None:

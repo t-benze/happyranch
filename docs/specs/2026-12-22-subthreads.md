@@ -269,18 +269,39 @@ A missing family on reopen is a refusal. A changed cookie prevents reuse
 of the virgin evidence after dropping the family. Neither the cookie nor
 the scratch path alone establishes provenance.
 
-A deliberate submission uses a new random 256-bit key. Only its SHA-256
-digest is stored. The key identifies an intent and confers no access.
+Each deliberate submission gets one opaque key. It combines a random
+256-bit nonce with a SHA-256 checksum over that nonce and the intended
+target, org, Founder and parent. The entire string identifies the intent.
+Only its SHA-256 digest indexes storage across all parents. A different
+checksum changes the key. This public binding confers no access or proof
+of identity. The owner checks current authority and verifies the binding
+before any decision read, including passive lookup. A foreign key always
+gets the same refusal, even if unused. A genuine local miss remains unknown.
 Keep the original Review, question and ordered invitees for an unchanged retry after proven rollback.
 Check content outside SQL. Under the database lock a short-lived connection
 uses BEGIN IMMEDIATE to validate the storage family and recompute the exact
 reviewed prefix. Compare the projection, membership and authority with
 the server-owned review, including the exact invocation IDs and consumption
-stamps for included replies. The S1 digest still covers the same fields.
+stamps for included replies. At review and on every use, including a miss,
+require each participant stamp to be complete UTF-8 TEXT of 1–128 bytes
+accepted by datetime.fromisoformat. Compare original bytes without date
+normalization or a freshness cutoff. The S1 digest still covers the same fields.
 Check current content before returning an existing decision or conflict.
 The winner stores its receipt, identity, question, snapshot,
 ordered roles, first owed opening, frozen budget, reserved summary and
 redacted event in one commit. No turn starts and no parent row changes.
+
+On virgin installation, initialize seeds 16 independent occupancy digests,
+one per leading hex digit of the receipt index. Reopening verifies the
+layout and prefix inventory and never reconstructs missing evidence.
+Under the immediate writer, each decision checks the relevant digest
+against the ordered receipt keys in that indexed range. Read at most 33
+keys to enforce a limit of 32. A mismatch or overflow blocks the range.
+At capacity existing decisions remain readable, but a new disposition
+is refused. A Start or closure advances its digest in the same commit.
+Deleting every keyed row still leaves this evidence. It cannot recover
+lost bytes, detect coordinated replacement of the witness and receipts,
+or establish safety across wholesale rollback or unobserved old writers.
 
 The isolated writer uses a one-second database budget including acquisition
 and a busy timeout of at most 250 ms. The private connection is discarded

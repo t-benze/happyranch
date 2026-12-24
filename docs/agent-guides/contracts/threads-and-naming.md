@@ -3,8 +3,10 @@
 ## Sub-threads private history (THR-447)
 
 The [private Start writer](../../specs/2026-12-22-subthreads.md#private-start-and-reconciliation)
-is only called explicitly on synthetic scratch databases. A passive miss
-remains uncertain. Explicit reconciliation returns an authorized decision
+is only called explicitly on synthetic scratch databases. Verify the key
+against the authorized parent before lookup. Require complete membership
+timestamps and intact receipt-range evidence. A passive miss remains uncertain.
+Explicit reconciliation returns an authorized decision
 or permanently closes the missing key. No ordinary thread, membership,
 invocation, charge or notification is created.
 
