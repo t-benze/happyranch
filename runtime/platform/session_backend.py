@@ -245,6 +245,8 @@ class LaunchSpec:
     stdout: Any = subprocess.PIPE
     stderr: Any = subprocess.PIPE
     text: bool = True
+    # Retain the explicit child selection across final environment refresh.
+    claude_platform: str | None = None
 
 
 # ── Measurement ──────────────────────────────────────────────────────

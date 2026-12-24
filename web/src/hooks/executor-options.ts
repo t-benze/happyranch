@@ -20,6 +20,7 @@ export interface ExecutorOption {
   hint: string | null;
   /** Builtin historical examples; custom approved membership. Not builtin support. */
   reasoningEffortValues?: string[];
+  modelProviderMode?: string | null;
 }
 
 export interface ExecutorOptionsResult {
@@ -98,6 +99,7 @@ export function useExecutorOptions(): ExecutorOptionsResult {
         present: p.present,
         kind: p.present ? 'builtin' : 'unregistered_builtin',
         hint: p.hint,
+        modelProviderMode: p.model_provider_mode,
         reasoningEffortValues: p.reasoning_effort_values ?? [],
       };
       if (p.present) {

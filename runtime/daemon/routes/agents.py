@@ -11,13 +11,14 @@ import os
 import re
 import shutil
 import tempfile
-from contextlib import asynccontextmanager
-from dataclasses import dataclass, replace
+import time
+from contextlib import asynccontextmanager, contextmanager, nullcontext
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from enum import StrEnum
 from functools import partial
 from pathlib import Path
-from typing import Any, Callable, Coroutine, Literal, TypeVar
+from typing import Any, AsyncIterator, Callable, Coroutine, Iterator, Literal, TypeVar
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, ConfigDict, StrictStr, field_validator, model_validator
@@ -25,7 +26,7 @@ from sse_starlette.sse import EventSourceResponse
 
 from runtime.adapters import describe_permission_posture
 from runtime.identities.registry import (
-    naming_writer, require_new_id, read_name_metadata, summary_name_metadata,
+    naming_writer, refresh_names, require_new_id, read_name_metadata, summary_name_metadata,
     prepare_initial_agent_name, create_initial_agent_name,
 )
 from runtime.identities.schema import NamingError
@@ -35,6 +36,7 @@ from runtime.daemon.agent_config import (
 )
 from runtime.daemon.auth import _require_human, require_token
 from runtime.daemon.org_state import OrgState
+from runtime.daemon.selection import _selection_worker
 from runtime.daemon.routes._org_dep import OrgDep
 from runtime.infrastructure.audit_logger import AuditLogger
 from runtime.infrastructure.kb_store import KBStore, InvalidSlug
@@ -293,6 +295,7 @@ class ManageAgentBody(BaseModel):
     executor: str | None = None
     model: str | None = None
     reasoning_effort: StrictStr | None = None
+    model_provider: StrictStr | None = None
     allow_rules: list[str] | None = None
     target_team: str | None = None
     expected_revision: str | None = None
@@ -323,6 +326,7 @@ class FounderCreateAgentBody(BaseModel):
     executor: str = "claude"
     model: str | None = None
     reasoning_effort: StrictStr | None = None
+    model_provider: StrictStr | None = None
     description: str
     system_prompt: str
     allow_rules: list[str] | None = None
@@ -513,6 +517,7 @@ def list_agents(slug: str, org: OrgDep) -> dict:
             "executor": agent_def.executor,
             "model": agent_def.model,
             "reasoning_effort": agent_def.reasoning_effort,
+            "model_provider": agent_def.model_provider,
             "description": agent_def.description,
             # Phase 2: additive read-only fields (D6 spec)
             "repos": repos,
@@ -763,6 +768,7 @@ async def manage_repo(
                     description=agent_def.description,
                     model=agent_def.model,
                     reasoning_effort=agent_def.reasoning_effort,
+                    model_provider=agent_def.model_provider,
                 )
             with authority_change.canonical_change():
                 active_path = paths.agents_dir / f"{agent_name}.md"
@@ -901,6 +907,304 @@ async def _finish_active_agent(org: OrgState, paths: OrgPaths, agent: AgentDef,
         raise HTTPException(status_code=500, detail=incomplete)
 
 
+class _DefinitionRefused(Exception):
+    """The staging file was never created or was removed before replacement."""
+
+
+def _replace_definition(path: Path, contents: bytes) -> None:
+    try:
+        fd, tmp = tempfile.mkstemp(prefix=f".{path.stem}.", suffix=".md", dir=path.parent)
+    except OSError as exc:
+        raise _DefinitionRefused from exc
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(contents)
+        os.replace(tmp, path)
+    except OSError as exc:
+        # A missing source can mean replacement succeeded without a receipt.
+        # Only successful removal of the still-staged file proves refusal.
+        Path(tmp).unlink()
+        if os.path.lexists(tmp):
+            raise
+        raise _DefinitionRefused from exc
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+
+
+@dataclass
+class _SelectionWrite:
+    """One serialized writer, including its physical work and publication."""
+
+    org: OrgState
+    name: str
+    interval: Any
+    admission: Any = None
+    settled: asyncio.Event = field(default_factory=asyncio.Event)
+    invalidated: bool = False
+    committed: bool = False
+    failure: Exception | None = None
+
+    def check_pending(self) -> None:
+        # Even an identical or sparse retry can replace the definition and
+        # publish over an unresolved change. Check after caller preconditions.
+        with self.org.db._lock:
+            move = getattr(self.org.db, "_team_move_coordinator", None)
+            if move is not None and self.name in move.threads.selection_changes:
+                raise HTTPException(status_code=409, detail={"code": "executor_switch_conflict"})
+
+    def begin(self) -> None:
+        from runtime.infrastructure.team_move_store import TeamMoveStore
+        from runtime.orchestrator.team_move import TeamMoveCoordinator
+
+        admission = TeamMoveCoordinator.for_org(TeamMoveStore(self.org.db, self.org.slug)).threads
+        with self.org.db._lock:
+            if self.name in admission.selection_changes:
+                raise HTTPException(status_code=409, detail={"code": "executor_switch_conflict"})
+            admission.selection_changes[self.name] = self.settled
+            self.admission = admission
+
+    def entry_unchanged(self, path: Path, original: bytes, *, was_idle: bool, refused: bool = False) -> bool:
+        """Prove a refused first segment left no publication or file effect."""
+        if not was_idle or self.interval.fenced != refused or self.interval.native_disposition.uncertain:
+            return False
+        # Acquisition and journal preparation can commit before either receipt
+        # reaches canonical_change. Readiness alone does not exclude a live lease.
+        db = self.org.db
+        authority = self.org.workflow_authority
+        try:
+            with db._lock:
+                if db.in_transaction or db.execute(
+                    "SELECT 1 FROM workflow_publication_leases WHERE namespace=?",
+                    (authority.namespace,),
+                ).fetchone() is not None:
+                    return False
+            if refused:
+                # The exact staging exception crossed both context exits.
+                # Its owned fence still needs publication on writer exit.
+                profiles = getattr(self.interval, "profiles", None)
+                if profiles is not None and (
+                    profiles._dependency_mirror_snapshot(self.org) != self.interval.initial_mirror
+                ):
+                    return False
+            else:
+                authority.verify_admission_ready()
+            return path.read_bytes() == original
+        except Exception:
+            return False
+
+    def replace_definition(self, path: Path, original: bytes, proposed: bytes) -> bool:
+        """Defer a proven no-effect refusal through normal writer settlement."""
+        db = self.org.db
+        idle = not db.in_transaction
+        try:
+            with self.interval.canonical_change():
+                if path.read_bytes() != original:
+                    raise RuntimeError("selection replacement ownership lost")
+                _replace_definition(path, proposed)
+        except _DefinitionRefused as exc:
+            # Propagate through profile rollback and lease release first.
+            # Any different exit error must retain the writer fence.
+            if not isinstance(exc.__cause__, OSError) or not self.entry_unchanged(
+                path, original, was_idle=idle, refused=True,
+            ):
+                raise
+            self.failure = exc.__cause__
+            return False
+        except Exception as exc:
+            if not self.entry_unchanged(path, original, was_idle=idle):
+                raise
+            from runtime.workflows.profile_coordinator import ProfileCoordinatorError
+            if isinstance(exc, ProfileCoordinatorError):
+                # Preserve the consumer interval's translation on deferred exit.
+                self.failure = HTTPException(status_code=409, detail={"code": exc.code})
+            else:
+                self.failure = exc
+            return False
+        return True
+
+    def restore(self, path: Path, original: bytes, proposed: bytes) -> None:
+        if path.read_bytes() != proposed:
+            raise RuntimeError("selection rollback ownership lost")
+        with self.interval.canonical_change():
+            if path.read_bytes() != proposed:
+                raise RuntimeError("selection rollback ownership lost")
+            _replace_definition(path, original)
+        if path.read_bytes() != original:
+            raise RuntimeError("selection restoration failed")
+
+    def invalidate(self, scope: str, actor: str, reason: str) -> None:
+        self.invalidated = True
+        rows = self.org.db._reset_thread_sessions_for_agent_uncommitted(self.name)
+        if rows:
+            self.org.db.insert_audit_log_uncommitted(
+                task_id=scope, agent=actor, action="thread_session_invalidated",
+                payload={"reason": reason, "rows": rows, "name": self.name},
+            )
+
+    @contextmanager
+    def transaction(self) -> Iterator[None]:
+        """Prove failed acquisition or rollback under the same synchronous lock."""
+        db = self.org.db
+        with db._lock:
+            safe = False
+            try:
+                if db.in_transaction:
+                    raise RuntimeError("selection transaction already active")
+                try:
+                    db.execute("BEGIN IMMEDIATE")
+                except BaseException:
+                    safe = not db.in_transaction
+                    raise
+                if not db.in_transaction:
+                    raise RuntimeError("selection transaction not acquired")
+                try:
+                    yield
+                except BaseException:
+                    if db.in_transaction:
+                        db.rollback()
+                        safe = not db.in_transaction
+                    raise
+                if not db.in_transaction:
+                    raise RuntimeError("selection transaction ownership lost")
+                try:
+                    db.commit()
+                except BaseException:
+                    # A lost receipt is ambiguous even if SQLite now looks idle.
+                    db.rollback()
+                    raise
+                self.committed = True
+                safe = True
+            finally:
+                if not safe:
+                    self.interval.native_disposition.uncertain = True
+
+    def retire(self) -> None:
+        """Called only after successful publication and native settlement."""
+        if self.admission is None:
+            return
+        with self.org.db._lock:
+            if self.admission.selection_changes.get(self.name) is not self.settled:
+                raise RuntimeError("selection writer ownership lost")
+            if self.committed and self.invalidated:
+                for owner in self.admission.live.values():
+                    if owner.inv.agent_name == self.name and owner.selection_started:
+                        owner.selection_stale = True
+            del self.admission.selection_changes[self.name]
+
+
+async def _selection_writer(
+    org: OrgState, write: Callable[[_SelectionWrite], dict], *, consumer: str,
+    publisher: str, executor: str | None = None, preserve: bool = False, workspace: bool = False,
+    after_settlement: Callable[[dict], None] | None = None,
+) -> dict:
+    """Keep async ownership through one synchronous batch and its original return."""
+    from runtime.workflows.profile_coordinator import ProfileCoordinatorError
+
+    settled = asyncio.Event()
+
+    def apply() -> dict:
+        from runtime.infrastructure.team_move_store import TeamMoveStore
+        from runtime.orchestrator.team_move import DeferredTeamMove, TeamMoveCoordinator, selection_lock
+
+        # Task workers cannot take teams_lock. Join them before any native
+        # writer entry and retain exclusion through compensation and retirement.
+        deadline = time.monotonic() + 5
+        try:
+            with selection_lock(org.db._lock, deadline):
+                move = TeamMoveCoordinator.for_org(TeamMoveStore(org.db, org.slug))
+            with move.selection_window(consumer, deadline):
+                return publish()
+        except DeferredTeamMove as exc:
+            if exc.code != "agent_selection_busy":
+                raise
+            raise HTTPException(status_code=409, detail={"code": "executor_switch_conflict"}) from exc
+
+    def publish() -> dict:
+        coordinator = getattr(org, "_profile_coordinator", None)
+        if coordinator is None:
+            writer = org.workflow_authority.writer_interval(publisher=publisher)
+        else:
+            writer = coordinator.selection_writer(
+                org=org, publisher=publisher, consumer=consumer,
+                executor=executor, preserve=preserve,
+            )
+        change = None
+        try:
+            with writer as interval:
+                change = _SelectionWrite(org, consumer, interval, settled=settled)
+                # Same projection boundaries as naming_writer. No async
+                # context or thread-affine publisher lock crosses a yield.
+                refresh_names(org, writer=interval.native_disposition)
+                try:
+                    result = write(change)
+                finally:
+                    refresh_names(org, writer=interval.native_disposition)
+            if not interval.native_disposition.uncertain:
+                change.retire()
+        except BaseException as exc:
+            # Compensation may have deferred the operation error until
+            # publication. Keep it if publication or retirement also fails.
+            if isinstance(exc, ProfileCoordinatorError):
+                error = HTTPException(status_code=409, detail={"code": exc.code})
+                raise error from (change.failure if change is not None and change.failure is not None else exc)
+            if change is not None and change.failure is not None:
+                raise exc from change.failure
+            raise
+        if change.failure is not None:
+            raise change.failure
+        if change.admission is not None and interval.native_disposition.uncertain:
+            raise RuntimeError("selection writer settlement uncertain")
+        # Finish any separate success audit before the joined worker can
+        # propagate cancellation. A failed audit leaves publication intact.
+        if after_settlement is not None:
+            after_settlement(result)
+        return result
+
+    async with org.workflow_authority._async_writer_lock, org.teams_lock:
+        async with org.db_lock if workspace else nullcontext():
+            try:
+                return await _selection_worker(apply)
+            finally:
+                # A signalled entry still installed after failed exit is a
+                # terminal fence. Waiters re-arbitrate even on a clean exit.
+                settled.set()
+
+
+def _finish_selection_update(
+    change: _SelectionWrite, path: Path, original: bytes, proposed: bytes,
+    workspace: Path, reconcile: Callable[[], None] | None,
+    journal: _BootstrapRollbackJournal | None, scope: str, actor: str, reason: str | None,
+) -> None:
+    """Drain workspace writes and any compensation inside the selection fence."""
+    org = change.org
+    try:
+        if reconcile is not None:
+            reconcile()
+        if path.read_bytes() != proposed:
+            raise RuntimeError("selection changed during reconciliation")
+        if reason is None:
+            # Unchanged selection. The ordinary manager audit follows publication.
+            change.committed = True
+            return
+        with change.transaction():
+            change.invalidate(scope, actor, reason)
+            AuditLogger(org.db).log_agent_managed(
+                scope_id=scope, action="update", name=change.name, source="task",
+                actor=actor, uncommitted=True,
+            )
+    except Exception as exc:
+        # The manager retains both coroutine locks through compensation.
+        change.restore(path, original, proposed)
+        if reconcile is not None:
+            if journal is None:
+                raise  # No proof of workspace restoration on this legacy path.
+            errors = journal.restore(workspace)
+            if errors or path.read_bytes() != original:
+                raise RuntimeError("selection workspace compensation failed") from exc
+        change.failure = exc
+
+
 @router.post("/agents/manage")
 async def manage_agent(slug: str, body: ManageAgentBody, org: OrgDep) -> dict:
     paths = OrgPaths(root=org.root)
@@ -908,7 +1212,7 @@ async def manage_agent(slug: str, body: ManageAgentBody, org: OrgDep) -> dict:
     # Any team manager may manage agents within their team.
     manager_name, manager_team = _require_team_manager_auth(body, org)
 
-    await admit_async(org.root, *fields(body, 'name', 'system_prompt', 'description', 'repos', 'model', 'executor'))
+    await admit_async(org.root, *fields(body, 'name', 'system_prompt', 'description', 'repos', 'model', 'model_provider', 'executor'))
     scope_id = body.task_id
     assert scope_id is not None  # guaranteed by ManageAgentBody validation
     source = "task"
@@ -946,7 +1250,7 @@ async def manage_agent(slug: str, body: ManageAgentBody, org: OrgDep) -> dict:
                                 "requested_team": target_team,
                             },
                         )
-                    _validate_reasoning_selection(body.executor or "claude", body.model, body.reasoning_effort)
+                    _validate_reasoning_selection(body.executor or "claude", body.model, body.reasoning_effort, body.model_provider)
                     agent = AgentDef(
                         name=body.name,
                         team=target_team,
@@ -961,6 +1265,7 @@ async def manage_agent(slug: str, body: ManageAgentBody, org: OrgDep) -> dict:
                         description=body.description,
                         model=body.model if body.model else None,
                         reasoning_effort=body.reasoning_effort,
+                        model_provider=body.model_provider,
                     )
                 with authority_change.validation():
                     agent_definition(org.root, agent)
@@ -976,218 +1281,154 @@ async def manage_agent(slug: str, body: ManageAgentBody, org: OrgDep) -> dict:
     elif body.action == ManageAgentAction.update:
         if body.expected_revision is None or not re.fullmatch(r"[0-9a-f]{64}", body.expected_revision):
             raise HTTPException(status_code=422, detail={"code": "expected_revision_required", "message": "update requires a 64-character expected_revision"})
-        async with _consumer_writer_interval(
-            org, publisher="manage_agent_update", consumer=body.name,
-            executor=body.executor, preserve=body.executor is None,
-        ) as authority_change:
-            async with org.teams_lock:
-                with authority_change.validation():
-                    loaded = prompt_loader.load_agent_snapshot(paths, body.name)
-                    if loaded is None:
-                        raise HTTPException(status_code=404, detail=f"agent {body.name!r} not found")
-                    existing, current_revision, original_bytes = loaded
-                    agent_team = org.teams.team_for_agent(body.name) if org.teams is not None else None
-                    if agent_team != manager_team:
-                        raise HTTPException(
-                            status_code=status.HTTP_403_FORBIDDEN,
-                            detail={
-                                "code": "cross_team_forbidden",
-                                "caller_team": manager_team,
-                                "agent_team": agent_team,
-                            },
-                        )
-                    if current_revision != body.expected_revision:
-                        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail={"code": "stale_agent_revision", "current_revision": current_revision})
-                    if body.executor is not None:
-                        _validate_executor(body.executor)
-                    # Build the updated AgentDef, preserving fields not being updated.
-                    # model: use Pydantic field-set detection to distinguish omitted
-                    # (preserve existing) vs explicit null (clear).
-                    model_is_set = "model" in body.model_fields_set
-                    executor_changed = (
-                        body.executor is not None and body.executor != existing.executor
+
+        def update(change: _SelectionWrite) -> dict:
+            authority_change = change.interval
+            with authority_change.validation():
+                loaded = prompt_loader.load_agent_snapshot(paths, body.name)
+                if loaded is None:
+                    raise HTTPException(status_code=404, detail=f"agent {body.name!r} not found")
+                existing, current_revision, original_bytes = loaded
+                agent_team = org.teams.team_for_agent(body.name) if org.teams is not None else None
+                if agent_team != manager_team:
+                    raise HTTPException(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        detail={
+                            "code": "cross_team_forbidden",
+                            "caller_team": manager_team,
+                            "agent_team": agent_team,
+                        },
                     )
-                    if model_is_set:
-                        resolved_model = body.model if body.model else None
-                    elif executor_changed:
-                        # A model override is executor-specific. Never carry an omitted
-                        # value from the old executor into a newly selected executor.
-                        resolved_model = None
-                    else:
-                        resolved_model = existing.model
-                    resolved_effort = (body.reasoning_effort if "reasoning_effort" in body.model_fields_set
-                                       else None if executor_changed else existing.reasoning_effort)
-                    _validate_reasoning_selection(body.executor or existing.executor, resolved_model, resolved_effort)
-                    updated = AgentDef(
-                        name=existing.name,
-                        team=existing.team,
-                        role=existing.role,
-                        executor=body.executor or existing.executor,
-                        allow_rules=tuple(body.allow_rules) if body.allow_rules is not None else existing.allow_rules,
-                        repos=body.repos if body.repos is not None else existing.repos,
-                        enrolled_by=existing.enrolled_by,
-                        enrolled_at_task=existing.enrolled_at_task,
-                        enrolled_at=existing.enrolled_at,
-                        system_prompt=body.system_prompt if body.system_prompt is not None else existing.system_prompt,
-                        description=body.description if body.description is not None else existing.description,
-                        model=resolved_model,
-                        reasoning_effort=resolved_effort,
-                    )
-                    agent_definition(org.root, updated)
-                    if body.system_prompt is not None or body.executor is not None:
-                        # Refuse a body the workspace reconcile below would reject
-                        # BEFORE the canonical write, so the refusal is a no-effect
-                        # validation failure, not partial mutation (UNKNOWN writer).
-                        from runtime.orchestrator.workspace_adapters import (
-                            _assert_no_reserved_headers_in_body,
-                        )
-                        try:
-                            _assert_no_reserved_headers_in_body(body.name, updated.system_prompt)
-                        except ValueError as exc:
-                            raise HTTPException(status_code=422, detail=str(exc)) from None
-                with authority_change.canonical_change():
-                    active_path = paths.agents_dir / f"{body.name}.md"
-                    from runtime.orchestrator.agent_def import render_agent_text
-                    fd, tmp = tempfile.mkstemp(prefix=f".{body.name}.", suffix=".md", dir=str(paths.agents_dir))
-                    try:
-                        updated_bytes = render_agent_text(updated).encode("utf-8")
-                        with os.fdopen(fd, "wb") as fh:
-                            fh.write(updated_bytes)
-                        os.replace(tmp, active_path)
-                    except Exception:
-                        try:
-                            os.unlink(tmp)
-                        except FileNotFoundError:
-                            pass
-                        raise
-            workspace = paths.workspaces_dir / body.name
-            if workspace.exists() and (body.system_prompt or body.executor is not None):
-                # Reconcile the workspace bootstrap for the (possibly new) executor
-                # profile. Use the preserved or updated system prompt so the
-                # bootstrap files reflect the current agent definition — not only
-                # the caller-supplied body.system_prompt.
-                ctx = ContextBuilder(org.settings, paths, slug=org.slug)
-                await asyncio.to_thread(
-                    ctx.ensure_workspace_ready,
-                    workspace,
-                    body.name,
-                    updated.system_prompt,
-                    provider=updated.executor,
+                if current_revision != body.expected_revision:
+                    raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail={"code": "stale_agent_revision", "current_revision": current_revision})
+                change.check_pending()
+                if body.executor is not None:
+                    _validate_executor(body.executor)
+                # Build the updated AgentDef, preserving fields not being updated.
+                # model: use Pydantic field-set detection to distinguish omitted
+                # (preserve existing) vs explicit null (clear).
+                model_is_set = "model" in body.model_fields_set
+                executor_changed = (
+                    body.executor is not None and body.executor.lower() != existing.executor.lower()
                 )
-            elif workspace.exists() and updated.allow_rules != existing.allow_rules:
-                # Rule-only changes do not need a full bootstrap. Reuse the
-                # existing writer and canonical prefix source, including []
-                # revocations; session prompt refresh stays permission-free.
-                from runtime.orchestrator.executor_registry import get_registry
-                from runtime.orchestrator.workspace_adapters import OpencodeWorkspaceAdapter
-                profile = get_registry().get_profile(updated.executor)
-                if profile is not None and profile.workspace_adapter_id == "opencode":
-                    adapter = OpencodeWorkspaceAdapter(org.settings, paths, slug=org.slug)
+                if model_is_set:
+                    resolved_model = body.model if body.model else None
+                elif executor_changed:
+                    # A model override is executor-specific. Never carry an omitted
+                    # value from the old executor into a newly selected executor.
+                    resolved_model = None
+                else:
+                    resolved_model = existing.model
+                resolved_effort = (body.reasoning_effort if "reasoning_effort" in body.model_fields_set
+                                   else None if executor_changed else existing.reasoning_effort)
+                resolved_provider = (body.model_provider if "model_provider" in body.model_fields_set
+                                     else None if executor_changed else existing.model_provider)
+                _validate_reasoning_selection(body.executor or existing.executor, resolved_model,
+                                              resolved_effort, resolved_provider)
+                session_changed = executor_changed or resolved_provider != existing.model_provider
+                updated = AgentDef(
+                    name=existing.name,
+                    team=existing.team,
+                    role=existing.role,
+                    executor=body.executor or existing.executor,
+                    allow_rules=tuple(body.allow_rules) if body.allow_rules is not None else existing.allow_rules,
+                    repos=body.repos if body.repos is not None else existing.repos,
+                    enrolled_by=existing.enrolled_by,
+                    enrolled_at_task=existing.enrolled_at_task,
+                    enrolled_at=existing.enrolled_at,
+                    system_prompt=body.system_prompt if body.system_prompt is not None else existing.system_prompt,
+                    description=body.description if body.description is not None else existing.description,
+                    model=resolved_model,
+                    reasoning_effort=resolved_effort,
+                    model_provider=resolved_provider,
+                )
+                agent_definition(org.root, updated)
+                if body.system_prompt is not None or body.executor is not None:
+                    # Refuse a body the workspace reconcile below would reject
+                    # BEFORE the canonical write, so the refusal is a no-effect
+                    # validation failure, not partial mutation (UNKNOWN writer).
+                    from runtime.orchestrator.workspace_adapters import (
+                        _assert_no_reserved_headers_in_body,
+                    )
                     try:
-                        adapter.write_opencode_json(workspace, agent_name=body.name, preserve_existing=True)
-                    except Exception as exc:
-                        # A rejected regeneration must be retryable with the same
-                        # rules. Restore only the canonical revision we wrote;
-                        # never overwrite a competing accepted update.
-                        async with org.teams_lock:
-                            if active_path.read_bytes() == updated_bytes:
-                                with authority_change.canonical_change():
-                                    fd, tmp = tempfile.mkstemp(prefix=f".{body.name}.", suffix=".md", dir=str(paths.agents_dir))
-                                    try:
-                                        with os.fdopen(fd, "wb") as fh:
-                                            fh.write(original_bytes)
-                                        os.replace(tmp, active_path)
-                                    except Exception:
-                                        try:
-                                            os.unlink(tmp)
-                                        except FileNotFoundError:
-                                            pass
-                                        raise
-                        raise HTTPException(status_code=400, detail={
-                            "code": "opencode_permission_update_failed",
-                            "message": "OpenCode permission regeneration failed; the existing config was preserved.",
-                        }) from exc
-            # THR-200: a SUCCESSFUL executor switch invalidates every thread
-            # participant session row for this agent — a later switch back to a
-            # resume-capable executor must start from a fresh full-prompt launch,
-            # never reuse a provider session minted under a different executor.
-            # The reset and its invalidation audit commit in ONE database-owned
-            # transaction: if either fails, rollback restores prior frontmatter
-            # and re-reconciles the workspace only while this operation still owns
-            # the canonical revision; a newer or missing definition is preserved.
-            if executor_changed:
+                        _assert_no_reserved_headers_in_body(body.name, updated.system_prompt)
+                    except ValueError as exc:
+                        raise HTTPException(status_code=422, detail=str(exc)) from None
+                workspace = paths.workspaces_dir / body.name
+                reconcile: Callable[[], None] | None = None
+                journal = None
+                if workspace.exists() and (body.system_prompt is not None or body.executor is not None):
+                    ctx = ContextBuilder(org.settings, paths, slug=org.slug)
+                    reconcile = partial(
+                        ctx.ensure_workspace_ready, workspace, body.name,
+                        updated.system_prompt, provider=updated.executor,
+                    )
+                elif workspace.exists() and updated.allow_rules != existing.allow_rules:
+                    from runtime.orchestrator.executor_registry import get_registry
+                    from runtime.orchestrator.workspace_adapters import OpencodeWorkspaceAdapter
+                    profile = get_registry().get_profile(updated.executor)
+                    if profile is not None and profile.workspace_adapter_id == "opencode":
+                        adapter = OpencodeWorkspaceAdapter(org.settings, paths, slug=org.slug)
+
+                        def update_config() -> None:
+                            try:
+                                adapter.write_opencode_json(workspace, agent_name=body.name, preserve_existing=True)
+                            except Exception as exc:
+                                raise HTTPException(status_code=400, detail={
+                                    "code": "opencode_permission_update_failed",
+                                    "message": "OpenCode permission regeneration failed; the existing config was preserved.",
+                                }) from exc
+
+                        reconcile = update_config
+
+                if reconcile is not None:
+                    # Keep the existing validation boundary for selection changes.
+                    # Legacy unchanged writes can still run, but cannot certify
+                    # compensation without a complete bounded snapshot.
+                    if not (_bootstrap_legacy_migration_unsupported(workspace)
+                            or _bootstrap_unsupported_owned_paths(workspace)):
+                        journal = _BootstrapRollbackJournal.capture(workspace)
+                        if journal.uncapturable():
+                            journal = None
+                    if session_changed and journal is None:
+                        raise HTTPException(status_code=400, detail={"code": "executor_bootstrap_failed"})
+
+                active_path = paths.agents_dir / f"{body.name}.md"
+                from runtime.orchestrator.agent_def import render_agent_text
+                updated_bytes = render_agent_text(updated).encode("utf-8")
+                change.begin()
+            if not change.replace_definition(active_path, original_bytes, updated_bytes):
+                return {}  # _selection_writer raises after settlement
+
+            if session_changed or reconcile is not None:
+                reason = None
+                if session_changed:
+                    reason = "executor_switch" if executor_changed else "model_provider_change"
+                _finish_selection_update(
+                    change, active_path, original_bytes, updated_bytes, workspace, reconcile,
+                    journal, scope_id, manager_name, reason,
+                )
+            return {"session_changed": session_changed}
+
+        def audit_update(outcome: dict) -> None:
+            if outcome["session_changed"]:
+                return  # Already audited in the reset transaction.
+            with org.db._lock:
+                if org.db.in_transaction:
+                    raise RuntimeError("manager audit transaction already active")
                 try:
-                    org.db.reset_thread_sessions_for_agent(
-                        body.name,
-                        audit_scope_id=scope_id,
-                        audit_agent=manager_name,
-                        audit_reason="executor_switch",
+                    audit.log_agent_managed(
+                        scope_id=scope_id, action="update", name=body.name, source=source, actor=manager_name,
                     )
-                except Exception:
-                    _logger = logging.getLogger(__name__)
-                    _logger.exception(
-                        "executor-switch session invalidation failed for %s; "
-                        "rolling back the switch", body.name,
-                    )
-                    # Restore only the exact canonical bytes this operation owns.
-                    # The original read/commit happened under teams_lock; after
-                    # workspace bootstrap yielded, another accepted route update
-                    # may have won.  Do not overwrite that newer definition.
-                    restored = False
-                    try:
-                        async with org.teams_lock:
-                            current = prompt_loader.load_agent_with_revision(paths, body.name)
-                            written_revision = hashlib.sha256(updated_bytes).hexdigest()
-                            if current is not None and current[1] == written_revision:
-                                with authority_change.canonical_change():
-                                    fd, tmp = tempfile.mkstemp(
-                                        prefix=f".{body.name}.", suffix=".md",
-                                        dir=str(paths.agents_dir),
-                                    )
-                                    try:
-                                        with os.fdopen(fd, "wb") as fh:
-                                            fh.write(original_bytes)
-                                        os.replace(tmp, active_path)
-                                        restored = True
-                                    except Exception:
-                                        try:
-                                            os.unlink(tmp)
-                                        except FileNotFoundError:
-                                            pass
-                                        raise
-                            else:
-                                _logger.warning(
-                                    "executor-switch rollback conflict for %s; "
-                                    "canonical definition changed or disappeared",
-                                    body.name,
-                                )
-                    except Exception:
-                        _logger.exception(
-                            "failed to restore agent file for %s", body.name,
-                        )
-                    if restored:
-                        try:
-                            if workspace.exists():
-                                ctx = ContextBuilder(org.settings, paths, slug=org.slug)
-                                await asyncio.to_thread(
-                                    ctx.ensure_workspace_ready,
-                                    workspace, body.name,
-                                    existing.system_prompt,
-                                    provider=existing.executor,
-                                )
-                        except Exception:
-                            _logger.exception(
-                                "failed to re-reconcile workspace for %s", body.name,
-                            )
+                except BaseException:
+                    if org.db.in_transaction:
+                        org.db.rollback()
                     raise
-        # THR-095: agent.yaml executor/model sync REMOVED.
-        # The .md frontmatter is the single source of truth.
-        audit.log_agent_managed(
-            scope_id=scope_id,
-            action="update",
-            name=body.name,
-            source=source,
-            actor=manager_name,
+
+        await _selection_writer(
+            org, update, publisher="manage_agent_update", consumer=body.name,
+            executor=body.executor, preserve=body.executor is None, workspace=True,
+            after_settlement=audit_update,
         )
         return {"ok": True}
 
@@ -1600,7 +1841,7 @@ async def founder_create_agent(
     """
     paths = OrgPaths(root=org.root)
 
-    await admit_async(org.root, *fields(body, 'name', 'display_name', 'new_team', 'system_prompt', 'description', 'repos', 'model', 'executor'))
+    await admit_async(org.root, *fields(body, 'name', 'display_name', 'new_team', 'system_prompt', 'description', 'repos', 'model', 'model_provider', 'executor'))
     # ---- validation ----
     if (body.name is None) == (body.display_name is None):
         raise HTTPException(status_code=422, detail={"code": "agent_name_source_required"})
@@ -1615,7 +1856,7 @@ async def founder_create_agent(
             detail={"code": "missing_required_field"},
         )
     _validate_executor(body.executor)
-    _validate_reasoning_selection(body.executor, body.model, body.reasoning_effort)
+    _validate_reasoning_selection(body.executor, body.model, body.reasoning_effort, body.model_provider)
     if body.role == "worker":
         if not body.team or body.new_team:
             raise HTTPException(
@@ -1698,6 +1939,7 @@ async def founder_create_agent(
                     description=body.description,
                     model=body.model if body.model else None,
                     reasoning_effort=body.reasoning_effort,
+                    model_provider=body.model_provider,
                 )
                 agent_definition(org.root, agent_def)
                 _publish_active_agent(org, paths, agent_def, authority_change,
@@ -2212,6 +2454,21 @@ class _BootstrapRollbackJournal:
                             exc,
                         )
                     )
+        if not errors:
+            # Verify the declared surface as a whole before certifying rollback.
+            # New nonempty directories may contain separately owned skill links.
+            actual = self.capture(workspace)
+            operation = _BootstrapCompensationOperation
+            for rel, original in self._files.items():
+                if rel not in actual._files or actual._files[rel] != original:
+                    failure = operation.REMOVE_NEW_FILE if original is None else operation.RESTORE_FILE
+                    errors.append(_BootstrapCompensationFailure(failure, rel))
+            for rel, link in self._links.items():
+                if actual._links.get(rel) != link:
+                    errors.append(_BootstrapCompensationFailure(operation.RESTORE_LINK, rel))
+            for rel, directory_state in self._dirs.items():
+                if actual._dirs.get(rel) != directory_state:
+                    errors.append(_BootstrapCompensationFailure(operation.RESTORE_DIRECTORY, rel))
         return errors
 
 
@@ -2603,23 +2860,27 @@ async def set_agent_executor(
     await admit_async(org.root, body.executor)
     _validate_executor(body.executor)
 
-    async with _consumer_writer_interval(
-        org, publisher="set_agent_executor", consumer=agent_name, executor=body.executor,
-    ) as authority_change, org.teams_lock, org.db_lock:
+    def switch(change: _SelectionWrite) -> dict:
+        authority_change = change.interval
         # Keep journal capture through bootstrap compensation in the memory
         # writer interval. Teams precedes DB, matching other dual-lock writers.
-        # No workspace RLock is held across the materialization await below.
         with authority_change.validation():
-            existing = prompt_loader.load_agent(paths, agent_name)
-            if existing is None:
+            snapshot = prompt_loader.load_agent_snapshot(paths, agent_name)
+            if snapshot is None:
                 raise HTTPException(
                     status_code=404,
                     detail={"code": "agent_not_found", "agent": agent_name},
                 )
 
+            # A previous uncertain selection may still own the workspace.
+            # Refuse before materialization as well as at canonical replacement.
+            change.check_pending()
+
             workspace = paths.workspaces_dir / agent_name
             has_workspace = workspace.exists()
 
+            existing, _, original_bytes = snapshot
+            active_path = paths.agents_dir / f"{agent_name}.md"
             before_org = existing.executor
             agent_definition(org.root, existing)
             before_ws = load_agent_config(workspace).get("executor") if has_workspace else None
@@ -2741,15 +3002,19 @@ async def set_agent_executor(
                         },
                     )
 
-        async def finish_write(existing: AgentDef) -> dict:
+            change.begin()
+
+        bootstrapped = False
+
+        def prepare() -> bytes:
+            nonlocal bootstrapped
             # ── Step 1: Materialize the six-context canonical union FIRST ──
             # This MUST complete successfully before any frontmatter is persisted.
             # On failure, the previous executor is preserved and a named HTTP
             # error is returned — no partial state mutation.
             materialization_errors: list[str] = []
             if has_workspace:
-                materialization_errors = await asyncio.to_thread(
-                    _executor_switch_materialize,
+                materialization_errors = _executor_switch_materialize(
                     workspace, org, agent_name, body.executor,
                 )
                 if materialization_errors:
@@ -2767,14 +3032,13 @@ async def set_agent_executor(
                     )
 
             # Refresh after materialization as a final canonical-state check,
-            # retaining the existing executor/model conflict detection.
-            fresh = prompt_loader.load_agent(paths, agent_name)
+            # comparing the entire revision, including unrelated fields.
+            fresh = prompt_loader.load_agent_snapshot(paths, agent_name)
             if fresh is None:
                 raise HTTPException(status_code=404, detail={"code": "agent_not_found", "agent": agent_name})
-            if fresh.executor != existing.executor or fresh.model != existing.model or fresh.reasoning_effort != existing.reasoning_effort:
+            if fresh[2] != original_bytes:
                 raise HTTPException(status_code=409, detail={"code": "executor_switch_conflict", "agent": agent_name})
-            agent_definition(org.root, fresh)
-            existing = fresh
+            agent_definition(org.root, fresh[0])
 
             # ── Step 2: Bootstrap persistent workspace files ──
             # Run AFTER successful union but BEFORE frontmatter/audit persistence.
@@ -2810,15 +3074,15 @@ async def set_agent_executor(
                         body.executor, agent_name, logged_error,
                     )
                     # ── Bounded rollback compensation ──
-                    # 1. Remove ONLY declared bootstrap-owned artifacts newly created
-                    #    by this bootstrap attempt.
-                    # 2. Restore any pre-existing declared bootstrap-owned files
-                    #    whose contents (or absence/presence/type) changed.
-                    # Canonical skill links and all non-owned workspace content are
-                    # preserved exactly. Errors during cleanup are surfaced, not
-                    # suppressed.
-                    errors = rollback_journal.restore(workspace)
+                    try:
+                        if active_path.read_bytes() != original_bytes:
+                            raise HTTPException(status_code=409, detail={"code": "executor_switch_conflict"}) from e
+                        errors = rollback_journal.restore(workspace)
+                    except Exception:
+                        authority_change.native_disposition.uncertain = True
+                        raise
                     if errors:
+                        authority_change.native_disposition.uncertain = True
                         _logger.error(
                             "Executor switch bootstrap cleanup errors: %s",
                             "; ".join(error.raw_diagnostic() for error in errors),
@@ -2857,16 +3121,14 @@ async def set_agent_executor(
                         },
                     )
 
-            # ── Step 3: Persist the new executor frontmatter ──
-            # Only reached if union materialization AND bootstrap both succeeded
-            # (or no workspace exists).
-            # Final supported-route compare/mutate boundary, still under teams_lock.
-            # Atomic replace provides durable bytes; the fresh read prevents a
-            # stale whole-definition write among ASGI writers.
-            latest = prompt_loader.load_agent(paths, agent_name)
-            if latest is None:
+                bootstrapped = True
+
+            # Prepare the new frontmatter from the same canonical revision.
+            snapshot = prompt_loader.load_agent_snapshot(paths, agent_name)
+            if snapshot is None:
                 raise HTTPException(status_code=404, detail={"code": "agent_not_found", "agent": agent_name})
-            if latest.executor != existing.executor or latest.model != existing.model or latest.reasoning_effort != existing.reasoning_effort:
+            latest, _, current_bytes = snapshot
+            if current_bytes != original_bytes:
                 raise HTTPException(status_code=409, detail={"code": "executor_switch_conflict", "agent": agent_name})
             updated = AgentDef(
                 name=latest.name, team=latest.team, role=latest.role,
@@ -2874,26 +3136,40 @@ async def set_agent_executor(
                 repos=latest.repos, enrolled_by=latest.enrolled_by,
                 enrolled_at_task=latest.enrolled_at_task, enrolled_at=latest.enrolled_at,
                 system_prompt=latest.system_prompt, description=latest.description,
-                model=None if body.executor != latest.executor else latest.model,
-                reasoning_effort=None if body.executor != latest.executor else latest.reasoning_effort,
+                model=None if body.executor.lower() != latest.executor.lower() else latest.model,
+                reasoning_effort=None if body.executor.lower() != latest.executor.lower() else latest.reasoning_effort,
+                model_provider=None if body.executor.lower() != latest.executor.lower() else latest.model_provider,
             )
             from runtime.orchestrator.agent_def import render_agent_text
-            active_path = paths.agents_dir / f"{agent_name}.md"
-            original_bytes = active_path.read_bytes()
-            failure_code = "executor_switch_failed"
+            return render_agent_text(updated).encode("utf-8")
+
+        def finish_write() -> dict:
+            idle = not org.db.in_transaction
             try:
-                fd, tmp = tempfile.mkstemp(prefix=f".{agent_name}.", suffix=".md", dir=str(paths.agents_dir))
-                try:
-                    with authority_change.canonical_change():
-                        with os.fdopen(fd, "w") as fh:
-                            fh.write(render_agent_text(updated))
-                        os.replace(tmp, active_path)
-                except Exception:
-                    try:
-                        os.unlink(tmp)
-                    except FileNotFoundError:
-                        pass
+                proposed_bytes = prepare()
+            except Exception as exc:
+                # Preparation has no publication segment. A failed final read or
+                # render still owns bootstrap effects, just like a failed write.
+                if bootstrapped:
+                    if active_path.read_bytes() != original_bytes:
+                        raise
+                    if rollback_journal.restore(workspace):
+                        authority_change.native_disposition.uncertain = True
+                if not change.entry_unchanged(active_path, original_bytes, was_idle=idle):
                     raise
+                change.failure = exc
+                return {}
+
+            failure_code = "executor_switch_failed"
+            replacing = False
+            replaced = False
+            try:
+                with authority_change.canonical_change():
+                    if active_path.read_bytes() != original_bytes:
+                        raise HTTPException(status_code=409, detail={"code": "executor_switch_conflict"})
+                    replacing = True
+                    _replace_definition(active_path, proposed_bytes)
+                replaced = True
 
                 after_ws = before_ws
                 stale_files: list[str] = []
@@ -2940,73 +3216,74 @@ async def set_agent_executor(
                 # Keep the reset, both audit rows and response preparation in one
                 # transaction. Hold the DB's thread lock with no await so a
                 # threadpool writer cannot commit this route's pending work.
-                with org.db._lock:
-                    org.db.execute("BEGIN IMMEDIATE")
-                    try:
-                        if body.executor.lower() != before_org.lower():
-                            failure_code = "executor_session_invalidation_failed"
-                            rows = org.db._reset_thread_sessions_for_agent_uncommitted(agent_name)
-                            if rows:
-                                org.db.insert_audit_log_uncommitted(
-                                    task_id="founder", agent="founder",
-                                    action="thread_session_invalidated",
-                                    payload={"reason": "executor_switch", "rows": rows, "name": agent_name},
-                                )
-                        failure_code = "executor_switch_failed"
-                        AuditLogger(org.db).log_agent_managed(
-                            scope_id="founder",
-                            action="update",
-                            name=agent_name,
-                            source="founder",
-                            actor="founder",
-                            uncommitted=True,
-                        )
-                        result = {
-                            "agent": agent_name,
-                            "before": {"org_executor": before_org, "workspace_executor": before_ws},
-                            "after": {"org_executor": body.executor, "workspace_executor": after_ws},
-                            "stale_files": stale_files,
-                            "cleaned": cleaned,
-                            "removed": removed,
-                            "permission_posture": describe_permission_posture(
-                                body.executor,
-                                allow_count=len(set(bash_allow_prefixes_for_agent(paths, agent_name))),
-                                permission_mode=org.settings.permission_mode,
-                                codex_sandbox_mode=org.settings.codex_sandbox_mode,
-                            ),
-                        }
-                        org.db.commit()
-                    except BaseException:
-                        org.db.rollback()
-                        raise
+                with change.transaction():
+                    if body.executor.lower() != before_org.lower():
+                        failure_code = "executor_session_invalidation_failed"
+                        change.invalidate("founder", "founder", "executor_switch")
+                    failure_code = "executor_switch_failed"
+                    AuditLogger(org.db).log_agent_managed(
+                        scope_id="founder",
+                        action="update",
+                        name=agent_name,
+                        source="founder",
+                        actor="founder",
+                        uncommitted=True,
+                    )
+                    result = {
+                        "agent": agent_name,
+                        "before": {"org_executor": before_org, "workspace_executor": before_ws},
+                        "after": {"org_executor": body.executor, "workspace_executor": after_ws},
+                        "stale_files": stale_files,
+                        "cleaned": cleaned,
+                        "removed": removed,
+                        "permission_posture": describe_permission_posture(
+                            body.executor,
+                            allow_count=len(set(bash_allow_prefixes_for_agent(paths, agent_name))),
+                            permission_mode=org.settings.permission_mode,
+                            codex_sandbox_mode=org.settings.codex_sandbox_mode,
+                        ),
+                    }
                 return result
             except Exception as exc:
                 logging.getLogger(__name__).exception("Executor switch failed for %s", agent_name)
-                with authority_change.canonical_change():
-                    fd, tmp = tempfile.mkstemp(
-                        prefix=f".{agent_name}.", suffix=".md", dir=str(paths.agents_dir),
-                    )
-                    try:
-                        with os.fdopen(fd, "wb") as fh:
-                            fh.write(original_bytes)
-                        os.replace(tmp, active_path)
-                    except Exception:
-                        try:
-                            os.unlink(tmp)
-                        except FileNotFoundError:
-                            pass
-                        raise
+                current = active_path.read_bytes()
+                if current != original_bytes and (not replacing or current != proposed_bytes):
+                    authority_change.native_disposition.uncertain = True
+                    raise HTTPException(status_code=409, detail={"code": "executor_switch_conflict"}) from exc
+                if isinstance(exc, _DefinitionRefused):
+                    if not change.entry_unchanged(active_path, original_bytes, was_idle=idle, refused=True):
+                        authority_change.native_disposition.uncertain = True
+                elif authority_change.fenced and not replaced:
+                    # No normal segment exit and no proven staging refusal.
+                    authority_change.native_disposition.uncertain = True
+                if not isinstance(exc, _DefinitionRefused) and replacing and current == proposed_bytes:
+                    change.restore(active_path, original_bytes, proposed_bytes)
                 errors = rollback_journal.restore(workspace) if has_workspace else []
-                if errors:
+                # An entered segment publishes on consumer exit. A refused
+                # entry has no such settlement step, even after bootstrap undo.
+                if errors or (not authority_change.fenced and not change.entry_unchanged(
+                    active_path, original_bytes, was_idle=idle,
+                )):
                     authority_change.native_disposition.uncertain = True
                 message = "Executor switch failed; the previous executor was restored."
                 if errors:
                     message += " Bootstrap restore incomplete: " + _bounded_bootstrap_compensation_diagnostics(errors)
-                raise HTTPException(status_code=400, detail={
+                error = HTTPException(status_code=400, detail={
                     "code": failure_code, "message": message,
-                }) from exc
+                })
+                if errors or authority_change.native_disposition.uncertain or active_path.read_bytes() != original_bytes:
+                    raise error from exc
+                error.__cause__ = exc
+                change.failure = error
+                return {}
 
-        return await _finish_consumer_write(finish_write(existing))
+        return finish_write()
+
+    return await _selection_writer(
+        org, switch, publisher="set_agent_executor", consumer=agent_name,
+        executor=body.executor, workspace=True,
+    )
+
 
 # ---------------------------------------------------------------------------
 # Founder surface: set an existing agent's model end-to-end.
@@ -3016,6 +3293,7 @@ async def set_agent_executor(
 class SetModelBody(BaseModel):
     model: StrictStr | None = None
     reasoning_effort: StrictStr | None = None
+    model_provider: StrictStr | None = None
     expected_executor: StrictStr | None = None
 
 
@@ -3031,79 +3309,59 @@ async def set_agent_model(
     """
     paths = OrgPaths(root=org.root)
 
-    await admit_async(org.root, body.model)
-    async with _consumer_writer_interval(
-        org, publisher="set_agent_model", consumer=agent_name, preserve=True,
-    ) as authority_change:
-        async with org.teams_lock:
-            with authority_change.validation():
-                existing = prompt_loader.load_agent(paths, agent_name)
-                if existing is None:
-                    raise HTTPException(
-                        status_code=404,
-                        detail={"code": "agent_not_found", "agent": agent_name},
-                    )
+    await admit_async(org.root, body.model, body.model_provider)
 
-                workspace = paths.workspaces_dir / agent_name
-                has_workspace = workspace.exists()
-
-                if body.expected_executor is not None and body.expected_executor != existing.executor:
-                    raise HTTPException(status_code=409, detail={"code": "reasoning_executor_changed"})
-                selected_model = (body.model or None) if "model" in body.model_fields_set else existing.model
-                selected_effort = body.reasoning_effort if "reasoning_effort" in body.model_fields_set else existing.reasoning_effort
-                _validate_reasoning_selection(existing.executor, selected_model, selected_effort)
-                before_model = existing.model
-
-                agent_definition(org.root, existing)
-                # 1. org .md frontmatter — atomic overwrite via tempfile + os.replace.
-                updated = AgentDef(
-                    name=existing.name,
-                    team=existing.team,
-                    role=existing.role,
-                    executor=existing.executor,  # type: ignore[arg-type]
-                    allow_rules=existing.allow_rules,
-                    repos=existing.repos,
-                    enrolled_by=existing.enrolled_by,
-                    enrolled_at_task=existing.enrolled_at_task,
-                    enrolled_at=existing.enrolled_at,
-                    system_prompt=existing.system_prompt,
-                    description=existing.description,
-                    model=selected_model,
-                    reasoning_effort=selected_effort,
+    def save(change: _SelectionWrite) -> dict:
+        authority_change = change.interval
+        with authority_change.validation():
+            loaded = prompt_loader.load_agent_snapshot(paths, agent_name)
+            if loaded is None:
+                raise HTTPException(status_code=404, detail={"code": "agent_not_found", "agent": agent_name})
+            existing, _, original_bytes = loaded
+            if body.expected_executor is not None and body.expected_executor != existing.executor:
+                raise HTTPException(status_code=409, detail={"code": "reasoning_executor_changed"})
+            change.check_pending()
+            selected_model = (body.model or None) if "model" in body.model_fields_set else existing.model
+            selected_effort = body.reasoning_effort if "reasoning_effort" in body.model_fields_set else existing.reasoning_effort
+            selected_provider = (body.model_provider if "model_provider" in body.model_fields_set
+                                 else existing.model_provider)
+            _validate_reasoning_selection(existing.executor, selected_model, selected_effort, selected_provider)
+            before_model = existing.model
+            agent_definition(org.root, existing)
+            updated = replace(existing, model=selected_model, reasoning_effort=selected_effort,
+                              model_provider=selected_provider)
+            from runtime.orchestrator.agent_def import render_agent_text
+            active_path = paths.agents_dir / f"{agent_name}.md"
+            proposed_bytes = render_agent_text(updated).encode("utf-8")
+            changed = existing.model_provider != selected_provider
+            change.begin()
+        if not change.replace_definition(active_path, original_bytes, proposed_bytes):
+            return {}  # _selection_writer raises after settlement
+        try:
+            after_model = _resolve_agent_model(paths, agent_name)
+            with change.transaction():
+                if changed:
+                    change.invalidate("founder", "founder", "model_provider_change")
+                AuditLogger(org.db).log_agent_managed(
+                    scope_id="founder", action="update", name=agent_name, source="founder",
+                    actor="founder", uncommitted=True,
                 )
-            with authority_change.canonical_change():
-                from runtime.orchestrator.agent_def import render_agent_text
-                active_path = paths.agents_dir / f"{agent_name}.md"
-                fd, tmp = tempfile.mkstemp(
-                    prefix=f".{agent_name}.", suffix=".md", dir=str(paths.agents_dir),
-                )
-                try:
-                    with os.fdopen(fd, "w") as fh:
-                        fh.write(render_agent_text(updated))
-                    os.replace(tmp, active_path)
-                except Exception:
-                    try:
-                        os.unlink(tmp)
-                    except FileNotFoundError:
-                        pass
-                    raise
-
-        after_model = _resolve_agent_model(paths, agent_name)
-
-        AuditLogger(org.db).log_agent_managed(
-            scope_id="founder",
-            action="update",
-            name=agent_name,
-            source="founder",
-            actor="founder",
-        )
-
+        except Exception as exc:
+            change.restore(active_path, original_bytes, proposed_bytes)
+            change.failure = exc
+            return {}
         return {
             "agent": agent_name,
             "before": before_model,
             "after": after_model,
             "reasoning_effort": updated.reasoning_effort,
+            "model_provider": updated.model_provider,
         }
+
+    return await _selection_writer(
+        org, save, publisher="set_agent_model", consumer=agent_name, preserve=True,
+    )
+
 
 @router.get("/agents/enrollments")
 def list_enrollments(
@@ -3803,9 +4061,18 @@ async def compact_memory(
         return await _finish_consumer_write(compact_and_audit())
 
 
-def _validate_reasoning_selection(executor: str, model: str | None, effort: str | None) -> None:
+def _validate_reasoning_selection(
+    executor: str, model: str | None, effort: str | None, model_provider: str | None,
+) -> None:
+    from runtime.adapters.model_provider import ModelProviderError
     from runtime.orchestrator.executor_registry import validate_reasoning_selection
+    if model and not model.strip():
+        raise HTTPException(status_code=422, detail={"code": "blank_model"})
     try:
-        validate_reasoning_selection(executor, model, effort)
+        validate_reasoning_selection(executor, model, effort, model_provider)
+    except ModelProviderError as exc:
+        raise HTTPException(status_code=422, detail={
+            "code": "invalid_model_provider", "reason": exc.reason, "error": str(exc),
+        }) from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail={"code": "invalid_reasoning_effort", "error": str(exc)}) from exc

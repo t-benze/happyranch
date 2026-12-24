@@ -26,6 +26,8 @@ const AGENT_ERROR_KEYS: Record<string, MessageKey> = {
   agent_exists: 'agents.error.agentExists',
   team_exists: 'agents.error.teamExists',
   unknown_team: 'agents.error.unknownTeam',
+  blank_model: 'agents.error.blankModel',
+  invalid_model_provider: 'agents.error.invalidProvider',
   invalid_reasoning_effort: 'agents.error.invalidEffort',
   reasoning_executor_changed: 'agents.error.effortExecutorChanged',
 };
@@ -42,6 +44,14 @@ export type AgentErrorView = { kind: 'message'; key: MessageKey } | { kind: 'raw
  */
 export function classifyAgentError(err: unknown, fallback: MessageKey): AgentErrorView {
   const code = (err as { code?: string } | null | undefined)?.code;
+  if (code === 'invalid_model_provider') {
+    switch ((err as { detail?: { reason?: string } }).detail?.reason) {
+      case 'managed': return { kind: 'message', key: 'agents.error.providerManaged' };
+      case 'id': return { kind: 'message', key: 'agents.error.providerId' };
+      case 'required': return { kind: 'message', key: 'agents.error.providerRequired' };
+      case 'prefix': return { kind: 'message', key: 'agents.error.providerPrefix' };
+    }
+  }
   if (code) {
     if (Object.prototype.hasOwnProperty.call(AGENT_ERROR_KEYS, code)) {
       return { kind: 'message', key: AGENT_ERROR_KEYS[code] };

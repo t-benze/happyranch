@@ -179,6 +179,8 @@ def _agent_projection(agent, *, status: str) -> dict[str, object]:
     }
     if agent.reasoning_effort is not None:
         projection["reasoning_effort"] = agent.reasoning_effort
+    if agent.model_provider is not None:
+        projection["model_provider"] = agent.model_provider
     return projection
 
 
@@ -1483,15 +1485,24 @@ def validate_generic_assignment_authority(value: dict, *, org_slug: str) -> None
              and type(value['teams']) is list)
     if not valid:
         raise WorkflowAuthorityError('assignment_authority_invalid')
+    from runtime.adapters import get_builtin_catalog
+    from runtime.adapters.model_provider import ModelProviderError, validate_provider_id
+    modes = {item.name: item.provider_mode for item in get_builtin_catalog()}
+    required = {'name', 'team', 'role', 'status', 'executor', 'model', 'reasoning_effort'}
     seen = set()
     for agent in value['agents']:
-        if (type(agent) is not dict or agent.keys() != {'name', 'team', 'role', 'status', 'executor', 'model', 'reasoning_effort'}
+        if (type(agent) is not dict or agent.keys() not in (required, required | {'model_provider'})
                 or type(agent['name']) is not str or not re.fullmatch(r'[a-z0-9_]{1,64}', agent['name'])
                 or agent['name'] in seen or agent['role'] not in ('worker', 'manager')
                 or agent['status'] not in ('active', 'pending') or type(agent['team']) is not str
                 or type(agent['executor']) is not str
                 or any(agent[key] is not None and type(agent[key]) is not str for key in ('model', 'reasoning_effort'))):
             raise WorkflowAuthorityError('assignment_authority_invalid')
+        if 'model_provider' in agent:
+            try:
+                validate_provider_id(modes.get(agent['executor'].lower()), agent['model_provider'])
+            except ModelProviderError:
+                raise WorkflowAuthorityError('assignment_authority_invalid') from None
         seen.add(agent['name'])
     # Reuse existing typed manager/membership validation without projecting any
     # reviewer setting or changing a byte of the legacy authority snapshot.
@@ -1508,7 +1519,8 @@ def generic_assignment_authority(capture: AuthorityAdmissionCapture, *, org_slug
     validate_authority_snapshot(snapshot)
     value = dict(format='workflow-sequential-assignment-authority@2', org_slug=snapshot['org_slug'],
         agents=[{key: agent.get(key) for key in
-                 ('name', 'team', 'role', 'status', 'executor', 'model', 'reasoning_effort')}
+                 ('name', 'team', 'role', 'status', 'executor', 'model', 'reasoning_effort', 'model_provider')
+                 if key != 'model_provider' or key in agent}
                 for agent in snapshot['agents']], teams=snapshot['teams'])
     validate_generic_assignment_authority(value, org_slug=org_slug)
     return value

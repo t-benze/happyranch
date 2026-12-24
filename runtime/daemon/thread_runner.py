@@ -1288,6 +1288,22 @@ async def _await_invocation_worker(
             org_state._release_native_task(native_owner)
 
 
+async def _settle_session(org_state: Any, owner: Any, operation: Callable[[], None]) -> None:
+    """Keep the runner and pair guard through original return and writer wake."""
+    waited = None
+    while True:
+        writer = await _await_invocation_worker(
+            org_state, owner, lambda: owner.session_attempt(operation, waited), native=False,
+        )
+        if writer is None:
+            return
+        # Calls are serial. Only a successfully joined, effect-free lookup can
+        # be discarded. Successive writers must not exhaust the worker inventory.
+        owner._invocation_workers.pop()
+        await writer.wait()
+        waited = writer
+
+
 async def run_invocation(
     *, org_state, invocation_token: str, settings: Settings,
     host_supervisor: HostSessionSupervisor | None = None,
@@ -1334,7 +1350,6 @@ async def run_invocation(
                 if not store_for(org_state.root).ready():
                     raise DeferredTeamMove('org_secrets_locked')
                 with bind_thread_preparation(owner):
-                    owner.before_fifo()
                     await _run_invocation_owned(org_state=org_state, invocation_token=invocation_token,
                         settings=settings, host_supervisor=host_supervisor, move_owner=owner)
             except DeferredTeamMove:
@@ -1343,6 +1358,13 @@ async def run_invocation(
                     and org_state.db.get_pending_invocation(invocation_token) is not None))
                 raise
             except asyncio.CancelledError as exc:
+                # Shutdown may also interrupt a reply waiting for teams_lock
+                # before the first submission. Preserve the pair-wait decision
+                # if it was already interrupted there.
+                if cancellation is None and not owner._invocation_workers:
+                    shutdown_waiter = (org_state._runner_admission_closed is True
+                        and owner.inv.purpose is ThreadInvocationPurpose.REPLY
+                        and not owner.claimed and not owner.abort_control.token.cancelled)
                 owner.abort_control.signal()
                 owner.abort_control.dispatch()
                 # A genuinely settled turn is not made uncertain by later bookkeeping
@@ -1437,36 +1459,68 @@ async def _run_invocation_owned(
     it is ``None`` the self-launch path uses the same final admission hook
     and retains unknown containment evidence rather than claiming quiescence.
     """
-    from runtime.orchestrator.team_move import DeferredTeamMove
+    from runtime.infrastructure.team_move_store import TeamMoveError
+    from runtime.orchestrator.canonical_roster import canonical_roster
+    from runtime.orchestrator.team_move import DeferredTeamMove, selection_lock
     from runtime.orchestrator.thread_move import bind_thread_preparation
-    inv = org_state.db.get_pending_invocation(invocation_token)
-    if inv is None:
+
+    def select() -> tuple | None:
+        deadline = time.monotonic() + 5
+        gate = move_owner.admission.move.gate
+        with selection_lock(gate, deadline), selection_lock(org_state.db._lock, deadline):
+            move_owner.before_fifo()
+            pending = org_state.db.get_pending_invocation(invocation_token)
+            if pending is None:
+                return None
+        move_owner.begin_selection(deadline)
+        try:
+            from runtime.orchestrator._paths import OrgPaths
+            paths = OrgPaths(root=org_state.root)
+        except Exception:
+            paths = None
+        from runtime.orchestrator.agent_def import AgentParseError
+        terminated = False
+        invalid_selection = None
+        try:
+            from runtime.orchestrator.prompt_loader import is_terminated, load_agent
+            agent_def = None
+            if paths is not None:
+                with canonical_roster(paths.root, deadline=deadline):
+                    agent_def = load_agent(paths, pending.agent_name)
+                    terminated = agent_def is None and is_terminated(paths, pending.agent_name)
+        except TeamMoveError as exc:
+            raise DeferredTeamMove(exc.code) from exc
+        except AgentParseError:
+            invalid_selection = "invalid_agent_definition"
+            agent_def = None
+        except Exception:
+            agent_def = None
+        with selection_lock(gate, deadline), selection_lock(org_state.db._lock, deadline):
+            move_owner.before_fifo()
+        return pending, paths, agent_def, terminated, invalid_selection
+
+    # The mark and actual byte capture share the writer's async gate.
+    # No move gate or DB lock spans the roster read, or the worker join.
+    async with org_state.teams_lock:
+        snapshot = await _await_invocation_worker(org_state, move_owner, select)
+    if snapshot is None:
         logger.info("run_invocation: token %s already non-pending", invocation_token[:8])
         return
-
-    # Resolve the exact executor/model tuple before either started-at writer.
-    # The queued->running REPLY claim stamps lifecycle start atomically, so it
-    # must receive the same tuple later passed to executor.run. Missing or
-    # terminated agents still follow the existing claimed-then-settled path,
-    # but record no guessed executor/model because no provider is launched.
-    try:
-        from runtime.orchestrator._paths import OrgPaths
-        paths = OrgPaths(root=org_state.root)
-    except Exception:
-        paths = None
-    terminated = False
-    try:
-        from runtime.orchestrator.prompt_loader import is_terminated, load_agent
-        agent_def = load_agent(paths, inv.agent_name) if paths else None
-        terminated = bool(
-            agent_def is None and paths and is_terminated(paths, inv.agent_name)
-        )
-    except Exception:
-        agent_def = None
+    if move_owner.abort_control.token.cancelled:
+        raise DeferredTeamMove("thread_invocation_aborted")
+    inv, paths, agent_def, terminated, invalid_selection = snapshot
     executor_name: str | None = None
     model_name: str | None = None
     reasoning_effort: str | None = None
+    from runtime.orchestrator.task_selection import validate_agent_provider
     if agent_def is not None:
+        try:
+            validate_agent_provider(agent_def)
+        except ValueError:
+            invalid_selection = "invalid_model_provider"
+            agent_def = None
+    if agent_def is not None:
+        model_provider = agent_def.model_provider
         executor_name = agent_def.executor.lower()
         if not _is_registered_executor(executor_name):
             executor_name = "claude"
@@ -1504,9 +1558,11 @@ async def _run_invocation_owned(
 
     if agent_def is None:
         reason = "agent_terminated" if terminated else "agent_unavailable"
+        if invalid_selection:
+            reason = invalid_selection
         _settle_or_fail_reply(
             org_state, invocation_token=invocation_token, claim=claim,
-            status=ThreadInvocationStatus.DECLINED,
+            status=ThreadInvocationStatus.FAILED if invalid_selection else ThreadInvocationStatus.DECLINED,
             decline_reason=reason,
         )
         AuditLogger(org_state.db).log_thread_invocation_failed(
@@ -1781,12 +1837,13 @@ async def _run_invocation_owned(
 
         prompt_messages = [m for m in messages if m.seq > last_seq] if can_resume else messages
         prompt = _initial_prompt(prompt_messages)
+        expected_pair = (stored_sid, last_seq)
         resume_sid = stored_sid if can_resume else None
         shown_seqs = [m.seq for m in prompt_messages]
 
         audit = AuditLogger(org_state.db)
 
-        def _settle_failure(
+        async def _settle_failure(
             result: ExecutorResult | None, *, status: ThreadInvocationStatus,
             reason: str, category: str | None = None,
         ) -> None:
@@ -1794,7 +1851,10 @@ async def _run_invocation_owned(
                 # The fresh nudge also failed its callback contract. Clear the
                 # stored pointer through the same abort/owner-guarded writer;
                 # neither unacknowledged attempt advances the resume frontier.
-                move_owner.save_session(agent_session_id=None, last_resumed_seq=last_seq)
+                await _settle_session(org_state, move_owner, lambda: move_owner.save_session(
+                    agent_session_id=None, last_resumed_seq=last_seq, expected_pair=expected_pair,
+                    expected_status=ThreadInvocationStatus.PENDING,
+                ))
             selected = category or _qualifying_breaker_failure(result)
             if claim is None or selected is None:
                 _settle_or_fail_reply(
@@ -1938,6 +1998,7 @@ async def _run_invocation_owned(
                     on_started=_on_started,
                     org_slug=org_state.slug,
                     model=model_name, reasoning_effort=reasoning_effort,
+                    **({"model_provider": model_provider} if model_provider is not None else {}),
                 )
                 if resume:
                     run_kwargs["resume_session_id"] = resume
@@ -1971,6 +2032,7 @@ async def _run_invocation_owned(
                 launch_spec = spec_builder(
                     workspace=Path(workspace), prompt=run_prompt,
                     session_id=session_id, model=model_name, reasoning_effort=reasoning_effort,
+                    **({"model_provider": model_provider} if model_provider is not None else {}),
                     resume_session_id=resume, org_slug=org_state.slug,
                     timeout_seconds=timeout,
                 )
@@ -2000,6 +2062,7 @@ async def _run_invocation_owned(
                     on_started=_on_started if not contained else None,
                     org_slug=org_state.slug,
                     model=model_name, reasoning_effort=reasoning_effort,
+                    **({"model_provider": model_provider} if model_provider is not None else {}),
                     running=running if contained else None,
                     throttle_backoff_seconds=() if not contained else None,
                 )
@@ -2137,7 +2200,7 @@ async def _run_invocation_owned(
             if result is None or result.failure_category != "prompt_too_large":
                 return False
             reason = result.error or "prompt_too_large: mandatory context exceeds limit"
-            _settle_failure(result, status=ThreadInvocationStatus.FAILED, reason=reason)
+            await _settle_failure(result, status=ThreadInvocationStatus.FAILED, reason=reason)
             audit.log_thread_invocation_failed(
                 inv.thread_id, agent=inv.agent_name, token=invocation_token,
                 purpose=inv.purpose.value, reason=reason,
@@ -2182,16 +2245,24 @@ async def _run_invocation_owned(
                 # untouched — the next wake re-attempts the same range from
                 # a full prompt instead of a doomed resume against a stale
                 # provider session.
-                audit.log_agent_session_evicted_fallback(
-                    inv.thread_id, agent_name=inv.agent_name, executor=executor_name,
-                    stale_session_id=resume_sid,
-                    error=str(getattr(result, "error", "") or ""),
-                    _move_owner=move_owner,
-                )
+                def evict() -> None:
+                    if org_state.db.get_thread_session(inv.thread_id, inv.agent_name) != expected_pair:
+                        raise DeferredTeamMove("thread_selection_changed")
+                    audit.log_agent_session_evicted_fallback(
+                        inv.thread_id, agent_name=inv.agent_name, executor=executor_name,
+                        stale_session_id=resume_sid,
+                        error=str(getattr(result, "error", "") or ""),
+                        _move_owner=move_owner,
+                    )
+
+                await _settle_session(org_state, move_owner, evict)
+                expected_pair = (None, last_seq)
                 # Only after durable invalidation: phase persistence and its
                 # fallible hold check may defer. Re-entry cannot retain the
                 # known-evicted pointer, even if fallback never launches.
-                move_owner.start_phase("fallback")
+                await _await_invocation_worker(
+                    org_state, move_owner, lambda: move_owner.start_phase("fallback"), native=False,
+                )
                 # Re-apply the guardrail for the fallback prompt too.
                 escalation_note2 = _maybe_unresolved_escalations_note(
                     messages=messages,
@@ -2270,16 +2341,20 @@ async def _run_invocation_owned(
             if resume_capable and result.success and getattr(result, "agent_session_id", None):
                 new_watermark = max(shown_seqs) if shown_seqs else last_seq
                 new_watermark = max(new_watermark, last_seq)
-                move_owner.save_session(
-                    agent_session_id=result.agent_session_id,
-                    last_resumed_seq=new_watermark,
-                )
-                if resume_sid:
-                    audit.log_agent_session_reused(
-                        inv.thread_id, agent_name=inv.agent_name, executor=executor_name,
-                        agent_session_id=result.agent_session_id,
-                        triggering_seq=inv.triggering_seq,
+
+                def save_turn() -> None:
+                    move_owner.save_session(
+                        agent_session_id=result.agent_session_id, last_resumed_seq=new_watermark,
+                        expected_pair=expected_pair, expected_status=after.status,
                     )
+                    if resume_sid:
+                        audit.log_agent_session_reused(
+                            inv.thread_id, agent_name=inv.agent_name, executor=executor_name,
+                            agent_session_id=result.agent_session_id,
+                            triggering_seq=inv.triggering_seq,
+                        )
+
+                await _settle_session(org_state, move_owner, save_turn)
             if after.status is ThreadInvocationStatus.DECLINED:
                 await _publish_invocation_event(
                     org_state, thread_id=inv.thread_id, agent_name=inv.agent_name,
@@ -2336,7 +2411,9 @@ async def _run_invocation_owned(
                 invocation_token[:8],
             )
 
-            move_owner.start_phase("nudge")
+            await _await_invocation_worker(
+                org_state, move_owner, lambda: move_owner.start_phase("nudge"), native=False,
+            )
             retry_exc: Exception | None = None
             retry_phase: _InvokeResult | None = None
             try:
@@ -2388,10 +2465,10 @@ async def _run_invocation_owned(
                         and getattr(retry_result, "agent_session_id", None)):
                     new_watermark = max(shown_seqs) if shown_seqs else last_seq
                     new_watermark = max(new_watermark, last_seq)
-                    move_owner.save_session(
-                        agent_session_id=retry_result.agent_session_id,
-                        last_resumed_seq=new_watermark,
-                    )
+                    await _settle_session(org_state, move_owner, lambda: move_owner.save_session(
+                        agent_session_id=retry_result.agent_session_id, last_resumed_seq=new_watermark,
+                        expected_pair=expected_pair, expected_status=after.status,
+                    ))
                 if after.status is ThreadInvocationStatus.DECLINED:
                     await _publish_invocation_event(
                         org_state, thread_id=inv.thread_id,
@@ -2431,7 +2508,7 @@ async def _run_invocation_owned(
                         reason = f"{reason} — {detail}"
                     status = ThreadInvocationStatus.FAILED
 
-            _settle_failure(
+            await _settle_failure(
                 retry_result,
                 status=status,
                 reason=reason,
@@ -2470,7 +2547,7 @@ async def _run_invocation_owned(
                 reason = f"{reason} — {detail}"
             status = ThreadInvocationStatus.FAILED
 
-        _settle_failure(result, status=status, reason=reason,
+        await _settle_failure(result, status=status, reason=reason,
             category="post_launch_contract" if move_owner.state.phase == "nudge" and result.success else None)
         # Spec §6: silent decline — no thread_messages row, no turns_used increment.
         # The invocation row status (timeout/failed) and decline_reason are the record.

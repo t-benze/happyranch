@@ -2374,7 +2374,7 @@ explicit authorization. Source lint is not owner-lifecycle behavioral evidence.
 
 `AgentDef` in `runtime/orchestrator/agent_def.py` represents an agent file: markdown with YAML frontmatter parsed/rendered by `parse_agent_text` and `render_agent_text`.
 
-Fields: `name`, `team`, `role`, `executor`, `description`, `allow_rules`, `repos`, `enrolled_by`, `enrolled_at_task`, `enrolled_at`, `model`, optional `reasoning_effort`, and `system_prompt`. There is no `session_timeout_seconds` field.
+Fields: `name`, `team`, `role`, `executor`, `description`, `allow_rules`, `repos`, `enrolled_by`, `enrolled_at_task`, `enrolled_at`, `model`, optional `reasoning_effort` and `model_provider`, and `system_prompt`. There is no `session_timeout_seconds` field.
 
 Built-ins accept case-preserving fullmatch `[A-Za-z][A-Za-z0-9_-]{0,31}` through shared `model_effort_args` validation; historical catalog values are metadata, not a membership gate. UI uses plain text: blank on explicit Save maps to null/default, without trimming or truncation. Explicit wire/direct empty strings refuse; CLI clear retains its existing meaning. Custom adapters still require approved declared-value membership (at most16 lowercase identifiers); legacy/model-only effort controls remain disabled with saved values visible. Token acceptance proves syntax/transport only, not native model/account support.
 
@@ -2386,6 +2386,21 @@ Bounded evidence does not verify dynamic manage_agent update/enrollment at runti
 exclusively from ``AgentDef`` (the ``.md`` frontmatter). The workspace
 ``agent.yaml`` is no longer read or written by any org-agent path. See
 `docs/agent-guides/runtime-and-configuration.md#agent-configuration-single-source-of-truth-thr-095`.
+
+Task selection and the three settings writers exclude each other per agent
+from before physical publication through compensation and matching retirement.
+Waiters share a five-second acquisition budget capped by any earlier recovery
+deadline. The condition mutex protects only membership. The canonical read
+runs outside the move and DB locks. Task preparation rechecks its original
+reservation and uses the same definition for team and executor. An installed
+unresolved writer still fences reads. Replies, wakes, dreams and schedules
+capture under the teams lock in a joined worker. No selection lock spans
+throttling or a child process.
+
+The same agent snapshot supplies optional `model_provider` after model and effort
+composition. Validate before any fallback. Keep executor identity, throttle keys
+and audit fields. See [assignment compatibility](contracts/reusable-workflows.md#model-provider-in-assignment-history)
+and [thread invalidation](contracts/threads-and-naming.md#provider-changes).
 
 Selected effort follows model into existing task normal/followup/resume/recovery, thread fresh/resume/fallback, dream, wake and schedule executor calls/spec builders. `session_start` (including recovery) and `dream_started` JSON add `reasoning_effort` only when set. Thread invocations retain their existing model column and associate optional selection through `thread_reasoning_selection` audit JSON; wakes/schedules use `work_hour_reasoning_selection` / `schedule_reasoning_selection`. Task/thread/dream/wake/schedule selection uses one loaded canonical AgentDef for executor/model/effort. Wake/schedule selection audit `executor` records the effective lowercase registered provider, or the existing Claude fallback for an unregistered provider; `model` and `reasoning_effort` remain the configured overrides from that same definition. Fallback does not clear those overrides or guarantee native acceptance. The same effective provider reaches materialization and executor construction. An atomic save after the read applies to the next selection. These records describe selection, not provider-reported actual reasoning; token usage model reporting is unchanged. No SQL field or lifecycle state is added.
 
@@ -5057,6 +5072,26 @@ and a containment sidecar. All unconfirmable cases, failed tails, missing handle
 restart/legacy Pause entries and historical unknowns remain unknown; periodic/
 startup do not re-probe those entries. Terminal status/PID absence never proves
 closure. See the [job scope contract](contracts/jobs-and-cleanup.md#linux-job-scopes-thr-307-seq513). Only affirmative failure before runner entry closes a no-launch reservation.
+
+For a clean built-in Codex omission, the server retains the requested Model provider from the original launch. The private Pause journal keeps its outer version. A new `recovery_return` adds all three fields `selection_version` (integer 2), `origin_executor` (codex) and `requested_model_provider` (validated ID or explicit null for Default). A legacy five-field record is readable but does not prove Default. Partial extensions and invalid values fail journal validation. Selection evidence never comes from a later settings read or an audit projection. A changed executor or provider prevents continuation and the current owner records a conditional refusal. A preclaim hold preserves the unspent opportunity. Existing callbacks and ownership take precedence.
+
+For an ordinary Linux Codex rate-limit retry the supervisor grants a new attempt before the private launch scope accepts the copied request. It must match the current reservation, session and stored host ordinal. The previous attempt must have closed with a retry winner, or the owner must have adopted the exact deferred retry after backoff. The same cancellation token binds a fresh control on each grant. A cancellation already signalled is replayed at registration. Completion recovery remains one-shot.
+
+The Pause writer prices retained entries and their pending count and escaped-byte growth before accepting a new preparation. An ordinary built-in Codex launch also needs space to retain the original unknown alongside its recovery. Before committing a step the writer reserves both copies of the cleanup facts, the retry metadata on the original, conversation and selection metadata on the recovery, and one future diagnostic. Only the replacement can append that diagnostic after the split. When reclamation is enabled, the reservation includes possible action output until the captured suffix gives an exact escaped cost. Pressure from another live producer defers the launch before the claim. A lost commit response requires checking the stored journal, task and recovery episode before changing the in-memory owner. Unknown ownership blocks release.
+
+For a Linux scope, the first process waits for a separate target decision. Its PID records native launch only. The worker checks the original scope, waiting image and selection before each write of the argument frame, including after backpressure. The one-second handshake deadline also bounds authorization. A cancellation or timeout observed before permission stops the transfer. The worker requires complete argument readback and never repeats an uncertain permission write. Normal prompt delivery requires evidence of replacement on the same live process. The selection exclusion ends on proved handoff or verified closure. Process exit, the containment receipt and durable producer settlement are separate observations.
+
+On a lost Linux launch return, check whether the host actually bound the
+original handle. A bound interruption uses the original cancellation and
+finish owner. An unbound waiting child receives EOF without permission.
+Retirement requires the original child wait, closed streams, watcher exit,
+the same boot and scope generation, a terminal unit, an empty hierarchy
+and no surviving remembered processes. Only the matching registration
+can be removed. A second abandon cannot retry an uncertain stop. Even
+after local withdrawal, a host that entered the backend without a receipt
+retains its original guardian and cleanup obligation.
+
+Before upgrading, let verified pre-feature Default work settle naturally on its unchanged original owner. A hold can delay the upgrade. Never infer Default from a five-field recovery record. Downgrading is unsupported. Keep older software away from extended records even after the provider is cleared. See [Model provider compatibility](runtime-and-configuration.md#model-provider-compatibility).
 
 Unclaimed completion recovery retains the actual original return and SIDs while held, with no running deadline. Its 120-second deadline is pinned atomically with the accepted real admission/claim, binding and launch journal. Preclaim/admission waiting spends nothing; claimed recovery retains its expiry across Resume, duplicates, retry and restart, including committed no-launch failure. Unresolved original host/tree evidence is separately retained under the original session/owner/generation before recovery conversion. It remains an unknown drain blocker after callbacks, terminal lifecycle, restart or quiescent recovery, without owning a new producer. Known-quiescent originals add no unknown blocker, and deferred unclaimed recovery alone is not execution.
 

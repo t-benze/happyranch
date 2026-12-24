@@ -1,5 +1,7 @@
 # Optional agent reasoning effort
 
+**Provider selection (THR-445).** Model and effort stay in authored form. A recognized Pi suffix and a matching effort produce one thinking option. OpenCode can use a bare model with a provider and emits one qualified selector. See the [four-CLI guide](../agent-guides/agent-executors-and-permissions.md#model-provider).
+
 Per-task selection is specified in [THR-356 overrides](2026-11-13-task-model-reasoning-overrides.md); its explicit-task effort membership gate does not change the agent-default grammar below.
 
 > Status: current
@@ -18,14 +20,21 @@ pair. UI drafts bind to their selected CLI through `expected_executor`; stale
 CLI saves refuse before canonical mutation. All existing writer locks,
 invalidation and lifecycle boundaries remain.
 
+Manager edits that retain the provider and executor preserve thread sessions.
+After successful settlement the same worker makes one separate management
+audit attempt before returning, even when the caller cancels. An audit error
+does not undo the published edit. See the [save ordering contract](../agent-guides/contracts/threads-and-naming.md#provider-changes).
+
 Built-ins accept case-preserving fullmatch `[A-Za-z][A-Za-z0-9_-]{0,31}` through shared `model_effort_args` validation; historical catalog values are metadata, not a membership gate. UI uses plain text: blank on explicit Save maps to null/default, without trimming or truncation. Explicit wire/direct empty strings refuse; CLI clear retains its existing meaning. Custom adapters still require approved declared-value membership (at most16 lowercase identifiers); legacy/model-only effort controls remain disabled with saved values visible. Token acceptance proves syntax/transport only, not native model/account support.
 
 With explicit effort, OpenCode requires nonempty provider/model slash components (additional model path segments allowed), no whitespace/control/NUL, at most one # and a nonempty embedded variant byte-equal to effort; it composes one literal `-m provider/model#effort`. Unset preserves the original model transport. Pi recognizes only its existing finite thinking suffix set; arbitrary safe colon suffixes do not become native thinking syntax. Codex keeps one literal quoted config argv element.
 
 Bounded evidence does not verify dynamic manage_agent update/enrollment at runtime (source only), native models/accounts, full task/thread/dream/wake/schedule lifecycles, host/callback or custom contained-wrapper prelaunch. General integration including callback is SKIPPED THR243seq42; former Python units are RETIRED. No ad hoc Product E2E or protected mutation/repetition proof is authorized.
 
-Task invocation selects its configured executor, model and effort from one
-canonical AgentDef byte snapshot before executor construction. An atomic save
+Task invocation selects its team, executor, model, provider and effort from one
+settled canonical AgentDef byte snapshot before executor construction. A
+settings writer excludes these reads through publication or rollback. Replies,
+wakes, schedules and dreams also exclude provisional definitions. An atomic save
 after that read applies to the next selection; it cannot mix separately saved
 values in the current task tuple. Missing, pending-only and terminated agents
 retain their existing refusal before construction. This is selection coherence,

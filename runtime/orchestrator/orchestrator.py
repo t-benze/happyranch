@@ -7,8 +7,9 @@ import os
 import sqlite3
 import time
 import uuid
+from contextlib import contextmanager
 from contextvars import ContextVar
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -428,6 +429,23 @@ class Orchestrator:
 
     def _build_session_id(self) -> str:
         return f"sess-{uuid.uuid4().hex}"
+
+    @contextmanager
+    def _task_selection(self, agent_name: str, deadline: float) -> Iterator[None]:
+        """Serialize one worker snapshot with publication, including clean undo."""
+        from runtime.infrastructure.team_move_store import TeamMoveError
+        from runtime.orchestrator.canonical_roster import canonical_roster
+        from runtime.orchestrator.team_move import DeferredTeamMove, selection_lock
+
+        with self._team_moves.selection_window(agent_name, deadline):
+            with selection_lock(self._db._lock, deadline):
+                if agent_name in self._team_moves.threads.selection_changes:
+                    raise DeferredTeamMove("task_selection_unsettled")
+            try:
+                with canonical_roster(self._paths.root, deadline=deadline):
+                    yield
+            except TeamMoveError as exc:
+                raise DeferredTeamMove(exc.code) from exc
 
     def _resolve_agent_def(self, agent_name: str) -> AgentDef:
         """Load one canonical definition, refusing absent or terminated agents.
@@ -867,6 +885,7 @@ class Orchestrator:
         timeout_seconds_override: int | None = None,
         recovery_deadline_monotonic: float | None = None,
         recovery: bool = False,
+        recovery_origin=None,
     ) -> tuple[ExecutorResult, CompletionReport | None]:
         # Direct Orchestrator construction stays unobserved. Only the real
         # OrgState attachment supplies an independent per-org census owner.
@@ -887,6 +906,7 @@ class Orchestrator:
                 origin_runtime_session_id=origin_runtime_session_id,
                 timeout_seconds_override=timeout_seconds_override,
                 recovery_deadline_monotonic=recovery_deadline_monotonic, recovery=recovery,
+                recovery_origin=recovery_origin,
             )
             outcome = "returned"
             return result, report
@@ -921,6 +941,7 @@ class Orchestrator:
         timeout_seconds_override: int | None = None,
         recovery_deadline_monotonic: float | None = None,
         recovery: bool = False,
+        recovery_origin=None,
     ) -> tuple[ExecutorResult, CompletionReport | None]:
         """Set up workspace and run an agent session.
 
@@ -929,29 +950,53 @@ class Orchestrator:
         before the subprocess starts so the daemon can register the active session.
         """
         from runtime.orchestrator.task_pause import current_invocation
-        from runtime.orchestrator.team_move import DeferredTeamMove
+        from runtime.orchestrator.team_move import DeferredTeamMove, selection_lock
         invocation = current_invocation()
-        with self._db._lock:
-            if invocation is not None and (invocation.task.id != task_id or invocation.agent != agent
-                  or invocation.move_reservation is None
-                  or invocation.move_reservation.session_id != invocation.session_id):
-                raise DeferredTeamMove("team_move_task_identity_unavailable")
-        if invocation is not None:
-            invocation.move_reservation.before_fifo()
-        task = self._db.get_task(task_id)
+        deadline = time.monotonic() + 5
+        if recovery_deadline_monotonic is not None:
+            deadline = min(deadline, recovery_deadline_monotonic)
         agent_name = agent
         workspace = self._paths.workspaces_dir / agent_name
-        selection_def = self._resolve_agent_def(agent_name)
+        move = self._team_moves
+        try:
+            with selection_lock(move.gate, deadline), selection_lock(self._db._lock, deadline):
+                reservation = invocation.move_reservation if invocation is not None else None
+                if invocation is not None:
+                    if (invocation.task.id != task_id or invocation.agent != agent
+                            or reservation is None or reservation.session_id != invocation.session_id):
+                        raise DeferredTeamMove("team_move_task_identity_unavailable")
+                    reservation.before_fifo()
+                task = self._db.get_task(task_id)
+            with self._task_selection(agent_name, deadline):
+                selection_def = self._resolve_agent_def(agent_name)
+            if invocation is not None:
+                with selection_lock(move.gate, deadline), selection_lock(self._db._lock, deadline):
+                    if (invocation.move_reservation is not reservation or invocation.task.id != task_id
+                            or invocation.agent != agent or invocation.session_id != reservation.session_id):
+                        raise DeferredTeamMove("team_move_task_identity_unavailable")
+                    reservation.before_fifo()
+        except DeferredTeamMove as exc:
+            if invocation is not None:
+                raise
+            # No Pause owner can adopt a deferral. In particular a spent
+            # recovery claim must reach the existing failure/result arbiter.
+            raise AgentUnavailableError(exc.code) from exc
         provider = selection_def.executor
         model_name = selection_def.model
         reasoning_effort = selection_def.reasoning_effort
-        if task is not None and (task.model_override is not None or task.reasoning_effort_override is not None):
+        model_provider = selection_def.model_provider
+        if model_provider is not None or (task is not None and (
+                task.model_override is not None or task.reasoning_effort_override is not None)):
             from runtime.orchestrator.task_selection import TaskSelectionError, resolve_task_selection
             try:
                 model_name, reasoning_effort = resolve_task_selection(
-                    selection_def, task.model_override, task.reasoning_effort_override,
+                    selection_def, task.model_override if task else None,
+                    task.reasoning_effort_override if task else None,
                 )
             except TaskSelectionError as exc:
+                if recovery:
+                    from runtime.orchestrator.task_pause import RecoveryRefused
+                    raise RecoveryRefused("invalid effective model or reasoning effort") from exc
                 # Deterministic selection refusal is a normal failed return, not
                 # a native launch exception eligible for the three-attempt loop.
                 return ExecutorResult(
@@ -973,12 +1018,7 @@ class Orchestrator:
 
         # Resolve agent team + managed-skill paths before the unified
         # materialization call.
-        try:
-            from runtime.orchestrator.prompt_loader import load_agent
-            agent_def = load_agent(self._paths, agent_name)
-            team = agent_def.team if agent_def else "engineering"
-        except Exception:
-            team = "engineering"
+        team = selection_def.team
         skills_root = self._settings.project_root / "runtime" / "skills"
         org_root = self._paths.root
         # A recovery has a new daemon invocation identity.  The provider's
@@ -988,6 +1028,31 @@ class Orchestrator:
         pause_invocation = current_invocation()
         if pause_invocation is not None:
             session_id = pause_invocation.session_id
+
+        from runtime.orchestrator.executors import CodexExecutor, _CodexOrigin
+        from runtime.adapters.codex import CodexAdapter
+        origin = None
+        if provider == "codex":
+            profile = get_registry().get_profile(provider)
+            if (profile is not None and profile.kind == "builtin" and profile.command_adapter_id == provider
+                    and type(executor) is CodexExecutor and executor._profile_name == provider
+                    and type(executor._adapter) is CodexAdapter):
+                origin = _CodexOrigin(self._slug, task_id, agent_name, session_id, model_provider)
+        if recovery and (origin is None or not origin_runtime_session_id or not resume_session_id
+                or origin_runtime_session_id == session_id
+                or recovery_origin != _CodexOrigin(self._slug, task_id, agent_name,
+                                                    origin_runtime_session_id, model_provider)):
+            from runtime.orchestrator.task_pause import RecoveryRefused
+            raise RecoveryRefused("executor or provider changed")
+
+        dispatch = None
+        if origin is not None and task is not None and (invocation is None or invocation.owner != "sequential"):
+            from runtime.orchestrator.task_selection import _TaskCodexDispatch
+            dispatch = _TaskCodexDispatch(
+                self, task, invocation, origin, executor, workspace, model_name, reasoning_effort,
+                resume_session_id, origin_runtime_session_id, recovery_deadline_monotonic,
+            )
+            executor._task_dispatch = dispatch
 
         self._observe_memory_collection(
             "identity", session_id=session_id, executor=provider, model=model_name,
@@ -1139,6 +1204,12 @@ class Orchestrator:
             if adapter_error:
                 raise RuntimeError(adapter_error)
             _recovery_launch_validator()
+            if dispatch is not None and recovery:
+                try:
+                    dispatch.check_prepared()
+                except PrelaunchRefused as exc:
+                    from runtime.orchestrator.task_pause import RecoveryRefused
+                    raise RecoveryRefused(dispatch.refusal) from exc
 
         # The orchestrator relies on the start-task skill to bridge prompt →
         # agent work → completion callback. If the workspace was bootstrapped
@@ -1464,6 +1535,8 @@ class Orchestrator:
                         entry["context"]["cleanup"] = {"suffix_lines": cleanup_suffix.splitlines(keepends=True)}
                         entry["phase"] = "possible_launch"
                         pause_invocation.store.save_journal_uncommitted(row)
+                if pause_invocation.owner in {"ordinary", "v2"}:
+                    pause_invocation.price_launch()
                 role = (_build_agent_prompt(self, pause_invocation.task, agent_name) + cleanup_suffix
                         if pause_invocation.owner in {"ordinary", "v2"} else prompt)
                 if not recovery:
@@ -1477,9 +1550,11 @@ class Orchestrator:
                 return executor.build_launch_spec(
                     workspace=workspace, prompt=full_prompt, session_id=session_id,
                     model=model_name, reasoning_effort=reasoning_effort, org_slug=self._slug, timeout_seconds=timeout_seconds,
+                    **({"model_provider": model_provider} if model_provider is not None else {}),
                     resume_session_id=resume_session_id,
                 )
 
+            pause_invocation.codex_original = origin is not None and not recovery
             pause_invocation.admission_effects = _admission_effects
             pause_invocation.publish_binding = _publish_binding
             pause_invocation.final_prompt = _final_prompt
@@ -1534,14 +1609,16 @@ class Orchestrator:
                 return ExecutorResult(
                     success=False, duration_seconds=0, session_id=session_id, error=str(exc)
                 ), None
+            from runtime.orchestrator.throttle import _recovery_dispatch
             scratch_token = activate_task_scratch(scratch)
+            recovery_token = _recovery_dispatch.set(dispatch if recovery else None)
             try:
                 result = self._launch_agent_with_scratch(
                     task_id=task_id,
                     agent_name=agent_name,
                     workspace=workspace,
                     provider=provider,
-                    model_name=model_name, reasoning_effort=reasoning_effort,
+                    model_name=model_name, reasoning_effort=reasoning_effort, model_provider=model_provider,
                     executor=executor,
                     session_id=session_id,
                     full_prompt=full_prompt,
@@ -1555,6 +1632,7 @@ class Orchestrator:
                     recovery=recovery,
                 )
             finally:
+                _recovery_dispatch.reset(recovery_token)
                 reset_task_scratch(scratch_token)
         finally:
             # Native admission commits session_start before any possible launch.
@@ -1568,6 +1646,11 @@ class Orchestrator:
                                    started_at=None, captured_generation=None)
         from runtime.skills.usage import observe_skill_use
 
+        # Keep usage and session_end on the same invocation even if the agent
+        # changes executors before the result reaches the step consumer.
+        result.task_executor = provider
+        if not recovery and result.provider_launched and result.session_id == session_id:
+            result._codex_origin = origin
         observe_skill_use(
             self._db, result, org_slug=self._paths.root.name, agent_name=agent_name,
             task_id=task_id, session_context="task", executor=provider,
@@ -1596,6 +1679,9 @@ class Orchestrator:
         _cleanup_session_attachments(workspace, session_id)
 
         report = self._read_completion_from_db(task_id, agent_name, session_id)
+        if recovery and dispatch is not None and dispatch.refusal and report is None:
+            from runtime.orchestrator.task_pause import RecoveryRefused
+            raise RecoveryRefused(dispatch.refusal)
         return result, report
 
     def _custom_task_override(self, task_id: str, provider: str) -> bool:
@@ -1617,6 +1703,7 @@ class Orchestrator:
         timeout_seconds: int, on_started: Callable[[int], None],
         on_throttle_event, pre_launch_integrity_validator: Callable[[], None],
         recovery_launch_validator: Callable[[], None],
+        model_provider: str | None = None,
         resume_session_id: str | None = None,
         recovery_deadline_monotonic: float | None = None,
         recovery: bool = False,
@@ -1632,7 +1719,7 @@ class Orchestrator:
                 agent_name=agent_name,
                 workspace=workspace,
                 provider=provider,
-                model_name=model_name, reasoning_effort=reasoning_effort,
+                model_name=model_name, reasoning_effort=reasoning_effort, model_provider=model_provider,
                 executor=executor,
                 session_id=session_id,
                 full_prompt=full_prompt,
@@ -1671,6 +1758,7 @@ class Orchestrator:
                     on_throttle_event=on_throttle_event,
                     on_deadline=(None if recovery else self._session_deadline_recorder(task_id, agent_name)),
                     model=model_name, reasoning_effort=reasoning_effort,
+                    **({"model_provider": model_provider} if model_provider is not None else {}),
                     pre_launch_validator=pre_launch_integrity_validator,
                     org_slug=self._slug,
                     resume_session_id=resume_session_id,
@@ -1724,6 +1812,7 @@ class Orchestrator:
         on_throttle_event: "Callable[[str, dict], None] | None",
         pre_launch_integrity_validator: Callable[[], None],
         recovery_launch_validator: Callable[[], None],
+        model_provider: str | None = None,
         resume_session_id: str | None = None,
         recovery_deadline_monotonic: float | None = None,
         recovery: bool = False,
@@ -1772,16 +1861,26 @@ class Orchestrator:
             return ExecutorResult(success=False, duration_seconds=0, session_id=session_id,
                                   error="workflow_reconciliation_required")
 
-        token = CancellationToken()
+        dispatch = getattr(executor, "_task_dispatch", None)
+        backend_name = self._host_supervisor.probe().backend if dispatch is not None else None
+        linux_task = backend_name == "linux-systemd-cgroup-v2"
+        if linux_task:
+            from runtime.orchestrator._codex_attempt import TaskCancellation
+            token = TaskCancellation(dispatch)
+        else:
+            token = CancellationToken()
+        cancel = token.cancel
+        if dispatch is not None:
+            dispatch.token = token
         invocation = current_invocation()
         if invocation is not None:
-            invocation.cancel_control = token.cancel
+            invocation.cancel_control = cancel
             def _register_committed_control() -> None:
                 if self._sessions is not None:
-                    self._sessions.set_cancel_control(task_id, agent_name, session_id, token.cancel)
+                    self._sessions.set_cancel_control(task_id, agent_name, session_id, cancel)
                 task = self._db.get_task(task_id)
                 if task is None or task.cancelled_at is not None:
-                    token.cancel()
+                    cancel()
             invocation.after_binding = _register_committed_control
         # Opaque cancellation/cleanup control registered BEFORE admission so
         # the cancel route can cancel a queued request (nothing launches) or
@@ -1790,7 +1889,7 @@ class Orchestrator:
         # supervisor binds the RunningHandle.
         if self._sessions is not None:
             self._sessions.set_cancel_control(
-                task_id, agent_name, session_id, token.cancel
+                task_id, agent_name, session_id, cancel
             )
 
         # THR-207 task-producer terminal cleanup: every final terminal path
@@ -1830,6 +1929,7 @@ class Orchestrator:
                 prompt=full_prompt,
                 session_id=session_id,
                 model=model_name, reasoning_effort=reasoning_effort,
+                **({"model_provider": model_provider} if model_provider is not None else {}),
                 org_slug=self._slug,
                 timeout_seconds=timeout_seconds,
                 resume_session_id=resume_session_id,
@@ -1850,11 +1950,14 @@ class Orchestrator:
         # backend.prepare/launch so a failing check never creates a scope.
         def _pre_launch_validator() -> None:
             pre_launch_integrity_validator()
+            # Called once after each host grant, before prepare/registration.
+            if linux_task and invocation is not None and invocation.admitted and not recovery:
+                token.retry_granted = True
 
         # A provider wait can outlast an adapter upgrade. Recheck only the
         # artifact and its dependencies after admission, before either kind
         # of commitment. Passthrough verifies inside its own launch closure.
-        contained_backend = self._host_supervisor.probe().backend != "passthrough"
+        contained_backend = (backend_name or self._host_supervisor.probe().backend) != "passthrough"
         verify_adapter = getattr(executor, "verify_launch_ready", None) if contained_backend else None
 
         def _validate_adapter() -> None:
@@ -1867,11 +1970,19 @@ class Orchestrator:
             if error:
                 raise PrelaunchRefused(error)
 
+        dispatch = getattr(executor, "_task_dispatch", None)
+
+        def _validate_prepared() -> None:
+            _validate_adapter()
+            if dispatch is not None:
+                dispatch.check_prepared()
+
         if invocation is not None:
-            invocation.validate_before_commit = _validate_adapter if verify_adapter is not None else None
+            invocation.validate_before_commit = (
+                _validate_prepared if dispatch is not None or verify_adapter is not None else None)
 
         def _final_prelaunch_validator() -> None:
-            _validate_adapter()
+            _validate_prepared()
             if recovery:
                 recovery_launch_validator()
             if drafts is not None:
@@ -1932,6 +2043,11 @@ class Orchestrator:
             contained = running.process is not None
             from runtime.orchestrator.task_pause import current_invocation
             invocation = current_invocation()
+            if linux_task and not token.attempt.handoff(running):
+                error = dispatch.refusal or "prepared launch changed"
+                veto = ExecutorResult(success=False, duration_seconds=0, session_id=session_id,
+                                      failure_category="pre_launch", error=error)
+                return LaunchResult(success=False, duration_seconds=0, error=error, payload=veto)
             actual_prompt = invocation.prompt_reader() if invocation is not None else full_prompt
             result = executor.run(
                 workspace=workspace,
@@ -1942,6 +2058,7 @@ class Orchestrator:
                 on_throttle_event=on_throttle_event,
                 on_deadline=(None if recovery else self._session_deadline_recorder(task_id, agent_name)),
                 model=model_name, reasoning_effort=reasoning_effort,
+                **({"model_provider": model_provider} if model_provider is not None else {}),
                 pre_launch_validator=(
                     pre_launch_integrity_validator if not contained else None
                 ),
@@ -1972,7 +2089,8 @@ class Orchestrator:
             # between spawn and stdin. Custom adapters use the supplied name.
             profile = get_registry().get_profile(provider)
             key = profile.name if profile is not None and profile.kind == "builtin" else provider
-            return get_throttle().run_contained(key, launch, on_throttle_event)
+            guarded = (lambda: token.attempt.admitted(launch)) if linux_task else launch
+            return get_throttle().run_contained(key, guarded, on_throttle_event)
 
         host_request = AdmissionRequest(
             org=self._slug,
@@ -1992,7 +2110,11 @@ class Orchestrator:
         )
         if invocation is not None and invocation.owner == 'sequential':
             invocation.coding_request = host_request
-        outcome = self._host_supervisor.run(
+        run = self._host_supervisor.run
+        if linux_task:
+            from functools import partial
+            run = partial(token.supervise, run)
+        outcome = run(
             host_request,
             launch_spec=launch_spec,
             launch_body=_launch_body,
@@ -2000,7 +2122,7 @@ class Orchestrator:
             pre_launch_validator=_pre_launch_validator,
             final_prelaunch_validator=(
                 invocation or (_final_prelaunch_validator
-                               if verify_adapter is not None or recovery or drafts is not None else None)
+                               if dispatch is not None or verify_adapter is not None or recovery or drafts is not None else None)
             ),
             on_terminal=_on_terminal,
             # The one-shot Codex completion recovery is one provider

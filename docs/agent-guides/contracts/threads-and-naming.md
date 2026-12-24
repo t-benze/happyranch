@@ -18,6 +18,93 @@ After #20 it checks separate ordinary eviction, missed callback and throttle
 schedules, then reconstructs a frozen lead turn under a fresh attempt. Only the parent
 uses a thread token and saves its session. No live caller or product exposure.
 
+## Provider changes
+
+An actual model provider change resets all thread pairs for the agent. Record
+`thread_session_invalidated` with `model_provider_change` and matched row count
+in the reset transaction when there are matches. A combined executor switch uses
+`executor_switch` once. Preserve unrelated pairs. In-flight preparations that
+have begun selection are fenced at commit, save, clear and eviction, including
+A → B → A. Every executor switch, founder model PUT and manager update
+excludes new selection and session mutation from its first owned write through
+publication and native settlement. This includes unchanged and sparse saves.
+A successful unchanged save or proven rollback preserves live selections.
+Under the pair guard the runner takes the teams lock and joins one registered
+invocation worker. That worker revalidates the live owner and abort control,
+checks exclusion and marks selection started under the move gate and DB
+lock. It drops both locks for the canonical roster read and checks the owner
+again before returning. This keeps provisional bytes out of the launch even
+if a later rollback restores the same file and pair. A writer that finishes
+before the mark can supply a new selection.
+A later incompatible change revokes the mark even after a change back.
+Preparation, launch commitment and retry recheck eligibility.
+
+The runner retains the pair guard through the original worker's return,
+including repeated cancellation. Each completion worker acquires the DB lock off the
+event loop and either returns a transient writer to wait for or performs the
+guarded operation under that same lock. The loop waits outside all synchronous
+locks and submits a new attempt after wake. A successor writer can win again.
+A signalled writer still installed means uncertainty and fences the mutation.
+
+Saving, clearing and eviction require the original live owner, selection,
+abort control, invocation and expected session ID **and** watermark. A first
+save can start from an empty pair. A nudge clear requires a still-pending
+invocation. The authentic eviction observation and conditional stale-ID
+clear commit together before fallback admission. Fallback saves compare
+against the cleared ID and retained watermark. A reuse audit describes the
+completed resume independently of whether its pair update won.
+
+All three settings writers take the async writer gate before the teams lock.
+One worker owns native registration, naming refresh, validation, pending
+checks and registration, physical changes or compensation, publication and
+native exit. It runs each reset and audit transaction from lock acquisition
+through commit or rollback without suspending. Only a settled writer can
+retire its own event under the DB lock. It marks started owners stale on
+committed invalidation and removes its matching entry in that same section.
+The loop joins the original call before signalling, even on failure or
+repeated cancellation. After the first cancellation, the join shields
+against repeated delivery from the enclosing ASGI cancel scope so the
+worker can finish. The caller still receives the interruption after the
+join. A later writer has a distinct event.
+
+Manager updates and executor switches hold the async writer, teams and DB locks
+in that order from before workspace capture through drained reconciliation and
+compensation. A concurrent memory POST either precedes capture or writes its
+entry and index after compensation. Physical workspace locks stay local to
+synchronous work.
+
+When a manager update keeps the executor and provider, the original worker
+attempts one separate `agent_managed` audit after successful publication,
+certain native exit, matching retirement and deferred error checks. This
+includes simple replacements and reconciled saves. Cancellation waits for
+the attempt and any rollback before the loop wakes waiters. Audit failure
+leaves the published edit in place. Refused, compensated and uncertain
+writes never take this success path. Founder and manager selection changes
+commit the reset and both applicable audits together.
+After the existing access, team, revision and expected-executor checks, an
+unresolved selection blocks executor switches, founder model saves and manager
+updates, even identical or sparse requests. Check before bootstrap or replacement.
+All three writers can lose a lease or journal receipt before observing the fence.
+On refused entry, require an idle connection before and after, no namespace
+lease, ready authority with no unresolved journal, unchanged definition bytes
+and successful restoration of any captured bootstrap changes. This applies
+even before canonical entry, including a failure to reread or render the
+definition after workspace setup. Leave a newer definition untouched. A writer that
+entered the mutation publishes its own journal on exit. If staging fails before
+replacement, propagate the refusal through dependency rollback and lease
+release. Verify the original bytes, restored profile mirror, idle database and
+absent lease. Only the owned fence may remain for publication. Defer the
+original error through normal settlement. Equal bytes alone cannot establish
+a clean refusal. Release pending only after successful writer settlement.
+A failed reset transaction acquisition requires an idle connection before and after
+the attempt. After acquisition, a precommit failure requires a confirmed
+rollback. The writer restores the definition it still owns and any captured
+bootstrap files before publishing the old state and returning the error.
+Uncertain ownership, compensation, commit or publication keeps reuse fenced.
+Cancellation drains admitted work, including workspace restoration. A committed
+change invalidates old owners before cancellation reaches the caller.
+See the [finite safety model](../../specs/formal/provider-resume/README.md).
+
 ## Private-file message publication (P5-A)
 
 The four JSON compose, compose-as-agent, reply and send bodies accept the closed

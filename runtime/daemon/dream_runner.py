@@ -1,6 +1,8 @@
 """Executor-backed private dream invocations."""
 from __future__ import annotations
 
+from runtime.daemon.selection import select_producer
+
 from runtime.orchestrator.team_move import DeferredTeamMove
 from runtime.orchestrator.producer_move import ProducerAdapterCheck, producer_preparation_effects
 
@@ -176,14 +178,24 @@ async def _run_dream(
 
     now = datetime.now(timezone.utc)
     async with org_state.teams_lock:
-        agent_def = _active_agent_def(paths, dream.agent_name)
+        from runtime.orchestrator.agent_def import AgentParseError
+        try:
+            agent_def = await select_producer(
+                org_state, _move_owner, dream.agent_name, lambda: _active_agent_def(paths, dream.agent_name),
+            )
+        except AgentParseError:
+            if org_state.db.update_dream_status_if(
+                dream_id, dream.status, DreamStatus.FAILED, ended_at=now, error="invalid_agent_definition",
+            ):
+                AuditLogger(org_state.db).log_dream_failed(dream_id, dream.agent_name, reason="invalid_agent_definition")
+            return
         if agent_def is None:
             # Missing/terminated agent: terminal non-execution (SKIPPED).
             # Conditional so a concurrent termination's own terminal winner is
             # never overwritten; never a claude fallback.
             transitioned = org_state.db.update_dream_status_if(
                 dream_id,
-                DreamStatus.PENDING,
+                dream.status,
                 DreamStatus.SKIPPED,
                 ended_at=now,
                 error="agent_unavailable",
@@ -209,6 +221,16 @@ async def _run_dream(
     # emitting the lifecycle start event. A missing/terminated agent returned
     # above, so this fallback applies only to an active agent whose configured
     # provider is not registered.
+    from runtime.orchestrator.task_selection import validate_agent_provider
+    try:
+        validate_agent_provider(agent_def)
+    except ValueError:
+        if org_state.db.update_dream_status_if(
+            dream_id, DreamStatus.RUNNING, DreamStatus.FAILED, ended_at=now, error="invalid_model_provider",
+        ):
+            AuditLogger(org_state.db).log_dream_failed(dream_id, dream.agent_name, reason="invalid_model_provider")
+        return
+    model_provider = agent_def.model_provider
     _prov = agent_def.executor.lower()
     if not get_registry().is_registered(_prov):
         _prov = "claude"
@@ -366,6 +388,7 @@ async def _run_dream(
             pre_launch_validator=_pre_launch_validator,
             org_slug=org_state.slug,
             model=model_name, reasoning_effort=reasoning_effort,
+            **({"model_provider": model_provider} if model_provider is not None else {}),
         ))
     else:
         # ── THR-207 supervised wiring: the dream session runs through the
@@ -397,6 +420,7 @@ async def _run_dream(
                     prompt=prompt,
                     session_id=session_id,
                     model=model_name, reasoning_effort=reasoning_effort,
+                    **({"model_provider": model_provider} if model_provider is not None else {}),
                     org_slug=org_state.slug,
                     timeout_seconds=settings.session_timeout_seconds,
                 )
@@ -430,6 +454,7 @@ async def _run_dream(
                 pre_launch_validator=_pre_launch_validator if not contained else None,
                 org_slug=org_state.slug,
                 model=model_name, reasoning_effort=reasoning_effort,
+                **({"model_provider": model_provider} if model_provider is not None else {}),
                 running=running if contained else None,
                 throttle_backoff_seconds=() if not contained else None,
             )

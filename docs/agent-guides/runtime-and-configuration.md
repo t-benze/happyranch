@@ -2970,6 +2970,7 @@ are now read and written **exclusively** through ``AgentDef``:
 | ``executor`` | ``AgentDef.executor`` | ``_resolve_executor_name``, ``thread_runner``, ``dream_runner``, ``wake_runner`` |
 | ``repos`` | ``AgentDef.repos`` | ``list_agents``, ``init_agents`` clone loop |
 | ``model`` | ``AgentDef.model`` | ``_resolve_model_name``, ``_resolve_agent_model`` |
+| ``model_provider`` | ``AgentDef.model_provider`` | optional built-in CLI routing, see [Model provider](agent-executors-and-permissions.md#model-provider) |
 | ``reasoning_effort`` | ``AgentDef.reasoning_effort`` | task/thread/dream/wake/schedule launch selection |
 | ``allow_rules`` | ``AgentDef.allow_rules`` | (already .md-only before THR-095) |
 
@@ -2983,6 +2984,18 @@ Retired assistant workspaces remain inert; startup never repairs or consumes the
 
 See also: `docs/agent-guides/orchestrator-contracts.md` (resolver contract),
 `docs/agent-guides/agent-executors-and-permissions.md` (executor surface).
+
+### Optional model provider
+
+Store `model_provider` only on the agent. Preserve omitted values on the same
+executor, drop them on a switch and validate the resulting selection before
+publication. If a residual YAML import would switch executors with a retained
+session ID or nonzero watermark, the importer skips the agent. It leaves the
+YAML unconsumed for correction without marking the batch uncertain. Use the
+audited switch first. The importer validates the selection even when the
+definition appears unchanged. Omitted executor defaults to Claude. A supplied
+executor must be a string. Model accepts a string or null. Quote numeric IDs.
+An incompatible selection stays unconsumed and can be corrected and retried.
 
 ### Optional reasoning effort
 
@@ -3508,6 +3521,23 @@ indexed schema and preserves the index/history. A preceding reader whose v1
 reference lacks the index can refuse full-schema comparison; do not claim it
 is downgrade compatible, drop the index live, or rewrite failed attempt residue.
 Merged source alone proves neither installed schema nor live settings repair.
+
+## Model provider compatibility
+
+Downgrading is unsupported. Keep older software, including offline tools,
+away from extended records even after clearing the provider. Clearing the
+setting affects future requests and leaves historical evidence intact.
+
+Before upgrading, let verified pre-feature Default work settle naturally
+on its unchanged original installation. A paused opportunity can delay
+the upgrade indefinitely. A legacy recovery record alone cannot establish
+Default. Never backfill the selection from current settings, strip proof
+fields or force a drain.
+
+On the same version, reopening preserves the original executor and
+requested provider, including an explicit null for Default. Resume must
+verify that selection before continuing the conversation. Failed settings
+writes still require compensation.
 
 ## Running Tests
 

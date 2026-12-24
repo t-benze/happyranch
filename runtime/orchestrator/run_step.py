@@ -1322,8 +1322,15 @@ def _run_step_owned(orch: "Orchestrator", task_id: str, metadata: dict | None = 
     except Exception as exc:
         if isinstance(exc, PauseControlError) and exc.detail["code"] == "root_paused":
             return
-        if invocation is not None:
-            from runtime.orchestrator.launch_refusals import settle_refusal
+        if invocation is not None and not invocation.commit_unknown:
+            from runtime.infrastructure.task_pause_controls import JournalCapacity
+            from runtime.orchestrator.launch_refusals import settle_refusal, settle_capacity
+            if (isinstance(exc, JournalCapacity) and not invocation.reserve_entered
+                    and invocation.move_reservation is None
+                    and not getattr(invocation, "deferred_adoption_pending", False)):
+                if settle_capacity(invocation, exc):
+                    return
+                raise
             if settle_refusal(invocation, exc, prepared=False):
                 return
         raise
@@ -1352,6 +1359,10 @@ def _run_step_owned(orch: "Orchestrator", task_id: str, metadata: dict | None = 
                 proof = invocation._entry(row)["context"]["recovery_return"]
             result = ExecutorResult(success=True, session_id=proof["origin_session_id"],
                                     agent_session_id=proof["provider_session_id"], duration_seconds=proof["duration_seconds"])
+            if "selection_version" in proof:
+                from runtime.orchestrator.executors import _CodexOrigin
+                result._codex_origin = _CodexOrigin(orch._slug, task_id, invocation.agent,
+                                                     result.session_id, proof["requested_model_provider"])
             consumption = _finish_step_return(orch, task, invocation.agent, result,
                                 orch._read_completion_from_db(task_id, invocation.agent, result.session_id),
                                 usage_already_recorded=True)
@@ -1385,6 +1396,8 @@ def _run_step_owned(orch: "Orchestrator", task_id: str, metadata: dict | None = 
     except BaseException as exc:
         root_delivery['teardown_incomplete'] = True
         try:
+            if invocation.commit_unknown:
+                raise
             if isinstance(exc, Exception) and not invocation.launch_observed:
                 from runtime.orchestrator.launch_refusals import defer_held_preparation, settle_refusal
                 if (settle_refusal(invocation, exc, prepared=True)
@@ -1702,6 +1715,80 @@ def _run_step_body(orch: "Orchestrator", task_id: str, metadata: dict | None = N
     return _finish_step_return(orch, task, agent, result, report)
 
 
+@contextmanager
+def _recovery_writer(db, invocation):
+    if invocation is not None:
+        with invocation.store.writer(invocation.task.id, admission=True, invocation=invocation) as (_, row):
+            yield invocation._entry(row), row
+        return
+    with db._recovery_refusal_writer():
+        yield None, None
+
+
+def _refuse_recovery(orch, task, agent, result, invocation, claimed_sid, reason):
+    """Let the exact result win. Only a committed failure owner gets failure tails."""
+    from runtime.orchestrator.launch_refusals import _current
+    from runtime.orchestrator.task_pause import DeferredRootPause
+    from runtime.infrastructure.task_pause_controls import PauseControlError
+    db, tid, origin = orch._db, task.id, result.session_id
+    note = f"Completion recovery refused: {reason}"
+    transitions = _RootWorktreeTransitions()
+    with _recovery_writer(db, invocation) as (entry, row):
+        current = db.get_task(tid)
+        if (current is None or current.cancelled_at is not None or current.assigned_agent != agent
+                or current.status != TaskStatus.IN_PROGRESS or current.block_kind is not None
+                or current.parent_task_id != task.parent_task_id or current.team != task.team
+                or current.brief != task.brief or current.task_type != task.task_type
+                or not current.current_session_id or current.current_session_id not in (origin, claimed_sid)):
+            return
+        if current.current_session_id == origin:
+            accepted = orch._read_completion_from_db(tid, agent, origin)
+            if accepted is not None:
+                return accepted, False
+        if claimed_sid is not None:
+            accepted = db.get_accepted_task_completion_recovery_result(task_id=tid, agent=agent)
+            if (accepted is not None and type(accepted["id"]) is int
+                    and accepted["session_id"] == claimed_sid and current.current_session_id == claimed_sid):
+                from runtime.orchestrator.orchestrator import completion_report_from_result_row
+                return completion_report_from_result_row(tid, accepted, fallback_agent=agent), True
+        if invocation is not None:
+            if not invocation.admitted and row["held"]:
+                raise DeferredRootPause("root_paused")
+            if (invocation.store._live.get(invocation.identity) is not invocation
+                    or entry["context"].get("recovery_return") != invocation.recovery_proof
+                    or not _current(invocation)):
+                raise PauseControlError("pause_control_unavailable")
+        elif current.orchestration_step_count != task.orchestration_step_count + 1:
+            raise PauseControlError("pause_control_unavailable")
+        if claimed_sid is None:
+            if db.execute(
+                    "SELECT 1 FROM task_completion_recoveries WHERE task_id=? AND agent=? "
+                    "AND (origin_session_id=? OR state='claimed') LIMIT 1", (tid, agent, origin)).fetchone():
+                return
+        else:
+            claim = db.get_claimed_task_completion_recovery(task_id=tid, agent=agent)
+            if (claim is None or claim["origin_session_id"] != origin
+                    or claim["recovery_session_id"] != claimed_sid
+                    or claim["provider_session_id"] != result.agent_session_id):
+                return
+        with _capture_root_worktree_transition(orch, tid, '_fail', transitions):
+            if not db._refuse_recovery_uncommitted(current, agent, note):
+                raise PauseControlError("pause_control_unavailable")
+            if entry is not None:
+                entry["phase"] = "result_processing"
+                invocation.store.save_journal_uncommitted(row)
+    persisted = db.get_task(tid)
+    if (persisted is None or persisted.status != TaskStatus.FAILED or persisted.note != note
+            or persisted.completed_at is None or persisted.current_session_id != current.current_session_id
+            or persisted.assigned_agent != agent
+            or persisted.orchestration_step_count != current.orchestration_step_count):
+        raise PauseControlError("pause_control_unavailable")
+    _fail_terminal_tail(orch, tid, reclaim_terminal_worktree=True, root_transitions=transitions,
+                        expected_note=note)
+    _enqueue_parent_if_waiting(orch, tid, root_auto_revisit_spawned=False)
+    _maybe_post_thread_followup(orch, tid, status=TaskStatus.FAILED, auto_revisit_spawned=False)
+
+
 def _finish_step_return(orch: "Orchestrator", task: TaskRecord, agent: str, result, report,
                         *, usage_already_recorded: bool = False) -> _HumanFailedRecoveryOperation | str | None:
     db, task_id = orch._db, task.id
@@ -1719,7 +1806,7 @@ def _finish_step_return(orch: "Orchestrator", task: TaskRecord, agent: str, resu
             task_id=task_id,
             agent=agent,
             session_id=result.session_id,
-            executor=orch._resolve_executor_name(agent),
+            executor=result.task_executor,
             token_usage=result.token_usage,
             scope_type="task",
             scope_id=task_id,
@@ -1734,124 +1821,139 @@ def _finish_step_return(orch: "Orchestrator", task: TaskRecord, agent: str, resu
     accepted_recovery_callback = False
     recovery_session_id: str | None = None
     recovery_claimed = False
-    # Resolution normally happened inside ``_run_agent``.  Preserve the
-    # historic fail-closed no-callback outcome for legacy rows/tests whose
-    # executor definition is no longer available: they are simply ineligible
-    # for the Codex-only recovery, not a new invocation error.
-    from runtime.orchestrator.orchestrator import AgentTerminatedError, AgentUnavailableError
-    try:
-        recovery_executor = orch._resolve_executor_name(agent)
-    except (AgentTerminatedError, AgentUnavailableError):
-        recovery_executor = None
-    if (
-        result.success and report is None
-        and recovery_executor == "codex"
-        and bool(result.agent_session_id)
-    ):
-        if pause_invocation is not None:
-            claimed, recovery_result, recovery_report = pause_invocation.recover_return(result)
-            recovery_session_id = pause_invocation.session_id
-            recovery_claimed = claimed
-            origin_session_id = result.session_id
-            if claimed:
-                if (recovery_result.session_id == recovery_session_id
-                        and recovery_result.token_usage is not None):
-                    db.insert_session_token_usage(
-                        task_id=task_id, agent=agent,
-                        session_id=recovery_result.session_id,
-                        executor=orch._resolve_executor_name(agent),
-                        token_usage=recovery_result.token_usage,
-                        scope_type="task", scope_id=task_id,
-                        thread_id=task.dispatched_from_thread_id,
-                    )
-                result, report = recovery_result, recovery_report
-                accepted_row = db.get_accepted_task_completion_recovery_result(task_id=task_id, agent=agent)
-                if accepted_row is not None:
-                    from runtime.orchestrator.orchestrator import completion_report_from_result_row
-                    report = completion_report_from_result_row(task_id, accepted_row, fallback_agent=agent)
-                    accepted_recovery_callback = True
-            else:
-                report = orch._read_completion_from_db(task_id, agent, origin_session_id)
-        else:
-            origin_session_id = result.session_id
-            recovery_session_id = orch._build_session_id()
-            # Establish the live budget before the durable claim.  Claim/SQLite
-            # contention is part of this one recovery attempt; it must never get
-            # a fresh 120 seconds after returning.
-            recovery_deadline_monotonic = time.monotonic() + 120.0
-            claimed_at = datetime.now(timezone.utc)
-            expires_at = claimed_at + timedelta(seconds=120)
-            if db.claim_task_completion_recovery(
-                task_id=task_id, agent=agent, origin_session_id=origin_session_id,
-                recovery_session_id=recovery_session_id,
-                provider_session_id=result.agent_session_id,
-                claimed_at=claimed_at.isoformat(), expires_at=expires_at.isoformat(),
-            ):
-                recovery_claimed = True
-                # Claim-before-launch deliberately spends the one attempt even if
-                # preparation/admission/launch refuses.  The short prompt carries
-                # the current binding and never replays the implementation brief.
-                recovery_prompt = (
-                    "Your previous turn ended without a HappyRanch completion callback. "
-                    "Submit the required callback now using the current task/session "
-                    f"binding task={task_id} session={recovery_session_id} and the "
-                    "work already performed. If waiting on a job, report blocked with "
-                    "its actual job ID. Do not claim unverified success. Do not continue "
-                    "implementation or start new work."
-                )
-                # Wall expiry is durable; this monotonic deadline fences the live
-                # invocation across preparation and admission waits.
-                remaining = max(0, int(recovery_deadline_monotonic - time.monotonic()))
-                if remaining > 0:
-                    try:
-                        recovery_result, recovery_report = orch._run_agent(
-                            task_id, agent, recovery_prompt,
-                            runtime_session_id=recovery_session_id,
-                            resume_session_id=result.agent_session_id,
-                            origin_runtime_session_id=origin_session_id,
-                            timeout_seconds_override=remaining,
-                            recovery_deadline_monotonic=recovery_deadline_monotonic,
-                            recovery=True,
+    from runtime.orchestrator.task_pause import check_recovery_selection, RecoveryRefused
+    if (result.success and report is None and result.agent_session_id
+            and len(result.agent_session_id) <= 1024
+            and (usage_already_recorded or (result.provider_launched and result.returncode == 0
+                 and result._codex_origin is not None and result.task_executor == "codex"))):
+        try:
+            if pause_invocation is not None:
+                claimed, recovery_result, recovery_report = pause_invocation.recover_return(result)
+                recovery_session_id = pause_invocation.session_id
+                recovery_claimed = claimed
+                origin_session_id = result.session_id
+                if claimed:
+                    if (recovery_result.session_id == recovery_session_id
+                            and recovery_result.token_usage is not None):
+                        db.insert_session_token_usage(
+                            task_id=task_id, agent=agent,
+                            session_id=recovery_result.session_id,
+                            executor=recovery_result.task_executor,
+                            token_usage=recovery_result.token_usage,
+                            scope_type="task", scope_id=task_id,
+                            thread_id=task.dispatched_from_thread_id,
                         )
-                        if recovery_result.token_usage is not None:
-                            db.insert_session_token_usage(
-                                task_id=task_id, agent=agent,
-                                session_id=recovery_result.session_id,
-                                executor=orch._resolve_executor_name(agent),
-                                token_usage=recovery_result.token_usage,
-                                scope_type="task", scope_id=task_id,
-                                thread_id=task.dispatched_from_thread_id,
-                            )
-                        result, report = recovery_result, recovery_report
-                    except (DeferredRootPause, DeferredTeamMove, PauseControlError):
-                        raise
-                    except Exception as exc:
-                        result.error = f"completion recovery launch failed: {exc}"
+                    result, report = recovery_result, recovery_report
+                    accepted_row = db.get_accepted_task_completion_recovery_result(task_id=task_id, agent=agent)
+                    if accepted_row is not None:
+                        from runtime.orchestrator.orchestrator import completion_report_from_result_row
+                        report = completion_report_from_result_row(task_id, accepted_row, fallback_agent=agent)
+                        accepted_recovery_callback = True
                 else:
-                    # The durable claim has already spent the sole recovery.  Do
-                    # not leave a clean origin omission in progress merely
-                    # because claim contention consumed the entire live budget.
-                    result.success = False
-                    result.error = "completion recovery live budget expired before launch"
-                accepted_row = db.get_accepted_task_completion_recovery_result(
-                    task_id=task_id, agent=agent,
-                )
-                if accepted_row is not None:
-                    from runtime.orchestrator.orchestrator import completion_report_from_result_row
-                    report = completion_report_from_result_row(
-                        task_id, accepted_row, fallback_agent=agent,
-                    )
-                    # The accepted callback is the durable terminal authority.
-                    # Keep the provider result untouched for honest diagnostics and
-                    # usage accounting, but do not let a late provider error erase
-                    # an already-admitted recovery result.
-                    accepted_recovery_callback = True
+                    report = orch._read_completion_from_db(task_id, agent, origin_session_id)
+                    if report is None:
+                        raise RecoveryRefused("prepared launch changed")
             else:
-                # An exact origin callback may have committed between the initial
-                # read and claim. Decode only that persisted invocation result.
-                accepted = orch._read_completion_from_db(task_id, agent, origin_session_id)
-                if accepted is not None:
+                origin_session_id = result.session_id
+                check_recovery_selection(orch, task, agent, result)
+                recovery_session_id = orch._build_session_id()
+                # Establish the live budget before the durable claim.  Claim/SQLite
+                # contention is part of this one recovery attempt; it must never get
+                # a fresh 120 seconds after returning.
+                recovery_deadline_monotonic = time.monotonic() + 120.0
+                claimed_at = datetime.now(timezone.utc)
+                expires_at = claimed_at + timedelta(seconds=120)
+                if db.claim_task_completion_recovery(
+                    task_id=task_id, agent=agent, origin_session_id=origin_session_id,
+                    recovery_session_id=recovery_session_id,
+                    provider_session_id=result.agent_session_id,
+                    claimed_at=claimed_at.isoformat(), expires_at=expires_at.isoformat(),
+                ):
+                    recovery_claimed = True
+                    # Claim-before-launch deliberately spends the one attempt even if
+                    # preparation/admission/launch refuses.  The short prompt carries
+                    # the current binding and never replays the implementation brief.
+                    recovery_prompt = (
+                        "Your previous turn ended without a HappyRanch completion callback. "
+                        "Submit the required callback now using the current task/session "
+                        f"binding task={task_id} session={recovery_session_id} and the "
+                        "work already performed. If waiting on a job, report blocked with "
+                        "its actual job ID. Do not claim unverified success. Do not continue "
+                        "implementation or start new work."
+                    )
+                    # Wall expiry is durable; this monotonic deadline fences the live
+                    # invocation across preparation and admission waits.
+                    remaining = max(0, int(recovery_deadline_monotonic - time.monotonic()))
+                    if remaining > 0:
+                        try:
+                            recovery_result, recovery_report = orch._run_agent(
+                                task_id, agent, recovery_prompt,
+                                runtime_session_id=recovery_session_id,
+                                resume_session_id=result.agent_session_id,
+                                origin_runtime_session_id=origin_session_id,
+                                timeout_seconds_override=remaining,
+                                recovery_deadline_monotonic=recovery_deadline_monotonic,
+                                recovery=True, recovery_origin=result._codex_origin,
+                            )
+                            if recovery_result.token_usage is not None:
+                                db.insert_session_token_usage(
+                                    task_id=task_id, agent=agent,
+                                    session_id=recovery_result.session_id,
+                                    executor=recovery_result.task_executor,
+                                    token_usage=recovery_result.token_usage,
+                                    scope_type="task", scope_id=task_id,
+                                    thread_id=task.dispatched_from_thread_id,
+                                )
+                            result, report = recovery_result, recovery_report
+                        except (DeferredRootPause, DeferredTeamMove, PauseControlError, RecoveryRefused):
+                            raise
+                        except Exception as exc:
+                            result.error = f"completion recovery launch failed: {exc}"
+                    else:
+                        # The durable claim has already spent the sole recovery.  Do
+                        # not leave a clean origin omission in progress merely
+                        # because claim contention consumed the entire live budget.
+                        raise RecoveryRefused("deadline expired")
+                    accepted_row = db.get_accepted_task_completion_recovery_result(
+                        task_id=task_id, agent=agent,
+                    )
+                    if accepted_row is not None:
+                        from runtime.orchestrator.orchestrator import completion_report_from_result_row
+                        report = completion_report_from_result_row(
+                            task_id, accepted_row, fallback_agent=agent,
+                        )
+                        # The accepted callback is the durable terminal authority.
+                        # Keep the provider result untouched for honest diagnostics and
+                        # usage accounting, but do not let a late provider error erase
+                        # an already-admitted recovery result.
+                        accepted_recovery_callback = True
+                else:
+                    # An exact origin callback may have committed between the initial
+                    # read and claim. Decode only that persisted invocation result.
+                    accepted = orch._read_completion_from_db(task_id, agent, origin_session_id)
+                    if accepted is None:
+                        # A lost claim isn't a failure permit. Prove displacement
+                        # or the competing episode before yielding ownership.
+                        winner = db.get_task(task_id)
+                        if (winner is not None and winner.status == TaskStatus.IN_PROGRESS
+                                and winner.current_session_id == origin_session_id
+                                and winner.cancelled_at is None and not db.execute(
+                                    "SELECT 1 FROM task_completion_recoveries WHERE task_id=? AND agent=? "
+                                    "AND origin_session_id=?", (task_id, agent, origin_session_id)).fetchone()):
+                            raise PauseControlError("pause_control_unavailable")
+                        return
                     report = accepted
+
+        except RecoveryRefused as exc:
+            if pause_invocation is not None and pause_invocation.admitted:
+                recovery_session_id = pause_invocation.session_id
+                recovery_claimed = True
+            origin_session_id = result.session_id
+            accepted = _refuse_recovery(orch, task, agent, result, pause_invocation,
+                                        recovery_session_id if recovery_claimed else None, str(exc))
+            if accepted is None:
+                return
+            report, accepted_recovery_callback = accepted
 
     # A newer ordinary generation can replace the claimed recovery while its
     # preparation/admission path is waiting.  Its launch validator refuses to
@@ -4278,8 +4380,14 @@ def _prepare_workspace_cleanup_reclamation_context(
     """
     # The default is disabled.  Preserve the shared loader's strict parsing:
     # malformed configuration escapes exactly as it does at other consumers.
-    if not load_org_config(orch._paths).workspace_cleanup_reclamation_actions_enabled:
+    from runtime.orchestrator.task_pause import current_invocation
+    invocation = current_invocation()
+    enabled = (invocation.reclaim_enabled if invocation is not None else
+               load_org_config(orch._paths).workspace_cleanup_reclamation_actions_enabled)
+    if not enabled:
         return ""
+    if invocation is not None:
+        invocation.price_launch(reclaim=True)
 
     # The selector's steady-state contract relies on its caller to establish a
     # registered owner identity; its canonical/authoritative workspace arguments
