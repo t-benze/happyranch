@@ -1,8 +1,10 @@
 # Sub-threads · private history, input and stdio
 
-THR-447 S1 R covers private reads and one owned duplex exchange. No daemon
-entry point calls these modules. They create no membership, task, session,
-invocation, audit record, durable discussion or right to inspect a parent.
+THR-447 S1 covers private reads, a duplex exchange and one private
+supervised directed turn. No daemon entry point calls these modules.
+The directed turn owns a fresh process and runtime session ID. It creates
+no membership, task, parent session, thread invocation, durable discussion
+or right to inspect a parent.
 
 ## Owner obligations
 
@@ -101,8 +103,30 @@ supply synthetic admission and a deterministic in-process peer.
 renders once through SubthreadAttempt and checks the escaped frame bound.
 Mandatory overflow still raises `prompt_too_large`. The caller keeps the
 prepared object private. Bind exactly one fresh process to that reservation
-before handing its unused binary pipes to `exchange(process)`. No daemon,
-launcher, registry, policy or parent-session path calls it.
+before handing its unused binary pipes to `exchange(process)`.
+
+### Private supervised directed turn
+
+`runtime.daemon.subthread_attempt` accepts a trusted, serial window in the
+[sealed Linux exercise](../operations/subthread-parent.md) only. Seed it with
+parent identities. Supply the approved prefix, current policy and generation
+under the same gate as revocation. The pinned read-only receiver and known
+empty configuration provide independent evidence. No installed executor,
+assigned repository or concurrent writer is supported.
+
+The original caller pins the org and joins the worker. It refreshes canonical
+instructions, materializes and checks both skill roots, checks the empty
+repository set and enters host and provider admission once. Empty producer
+attribution gets the light limits and the existing other receipt bucket.
+A separate cleanup owner binds the real org database, agent, preparation,
+runtime session and attempt before launch. No task, reply, retry or new
+producer is registered. Use only the original bound handle. Require clean
+exit, terminal success, released admission and verified cleanup retirement
+before returning a private candidate. A submitted but rejected result retains
+usage uncertainty. Match the original grant, cleanup target and process
+checks to the terminal receipt. Join the same process even if cancellation
+at bind skipped the exchange. Unknown closure holds the window. Never infer restart
+or prior-boot recovery from a current clean return.
 
 The trusted owner implements the following contract off the event loop.
 
@@ -211,6 +235,7 @@ No result establishes process success or authorizes publication.
 
 The focused peer observes real anonymous pipes and typed consumption.
 Its owner, process, hook evidence, grants, server behavior, parent provider
-and committed prefixes are synthetic. Native preparation, registered
-execution, real custody, model-side inputs and managed hook qualification,
-durability, settlement and product exposure remain unproved.
+and committed prefixes are synthetic. The separate Linux check exercises
+native preparation and supervised custody with a simulated external server.
+Model-side isolation, installed hook qualification, durability, settlement
+and product exposure remain unproved.

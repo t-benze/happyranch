@@ -7,7 +7,8 @@
 
 [Private Sub-thread stdio](../../specs/2026-12-22-subthreads.md#private-stdio-handoff)
 consumes already-owned binary pipes with independent per-attempt evidence.
-It adds no launcher, registration, setup probe or ordinary resume path.
+The private directed-turn owner connects it to the registered binary on the
+[sealed Linux fixture](../../operations/subthread-parent.md). No setup probe or child resume.
 The supervisor retains terminal ownership and cleanup.
 
 **Optional reasoning effort (THR298 seq15/46).** AgentDef frontmatter owns `reasoning_effort` beside `model`. Unset adds no CLI effort override and no workflow agent-projection key. Built-ins accept case-preserving fullmatch `[A-Za-z][A-Za-z0-9_-]{0,31}` through shared `model_effort_args` validation; historical catalog values are metadata, not a membership gate. UI uses plain text: blank on explicit Save maps to null/default, without trimming or truncation. Explicit wire/direct empty strings refuse; CLI clear retains its existing meaning. Custom adapters still require approved declared-value membership (at most16 lowercase identifiers); legacy/model-only effort controls remain disabled with saved values visible. Token acceptance proves syntax/transport only, not native model/account support. With explicit effort, OpenCode requires nonempty provider/model slash components (additional model path segments allowed), no whitespace/control/NUL, at most one # and a nonempty embedded variant byte-equal to effort; it composes one literal `-m provider/model#effort`. Unset preserves the original model transport. Pi recognizes only its existing finite thinking suffix set; arbitrary safe colon suffixes do not become native thinking syntax. Codex keeps one literal quoted config argv element. CLI changes clear omitted model/effort, unrelated writes preserve them, explicit null clears. Custom adapters retain input-v1 `model:null` unless an ordinary exact-artifact update declares input-v2. Bounded evidence does not verify dynamic manage_agent update/enrollment at runtime (source only), native models/accounts, full task/thread/dream/wake/schedule lifecycles, host/callback or custom contained-wrapper prelaunch. General integration including callback is SKIPPED THR243seq42; former Python units are RETIRED. No ad hoc Product E2E or protected mutation/repetition proof is authorized. See [current contract](../../specs/2026-10-11-agent-reasoning-effort.md) and the four agent guides. `CLAUDE.md` remains the raw symlink to this canonical file.
@@ -20,7 +21,8 @@ identity and a newly allocated runtime session ID. The builder checks the
 identity and canonical workspace, loads the active AgentDef and requires
 the registered first-party Codex profile, executor and command adapter.
 It resolves the executable again for every spec. There is no fallback to
-ordinary execution, a settings path or PATH. No caller is enabled here.
+ordinary execution, a settings path or PATH. Only the private fixture calls
+the directed path. No installed build qualifies here.
 
 The returned `ChildLaunch.spec` is a binary LaunchSpec with three pipes and
 the assigned workspace as cwd. The literal argv for the default mode is
@@ -45,8 +47,11 @@ Both paths check the resulting environment budget. On the pinned build,
 [`--stdio` alone can still resolve saved remote control](https://github.com/openai/codex/blob/def35dcf1e9d26e96d542cbe87d9db15d088cb6b/codex-rs/cli/src/main.rs#L1449-L1462).
 The [startup marker](https://github.com/openai/codex/blob/def35dcf1e9d26e96d542cbe87d9db15d088cb6b/codex-rs/app-server-transport/src/transport/remote_control/mod.rs#L89-L100)
 selects process-local disabled startup without changing saved settings.
-Preserve the concrete spec through refresh and verify this behavior on the
-actual build before use.
+The private owner transfers the replacement environment and diagnostic
+custody into the exclusively held spec after provider admission. The ordinary
+final validator has no replacement return channel. The sealed executable
+has a known default model matching the assignment. Check it independently
+and against the loaded root. No installed build behavior is inferred.
 
 The owner must preserve preparation, skill and repository checks, admission,
 diagnostic custody and final environment refresh. Keep the spec private.
