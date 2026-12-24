@@ -2375,9 +2375,9 @@ for notice routing, final-fence behavior and verification commands.
 The DB-backed `dreaming` section defaults to disabled, 02:00, catch-up on.
 When enabled, every enrolled agent with a workspace is a candidate. The [scheduling policy](../specs/2026-06-09-nightly-dreaming-design.md#scheduler)
 uses `min_completed_tasks` (3) OR `min_memory_writes` (2), ranked by enabled
-count sum then ID, with `daily_cap` (5) per org-local date. Use strict
-integers up to 2147483647. Threshold zero disables that signal. Cap minimum
-is one. The initial window is 168 hours, then starts at the last successful
+count sum then ID. Schedule every qualifier, including later arrivals.
+Thresholds are strict integers from 0 to 2147483647. Zero disables that
+signal. The initial window is 168 hours, then starts at the last successful
 end. A committed decision stands until the local date changes.
 
 `dreaming.schedule.timezone` is **inherit-by-default**: an omitted value resolves
@@ -3129,14 +3129,15 @@ No site special-cases storage; every reader uses the appropriate
 
 For `dreaming` only, a partial write with no DB row starts from
 `DreamingConfig()`, matching GET and the scheduler even when stale YAML
-contains an opt-in. Thus `{"dreaming":{"daily_cap":2}}` cannot enable
-dreaming. Existing rows merge recursively, preserving omitted values and
-explicit zeros. The first seed (THR-095) copies dreaming settings from YAML
-without the retired `agents` key and strips the section from the file.
-With the seed sentinel present, the runtime ignores any legacy filter in
-YAML without rewriting the file. It also ignores the key in stored JSON
-and drops it after merging the next dreaming write. Removing the key counts
-as a change in the audit even when its stored value was null.
+contains an opt-in. Existing rows merge recursively, preserving omitted
+values and explicit zeros. The first seed (THR-095) copies supported
+dreaming settings from YAML and strips the section from the file.
+Ignore retired `agents` and `daily_cap` values of any shape in YAML, stored
+JSON and PUT. After seeding, leave stale YAML untouched. A retired-only
+patch leaves the dreaming row and its audits untouched. An explicit save
+of a supported field, even unchanged, removes both retired keys from the
+merged row. Keep the original before-image and include removed keys in
+the audit tiers even when their values were null.
 Other section writers retain their existing fallback behavior.
 
 `PUT /api/v1/orgs/{slug}/settings/org` writes each patched section to the `org_settings`

@@ -3664,12 +3664,13 @@ browser control (nor, since THR-336, does `reviewer_agents`, above). Removing th
 
 The serializer is an allow-list: no secret fields (permission_mode, codex_sandbox_mode, feishu credentials, daemon bind/port, allow_rules) are ever serialized. `extra='forbid'` on the PUT body rejects unknown/sensitive keys with 422.
 
-The API exposes `org.dreaming.min_completed_tasks` (3), `min_memory_writes`
-(2) and `daily_cap` (5). These integer fields are optional under `dreaming`
-on PUT. Organization and dialog saves omit them, preserving stored policy
-through the recursive merge. Catch-up is a peer of `schedule` on the wire
-and nested under it in storage. The API ignores the legacy `agents` field
-under `dreaming` on PUT and omits it from responses. Other unknown fields
+The API exposes `org.dreaming.min_completed_tasks` (3) and
+`min_memory_writes` (2). Both integers are optional under `dreaming` on PUT.
+Organization and dialog saves omit them, preserving stored policy through
+the recursive merge. Catch-up is a peer of `schedule` on the wire and nested
+under it in storage. The API ignores legacy `agents` and `daily_cap` fields
+under `dreaming` and omits them from responses and schemas. Sending only
+these fields returns 200 without writing the section. Other unknown fields
 are refused with 422.
 See [org settings storage](runtime-and-configuration.md#org-settings-storage-thr-095).
 

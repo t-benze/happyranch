@@ -238,7 +238,6 @@ class DreamingSettingsView(BaseModel):
     catch_up_on_startup: bool
     min_completed_tasks: int
     min_memory_writes: int
-    daily_cap: int
 
 
 class ThreadsSettingsView(BaseModel):
@@ -369,7 +368,6 @@ def _org_config_to_view_from_resolved(
             enabled=dreaming_cfg.enabled,
             min_completed_tasks=dreaming_cfg.min_completed_tasks,
             min_memory_writes=dreaming_cfg.min_memory_writes,
-            daily_cap=dreaming_cfg.daily_cap,
             schedule=DreamingScheduleView(
                 time=dreaming_cfg.schedule_time,
                 timezone=dreaming_cfg.timezone,
@@ -508,14 +506,13 @@ class DreamingPatch(BaseModel):
     catch_up_on_startup: bool | None = None
     min_completed_tasks: StrictInt = Field(default=3, ge=0, le=2147483647)
     min_memory_writes: StrictInt = Field(default=2, ge=0, le=2147483647)
-    daily_cap: StrictInt = Field(default=5, ge=1, le=2147483647)
 
     @model_validator(mode="before")
     @classmethod
-    def _ignore_legacy_agents(cls, value: object) -> object:
-        # An older open settings tab may still send this field in any shape.
-        if isinstance(value, dict) and "agents" in value:
-            return {key: item for key, item in value.items() if key != "agents"}
+    def _ignore_legacy_dreaming_fields(cls, value: object) -> object:
+        # An older open settings tab may still send these fields in any shape.
+        if isinstance(value, dict):
+            return {key: item for key, item in value.items() if key not in ("agents", "daily_cap")}
         return value
 
 
@@ -664,7 +661,7 @@ def _patch_to_raw_dict(patch: OrgSettingsPatch) -> dict:
         dreaming: dict = {}
         d = patch.dreaming
         d_fields = d.model_fields_set or set()
-        for key in ("min_completed_tasks", "min_memory_writes", "daily_cap"):
+        for key in ("min_completed_tasks", "min_memory_writes"):
             if key in d_fields:
                 dreaming[key] = getattr(d, key)
         if d.enabled is not None or "enabled" in d_fields:
