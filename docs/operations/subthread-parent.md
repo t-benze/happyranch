@@ -1,8 +1,9 @@
-# Sub-thread history during ordinary parent resume
+# Private directed turn during ordinary parent resume
 
 This manual Linux test complements the [private reader controls](local-ci.md).
 It drives one ordinary lead through the registered Codex adapter, host
-supervisor and Linux systemd backend. Only the external CLI is synthetic.
+supervisor and Linux systemd backend. The registered executable is a
+deterministic stub for both the parent and the directed child.
 The [reader](../specs/2026-12-22-subthreads.md) gets an approved fixture
 projection and supplied reply prefixes.
 
@@ -58,7 +59,7 @@ or remove unknown residue. Share only sanitized counts and outcomes.
 
 ## Read the result
 
-Require exit zero and three successful turns. The receiver checks in with
+Require exit zero and three successful ordinary turns. The receiver checks in with
 its actual stdin proof over a private FIFO. The driver checks PID, start
 time, scope generation, applied limits, executable digest, workspace,
 model, effort and sandbox arguments before submitting the callback through
@@ -71,11 +72,23 @@ in-process ASGI. A missing registration must refuse before execution.
    last. Frozen pages and renders retain 17 texts including the oldest,
    even after a pre-accept failure and on directed and summary turns.
    A fresh review includes #19. Private reads leave ordinary state intact.
-3. The same session receives #20 and declines. Check final coverage,
+3. Before #20, use a supplied opening and nomination for the lead. Bad
+   nomination starts no process. Expect six child entries with distinct
+   scopes and fresh runtime identities. Rotate synthetic custody after spec
+   construction. Delay the loaded hook reply and compare independent frame
+   sizes and hashes over a private FIFO. Require exact old and fresh inputs
+   and a null-namespace page. The typed answers use the oldest and last
+   texts. Dropping the oldest row must change both witnesses.
+4. Hook warning and revoked evidence stop after four negotiation frames.
+   Early exit after submission leaves unknown usage. A full answer followed
+   by exit 8 retains 11 reported tokens and no usable result. Check closed
+   streams, exit, terminal reason, quiescence and release. Require the
+   ordinary state snapshot to survive each attempt.
+5. The same parent session receives #20 and declines. Check final coverage,
    queue drain, admissions, process entries, callbacks, terminal receipts
    and releases. Version checks are counted separately.
 
-At each receipt the real thread preparation and abort control must own
+At each parent receipt the real thread preparation and abort control must own
 the invocation. After each turn and through the final release drain,
 require empty owner and control maps, no delivery claim, ordered claim
 and settlement events and a settled producer with one launched, settled,
@@ -83,6 +96,7 @@ quiescent attempt per invocation. The drain and custody checks also run
 on failure before the database closes. A failed turn never counts as a
 successful callback.
 
-This does not exercise child execution, activation, durable recovery,
+Expect nine entries and nine quiescent receipts, three thread and six other.
+This does not exercise activation, durable recovery,
 model-side isolation, a 20-message projection, daemon lifespan or general
 integration. The number 20 is a parent sequence number.

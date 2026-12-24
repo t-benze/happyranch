@@ -28,7 +28,7 @@ ROOT = Path("/tmp/parent-source")
 CONTROL = Path("/tmp/control")
 NS = ("pid", "user", "mnt", "cgroup", "ipc", "net", "uts")
 RECEIVER = "scripts/subthread_parent_receiver.py"
-DIGEST = "c1bcb2868608c1595893ebcfac706c41f42eefe9c3a6ec52cb0d9b5bdc59b4ca"
+DIGEST = "154883f335999fbd15f851cd93bcaf2482600193c12024c349e03cc4f18da158"
 BASE = {"LANG": "C.UTF-8", "PATH": "/usr/bin:/bin"}
 BUS = {"XDG_RUNTIME_DIR": str(USER), "DBUS_SESSION_BUS_ADDRESS": f"unix:path={USER}/bus"}
 
@@ -280,10 +280,18 @@ def run() -> None:
             if (scratch / name).is_file():
                 print(name, (scratch / name).read_text().strip(), flush=True)
     require(code == 0 and all((scratch / f).is_file() for f in ("reaped", "bwrap", "facts")), "control_incomplete")
+    children = json.loads((scratch / "facts").read_text())["children"]
     for name in ("owner", "manifest", "moved", "ready", "counts", "facts", "reaped", "bwrap"):
         (scratch / name).unlink()
     scratch.rmdir()
     os.close(lock)
+    # Check returned candidates after even the outer teardown has been witnessed.
+    require([row["case"] for row in children] == ["old", "fresh", "hook", "lost", "early", "nonzero"],
+            "missing_directed_control")
+    for row in children:
+        require(row["accepted"] == (row["case"] in ("old", "fresh"))
+                and row["uncertain"] == (row["case"] in ("early", "nonzero")),
+                "directed_terminal_" + row["case"])
 
 
 if __name__ == "__main__":
@@ -314,7 +322,9 @@ if __name__ == "__main__":
     except Exception as exc:
         import traceback
         frames = traceback.extract_tb(exc.__traceback__)
+        if exc.__context__ is not None:
+            frames += traceback.extract_tb(exc.__context__.__traceback__)
         report(directory, stage + "_failure", {"type": type(exc).__name__,
-               "locations": [f.lineno for f in frames if f.filename.startswith(str(SOURCE / "scripts"))],
+               "locations": [f.lineno for f in frames if f.filename.startswith(str(SOURCE / "scripts")) or f.filename.endswith("/subthread_attempt.py")],
                "reason": str(exc) if isinstance(exc, qa.QaRefusal) else "failed"})
         sys.exit(1)
