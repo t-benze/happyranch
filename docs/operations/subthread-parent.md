@@ -20,6 +20,15 @@ uv sync --frozen
 env -i HOME="$TMPDIR" TMPDIR="$TMPDIR" LANG=C.UTF-8 PATH=/usr/bin:/bin .venv/bin/python -IB scripts/subthread_parent_linux.py
 ```
 
+After verifying the full run and its teardown, use another fresh 0700
+task TMPDIR for the additional stream controls. Run both commands in
+separate bounded invocations of the same fixture with the same prerequisites.
+The second invocation keeps the extra launches outside the original time budget.
+
+```sh
+env -i HOME="$TMPDIR" TMPDIR="$TMPDIR" LANG=C.UTF-8 PATH=/usr/bin:/bin .venv/bin/python -IB scripts/subthread_parent_linux.py --streams
+```
+
 This requires a non-root Linux user, bubblewrap, a user systemd manager
 with cgroup v2 CPU, memory and pids delegation, systemctl, dbus-daemon,
 and the locked Python interpreter with an absolute uv symlink. Missing
@@ -108,6 +117,36 @@ successful callback.
 The original schedule requires 19 entries and 19 quiescent receipts, three thread and 16 other,
 with zero version probes. Eight child candidates survive. The other eight
 starts include the rejected submission and seven failure controls.
+
+## Prepared inputs and stream loss
+
+The first series uses the ordinary synthetic workspaces. Before the second
+series and again for reconstruction, seed distinct role, memory, index,
+history, saved parent session, sibling, workspace and cache data. Restore
+the fixture files and ambient variables on exit. Real preparation refreshes
+the instruction pair and manages both skill roots. The receiver reads both
+copies of the thread skill. Compare them with the bundled bytes.
+
+The receiver hashes its argv, cwd, selected environment and file digests.
+Check these against the assigned workspace, refreshed runtime ID, synthetic
+rotation, sandbox arguments and six cache paths. A late ambient marker
+must survive the Linux overlay while a stale runtime ID must lose to the
+admitted one. These are process observations. Compare all LF-terminated
+frames independently through EOF, including the four unscoped frames,
+question, reply prefix and oldest page. Require the exact typed answers
+and takeaway through final review. Neither the process observations nor
+the simulated hook inventory establish hidden hook or final model behavior.
+
+The `--streams` run retains the three ordinary turns, a clean opening and
+a seeded opening. Withhold only stdin, then only stderr, on separate
+seeded opening launches. Require seven distinct entries, generations,
+quiescent receipts and releases with zero probes. Check the original
+handle and every available pipe. The receiver must observe the expected
+pipe set, empty input and exit 6. With stdin redirected to the null device,
+EOF can precede binding. The receiver waits for its stdout reader to close
+before exiting. Only the host can establish that no exchange started.
+Require no result, usage claim, retry or ordinary effect. The full run
+retains its separate stdout loss and cancellation cases.
 
 ## Reentry controls
 
