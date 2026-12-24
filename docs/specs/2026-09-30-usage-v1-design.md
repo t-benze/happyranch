@@ -198,6 +198,22 @@ persisted reply—not “no reply.” Read models must not infer or backfill it.
 
 ### Task session starts
 
+Sequential worker visits use the same task Usage key as ordinary workers.
+For each invocation, including each segment of an engine-2 job wait,
+the orchestrator observes the final delivered executor result once. A supplied
+Usage object goes to the existing task writer even on failure, cancellation,
+a missing callback or a later teardown exception. It retains the visit task's
+own thread link, launch executor, agent, daemon session ID, reported model,
+nullable counters and masked raw data. A raw-only object is a measurement.
+An absent object produces no row. The configured model and purpose still
+come from the start event.
+
+Normally this write follows session end and precedes attachment cleanup and
+report lookup. It is best effort and separate from workflow settlement.
+A borrowed transaction, failed write, process loss or undelivered result may
+leave a gap. No historical backfill, callback replay or recovery sweep writes
+these rows.
+
 The task `session_start` payload keeps the existing `workspace` value and adds
 exactly:
 

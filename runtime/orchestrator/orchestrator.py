@@ -35,6 +35,7 @@ from runtime.models import (
     StepRecord,
     TaskRecord,
     TaskStatus,
+    TokenUsage,
 )
 from runtime.orchestrator._paths import OrgPaths
 from runtime.orchestrator.executors import (
@@ -1588,90 +1589,102 @@ class Orchestrator:
 
         timeout_seconds = timeout_seconds_override if timeout_seconds_override is not None else self._resolve_session_timeout(agent_name, task_id=task_id)
         scratch_creation = ScratchRootCreation()
+        result = None
         try:
             try:
-                scratch = prepare_task_scratch(
-                    workspace=workspace,
-                    task_id=task_id,
-                    producer_kind="agent",
-                    producer_id=session_id,
-                    creation=scratch_creation,
-                )
-            except TaskScratchError as exc:
-                from runtime.workflows.recovery import SEQUENTIAL_HELD_KINDS, classify_task
-                # Sequential rows belong to their workflow writer; the existing
-                # audit records this refusal without a forbidden generic mutation.
-                if classify_task(self._db, task_id, org_slug=self._slug).kind not in SEQUENTIAL_HELD_KINDS:
-                    self._db.update_task(task_id, note=f"Task scratch containment refused launch: {exc}")
-                self._db.insert_audit_log(
-                    task_id, agent_name, "task_scratch_containment_failed", {"error": str(exc)}
-                )
-                return ExecutorResult(
-                    success=False, duration_seconds=0, session_id=session_id, error=str(exc)
-                ), None
-            from runtime.orchestrator.throttle import _recovery_dispatch
-            scratch_token = activate_task_scratch(scratch)
-            recovery_token = _recovery_dispatch.set(dispatch if recovery else None)
-            try:
-                result = self._launch_agent_with_scratch(
-                    task_id=task_id,
-                    agent_name=agent_name,
-                    workspace=workspace,
-                    provider=provider,
-                    model_name=model_name, reasoning_effort=reasoning_effort, model_provider=model_provider,
-                    executor=executor,
-                    session_id=session_id,
-                    full_prompt=full_prompt,
-                    timeout_seconds=timeout_seconds,
-                    on_started=_on_started,
-                    on_throttle_event=_on_throttle_event,
-                    pre_launch_integrity_validator=_pre_launch_integrity_validator,
-                    recovery_launch_validator=_recovery_launch_validator,
-                    resume_session_id=resume_session_id,
-                    recovery_deadline_monotonic=recovery_deadline_monotonic,
-                    recovery=recovery,
-                )
+                try:
+                    scratch = prepare_task_scratch(
+                        workspace=workspace,
+                        task_id=task_id,
+                        producer_kind="agent",
+                        producer_id=session_id,
+                        creation=scratch_creation,
+                    )
+                except TaskScratchError as exc:
+                    from runtime.workflows.recovery import SEQUENTIAL_HELD_KINDS, classify_task
+                    # Sequential rows belong to their workflow writer; the existing
+                    # audit records this refusal without a forbidden generic mutation.
+                    if classify_task(self._db, task_id, org_slug=self._slug).kind not in SEQUENTIAL_HELD_KINDS:
+                        self._db.update_task(task_id, note=f"Task scratch containment refused launch: {exc}")
+                    self._db.insert_audit_log(
+                        task_id, agent_name, "task_scratch_containment_failed", {"error": str(exc)}
+                    )
+                    return ExecutorResult(
+                        success=False, duration_seconds=0, session_id=session_id, error=str(exc)
+                    ), None
+                from runtime.orchestrator.throttle import _recovery_dispatch
+                scratch_token = activate_task_scratch(scratch)
+                recovery_token = _recovery_dispatch.set(dispatch if recovery else None)
+                try:
+                    result = self._launch_agent_with_scratch(
+                        task_id=task_id,
+                        agent_name=agent_name,
+                        workspace=workspace,
+                        provider=provider,
+                        model_name=model_name, reasoning_effort=reasoning_effort, model_provider=model_provider,
+                        executor=executor,
+                        session_id=session_id,
+                        full_prompt=full_prompt,
+                        timeout_seconds=timeout_seconds,
+                        on_started=_on_started,
+                        on_throttle_event=_on_throttle_event,
+                        pre_launch_integrity_validator=_pre_launch_integrity_validator,
+                        recovery_launch_validator=_recovery_launch_validator,
+                        resume_session_id=resume_session_id,
+                        recovery_deadline_monotonic=recovery_deadline_monotonic,
+                        recovery=recovery,
+                    )
+                finally:
+                    _recovery_dispatch.reset(recovery_token)
+                    reset_task_scratch(scratch_token)
             finally:
-                _recovery_dispatch.reset(recovery_token)
-                reset_task_scratch(scratch_token)
-        finally:
-            # Native admission commits session_start before any possible launch.
-            # Legacy calls already logged it before scratch preparation. This
-            # compensation never clears reservation or Pause uncertainty.
-            scratch_creation.discard_if_unstarted(
-                session_started=pause_invocation is None or pause_invocation.admitted,
-            )
-        if pause_invocation is not None:
-            pause_invocation.phase("unknown" if pause_invocation.unsettled else "result_processing",
-                                   started_at=None, captured_generation=None)
-        from runtime.skills.usage import observe_skill_use
+                # Native admission commits session_start before any possible launch.
+                # Legacy calls already logged it before scratch preparation. This
+                # compensation never clears reservation or Pause uncertainty.
+                scratch_creation.discard_if_unstarted(
+                    session_started=pause_invocation is None or pause_invocation.admitted,
+                )
+            if pause_invocation is not None:
+                pause_invocation.phase("unknown" if pause_invocation.unsettled else "result_processing",
+                                       started_at=None, captured_generation=None)
+            from runtime.skills.usage import observe_skill_use
 
-        # Keep usage and session_end on the same invocation even if the agent
-        # changes executors before the result reaches the step consumer.
-        result.task_executor = provider
-        if not recovery and result.provider_launched and result.session_id == session_id:
-            result._codex_origin = origin
-        observe_skill_use(
-            self._db, result, org_slug=self._paths.root.name, agent_name=agent_name,
-            task_id=task_id, session_context="task", executor=provider,
-        )
-        # Observation follows scratch-context teardown and is intentionally
-        # outside completion/session/containment ownership.
-        try:
-            report_task_scratch(
-                db=self._db, sessions=self._sessions, task_id=task_id,
-                agent=agent_name, workspace=workspace, source="teardown",
-                observation_id=session_id,
+            # Keep usage and session_end on the same invocation even if the agent
+            # changes executors before the result reaches the step consumer.
+            result.task_executor = provider
+            if not recovery and result.provider_launched and result.session_id == session_id:
+                result._codex_origin = origin
+            observe_skill_use(
+                self._db, result, org_slug=self._paths.root.name, agent_name=agent_name,
+                task_id=task_id, session_context="task", executor=provider,
             )
-        except Exception:
-            logger.exception("task scratch teardown report failed for %s", task_id)
-        self._audit.log_session_end(
-            task_id=task_id,
-            agent=agent_name,
-            duration_seconds=result.duration_seconds,
-            token_usage=result.token_usage,
-            executor=provider,
-        )
+            # Observation follows scratch-context teardown and is intentionally
+            # outside completion/session/containment ownership.
+            try:
+                report_task_scratch(
+                    db=self._db, sessions=self._sessions, task_id=task_id,
+                    agent=agent_name, workspace=workspace, source="teardown",
+                    observation_id=session_id,
+                )
+            except Exception:
+                logger.exception("task scratch teardown report failed for %s", task_id)
+            self._audit.log_session_end(
+                task_id=task_id,
+                agent=agent_name,
+                duration_seconds=result.duration_seconds,
+                token_usage=result.token_usage,
+                executor=provider,
+            )
+        finally:
+            # Dispatch discards the return pair. Count a delivered payload even
+            # if teardown raises before session_end or executor assignment.
+            # Ordinary and recovery returns remain owned by run_step.
+            if sequential_visit and result is not None and result.token_usage is not None:
+                self._record_sequential_usage(
+                    task_id, agent_name, session_id, provider,
+                    task.dispatched_from_thread_id if task is not None else None,
+                    result.token_usage,
+                )
 
         # THR-109: clean up the regenerable per-session materialized
         # attachment directory. Bytes of record live in the task-attachment
@@ -1683,6 +1696,31 @@ class Orchestrator:
             from runtime.orchestrator.task_pause import RecoveryRefused
             raise RecoveryRefused(dispatch.refusal)
         return result, report
+
+    def _record_sequential_usage(
+        self, task_id: str, agent: str, session_id: str, executor: str,
+        thread_id: str | None, usage: TokenUsage,
+    ) -> None:
+        # The shared writer commits its connection. Never borrow a transaction
+        # or release the lock between the ownership check and failure cleanup.
+        db = self._db
+        try:
+            with db._lock:
+                if not db.in_transaction:
+                    try:
+                        db.insert_session_token_usage(
+                            task_id=task_id, agent=agent, session_id=session_id, executor=executor,
+                            token_usage=usage, scope_type="task", scope_id=task_id, thread_id=thread_id,
+                        )
+                        return
+                    except Exception:
+                        if db.in_transaction:
+                            db.rollback()
+                        raise
+        except Exception:
+            # Neither SQLite diagnostics nor the raw payload belong in logs.
+            pass
+        logger.warning("Sequential session usage write unavailable")
 
     def _custom_task_override(self, task_id: str, provider: str) -> bool:
         task = self._db.get_task(task_id)
