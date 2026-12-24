@@ -5,8 +5,10 @@ import asyncio
 import hashlib
 import json
 import os
+import subprocess
 import sys
 import time
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -23,7 +25,7 @@ from runtime.daemon.state import DaemonState
 from runtime.daemon.subthread_attempt import DirectedTurn, Window
 from runtime.daemon.subthread_exchange import Evidence
 from runtime.daemon.subthread_input import Admission, Reply
-from runtime.daemon.subthread_protocol import Answer
+from runtime.daemon.subthread_protocol import Answer, Summary
 from runtime.infrastructure.subthread_history import Pager, SubthreadHistory, Unavailable
 from runtime.infrastructure.workflow_schema import initialize_fresh_org_database
 from runtime.orchestrator import executor_binary_registry as registry
@@ -125,11 +127,13 @@ def snapshot(org: Any) -> tuple:
     return (state(org), tuple(map(tuple, org.db.execute("SELECT * FROM threads ORDER BY id"))),
             tuple(map(tuple, org.db.execute("SELECT * FROM thread_guests ORDER BY guest_id"))),
             tuple(map(tuple, org.db.execute("SELECT * FROM thread_invocation_dispatches ORDER BY rowid"))),
+            tuple(map(tuple, org.db.execute("SELECT * FROM thread_reply_exchange ORDER BY rowid"))),
+            tuple(map(tuple, org.db.execute("SELECT * FROM thread_exchange_deferrals ORDER BY rowid"))),
             tuple(org.sessions.iter_active()), frozenset(org.thread_queue._published_once_tokens),
             tuple((j.org_slug, j.invocation_token) for j in org.thread_queue._q._queue))
 
 
-def trace(pid: int, rows: list, discussion: str) -> list:
+def trace(pid: int, rows: list, discussion: str, phase: str, prefix: list) -> list:
     """Independent expected UTF-8 frames, including LF. No production encoders."""
     def wire(value: dict) -> str:
         return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
@@ -145,8 +149,15 @@ def trace(pid: int, rows: list, discussion: str) -> list:
     sid = f"root-{pid}"
     tool = dict(type="function", name="history_page", description="Read approved history in chronological order.",
                 deferLoading=False, inputSchema=schema("cursor"))
-    prompt = dict(question=QUESTION, discussion=discussion, lead="worker", invitees=["keeper"], speaker="worker",
-                  phase="follow_up", remaining=1, replies=[dict(id="opening", speaker="keeper", text="first only")],
+    output = schema("answer", "target", "reason")
+    if phase == "summary":
+        strings = dict(type="array", items=dict(type="string"))
+        properties = dict(disposition=dict(type="string", enum=["resolved", "disagreement", "unresolved"]),
+                          takeaway=dict(type="string"), unresolved=strings, supporting=strings)
+        output = dict(type="object", properties=properties, additionalProperties=False, required=list(properties))
+    prompt = dict(question=QUESTION, discussion=discussion, lead="worker", invitees=["keeper"],
+                  speaker="keeper" if phase == "opening" else "worker",
+                  phase=phase, remaining=2 if phase == "opening" else 1, replies=prefix,
                   history=[dict(seq=n, speaker=s, text=t) for n, s, t in rows], omitted=0)
     page = dict(rows=[dict(seq=n, speaker=s, offset=0, text=t) for n, s, t in rows], next=None, end=True)
     return [
@@ -160,7 +171,7 @@ def trace(pid: int, rows: list, discussion: str) -> list:
                                   "All three nulls decline. Cite supporting reply IDs for a summary."))),
         digest(dict(method="hooks/list", id="hooks", params=dict(threadId=sid))),
         digest(dict(method="turn/start", id="turn", params=dict(threadId=sid, effort="medium",
-                    input=[dict(type="text", text=wire(prompt))], outputSchema=schema("answer", "target", "reason")))),
+                    input=[dict(type="text", text=wire(prompt))], outputSchema=output))),
         digest(dict(id=1, result=dict(success=True, contentItems=[dict(type="inputText", text=wire(page))]))),
     ]
 
@@ -168,31 +179,34 @@ def trace(pid: int, rows: list, discussion: str) -> list:
 async def directed(daemon: DaemonState, fd: int, digest: str, old: SubthreadHistory, expected: list,
                    pids: list[int], generations: set[str], children: list[dict]) -> None:
     org, host = daemon.orgs["alpha"], daemon.host_supervisor
-    workspace = org.root / "workspaces" / LEAD
     sessions = {row[0] for row in org.db.execute("SELECT session_id FROM thread_invocations")}
     sessions.add((LEDGER / "session").read_text())
     sessions.update(sid for _, _, sid in org.sessions.iter_active())
     window = Window(org, sessions)
     before = snapshot(org)
-    fresh = SubthreadHistory(org, lambda: rights(old.scope.parent))
-    assert fresh.cutoff == 19
     rotated = False
-    for mode in ("preflight", "old", "fresh", "hook", "lost", "early", "nonzero"):
-        history = fresh if mode == "fresh" else old
-        rows = expected + [(19, "founder", LATE)] if mode == "fresh" else expected
-        discussion = "discussion-" + mode
-        grant = Admission(history.digest, discussion, "attempt-" + mode, ("keeper",), QUESTION,
-                          "follow_up", LEAD, 1, (Reply(discussion, "opening", "keeper", "first only"),),
-                          "missing" if mode == "preflight" else "opening")
+    later = expected + [(19, "founder", LATE)]
+
+    async def submit(mode: str, history: SubthreadHistory, rows: list, grant: Admission,
+                     prefix: list, *, refuse: bool = False) -> Answer | Summary | None:
+        nonlocal rotated
+        discussion = grant.discussion
+        speaker = grant.speaker
+        workspace = org.root / "workspaces" / speaker
         deadline = time.monotonic() + 45
         valid = True
+        revoked = False
 
         def inspect(launch: Any) -> tuple[Admission, Evidence]:
-            nonlocal rotated
+            nonlocal rotated, revoked
+            if mode == "late" and owner.terminal is not None:
+                revoked = True
+                raise Unavailable()
             spec = launch.spec
             if not valid:
                 raise Unavailable()
             assert registry.load_registry() == {"codex": str(BINARY)}
+            assert (launch.identity.org_slug, launch.identity.agent_id) == ("alpha", speaker)
             assert launch.profile == "codex" and (launch.model, launch.reasoning_effort) == ("gpt-5", "medium")
             assert spec.argv == (str(BINARY), "-c", 'sandbox_mode="workspace-write"', "-c",
                                  "sandbox_workspace_write.network_access=true", "app-server", "--stdio")
@@ -200,7 +214,7 @@ async def directed(daemon: DaemonState, fd: int, digest: str, old: SubthreadHist
             assert spec.env["CODEX_INTERNAL_APP_SERVER_REMOTE_CONTROL_DISABLED"] == "1"
             assert os.statvfs(BINARY).f_flag & os.ST_RDONLY and os.statvfs(sys.executable).f_flag & os.ST_RDONLY
             assert Path.home() == Path("/tmp/home") and not (Path.home() / ".codex").exists()
-            if mode == "old" and not rotated:
+            if mode == "first-opening" and not rotated:
                 # Change the synthetic store after the retained spec exists, before grant.
                 assert spec.env["TEST_ONLY"] == "private-canary"
                 store_for(org.root).mutate("replace", "TEST_ONLY", "rotated-fixture", str(uuid4()))
@@ -212,12 +226,65 @@ async def directed(daemon: DaemonState, fd: int, digest: str, old: SubthreadHist
 
         owner = DirectedTurn(window, history, grant, inspect)
         prior = set(window.ids)
-        if mode == "preflight":
+        if refuse:
             with pytest.raises(Unavailable):
                 await owner.run(daemon)
             assert entries()[0] == pids and owner.handle is owner.terminal is window.active is None
+            assert not hasattr(owner, "launch") and owner.reservation.record is None
             assert grant.attempt in window.ids and before == snapshot(org)
-            continue
+            return None
+        require(owner.reservation.state.agent_id == speaker, "wrong_reserved_speaker")
+        if mode in ("bind", "missing"):
+            # Interpose only on this launch. Keep the original backend and handle.
+            launch = host._backend.launch
+
+            def interrupt(pending: Any, spec: Any) -> Any:
+                if mode == "missing":
+                    return launch(pending, replace(spec, stdout=subprocess.DEVNULL))
+                handle = launch(pending, spec)
+                # Cancel after the actual executable enters, before bind_running.
+                while handle.root_pid not in entries()[0] and time.monotonic() < deadline - 30:
+                    time.sleep(.01)
+                owner.cancel()
+                return handle
+
+            with patch.object(host._backend, "launch", interrupt):
+                runner = asyncio.create_task(owner.run(daemon))
+                result = await asyncio.wait_for(runner, 45)
+            handle = owner.handle
+            record = owner.reservation.record
+            pid = handle.root_pid
+            assert pid not in pids and entries() == ([*pids, pid], 0)
+            pids.append(pid)
+            generation = record.target.invocation_id
+            assert generation and generation not in generations
+            generations.add(generation)
+            assert owner.context.running() is handle and owner.context.receipt() is owner.terminal.receipt
+            assert record.owner.agent_id == speaker and record.owner.session_id == handle.request_id
+            assert owner.terminal.request.cleanup_owner is owner.reservation and owner.terminal.attempt == 0
+            assert owner.context not in host._admission.ownerships_snapshot() and window.active is None
+            assert owner.terminal.receipt.quiescent and not owner.terminal.receipt.survivors
+            assert not host.active_count() and not any(Path("/tmp/daemon/host-cleanup").iterdir())
+            assert not result.uncertain and result.candidate is result.usage is None
+            assert window.ids == prior | {grant.attempt, handle.request_id, record.owner.preparation_id}
+            assert owner.runner is runner and runner.done() and handle.process.returncode != 0
+            assert handle.process.stdin.closed and handle.process.stderr.closed
+            reason = owner.terminal.terminal_reason.value
+            if mode == "bind":
+                assert reason == "cancelled" and owner.stop.cancelled and owner.terminal.payload is None
+                assert handle.process.stdout.closed and not hasattr(owner, "streams")
+            else:
+                assert reason == "failure" and handle.process.stdout is None
+                assert handle.process.returncode == 6 and await receive(fd, runner) == dict(pid=pid, trace=[])
+            units = command(["systemctl", "--user", "list-units", "--all", "--plain", "--no-legend", handle.token], 3)
+            assert units.returncode == 0 and not units.stdout.strip()
+            group = Path("/sys/fs/cgroup") / record.target.expected_cgroup.lstrip("/")
+            assert group.name == handle.token and not group.exists()
+            assert snapshot(org) == before
+            org._assert_runners_idle()
+            children.append(dict(case=mode, frames=0, exit=handle.process.returncode, reason=reason,
+                                 usage=None, uncertain=False, accepted=False))
+            return None
         runner = asyncio.create_task(owner.run(daemon))
         try:
             event = await receive(fd, runner)
@@ -229,7 +296,7 @@ async def directed(daemon: DaemonState, fd: int, digest: str, old: SubthreadHist
             generations.add(generation)
             record = owner.reservation.record
             assert record.target.invocation_id == generation
-            assert record.owner.org == org.slug and record.owner.agent_id == LEAD
+            assert record.owner.org == org.slug and record.owner.agent_id == speaker
             assert record.owner.session_id == event["runtime"] and record.owner.attempt_id == grant.attempt
             assert record.owner.preparation_id == owner.reservation.state.preparation_id
             assert record.owner.thread_id is record.owner.invocation_id is None
@@ -243,7 +310,9 @@ async def directed(daemon: DaemonState, fd: int, digest: str, old: SubthreadHist
             assert (workspace / "CLAUDE.md").readlink() == Path("AGENTS.md")
             for folder in (".agents", ".claude"):
                 assert (workspace / folder / "skills/thread/SKILL.md").is_file()
-            oracle = trace(pid, rows, discussion)
+            assert owner.assignment[0].name == speaker
+            assert owner.context._move_identity == (org.slug, speaker, event["runtime"])
+            oracle = trace(pid, rows, discussion, grant.phase, prefix)
             assert event["trace"] == oracle[:4] and snapshot(org) == before
             control = LEDGER / f"control-{pid}"
             if mode == "lost":
@@ -253,16 +322,27 @@ async def directed(daemon: DaemonState, fd: int, digest: str, old: SubthreadHist
                         valid = False
                 await asyncio.to_thread(revoke)
             pending = control.with_suffix(".pending")
-            pending.write_text(mode if mode in ("hook", "lost", "early", "nonzero") else "ok")
+            pending.write_text("hook" if mode == "reject" else
+                               mode if mode in ("hook", "lost", "early", "nonzero") else "ok")
             pending.rename(control)
             final = await receive(fd, runner)
         finally:
             result = await asyncio.wait_for(runner, 45)
-        count = {"hook": 4, "lost": 4, "early": 5}.get(mode, 6)
-        assert final["trace"] == oracle[:count]
+        count = {"reject": 4, "hook": 4, "lost": 4, "early": 5}.get(mode, 6)
+        def check_frames(actual: list) -> None:
+            assert actual == oracle[:count]
+
+        check_frames(final["trace"])
         if count == 6:
-            corrupt = trace(pid, rows[1:], discussion)
+            corrupt = trace(pid, rows[1:], discussion, grant.phase, prefix)
             assert all(a != b for a, b in zip(final["trace"][4:], corrupt[4:]))
+        if mode == "first-reply":
+            # Change just one witness at a time. Compare to the same independent oracle.
+            for damaged in (trace(pid, later, discussion, grant.phase, prefix),
+                            trace(pids[-2], rows, discussion, grant.phase, prefix),
+                            [*final["trace"], final["trace"][-1]]):
+                with pytest.raises(AssertionError):
+                    check_frames(damaged)
         used = {event["runtime"], grant.attempt, owner.reservation.state.preparation_id, f"root-{pid}"}
         if count == 6:
             used.add(f"turn-{pid}")
@@ -272,13 +352,14 @@ async def directed(daemon: DaemonState, fd: int, digest: str, old: SubthreadHist
         assert all(stream.closed for stream in (handle.process.stdin, handle.process.stdout, handle.process.stderr))
         units = command(["systemctl", "--user", "list-units", "--all", "--plain", "--no-legend", handle.token], 3)
         assert units.returncode == 0 and not units.stdout.strip()
+        assert owner.terminal.request.agent_id == speaker and owner.runner is runner and runner.done()
         assert owner.terminal.request.cleanup_owner is owner.reservation and owner.terminal.attempt == 0
         assert owner.context not in host._admission.ownerships_snapshot()
         assert owner.context.receipt() is owner.terminal.receipt
         assert owner.terminal.receipt.cleanup_observation.unit == handle.token
         assert owner.terminal.receipt.quiescent and not owner.terminal.receipt.survivors
         assert not owner.terminal.cleanup_error and window.active is None
-        reason = "success" if mode in ("old", "fresh") else "failure"
+        reason = "failure" if mode in ("reject", "hook", "lost", "early", "nonzero") else "success"
         assert owner.terminal.terminal_reason.value == reason and owner.terminal.payload.returncode == code
         assert result.usage == (11 if count == 6 else None)
         children.append(dict(case=mode, frames=count, exit=code, reason=reason, usage=result.usage,
@@ -286,9 +367,70 @@ async def directed(daemon: DaemonState, fd: int, digest: str, old: SubthreadHist
         assert snapshot(org) == before and entries()[0] == pids
         assert not host.active_count() and not any(Path("/tmp/daemon/host-cleanup").iterdir())
         org._assert_runners_idle()
-        if reason == "success":
-            assert result.candidate == Answer("oldest|" + rows[-1][2], None, None)
-    assert rotated
+        assert revoked == (mode == "late")
+        if reason == "failure" or revoked:
+            assert result.candidate is None and result.uncertain == (mode in ("early", "nonzero", "late"))
+        else:
+            assert isinstance(result.candidate, (Answer, Summary)) and not result.uncertain
+        return result.candidate
+
+    async def series(name: str, history: SubthreadHistory, rows: list) -> None:
+        opening = Admission(history.digest, name, name + "-opening", ("keeper",), QUESTION,
+                            "opening", "keeper", 2, ())
+        if name == "second":
+            # Refuse before turn/start on the real loaded hook exchange. Explicit new assembly.
+            await submit("reject", history, rows, replace(opening, attempt="reject"), [])
+        answer = await submit(name + "-opening", history, rows, opening, [])
+        first_fact = name + "|" + rows[0][2]
+        assert answer == Answer(first_fact, LEAD, "check latest")
+        first = Reply(name, uuid4().hex, "keeper", answer.answer)
+        prefix = [dict(id=first.id, speaker="keeper", text=first_fact)]
+        reply = replace(opening, attempt=name + "-reply", phase="follow_up", speaker=answer.target,
+                        remaining=opening.remaining - 1, replies=(first,), nominating_reply_id=first.id)
+        if name == "first":
+            fresh = SubthreadHistory(org, lambda: rights(history.scope.parent))
+            assert fresh.cutoff == 19 and read_all(fresh) == later and snapshot(org) == before
+            await series("fresh", fresh, later)
+            assert snapshot(org) == before
+        lead = await submit(name + "-reply", history, rows, reply, prefix)
+        last_fact = rows[0][2] + "|" + rows[-1][2]
+        assert lead == Answer(last_fact, None, None)
+        second = Reply(name, uuid4().hex, LEAD, lead.answer)
+        assert second.id != first.id
+        prefix.append(dict(id=second.id, speaker="worker", text=last_fact))
+        if name == "fresh":
+            return
+        summary = replace(reply, attempt=name + "-summary", phase="summary",
+                          replies=(first, second), nominating_reply_id=None)
+        result = await submit(name + "-summary", history, rows, summary, prefix)
+        assert result == Summary("resolved", first_fact + " / " + last_fact, (), (first.id, second.id))
+        assert snapshot(org) == before
+        if name == "second":
+            for case, change in (
+                ("nomination", dict(nominating_reply_id="missing")),
+                ("speaker", dict(speaker="other")),
+                ("role", dict(phase="summary", speaker="keeper", nominating_reply_id=None)),
+                ("rights", dict(invitees=("manager",), replies=(replace(first, speaker="manager"),))),
+                ("prefix", dict(replies=(replace(first, discussion="fresh"),))),
+                ("stale", dict(digest="stale")),
+                ("reuse", dict(attempt=reply.attempt)),
+            ):
+                negative = replace(replace(reply, attempt=case), **change)
+                await submit(case, history, rows, negative, prefix[:1], refuse=True)
+            for case in ("hook", "lost", "early", "nonzero", "bind", "missing", "late"):
+                await submit(case, history, rows, replace(reply, attempt=case), prefix[:1])
+
+    await series("first", old, expected)
+    await series("second", old, expected)
+    assert rotated and entries() == (pids, 0)
+    # A surplus failed start must count even if it produced no answer.
+    def check_starts(starts: list[int]) -> None:
+        assert starts == pids and len(starts) == len(children) + 2
+
+    observed, _ = entries()
+    check_starts(observed)
+    with pytest.raises(AssertionError):
+        check_starts([*observed, max(observed) + 1])
     store_for(org.root).mutate("replace", "TEST_ONLY", "private-canary", str(uuid4()))
 
 
@@ -343,7 +485,11 @@ async def ordinary(daemon: DaemonState, client: httpx.AsyncClient, fd: int, dige
     tokens: list[str] = []
     children: list[dict] = []
 
+    cap = db.get_thread(parent).turn_cap
+
     def drained(seq: int) -> None:
+        thread = db.get_thread(parent)
+        assert thread.turn_cap == cap and thread.turns_used == max(2, seq)
         assert settled(daemon, tokens, children) == len(turns) + len(children)
         assert entries()[0] == pids
         assert db.get_thread_session(parent, LEAD) == ((LEDGER / "session").read_text(), seq)
@@ -430,14 +576,22 @@ async def ordinary(daemon: DaemonState, client: httpx.AsyncClient, fd: int, dige
     try:
         await turn(1)
         expected = await through_eighteen(org, client, parent, 12)
-        assert len(expected) == 17 and expected[0] == (1, "founder", "oldest")
+        assert [row[0] for row in expected] == [n for n in range(1, 19) if n != 12]
+        assert expected[0] == (1, "founder", "oldest")
+        def messages() -> tuple:
+            return tuple(map(tuple, db.execute("SELECT * FROM thread_messages ORDER BY seq")))
+
         initial = snapshot(org)
+        original_messages = messages()
+        assert db.get_thread(parent).turns_used == 18 and db.get_thread(parent).turn_cap == cap
         old = SubthreadHistory(org, lambda: rights(parent))
         assert old.cutoff == 18 and read_all(old) == expected
         assert entries()[0] == pids and initial == snapshot(org)
         await post(client, f"/{parent}/send", body_markdown=LATE)
         await turn(19)
         before = snapshot(org), entries(), db.get_thread_session(parent, LEAD)
+        through_decline = messages()
+        assert through_decline[:-1] == original_messages
         frozen = read_all(Pager(old))
         assert frozen == expected
         fresh_count = verify_private_reads(org, parent, expected, old, before[2][0])
@@ -445,14 +599,21 @@ async def ordinary(daemon: DaemonState, client: httpx.AsyncClient, fd: int, dige
         drained(19)
         await directed(daemon, fd, digest, old, expected, pids, generations, children)
         drained(19)
+        assert snapshot(org) == before[0] and db.get_thread_session(parent, LEAD) == before[2]
         await post(client, f"/{parent}/send", body_markdown="parent-final-20")
         await turn(20)
+        after = snapshot(org)
+        # The ordinary send adds a message. Its silent decline advances the
+        # saved pair without joining anyone, dispatching or editing prior text.
+        assert messages()[:-1] == through_decline
+        assert after[2:4] == before[0][2:4] == initial[2:4] == ((), ())  # guests and dispatches
+        assert read_all(Pager(old)) == expected and snapshot(org) == after
     finally:
         try:
             await daemon._drain_thread_releases()
         finally:
             count = settled(daemon, tokens, children)
-            assert entries()[0] == pids and len(pids) == count
+            assert entries() == (pids, 0) and len(set(pids)) == len(pids) == count
     drained(20)
     return dict(turns=turns, generations=len(generations), entries=len(pids), versions=entries()[1],
                 frozen=len(frozen), fresh=fresh_count, settled=count, children=children)

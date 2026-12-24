@@ -1,8 +1,8 @@
 # Sub-threads · private history, input and stdio
 
-THR-447 S1 covers private reads, a duplex exchange and one private
-supervised directed turn. No daemon entry point calls these modules.
-The directed turn owns a fresh process and runtime session ID. It creates
+THR-447 S1 covers private reads and supervised duplex exchanges for a
+serial discussion. No daemon entry point calls these modules.
+Each directed turn owns a fresh process and runtime session ID. It creates
 no membership, task, parent session, thread invocation, durable discussion
 or right to inspect a parent.
 
@@ -114,6 +114,13 @@ under the same gate as revocation. The pinned read-only receiver and known
 empty configuration provide independent evidence. No installed executor,
 assigned repository or concurrent writer is supported.
 
+Validate each assigned invitee opening, nominated follow-up or lead summary
+against the reviewed history before preparing workspace caches. Recheck the
+assignment with the launch evidence. The permanent speaker selects the
+workspace and owns the runtime session and cleanup even when profiles match.
+The fixture passes the two parsed answers with distinct IDs to the summary.
+It interleaves a later review between turns without sharing reply prefixes.
+
 The original caller pins the org and joins the worker. It refreshes canonical
 instructions, materializes and checks both skill roots, checks the empty
 repository set and enters host and provider admission once. Empty producer
@@ -125,7 +132,9 @@ exit, terminal success, released admission and verified cleanup retirement
 before returning a private candidate. A submitted but rejected result retains
 usage uncertainty. Match the original grant, cleanup target and process
 checks to the terminal receipt. Join the same process even if cancellation
-at bind skipped the exchange. Unknown closure holds the window. Never infer restart
+at bind skipped the exchange. Missing pipes prevent exchange. A grant lost
+after successful process exit still invalidates the candidate. Preserve
+reported usage. Unknown closure holds the window. Never infer restart
 or prior-boot recovery from a current clean return.
 
 The trusted owner implements the following contract off the event loop.

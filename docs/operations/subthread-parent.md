@@ -1,4 +1,4 @@
-# Private directed turn during ordinary parent resume
+# Private discussion during ordinary parent resume
 
 This manual Linux test complements the [private reader controls](local-ci.md).
 It drives one ordinary lead through the registered Codex adapter, host
@@ -53,8 +53,10 @@ it and still checks unit and cgroup absence for up to 15 seconds (each
 systemctl call has a 3-second timeout). Unverified membership prohibits
 signalling. A missing inner receipt leaves that cleanup unproven.
 Catchable interruption of the outer driver defers exit until cleanup.
-On failure retain the private parenttest-* directory for owner inspection.
-Missing reaping or absence evidence blocks reuse. Never signal by name
+On failure before verified teardown retain any private parenttest-* directory
+for owner inspection. A final candidate assertion can fail after verified
+scratch removal. Require the reaping, launcher exit, unit and cgroup receipts
+in either case. Missing evidence blocks reuse even if scratch is absent. Never signal by name
 or remove unknown residue. Share only sanitized counts and outcomes.
 
 ## Read the result
@@ -72,18 +74,25 @@ in-process ASGI. A missing registration must refuse before execution.
    last. Frozen pages and renders retain 17 texts including the oldest,
    even after a pre-accept failure and on directed and summary turns.
    A fresh review includes #19. Private reads leave ordinary state intact.
-3. Before #20, use a supplied opening and nomination for the lead. Bad
-   nomination starts no process. Expect six child entries with distinct
-   scopes and fresh runtime identities. Rotate synthetic custody after spec
-   construction. Delay the loaded hook reply and compare independent frame
-   sizes and hashes over a private FIFO. Require exact old and fresh inputs
-   and a null-namespace page. The typed answers use the oldest and last
-   texts. Dropping the oldest row must change both witnesses.
-4. Hook warning and revoked evidence stop after four negotiation frames.
+3. Before #20, run the invitee opening, nominated lead reply and lead
+   summary twice against the old review. Before the second series, reject
+   one attempt at the loaded hook check and explicitly reassemble. Between
+   the first opening and reply run a fresh opening and reply including #19.
+   Each series has its own reply IDs and facts. Compare exact frame sizes,
+   order and hashes over a private FIFO. Require the oldest row through a
+   null namespace and test omission on the fresh review. Check the summary
+   against both parsed answers and their IDs. Corrupt the cutoff, session,
+   operation count and failed-start count separately.
+4. Invalid assignments, prefixes, nominations and reused identities start
+   no process. Rotate synthetic custody after spec construction. Check the
+   registered receiver, agent workspace, session, generation and applied
+   limits. Hook warnings and revoked evidence stop after negotiation.
    Early exit after submission leaves unknown usage. A full answer followed
-   by exit 8 retains 11 reported tokens and no usable result. Check closed
-   streams, exit, terminal reason, quiescence and release. Require the
-   ordinary state snapshot to survive each attempt.
+   by exit 8 or final revocation retains 11 reported tokens and no candidate.
+   Cancel a real launch before handle binding and separately withhold the
+   stdout pipe. Require closed available streams, joined worker, quiescent
+   original receipt, retirement and one release. Compare ordinary thread,
+   queue, pair, task, audit and usage state across every attempt.
 5. The same parent session receives #20 and declines. Check final coverage,
    queue drain, admissions, process entries, callbacks, terminal receipts
    and releases. Version checks are counted separately.
@@ -96,7 +105,9 @@ quiescent attempt per invocation. The drain and custody checks also run
 on failure before the database closes. A failed turn never counts as a
 successful callback.
 
-Expect nine entries and nine quiescent receipts, three thread and six other.
+Expect 19 entries and 19 quiescent receipts, three thread and 16 other,
+with zero version probes. Eight child candidates survive. The other eight
+starts include the rejected submission and seven failure controls.
 This does not exercise activation, durable recovery,
 model-side isolation, a 20-message projection, daemon lifespan or general
 integration. The number 20 is a parent sequence number.
