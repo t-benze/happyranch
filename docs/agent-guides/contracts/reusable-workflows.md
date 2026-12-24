@@ -4612,6 +4612,11 @@ null; the existing CLI drops the first three null keys, equivalent to omission,
 and retains manager_self_evaluation null for route refusal. Exact old-SID wait
 replay is read-only; changed bytes and old-SID final results refuse.
 
+Each worker invocation with a delivered Usage object is measured separately
+under its own runtime session ID. Two waits and a final return can therefore
+produce three task Usage rows for one visit. Wait replay, closure, rediscovery
+and settlement do not add measurements. A Usage row cannot authorize a resume.
+
 Only original successful containment, tracker clear, native journal close and
 reservation release produce workflow-sequential-job-wait-closed@1. The native
 row parks in_progress(blocked_on_job); visit/run remain running/executing.

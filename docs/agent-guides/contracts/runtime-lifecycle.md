@@ -1547,6 +1547,11 @@ Restart has no reconstruction authority for an unclosed native invocation. Curre
 engine-2 authenticated closed job waits may admit a new same-visit segment; a
 retained carrier alone remains evidence only.
 
+Sequential Usage is independent of these proofs. Once the final executor
+payload reaches the orchestrator, it observes supplied Usage after the normal
+session end or during unwind, before attachment cleanup and report lookup.
+An accounting failure grants no new launch, retry, closure or settlement.
+
 Fresh sequential accept, transition and terminal return share one atomic writer;
 notification is after COMMIT. Original-source stable transition/return keys are
 purpose-separated. CAS=c before accept, c for transition, c+1 for terminal return;

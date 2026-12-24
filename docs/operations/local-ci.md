@@ -856,9 +856,15 @@ WORKFLOW_SCHEMA_PYTHON=3.12 bash scripts/test-workflow-schema-load.sh --sequenti
 WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --sequential=all
 # One finite case, same venue:
 WORKFLOW_SCHEMA_PYTHON=3.12 bash scripts/test-workflow-schema-load.sh --sequential=returned_findings
+# Run each Usage case separately on both interpreters.
+for py in 3.12 3.14; do
+  for name in successor ordinary_return ordinary_usage; do
+    WORKFLOW_SCHEMA_PYTHON=$py bash scripts/test-workflow-schema-load.sh --sequential=$name
+  done
+done
 ```
 
-Use `--sequential=<name>` for any of the 41 selections below. The `all`
+Use `--sequential=<name>` for any of the 43 selections below. The `all`
 selection runs them in declaration order and emits one result per name.
 The old suite name and case IDs are retired without aliases.
 
@@ -899,7 +905,9 @@ stale-selection rejection at the reducer boundary, with zero persisted changes.
 | render | Exact queued/null rendering, nine invalid state/identity tuples, and the existing bound-rendering keeper. No stored binding is fabricated for pre-bind rendering. |
 | scratch | Generated counter carrier, first-task and second-visit IDs plus all four retained sequential ID forms pass real scratch preparation/manifest validation, canonical coverage and report discovery; malformed kind/digest/path components remain refused. No cleanup is performed. |
 | rediscovery | Coding v3 first-node real queue → prompt → scratch → launch COMMIT, plus an already-admitted queued/null DB restored into a fresh private runtime and rediscovered by `discover_pause_work` without Save/Allow. Both subprocess boundaries assert running/executing run, running visit/exact SID, in_progress native task/exact SID and rendered brief. Absolute `WORKFLOW_CODING_QUEUED_DB` exports/replays the actual pre-fix refused Coding DB, like the historical Draft export. |
-| successor | Historical Draft and fresh Coding successors through the real queue path after an actual ASGI completion callback and the first invocation's original terminal/outer settlement. Uses the existing real POSIX process-group backend and OS-selected process census around a harmless private sleep subprocess; only provider `_run_command` is stubbed. Persisted callback/result/closure identities and the second ordinary `TASK-NNN` visit launch COMMIT are asserted. This private Linux lifecycle fixture is not Mac platform acceptance. |
+| ordinary_return | Ordinary delegated worker completion, parent wake and completion with and without prior sequential work, including private restart and periodic rediscovery. Checks task Usage for the ordinary worker. |
+| ordinary_usage | Separate ordinary phases for thread dispatch, missing-callback recovery, Pause, consumer-only adoption and a false launch indication. |
+| successor | Historical Draft and fresh Coding successors through the real queue path after an actual ASGI completion callback and the first invocation's original terminal/outer settlement. Uses the existing real POSIX process-group backend and OS-selected process census around a harmless private sleep subprocess; only provider `_run_command` is stubbed. Checks both completed visits and the retained engine-1 author, plus per-invocation task Usage on waits, replay, holds, cancellation, teardown and storage faults. This private Linux lifecycle fixture is not Mac platform acceptance. |
 | stale_queue | Genuine initiator cancellation persists finished/cancelled before consuming the stale item for the formerly queued visit. Queue admission/publication and real stale-item consumption refuse it, with no subprocess, SID binding or persisted work/visit/task changes. This tests terminal cancellation rather than only cancelling progress. |
 | launch_refusals | Historical Draft and fresh Coding through the real queue with five delivery/discovery cycles, zero preparation calls/journal entries, exactly three instruction refusals, Held and only the recorded initiator inbox/wake. The `launch`, `rediscovery` and `successor` cases check successful launch and outer settlement. |
 | never_launched | Human-only never-launched cancellation for historical Draft and fresh Coding with exact durable refusal codes, rollback, replay/readback and 256 retained unknown entries; unchanged automatic tail and stale-launch refusal. |

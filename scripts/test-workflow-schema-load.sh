@@ -126,7 +126,7 @@ SEQUENTIAL_CASES = (
     'setup_procedure', 'launch', 'render', 'scratch', 'rediscovery',
     'successor', 'stale_queue', 'launch_refusals', 'never_launched', 'close_scope',
     'parser_budget', 'final_policy', 'allocation', 'allocation_race', 'retained_ids',
-    'numbering', 'ordinary_return',
+    'numbering', 'ordinary_return', 'ordinary_usage',
 )
 pin_history_case = None
 if len(sys.argv) == 2 and sys.argv[1].startswith('--pin-history='):
@@ -2616,8 +2616,14 @@ if sys.argv[1:] in ([], ['--assignments']):
             assert registration is saved['registration'] and registration.observed
             assert saved['process'].returncode is not None
             return True
+        # The controlled job has a synthetic process. Only its runner
+        # gets the signal stub. The private task host owns a real group.
+        class JobOS:
+            killpg = staticmethod(signal_group)
+            def __getattr__(self, name):
+                return getattr(os, name)
         with patch.object(route, '_spawn_job', native), patch.object(route, 'confirm_job_processes_empty', empty), \
-                patch('os.killpg', signal_group):
+                patch.object(jobs_runner, 'os', JobOS()):
             if auto_start:
                 f.call(start())
                 assert entered.wait(2), 'real registered job did not reach synthetic native host'
@@ -8089,7 +8095,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 assert s6queue(f).count('s5-parent') == 1
         print('PASS S6a', case, 'real native/result/dependency boundaries; provider FORBIDDEN', flush=True)
 
-    def s7legacy(f, *, terminal=False):
+    def s7legacy(f, *, terminal=False, launch=False):
         from runtime.workflows.sequential_definition import compile_definition
         from runtime.workflows.sequential_contracts import Limits
         limits = dict(content_returns=0, max_content_epochs=1, max_visits=1, max_events=4)
@@ -8120,24 +8126,58 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
         f.conn.execute('INSERT INTO workflow_seq_settings_operations VALUES (?,?,?,?,?,?,?,?,?)',
             ('s7-operation', 'scratch', 'founder', 's7-save', request, hashlib.sha256(request).hexdigest(), 's7-settings', receipt, hashlib.sha256(receipt).hexdigest()))
         f.conn.commit()
-        source = TaskRecord(id='s7-source', assigned_agent='s3_manager', team='engineering', task_type='task',
-            status='in_progress', current_session_id='s7-session', brief='Retained source')
-        f.db.insert_task(source)
-        result = f.conn.execute('INSERT INTO task_results(task_id,agent,session_id,status,created_at) VALUES (?,?,?,?,?)',
-            (source.id, source.assigned_agent, source.current_session_id, 'completed', source.created_at.isoformat())).lastrowid
-        f.conn.commit()
         start = s4bytes(dict(format='workflow-sequential-start@1', operation_key='s7-start', definition=pin.model_dump(mode='json'),
             settings=dict(generation=1, snapshot_digest=digest), request='Retained request', inputs=[], bindings=bindings, lower_limits=limits))
+        source_id, carrier, author = ('TASK-401', 'TASK-402', 'TASK-403') if launch else (
+            's7-source', 's7-carrier', 's7-task')
+        source = TaskRecord(id=source_id, assigned_agent='s3_manager', team='engineering', task_type='task',
+            status='in_progress', current_session_id='retained-source-session' if launch else 's7-session', brief='Retained source')
+        f.db.insert_task(source)
+        decision = s4bytes(dict(action='workflow_start', workflow=json.loads(start))).decode() if launch else None
+        result = f.conn.execute('INSERT INTO task_results(task_id,agent,session_id,status,created_at,decision_json,output_summary) '
+            'VALUES (?,?,?,?,?,?,?)', (source.id, source.assigned_agent, source.current_session_id, 'completed',
+            source.created_at.isoformat(), decision, 'Private retained start' if launch else None)).lastrowid
+        f.conn.commit()
         capture = f.org.workflow_authority.capture_admission()
         setting = dict(f.conn.execute("SELECT * FROM workflow_seq_settings WHERE id='s7-settings'").fetchone())
         with f.org.workflow_authority.admission_writer(capture) as writer:
             ids = admit_uncommitted(writer, f.db, org_slug='scratch', compiled=compiled, settings_row=setting, start=start,
                 source=RetryClaim.from_task(source, result_row_id=result), original_limits=Limits(**limits),
-                carrier_task=TaskRecord(id='s7-carrier', parent_task_id=source.id, assigned_agent=source.assigned_agent,
+                carrier_task=TaskRecord(id=carrier, parent_task_id=source.id, assigned_agent=source.assigned_agent,
                     team='engineering', task_type='subtask', brief='Retained carrier'),
-                visit_task=TaskRecord(id='s7-task', parent_task_id='s7-carrier', assigned_agent='s3_author',
+                visit_task=TaskRecord(id=author, parent_task_id=carrier, assigned_agent='s3_author',
                     team='engineering', task_type='subtask', brief='Retained visit'),
                 authority=f.org.workflow_authority, capture=capture)
+            if launch:
+                # Retained source input normally stamped by the caller of
+                # admit_uncommitted. Public Start@1 is no longer available.
+                assert writer.execute("UPDATE tasks SET block_kind='delegated',note=? WHERE id=? AND block_kind IS NULL",
+                    ('sequential-owned:' + ids.run_id, source.id)).rowcount == 1
+        if launch:
+            f.source = f.db.get_task(source.id)
+            run = s4row(f, 'workflow_seq_runs', ids.run_id)
+            assert type(result) is int and run['source_result_id'] == result
+            assert run['source_session_id'] == source.current_session_id and run['start_bytes'] == start
+            assert run['start_digest'] == hashlib.sha256(start).hexdigest()
+            assert ids.run_id == 'seq-run-' + hashlib.sha256(s4bytes(['scratch','s3_manager','s7-start'])).hexdigest()
+            assert f.source.note == 'sequential-owned:' + ids.run_id and f.source.block_kind == 'delegated'
+            assert f.conn.execute('SELECT decision_json FROM task_results WHERE id=?', (result,)).fetchone()[0] == decision
+            assert run['active_visit_id'] == ids.visit_id and not f.dispatcher.queue_admission_allowed(author)
+            with f.db._task_pause_store.writer(source.id) as (root, _):
+                f.db._task_pause_store.ensure_uncommitted(root['id'])
+            def publish(task_id, queue):
+                with closing(sqlite3.connect(OrgPaths(f.root).db_path.as_uri() + '?mode=ro', uri=True)) as reader:
+                    row, = reader.execute("SELECT evidence_bytes FROM workflow_seq_evidence WHERE visit_id IS NULL AND kind='outer'")
+                    proof = json.loads(row[0])
+                    assert proof['positive'] and proof['tracker_clear'] and proof['callback']['result_id'] == result
+                    assert proof['session_id'] == source.current_session_id and proof['task_id'] == source.id
+                assert task_id == author
+                return notify(task_id, queue)
+            notify = f.dispatcher.notify_queued
+            with patch.object(f.dispatcher, 'notify_queued', side_effect=publish) as publication:
+                s5release(f)
+                publication.assert_called_once_with(author, f.queue)
+            assert s6queue(f) == [author]
         if terminal:
             from runtime.workflows.sequential_engine import cancel_fence_uncommitted
             run = s4row(f, 'workflow_seq_runs', ids.run_id)
@@ -16255,15 +16295,455 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
             assert dr_select(f,run_id)['terminal_outcome']=='cancelled'
             await dr_done(f)
 
-    async def dr_first_launch(identity, *, successor=False, snapshot=None):
+    # A task Usage row measures one provider return, including a blocked wait.
+    # Check the call as well as the database: INSERT OR IGNORE hides duplicates.
+    usage_fields = ('input_tokens', 'cache_read_tokens', 'cache_creation_tokens', 'output_tokens', 'reasoning_tokens')
+    usage_samples = {'F': ((31,17,5,11,3), 'measured-m', 42), 'H': ((7,None,None,2,None), None, 9),
+                     'Z': ((0,0,0,0,0), 'codex', 0), 'R': ((None,)*5, None, 0)}
+    usage_marker = 'private-synthetic-usage-marker'
+
+    def usage_raw(sample, marker):
+        if sample == 'F':
+            return json.dumps({'key-' + marker: 'leaf-' + marker, 'number': 7})
+        if sample == 'R':
+            return 'plain-' + marker
+
+    def usage_register(f):
+        from runtime.org_secrets.store import store_for
+        store_for(f.root).mutate('create','PRIVATE_SAMPLE',usage_marker,'00000000-0000-4000-8000-000000000001')
+
+    def usage_reader(f):
+        return closing(sqlite3.connect(OrgPaths(f.root).db_path.as_uri() + '?mode=ro', uri=True))
+
+    def usage_watch(f, *, reopened=False):
+        import inspect
+        from datetime import datetime, timezone
+        if not reopened:
+            f.measurements, f.attempts = [], []
+            f.sequence, f.warnings, f.processes = [], [], []
+            f.earliest = datetime.now(timezone.utc)
+        insert = f.db.insert_session_token_usage
+        def attempt(*args, **kwargs):
+            owned = f.db._lock._is_owned()
+            with f.db._lock:
+                try:
+                    bound = inspect.signature(insert).bind(*args, **kwargs)
+                except TypeError:
+                    f.attempts.append(('unexpected arguments', len(args), tuple(sorted(kwargs))))
+                    raise
+                bound.apply_defaults()
+                data = bound.arguments
+                f.attempts.append((tuple(data[k] for k in ('task_id','agent','session_id','executor',
+                    'scope_type','scope_id','thread_id','invocation_purpose')), data['token_usage'].model_dump()))
+                f.sequence.append('write')
+                if getattr(f, 'storage', None) is not None:
+                    assert owned
+                failure = getattr(f, 'storage', None)
+                if failure == 'deny':
+                    raise sqlite3.OperationalError(usage_marker)
+                if failure == 'abort':
+                    f.conn.execute("CREATE TEMP TRIGGER usage_abort BEFORE INSERT ON session_token_usage "
+                        "BEGIN SELECT RAISE(ABORT,'synthetic refusal'); END").close()
+                    try:
+                        return insert(*args, **kwargs)
+                    finally:
+                        f.open_on_error = f.db.in_transaction
+                        try:
+                            f.conn.execute('DROP TRIGGER usage_abort').close()
+                        except BaseException:
+                            f.conn.close()
+                            raise
+                insert(*args, **kwargs)
+                if failure == 'committed':
+                    raise RuntimeError(usage_marker)
+        return patch.object(f.db, 'insert_session_token_usage', attempt)
+
+    def usage_supply(f, task, agent, sid, sample, executor='codex', purpose='worker_execution', thread=None):
+        from runtime.models import TokenUsage
+        with usage_reader(f) as reader:
+            start = json.loads(reader.execute("SELECT payload FROM audit_log WHERE task_id=? AND agent=? "
+                "AND action='session_start' ORDER BY id DESC LIMIT 1", (task, agent)).fetchone()[0])
+            assert start['session_id'] == sid and start['executor'] == executor and start['invocation_purpose'] == purpose
+            assert start['workspace'] == str(f.root / 'workspaces' / agent)
+            assert start['model'] == (None if executor == 'claude' else 'gpt-5-target'), start['model']
+            assert reader.execute('SELECT assigned_agent,current_session_id,dispatched_from_thread_id FROM tasks WHERE id=?',
+                (task,)).fetchone() == (agent,sid,thread)
+        f.measurements.append(((task,agent,sid,executor,'task',task,thread,None),sample))
+        if sample is None:
+            return None
+        counts, model, _ = usage_samples[sample]
+        return TokenUsage(**dict(zip(usage_fields, counts)), model=model, usage_raw_json=usage_raw(sample, usage_marker))
+
+    def check_usage(f, label, *, missing_end=False, lost=False, undelivered=False):
+        from datetime import datetime, timezone, timedelta
+        expected, durable = [], []
+        with usage_reader(f) as reader:
+            rows = reader.execute('SELECT task_id,agent,session_id,executor,scope_type,scope_id,thread_id,invocation_purpose,'
+                'model,' + ','.join(usage_fields) + ',usage_raw_json,created_at FROM session_token_usage ORDER BY rowid').fetchall()
+            seen = {}
+            for key, sample in f.measurements:
+                task, agent, sid = key[:3]
+                index = seen.get(task, 0)
+                seen[task] = index + 1
+                events = [(kind,json.loads(payload)) for kind,payload in reader.execute(
+                    "SELECT action,payload FROM audit_log WHERE task_id=? AND agent=? AND action IN "
+                    "('session_start','session_end') ORDER BY id", (task,agent))]
+                assert events[index*2][0] == 'session_start' and events[index*2][1]['session_id'] == sid
+                if missing_end:
+                    assert len(events) == index*2 + 1
+                else:
+                    kind, end = events[index*2+1]
+                    assert kind == 'session_end' and 'session_id' not in end and usage_marker not in json.dumps(end)
+                if undelivered:
+                    assert missing_end and 'delivery' not in f.sequence
+                    continue
+                if sample is None:
+                    if not missing_end:
+                        assert end['token_count'] is None and 'token_usage' not in end
+                    continue
+                counts, model, total = usage_samples[sample]
+                raw = usage_raw(sample, '[REDACTED_ORG_SECRET]')
+                values = dict(zip(usage_fields, counts), model=model)
+                expected.append((key,dict(values,usage_raw_json=usage_raw(sample, usage_marker))))
+                if not lost:
+                    durable.append((*key,model,*counts,raw))
+                if not missing_end:
+                    assert end['token_usage'] == dict(values,usage_raw_json=raw)
+                    assert end['token_count'] == total
+            for task, n in seen.items():
+                assert reader.execute("SELECT count(*) FROM audit_log WHERE task_id=? AND action IN "
+                    "('session_start','session_end')", (task,)).fetchone()[0] == 2*n - int(missing_end)
+            for row in rows:
+                stamp = datetime.fromisoformat(row[-1])
+                assert stamp.utcoffset() == timedelta(0) and f.earliest <= stamp <= datetime.now(timezone.utc)
+            if (expected != f.attempts or durable != [r[:-1] for r in rows]
+                    or (expected and f.sequence.count('write') != len(expected))):
+                counts = (label, len(expected), len(f.attempts), len(durable), len(rows))
+                print('Usage mismatch (expected/actual calls, expected/actual rows)',counts,flush=True)
+                usage_failures.append(counts)
+            else:
+                print('Usage verified', label, len(expected), 'attempts', len(rows), 'rows', flush=True)
+
+    def check_closed(f, visit_id, sid, result, content):
+        visit = s4row(f, 'workflow_seq_visits', visit_id)
+        task, agent = visit['task_id'], visit['principal']
+        assert visit['state'] == 'completed' and not visit['selected'] and visit['result_id'] == result
+        assert visit['session_id'] == sid and f.db.get_task(task).status.value == 'completed'
+        assert f.org.sessions.get_active(task,agent) is None
+        assert f.db.get_latest_task_result(task,agent,sid)['id'] == result
+        proof = {k:json.loads(v) for k,v in f.conn.execute(
+            'SELECT kind,evidence_bytes FROM workflow_seq_evidence WHERE visit_id=?', (visit_id,))}
+        terminal, outer = proof['terminal'], proof['outer']
+        assert terminal['classification'] == 'success' and terminal['receipt']['quiescent']
+        assert terminal['invocation_id'] == outer['invocation_id']
+        assert all(outer[k] for k in ('positive','tracker_clear','close_removed','release_removed'))
+        for fact in (terminal,outer):
+            assert (fact['task_id'],fact['principal'],fact['session_id'],fact['callback']['result_id']) == (task,agent,sid,result)
+        row, = f.conn.execute('SELECT task_id,session_id,result_id,content_bytes,content_digest FROM workflow_seq_outputs WHERE visit_id=?', (visit_id,))
+        assert tuple(row) == (task,sid,result,content,hashlib.sha256(content).hexdigest())
+        ref, = json.loads(visit['result_bytes'])['outputs']
+        assert ref['digest'] == row[-1] and ref['producer_visit'] == visit_id and ref['result_id'] == result
+        return ref
+
+    def check_no_launch(f, task_id):
+        with usage_reader(f) as reader:
+            assert not f.attempts and not reader.execute('SELECT 1 FROM session_token_usage').fetchone()
+            assert not reader.execute("SELECT 1 FROM audit_log WHERE task_id=? AND action IN ('session_start','session_end')",
+                                      (task_id,)).fetchone()
+
+    def borrowed_usage(f):
+        from runtime.models import TokenUsage
+        from runtime.orchestrator.orchestrator import logger
+        # No lifecycle writer may run until the sentinel's owner rolls back.
+        f.conn.execute('CREATE TABLE usage_probe(n)').close()
+        try:
+            with f.db._lock, usage_watch(f), patch.object(logger, 'warning') as warning, usage_reader(f) as reader:
+                f.conn.execute('INSERT INTO usage_probe VALUES (1)').close()
+                try:
+                    f.org.orchestrator._record_sequential_usage('TASK-999','s3_author','synthetic-borrow',
+                        'codex', None, TokenUsage(input_tokens=1))
+                    assert not f.attempts and f.db.in_transaction
+                    assert f.conn.execute('SELECT n FROM usage_probe').fetchone()[0] == 1
+                    assert not reader.execute('SELECT n FROM usage_probe').fetchone()
+                    warning.assert_called_once_with('Sequential session usage write unavailable')
+                finally:
+                    f.db.rollback()
+                assert not f.conn.execute('SELECT n FROM usage_probe').fetchone()
+        finally:
+            f.conn.execute('DROP TABLE usage_probe').close()
+
+    @contextmanager
+    def usage_boundary(f, fault):
+        import runtime.orchestrator.orchestrator as owner
+        from runtime.orchestrator import task_pause
+        from runtime.workflows import sequential_launch_failures
+        f.error = RuntimeError('synthetic observer fault')
+        f.raised, f.releases = [], []
+        with ExitStack() as stack:
+            from runtime.orchestrator import throttle
+            from runtime.skills import usage as skill_usage
+            dispatch = throttle._recovery_dispatch
+            class DispatchProbe:
+                def __getattr__(self, name):
+                    return getattr(dispatch, name)
+                def reset(self, token):
+                    assert dispatch.get() is None
+                    dispatch.reset(token)
+                    f.sequence.append('dispatch')
+                    if fault == 'dispatch':
+                        raise f.error
+            stack.enter_context(patch.object(throttle, '_recovery_dispatch', DispatchProbe()))
+            terminal = task_pause.TaskInvocation.host_terminal
+            in_terminal = set()
+            f.phases = []
+            def host_terminal(invocation, outcome):
+                in_terminal.add(invocation.session_id)
+                try:
+                    return terminal(invocation, outcome)
+                finally:
+                    in_terminal.remove(invocation.session_id)
+            stack.enter_context(patch.object(task_pause.TaskInvocation, 'host_terminal', host_terminal))
+
+            def trace(target, name, stage):
+                original = getattr(target, name)
+                def observe(*args, **kwargs):
+                    if stage == 'skills':
+                        assert args[1].task_executor == kwargs['executor']
+                        if kwargs['executor'] == 'codex' and args[1].provider_launched:
+                            assert args[1]._codex_origin.session_id == args[1].session_id
+                    if stage == 'release':
+                        f.releases.append((args[0], kwargs['failed']))
+                    if stage == 'report':
+                        assert not f.db.in_transaction
+                    if stage == 'warning':
+                        f.warnings.append((args,kwargs,f.db._lock._is_owned()))
+                    if stage == fault and stage in ('end','report','teardown'):
+                        f.sequence.append(stage)
+                        raise f.error
+                    result = original(*args, **kwargs)
+                    if stage == 'delivery':
+                        active = f.org.sessions.get_active(kwargs['task_id'], kwargs['agent_name'])
+                        live = sum(proc.poll() is None for proc in f.processes)
+                        print('Delivery tracker/live', bool(active), live, 'processes', len(f.processes), flush=True)
+                        assert not active and not live
+                    if stage == 'phase':
+                        if args[1] != 'result_processing':
+                            return result
+                        sid = args[0].session_id
+                        site = 'terminal_phase' if sid in in_terminal else 'return_phase'
+                        f.phases.append((site, sid))
+                        f.sequence.append(site)
+                        return result
+                    f.sequence.append(stage)
+                    if stage == fault and stage in ('reset','discard'):
+                        raise f.error
+                    return result
+                stack.enter_context(patch.object(target, name, observe))
+            if fault == 'supervision':
+                # Fail after the genuine terminal callback but before the
+                # supervisor hands its payload to the orchestration frame.
+                supervisor = f.org.orchestrator._host_supervisor
+                run = supervisor.run
+                def interrupt(*args, **kwargs):
+                    outcome = run(*args, **kwargs)
+                    assert outcome.payload.payload.token_usage is not None
+                    raise f.error
+                stack.enter_context(patch.object(supervisor, 'run', interrupt))
+            if fault == 'attachments':
+                lstat = Path.lstat
+                def fail_inspection(path, *args, **kwargs):
+                    if path.parent.name == 'attachments' and f.measurements and path.name == f.measurements[0][0][2]:
+                        f.inspection_failed = True
+                        raise OSError('private attachment fault')
+                    return lstat(path, *args, **kwargs)
+                stack.enter_context(patch.object(Path, 'lstat', fail_inspection))
+            trace(f.org.orchestrator, '_launch_agent_with_scratch', 'delivery')
+            trace(task_pause.TaskInvocation, 'phase', 'phase')
+            trace(skill_usage, 'observe_skill_use', 'skills')
+            trace(owner, 'reset_task_scratch', 'reset')
+            trace(owner.ScratchRootCreation, 'discard_if_unstarted', 'discard')
+            trace(owner, 'report_task_scratch', 'teardown')
+            trace(f.org.orchestrator._audit, 'log_session_end', 'end')
+            trace(owner, '_cleanup_session_attachments', 'attachments')
+            trace(f.org.orchestrator, '_read_completion_from_db', 'report')
+            trace(sequential_launch_failures, 'observe_failure', 'latch')
+            trace(task_pause, 'release_live', 'release')
+            trace(owner.logger, 'warning', 'warning')
+            yield
+
+    async def usage_reopen(f, state, stack):
+        from runtime.workflows.recovery import recover_owned_task
+        from runtime.workflows.sequential_settlement import settle_closed_visits
+        f.queue.assert_native_idle()
+        assert not f.dispatcher._queue_live and not f.org.sessions.iter_active()
+        def inventory():
+            return [sorted(map(tuple, f.conn.execute('SELECT * FROM ' + table)), key=repr) for table in (
+                'task_results','workflow_seq_evidence','workflow_seq_events','workflow_seq_outputs',
+                'workflow_seq_inbox','workflow_seq_visits','session_token_usage')]
+        before = inventory()
+        supervisor = f.org.orchestrator._host_supervisor
+        f.org.close()
+        f.org = OrgState.load(slug='scratch', root=f.root, settings=Settings())
+        stack.callback(f.org.close)
+        coordinator = ProfileCoordinator(daemon_home=f.root.parents[2], orgs={'scratch':f.org})
+        f.org._profile_coordinator = f.org.workflow_authority._profile_coordinator = coordinator
+        coordinator.reconcile_startup()
+        f.db, f.conn = f.org.db, f.org.db._conn
+        stack.enter_context(usage_watch(f, reopened=True))
+        f.dispatcher = f.org.workflow_sequential_dispatch
+        state.orgs['scratch'] = f.app.state.daemon.orgs['scratch'] = f.org
+        f.app.state.daemon.profile_coordinator = coordinator
+        f.queue = state.queue = f.org.orchestrator._queue = TaskQueue()
+        f.org.orchestrator._main_loop = asyncio.get_running_loop()
+        f.org.orchestrator.attach_sessions(f.org.sessions)
+        f.org.orchestrator.attach_host_supervisor(supervisor)
+        for _ in range(2):
+            assert recover_owned_task(f.db, f.queue, 'scratch', f.task_id)
+            await settle_closed_visits(f.org, f.queue)
+        assert inventory() == before
+
+    async def check_disposition(f, visit, scenario, fault, callbacks, label):
+        from runtime.workflows.sequential_settlement import settle_closed_visits
+        from runtime.workflows.recovery import recover_owned_task
+        task, agent = visit['task_id'], visit['principal']
+        for _ in range(2):
+            assert recover_owned_task(f.db, f.queue, 'scratch', task)
+            await settle_closed_visits(f.org, f.queue)
+        run = s4row(f, 'workflow_seq_runs', visit['run_id'])
+        current = s4row(f, 'workflow_seq_visits', visit['id'])
+        native = f.db.get_task(task)
+        sid = native.current_session_id
+        assert not f.db.in_transaction and f.org.sessions.get_active(task,agent) is None
+        proof = {k:json.loads(v) for k,v in f.conn.execute(
+            'SELECT kind,evidence_bytes FROM workflow_seq_evidence WHERE visit_id=?', (visit['id'],))}
+        results = [tuple(row) for row in f.conn.execute(
+            'SELECT id,status FROM task_results WHERE task_id=? AND session_id=?', (task,sid))]
+        status = scenario if scenario in ('blocked','failed') else 'completed'
+        if scenario in ('wait_failure','rotated_failure'):
+            assert len(results)==1 and results[0][1]=='blocked' and not callbacks
+        else:
+            assert results == [(r,status) for r in callbacks]
+        assert not f.conn.execute('SELECT 1 FROM workflow_seq_outputs').fetchone()
+        assert task not in s6queue(f)
+        if scenario.startswith('cancel'):
+            assert native.status.value == 'cancelled' and current['session_id'] == sid
+            assert (run['state'], run['terminal_outcome'], run['active_visit_id']) == ('finished','cancelled',None)
+            assert len(results) == int(scenario in ('cancel_after', 'cancel_rotated'))
+            assert proof['outer']['positive'] and proof['outer']['session_id'] == sid
+            assert proof['terminal']['invocation_id'] == proof['outer']['invocation_id']
+            assert proof['terminal']['receipt']['quiescent']
+        elif fault == 'attachments':
+            assert f.inspection_failed and not f.raised
+            invocation, failed = f.releases[0]
+            assert not failed and invocation.move_reservation.cleanup_failed
+            assert run['state'] == 'running' and run['active_visit_id'] == visit['id']
+            assert current['selected'] and proof['terminal']['callback']['result_id'] == callbacks[0]
+            assert 'outer' not in proof and not f.conn.execute('SELECT 1 FROM workflow_seq_inbox').fetchone()
+            with f.db.coherent_read_view():
+                store = f.db._task_pause_store
+                entries = store.row_uncommitted(store.root_uncommitted(task)['id'])['journal']['entries']
+                assert any(e['id'] == invocation.identity and e['context'].get('execution_unknown') for e in entries)
+        elif fault:
+            assert f.raised == [f.error] and len(f.releases) == 1
+            invocation, failed = f.releases[0]
+            assert failed and invocation.sequential_failure and invocation.move_reservation.cleanup_failed
+            assert invocation.sequential_failure_retained and f.sequence.count('latch') == 1
+            assert invocation.session_id == sid == proof['terminal']['session_id']
+            assert invocation.identity == proof['terminal']['invocation_id']
+            assert run['state'] == 'running' and run['active_visit_id'] == visit['id'] and current['selected']
+            assert 'outer' not in proof and not f.conn.execute('SELECT 1 FROM workflow_seq_inbox').fetchone()
+            assert proof['terminal']['callback']['result_id'] == callbacks[0]
+            work, = f.queue._native_work
+            assert work.failures == [f.error] and work.attachment is f.org
+            assert work.item[1] == task and work in f.org._native_task_users
+            assert all(future.done() and not future.cancelled()
+                       for future in (work.task, work.preparation, work.run, work.retirement))
+            assert all(proc.poll() is not None for proc in f.processes)
+            try:
+                f.queue.assert_native_idle()
+            except RuntimeError as exc:
+                assert str(exc) == 'native_task_drain_incomplete'
+            else:
+                raise AssertionError('raised task lost its close barrier')
+            with f.db.coherent_read_view():
+                store = f.db._task_pause_store
+                entries = store.row_uncommitted(store.root_uncommitted(task)['id'])['journal']['entries']
+                assert any(e['id']==invocation.identity and e['phase']=='unknown'
+                           and e['context']['execution_unknown'] for e in entries)
+        else:
+            terminal, outer = proof['terminal'],proof['outer']
+            unsuccessful = scenario in ('failure','after_result','rc1','wait_failure','rotated_failure')
+            classification = 'success' if scenario == 'block' else status if status != 'completed' else 'unknown'
+            assert terminal['classification'] == classification
+            assert terminal['receipt']['terminal_reason'] == ('failure' if unsuccessful else 'success')
+            assert terminal['receipt']['quiescent'] and outer['positive'] and outer['tracker_clear']
+            assert outer['close_removed'] and outer['release_removed'] and terminal['invocation_id'] == outer['invocation_id']
+            assert terminal['session_id'] == outer['session_id'] == sid and terminal['callback'] == outer['callback']
+            if callbacks:
+                assert terminal['callback']['result_id'] == callbacks[0] and terminal['callback']['status'] == status
+            else:
+                assert terminal['callback'] is None
+            assert native.status.value == ('completed' if scenario=='block' else 'failed')
+            assert (run['state'],current['state'],current['selected']) == ('held','held',0)
+            notice, = f.conn.execute('SELECT notification_bytes FROM workflow_seq_inbox')
+            wake = json.loads(notice[0])
+            assert wake['event_id'] == run['held_event_id'] and wake['kind'] == 'held'
+            event = s4row(f,'workflow_seq_events',run['held_event_id'])
+            if scenario=='block':
+                assert event['kind'] == 'transition' and event['source_result_id'] == callbacks[0]
+            else:
+                cause = {'failed':'task_failed_after_clean_exit','blocked':'task_blocked_after_clean_exit',
+                    'missing':'missing_callback','after_result':'task_failed_after_result'}.get(scenario,'task_failed_without_result')
+                assert event['kind']=='held' and wake['cause']==cause, (label,wake['cause'])
+            assert ('latch' in f.sequence) == unsuccessful
+        print('Disposition',label,native.status.value,run['state'],[x for x in f.sequence if x not in ('write','warning')],flush=True)
+        if fault and fault != 'attachments':
+            f.retained_disposition = True
+
+    async def dr_first_launch(identity, *, successor=False, snapshot=None, waits=False, restart=False, scenario='', fault='', storage=''):
         from runtime.daemon.dispatcher import Dispatcher
         from runtime.daemon.state import DaemonState
         from runtime.orchestrator.executors import ExecutorResult
         from runtime.orchestrator.task_pause import discover_pause_work
+        retained = identity == 'release/synthetic/history'
+        queued, executing = (('active', None), ('active', None)) if retained else (
+            ('running', 'queued'), ('running', 'executing'))
         replay = bool(snapshot and Path(snapshot).exists())
-        context = installed_run(launch=True) if identity == DR_IDENTITY else seq_fixture(launch=True, configured=not replay)
-        async with context as f:
-            if replay:
+        context = installed_run(launch=True) if identity == DR_IDENTITY else seq_fixture(launch=True, configured=not replay and not retained)
+        @asynccontextmanager
+        async def observed_context():
+            from runtime.daemon.org_state import _OrgBusyError
+            owner = None
+            try:
+                async with context as owner:
+                    yield owner
+            except _OrgBusyError as exc:
+                # An original run error retains the queue attachment at close.
+                # A close error must never hide a fixture assertion.
+                if (exc.__context__ is not None or str(exc) != 'native_tasks_in_flight'
+                        or not getattr(owner, 'retained_disposition', False)):
+                    raise
+                print('Retained native close barrier', fault, flush=True)
+            else:
+                assert not getattr(owner, 'retained_disposition', False)
+        async with observed_context() as f:
+            executor = 'claude' if scenario=='claude' else 'codex'
+            if successor:
+                usage_register(f)
+            if executor == 'claude':
+                from dataclasses import replace
+                from runtime.orchestrator.executor_binary_registry import set_binary, validate_binary
+                with f.org.workflow_authority.supported_change(publisher='private-usage'):
+                    selected = replace(f.agents['s3_author'], executor='claude', model=None, reasoning_effort=None)
+                    (f.root / 'org/agents/s3_author.md').write_text(render_agent_text(selected))
+                binary = Path(os.environ['HAPPYRANCH_DAEMON_HOME']) / 'private-claude'
+                binary.write_text('#!/bin/sh\nexec /bin/sleep 30\n')
+                binary.chmod(0o700)
+                set_binary('claude', validate_binary(str(binary)))
+            if retained:
+                f.ids = s7legacy(f, launch=True)
+                runs = [s4row(f, 'workflow_seq_runs', f.ids.run_id)]
+            elif replay:
                 # A previous pre-fix invocation exports its actual refused DB.
                 # Restore only into this fresh private runtime, never a live DB.
                 with closing(sqlite3.connect('file:' + str(Path(snapshot).resolve()) + '?mode=ro', uri=True)) as saved:
@@ -16286,7 +16766,8 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 with store.writer(f.source.id) as (root, _):
                     store.ensure_uncommitted(root['id'])
             assert json.loads(runs[0]['start_bytes'])['definition']['identity'] == identity
-            f.compiled = f.catalog[identity]
+            if not retained:
+                f.compiled = f.catalog[identity]
             if successor:
                 from runtime.orchestrator.host_supervisor import HostSessionSupervisor, canary_policy
                 from runtime.platform.macos_process_group import MacOSProcessGroupBackend
@@ -16300,56 +16781,168 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
             visit = s4row(f, 'workflow_seq_visits', f.ids.visit_id)
             task = f.db.get_task(task_id)
             assert (runs[0]['state'], runs[0]['progress'], visit['state'], visit['session_id'], task.status.value,
-                    task.current_session_id) == ('running', 'queued', 'queued', None, 'pending', None)
+                    task.current_session_id) == (*queued, 'queued', None, 'pending', None)
             settings = tuple(tuple(r) for r in f.conn.execute('SELECT * FROM workflow_seq_settings ORDER BY id'))
             workspace = f.root / 'workspaces' / task.assigned_agent
             workspace.mkdir(parents=True, exist_ok=True)
             (workspace / 'AGENTS.md').write_text('Private synthetic launch instructions.\n')
             (workspace / 'CLAUDE.md').symlink_to('AGENTS.md')
-            marker = f.org.orchestrator._readiness_marker(workspace, 'codex')
-            marker.parent.mkdir(parents=True, exist_ok=True)
-            marker.write_text('Private synthetic initialized workspace.\n')
+            # The Claude marker lives inside a managed symlink. Let the
+            # real skill owner create it, never write through that path.
+            if executor == 'claude':
+                from runtime.orchestrator.workspace_adapters import materialize_workspace_skills
+                settings_owner = f.org.orchestrator._settings
+                materialize_workspace_skills(workspace, settings_owner, slug='scratch', context='task',
+                    provider=executor, agent_name=task.assigned_agent, team=task.team,
+                    skills_root=settings_owner.project_root / 'runtime/skills', org_root=f.root, db=f.db)
+                marker = f.org.orchestrator._readiness_marker(workspace, executor)
+                assert marker.parent.is_symlink() and marker.is_file()
             observed = []
             callbacks = []
+            label = 'A2' if waits else 'A1r' if retained else 'A1 ' + identity
+            if scenario or fault or storage:
+                label = '/'.join(filter(None, (scenario, fault, storage)))
+            f.storage = storage or None
+            unsuccessful = scenario in ('failure','after_result','rc1','wait_failure','rotated_failure')
+            segments = []
+            contents = []
+            final_posts = []
             loop = asyncio.get_running_loop()
+            def post(body, expected=200):
+                response = asyncio.run_coroutine_threadsafe(f.client.post(
+                    '/api/v1/orgs/scratch/tasks/' + task_id + '/completion', headers=f.auth, json=body), loop).result(10)
+                assert response.status_code == expected, (response.status_code, expected)
+            def replay_wait(body):
+                post(body)
+                post(dict(body, output_summary='changed wait'), 409)
+                post(dict(agent=body['agent'], session_id=body['session_id'], status='completed', confidence=80,
+                    output_summary=s4bytes(dict(format='workflow-sequential-callback@2', outcome='produced',
+                        content_base64='e30=', findings=[])).decode()), 409)
+            def call(coro):
+                return asyncio.run_coroutine_threadsafe(coro, loop).result(15)
+            f.call, f.loop = call, loop
             def subprocess(cmd, workspace, session_id, timeout_seconds, **kwargs):
                 run = s4row(f, 'workflow_seq_runs', f.ids.run_id)
                 bound = s4row(f, 'workflow_seq_visits', f.ids.visit_id)
                 native = f.db.get_task(task_id)
                 assert (run['state'], run['progress'], bound['state'], bound['session_id'], native.status.value,
-                        native.current_session_id) == ('running', 'executing', 'running', session_id, 'in_progress', session_id)
+                        native.current_session_id) == (*executing, 'running', session_id, 'in_progress', session_id)
                 # An independent read-only connection proves COMMIT visibility,
                 # rather than merely observing the launch writer's own state.
                 database_path = f.conn.execute('PRAGMA database_list').fetchone()[2]
                 with closing(sqlite3.connect('file:' + database_path + '?mode=ro', uri=True)) as persisted:
                     assert persisted.execute('SELECT state,progress FROM workflow_seq_runs WHERE id=?',
-                        (f.ids.run_id,)).fetchone() == ('running', 'executing')
+                        (f.ids.run_id,)).fetchone() == executing
                     assert persisted.execute('SELECT state,session_id FROM workflow_seq_visits WHERE id=?',
                         (f.ids.visit_id,)).fetchone() == ('running', session_id)
                     assert persisted.execute('SELECT status,current_session_id FROM tasks WHERE id=?',
                         (task_id,)).fetchone() == ('in_progress', session_id)
-                assert session_id and 'workflow-sequential-node-brief@2' in kwargs['input_text']
-                assert 'Private' in kwargs['input_text']
+                assert session_id and ('workflow-sequential-node-brief@1' if retained else 'workflow-sequential-node-brief@2') in kwargs['input_text']
+                assert ('Retained request' if retained else 'Private') in kwargs['input_text']
+                if successor:
+                    assert kwargs.get('task_dispatch') is None
+                    assert kwargs['running'].process is not None
+                    f.processes.append(kwargs['running'].process)
                 observed.append((task_id, session_id))
                 print('BOUNDARY launch COMMIT', identity, bound['node_id'], task_id,
-                      session_id, 'running/executing running/exact-SID in_progress/exact-SID rendered brief', flush=True)
+                      session_id, executing, 'running/exact-SID in_progress/exact-SID rendered brief', flush=True)
+                sample = ('F','H','Z')[len(observed)-1] if waits else 'F' if len(observed)==1 else 'Z'
+                if scenario in ('block','missing'):
+                    sample = 'R'
+                elif scenario in ('blocked','failed','cancel_before','cancel_after'):
+                    sample = 'H'
+                elif scenario in ('none','rc1'):
+                    sample = None
+                elif unsuccessful:
+                    sample = 'F'
+                usage = usage_supply(f, task_id, bound['principal'], session_id, sample, executor=executor) if successor else None
+                if scenario == 'rc1':
+                    result = command(cmd,workspace,session_id,timeout_seconds,**kwargs)
+                    assert result.returncode == 1 and not result.success and result.token_usage is None
+                    return result
+                if scenario in ('missing','failure'):
+                    return ExecutorResult(success=not unsuccessful,duration_seconds=0,session_id=session_id,
+                        returncode=int(unsuccessful),token_usage=usage)
+                if waits:
+                    assert bound['input_selection_digest'] == visit['input_selection_digest']
+                    assert native.orchestration_step_count == len(observed) and not native.block_kind and not native.blocked_on_job_ids
+                    if segments:
+                        replay_wait(segments[-1][0])
+                    if len(segments) < (1 if scenario == 'cancel_rotated' else 2):
+                        f.task_id, f.agent, f.sid = task_id, bound['principal'], session_id
+                        jid = visit_job_submit(f)['id']
+                        body = dict(agent=f.agent, session_id=session_id, status='blocked', confidence=0,
+                            output_summary='Private wait', waiting_on_job_ids=[jid])
+                        post(body)
+                        row = f.db.get_latest_task_result(task_id, f.agent, session_id)
+                        assert type(row['id']) is int and row['status'] == 'blocked'
+                        segments.append((body, row['id'], jid))
+                        if scenario == 'wait_failure' or scenario == 'rotated_failure' and len(segments) == 2:
+                            return ExecutorResult(success=False,duration_seconds=0,session_id=session_id,
+                                returncode=1,token_usage=usage)
+                        if len(segments) == 2 and not restart:
+                            visit_job_finish(f, jid)
+                            assert not f.dispatcher.queue_admission_allowed(task_id)
+                        return ExecutorResult(success=True, duration_seconds=0, session_id=session_id, returncode=0,
+                            agent_session_id='10000000-0000-4000-8000-000000000001', token_usage=usage)
                 if successor:
                     content = (b'Private actual callback draft' if bound['node_id'] == 'draft' else
                         b'{"evidence_limits":"private synthetic report","verdict":"reported"}')
                     summary = s4bytes(dict(format='workflow-sequential-callback@2',
                         outcome='produced' if bound['node_id'] in ('draft', 'develop') else 'APPROVE',
                         content_base64=base64.b64encode(content).decode('ascii'), findings=[])).decode()
-                    response = asyncio.run_coroutine_threadsafe(f.client.post(
-                        '/api/v1/orgs/scratch/tasks/' + task_id + '/completion', headers=f.auth,
-                        json=dict(session_id=session_id, agent=bound['principal'], status='completed',
-                            confidence=80, output_summary=summary)), loop).result(timeout=10)
-                    assert response.status_code == 200, response.text
+                    if retained:
+                        content = 'Private retained document ✓'.encode()
+                        summary = s4bytes(dict(format='workflow-sequential-callback@1', outcome='produced',
+                            content_base64=base64.b64encode(content).decode(), findings=[], capability_claims=[])).decode()
+                    if scenario in ('block','blocked','failed'):
+                        summary = s4bytes(dict(format='workflow-sequential-callback@2', outcome='BLOCK',
+                            content_base64='',findings=['Private input unavailable'])).decode()
+                    contents.append(content)
+                    final_posts.append(dict(session_id=session_id, agent=bound['principal'], status='completed',
+                        confidence=80, output_summary=summary))
+                    if scenario in ('blocked','failed'):
+                        final_posts[-1]['status'] = scenario
+                    if scenario.startswith('cancel'):
+                        from runtime.daemon.routes.tasks import cancel_task, CancelBody
+                        if scenario == 'cancel_rotated':
+                            f.sid = session_id
+                            f.late_job = visit_job_submit(f)['id']
+                            with visit_job_controlled(f, f.late_job) as job:
+                                reg = job['registration']
+                                assert reg.db is f.db and (reg.job_id, reg.task_id, reg.agent_id) == (
+                                    f.late_job, task_id, bound['principal'])
+                                assert not reg.task.done() and not job['signals']
+                                post(final_posts[-1])
+                                call(cancel_task(task_id, CancelBody(), f.org))
+                                print('Rotated cancel signals/done', len(job['signals']), reg.task.done(), flush=True)
+                                assert job['signals'] and not reg.task.done()
+                                assert s4row(f,'workflow_seq_runs',run['id'])['progress'] == 'cancelling'
+                            assert reg.task.done() and reg.observed and reg.released
+                            assert f.db.get_job(f.late_job).status.value in ('failed','completed','rejected')
+                        else:
+                            if scenario == 'cancel_after':
+                                post(final_posts[-1])
+                            call(cancel_task(task_id, CancelBody(), f.org))
+                        stopping = s4row(f,'workflow_seq_runs',run['id'])
+                        assert stopping['state']=='running' and stopping['progress']=='cancelling'
+                        if scenario=='cancel_before':
+                            post(final_posts[-1],409)
+                            return ExecutorResult(success=True,duration_seconds=0,session_id=session_id,
+                                returncode=0,token_usage=usage)
+                    else:
+                        post(final_posts[-1])
                     result = f.db.get_latest_task_result(task_id, bound['principal'], session_id)
                     assert type(result['id']) is int
                     callbacks.append(result['id'])
                 # Only the provider subprocess is stubbed. Real prompt, queue,
                 # dispatcher, workspace/skills, supervisor and COMMIT run above.
-                return ExecutorResult(success=True, duration_seconds=0, session_id=session_id, returncode=0)
+                return ExecutorResult(success=not unsuccessful, duration_seconds=0, session_id=session_id,
+                    provider_launched=scenario not in ('none','cancel_before') and fault != 'dispatch',
+                    returncode=int(unsuccessful),agent_session_id='10000000-0000-4000-8000-000000000001',token_usage=usage)
+            from runtime.orchestrator.executors import _run_command as command
+            if scenario == 'rc1':
+                (Path(os.environ['HAPPYRANCH_DAEMON_HOME']) / 'private-codex').write_text('#!/bin/sh\nexit 1\n')
             state = DaemonState(runtime=RuntimeDir(f.root.parent.parent), settings=Settings())
             state.orgs['scratch'] = f.org
             try:
@@ -16359,22 +16952,186 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                     print('Exported already-admitted queued fixture', snapshot, flush=True)
                 if replay:
                     await discover_pause_work(f.org, f.queue)
-                else:
+                elif not retained:
                     f.dispatcher.notify_queued(task_id, f.queue)
                 assert s6queue(f) == [task_id], ('first_launch: queued task not rediscovered', s6queue(f))
                 item = f.queue._queue.get_nowait()
-                f.queue._record_dequeue(item)
                 returns = []
                 real_run = f.org.orchestrator._run_agent
                 def observe_run(*args, **kwargs):
-                    value = real_run(*args, **kwargs)
+                    try:
+                        value = real_run(*args, **kwargs)
+                    except Exception as exc:
+                        f.raised.append(exc)
+                        raise
                     returns.append(value)
                     return value
-                with patch('runtime.orchestrator.executors._run_command', side_effect=subprocess), patch.object(
+                with ExitStack() as reopens, usage_watch(f), usage_boundary(f, fault), patch('runtime.orchestrator.executors._run_command', side_effect=subprocess), patch.object(
                         f.org.orchestrator, '_run_agent', side_effect=observe_run):
+                    if successor and not waits and executor == 'codex':
+                        # Change only a subsequent lookup, never admission or launch.
+                        from dataclasses import replace
+                        original_resolve = f.org.orchestrator._resolve_agent_def
+                        def resolve(name):
+                            selected = original_resolve(name)
+                            if observed and name == visit['principal']:
+                                f.sequence.append('late_resolution')
+                                return replace(selected, executor='claude')
+                            return selected
+                        reopens.enter_context(patch.object(f.org.orchestrator, '_resolve_agent_def', resolve))
+                    if scenario == 'p1':
+                        reopens.enter_context(patch.object(f.org.orchestrator, '_resolve_agent_def',side_effect=f.error))
                     await f.queue._consume(Dispatcher(state), item)
+                    assert 'late_resolution' not in f.sequence
+                    if scenario=='p1':
+                        check_no_launch(f,task_id)
+                        assert not observed and f.raised==[f.error]
+                        stages = [json.loads(r[0])['stage'] for r in f.conn.execute(
+                            "SELECT payload FROM audit_log WHERE action='workflow_seq_native_launch_failure' ORDER BY id")]
+                        assert stages == ['intent','closed']
+                        run = s4row(f,'workflow_seq_runs',visit['run_id'])
+                        assert run['state']=='held'
+                        assert json.loads(s4row(f,'workflow_seq_events',run['held_event_id'])['event_bytes'])['cause']=='launch_failed_before_start'
+                        return
+                    if waits:
+                        from runtime.workflows.sequential_jobs import WAIT, CLOSED, RESUMED
+                        rotations = {'wait_failure':0,'rotated_failure':1,'cancel_rotated':1}.get(scenario,2)
+                        for index in range(rotations):
+                            assert len(segments) == index + 1, (len(returns), [type(e).__name__ for w in f.queue._native_work for e in w.failures])
+                            body, wid, jid = segments[index]
+                            parked = f.db.get_task(task_id)
+                            assert parked.status.value == 'in_progress' and parked.block_kind.value == 'blocked_on_job'
+                            assert json.loads(parked.blocked_on_job_ids) == [jid]
+                            current = s4row(f, 'workflow_seq_visits', visit['id'])
+                            assert current['state'] == 'running' and current['result_id'] is None and current['selected']
+                            assert not f.conn.execute('SELECT 1 FROM workflow_seq_outputs').fetchone()
+                            assert not f.conn.execute("SELECT 1 FROM workflow_seq_events WHERE kind='transition'").fetchone()
+                            assert f.org.sessions.get_active(task_id, f.agent) is None
+                            await asyncio.to_thread(replay_wait, body)
+                            if index == 0 or restart:
+                                assert not f.dispatcher.queue_admission_allowed(task_id) and not s6queue(f)
+                                await asyncio.to_thread(visit_job_finish, f, jid)
+                            for future in tuple(getattr(f.org, '_sequential_job_wakes', ())):
+                                await asyncio.wrap_future(future)
+                            assert f.db.get_job(jid).status.value == 'completed'
+                            if restart and index == 0:
+                                check_usage(f,'A2 before restart')
+                                await usage_reopen(f,state,reopens)
+                                check_usage(f,'A2 reopened')
+                            await discover_pause_work(f.org, f.queue)
+                            f.dispatcher.notify_queued(task_id, f.queue)
+                            assert s6queue(f) == [task_id], s6queue(f)
+                            if scenario == 'continuation_refused':
+                                from runtime.workflows.sequential_jobs import REFUSAL
+                                with patch.object(f.dispatcher, '_generic_node_instruction', side_effect=ValueError('private refusal')) as refusal:
+                                    for ordinal in range(1,4):
+                                        item = f.queue._queue.get_nowait()
+                                        await f.queue._consume(Dispatcher(state),item)
+                                        f.dispatcher.notify_queued(task_id, f.queue)
+                                        receipt, = f.conn.execute('SELECT payload FROM audit_log WHERE task_id=? AND action=?',
+                                            (task_id,REFUSAL+'_'+str(ordinal)))
+                                        fact = json.loads(receipt[0])
+                                        assert fact['ordinal']==ordinal and fact['wait_result_id']==wid and not fact['preparation_created']
+                                assert refusal.call_count==3 and len(observed)==1
+                                held = s4row(f,'workflow_seq_runs',visit['run_id'])
+                                assert held['state']=='held'
+                                assert json.loads(s4row(f,'workflow_seq_events',held['held_event_id'])['event_bytes'])['cause']=='launch_refused'
+                                assert f.db.get_task(task_id).current_session_id == body['session_id']
+                                assert f.db.get_task(task_id).orchestration_step_count == 1
+                                assert not f.conn.execute('SELECT 1 FROM audit_log WHERE task_id=? AND action=?',(task_id,RESUMED)).fetchone()
+                                check_usage(f,label)
+                                return
+                            item = f.queue._queue.get_nowait()
+                            await f.queue._consume(Dispatcher(state), item)
+                        if scenario == 'cancel_rotated':
+                            print('Rotated drain', len(segments), len(observed), len(callbacks),
+                                  len(f.attempts), len(f.raised), f.sequence[:32], flush=True)
+                            assert len(segments) == 1 and len(set(observed)) == len(observed) == 2
+                            assert f.phases == [(site, sid) for _, sid in observed
+                                                for site in ('terminal_phase', 'return_phase')]
+                            assert not f.raised and not any(work.failures for work in f.queue._native_work)
+                            assert len(callbacks) == 1
+                            assert f.conn.execute('SELECT count(*) FROM audit_log WHERE task_id=? AND action=?',
+                                (task_id,CLOSED)).fetchone()[0] == 1
+                            await check_disposition(f,visit,scenario,fault,callbacks,label)
+                            check_usage(f,label)
+                            return
+                        if unsuccessful:
+                            for future in tuple(getattr(f.org, '_sequential_job_wakes', ())):
+                                await asyncio.wrap_future(future)
+                            assert len(segments) == rotations+1
+                            assert f.db.get_job(segments[-1][2]).status.value in ('completed','failed','rejected')
+                            assert f.conn.execute('SELECT count(*) FROM audit_log WHERE task_id=? AND action=?',
+                                (task_id,CLOSED)).fetchone()[0] == rotations
+                            assert f.conn.execute('SELECT count(*) FROM audit_log WHERE task_id=? AND action=?',
+                                (task_id,RESUMED)).fetchone()[0] == rotations
+                            check_usage(f,label)
+                            await check_disposition(f,visit,scenario,fault,callbacks,label)
+                            return
+                        assert len(observed) == 3 and len(set(observed)) == 3 and len(callbacks) == 1, (observed, returns)
+                        events = [(i,a,json.loads(b)) for i,a,b in f.conn.execute(
+                            'SELECT id,action,payload FROM audit_log WHERE task_id=? ORDER BY id', (task_id,))
+                            if a in ('session_start','session_end',WAIT,CLOSED,RESUMED)]
+                        assert [a for _,a,_ in events] == ['session_start',WAIT,'session_end',CLOSED,
+                            'session_start',RESUMED,WAIT,'session_end',CLOSED,'session_start',RESUMED,'session_end']
+                        for index, offset in enumerate((1,6)):
+                            body, wid, jid = segments[index]
+                            closed_id, _, closed = events[offset+2]
+                            resumed = events[offset+4][2]
+                            for fact in (events[offset][2],closed,resumed):
+                                assert fact['wait_result_id'] == wid and fact['visit_id'] == visit['id']
+                                assert fact['origin_session_id'] == body['session_id']
+                            assert all(closed[k] for k in ('positive','tracker_clear','close_removed','release_removed'))
+                            assert closed['receipt']['quiescent'] and closed['receipt']['terminal_reason'] == 'success'
+                            assert resumed['closed_id'] == closed_id and resumed['closed_digest'] == hashlib.sha256(s4bytes(closed)).hexdigest()
+                            assert resumed['session_id'] == observed[index+1][1] and resumed['step_count'] == index+2
+                        print('A2 two waits, three distinct SIDs', flush=True)
+                    if scenario or fault or storage:
+                        assert len(observed)==1 and len(f.measurements)==1, (label,len(observed),len(f.measurements))
+                        early = fault in ('supervision','dispatch','reset','discard','end')
+                        check_usage(f,label,missing_end=early,lost=storage in ('deny','abort'),undelivered=fault=='supervision')
+                        assert f.sequence.count('dispatch') == f.sequence.count('discard') == 1
+                        assert f.sequence.count('reset') == int(fault != 'dispatch')
+                        assert f.sequence.count('end') == int(fault not in ('supervision','dispatch','reset','discard'))
+                        stages = ['terminal_phase']
+                        if fault != 'supervision':
+                            stages.append('delivery')
+                        stages.append('dispatch')
+                        if fault != 'dispatch':
+                            stages.append('reset')
+                        stages.append('discard')
+                        if fault not in ('supervision','dispatch','reset','discard'):
+                            stages.extend(['return_phase','skills','teardown','end'])
+                        if not early:
+                            stages.extend(['attachments','report'])
+                        print('Return order', label, f.sequence[:20], flush=True)
+                        assert f.phases == [(site, observed[0][1]) for site in stages if site.endswith('_phase')]
+                        assert [x for x in f.sequence if x in stages] == stages, (label,f.sequence)
+                        if storage and f.attempts:
+                            assert f.warnings == [(('Sequential session usage write unavailable',),{},False)]
+                            assert not f.db.in_transaction
+                            assert storage!='abort' or f.open_on_error
+                            f.db.insert_audit_log(task_id,visit['principal'],'private_sentinel',{})
+                            with usage_reader(f) as reader:
+                                assert reader.execute("SELECT 1 FROM audit_log WHERE action='private_sentinel'").fetchone()
+                        if 'write' in f.sequence:
+                            assert f.sequence.index('delivery') < f.sequence.index('write') < f.sequence.index('release')
+                            if 'end' in f.sequence:
+                                assert f.sequence.index('end') < f.sequence.index('write')
+                            if 'attachments' in f.sequence:
+                                assert f.sequence.index('write') < f.sequence.index('attachments') < f.sequence.index('report')
+                        if fault in ('supervision','attachments','dispatch','end','report','discard','reset') or scenario not in ('','none','success','claude'):
+                            await check_disposition(f, visit, scenario, fault, callbacks, label)
+                            return
+                        check_closed(f,visit['id'],observed[0][1],callbacks[0],contents[0])
+                        follow = s4row(f,'workflow_seq_runs',visit['run_id'])
+                        review = s4row(f,'workflow_seq_visits',follow['active_visit_id'])
+                        assert review['node_id']=='review' and review['state']=='queued' and s6queue(f)==[review['task_id']]
+                        return
                     if successor:
-                        first_id, first_sid = observed[0]
+                        assert observed, (len(returns), [type(e).__name__ for w in f.queue._native_work for e in w.failures],
+                            f.db.get_task(task_id).status, s4row(f, 'workflow_seq_visits', f.ids.visit_id)['state'])
+                        first_id, first_sid = observed[-1]
                         first = s4row(f, 'workflow_seq_visits', f.ids.visit_id)
                         assert first['state'] == 'completed' and first['result_id'] == callbacks[0], (
                             first, returns, [dict(r) for r in f.conn.execute(
@@ -16391,6 +17148,47 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                         assert f.org.sessions.get_active(first_id, first['principal']) is None
                         print('SETTLEMENT original invocation', terminal['invocation_id'], first_id, first_sid,
                               'callback result', callbacks[0], 'terminal/outer positive close/release COMMIT', flush=True)
+                        if retained:
+                            run = s4row(f, 'workflow_seq_runs', f.ids.run_id)
+                            assert run['state'] == 'completed' and run['active_visit_id'] is None
+                            assert not first['selected'] and not s6queue(f)
+                            for key in (first_id, run['source_task_id'], run['carrier_task_id']):
+                                closed = f.db.get_task(key)
+                                assert closed.status.value == 'completed' and closed.block_kind is None
+                            assert [r[0] for r in f.conn.execute('SELECT kind FROM workflow_seq_events ORDER BY sequence')] == [
+                                'admitted', 'transition', 'returned']
+                            assert f.conn.execute("SELECT count(*) FROM workflow_seq_outbox WHERE kind='run_return'").fetchone()[0] == 1
+                            document = 'Private retained document ✓'.encode()
+                            row, = f.conn.execute('SELECT task_id,session_id,result_id,content_bytes,content_digest FROM workflow_seq_outputs')
+                            assert tuple(row) == (first_id, first_sid, callbacks[0], document, hashlib.sha256(document).hexdigest())
+                            assert len(observed) == 1 and not any(work.failures for work in f.queue._native_work)
+                            check_usage(f,label)
+                            print('A1r retained author returned', flush=True)
+                            return
+                        ref = check_closed(f, first['id'], first_sid, callbacks[0], contents[0])
+                        check_usage(f,label + ' first')
+                        if waits:
+                            await asyncio.to_thread(post,final_posts[0])
+                            await asyncio.to_thread(post,dict(final_posts[0],confidence=79),409)
+                            assert [r[0] for r in f.conn.execute('SELECT id FROM task_results WHERE task_id=? ORDER BY id',
+                                (task_id,))] == [segments[0][1],segments[1][1],callbacks[0]]
+                            check_usage(f,label + ' replay')
+                            await usage_reopen(f,state,reopens)
+                            assert task_id not in s6queue(f)
+                            await discover_pause_work(f.org,f.queue)
+                            resumed_run = s4row(f,'workflow_seq_runs',visit['run_id'])
+                            pending = s4row(f,'workflow_seq_visits',resumed_run['active_visit_id'])
+                            f.dispatcher.notify_queued(pending['task_id'], f.queue)
+                            check_usage(f,label + ' settled reopen')
+                        else:
+                            from datetime import datetime, timezone, timedelta
+                            from runtime.orchestrator.usage_read_model import read_efficiency
+                            stats = read_efficiency(f.db, now=datetime.now(timezone.utc) + timedelta(seconds=1),
+                                timezone_name='UTC', executor='codex',model='gpt-5-target')
+                            worker, = [r['current'] for r in stats['rows'] if r['run_type']=='worker_task']
+                            if not (worker['runs'] == worker['usage_coverage']['known'] == worker['usage_coverage']['total'] == 1
+                                    and [worker[k]['value'] for k in ('fresh_input','reread','output')] == [36,17,11]):
+                                usage_failures.append((label,'worker_task coverage or counters'))
                         run = dr_select(f, runs[0]['id'])
                         second = s4row(f, 'workflow_seq_visits', run['active_visit_id'])
                         task_id = second['task_id']
@@ -16398,16 +17196,40 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                         assert task_id.startswith('TASK-') and task_id[5:].isdigit() and task_id != first_id
                         assert (run['progress'], second['state'], second['session_id']) == ('queued', 'queued', None)
                         assert s6queue(f) == [task_id], ('successor not published after original settlement', s6queue(f))
+                        assert json.loads(second['input_selection_bytes'])['outputs'] == [ref]
+                        assert second['selected'] and f.db.get_task(task_id).status.value == 'pending'
+                        if waits:
+                            assert not any(work.failures for work in f.queue._native_work)
+                            return
                         workspace = f.root / 'workspaces' / second['principal']
                         workspace.mkdir(parents=True, exist_ok=True)
                         (workspace / 'AGENTS.md').write_text('Private synthetic review instructions.\n')
                         (workspace / 'CLAUDE.md').symlink_to('AGENTS.md')
-                        marker = f.org.orchestrator._readiness_marker(workspace, 'codex')
+                        marker = f.org.orchestrator._readiness_marker(workspace, executor)
                         marker.parent.mkdir(parents=True, exist_ok=True)
                         marker.write_text('Private synthetic initialized workspace.\n')
                         item = f.queue._queue.get_nowait()
-                        f.queue._record_dequeue(item)
                         await f.queue._consume(Dispatcher(state), item)
+                        check_closed(f, second['id'], observed[1][1], callbacks[1], contents[1])
+                        check_usage(f,label + ' review')
+                        assert len(set(callbacks)) == 2
+                        run = s4row(f,'workflow_seq_runs',run['id'])
+                        assert f.conn.execute("SELECT count(*) FROM workflow_seq_events WHERE kind='transition'").fetchone()[0] == 2
+                        assert f.conn.execute('SELECT count(*) FROM workflow_seq_outputs').fetchone()[0] == 2
+                        if identity == CODING:
+                            qa = s4row(f,'workflow_seq_visits',run['active_visit_id'])
+                            assert (run['state'],run['progress'],qa['node_id'],qa['state'],qa['selected'],qa['session_id']) == (
+                                'running','queued','qa','queued',1,None)
+                            assert f.db.get_task(qa['task_id']).status.value == 'pending' and s6queue(f) == [qa['task_id']]
+                        else:
+                            assert (run['state'],run['progress'],run['terminal_outcome'],run['active_visit_id']) == (
+                                'finished',None,'completed',None)
+                            assert f.db.get_task(run['carrier_task_id']).status.value == 'completed'
+                            assert f.db.get_task(run['source_task_id']).status.value == 'in_progress'
+                            notice, = f.conn.execute('SELECT notification_bytes FROM workflow_seq_inbox WHERE run_id=?',(run['id'],))
+                            wake = json.loads(notice[0])
+                            assert wake['event_id'] == run['last_event_id'] and wake['kind'] == 'returned'
+                            assert wake['result_id'] == callbacks[1] and s6queue(f) in ([],[run['source_task_id']])
                 failures = [str(exc) for work in f.queue._native_work for exc in work.failures]
                 if snapshot and not replay and not observed:
                     with closing(sqlite3.connect(snapshot)) as saved:
@@ -16422,6 +17244,10 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                       task_id, 'real dispatch/render/commit; one subprocess stub',
                       'genuine callback/original settlement/successor launch' if successor else '', flush=True)
             finally:
+                if successor:
+                    print('Successor counts', label, 'launch/result/attempt/raised/live', len(observed),
+                          len(callbacks), len(f.attempts), len(f.raised),
+                          sum(proc.poll() is None for proc in f.processes), flush=True)
                 state.metrics_store.close(); state.direct_connect_authority_store.close()
 
     async def dr_manager_policy():
@@ -16518,7 +17344,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                     state.orgs['scratch'] = f.org
                     counts = []
                     try:
-                        with patch.object(f.dispatcher, '_generic_node_instruction', side_effect=SequentialRefusal(
+                        with usage_watch(f), patch.object(f.dispatcher, '_generic_node_instruction', side_effect=SequentialRefusal(
                                 'sequential_carrier_identity_conflict')) as refused, patch(
                                 'runtime.orchestrator.executors._run_command', side_effect=AssertionError(
                                     'provider boundary must remain unreached')) as provider, patch(
@@ -16543,6 +17369,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                                 [tuple(row) for row in inbox], (f.source.id, run['id']), preparation.call_count,
                                 not store._live and not f.dispatcher._queue_live and not f.queue._native_work))
                             assert provider.call_count == 0
+                            check_no_launch(f, task_id)
                     finally:
                         state.metrics_store.close(); state.direct_connect_authority_store.close()
             except _OrgBusyError as exc:
@@ -16582,12 +17409,13 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
             state = DaemonState(runtime=RuntimeDir(f.root.parent.parent), settings=Settings())
             state.orgs['scratch'] = f.org
             try:
-                with patch('runtime.orchestrator.executors._run_command', side_effect=AssertionError('cancelled run launched provider')) as provider:
+                with usage_watch(f), patch('runtime.orchestrator.executors._run_command', side_effect=AssertionError('cancelled run launched provider')) as provider:
                     assert not f.dispatcher.queue_admission_allowed(task_id), 'cancelled run admitted to queue'
                     f.dispatcher.notify_queued(task_id, f.queue)
                     assert not s6queue(f), 'cancelled run published extra work'
                     await f.queue._consume(Dispatcher(state), item)
                 assert provider.call_count == 0
+                check_no_launch(f, task_id)
                 assert dr_inventory(f) == before, 'cancelled queue delivery changed persisted work/visits/tasks'
                 native = f.db.get_task(task_id)
                 assert native.current_session_id is None
@@ -16682,6 +17510,49 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
             await dr_visit(f, run['id'], 'produced')
             print('PASS render_tuples: queued/null accepted; nine invalid tuples refused; bound rendering retained', flush=True)
 
+    def usage_successors():
+        global usage_failures
+        usage_failures = []
+        cases = [(CODING,dict(waits=True,restart=restart)) for restart in (False,True)]
+        cases.extend((identity,{}) for identity in ('release/synthetic/history', DR_IDENTITY, CODING))
+        for scenario in ('block','blocked','failed','missing','failure','after_result','rc1','claude',
+                         'wait_failure','rotated_failure','cancel_before','cancel_after','none','p1','continuation_refused'):
+            cases.append((DR_IDENTITY if scenario=='block' else CODING,dict(scenario=scenario,
+                waits=scenario in ('wait_failure','rotated_failure','continuation_refused'))))
+        cases.extend((CODING,dict(fault=fault)) for fault in ('supervision','dispatch','reset','discard','end','report','teardown','attachments'))
+        cases.extend((CODING,dict(scenario=scenario,storage=storage))
+            for storage in ('deny','abort','committed') for scenario in ('success','failure'))
+        cases.append((CODING,dict(fault='report',storage='deny')))
+        cases.append((CODING,dict(scenario='cancel_rotated',waits=True)))
+        if '_successor_index' in globals():
+            identity, options = cases[_successor_index]
+            asyncio.run(dr_first_launch(identity, successor=True, **options))
+            assert not usage_failures, ('case, expected/actual attempts, expected/actual rows', usage_failures)
+            return
+
+        # A raised native run intentionally pins its org. Give each phase
+        # independent guardian custody, including failures before assertions.
+        import subprocess
+        child = """
+import sys
+from scripts.org_fence_test_support import guardian_test_scope
+_successor_index = int(sys.argv.pop(1))
+with guardian_test_scope():
+    exec(compile(sys.stdin.read(), '<stdin>', 'exec'))
+"""
+        flags = ['--pr2-classic'] if pr2_classic else []
+        for index,(identity, options) in enumerate(cases):
+            print('BEGIN successor', identity, options, flush=True)
+            with tempfile.TemporaryDirectory(prefix='usage-') as home:
+                result = subprocess.run([sys.executable, '-c', child, str(index), *flags, '--sequential=successor'],
+                    input=schema_source, text=True, env=dict(os.environ, HOME=home, TMPDIR=home, TEMP=home, TMP=home))
+            if result.returncode:
+                usage_failures.append((identity, options, result.returncode))
+        assert not usage_failures, usage_failures
+        with s3_fixture(released=True) as f:
+            borrowed_usage(f)
+            print('PASS A6 borrowed transaction untouched', flush=True)
+
     if start2_case:
         for case in (START2_CASES if start2_case == 'all' else (start2_case,)):
             if case == 'legacy_bytes' and start2_case == 'all':
@@ -16699,9 +17570,10 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
     if sequential_case:
         for case in SEQUENTIAL_CASES:
             if sequential_case in ('all',case):
-                if case == 'ordinary_return':
+                if case in ('ordinary_return', 'ordinary_usage'):
                     from scripts.workflow_ordinary_return_cases import run_cases
-                    run_cases(globals())
+                    with patch('runtime.org_secrets.store.OSKeyring.read',return_value=bytes(32)):
+                        run_cases(globals(), usage=case == 'ordinary_usage')
                 elif case == 'final_policy':
                     asyncio.run(dr_manager_policy())
                 elif case == 'launch':
@@ -16713,8 +17585,8 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 elif case == 'rediscovery':
                     asyncio.run(dr_coding_launch())
                 elif case == 'successor':
-                    for identity in (DR_IDENTITY, CODING):
-                        asyncio.run(dr_first_launch(identity, successor=True))
+                    with patch('runtime.org_secrets.store.OSKeyring.read',return_value=bytes(32)):
+                        usage_successors()
                 elif case == 'never_launched':
                     from scripts.workflow_cancel_close_cases import run_cases
                     asyncio.run(run_cases(seq_fixture, installed_run, queued_run, dr_inventory))
