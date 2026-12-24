@@ -135,11 +135,19 @@ corrective prompt. Successful exits without a callback leave delivery
 unacknowledged. Compare each attempt’s reported usage to the parsed result.
 The first usage row wins for a given scope, agent and runtime session.
 
-For each failed start require exactly one receiver error line. The only
-optional diagnostic is the preceding systemd announcement for that exact
-unit and invocation ID. Count announcements separately. The runner still
-sees the full tail. Even a veto triggered by digits in the launcher line
-must stop the eviction proof.
+For each failed start require exactly one receiver error line. After the
+seed drains, the private test process sets `SYSTEMD_LOG_LEVEL=notice` only
+for the second wake of the three exact evictions and the wrong-ID control.
+Require the variable to be absent on entry and restore its absence even on
+failure. Require zero launcher announcements across those seven starts.
+Each of the other 20 reentry starts must have one announcement matching
+the live unit and invocation ID, preceding any receiver error. Warnings
+and unexpected diagnostics fail the check.
+
+The human error selector ignores a recognized announcement. The eviction
+classifier still sees the full stderr tail, so random digits in a mixed
+launcher and receiver stream can veto a valid eviction line. Such a veto
+stops the proof. These clean inputs do not establish mixed-stream recovery.
 
 A nonzero exit with rate limit text exercises host re-admission. Observe
 release and the persisted ordinal during each configured backoff of 5,

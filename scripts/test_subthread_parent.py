@@ -923,6 +923,8 @@ async def reentry(daemon: DaemonState, client: httpx.AsyncClient, fd: int, diges
                 finally:
                     idle()
 
+        expected_lines = 0 if plan[0] in ("evict", "wrong") else len(plan)
+        require(announcements == expected_lines, "unexpected_launcher_count")
         assert runner.done() and not owner.owner_live and not owner.attempt_open
         assert owner._original_returned and owner._invocation_workers
         assert all(w.returned.is_set() and w.key == control.key for w in owner._invocation_workers)
@@ -979,12 +981,25 @@ async def reentry(daemon: DaemonState, client: httpx.AsyncClient, fd: int, diges
                                   for a, (c, _, m, _) in zip(final.attempts, observed, strict=True)]))
         return sid
 
+    log_level = "SYSTEMD_LOG_LEVEL"
     try:
+        require(log_level not in os.environ, "ambient_log_level")
         for case, plan in REENTRY.items():
             parent = await compose(client, f"reentry-{case}-1")
             first = await wake(case, parent, 1, ("decline",), None)
             await post(client, f"/{parent}/send", body_markdown=f"reentry-{case}-2")
-            await wake(case, parent, 2, plan, first)
+            if case in ("recover", "fallback-failure", "fallback-miss", "wrong-id"):
+                # The seed has drained. Keep random unit digits out of these
+                # clean classifier inputs without touching captured stderr.
+                require(log_level not in os.environ, "ambient_log_level")
+                try:
+                    os.environ[log_level] = "notice"
+                    await wake(case, parent, 2, plan, first)
+                finally:
+                    removed = os.environ.pop(log_level, None)
+                    require(removed == "notice" and log_level not in os.environ, "log_level_restore")
+            else:
+                await wake(case, parent, 2, plan, first)
     finally:
         await daemon._drain_thread_releases()
         idle()
