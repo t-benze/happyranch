@@ -50,7 +50,6 @@ class DreamingConfig:
     catch_up_on_startup: bool = True
     min_completed_tasks: int = 3
     min_memory_writes: int = 2
-    daily_cap: int = 5
 
 
 _WORK_HOURS_MODES = ("windowed", "continuous")
@@ -257,8 +256,8 @@ def _validate_positive_int(
 def _dream_policy(block: dict, path: str, defaults: DreamingConfig) -> dict[str, int]:
     return {
         key: _validate_positive_int(block.get(key, getattr(defaults, key)), f"dreaming.{key}",
-                                    min_v=minimum, max_v=2147483647, path=path)
-        for key, minimum in (("min_completed_tasks", 0), ("min_memory_writes", 0), ("daily_cap", 1))
+                                    min_v=0, max_v=2147483647, path=path)
+        for key in ("min_completed_tasks", "min_memory_writes")
     }
 
 
@@ -269,7 +268,6 @@ def _dreaming_dict(config: DreamingConfig) -> dict:
                      "catch_up_on_startup": config.catch_up_on_startup},
         "min_completed_tasks": config.min_completed_tasks,
         "min_memory_writes": config.min_memory_writes,
-        "daily_cap": config.daily_cap,
     }
 
 
@@ -1628,8 +1626,9 @@ def write_org_setting_to_db(
             if isinstance(patch_val, dict) and isinstance(before, dict):
                 merged = _deep_merge(dict(before), patch_val)
                 if key == "dreaming":
-                    # Retire the legacy filter only on a dreaming write. Keep the audit before-image.
+                    # Clean retired keys only on a dreaming write. Keep the audit before-image.
                     merged.pop("agents", None)
+                    merged.pop("daily_cap", None)
             else:
                 merged = patch_val  # scalar replacement (session_timeout_seconds, reviewer_agents)
 

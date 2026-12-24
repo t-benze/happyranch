@@ -75,18 +75,19 @@ Legacy `escalation_notifications` / `processed_event_ids` tables are dropped aut
 ## Nightly dreaming
 
 When `dreaming.enabled` is true, the daemon checks every enrolled agent
-with a workspace for new work each night. An idle agent gets a visible skip and uses no slot.
+with a workspace for new work each night. Every qualifying agent is scheduled,
+including agents who become eligible later that day. An idle agent gets a visible skip.
 
 The daemon seeds `dreaming` once from `org/config.yaml`. For an existing
 org, read `GET /api/v1/orgs/{slug}/settings` and use
 `PUT /api/v1/orgs/{slug}/settings/org` to change the policy. This example
-changes only the daily limit.
+changes only the task threshold.
 
 ```json
-{"dreaming":{"daily_cap":2}}
+{"dreaming":{"min_completed_tasks":2}}
 ```
 
-The three policy fields are API settings. The Organization screen controls
+The two thresholds are API settings. The Organization screen controls
 the on/off switch and schedule. On the wire `catch_up_on_startup` sits beside
 `schedule`. In the initial YAML seed it sits inside `schedule`.
 
@@ -95,7 +96,6 @@ dreaming:
   enabled: false
   min_completed_tasks: 3
   min_memory_writes: 2
-  daily_cap: 5
   schedule:
     time: "02:00"
     catch_up_on_startup: true
@@ -106,26 +106,26 @@ dreaming:
 | `enabled` | `false` | Enable the nightly check. |
 | `min_completed_tasks` | `3` | Completed assignments, including subtasks. |
 | `min_memory_writes` | `2` | Audited memory adds and edits. Repeat edits count. |
-| `daily_cap` | `5` | Admissions per org and local date. Minimum one. |
 | `schedule.time` | `"02:00"` | Local slot in 24-hour `HH:MM` format. |
 | `schedule.timezone` | inherited | Explicit IANA zone, otherwise org timezone, then machine-local, then UTC. |
 | `schedule.catch_up_on_startup` | `true` | Evaluate today's missed slot on startup. False records a skip. |
 
-The daemon ignores legacy agent filters in the dreaming section. Thresholds and cap require whole numbers
-through 2147483647. A threshold of zero disables that signal.
+The daemon ignores legacy `agents` and `daily_cap` values. Saving a supported
+dreaming setting removes these keys from stored settings. Thresholds must be
+whole numbers from 0 to 2147483647. Zero disables that signal.
 
 Reaching either enabled threshold qualifies an agent. Count from the last
 successful end up to, but excluding, the check time. Before the first success
 use the preceding 168 hours. Work during a successful run after its input
 cutoff falls outside the next window. Pending suggestions do not count.
 The largest sum of enabled counts goes first, with permanent ID breaking ties
-in ascending order. A failed or cancelled run still uses a slot.
+in ascending order. Failed or cancelled runs leave the last success unchanged.
 
 Check `dream_scheduled` (`qualified`) or `dream_skipped` in audit for the
-window, counts, thresholds, rank and slots available before the batch.
-`idle` means too little activity, `signals_disabled` means both thresholds
-are zero, `daily_cap` means no slot remained, and
+window, counts, thresholds and rank. `idle` means too little activity,
+`signals_disabled` means both thresholds are zero, and
 `startup_catch_up_disabled` means the missed slot was skipped.
+Older `daily_cap` skips record quota deferrals even when activity qualified.
 Each decision stands for the local date, even after a settings change.
 
 Founder CLI:

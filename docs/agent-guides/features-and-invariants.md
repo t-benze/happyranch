@@ -3468,12 +3468,12 @@ Traps:
   decides each due owner once per local date. Default qualification requires
   three completed assignments or two audited memory adds/edits since the
   last successful end (initially 168 hours). Zero disables that signal.
-  Rank by enabled count sum, then permanent ID. Five admissions per org-date
-  by default, with no refunds. Private proposals have no scheduling role.
+  Schedule every qualifier in descending order of enabled count sum, then
+  ascending permanent ID. Private proposals have no scheduling role.
 - Today's startup check never backfills earlier dates. Each decision commits
   a dream and a body-free audit together before queue publication. Skips
-  remain visible, cost no slot and prevent same-day resampling. A later
-  lifecycle skip leaves an existing admission charged.
+  remain visible and prevent same-day resampling. Historical `daily_cap`
+  deferrals remain distinct from `idle` in audit.
 - Failed or timed-out dreams do not advance the next input window.
 
 ## Task selections and thread confirmation (THR-356)

@@ -70,7 +70,6 @@ const FIXTURE: SettingsSnapshot = {
       catch_up_on_startup: false,
       min_completed_tasks: 3,
       min_memory_writes: 2,
-      daily_cap: 5,
     },
     threads: {
       enabled: true,

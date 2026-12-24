@@ -129,7 +129,10 @@ async def fixture(scratch: Path, *, workers: tuple[str, ...] = ("worker",), pend
                                          base_url="http://synthetic.test", headers=HEADERS) as client:
                 yield org, client
         finally:
-            await state.close_all()
+            try:
+                await state.close_all()
+            finally:
+                state.metrics_store.close()
 
 
 async def retire(client: httpx.AsyncClient, name: str = "worker") -> httpx.Response:
