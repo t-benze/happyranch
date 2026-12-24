@@ -11,8 +11,9 @@ conversational reply remains eligible after a self-dispatch on that turn.
 Follow-up targets must differ from the author of the winning nomination.
 Neither an invitation nor a page cursor grants parent access. The typed result grants no wake, routing or publication authority.
 The [serial Linux control](../../operations/subthread-parent.md) now runs
-a directed lead with a supplied committed opening on fresh supervised
-pipes, between the ordinary declines at #19 and #20. Only the parent
+an invitee opening, a nominated lead reply and a lead summary on separate
+supervised pipes between the ordinary declines at #19 and #20. The fixture
+passes parsed answers in order and interleaves a later review between turns. Only the parent
 uses a thread token and saves its session. No live caller or product exposure.
 
 ## Private-file message publication (P5-A)

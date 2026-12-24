@@ -28,7 +28,7 @@ ROOT = Path("/tmp/parent-source")
 CONTROL = Path("/tmp/control")
 NS = ("pid", "user", "mnt", "cgroup", "ipc", "net", "uts")
 RECEIVER = "scripts/subthread_parent_receiver.py"
-DIGEST = "154883f335999fbd15f851cd93bcaf2482600193c12024c349e03cc4f18da158"
+DIGEST = "85063e7670de7a9d2bbadaf89080c92a914cbd16f4ff84e68d1ad0ece72f17c9"
 BASE = {"LANG": "C.UTF-8", "PATH": "/usr/bin:/bin"}
 BUS = {"XDG_RUNTIME_DIR": str(USER), "DBUS_SESSION_BUS_ADDRESS": f"unix:path={USER}/bus"}
 
@@ -286,11 +286,15 @@ def run() -> None:
     scratch.rmdir()
     os.close(lock)
     # Check returned candidates after even the outer teardown has been witnessed.
-    require([row["case"] for row in children] == ["old", "fresh", "hook", "lost", "early", "nonzero"],
-            "missing_directed_control")
+    print("verified scratch removal", flush=True)
+    expected = ["first-opening", "fresh-opening", "fresh-reply", "first-reply", "first-summary",
+                "reject", "second-opening", "second-reply", "second-summary", "hook", "lost", "early", "nonzero",
+                "bind", "missing", "late"]
+    require([row["case"] for row in children] == expected, "missing_directed_control")
     for row in children:
-        require(row["accepted"] == (row["case"] in ("old", "fresh"))
-                and row["uncertain"] == (row["case"] in ("early", "nonzero")),
+        rejected = ("reject", "hook", "lost", "early", "nonzero", "bind", "missing", "late")
+        require(row["accepted"] == (row["case"] not in rejected)
+                and row["uncertain"] == (row["case"] in ("early", "nonzero", "late")),
                 "directed_terminal_" + row["case"])
 
 

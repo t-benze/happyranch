@@ -33,6 +33,9 @@ def child(args: list[str]) -> None:
 
     def read() -> dict:
         raw = sys.stdin.buffer.readline(1052673)
+        if not raw and not received:
+            send_event(pid=pid, trace=[])
+            raise SystemExit(6)
         assert raw.endswith(b"\n")
         received.append([len(raw), hashlib.sha256(raw).hexdigest()])
         return json.loads(raw)
@@ -95,17 +98,29 @@ def child(args: list[str]) -> None:
             send_event(trace=received)
             raise SystemExit(7)
         write(id=request["id"], result=dict(turn=dict(id=turn, status="inProgress", items=[])))
-        call = dict(id="page", type="dynamicToolCall", tool="history_page", namespace=None, arguments={})
+        prompt = json.loads(request["params"]["input"][0]["text"])
+        namespace = {} if prompt["discussion"] == "fresh" else {"namespace": None}
+        call = dict(id="page", type="dynamicToolCall", tool="history_page", arguments={}, **namespace)
         notify("item/started", item=dict(call, status="inProgress"))
         write(id=1, method="item/tool/call", params=dict(threadId=sid, turnId=turn, callId="page",
-                                                       tool="history_page", namespace=None, arguments={}))
+                                                       tool="history_page", arguments={}, **namespace))
         rows = json.loads(read()["result"]["contentItems"][0]["text"])["rows"]
         notify("item/completed", item=dict(call, status="completed", success=True))
         counts = dict(inputTokens=9, outputTokens=2, totalTokens=11, cachedInputTokens=0, reasoningOutputTokens=0)
         notify("thread/tokenUsage/updated", tokenUsage=dict(total=counts, last=counts))
-        text = rows[0]["text"] + "|" + rows[-1]["text"]
+        assert prompt["speaker"] == Path(cwd).name
+        if prompt["phase"] == "opening":
+            value = dict(answer=prompt["discussion"] + "|" + rows[0]["text"],
+                         target=prompt["lead"], reason="check latest")
+        elif prompt["phase"] == "follow_up":
+            value = dict(answer=rows[0]["text"] + "|" + prompt["history"][-1]["text"], target=None, reason=None)
+        else:
+            assert prompt["phase"] == "summary"
+            replies = prompt["replies"]
+            value = dict(disposition="resolved", takeaway=" / ".join(r["text"] for r in replies),
+                         unresolved=[], supporting=[r["id"] for r in replies])
         item = dict(type="agentMessage", id="final", phase="final_answer",
-                    text=json.dumps(dict(answer=text, target=None, reason=None)))
+                    text=json.dumps(value))
         notify("item/completed", item=item, completedAtMs=1)
         write(method="turn/completed", params=dict(threadId=sid, turn=dict(
             status="completed", id=turn, items=[item], itemsView="summary", error=None)))

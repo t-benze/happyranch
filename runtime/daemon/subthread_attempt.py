@@ -14,10 +14,10 @@ from typing import Any, Callable
 from uuid import uuid4
 
 from runtime.daemon.subthread_exchange import Evidence, Outcome, Prepared
-from runtime.daemon.subthread_input import Admission
+from runtime.daemon.subthread_input import Admission, SubthreadAttempt
 from runtime.infrastructure.async_work import joined_thread
 from runtime.infrastructure.host_cleanup_store import HostCleanupRecord
-from runtime.infrastructure.subthread_history import SubthreadHistory, require
+from runtime.infrastructure.subthread_history import SubthreadHistory, Unavailable, require
 from runtime.orchestrator._paths import OrgPaths
 from runtime.orchestrator.context_builder import refresh_session_instructions
 from runtime.orchestrator.executors import _resolve_binary
@@ -49,7 +49,7 @@ class _Reservation:
 
     def __init__(self, org: Any, turn: DirectedTurn) -> None:
         self.admission = org
-        self.state = _Preparation(org.slug, turn.history.scope.lead, "sess-" + uuid4().hex,
+        self.state = _Preparation(org.slug, turn.grant.speaker, "sess-" + uuid4().hex,
                                   uuid4().hex, (turn,))
         self.record: HostCleanupRecord | None = None
 
@@ -64,6 +64,10 @@ class _Reservation:
         else:
             require(record.phase == "bound" and record.record_id == self.record.record_id
                     and record.owner == self.record.owner and record.generation == self.record.generation + 1)
+            turn, = state.attempts
+            handle = turn.context.running()
+            require(handle is not None and turn.handle is None)
+            turn.handle = handle
         self.record = record
 
 
@@ -112,7 +116,14 @@ class DirectedTurn:
         org = self.window.org
         require(not org._runner_admission_closed and self.history._org is org
                 and self.daemon.orgs.get(state.org_slug) is org and self in org._native_task_users)
-        require(load_agent_with_revision(self.paths, state.agent_id) == self.assignment)
+        require(self.grant.speaker == state.agent_id == self.assignment[0].name
+                and self.launch.identity == PermanentAgentIdentity(state.org_slug, state.agent_id)
+                and load_agent_with_revision(self.paths, state.agent_id) == self.assignment)
+        workspace = self.paths.workspaces_dir / state.agent_id
+        require(workspace.resolve(strict=True) == workspace and spec.cwd == str(workspace)
+                and spec.env.org_root == org.root and spec.env["PWD"] == spec.cwd
+                and spec.env["HAPPYRANCH_ORG_SLUG"] == state.org_slug
+                and spec.env["HAPPYRANCH_RUNTIME_SESSION_ID"] == state.session_id)
         require(not os.path.lexists(Path(spec.cwd) / "repos"))
         grant, evidence = self.review(self.launch)
         require(type(grant) is Admission and type(grant.remaining) is int and grant == self.grant
@@ -155,17 +166,23 @@ class DirectedTurn:
         host, recovery = daemon.host_supervisor, daemon.host_cleanup_recovery
         require(type(host._backend) is LinuxSystemdBackend and host.probe().healthy
                 and recovery is not None and host._cleanup_recovery is recovery
-                and not host.team_move_census(org.slug, (state.agent_id,)))
+                and self.history._org is org)
         self.store = recovery.store
         with self.lock:
-            require(self.window.active is None and self.grant.phase == "follow_up"
-                    and self.grant.speaker == state.agent_id and self.history._org is org
+            require(self.window.active is None and self.grant.speaker == state.agent_id
                     and self.reserve(state.session_id) and self.reserve(state.preparation_id))
             self.window.active = self
         try:
+            # Building the spec can prepare workspace caches. Validate the supplied
+            # assignment first. Prepared checks it again under the disclosure gate.
+            with self.lock:
+                require(not self.stop.cancelled and self.grant.attempt == self.attempt_id
+                        and self.attempt_id not in self.window.ids)
+                SubthreadAttempt(self.history, self.admission).render()
+            require(not host.team_move_census(org.slug, (state.agent_id,)))
             self.paths = OrgPaths(root=org.root)
             self.assignment = load_agent_with_revision(self.paths, state.agent_id)
-            require(self.assignment and not self.assignment[0].repos
+            require(self.assignment and self.assignment[0].name == state.agent_id and not self.assignment[0].repos
                     and not os.path.lexists(self.paths.workspaces_dir / state.agent_id / "repos"))
             self.launch = build_child_launch(paths=self.paths, identity=PermanentAgentIdentity(
                 org.slug, state.agent_id), session_id=state.session_id)
@@ -222,27 +239,36 @@ class DirectedTurn:
                     if stream is not None and not stream.closed:
                         stack.callback(stream.close)
 
+        def verify_binding(handle: RunningHandle) -> None:
+            record = self.reservation.record
+            require(handle is self.handle and self.context.running() is handle and handle.process is not None
+                    and self.context._move_identity == (org.slug, state.agent_id, state.session_id)
+                    and record and record.phase == "bound" and self.context._cleanup_record == record
+                    and record.target.unit == handle.token and record.target.invocation_id
+                    and handle.request_id == state.session_id and handle.executor_profile == profile
+                    and handle.backend == host._backend.name and handle.invocation_kind == ""
+                    and handle.root_pid == handle.process.pid and handle.start_identity
+                    and any(p.pid == handle.root_pid and p.start_identity == handle.start_identity
+                            for p in record.target.original_processes))
+
         def body(handle: RunningHandle) -> LaunchResult:
             nonlocal result
             start = monotonic()
-            self.handle = handle
             process = handle.process
             require(process is not None)
             try:
+                verify_binding(handle)
                 record = self.reservation.record
-                require(record and record.phase == "bound" and recovery.store.read(record.record_id) == record
-                        and record.target.unit == handle.token and record.target.invocation_id
-                        and handle.request_id == state.session_id and handle.executor_profile == profile
-                        and handle.backend == host._backend.name and handle.invocation_kind == ""
-                        and handle.root_pid == process.pid and handle.start_identity and process.poll() is None
-                        and any(p.pid == process.pid and p.start_identity == handle.start_identity
-                                for p in record.target.original_processes))
+                require(recovery.store.read(record.record_id) == record and process.poll() is None)
                 self.streams = []
                 for name in ("stdin", "stdout", "stderr"):
                     stream = getattr(process, name)
+                    if stream is None or stream.closed:
+                        break
                     self.streams.append((name, stream, os.fstat(stream.fileno()).st_ino))
-                result = prepared.exchange(process)
-                self.rejected = Outcome(None, result.usage, result.uncertain or result.candidate is not None)
+                else:
+                    result = prepared.exchange(process)
+                    self.rejected = Outcome(None, result.usage, result.uncertain or result.candidate is not None)
             finally:
                 close_pipes(process)
             try:
@@ -273,8 +299,11 @@ class DirectedTurn:
         receipt = outcome.receipt
         # A missing or uncertain tail keeps the reservation held. Never clear a native cause.
         record = self.reservation.record
-        require(running is not None and running is self.handle and record and record.phase == "bound"
-                and self.context._cleanup_record == record and outcome.request is request and outcome.attempt == 0
+        require(running is not None)
+        verify_binding(running)
+        require(all(stream is None or stream.closed for stream in
+                    (running.process.stdin, running.process.stdout, running.process.stderr))
+                and outcome.request is request and outcome.attempt == 0
                 and receipt and receipt is self.context.receipt() and receipt.backend == host._backend.name
                 and receipt.executor_profile == profile and receipt.invocation_kind == ""
                 and receipt.terminal_reason == outcome.terminal_reason == self.context.terminal_reason()
@@ -285,6 +314,7 @@ class DirectedTurn:
         observation = receipt.cleanup_observation
         require(observation and observation.unit == record.target.unit and observation.quiescent
                 and observation.boot_id == record.target.boot_id
+                and (not observation.invocation_id or observation.invocation_id == record.target.invocation_id)
                 and tuple(check.original for check in observation.original_checks) == record.target.original_processes)
         with recovery._lock:
             require(all(record.record_id not in pending for pending in
@@ -304,7 +334,10 @@ class DirectedTurn:
                 if (outcome.terminal_reason is TerminalReason.SUCCESS and receipt.cleanup_status == CleanupStatus.CLEAN
                         and self.handle.process.returncode == 0 and not self.stop.cancelled
                         and outcome.payload and outcome.payload.returncode == 0 and result.candidate is not None):
-                    prepared._verify(asdict(result.candidate))
+                    try:
+                        prepared._verify(asdict(result.candidate))
+                    except Unavailable:
+                        return self.rejected
                     return result
                 return self.rejected
             finally:
