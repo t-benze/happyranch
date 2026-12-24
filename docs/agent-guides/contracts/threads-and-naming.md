@@ -5,10 +5,18 @@
 The [private Start writer](../../specs/2026-12-22-subthreads.md#private-start-and-reconciliation)
 is only called explicitly on synthetic scratch databases. Verify the key
 against the authorized parent before lookup. Require complete membership
-timestamps and intact receipt-range evidence. A passive miss remains uncertain.
+timestamps and matching receipt and link neighbors. A passive miss remains uncertain.
+For absence and closure without a submission, recheck the opener. Prove
+each submitted and stored prefix separately. All decisions still require
+the complete bounded parent audit check. Exhaustion withholds the answer
+and can prevent settlement indefinitely.
 Explicit reconciliation returns an authorized decision
 or permanently closes the missing key. No ordinary thread, membership,
 invocation, charge or notification is created.
+
+A damaged link blocks operations that depend on it. An open owner can
+still use intact intervals. Orphaned rows prevent a fresh database open
+at the shared foreign-key check. Neither refusal settles a pending key.
 
 [The private S1 contract](../../specs/2026-12-22-subthreads.md) covers a
 reviewed projection, child input and one private pipe exchange. Opening setup fixes the parent cutoff.

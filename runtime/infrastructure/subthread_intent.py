@@ -85,11 +85,10 @@ def new_key(scope: Scope) -> str:
 
 
 _PREFIXES = "0123456789abcdef"
-_RANGE_LIMIT = 32
 
 
-def _occupancy(keys: list[str]) -> str:
-    return hashlib.sha256(encode(keys)).hexdigest()
+def _edge(source: str, successor: str) -> str:
+    return hashlib.sha256(encode(("st-edge-v1", source[0], source, successor))).hexdigest()
 
 
 # WITHOUT ROWID gives every lookup an intent-first key without implicit
@@ -97,8 +96,14 @@ def _occupancy(keys: list[str]) -> str:
 _SCHEMA = (
     """CREATE TABLE st_version (version INTEGER PRIMARY KEY CHECK(version=1),
         target TEXT NOT NULL, org TEXT NOT NULL) WITHOUT ROWID, STRICT""",
-    """CREATE TABLE st_occupancy (prefix TEXT PRIMARY KEY, digest TEXT NOT NULL)
-        WITHOUT ROWID, STRICT""",
+    """CREATE TABLE st_occupancy (
+        source TEXT PRIMARY KEY CHECK(length(source) IN (1,64)
+            AND length(CAST(source AS BLOB))=length(source) AND source NOT GLOB '*[^0-9a-f]*'),
+        successor TEXT NOT NULL CHECK(successor='' OR (length(successor)=64
+            AND length(CAST(successor AS BLOB))=64 AND successor NOT GLOB '*[^0-9a-f]*'
+            AND substr(successor,1,1)=substr(source,1,1) AND successor>source)),
+        digest TEXT NOT NULL CHECK(length(digest)=64 AND length(CAST(digest AS BLOB))=64
+            AND digest NOT GLOB '*[^0-9a-f]*')) WITHOUT ROWID, STRICT""",
     """CREATE TABLE st_receipt (intent TEXT PRIMARY KEY, scope BLOB NOT NULL,
         status TEXT NOT NULL CHECK(status IN ('started','closed'))) WITHOUT ROWID, STRICT""",
     """CREATE TABLE st_child (intent TEXT PRIMARY KEY REFERENCES st_receipt,
@@ -152,7 +157,7 @@ def _layout(c: sqlite3.Connection, scratch: Scratch, scope: Scope, install: bool
             _sql(c, statement)
         _sql(c, "INSERT INTO st_version VALUES(1,?,?)", scope.target, scope.org)
         for prefix in _PREFIXES:
-            _sql(c, "INSERT INTO st_occupancy VALUES(?,?)", prefix, _occupancy([]))
+            _sql(c, "INSERT INTO st_occupancy VALUES(?,?,?)", prefix, "", _edge(prefix, ""))
         observed = catalog()
     expected = list(base)
     for statement in _SCHEMA:
@@ -165,22 +170,39 @@ def _layout(c: sqlite3.Connection, scratch: Scratch, scope: Scope, install: bool
     require(observed == tuple(sorted(expected, key=lambda row: row[1])))
     require(_sql(c, "SELECT * FROM st_version LIMIT 2") == [(1, scope.target, scope.org)])
 
-    prefixes = _sql(c, "SELECT prefix FROM st_occupancy ORDER BY prefix LIMIT 17")
-    require(prefixes == [(p,) for p in _PREFIXES])
+    # Anchors are structural. Never reconstruct them from surviving receipts.
+    for prefix in _PREFIXES:
+        _successor(c, prefix)
 
 
-def _range_keys(c: sqlite3.Connection, prefix: str) -> list[str]:
-    # One bounded primary-key range. The witness is separate from every
-    # keyed family, including the last remaining receipt in this range.
-    rows = _sql(c, """
-        SELECT CASE WHEN length(CAST(intent AS BLOB)) = 64 THEN intent END
-        FROM st_receipt WHERE intent >= ? AND intent < ? ORDER BY intent LIMIT ?
-    """, prefix, chr(ord(prefix) + 1), _RANGE_LIMIT + 1)
-    keys = [key for key, in rows]
-    require(len(keys) <= _RANGE_LIMIT and all(type(k) is str and re.fullmatch("[0-9a-f]{64}", k)
-                                              for k in keys))
-    require(_sql(c, "SELECT digest FROM st_occupancy WHERE prefix=?", prefix) == [(_occupancy(keys),)])
-    return keys
+def _successor(c: sqlite3.Connection, source: str) -> str:
+    (target, seal), = _sql(c, "SELECT successor,digest FROM st_occupancy WHERE source=?", source)
+    require(not target or (re.fullmatch("[0-9a-f]{64}", target)
+                           and target[0] == source[0] and target > source))
+    require(seal == _edge(source, target))
+    return target
+
+
+def _neighbors(c: sqlite3.Connection, key: str) -> tuple[str, str]:
+    # Seek both indexes independently. A missing interval still has an
+    # incoming edge, even if every row in the interval has disappeared.
+    low, high = key[0], chr(ord(key[0]) + 1)
+
+    def seek(table: str, column: str) -> tuple[str, bool, str]:
+        select = f"SELECT {column} FROM {table} WHERE {column}"
+        before = _sql(c, select + f">? AND {column}<? ORDER BY {column} DESC LIMIT 1", low, key)
+        present = _sql(c, select + "=?", key)
+        after = _sql(c, select + f">? AND {column}<? ORDER BY {column} LIMIT 1", key, high)
+        for (value,) in before + present + after:
+            require(re.fullmatch("[0-9a-f]{64}", value))
+        return before[0][0] if before else low, bool(present), after[0][0] if after else ""
+
+    previous, hit, following = seek("st_receipt", "intent")
+    require(seek("st_occupancy", "source") == (previous, hit, following))
+    require(_successor(c, previous) == (key if hit else following))
+    if hit:
+        require(_successor(c, key) == following)
+    return previous, following
 
 
 def _authorized(proof: Authority, scope: Scope) -> None:
@@ -311,8 +333,8 @@ def _existing(c: sqlite3.Connection, key: str, proof: Authority, end: float,
 
 
 def _write(c: sqlite3.Connection, key: str, proof: Authority, submission: tuple | None,
-           identity: str, keys: list[str]) -> Receipt:
-    require(len(keys) < _RANGE_LIMIT)
+           identity: str, neighbors: tuple[str, str]) -> Receipt:
+    previous, following = neighbors
     scope, r = proof.scope, proof.rights
     result = Receipt("closed") if submission is None else Receipt("started", identity)
     _sql(c, "INSERT INTO st_receipt VALUES(?,?,?)", key, encode(astuple(scope)), result.status)
@@ -333,7 +355,12 @@ def _write(c: sqlite3.Connection, key: str, proof: Authority, submission: tuple 
         _sql(c, "INSERT INTO st_budget VALUES(?,?,?,?,?,?)", key, *budget)
     _sql(c, "INSERT INTO st_event VALUES(?,?,?)", key, result.status,
          _seal(key, scope, result, child, budget, agents))
-    _sql(c, "UPDATE st_occupancy SET digest=? WHERE prefix=?", _occupancy(sorted([*keys, key])), key[0])
+    _sql(c, "INSERT INTO st_occupancy VALUES(?,?,?)", key, following, _edge(key, following))
+    with closing(c.cursor()) as cursor:
+        cursor.execute("""UPDATE st_occupancy SET successor=?,digest=?
+            WHERE source=? AND successor=? AND digest=?""",
+            (key, _edge(previous, key), previous, following, _edge(previous, following)))
+        require(cursor.rowcount == 1)
     return result
 
 
@@ -467,14 +494,16 @@ class IntentStore:
                         actual, replies = _capture(c, proof.rights, review.projection.cutoff, end)
                         require(actual == review.projection and replies == review.replies
                                 and _digest(proof.rights, actual) == review.digest)
-                    keys = _range_keys(c, key[0])
+                    neighbors = _neighbors(c, key)
                     result, prior, text, mismatch = _existing(c, key, proof, end, submission)
                     if prior is None and not submission:
-                        _capture(c, proof.rights, None, end)
+                        # No draft to project. The opener still proves origin,
+                        # roster and the complete bounded parent audit stream.
+                        _capture(c, proof.rights, 1, end)
                     if result.status == "unknown" and (close or submission):
                         if submission:
                             require(time() < proof.deadline)
-                        result = _write(c, key, proof, submission, identity, keys)
+                        result = _write(c, key, proof, submission, identity, neighbors)
                         wrote = True
                 committed = wrote
                 if prior is not None:

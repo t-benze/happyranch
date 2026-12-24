@@ -291,17 +291,52 @@ The winner stores its receipt, identity, question, snapshot,
 ordered roles, first owed opening, frozen budget, reserved summary and
 redacted event in one commit. No turn starts and no parent row changes.
 
-On virgin installation, initialize seeds 16 independent occupancy digests,
-one per leading hex digit of the receipt index. Reopening verifies the
-layout and prefix inventory and never reconstructs missing evidence.
-Under the immediate writer, each decision checks the relevant digest
-against the ordered receipt keys in that indexed range. Read at most 33
-keys to enforce a limit of 32. A mismatch or overflow blocks the range.
-At capacity existing decisions remain readable, but a new disposition
-is refused. A Start or closure advances its digest in the same commit.
-Deleting every keyed row still leaves this evidence. It cannot recover
-lost bytes, detect coordinated replacement of the witness and receipts,
-or establish safety across wholesale rollback or unobserved old writers.
+On virgin installation, seed one anchor per lowercase hexadecimal digit.
+Reject the earlier disposable layout. Never rebuild links from receipts.
+Each receipt has a separate link at its digest. The anchor and each link
+name the immediate successor within that digit, or the empty string at
+the end. Seal each with SHA-256 of compact UTF-8 JSON
+`["st-edge-v1",digit,source,successor]`. Use the digit as the anchor
+source. These consistency witnesses convey no authority.
+
+Check all 16 anchors at open and use. Seek strict predecessor, exact
+presence and strict successor independently in the receipt and link
+primary keys, in binary order between the digit and its next ASCII
+character. Require agreement. A miss requires a direct edge from
+predecessor to successor. A hit requires both edges through the key.
+Validate the queried family even on a miss. Splice a new link and replace
+exactly one predecessor matching its previous successor and seal in the
+same immediate transaction as the decision. Each seek returns at most
+one row. Index work grows logarithmically and storage grows linearly.
+There is no per-digit decision quota. Losing a contiguous interval leaves
+its incoming edge and blocks insertion in that gap. This local check
+cannot repair lost bytes, detect coordinated replacement of independent
+evidence, or protect against whole-image rollback or old writers.
+
+With an existing owner, losing a receipt and its link leaves the incoming
+edge pointing at the missing key. Insertion on either side and reads of the
+affected endpoints fail before family validation. Other intact gaps remain
+usable. An isolated missing event or budget blocks the affected family.
+A bad outgoing seal blocks only operations consuming that edge.
+
+Orphaned children or events also fail the shared database constructor's
+file-wide foreign-key check. No private operation runs after that failure.
+On a separate file with intact foreign keys, local damage can survive
+successful reopening and explicit initialization. Neither step repairs
+the missing facts or resolves a pending submission.
+
+A fresh review reads through latest. Requestless absence and closure need
+the opener through position one. A submitted Start always proves its own
+cutoff, even on a hit. A stored winner independently requires its complete
+prefix and content clearance before disclosure or conflict. Later text or
+positions exceeding a new review's bounds do not invalidate a shorter
+prefix. All paths still check current membership, origin and the parent
+audit stream, including later candidates. More than 16,384 candidates,
+65,536 bytes in one relevant payload or 4 MiB in aggregate withholds even
+an opener-only answer. No fence is created by refusal. Recover with fresh
+authority and the same key if proof returns. Permanent audit exhaustion
+can leave a key unresolved despite restored access and transport.
+Resolving that limitation remains a prerequisite for exposure.
 
 The isolated writer uses a one-second database budget including acquisition
 and a busy timeout of at most 250 ms. The private connection is discarded
