@@ -857,11 +857,21 @@ WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --sequenti
 # One finite case, same venue:
 WORKFLOW_SCHEMA_PYTHON=3.12 bash scripts/test-workflow-schema-load.sh --sequential=returned_findings
 # Run each Usage case separately on both interpreters.
-for py in 3.12 3.14; do
-  for name in successor ordinary_return ordinary_usage; do
-    WORKFLOW_SCHEMA_PYTHON=$py bash scripts/test-workflow-schema-load.sh --sequential=$name
+(
+  usage_failed=0
+  for py in 3.12 3.14; do
+    for name in successor ordinary_return ordinary_usage; do
+      usage_rc=0
+      WORKFLOW_SCHEMA_PYTHON="$py" bash scripts/test-workflow-schema-load.sh --sequential="$name" || usage_rc=$?
+      printf 'WORKFLOW_SCHEMA_PYTHON=%s bash scripts/test-workflow-schema-load.sh --sequential=%s # exit %d\n' \
+        "$py" "$name" "$usage_rc"
+      if (( usage_rc != 0 )); then
+        usage_failed=1
+      fi
+    done
   done
-done
+  (( usage_failed == 0 ))
+)
 ```
 
 Use `--sequential=<name>` for any of the 43 selections below. The `all`
