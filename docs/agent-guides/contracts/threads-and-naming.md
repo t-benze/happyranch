@@ -8,6 +8,8 @@ Founder renames preserve the reviewed cutoff when the audit trail connects
 the original subject to the current one. A broken trail blocks capture and replay.
 Ordinary sends and parent session resume continue unchanged. A verified
 conversational reply remains eligible after a self-dispatch on that turn.
+Setup and each recheck require a usable consumption timestamp for the
+linked reply. Inconsistent evidence blocks the entire private read.
 Follow-up targets must differ from the author of the winning nomination.
 Neither an invitation nor a page cursor grants parent access. The typed result grants no wake, routing or publication authority.
 The [serial Linux control](../../operations/subthread-parent.md) now runs

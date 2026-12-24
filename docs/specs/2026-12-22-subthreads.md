@@ -47,6 +47,11 @@ budgets. Each old subject must match the preceding value and the final
 subject must match the parent. A valid rename preserves the reviewed
 cutoff and digest. Subjects never enter the child input. An internal
 message also needs a matching consumed REPLY on that exact sequence.
+Whenever capture or revalidation relies on consumption, require a complete
+consumed_at value stored as TEXT, at most 128 UTF-8 bytes, accepted by
+datetime.fromisoformat as in the invocation reader. Missing, malformed or
+oversized evidence makes the history unavailable. The timestamp proves
+consumption only together with the existing link, speaker and status checks.
 A separate task dispatch on the same invocation does not change reply
 origin. Ignore retired addressing metadata throughout capture and replay.
 

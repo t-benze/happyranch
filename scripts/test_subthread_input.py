@@ -643,6 +643,82 @@ async def test_continuations_and_assembly(venue: Any) -> None:
         SubthreadHistory(org, lambda: live)
 
 
+async def test_reply_consumption_evidence(venue: Any) -> None:
+    import sqlite3
+    from contextlib import closing
+    from types import SimpleNamespace
+
+    from runtime.infrastructure.database import Database
+
+    org, client = venue
+    db = org.db
+    parent = await compose(client)
+    await parent_run(org, client, parent, 1)
+    # Force a continuation on the same prefix as the consumed reply.
+    tail = "x" * 70000
+    await post(client, f"/{parent}/send", body_markdown=tail)
+    expected = [(1, "founder", "first"), (2, LEAD, "internal"), (3, "founder", tail)]
+    target, = db.execute("""SELECT id, consumed_at FROM thread_invocations WHERE thread_id=?
+                            AND purpose='reply' AND status='consumed' AND reply_message_seq=2""", (parent,))
+    key, original = target
+    assert isinstance(original, str) and 0 < len(original.encode()) <= 128
+
+    def review(source: Any = org) -> SubthreadHistory:
+        return SubthreadHistory(source, lambda: rights(parent))
+
+    def store(value: str | bytes | None, storage: str) -> None:
+        assert db.execute("UPDATE thread_invocations SET consumed_at=? WHERE id=?", (value, key)).rowcount == 1
+        db.commit()
+        row = db.execute("SELECT typeof(consumed_at), consumed_at FROM thread_invocations WHERE id=?",
+                         (key,)).fetchone()
+        assert tuple(row) == (storage, value) and not db.in_transaction
+
+    boundary = "2026-01-01T00:00:00.".ljust(128, "1")
+    baseline = review()
+    for stamp in (original, "2026-01-01", "2026-01-01 01:02:03.456-05:30", boundary):
+        store(stamp, "text")
+        linked, = [i for i in db.list_thread_invocations(parent) if i.id == key]
+        assert linked.consumed_at is not None
+        current = review()
+        assert current.digest == baseline.digest and read_all(current) == expected
+    store(original, "text")
+    intact = state(org)
+
+    for storage, fault in (("text", ""), ("null", None), ("text", "invalid"),
+                           ("blob", original.encode()), ("text", boundary + "1"),
+                           ("text", boundary + "!" * 100000)):
+        prior = review()
+        ready = attempt(prior)
+        ready.render()
+        ongoing = attempt(prior)
+        ongoing.render()
+        first = json.loads(ongoing.page())
+        cursor = first["next"]
+        assert cursor and not first["end"] and first["rows"][-1]["seq"] == 3
+        split = len(first["rows"][-1]["text"])
+        store(fault, storage)
+        before = state(org)
+        with closing(Database(db.path)) as reopened:
+            source = SimpleNamespace(db=reopened, root=org.root, slug=org.slug)
+            for access in (review, lambda: review(source), prior.page, ready.page,
+                           lambda: attempt(prior).render(), lambda: ongoing.page(cursor)):
+                with pytest.raises(Unavailable, match="^history_unavailable$"):
+                    access()
+                assert not db.in_transaction and not reopened.in_transaction
+        assert state(org) == before
+        with closing(sqlite3.connect(db.path, timeout=0)) as writer:
+            writer.execute("BEGIN IMMEDIATE")
+            assert writer.execute("UPDATE thread_invocations SET consumed_at=? WHERE id=?",
+                                  (original, key)).rowcount == 1
+            writer.commit()
+        assert state(org) == intact and read_all(review()) == expected
+        assert json.loads(ongoing.page(cursor)) == dict(
+            rows=[dict(seq=3, speaker="founder", offset=split, text=tail[split:])], next=None, end=True)
+    await post(client, f"/{parent}/send", body_markdown="later")
+    assert read_all(baseline) == expected
+    assert read_all(review()) == expected + [(4, "founder", "later")]
+
+
 async def test_origin_and_restrictions(venue: Any) -> None:
     from runtime.daemon.routes.artifacts import artifact_service
 
