@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+import math
 import os
 import subprocess
 import threading
 import time
 
-from runtime.orchestrator.host_supervisor import CancellationToken
+from runtime.orchestrator.host_supervisor import AdmissionRequest, CancellationToken
 from runtime.platform._codex_gate import _current, _TaskOwner
-from runtime.platform.session_backend import BackendLaunchError
+from runtime.platform.session_backend import BackendLaunchError, BackendPrepareError
 
 
 class _Stop:
@@ -60,6 +62,7 @@ class TaskCancellation(CancellationToken, _TaskOwner):
         self.attempt = None
         self._stops = {}
         self.primary = None
+        self.retry_granted = False
 
     def register(self, control):
         with self._lock:
@@ -130,11 +133,68 @@ class TaskCancellation(CancellationToken, _TaskOwner):
                 stop.complete = True
                 stop.condition.notify_all()
 
+    def _owns_request(self, request: AdmissionRequest) -> bool:
+        """Accept a supervisor copy only at a fresh post-admission boundary."""
+        if _current.get() is not self or request.cancellation is not self:
+            return False
+        previous = self.attempt
+        if request is self.request:
+            return previous is None and not self.retry_granted
+        if not self.retry_granted:
+            return False
+        from runtime.orchestrator.task_pause import current_invocation
+
+        inv = self.dispatch.invocation
+        reservation = request.move_reservation
+        if (inv is None or inv is not current_invocation() or not inv.admitted
+                or inv.owner not in {"ordinary", "v2"} or self.dispatch.origin_sid
+                or self.dispatch.token is not self or self.dispatch.worker != threading.get_ident()
+                or inv.attempt_committed or inv.unsettled or inv.commit_unknown
+                or reservation is None or reservation is not inv.move_reservation
+                or request.logical_id != inv.task.id or request.agent_id != inv.agent
+                or request.org != inv.store.org_slug or request.invocation_kind != "task"
+                or type(request.retry_attempt) is not int or request.retry_attempt <= 0):
+            return False
+        with inv.store.db._lock:
+            row = inv.store.row_uncommitted(inv.store.root_uncommitted(inv.task.id)["id"])
+            entry = inv._entry(row)
+            retry = entry["retry"]
+            current = inv.store.db.get_task(inv.task.id)
+            if (current is None or current.current_session_id != inv.session_id
+                    or current.assigned_agent != inv.agent or current.cancelled_at is not None
+                    or current.status != "in_progress" or current.block_kind is not None
+                    or current.orchestration_step_count != entry["fingerprint"]["count"] + 1
+                    or inv.store._live.get(inv.identity) is not inv
+                    or inv.orch._team_moves._reservations.get(inv.identity) is not reservation
+                    or not reservation.owner_live or reservation.cleanup_failed
+                    or (reservation.possible_launch and not reservation.quiescent)
+                    or reservation.task_id != inv.task.id or reservation.owner_id != inv.identity
+                    or reservation.session_id != inv.session_id or entry["session_id"] != inv.session_id
+                    or entry["agent"] != inv.agent or entry["owner"] != inv.owner
+                    or entry["phase"] not in {"prepared", "retry_deferred"}
+                    or entry["context"].get("execution_unknown")
+                    or retry.get("boundary") != "host" or retry["ordinal"] != request.retry_attempt):
+                return False
+        expected = self.request.with_retry_attempt(request.retry_attempt)
+        if previous is None:
+            # Rediscovery reconstructs monotonic age from the saved UTC stamp.
+            saved = getattr(inv, "deferred_entry", None)
+            if (not saved or saved["phase"] != "retry_deferred" or saved["retry"] != retry
+                    or request.enqueued_at is None or not math.isfinite(request.enqueued_at)):
+                return False
+            expected = replace(expected, enqueued_at=request.enqueued_at)
+        elif (not previous.closed or previous.control is None or not previous.control._ctx.retry_worthy()
+              or self.request.retry_attempt + 1 != request.retry_attempt):
+            return False
+        return request == replace(expected, move_reservation=reservation)
+
     def prepare(self, backend, request, pending):
-        if request is not self.request or _current.get() is not self:
-            raise BackendLaunchError("Codex request mismatch")
+        if not self._owns_request(request):
+            raise BackendPrepareError("Codex scope owner unavailable")
         if self.attempt is not None and not self.attempt.closed:
             raise BackendLaunchError("Previous Codex attempt unresolved")
+        self.retry_granted = False
+        self.request = request
         self.attempt = ScopeAttempt(backend, request, pending)
 
     def supervise(self, run, request, **kwargs):

@@ -20,7 +20,7 @@ from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
-from runtime.infrastructure.task_pause_controls import PauseControlError, TaskPauseStore, now
+from runtime.infrastructure.task_pause_controls import JournalCapacity, PauseControlError, TaskPauseStore, now
 from runtime.models import BlockKind, TaskRecord, TaskStatus
 
 
@@ -179,6 +179,7 @@ class TaskInvocation:
     admitted: bool = False
     attempt_committed: bool = False
     codex_original: bool = False
+    reclaim_enabled: bool = False
     recovery_deadline: float | None = None
     recovery_proof: dict | None = field(default=None, repr=False)
     admission_effects: Callable[[], None] | None = None
@@ -258,6 +259,22 @@ class TaskInvocation:
                     exc.add_note('sequential original preparation disposition unavailable: ' + type(observation).__name__)
             raise
 
+    def _price_admission(self, row: dict, *, upgrade: dict | None = None) -> None:
+        """A live sibling can release capacity. Leave this step rediscoverable."""
+        try:
+            self.store.price_uncommitted(row, upgrade=upgrade)
+        except JournalCapacity as exc:
+            # Move ownership spans the gaps before register_live and
+            # between release_live and the outer producer's actual close.
+            reservations = self.orch._team_moves._reservations
+            if self.owner in {"ordinary", "v2"} and any(
+                e["id"] != self.identity and e["id"] in reservations
+                and reservations[e["id"]].owner_live
+                for e in row["journal"]["entries"]
+            ):
+                raise DeferredRootPause("shared launch capacity busy") from exc
+            raise
+
     def _prepare(self) -> None:
         if self.owner == "sequential":
             if not self.workflow_dispatcher.queue_admission_allowed(self.task.id, invocation=self):
@@ -281,7 +298,7 @@ class TaskInvocation:
             # this entry separately even when the prior row is already full.
             from runtime.infrastructure.task_pause_controls import decode_journal
             decode_journal(json.dumps({"version": 1, "entries": entries[-1:]}))
-            self.store.price_uncommitted(row)
+            self._price_admission(row)
             self.reserve_entered = True
             self.move_reservation = self.orch._team_moves.reserve_task_uncommitted(self)
             self.store.save_journal_uncommitted(row)
@@ -460,6 +477,11 @@ class TaskInvocation:
     def _commit_local(self, ctx: Any = None) -> bool:
         """One writer commits with the terminal lock last and still owned."""
         self.commit_entered = True
+        if self.owner in {"ordinary", "v2"} and not self.admitted:
+            # Move the hook's initial config read before the claim. Its fresh
+            # per-target checks still run immediately before each action.
+            from runtime.orchestrator.org_config import load_org_config
+            self.reclaim_enabled = load_org_config(self.orch._paths).workspace_cleanup_reclamation_actions_enabled
         from contextlib import nullcontext
         sessions = self.orch._sessions
         lease = sessions.binding_lease(self.task.id, self.agent) if sessions else nullcontext()
@@ -500,8 +522,8 @@ class TaskInvocation:
                 if ctx is not None and ctx._terminal_reason is not None:
                     return False
                 if self.owner in {"ordinary", "v2"}:
-                    upgrade[(self.identity, self.session_id)] = (self.codex_original, False, False)
-                    self.store.price_uncommitted(row, upgrade=upgrade)
+                    upgrade[(self.identity, self.session_id)] = (self.codex_original, self.reclaim_enabled, False)
+                    self._price_admission(row, upgrade=upgrade)
                 if not self.admitted:
                     recovery_deadline = self._business_uncommitted(entry)
                 else:
@@ -724,6 +746,8 @@ class TaskInvocation:
                               "enqueued_at": prior.get("enqueued_at", enqueued_at or now()),
                               "schedule": prior.get("schedule", list(schedule or ())),
                               "not_before": (datetime.now(timezone.utc) + timedelta(seconds=backoff)).isoformat()}
+            if not ordinal and self.owner in {"ordinary", "v2"}:
+                self._price_admission(row)
             if ordinal:
                 entry["phase"] = "retry_deferred"
                 entry["started_at"] = entry["captured_generation"] = None

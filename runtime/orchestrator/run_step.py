@@ -4380,11 +4380,12 @@ def _prepare_workspace_cleanup_reclamation_context(
     """
     # The default is disabled.  Preserve the shared loader's strict parsing:
     # malformed configuration escapes exactly as it does at other consumers.
-    if not load_org_config(orch._paths).workspace_cleanup_reclamation_actions_enabled:
-        return ""
-
     from runtime.orchestrator.task_pause import current_invocation
     invocation = current_invocation()
+    enabled = (invocation.reclaim_enabled if invocation is not None else
+               load_org_config(orch._paths).workspace_cleanup_reclamation_actions_enabled)
+    if not enabled:
+        return ""
     if invocation is not None:
         invocation.price_launch(reclaim=True)
 

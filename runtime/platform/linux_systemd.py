@@ -998,9 +998,8 @@ class LinuxSystemdBackend:
             raise BackendPrepareError("logical_id is required")
         unit = f"{_UNIT_PREFIX}{request.logical_id}-{uuid.uuid4().hex[:8]}.scope"
         owner = _current.get()
-        guarded = owner is not None and owner.request is request
-        if isinstance(getattr(request, "cancellation", None), _TaskOwner) and (
-                not guarded or request.cancellation is not owner):
+        guarded = owner is not None and request.cancellation is owner
+        if not guarded and (owner is not None or isinstance(getattr(request, "cancellation", None), _TaskOwner)):
             raise BackendPrepareError("Codex scope owner unavailable")
         pending = (_TaskPending if guarded else PendingHandle)(
             backend=_BACKEND_NAME,

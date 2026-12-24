@@ -1950,6 +1950,9 @@ class Orchestrator:
         # backend.prepare/launch so a failing check never creates a scope.
         def _pre_launch_validator() -> None:
             pre_launch_integrity_validator()
+            # Called once after each host grant, before prepare/registration.
+            if linux_task and invocation is not None and invocation.admitted and not recovery:
+                token.retry_granted = True
 
         # A provider wait can outlast an adapter upgrade. Recheck only the
         # artifact and its dependencies after admission, before either kind

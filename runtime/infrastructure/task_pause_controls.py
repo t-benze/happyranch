@@ -320,7 +320,7 @@ _STAMP = "9999-12-31T23:59:59.999999+00:00"
 _CONVERSATION_BYTES = 1024 * 12
 
 
-def _closure_peak(entry, *, reclaim=False):
+def _closure_peak(entry, *, reclaim=False, settled=False):
     # ASCII-escaped JSON. One diagnostic append uses at most two bytes per
     # source byte (including the quotes, backslashes and literal newlines).
     ctx = entry["context"]
@@ -331,6 +331,8 @@ def _closure_peak(entry, *, reclaim=False):
         # Before splitlines(keepends=True), allow six escaped bytes plus
         # framing for every source byte. A later diagnostic shares that cap.
         extra = 9 * remaining
+    if settled:
+        extra = 0
     ctx.update(execution_unknown=True, producer_settled=True)
     entry.update(phase="result_processing", captured_generation=MAX_GENERATION,
                  started_at=_STAMP, generation=MAX_GENERATION)
@@ -338,6 +340,8 @@ def _closure_peak(entry, *, reclaim=False):
         ctx["audit_ids"] = [MAX_GENERATION, MAX_GENERATION]
     if entry["retry"]:
         entry["retry"]["ordinal"] = entry["retry"]["budget"]
+        if len(entry["retry"]["not_before"]) < len(_STAMP):
+            entry["retry"]["not_before"] = _STAMP
     proof = ctx.get("recovery_return")
     if proof is not None and proof["deadline_at"] is None:
         proof["deadline_at"] = _STAMP
@@ -352,34 +356,45 @@ def _journal_peak(entries, promises):
         width = len(_canonical(entry))
         ctx = entry["context"]
         key = (entry["id"], entry["session_id"])
-        split, reclaim, ready = promises.get(key, (False, False, False))
+        split, reclaim, _ = promises.get(key, (False, False, False))
         if (entry["owner"] != "job" and not ctx.get("producer_settled")
                 and (entry["phase"] != "unknown" or key in promises)):
             single = _closure_peak(deepcopy(entry), reclaim=reclaim and "cleanup" not in ctx)
             width = max(width, single)
             if split and entry["owner"] in {"ordinary", "v2"}:
                 count += 1
-                if ready:
-                    # A returned original can leave an independent unknown.
-                    # Its replacement carries the post-step fingerprint and
-                    # copied suffix, but not the original retry schedule.
-                    old = deepcopy(entry)
-                    old["id"] = "0" * 32
-                    new = deepcopy(entry)
-                    new.update(owner="recovery", session_id="sess-" + "0" * 32, retry={})
-                    fp = new["fingerprint"]
-                    fp.update(status="in_progress", count=fp["count"] + 1,
-                              agent=entry["agent"], session_id=entry["session_id"], block_kind=None)
-                    for name in ("jobs", "fanout"):
-                        if len(_canonical(fp[name])) < 4:
-                            fp[name] = None
-                    new["context"]["recovery_return"] = dict(
-                        origin_session_id=entry["session_id"], provider_session_id="",
-                        recovery_session_id=new["session_id"], deadline_at=_STAMP,
-                        duration_seconds=0, selection_version=2, origin_executor="codex",
-                        requested_model_provider="a" * 64)
-                    width = max(width, _closure_peak(old) + 1 + _closure_peak(new)
-                                + _CONVERSATION_BYTES + 31)
+                # A returned original can leave an independent unknown.
+                # Its replacement carries the post-step fingerprint and
+                # copied suffix, but not the original retry schedule.
+                old = deepcopy(entry)
+                old["id"] = "0" * 32
+                new = deepcopy(entry)
+                new.update(owner="recovery", session_id="sess-" + "0" * 32, retry={})
+                fp = new["fingerprint"]
+                fp.update(status="in_progress", count=fp["count"] + 1,
+                          agent=entry["agent"], session_id=entry["session_id"], block_kind=None)
+                for name in ("jobs", "fanout"):
+                    if len(_canonical(fp[name])) < 4:
+                        fp[name] = None
+                new["context"]["recovery_return"] = dict(
+                    origin_session_id=entry["session_id"], provider_session_id="",
+                    recovery_session_id=new["session_id"], deadline_at=_STAMP,
+                    duration_seconds=0, selection_version=2, origin_executor="codex",
+                    requested_model_provider="a" * 64)
+                # The retained producer has settled. Only the replacement
+                # can append a diagnostic, but BOTH copy the captured lines.
+                # Reserve the split even before the business claim.
+                capturing = reclaim and "cleanup" not in ctx
+                split_size = (_closure_peak(old, settled=True) + 1
+                              + _closure_peak(new, settled=capturing)
+                              + _CONVERSATION_BYTES + 31)
+                if capturing:
+                    # Up to five single-line facts and three header lines.
+                    # Six escaped bytes per UTF-8 byte plus JSON framing.
+                    # Each unused byte frees twelve across the two copies,
+                    # more than the two needed for a later diagnostic.
+                    split_size += 2 * (6 * 65536 + 3 * 8)
+                width = max(width, split_size)
         size += width
     return count, size
 
