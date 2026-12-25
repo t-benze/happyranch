@@ -209,7 +209,7 @@ export function formatFireAtInTz(isoString: string, tz: string, locale: Locale =
   try {
     const d = new Date(isoString)
     if (Number.isNaN(d.getTime())) return isoString
-    const datePart = formatDateShapeFor(locale, d, 'weekdayDate', tz)
+    const datePart = formatDateShapeFor(locale, d, 'monthDayYear', tz)
     const timePart = formatDateShapeFor(locale, d, 'clock24', tz)
     return `${datePart} · ${timePart}`
   } catch {
@@ -220,7 +220,7 @@ export function formatFireAtInTz(isoString: string, tz: string, locale: Locale =
 /** Format a Date for preview in a given IANA timezone. */
 export function formatPreviewInTz(date: Date, tz: string, locale: Locale = 'en'): string {
   try {
-    const datePart = formatDateShapeFor(locale, date, 'weekdayDate', tz)
+    const datePart = formatDateShapeFor(locale, date, 'monthDayYear', tz)
     const timePart = formatDateShapeFor(locale, date, 'clock24', tz)
     return `${datePart} · ${timePart}`
   } catch {
@@ -250,10 +250,20 @@ export function formatTimeInTz(isoString: string, tz: string, locale: Locale = '
   }
 }
 
-/**
- * Calendar date (month short, day, year) for review/expiry presentation in the
- * host timezone, through the canonical explicit-locale formatter.
- */
-export function formatReviewDate(value: Date, locale: Locale = 'en'): string {
-  return formatDateShapeFor(locale, value, 'monthDayYear')
+export function instant(iso?: string | null): number {
+  if (!iso || !/^\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d:\d\d)$/.test(iso)) return NaN
+  const day = new Date(iso.slice(0, 10) + 'T00:00:00Z')
+  return Number.isFinite(day.getTime()) && day.toISOString().slice(0, 10) === iso.slice(0, 10)
+    ? Date.parse(iso) : NaN
+}
+
+export function localStamp(iso: string | null, zone: string, locale: Locale, dateOnly = false): string {
+  if (!iso || !zone || !Number.isFinite(instant(iso))) return ''
+  try {
+    if (dateOnly) return formatDateShapeFor(locale, new Date(iso), 'monthDayYear', zone)
+    const formatted = formatFireAtInTz(iso, zone, locale)
+    return formatted === iso ? '' : formatted + ' ' + zone
+  } catch {
+    return ''
+  }
 }
