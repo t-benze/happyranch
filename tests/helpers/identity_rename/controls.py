@@ -64,6 +64,10 @@ class Resources(hosted.Operation):
         name = Path(path).name
         if name == 'manifest.json':
             return encoded({k: [len(v), digest(v)] for k, v in self.files.items()})
+        if name == 'wait.json':
+            return encoded(dict(exit=self.status, pid=2, start=1))
+        if name == 'parent.log':
+            return b'control'
         if path.startswith('/scratch/'):
             return self.raw.replace(b'tests=', b'testy=') if self.fault == 'raw' else self.raw
         value = self.files[name]
@@ -77,6 +81,10 @@ class Resources(hosted.Operation):
             assert self.running and args[1] == self.ids['holder']
             if args[4] == hosted.SPACE:
                 return '[[1,1],[1,1]]'
+            if args[4] == hosted.PRESSURE:
+                return '[1,2,0,0,0,0,1,2,1,1]'
+            if args[4] == hosted.RAW_PREFIX:
+                return json.dumps([[NODES[0]+'.xml'], ['01']])
             assert args[4] == hosted.INVENTORY
             return json.dumps({name: [len(raw), digest(raw)] for name, raw in self.files.items()})
         if args[0] == 'stop':
@@ -110,6 +118,13 @@ def reject(call: Callable, *args: object) -> None:
 
 
 def driver_controls() -> None:
+    sample = [1,2,0,0,0,0,1,2,1,1]
+    for index, value in ((1,64*hosted.MIB),(4,1),(5,1),(7,17),(9,0)):
+        altered = sample.copy()
+        altered[index] = value
+        reject(hosted.pressure, altered, True)
+        hosted.pressure(sample, True)
+    print('holder memory, OOM, PID and shared memory cuts, restored measurements')
     assert hosted.ENGINE == '28.0.4' and hosted.DRIVER_SIZE == 12079
     assert hosted.DRIVER_SHA256 == '593548632129d72b2fe94724355b5240ea071c040cce654e151455cd807f2bf8'
     assert hosted.DRIVER_URL == ('https://raw.githubusercontent.com/moby/moby/'
@@ -159,7 +174,7 @@ def prefixes() -> None:
 
     for i, node in enumerate(NODES):
         check(19, 'before', None)
-        check(19, 'wait', dict(pid=i+1, start=i+1, exit=19))
+        check(19, 'wait', dict(pid=i+2, start=i+1, exit=19))
         raw = junit(node, 0)
         for changed in (raw.replace(b'tests="1"', b'tests="2"'), raw.replace(b'skipped="0"', b'skipped="1"'),
                         raw.replace(node.encode(), b'wrong'), b'<!DOCTYPE x>'+raw, raw + b' ' * 1048576):
@@ -429,9 +444,13 @@ def archive_controls(op: Resources) -> None:
         reject(hosted.downloaded,out,op.sha,1)
         (out/'local.go').write_bytes(data)
         reject(hosted.downloaded,out,op.sha,1)
+        for change in (dict(waits=[]), dict(storage={}), dict(removed=op.record['removed'][:-1]),
+                       dict(events=[e for e in op.record['events'] if e[1] != 'absent-id'])):
+            (out/'operation.json').write_bytes(encoded(op.record | change))
+            reject(hosted.downloaded,out,op.sha,1)
         op.persist()
         assert hosted.downloaded(out,op.sha,1) == 19
-    print('archive hash, recomputed altered driver, receipt-only refusal, restored failed prefix')
+    print('archive hash, recomputed altered driver, receipt, waits, storage, removals, ID absence, restored failed prefix')
 
 
 def ambiguous_create(root: Path) -> None:

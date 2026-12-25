@@ -380,7 +380,7 @@ def hashes(*values: str) -> None:
 def positive(row: dict, index: int, sha: str) -> None:
     """Closed allowlist before copying anything out of the work namespace."""
     assert set(row) == set('sha python parent shim stubs cli denials boots delivery plan witness attempts names links seal handoff'.split())
-    assert row['sha'] == sha and row['denials'] == 6
+    assert row['sha'] == sha and type(row['denials']) is int and row['denials'] == 6
     assert set(row['stubs']) == {'claude', 'codex', 'opencode'} and len(row['names']) == 2
     hashes(*(row[k] for k in 'python parent shim cli plan witness links seal handoff'.split()),
            *row['stubs'].values(), *row['names'])
@@ -393,13 +393,14 @@ def positive(row: dict, index: int, sha: str) -> None:
     assert len(row['boots']) == index + 1
     for boot in row['boots']:
         assert set(boot) == {'daemon', 'wrapper', 'port', 'backend', 'closed'}
-        assert boot['closed'] is True and 0 < boot['port'] <= 65535
+        assert boot['closed'] is True and type(boot['port']) is int and 0 < boot['port'] <= 65535
         assert boot['backend'] in ('macos-process-group', 'linux-systemd-cgroup-v2')
         pid(boot['wrapper'])
         pid(boot['daemon'])
     delivery = row['delivery']
     assert set(delivery) == set('kind stub plan callback thread link start end ack exit body agent org'.split())
     assert (delivery['kind'], delivery['agent'], delivery['org']) == ('delivery', 'wellness_consultant', 'alpha')
+    assert all(type(delivery[k]) is int for k in ('exit','ack','start','end'))
     assert delivery['exit'] == 0 and delivery['ack'] == index
     for key in ('stub', 'plan', 'callback'):
         pid(delivery[key])
@@ -409,6 +410,7 @@ def positive(row: dict, index: int, sha: str) -> None:
         assert set(attempt) == set('thread start end link status reply body'.split())
         assert re.fullmatch(r'THR-[0-9]+', attempt['thread']) and attempt['thread'] == delivery['thread']
         hashes(attempt['link'], attempt['body'])
+        assert type(attempt['start']) is type(attempt['end']) is int
         assert (attempt['start'], attempt['end']) == (1 + i, 1 + 2 * i)
         assert (attempt['status'], attempt['reply']) == (('consumed', 2 + 2*i) if i <= index else ('pending', None))
     assert all(delivery[k] == row['attempts'][index][k] for k in ('start', 'end', 'body', 'link'))
@@ -435,6 +437,8 @@ def verify(files: dict[str, bytes], sha: str, code: int, tree: str) -> dict:
         if phase == 'wait':
             assert set(attempt) == {'pid', 'start', 'exit'}
             assert all(type(v) is int and v > 0 for v in attempt.values()) and attempt['exit'] == code
+            if stages:
+                assert attempt['pid'] != stages[-1]['pid'] and attempt['start'] > stages[-1]['start']
         elif phase == 'xml':
             assert attempt == {k: stages[-1][k] for k in ('pid', 'start', 'exit')}
         else:
@@ -610,10 +614,17 @@ def enter(node: str, sha: str) -> str:
             return role
         completed = read(directory/'receipt.json',65536)
         record = receipt(completed)
-        assert record['descriptor'] == digest(raw) and record['exit'] == 0
+        assert set(record) == {'descriptor','handoff','exit','xml','outcome','build'}
+        assert record['descriptor'] == digest(raw) and type(record['exit']) is int and record['exit'] == 0
+        hashes(record['build'],record['xml'],record['outcome'])
         assert (directory/'once').is_file()
         if i == 1:
             seal = digest(read(ROOT/'handoff.json'))
+            assert record['xml'] == digest(read(ROOT / (NODES[0]+'.xml'), 1048576))
+            assert record['build'] == build_identity(Path('/source/web/dist'))
+            source = json.loads(read(ROOT / 'source.json', 65536), object_pairs_hook=unique)
+            positive(source, 0, sha)
+            assert source['handoff'] == seal and record['outcome'] == digest(encoded(source))
         assert record['handoff'] == seal
         previous = digest(completed)
     raise AssertionError('empty vector')
@@ -674,6 +685,10 @@ def run(sha: str, authority: dict) -> int:
                 status = child.wait()
             code = status if status >= 0 else 128 - status
             attempt = dict(pid=child.pid, start=stamp, exit=code)
+            with (directory/'wait.json').open('xb') as stream:
+                stream.write(encoded(attempt))
+            with (directory/'parent.log').open('xb') as stream:
+                stream.write(log)
             if not xml.exists() and code:
                 phase = 'wait'
                 break
@@ -689,7 +704,10 @@ def run(sha: str, authority: dict) -> int:
                 assert read(ROOT/'authority.json') == encoded(authority)
                 row = json.loads(read(ROOT / (node.removeprefix('test_v1_') + '.json')), object_pairs_hook=unique)
                 positive(row, i, sha)
-                seal = digest(read(ROOT/'handoff.json'))
+                observed = digest(read(ROOT/'handoff.json'))
+                if i:
+                    assert observed == seal
+                seal = observed
                 assert row['handoff'] == seal
                 complete = encoded(dict(descriptor=digest(entry), handoff=seal, exit=code, xml=checksum,
                                         outcome=digest(encoded(row)), build=build))
@@ -719,6 +737,16 @@ def run(sha: str, authority: dict) -> int:
     files = {p.name: read(p, 65536) for p in OUT.iterdir()}
     verify(files, sha, code, tree)
     (ROOT / 'manifest.json').write_bytes(encoded({k: [len(v), digest(v)] for k, v in files.items()}))
+    if not code:
+        group = Path('/sys/fs/cgroup')
+        def counter(name, field=None):
+            text = (group/name).read_text()
+            return int(text if field is None else dict(line.split() for line in text.splitlines())[field])
+        shm = os.statvfs('/dev/shm')
+        print(json.dumps([counter('memory.current'), counter('memory.peak'), counter('memory.stat','file'),
+                          counter('memory.stat','shmem'), counter('memory.events','oom'),
+                          counter('memory.events','oom_kill'), counter('pids.current'), counter('pids.peak'),
+                          counter('cpu.stat','usage_usec'), shm.f_bavail*shm.f_frsize]))
     return code
 
 

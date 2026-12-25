@@ -7662,8 +7662,11 @@ Only deterministic registered stubs may reach the pinned CLI.
 The source seals before, absent, returned, edited, task, complete, cancelled,
 eligible, spent and order histories, then the debt-free web-v1 pair, then
 the delivery pair. Require all 12 roles and 14 org inventories. Only disposable
-workflow copies receive the existing empty authoring preparation. Both original
-queue owners must close before reservation. Verify zero publication at callback
+workflow copies receive the existing empty authoring preparation. Check the
+original layouts and prepared histories independently. A separate copy
+of the absent state lets waiting claim Plain. A conflicting enrollment must
+return 409 and leave only the native writer audit pair and sequence change.
+Both original queue owners must close before reservation. Verify zero publication at callback
 commit, one original insertion on report consumption and the tracked dequeue.
 Check recovery of a lost publication on a separate duplicate. No dispatch of
 retained work. Authenticate all seals before opening a duplicate. Finish
@@ -7678,7 +7681,10 @@ or hosted credit by themselves.
 All stages share 1,620 seconds from job start, including 120 reserved for
 cleanup. Acquisition, init, preparation and both parents together have ceilings
 of 120, 60, 600 and 780 seconds respectively. Require the full work window
-before launch. Check cgroup, exit, memory and space receipts. Scratch is
+before launch. Check cgroup memory, OOM, PID, CPU and shared memory
+observations for the holder at transitions and each successful payload.
+Compare parent waits, raw XML and log digests privately through the holder.
+Verify absence by container ID and name after removal. Scratch is
 4 GiB/200,000 inodes and evidence 192 MiB/10,000. Work files are limited to
 8 MiB each and the final export to 256 MiB/14,000 entries.
 

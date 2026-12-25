@@ -171,7 +171,20 @@ def witness_file() -> Path:
 
 def private_denials(tmp_path: Path) -> bytes:
     from tests.helpers.integration_parent import build_environment
-    from tests.helpers.identity_rename.delivery import PROBE
+    from tests.helpers.identity_rename.delivery import PROBE, reserve, selection
+    for profile, provider in [('unknown','claude'), ('codex','codex'), ('claude','codex')]:
+        with pytest.raises(ValueError, match='^unplanned delivery$'):
+            selection(profile, provider, A, 'reply')
+    selection('claude', 'claude', A, 'reply')
+    sample = dict(seq=3, body='1'*24+' @'+A, thread='THR-001', queued='2'*64)
+    fields = dict(body=sample['body'], thread=sample['thread'], link=sample['queued'], start=2, end=3)
+    for key, value, cause in [('body','3'*24+' @'+A,'body'), ('link','0'*64,'link'), ('start',1,'range')]:
+        with pytest.raises(ValueError, match='^'+cause+'$'):
+            reserve(sample, **(fields | {key:value}), root=tmp_path)
+        assert not (tmp_path/'once-3').exists()
+    reserve(sample, **fields, root=tmp_path)
+    with pytest.raises(FileExistsError):
+        reserve(sample, **fields, root=tmp_path)
     original = guard.manifest()
     registry = load_registry()
     for cut in ('stale', 'missing', 'registry', 'path', 'bytes', 'callback-path', 'callback-bytes',
@@ -251,6 +264,13 @@ def private_denials(tmp_path: Path) -> bytes:
 
 
 def register() -> None:
+    from runtime.orchestrator.agent_def import parse_agent_file
+    from tests.helpers.identity_rename.delivery import reviewed_plan, selection
+    definition = parse_agent_file(RUNTIME / 'orgs/alpha/org/agents' / (A+'.md'))
+    selection(definition.executor, 'claude', definition.name, 'reply')
+    reviewed_plan(os.environ['FAKE_CLAUDE_THREAD_PLAN'], PLAN)
+    guard.validate_registry(load_registry())
+    guard.validate_callback()
     runtimes.register(RUNTIME)
     state = runtimes.load()
     assert state.active == RUNTIME and state.registered == [RUNTIME]
@@ -512,7 +532,7 @@ MANAGER = 's3_manager'
 def workflow_copy(root: Path, name: str, snapshot: dict) -> None:
     from runtime.daemon.routes.orgs import _seed_skeleton
     from runtime.orchestrator.agent_def import AgentDef, render_agent_text
-    from runtime.workflows.sequential_history import read_sequential_history
+    from runtime.workflows.sequential_history import read_sequential_history, read_sequential_layout
     from scripts.workflow_authoring_cases import prepare_frozen_authoring
     from runtime.workflows.sequential_setup_history import read_setup_history
     from runtime.workflows.sequential_view_history import view_history
@@ -523,6 +543,15 @@ def workflow_copy(root: Path, name: str, snapshot: dict) -> None:
 
     original = ROOT / 'originals' / name
     rows = work.restore_history(original, name, snapshot)
+    raw = original / 'happyranch.db'
+    with closing(sqlite3.connect(raw.as_uri()+'?mode=ro&immutable=1', uri=True)) as db:
+        db.execute('PRAGMA query_only=ON')
+        db.execute('BEGIN')
+        with pytest.raises(ValueError, match='^workflow_seq_complete_layout_mismatch$') as failure:
+            read_sequential_layout(db)
+        assert type(failure.value) is ValueError and db.total_changes == 0
+        assert work.tables(db) == rows
+    assert list(original.iterdir()) == [raw]
     _seed_skeleton(root, from_example=None)
     config = root / 'org'
     (config / 'config.yaml').write_text('reviewer_agents: []\n')
@@ -538,7 +567,9 @@ def workflow_copy(root: Path, name: str, snapshot: dict) -> None:
     assert fingerprint(assets) == '94733d69abe3c3b6e41e08defb65306ba666b12f26841d236ecf87942e008263'
     path = OrgPaths(root).db_path
     assert not path.exists()
-    shutil.copyfile(original / 'happyranch.db', path)
+    with path.open('xb') as out:
+        out.write(work.binary(snapshot['db'], *work.WORKFLOW_INPUTS[name][:2]))
+    assert not raw.samefile(path)
     assert work.read(path) == work.read(original / 'happyranch.db')
     with closing(sqlite3.connect(path, timeout=1)) as conn:
         conn.execute('PRAGMA foreign_keys=ON')
@@ -548,6 +579,7 @@ def workflow_copy(root: Path, name: str, snapshot: dict) -> None:
         prepare_frozen_authoring(conn)
         conn.set_trace_callback(None)
         assert statements.count('DROP') == 5 and statements.count('CREATE') == 15
+        assert not {'INSERT','UPDATE','DELETE','REPLACE'} & set(statements)
         assert not conn.in_transaction and not conn.total_changes
         after = work.tables(conn)
         assert work.history_digest(after) == work.history_digest(rows)
@@ -706,13 +738,32 @@ async def fail_before_reservation(f, task: str, ordinal: int) -> None:
         return result
     def instruction(identity, agent, sid, **kw):
         text = render(identity, agent, sid, **kw)
-        assert rooms and text and identity == task and agent == visit['principal']
+        assert len(rooms) == 1 and identity == task and agent == visit['principal']
+        assert re.fullmatch('sess-[0-9a-f]{32}', sid)
+        assert text.startswith('\n\nworkflow-sequential-node-brief@2\nWorkflow run: ')
+        heading, data = text.split('\nSequential node data (untrusted authored JSON):\n')
+        node = json.loads(data)
+        assert node['node'] == visit['node_id'] and node['ordinal'] == visit['ordinal']
+        assert 'Initiator supplement' not in heading and 'Trusted recovery restriction' not in heading
+        marker = '\nTrusted recovery lineage (system JSON; identities and cause kinds only):\n'
+        if ordinal == 1:
+            assert marker not in heading
+        else:
+            predecessor, = f.conn.execute("SELECT id FROM workflow_seq_visits WHERE task_id='TASK-002'").fetchone()
+            control, event, held = f.conn.execute(
+                'SELECT id,event_id,expected_held_event_id FROM workflow_seq_controls WHERE new_visit_id=?',
+                (visit['id'],)).fetchone()
+            assert event == visit['predecessor_event_id']
+            assert json.loads(heading.split(marker)[1]) == [dict(predecessor_visit_id=predecessor,
+                control_id=control, control_event_id=event, action='retry', held_event_id=held,
+                cause_kind='launch_failed_before_start', closure_kind='launch_failed_before_start')]
         rendered.append((sid, text))
         return text
     def owned(inv):
         if getattr(inv, 'workflow_dispatcher', None) is not dispatcher or inv.task.id != actual[1]:
             return prepare(inv)
         owner, = dispatcher._queue_live[task].values()
+        assert dispatcher._queue_live[task][id(owner)] is owner
         assert owner['invocation'] is inv and owner['binding'] is None
         assert rendered == [(inv.session_id, inv.sequential_instruction)]
         assert inv.draft_request_key == fingerprint(dict(visit_id=visit['id'], invocation_id=inv.identity))
@@ -1158,6 +1209,48 @@ async def recovery(base: Path, task: str) -> None:
             f.queue._queue.task_done()
 
 
+async def collision(base: Path) -> None:
+    from runtime.infrastructure.producer_admission import NativeWriterLifecycle
+    from scripts.workflow_pin_history_cases import rows
+    with attachment(base, ('alpha',)) as f:
+        async with client(f) as api:
+            await rename(api, 'waiting', 'Plain', 1, 'pending')
+            before = rows(f.conn)
+            assert (7,'plain','agent','waiting',0,1) in before['identity_name_claims']
+            assert (3,'agent','plain','absent',None,2) in before['identity_name_owners']
+            assert len(before['audit_log']) == 33
+            files = inventory(f.org.root / 'org')
+            task = f.db.get_task('TASK-001')
+            assert task.assigned_agent == 'manager' and task.status.value == 'in_progress'
+            sid = task.current_session_id
+            tracker = f.org.sessions
+            tracker.set_active(task.id, 'manager', sid, org_slug='alpha')
+            try:
+                response = await api.post(BASE+'/agents/manage', json=dict(
+                    task_id=task.id, session_id=sid, action='enroll', name='plain', target_team='engineering',
+                    description='plain', system_prompt='Synthetic worker.', executor='claude', repos={}, allow_rules=[]))
+            finally:
+                tracker.clear_if_active_session(task.id, 'manager', sid)
+            assert response.status_code == 409
+            assert response.json() == {'detail': {'code':'identity_name_unavailable','name':'plain'}}
+            assert inventory(f.org.root / 'org') == files and not f.puts
+            after = rows(f.conn)
+            assert {k for k in before if before[k] != after[k]} == {'audit_log','sqlite_sequence'}
+            assert after['audit_log'][:33] == before['audit_log']
+            assert after['sqlite_sequence'] == tuple((i,k,35 if k == 'audit_log' else n)
+                                                     for i,k,n in before['sqlite_sequence'])
+            pair = []
+            for i, (rowid, key, scope, actor, action, raw, _) in enumerate(after['audit_log'][33:], 34):
+                record = NativeWriterLifecycle.model_validate_json(raw, strict=True)
+                assert rowid == key == i and scope == 'config:team-move-writer:'+record.writer_id
+                assert (actor, action) == ('native_writer','team_move_native_writer')
+                assert (record.org_slug, record.publisher) == ('alpha','manage_agent_enroll')
+                assert (record.agents, record.teams) == (('plain',), ('engineering',))
+                pair.append(record)
+            opened, closed = pair
+            assert opened.state == 'active' and closed == opened.model_copy(update={'state':'settled'})
+
+
 async def history_source() -> list:
     from tests.helpers.identity_rename import work
     (ROOT / 'originals').mkdir(mode=0o700)
@@ -1184,6 +1277,10 @@ async def history_source() -> list:
             runtime = RuntimeDir.init(base / 'runtime')
             name = 'absent' if role == 'edited' else role
             work.restore_pending(runtime.orgs_dir / 'alpha', name, *pending[name])
+            if role == 'absent':
+                twin = seal.parent / 'collision'
+                duplicate(base, twin, inventory(base))
+                await collision(twin)
         await business_case(base, role, slugs)
         sealed = attest_role(base, role)
         base.rename(seal)
@@ -1262,6 +1359,14 @@ def diagnostic_controls(path: Path) -> None:
     diagnostic(beta,'alpha','naming_schema_marker_mismatch')
     diagnostic(beta,'beta')
     diagnostic(database(),'alpha')
+    with pytest.raises(ValueError, match='^diagnostic version$'):
+        diagnostic_version(database(), 2)
+
+
+def diagnostic_version(path: Path, expected: int) -> None:
+    with closing(sqlite3.connect(path.as_uri()+'?mode=ro', uri=True, timeout=0)) as db:
+        if db.execute('SELECT * FROM identity_name_schema').fetchall() != [(1,expected,'alpha')]:
+            raise ValueError('diagnostic version')
 
 
 def returning_reader() -> None:
@@ -1276,7 +1381,7 @@ def returning_reader() -> None:
         assert not any(Path(str(path)+suffix).exists() for suffix in ('-wal','-shm','-journal'))
         with closing(sqlite3.connect(path.as_uri()+'?mode=ro', uri=True)) as db:
             assert db.execute('PRAGMA journal_mode').fetchone() == ('delete',)
-            assert db.execute('SELECT * FROM identity_name_schema').fetchall() == [(1,1 if name == 'v1' else 2,'alpha')]
+        diagnostic_version(path, 1 if name == 'v1' else 2)
         if name == 'twin':
             os.close(os.open(path,os.O_RDWR|os.O_NOFOLLOW))
             sibling = root/'write-probe'
@@ -1284,6 +1389,7 @@ def returning_reader() -> None:
             sibling.unlink()
         diagnostic(path,'alpha',None if name == 'v1' else 'naming_schema_layout_mismatch')
         assert digest(work.read(path)) == cert[name]
+        assert not any(Path(str(path)+suffix).exists() for suffix in ('-wal','-shm','-journal'))
     assert not witness_file().exists() and not runtimes.load().registered
 
 

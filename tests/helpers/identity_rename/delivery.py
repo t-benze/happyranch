@@ -154,6 +154,23 @@ exit "$status"
 """
 
 
+def selection(profile, provider, agent, purpose):
+    if (profile, provider, agent, purpose) != ('claude', 'claude', A, 'reply'):
+        raise ValueError('unplanned delivery')
+
+
+def reserve(plan, body, thread, link, start, end, root):
+    if body != plan['body'] or not re.fullmatch('[0-9a-f]{24} @' + (A if 'held' in plan or end == 3 else NEW), body):
+        raise ValueError('body')
+    if (start, end) not in ((1, 1), (2, 3)) or end != plan['seq']:
+        raise ValueError('range')
+    if end == 3 and (thread, link) != (plan['thread'], plan['queued']):
+        raise ValueError('link')
+    slot = 'held-' + str(plan['held']) if 'held' in plan else str(end)
+    assert re.fullmatch(r'(held-[12]|1|3)', slot)
+    (root / f'once-{slot}').touch(exist_ok=False)
+
+
 def callback() -> None:
     """One real, sequence-bound callback from inside the registered Claude stub."""
     from guard import manifest, validate_callback, validate_plan, witness
@@ -184,9 +201,7 @@ def callback() -> None:
         link = digest(token.encode())
         if 'queued' in plan:
             assert (thread, link) == (plan['thread'], plan['queued'])
-    slot = 'held-' + str(plan['held']) if 'held' in plan else str(end)
-    assert re.fullmatch(r'(held-[12]|1|3)', slot)
-    (ROOT / f'once-{slot}').touch(exist_ok=False)
+    reserve(plan, body, thread, link, start, end, ROOT)
     binding = manifest()
     validate_callback(binding)
     payload = dict(thread_id=thread, speaker=A, invocation_token=token,
@@ -499,11 +514,13 @@ def observe_returns() -> None:
     @contextmanager
     def retained(org):
         task = asyncio.current_task()
-        with lifetime(org) as admitted:
-            yield admitted
-        if task in active:
-            assert task not in org._runner_tasks
-            mark(active[task], 'lifetime')
+        try:
+            with lifetime(org) as admitted:
+                yield admitted
+        finally:
+            if task in active:
+                assert task not in org._runner_tasks
+                mark(active[task], 'lifetime')
     OrgState._runner_lifetime = retained
 
     pair = runner._invocation_lock
@@ -547,8 +564,11 @@ def observe_returns() -> None:
         result = execute(*args, **kwargs)
         exits.append((result.success, result.returncode))
         return result
-    def supervised(*args, **kwargs):
-        result = supervise(*args, **kwargs)
+    def supervised(supervisor, request, **kwargs):
+        selection(request.executor_profile, 'claude', request.agent_id, 'reply')
+        assert request.invocation_kind == 'thread' and request.org == 'alpha'
+        result = supervise(supervisor, request, **kwargs)
+        assert result.request is request and result.cleanup_error is None
         outcomes.append(result.terminal_reason)
         return result
     ClaudeExecutor.run, HostSessionSupervisor.run = executed, supervised

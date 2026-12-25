@@ -104,6 +104,25 @@ def destination() -> Path:
 
 
 # All scripts travel as literal arguments. Only named tmpfs volumes are mounted.
+PRESSURE = """
+const fs=require("fs")
+const read=name=>fs.readFileSync("/sys/fs/cgroup/"+name,"ascii").trim()
+const field=(name,key)=>Number(read(name).split("\\n").find(x=>x.startsWith(key+" ")).split(" ")[1])
+console.log(JSON.stringify([Number(read("memory.current")),Number(read("memory.peak")),
+ field("memory.stat","file"),field("memory.stat","shmem"),field("memory.events","oom"),
+ field("memory.events","oom_kill"),Number(read("pids.current")),Number(read("pids.peak")),
+ field("cpu.stat","usage_usec"),fs.statfsSync("/dev/shm").bavail*fs.statfsSync("/dev/shm").bsize]))
+"""
+
+
+def pressure(values: list, holder: bool = False) -> None:
+    current, peak, files, shared, oom, kills, pids, maximum, cpu, free = values
+    assert all(type(n) is int and n >= 0 for n in values)
+    assert 0 < current <= peak < (64 if holder else 3840)*MIB
+    assert 0 < pids <= maximum <= (16 if holder else 496)
+    assert cpu and not oom and not kills and 0 < free <= 256*MIB
+
+
 BOUNDARY = """
 set -euo pipefail
 test "$(cat /sys/fs/cgroup/memory.max)" = "$1"
@@ -172,7 +191,13 @@ exec /source/.venv/bin/python tests/helpers/identity_rename/work.py "$4" "$7"
 """
 INVENTORY = """
 const f=require('fs'), crypto=require('crypto')
-if (f.readFileSync('/scratch/source-sentinel','ascii')!==process.argv[1]) process.exit(89)
+const source='/scratch/source-sentinel'
+if (process.argv[3]==='empty') {
+ if (f.readdirSync('/scratch').includes('source-sentinel') || f.readdirSync('/evidence').length) process.exit(89)
+} else {
+ const s=f.lstatSync(source)
+ if(!s.isFile()||s.nlink!==1||s.uid!==1000||s.size!==40||f.readFileSync(source,'ascii')!==process.argv[1]) process.exit(89)
+}
 const items={}
 function checked(p,s) {
  const fd=f.openSync(p,f.constants.O_NOFOLLOW|f.constants.O_RDONLY)
@@ -191,6 +216,16 @@ for (const name of f.readdirSync('/evidence')) {
  items[name]=[s.size,crypto.createHash('sha256').update(checked(p,s)).digest('hex')]
 }
 console.log(JSON.stringify(items))
+"""
+RAW_PREFIX = """
+const f=require('fs'), root='/scratch/naming-tests'
+const files=f.readdirSync(root).filter(p=>p.endsWith('.xml')).sort()
+const waits=[]
+for(const p of f.readdirSync(root+'/stages')) {
+ if(!['01','02'].includes(p)||!f.lstatSync(root+'/stages/'+p).isDirectory())process.exit(91)
+ if(f.readdirSync(root+'/stages/'+p).includes('wait.json')) waits.push(p)
+}
+console.log(JSON.stringify([files,waits.sort()]))
 """
 READ = """
 const f=require('fs'), p=process.argv[1], cap=Number(process.argv[2])
@@ -418,6 +453,8 @@ class Operation:
         if key in ('prepare', 'work'):
             for path in ('tmp', 'source'):
                 args.extend(['--mount', f'type=volume,src={self.volumes["scratch"]},dst=/{path},volume-subpath={path},volume-nocopy'])
+        if key in ('init','prepare'):
+            script += "\nnode -e '" + PRESSURE + "'\n"
         args += [IMAGE, 'bash', '-c', BOUNDARY + script, key, str(mem*MIB), str(pids), str(cpu),
                  self.sha, self.record.get('uv', ''), str(self.deadline)]
         if key == 'work':
@@ -467,8 +504,12 @@ class Operation:
             self.fail(state['ExitCode'], 'workload')
         stage.update(finished=time.time(), code=state['ExitCode'], peak_error=state['OOMKilled'])
         self.event('exited', key)
+        if not state['ExitCode']:
+            lines = output.splitlines()
+            stage['pressure'] = json.loads(lines.pop())
+            pressure(stage['pressure'])
         if key == 'prepare' and state['ExitCode'] == 0:
-            tools = output.splitlines()[-5:]
+            tools = lines[-5:]
             assert [row.split()[1] for row in tools] == [
                 'uv.lock', 'web/package-lock.json', 'web/dist/index.html', '.venv/bin/python', '/usr/local/bin/node']
             stage['tools'] = {row.split()[1]: row.split()[0] for row in tools}
@@ -490,6 +531,11 @@ class Operation:
         return state
 
     def space(self, key: str) -> None:
+        self.holder()
+        values = json.loads(self.docker('exec', self.ids['holder'], 'node', '-e', PRESSURE, timeout=10))
+        self.record['stages']['holder'].setdefault('pressure', {})[key] = values
+        pressure(values, holder=True)
+        assert shutil.disk_usage('.').free >= 512*MIB
         stats = json.loads(self.docker('exec', self.ids['holder'], 'node', '-e', SPACE, timeout=10))
         self.record[key] = stats
         self.persist()
@@ -576,15 +622,17 @@ class Operation:
                        min(10, self.limit-time.time()), cap=cap)
 
     def export(self, code: int) -> None:
+        empty = 'init' not in self.ids or self.record['stages']['init'].get('unstarted', False)
         def inventory() -> dict:
             return json.loads(self.docker('exec', self.ids['holder'], 'node', '-e', INVENTORY,
-                                          self.sha, json.dumps(sorted(FILES)), timeout=10), object_pairs_hook=unique)
+                                          self.sha, json.dumps(sorted(FILES)), 'empty' if empty else 'initialized',
+                                          timeout=10), object_pairs_hook=unique)
         items = inventory()
         assert set(items) <= FILES
         files = {name: self.binary('/evidence/' + name, 65536) for name in items}
-        if 'work' not in self.ids:
-            assert self.record['status'] and files == {'evidence-sentinel': self.sha.encode()}
-            assert items == {'evidence-sentinel': [40, digest(self.sha.encode())]}
+        if 'work' not in self.ids or self.record['stages']['work'].get('unstarted'):
+            assert self.record['status'] and files == ({} if empty else {'evidence-sentinel': self.sha.encode()})
+            assert items == {k:[len(v),digest(v)] for k,v in files.items()}
             assert inventory() == items
             self.record['inventory'] = items
             self.holder()
@@ -594,12 +642,29 @@ class Operation:
         assert encoded(source) == encoded(items)
         authenticate(files, items, self.sha, code, self.tree)
         stages = receipt(files['result.json'])['stages']
-        for node, stage in zip(NODES, stages):
+        waits = [{k:s[k] for k in ('pid','start','exit')} for s in stages]
+        if code:
+            failure = receipt(files['failure.json'])
+            if failure['phase'] == 'wait':
+                waits.append(failure['attempt'])
+        def prefix():
+            return json.loads(self.docker('exec', self.ids['holder'], 'node', '-e', RAW_PREFIX))
+        observed = prefix()
+        assert observed == [sorted(n+'.xml' for n in NODES[:len(stages)]),
+                            [f'{n+1:02d}' for n in range(len(waits))]]
+        for i, wait in enumerate(waits, 1):
+            directory = f'/scratch/naming-tests/stages/{i:02d}/'
+            assert self.binary(directory+'wait.json', 65536) == encoded(wait)
+            if i > len(stages):
+                break
+            node, stage = NODES[i-1], stages[i-1]
+            log = self.binary(directory+'parent.log', MIB)
+            assert [len(log), digest(log)] == [stage['log_bytes'], stage['log_sha256']]
             raw = self.binary('/scratch/naming-tests/' + node + '.xml', MIB)
             assert [len(raw), digest(raw)] == [stage['xml_bytes'], stage['xml_sha256']]
             assert raw_case(raw, node, stage['exit']) == stage['error']
             assert stage['python'] == self.record['stages']['prepare']['tools']['.venv/bin/python']
-        assert inventory() == items
+        assert inventory() == items and prefix() == observed
         self.holder()
         out = destination() / 'verified'
         with tempfile.TemporaryDirectory(dir=out.parent.parent) as staging:
@@ -614,6 +679,7 @@ class Operation:
             assert not out.exists() and not out.is_symlink()
             candidate.rename(out)
         self.record['inventory'] = items
+        self.record['waits'] = waits
         self.record['raw'] = [[s['xml_bytes'], s['xml_sha256']] for s in stages]
         self.event('exported', 'work')
 
@@ -636,6 +702,7 @@ class Operation:
                     assert state['ExitCode'] in (0, 143)
             assert self.docker('rm', cid) == cid
             assert not self.docker('container', 'ls', '-aq', '--no-trunc', '--filter', 'id=' + cid)
+            self.event('absent-id', cid)
             self.absent('container', self.tag + '-' + key)
             self.record['removed'].append(cid)
             self.persist()
@@ -672,7 +739,7 @@ def downloaded(out: Path, sha: str, run: int) -> int:
     assert result['image'] == IMAGE
     allowed = set('image sha deadline volumes containers stages removed errors status owner storage events uncertain '
                   'phase observed unverified_absence engine driver driver_bytes ram image_id image_bytes options '
-                  'initial pack initialized uv prepared prework_seconds after inventory raw'.split())
+                  'initial pack initialized uv prepared prework_seconds after inventory raw waits'.split())
     assert set(result) <= allowed
     status = result['status']
     assert type(status) is int and 0 <= status <= 255
@@ -684,6 +751,9 @@ def downloaded(out: Path, sha: str, run: int) -> int:
     assert all(type(t) is int and t > 0 for t in ticks) and ticks == sorted(set(ticks))
     if 'local.go' not in names:
         assert status and not result['stages'] and not result['storage'] and 'verified' not in names
+        assert not events and not result['containers'] and not result['removed'] and not result['uncertain']
+        assert result['phase'] in ('closure','acquisition') and result['errors'][0][0] == 'acquisition'
+        assert not {'inventory','image_id','raw','waits'} & result.keys()
         return status
     check_driver(result['engine'], read(out / 'local.go', 65536), result)
     tag = f'rename-{run}-1'
@@ -699,20 +769,66 @@ def downloaded(out: Path, sha: str, run: int) -> int:
         code = result['stages']['work']['code']
         authenticate(files, result['inventory'], sha, code, tree)
         stages = receipt(files['result.json'])['stages']
+        waits = [{k:s[k] for k in ('pid','start','exit')} for s in stages]
+        if code:
+            failure = receipt(files['failure.json'])
+            if failure['phase'] == 'wait':
+                waits.append(failure['attempt'])
+        assert encoded(result['waits']) == encoded(waits)
         assert result['raw'] == [[s['xml_bytes'], s['xml_sha256']] for s in stages]
         assert all(s['python'] == result['stages']['prepare']['tools']['.venv/bin/python'] for s in stages)
         assert not code or code == status
     if result['phase'] != 'disposed':
         assert status
         return status
-    assert 'verified' in names or (status and 'work' not in containers)
+    order = ('holder','init','prepare','work')
+    assert set(containers) == set(order[:len(containers)]) and 'holder' in containers
+    if 'verified' not in names:
+        assert status and ('work' not in containers or result['stages']['work'].get('unstarted') is True)
+        empty = 'init' not in containers or result['stages']['init'].get('unstarted') is True
+        assert result['inventory'] == ({} if empty else {'evidence-sentinel':[40,digest(sha.encode())]})
+        assert 'raw' not in result and 'waits' not in result
     assert not result['uncertain'] and not result['unverified_absence']
     assert set(containers) == set(result['stages']) <= {'holder', 'init', 'prepare', 'work'}
     if not status or 'work' in containers:
         assert result['prework_seconds'] >= 780 and len(containers) == 4
+    if not status:
+        assert result['ram'] >= 8192*MIB and 0 < result['image_bytes'] <= 2048*MIB
+        assert re.fullmatch('sha256:[a-f0-9]{64}', result['image_id'])
+        assert [k for _,action,k in events if action == 'owned'] == list(order)
+        assert [k for _,action,k in events if action == 'closed'] == list(order[1:])
+        assert [k for _,action,k in events if action == 'exported'] == ['work']
+        for name in ('initial','initialized','prepared','after'):
+            pressure(result['stages']['holder']['pressure'][name], holder=True)
+            scratch, evidence = result[name]
+            if name != 'after':
+                assert scratch[0] >= (512 if name == 'prepared' else 2048)*MIB
+                assert scratch[1] >= (12000 if name == 'prepared' else 65000)
+                assert evidence[0] >= 8*MIB and evidence[1] >= 100
+        for key in order:
+            stage = result['stages'][key]
+            if key != 'holder':
+                pressure(stage['pressure'])
+            assert stage['cpu'] == (5 if key == 'holder' else 195)*10**7
+            assert stage['memory'] == (64 if key == 'holder' else 3840)*MIB
+            assert stage['pids'] == (16 if key == 'holder' else 496)
+            assert stage['network'] == ('bridge' if key == 'prepare' else 'none')
+            assert all(re.fullmatch('[a-f0-9]{64}',stage[k]) for k in ('config','script','command'))
     expected = [containers[key] for key in ('init','prepare','work','holder') if key in containers]
     expected.extend(result['volumes'][key] for key in ('scratch','evidence'))
     assert len(set(expected)) == len(expected) and expected == result['removed']
+    assert [name for _, action, name in events if action == 'absent-id'] == expected[:-2]
+    assert [k for _, action, k in events if action == 'remove'] == [
+        k for k in ('init','prepare','work','holder','scratch','evidence') if k in containers or k in result['volumes']]
+    holder = result['stages']['holder']
+    assert holder['name'] == tag+'-holder' and holder['live'][0] > 0 and holder['live'][1]
+    assert holder['closed']['exit'] in (0,143)
+    assert encoded(holder['closed']) == encoded(dict(pid=0, running=False, exit=holder['closed']['exit'], oom=False))
+    assert set(result['storage']) == {'scratch','evidence'}
+    for key, volume in result['storage'].items():
+        limits = 'size=4g,nr_inodes=200000' if key == 'scratch' else 'size=192m,nr_inodes=10000'
+        assert volume['name'] == result['volumes'][key] and volume['created']
+        assert volume['options'] == dict(device='tmpfs',type='tmpfs',o=limits+',mode=1777')
     absent = [name for _, action, name in events if action == 'absent']
     assert absent[-len(expected):] == [tag+'-'+k for k in
         ('init','prepare','work','holder','scratch','evidence') if k in containers or k in result['volumes']]
@@ -721,7 +837,8 @@ def downloaded(out: Path, sha: str, run: int) -> int:
             continue
         stage = result['stages'][key]
         if stage.get('unstarted'):
-            assert status
+            assert status and stage['unstarted'] is True and 'code' not in stage
+            assert key == order[len(containers)-1] and 'verified' not in names
             continue
         assert type(stage['code']) is int and stage['code'] in (0, status)
         assert stage['peak_error'] is False
