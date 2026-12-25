@@ -4,7 +4,7 @@
 import { ApiError, tasks } from '@/lib/api'
 import { useTargetGeneration } from '@/lib/native/hooks'
 import { currentGeneration } from '@/lib/native/target'
-import { useLayoutEffect } from 'react'
+import { useEffect, useLayoutEffect } from 'react'
 import { useParams } from 'react-router-dom'
 import { QueryObserver, type QueryClient, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 // eslint-disable-next-line no-restricted-imports -- schedule API has no @/hooks accessor yet; THR-105 local hook wrapper
@@ -186,6 +186,19 @@ export function useLinkedTask(org: string, id: string | undefined) {
   const generation = useTargetGeneration()
   const query = useQuery(linkedTaskOptions(org, id, generation))
   return query.isSuccess && !query.isFetching ? query.data : null
+}
+
+// Task detail reads under separate keys. Drop its previous schedule snapshot
+// on entry so Back starts a pinned read only if this task is still linked.
+export function useClearVisitedTaskResult() {
+  const client = useQueryClient()
+  const generation = useTargetGeneration()
+  const { slug, task_id: id } = useParams()
+  useEffect(() => {
+    if (!slug || !id || !generation) return
+    const { queryKey } = linkedTaskOptions(slug, id, generation)
+    client.removeQueries({ queryKey, exact: true, type: 'inactive' })
+  }, [client, generation, slug, id])
 }
 
 function refreshSchedules(client: QueryClient, org: string) {
