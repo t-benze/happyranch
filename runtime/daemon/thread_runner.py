@@ -14,7 +14,7 @@ import time
 import uuid
 from collections.abc import Callable
 from contextvars import copy_context
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from types import TracebackType
@@ -212,6 +212,7 @@ class _InvokeResult:
     """
 
     result: "ExecutorResult | None"
+    resumed: bool = False
     terminal_reason: "TerminalReason | None" = None
     error: str | None = None
 
@@ -1054,6 +1055,7 @@ def _persist_thread_token_usage(
     inv,
     result,
     executor_name: str,
+    resumed: bool,
     invocation_token: str,
 ) -> None:
     from runtime.skills.usage import observe_skill_use
@@ -1067,6 +1069,16 @@ def _persist_thread_token_usage(
         return
     session_id = getattr(result, "session_id", None) or invocation_token
     try:
+        if resumed and executor_name == "codex" and inv.purpose is ThreadInvocationPurpose.REPLY:
+            # exec resume can report earlier work with no reliable turn boundary.
+            # Keep the original observation, model and raw evidence intact.
+            token_usage = token_usage.model_copy(update={
+                "input_tokens": None,
+                "cache_read_tokens": None,
+                "cache_creation_tokens": None,
+                "output_tokens": None,
+                "reasoning_tokens": None,
+            })
         org_state.db.insert_session_token_usage(
             task_id=None,
             agent=inv.agent_name,
@@ -1929,7 +1941,8 @@ async def _run_invocation_owned(
                 control.mode, control.launched, control.worker_running = None, False, True
             with bind_thread_preparation(move_owner):
                 try:
-                    return _invoke_bound(run_prompt, resume)
+                    # A replacement or nudge may be fresh even after a resumed initial attempt.
+                    return replace(_invoke_bound(run_prompt, resume), resumed=bool(resume))
                 except PromptTransportTooLargeError as exc:
                     return _InvokeResult(result=ExecutorResult(
                         success=False, duration_seconds=0, session_id=session_id,
@@ -2134,7 +2147,7 @@ async def _run_invocation_owned(
 
         async def _settle_interrupted(phase: _InvokeResult) -> None:
             """Daemon drain/cancellation interrupted the invocation before it
-            could settle its row: persist any token usage the attempt produced,
+            could settle its row. Apply the same phase-specific Usage policy
             and leave a still-pending row for daemon-restart recovery (REPLY
             delivery-state replacement; BOOTSTRAP/TASK_FOLLOWUP daemon_restart
             reap) — the pre-wiring shutdown semantics when a worker was
@@ -2145,6 +2158,7 @@ async def _run_invocation_owned(
                 _persist_thread_token_usage(
                     org_state, inv=inv, result=phase.result,
                     executor_name=executor_name,
+                    resumed=phase.resumed,
                     invocation_token=invocation_token,
                 )
             after = org_state.db.get_invocation_any_status(invocation_token)
@@ -2319,6 +2333,7 @@ async def _run_invocation_owned(
             inv=inv,
             result=result,
             executor_name=executor_name,
+            resumed=phase.resumed,
             invocation_token=invocation_token,
         )
 
@@ -2449,6 +2464,7 @@ async def _run_invocation_owned(
                     inv=inv,
                     result=retry_result,
                     executor_name=executor_name,
+                    resumed=retry_phase.resumed,
                     invocation_token=invocation_token,
                 )
 

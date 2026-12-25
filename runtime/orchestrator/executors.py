@@ -833,10 +833,9 @@ def _parse_claude_terminal_error(stdout: str, stderr: str) -> str | None:
 def _parse_codex_usage(stdout: str) -> TokenUsage | None:
     """Parse Codex `exec --json` NDJSON event stream into TokenUsage.
 
-    Walks events and picks the last `turn.completed`. Its terminal ``usage``
-    object reports the current turn only (while aggregating work performed
-    within that turn), not cumulative usage across a resumed conversation.
-    This is confirmed for codex-cli 0.153.4 by the two-turn resume regression.
+    Picks the last ``turn.completed``. The historical 0.153.4 two-turn
+    example cannot establish turn scope for later resumes. The thread
+    writer withholds counts for unsupported resumed conversational replies.
     Returns None on empty stdout, TokenUsage with NULL token fields if no
     terminal usage event is found (forensic preservation), and populated
     TokenUsage on success.

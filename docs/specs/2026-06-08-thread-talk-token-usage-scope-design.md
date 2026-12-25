@@ -46,8 +46,10 @@ Thread invocation becomes:
 
 `ExecutorResult.token_usage -> thread_runner.py -> insert_session_token_usage(thread scope)`
 
-The thread runner persists usage whenever the executor returns a `TokenUsage`,
-including no-callback or failed invocations if usage is present on the result.
+At each reached write the thread runner records a supplied `TokenUsage`,
+including on no-callback or failed invocations. Under [Usage v1](2026-09-30-usage-v1-design.md#codex-resumed-conversation-regression),
+built-in Codex REPLY resumes retain the model and masked raw evidence with
+five NULL counts. The first committed write still wins across phases.
 Runner crashes before an executor result remain untracked because no usage fact
 exists.
 
