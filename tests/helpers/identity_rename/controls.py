@@ -28,11 +28,11 @@ else:
 class Resources(hosted.Operation):
     """Isolate the Docker transport. Run the real closure, export and removal gates."""
 
-    def __init__(self, root: Path, fault: str, status: int) -> None:
+    def __init__(self, root: Path, fault: str, status: int, files: dict, scratch: Path) -> None:
         self.root = root
         self.fault = fault
         self.running = True
-        self.status = status
+        self.files, self.scratch = files, scratch
         self.copied = False
         start = int(time.time())-12
         super().__init__(dict(sha=git('rev-parse', 'HEAD'), tree=git('rev-parse', 'HEAD^{tree}'),
@@ -74,6 +74,10 @@ class Resources(hosted.Operation):
                 self.record['pack'] = [7,h]
                 continue
             code = status if key == 'work' else 0
+            if key == 'work':
+                stage['launched'] = start+6.25
+            if code:
+                self.fail(code, 'command exit '+str(code))
             stage.update(code=code,peak_error=False,finished=start+2*i+1,
                          closed=dict(pid=0,exit=code,running=False,oom=False))
             self.event('exited',[key,cid,code])
@@ -86,20 +90,8 @@ class Resources(hosted.Operation):
                 stage['tools'] = {k:digest(Path(k).read_bytes()) for k in ('uv.lock','web/package-lock.json')}
                 stage['tools'].update({'web/dist/index.html':h,'.venv/bin/python':h,'/usr/local/bin/node':h})
                 self.space('prepared')
-                self.record['prework_seconds'] = 780
-        self.raw = junit(NODES[0], status)
-        self.files = {'evidence-sentinel': self.sha.encode(), NODES[0]+'.xml': self.raw}
-        attempt = dict(exit=status, pid=2, start=1)
-        stage = dict(node=MODULE+'::'+NODES[0], ordinal=1, seconds=1, **attempt,
-                     python=h, log_bytes=7, log_sha256=h, xml_sha256=digest(self.raw),
-                     xml_bytes=len(self.raw), error=False)
-        self.files['result.json'] = encoded(dict(sha=self.sha, tree=self.tree, exit=status,
-            closed=True, stages=[stage], missing=[NODES[1]]))
-        if status:
-            self.files['failure.json'] = encoded(dict(phase='xml',ordinal=1,exit=status,attempt=attempt,
-                xml=True,last_good=None,missing=[NODES[0]+'.json',NODES[1]+'.xml',NODES[1]+'.json'],
-                unattempted=[NODES[1]]))
-            self.fail(status, 'control child')
+                self.record['prework_seconds'] = 1500-5.5
+        self.record['stages']['prepare']['tools']['.venv/bin/python'] = digest(b'prefix')
 
     def inspect(self, key: str) -> dict:
         assert (self.root / self.ids[key]).is_file()
@@ -111,13 +103,10 @@ class Resources(hosted.Operation):
         self.copied = True
         name = Path(path).name
         if name == 'manifest.json':
-            return encoded({k: [len(v), digest(v)] for k, v in self.files.items()})
-        if name == 'wait.json':
-            return encoded(dict(exit=self.status, pid=2, start=1))
-        if name == 'parent.log':
-            return b'control'
-        if path.startswith('/scratch/'):
-            return self.raw.replace(b'tests=', b'testy=') if self.fault == 'raw' else self.raw
+            return work.read(self.scratch/name)
+        if path.startswith('/scratch/naming-tests/'):
+            raw = work.read(self.scratch/path.removeprefix('/scratch/naming-tests/'), cap)
+            return raw.replace(b'tests=', b'testy=') if self.fault == 'raw' else raw
         value = self.files[name]
         assert len(value) <= cap
         if self.fault == 'digest' and name == 'result.json':
@@ -134,7 +123,8 @@ class Resources(hosted.Operation):
                     return '[1,2,0,0,1,1,1,2,1,1]'
                 return '[1,2,0,0,0,0,1,2,1,1]'
             if args[4] == hosted.RAW_PREFIX:
-                return json.dumps([[NODES[0]+'.xml'], ['01']])
+                return json.dumps([sorted(p.name for p in self.scratch.glob('*.xml')),
+                                   sorted(p.parent.name for p in (self.scratch/'stages').glob('*/wait.json'))])
             assert args[4] == hosted.INVENTORY
             return json.dumps({name: [len(raw), digest(raw)] for name, raw in self.files.items()})
         if args[0] == 'stop':
@@ -167,7 +157,34 @@ def reject(call: Callable, *args: object) -> None:
     raise AssertionError('unexpected admission')
 
 
+def workspace_controls(instructions: bytes, packages: dict) -> None:
+    # Only detached data, never write through either managed tree.
+    from copy import deepcopy
+    good = {'AGENTS.md':instructions, 'CLAUDE.md':'AGENTS.md',
+            '.agents':deepcopy(packages), '.claude':deepcopy(packages)}
+    for fault in ('missing','agent','link','both','one','version','package','target','extra'):
+        changed = deepcopy(good)
+        if fault == 'missing':
+            changed['AGENTS.md'] = None
+        elif fault == 'agent':
+            changed['AGENTS.md'] = b'# Agent: someone_else\n'
+        elif fault == 'link':
+            changed['CLAUDE.md'] = './AGENTS.md'
+        elif fault in ('both','one'):
+            del changed['.agents']['jobs']
+            if fault == 'both':
+                del changed['.claude']['jobs']
+        elif fault == 'extra':
+            changed['.claude']['extra'] = changed['.claude']['jobs']
+        else:
+            changed['.claude']['jobs'][fault] = 'changed'
+        reject(work.workspace_inventory, changed, instructions, packages)
+        work.workspace_inventory(good, instructions, packages)
+
+
 def driver_controls() -> None:
+    workspace_controls(b'# Agent: manager\n', {'jobs':dict(version='system',package='bytes',target='../store')})
+    print('detached instruction, link, symmetric and unilateral package faults refused and restored')
     sample = [1,2,0,0,0,0,1,2,1,1]
     for index, value in ((1,64*hosted.MIB),(4,1),(5,1),(7,17),(9,0)):
         altered = sample.copy()
@@ -237,7 +254,7 @@ def prefixes() -> dict:
                                               missing=NODES[len(stages):]))
         if code:
             payload['failure.json'] = encoded(dict(phase=phase,ordinal=len(stages)+1,exit=code,
-                attempt=attempt,xml=False,last_good=digest(encoded(stages[-1])) if stages else None,
+                attempt=attempt,faults=[],xml=False,last_good=digest(encoded(stages[-1])) if stages else None,
                 missing=[n+ext for n in NODES[len(stages):] for ext in ('.xml','.json')],
                 unattempted=NODES[len(stages)+int(attempt is not None):]))
             reject(work.verify, {k:v for k,v in payload.items() if k != 'failure.json'}, sha, code, tree)
@@ -257,7 +274,7 @@ def prefixes() -> dict:
         assert work.raw_case(junit(node, 19, True), node, 19)
         files[node+'.xml'] = raw
         stages.append(dict(node=MODULE+'::'+node, ordinal=i+1, seconds=1, pid=i+2, start=i+1,
-                           exit=0, python=h, log_bytes=7, log_sha256=h, xml_sha256=digest(raw),
+                           exit=0, python=h, log_bytes=6, log_sha256=h, xml_sha256=digest(raw),
                            xml_bytes=len(raw), error=False))
         delivery = dict(kind='delivery', stub=[11,1], plan=[12,2], callback=[13,3], ack=i, exit=0,
                         agent='wellness_consultant', org='alpha',
@@ -304,7 +321,22 @@ def interfaces(root: Path, full: dict) -> None:
             path.write_bytes((key+name).encode())
             inputs[key][name] = digest((key+name).encode())
     # The negative return uses only the authenticated, unchanged v1 image.
-    image = work.pending_files(work.read(work.PENDING))['returned'][1]['db']
+    cuts = work.pending_files(work.read(work.PENDING))
+    image = cuts['returned'][1]['db']
+    assert work.SOURCE_ROOT == Path('/source') and work.CANDIDATE_ROOT == Path('/scratch/candidate')
+    projects = {Path('/source'):root/'source', Path('/scratch/candidate'):root/'candidate'}
+    local_inputs, local_build = work.inputs, work.build_identity
+    def locks(path):
+        return local_inputs(projects[path])
+    def build(path):
+        assert path.parts[-2:] == ('web','dist')
+        return local_build(projects[path.parent.parent]/'web/dist')
+    logical = {}
+    for name in ('before','absent','returned'):
+        db = root/(name+'.db')
+        db.write_bytes(cuts[name][1]['db'])
+        logical[name] = digest(encoded({k:digest(work.frame(v)) for k,v in work.immutable(db).items()}))
+
     for objective,vector in vectors.items():
         fields = authority if objective=='qualification' else dict(authority,objective=objective,
             candidate='5'*40,candidate_tree='6'*40)
@@ -313,19 +345,31 @@ def interfaces(root: Path, full: dict) -> None:
         (base/'authority.json').write_bytes(encoded(fields))
         prior = fields['admission']
         home = base/'expired'
-        seals = []
-        for name,orgs,_ in specimens:
+        seals, observations, roots = [], [], {}
+        for index,(name,orgs,operation) in enumerate(specimens):
             folder = base if name=='delivery' else base/'web' if name=='web-v1' else base/'history'/name
-            (folder/'sealed').mkdir(parents=True,mode=0o700)
-            tree = {'.':[0o40700,None,None]}
-            seals.append([name,dict(tree=digest(encoded(tree)),orgs={slug:digest((slug+name).encode()) for slug in orgs})])
+            sealed = roots[name] = folder/'sealed'
+            physical, rows = {}, {}
+            for offset,slug in enumerate(orgs):
+                # Inert SQLite images exercise byte custody, never a workflow boot.
+                cut = ('before','absent','returned')[(index+offset)%3]
+                data = cuts[cut][1]['db']
+                db = sealed/'runtime/orgs'/slug/'happyranch.db'
+                db.parent.mkdir(parents=True)
+                db.write_bytes(data)
+                physical[slug], rows[slug] = digest(data),logical[cut]
+            observations.append([name,operation,physical,rows])
+            tree = work.inventory(sealed)
+            seals.append([name,dict(tree=digest(encoded(tree)),orgs=rows)])
+        witnessed = encoded(observations)
+        (base/'observations.json').write_bytes(witnessed)
         transfer = encoded(dict(parent=str(home),tree=tree,seals=seals,thread='THR-001',bodies=['a','b'],queued='q'))
         (base/'handoff.json').write_bytes(transfer)
         source = json.loads(full['test_v1_source.json'])
         source.update(parent=digest(str(home).encode()),handoff=digest(transfer),seal=digest(encoded(tree)))
         (base/'source.json').write_bytes(encoded(source))
-        with patch.object(work,'ROOT',base), patch.object(work,'SOURCE_ROOT',root/'source'), \
-                patch.object(work,'CANDIDATE_ROOT',root/'candidate'), patch.object(Path,'cwd',return_value=root/'source'):
+        with patch.object(work,'ROOT',base), patch.object(work,'inputs',locks), \
+                patch.object(work,'build_identity',build), patch.object(Path,'cwd',return_value=Path('/source')):
             for i,(role,node) in enumerate(vector,1):
                 directory = base/'stages'/f'{i:02d}'
                 directory.mkdir()
@@ -373,16 +417,59 @@ def interfaces(root: Path, full: dict) -> None:
                 (directory/'receipt.json').write_bytes(completed)
                 prior = digest(completed)
                 (base/f'closed-{i:02d}.json').write_bytes(encoded(dict(receipt=prior,wait=wait,
-                                                         handoff=digest(transfer),closed=True,ordinal=i)))
+                                                         handoff=digest(transfer),closed=True,ordinal=i,observations=digest(witnessed))))
             if objective=='feature':
                 for name in ('v1','v2','twin'):
                     (directory/(name+'.db')).write_bytes(image)
+            # Refresh the producer's own tree hashes. Entry must reject at the
+            # physical check, before a stale predecessor receipt could explain it.
+            first, second = roots['before'], roots['absent']
+            org = first/'runtime/orgs/alpha'
+            db = org/'happyranch.db'
+            other = second/'runtime/orgs/alpha/happyranch.db'
+            original, alternate = db.read_bytes(),other.read_bytes()
+            for fault in ('empty','missing','extra','swap'):
+                if fault == 'empty':
+                    (first/'runtime').rename(base/'saved')
+                elif fault == 'missing':
+                    db.unlink()
+                elif fault == 'extra':
+                    (org.parent/'beta').mkdir()
+                else:
+                    db.write_bytes(alternate)
+                    other.write_bytes(original)
+                changed = json.loads(transfer)
+                for index,folder in enumerate((first,second)):
+                    changed['seals'][index][1]['tree'] = digest(encoded(work.inventory(folder)))
+                if fault == 'swap':
+                    left,right = [pair[1] for pair in changed['seals'][:2]]
+                    left['orgs'],right['orgs'] = right['orgs'],left['orgs']
+                (base/'handoff.json').write_bytes(encoded(changed))
+                with patch.object(work.sqlite3,'connect',side_effect=AssertionError('premature open')):
+                    try:
+                        work.enter(node,sha)
+                    except ValueError as error:
+                        assert error.args == (('closed specimen binding',) if fault=='swap' else
+                            ('specimen databases' if fault=='missing' else 'specimen orgs','before'))
+                    else:
+                        raise AssertionError('invalid inventory admitted')
+                assert not (directory/'once').exists()
+                if fault == 'empty':
+                    (base/'saved').rename(first/'runtime')
+                elif fault == 'extra':
+                    (org.parent/'beta').rmdir()
+                else:
+                    db.write_bytes(original)
+                    other.write_bytes(alternate)
+                (base/'handoff.json').write_bytes(transfer)
+                assert work.sealed_inputs() == (digest(transfer),source['parent'])
+            print(objective, 'literal roots, 12 roles/14 DBs, empty/missing/extra/swapped refusals and restoration')
             predecessor = directory.parent/f'{i-1:02d}'
             for path in [base/'closed-01.json',predecessor/'receipt.json',predecessor/'wait.json',
                          predecessor/'expected.json',predecessor/'parent.log',base/(vector[-2][1]+'.xml'),
-                         root/'source/web/dist/index.html',base/'handoff.json',*(
+                         root/'source/web/dist/index.html',root/'source/uv.lock',base/'handoff.json',*(
                          [predecessor/'parent.json',predecessor/'outcome.json',predecessor/'return.json',directory/'twin.db',
-                          root/'candidate/web/dist/index.html'] if objective=='feature' else [])]:
+                          root/'candidate/web/dist/index.html',root/'candidate/uv.lock'] if objective=='feature' else [])]:
                 original = path.read_bytes()
                 path.unlink()
                 try:
@@ -630,7 +717,7 @@ def archive_controls(op: Resources) -> None:
     data = b'x'*12079
     (out / 'local.go').write_bytes(data)
     op.record.update(engine='28.0.4',driver=digest(data),driver_bytes=len(data),
-                     prework_seconds=780,deadline=admission['deadline'])
+                     deadline=admission['deadline'])
     op.persist()
     path = op.root / 'test.zip'
     with zipfile.ZipFile(path, 'x') as bundle:
@@ -661,6 +748,20 @@ def archive_controls(op: Resources) -> None:
             else:
                 assert hosted.downloaded(directory,op.sha,1) == code
 
+        moved = json.loads(encoded(op.record))
+        events = moved['events']
+        error = events.pop(next(i for i,e in enumerate(events) if e[1]=='error'))
+        error[0] = events[-1][0]+1
+        events.append(error)
+        check(moved)
+        for field,value in ((0,'dispose'),(2,'command exit 125')):
+            wrong = json.loads(encoded(op.record))
+            wrong['errors'][0][field] = value
+            next(e for e in wrong['events'] if e[1]=='error')[2][field] = value
+            check(wrong)
+        check(op.record,19)
+        print('late error, dispose relabel and command status mismatch refused, restored 19')
+
         # R90's complete two-parent cut. Construct from the raw fixture, not
         # the operation's exported failure or its projections.
         full = prefixes()
@@ -680,6 +781,18 @@ def archive_controls(op: Resources) -> None:
                 value[2] = 0
         good['stages']['prepare']['tools']['.venv/bin/python'] = digest(b'prefix')
         check(good,0)
+        for start,launch,end,seconds in ((900,900,1550,780),(6,6.25,7,780),(6,6.25,7,1496),
+                                         (6,721,722,1494.5),(720,720,1501,780),(6,6.25,787,1494.5)):
+            altered = json.loads(encoded(good))
+            altered.update(prework_seconds=seconds,observed=started+1600)
+            stage = altered['stages']['work']
+            stage.update(started=started+start,launched=started+launch,finished=started+end)
+            owned = next(e for e in altered['events'] if e[1]=='owned' and e[2][0]=='work')
+            owned[2][3] = digest(encoded({k:v for k,v in stage.items() if k not in
+                ('code','peak_error','finished','closed','launched','output','pressure')}))
+            check(altered)
+        check(good,0)
+        print('rehashed late work, impossible samples, launch, reserve and duration refused, restored 0')
         for key in ('pull','start','mounted','closed','sample','absent-id'):
             events = list(good['events'])
             events.pop(next(i for i,e in enumerate(events) if e[1]==key))
@@ -753,6 +866,77 @@ def ambiguous_create(root: Path) -> None:
     print('lost create, ambiguous listing, no ID adoption or removal')
 
 
+def parent_files(root: Path, code: int, complete: dict, case: str) -> tuple:
+    scratch, out = root/'scratch', root/'evidence'
+    scratch.mkdir()
+    out.mkdir()
+    sha = git('rev-parse','HEAD')
+    tree = git('rev-parse',sha+'^{tree}')
+    (out/'evidence-sentinel').write_bytes(sha.encode())
+    stages = []
+    faults = []
+    with patch.object(work,'ROOT',scratch), patch.object(work,'OUT',out):
+        (scratch/'history').mkdir()
+        work.capacity()
+        size = (8<<20)+1 if case.startswith('overage') else 1
+        if code:
+            node, ordinal = NODES[0], 1
+        else:
+            # Keep the prior good prefix when the second wait crosses the limit.
+            node, ordinal = NODES[1], 2
+            first = json.loads(complete['result.json'])['stages'][0]
+            stages.append(first)
+            prior = scratch/'stages/01'
+            prior.mkdir(parents=True)
+            (prior/'wait.json').write_bytes(encoded(dict(exit=0,pid=2,start=1)))
+            (prior/'parent.log').write_bytes(b'prefix')
+            (scratch/(NODES[0]+'.xml')).write_bytes(complete[NODES[0]+'.xml'])
+            for name in (NODES[0]+'.xml', NODES[0]+'.json', node+'.json'):
+                (out/name).write_bytes(complete[name])
+        directory = scratch/'stages'/f'{ordinal:02d}'
+        directory.mkdir(parents=True)
+        script = (f'with open("history/retained","xb") as f: f.truncate({size})\n'
+                  f'print("prefix",end=""); raise SystemExit({code})')
+        with subprocess.Popen([sys.executable,'-I','-c',script], cwd=scratch, stdout=subprocess.PIPE) as child:
+            stamp = int(Path(f'/proc/{child.pid}/stat').read_text().rsplit(')',1)[1].split()[19])
+            log = child.stdout.read()
+            attempt = work.wait_parent(child,stamp)
+        assert attempt == dict(pid=child.pid,start=stamp,exit=code)
+        assert (scratch/'history/retained').stat().st_size == size
+        work.retain_wait(directory,attempt,log,faults)
+        assert work.read(directory/'wait.json') == encoded(attempt)
+        if case == 'no XML':
+            phase = 'wait'
+        else:
+            raw = junit(node,code)
+            (scratch/(node+'.xml')).write_bytes(raw)
+            (out/(node+'.xml')).write_bytes(raw)
+            stages.append(dict(node=MODULE+'::'+node, ordinal=ordinal, seconds=1, **attempt,
+                               python=digest(b'prefix'),log_bytes=len(log),log_sha256=digest(log),
+                               xml_sha256=digest(raw),xml_bytes=len(raw),error=work.raw_case(raw,node,code)))
+            phase = 'xml' if code else 'post'
+            if not code:
+                attempt = None
+        if case == 'torn':
+            phase = 'started'
+            faults.append('validation')
+        status = work.finalize(sha,tree,stages,code,phase,attempt,faults,True)
+        if case == 'torn':
+            assert status == 19 and not (scratch/'manifest.json').exists()
+            detail = work.receipt(work.read(scratch/'incomplete.json'))
+            assert detail['attempt'] == attempt and detail['xml'] == [True,False]
+            assert detail['faults'] == ['validation','finalization']
+        elif case.startswith('overage'):
+            assert status == (code or 125)
+            failure = work.receipt(work.read(out/'failure.json'))
+            assert failure['faults'] == ['wait_capacity','final_capacity']
+            assert failure['attempt'] == attempt and failure['phase'] == phase
+            assert failure['unattempted'] == ([NODES[1]] if code else [])
+        else:
+            assert status == code and not faults
+        return status, {p.name:p.read_bytes() for p in out.iterdir()}, scratch
+
+
 def controls() -> None:
     if not __debug__:
         raise SystemExit(125)
@@ -760,28 +944,29 @@ def controls() -> None:
     with tempfile.TemporaryDirectory() as scratch:
         dispatch_controls()
         driver_controls()
-        interfaces(Path(scratch),prefixes())
+        complete = prefixes()
+        interfaces(Path(scratch),complete)
         source_controls(Path(scratch))
         interpreter_controls(Path(scratch))
         try:
             ambiguous_create(Path(scratch))
             for case, fault, code in [('uncertain', 'stop', 0), ('altered', 'digest', 0),
-                                      ('raw mismatch', 'raw', 19), ('combined', 'digest', 19), ('absence', 'listing', 19), ('peak','pressure',19), ('partial', '', 19)]:
+                                      ('raw mismatch', 'raw', 19), ('combined', 'digest', 19), ('absence', 'listing', 19), ('peak','pressure',19),
+                                      ('torn','incomplete',19), ('overage 19','',19), ('overage alone','',0),
+                                      ('no XML','',19), ('restored fit','',0), ('partial', '', 19)]:
                 root = Path(scratch) / case
                 root.mkdir()
                 os.environ['RUNNER_TEMP'] = str(root)
                 hosted.destination().mkdir()
-                status = subprocess.run([sys.executable, '-I', '-c', f'raise SystemExit({code})'],
-                                        timeout=5).returncode
-                assert status == code
-                op = Resources(root, fault, status)
+                status, files, private = parent_files(root,code,complete,case)
+                op = Resources(root, fault, status, files, private)
                 try:
                     op.finish(status)
                 except (AssertionError, OSError) as error:
                     op.fail(125, type(error).__name__)
                 receipt = json.loads((hosted.destination() / 'operation.json').read_bytes())
-                assert receipt['status'] == (code or 125)
-                assert [entry[1] for entry in receipt['errors']] == ([19] if code else []) + ([125] if fault else [])
+                assert receipt['status'] == (status or (125 if fault else 0))
+                assert [entry[1] for entry in receipt['errors']] == ([status] if status else []) + ([125] if fault else [])
                 retained = {p.name for p in root.iterdir() if p.is_file()}
                 if fault:
                     expected = {*op.ids.values(), *op.volumes.values()}
@@ -790,10 +975,23 @@ def controls() -> None:
                     assert retained == expected and op.running and not receipt['removed']
                     assert op.copied == (fault != 'stop')
                     assert ('inventory' in receipt) == (fault in ('listing','pressure'))
+                    if fault in ('digest','raw','listing','incomplete'):
+                        out = hosted.destination()
+                        (out/'admission.json').write_bytes(encoded(op.admission))
+                        (out/'local.go').write_bytes(b'x'*12079)
+                        with patch.object(hosted,'DRIVER_SHA256',digest(b'x'*12079)):
+                            assert hosted.downloaded(out,op.sha,1) == (status or 125)
                 else:
                     assert not retained and receipt['phase'] == 'disposed' and len(receipt['removed']) == 6
                     assert set(receipt['inventory']) == set(op.files)
-                    archive_controls(op)
+                    if case == 'partial':
+                        archive_controls(op)
+                    else:
+                        out = hosted.destination()
+                        (out/'admission.json').write_bytes(encoded(op.admission))
+                        (out/'local.go').write_bytes(b'x'*12079)
+                        with patch.object(hosted,'DRIVER_SHA256',digest(b'x'*12079)):
+                            assert hosted.downloaded(out,op.sha,1) == status
                 print(case, receipt['phase'], receipt['status'], len(retained))
         finally:
             if original is None:

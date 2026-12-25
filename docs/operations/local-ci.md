@@ -7634,7 +7634,12 @@ including the initial absence and ownership, holder PID and start, payload
 waits and closure, verified export, removals and absence by ID and name.
 An authenticated failure preserves the first exit, later errors, original
 expiry and residual uncertainty. A malformed prefix proves neither cause
-nor disposal. Preserve the resources if the proof is incomplete.
+nor disposal. Match a command or workload failure to its stage before the
+exit event. Check later closure, export and listing errors where they occurred.
+Record the parent wait before capacity sampling. Preserve the first nonzero
+status, actual XML presence and subsequent pressure faults. A torn prefix
+keeps private diagnostics without an authenticated manifest. Preserve the
+resources if the proof is incomplete.
 
 ```bash
 python3 -B tests/helpers/identity_rename/controls.py
@@ -7682,11 +7687,16 @@ delivery and reboot before reading the other non-serving copies.
 Compare typed preimages at attachment, after close and on the reopened
 duplicate, including rowids, schema, claims, membership and retained attempts.
 Use only the historical configuration for reflection. Check both managed
-roots and the inert retirement archive. Verify the five web-v1 alpha renames,
+roots and the inert retirement archive. Compare literal Claude instructions
+against the synthetic definition and empty memory context before any launch
+or refresh and again after relocation. Test faults on detached data only. Verify the five web-v1 alpha renames,
 former and inactive refusals, stale and conflicting writes, unchanged beta
 and no delivery debt. Finished controls consume an explicit empty list at
 CAS 2. Require the actual held event at CAS 3 and draft recovery 1/1 alone
-binding. Compare business state across rediscovery and both recovery sweeps.
+binding. On eligible, spent, complete and cancelled cold copies deny every closed
+visit on an empty queue. Observe only the ready source, drain it and require
+two publishing sweeps to restore it exactly once without business changes.
+Keep the lost TASK-003 control separate.
 Keep shared reads and progress handler cleanup inside the database lock.
 
 Qualification accepts only the two ordered v1 parents. The future transfer
@@ -7696,12 +7706,18 @@ reviewed branch advertised through later use. These checks grant no feature
 or hosted credit by themselves. Recheck the expected 12-role manifest,
 input and build digests, controller closure, predecessor waits, logs, XML,
 outcomes and handoff before entry. Bind the complete return set to the
-fourth outcome before diagnostic access. Inert substitutions grant no v2 credit.
+fourth outcome before diagnostic access. Use `/source` for S and
+`/scratch/candidate` for future C. Before either reader enters, compare the
+actual org directories and 14 single-link database files with closed working
+observations bound to role, operation, slug and controller receipt. File
+hashes and typed row digests have distinct meanings. Inert substitutions grant no v2 credit.
 
 All stages share 1,620 seconds from job start, including 120 reserved for
 cleanup. Acquisition, init, preparation and both parents together have ceilings
 of 120, 60, 600 and 780 seconds respectively. Require the full work window
-before launch. Check cgroup memory, OOM, PID, CPU and shared memory
+at admission and launch. The remaining-time sample must fall between
+preparation and work, launch by +720 seconds and finish by +1500 seconds.
+Check cgroup memory, OOM, PID, CPU and shared memory
 observations for the holder at transitions and each successful payload.
 Check holder peak and free space again after export and before removal.
 Count retained historical originals, derivatives, reader copies, links,

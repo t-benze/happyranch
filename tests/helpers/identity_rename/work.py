@@ -447,7 +447,10 @@ def verify(files: dict[str, bytes], sha: str, code: int, tree: str) -> dict:
             assert attempt == {k: stages[-1][k] for k in ('pid', 'start', 'exit')}
         else:
             assert attempt is None
-        assert encoded(failure) == encoded(failure_record(stages, code, phase, attempt))
+        faults = failure['faults']
+        assert type(faults) is list and faults == [key for key in
+            ('wait_capacity','validation','final_capacity') if key in faults]
+        assert encoded(failure) == encoded(failure_record(stages, code, phase, attempt, faults))
     for i, stage in enumerate(stages):
         node = NODES[i]
         assert set(stage) == set('node ordinal exit log_bytes log_sha256 xml_sha256 xml_bytes error seconds python pid start'.split())
@@ -487,12 +490,12 @@ def verify(files: dict[str, bytes], sha: str, code: int, tree: str) -> dict:
     return manifest
 
 
-def failure_record(stages: list, code: int, phase: str, attempt: dict | None) -> dict:
+def failure_record(stages: list, code: int, phase: str, attempt: dict | None, faults: list) -> dict:
     good = [row for row in stages if not row['exit']]
     ordinal = len(good) + 1
     missing = [node + ext for i, node in enumerate(NODES) for ext, count in
                (('.xml', len(stages)), ('.json', len(good))) if i >= count]
-    return dict(phase=phase, ordinal=ordinal, exit=code, attempt=attempt, xml=phase == 'xml',
+    return dict(phase=phase, ordinal=ordinal, exit=code, attempt=attempt, faults=faults, xml=phase == 'xml',
                 last_good=digest(encoded(good[-1])) if good else None, missing=missing,
                 unattempted=NODES[len(good) + int(attempt is not None):])
 
@@ -603,7 +606,7 @@ def capacity(databases: tuple | list = ()) -> list[int]:
 
 
 SOURCE_ROOT = Path('/source')
-CANDIDATE_ROOT = Path('/candidate')
+CANDIDATE_ROOT = Path('/scratch/candidate')
 OPERATIONS = ('capture-before','reject-two','return-two','Willow-retire-Rowan','task-Sam-Cedar',
               'finished','cancelled','hold-first','retry-hold','mixed-order','five-renames','queued-2-3')
 
@@ -646,17 +649,54 @@ def inventory(root: Path, *, boundary: Path | None = None, inert: bool = False) 
     return result
 
 
+def workspace_inventory(actual: dict, instructions: bytes, packages: dict) -> None:
+    """Compare detached observations. Neither managed root is the reference."""
+    assert actual['AGENTS.md'] == instructions
+    assert actual['CLAUDE.md'] == 'AGENTS.md'
+    for root in ('.agents', '.claude'):
+        assert actual[root] == packages
+
+
+def specimen_files(role: str, orgs: list, root: Path) -> dict:
+    """Check the entire physical layout without opening SQLite."""
+    directory = root / 'runtime/orgs'
+    if (not directory.is_dir() or directory.resolve() != directory
+            or sorted(p.name for p in directory.iterdir()) != orgs):
+        raise ValueError('specimen orgs', role)
+    paths = {slug: directory/slug/'happyranch.db' for slug in orgs}
+    if set(root.rglob('happyranch.db')) != set(paths.values()):
+        raise ValueError('specimen databases', role)
+    files = {}
+    for slug, path in paths.items():
+        assert path.resolve(strict=True) == path
+        assert not os.path.lexists(str(path)+'-journal')
+        for suffix in ('-wal', '-shm'):
+            sidecar = Path(str(path)+suffix)
+            if os.path.lexists(sidecar):
+                assert stat.S_ISREG(sidecar.lstat().st_mode) and sidecar.stat().st_nlink == 1
+                assert suffix != '-wal' or sidecar.stat().st_size == 0
+        files[slug] = digest(read(path))
+    return files
+
+
 def sealed_inputs() -> tuple[str, str]:
     raw = read(ROOT/'handoff.json')
     body = json.loads(raw,object_pairs_hook=unique)
     assert set(body) == {'seals','parent','tree','thread','bodies','queued'}
     parent = Path(body['parent'])
     assert parent.is_absolute() and not parent.exists() and not parent.is_symlink()
-    for (role, orgs, _), (name, seal) in zip(specimens(),body['seals'],strict=True):
+    assert {p.name for p in (ROOT/'history').iterdir()} == set(ROLES[:10])
+    observations = []
+    for (role, orgs, operation), (name, seal) in zip(specimens(),body['seals'],strict=True):
         assert name == role and set(seal) == {'orgs','tree'} and sorted(seal['orgs']) == orgs
         hashes(*seal['orgs'].values())
         directory = ROOT if role=='delivery' else ROOT/'web' if role=='web-v1' else ROOT/'history'/role
-        assert digest(encoded(inventory(directory/'sealed'))) == seal['tree']
+        root = directory/'sealed'
+        files = specimen_files(role, orgs, root)
+        observations.append([role, operation, files, seal['orgs']])
+        assert digest(encoded(inventory(root))) == seal['tree']
+    if read(ROOT/'observations.json',65536) != encoded(observations):
+        raise ValueError('closed specimen binding')
     assert digest(encoded(body['tree'])) == body['seals'][-1][1]['tree']
     return digest(raw),digest(body['parent'].encode())
 
@@ -797,7 +837,8 @@ def enter(node: str, sha: str) -> str:
         # home removal and inspection. Rehashing a child chain is insufficient.
         closure = receipt(read(ROOT/f'closed-{i:02d}.json'))
         assert encoded(closure) == encoded(dict(receipt=digest(completed),wait=actual['wait'],
-                                                handoff=seal,closed=True,ordinal=i))
+                                                handoff=seal,closed=True,ordinal=i,
+                                                observations=digest(read(ROOT/'observations.json',65536))))
         assert actual['wait']['start'] > last and actual['wait']['pid'] not in pids
         last = actual['wait']['start']
         pids.add(actual['wait']['pid'])
@@ -819,6 +860,57 @@ def build_identity(directory: Path) -> str:
     return digest(encoded(values))
 
 
+def wait_parent(child: subprocess.Popen, stamp: int) -> dict:
+    status = child.wait()
+    return dict(pid=child.pid, start=stamp, exit=status if status >= 0 else 128-status)
+
+
+def retain_wait(directory: Path, attempt: dict, log: bytes, faults: list) -> None:
+    with (directory/'wait.json').open('xb') as stream:
+        stream.write(encoded(attempt))
+    with (directory/'parent.log').open('xb') as stream:
+        stream.write(log)
+    try:
+        capacity()
+    except Exception:
+        faults.append('wait_capacity')
+
+
+def finalize(sha: str, tree: str, stages: list, code: int, phase: str, attempt: dict | None,
+             faults: list, closed: bool) -> int:
+    try:
+        capacity()
+    except Exception:
+        faults.append('final_capacity')
+    if faults or not closed:
+        code = code or 125
+    try:
+        if phase == 'started':
+            raise ValueError('unverified parent')
+        result = dict(sha=sha, tree=tree, exit=code, stages=stages, closed=closed, missing=NODES[len(stages):])
+        if code:
+            failure = failure_record(stages, code, phase, attempt, faults)
+            (OUT / 'failure.json').write_bytes(encoded(failure))
+        (OUT / 'result.json').write_bytes(encoded(result))
+        files = {p.name: read(p, 65536) for p in OUT.iterdir()}
+        verify(files, sha, code, tree)
+        with (ROOT/'manifest.json').open('xb') as manifest:
+            manifest.write(encoded({k: [len(v), digest(v)] for k, v in files.items()}))
+    except Exception as error:
+        # No manifest for a torn prefix. Keep only safe diagnostics and the
+        # actual wait, even when the evidence volume itself cannot be written.
+        code = code or 125
+        faults.append('finalization')
+        try:
+            detail = dict(exit=code, phase=phase, attempt=attempt, faults=faults,
+                          error=type(error).__name__, stages=stages,
+                          xml=[os.path.lexists(ROOT/(node+'.xml')) for node in NODES])
+            (ROOT/'incomplete.json').write_bytes(encoded(detail))
+        except Exception:
+            print('incomplete parent proof', file=sys.stderr)
+    return code
+
+
 def run(sha: str, authority: dict) -> int:
     tree = clean(sha)
     assert os.environ['HAPPYRANCH_TEST_REAL_PLATFORM'] == '1'
@@ -837,6 +929,7 @@ def run(sha: str, authority: dict) -> int:
     code = 0
     attempt = None
     phase = 'before'
+    faults = []
     try:
         for i, node in enumerate(NODES):
             start = time.monotonic()
@@ -862,15 +955,10 @@ def run(sha: str, authority: dict) -> int:
                 if len(log) > 1048576:
                     child.terminate()
                     raise RuntimeError('parent output cap')
-                status = child.wait()
-            code = status if status >= 0 else 128 - status
-            capacity()
-            attempt = dict(pid=child.pid, start=stamp, exit=code)
-            with (directory/'wait.json').open('xb') as stream:
-                stream.write(encoded(attempt))
-            with (directory/'parent.log').open('xb') as stream:
-                stream.write(log)
-            if not xml.exists() and code:
+                attempt = wait_parent(child, stamp)
+                code = attempt['exit']
+            retain_wait(directory, attempt, log, faults)
+            if not os.path.lexists(xml) and code:
                 phase = 'wait'
                 break
             raw = read(xml, 1048576)
@@ -896,7 +984,9 @@ def run(sha: str, authority: dict) -> int:
                 assert actual['wait'] == attempt and actual['log'] == digest(log) and actual['xml'] == checksum
                 complete = encoded(actual)
                 with (ROOT/f'closed-{i+1:02d}.json').open('xb') as proof:
-                    proof.write(encoded(dict(receipt=digest(complete),wait=attempt,handoff=seal,closed=True,ordinal=i+1)))
+                    proof.write(encoded(dict(receipt=digest(complete),wait=attempt,handoff=seal,
+                                             observations=digest(read(ROOT/'observations.json',65536)),
+                                             closed=True,ordinal=i+1)))
                 with (directory/'receipt.json').open('xb') as out:
                     out.write(complete)
                 previous = digest(complete)
@@ -910,21 +1000,17 @@ def run(sha: str, authority: dict) -> int:
                 break
             attempt = None
             phase = 'post' if len(stages) == len(NODES) else 'before'
+            if faults:
+                break
         assert clean(sha) == tree
     except Exception:
+        faults.append('validation')
         code = code or 125
-        if phase == 'started':
-            # An unverified wait or torn XML cannot authorize disposal.
-            return code
-    finally:
-        capacity()
-    result = dict(sha=sha, tree=tree, exit=code, stages=stages, closed=not peers(), missing=NODES[len(stages):])
-    if code:
-        (OUT / 'failure.json').write_bytes(encoded(failure_record(stages, code, phase, attempt)))
-    (OUT / 'result.json').write_bytes(encoded(result))
-    files = {p.name: read(p, 65536) for p in OUT.iterdir()}
-    verify(files, sha, code, tree)
-    (ROOT / 'manifest.json').write_bytes(encoded({k: [len(v), digest(v)] for k, v in files.items()}))
+    try:
+        closed = not peers()
+    except Exception:
+        closed = False
+    code = finalize(sha, tree, stages, code, phase, attempt, faults, closed)
     if not code:
         group = Path('/sys/fs/cgroup')
         def counter(name, field=None):

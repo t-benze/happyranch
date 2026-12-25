@@ -71,11 +71,13 @@ def provision(base: Path = LIVE, slugs: tuple = ORGS, *, web: bool = False) -> N
             seed_agent_definition(org,'waiting',pending=True)
         for agent in roster:
             ws = seed_workspace(org, agent)
+            check_instructions(ws, False)
             specs = materialize_workspace_skills(
                 ws, settings, slug=slug, context='bootstrap', provider='claude', agent_name=agent,
                 team='engineering', skills_root=SOURCE / 'runtime/skills', org_root=org)
             assert specs
             validate_workspace_skills_integrity(ws, specs, settings=settings, agent_name=agent)
+            check_packages(ws, base/'store')
         with closing(initialize_fresh_org_database(OrgPaths(org).db_path, expected_org_slug=slug)) as db:
             install_pause_schema(db, org_slug=slug)
             initialize_fresh_reviewer_agents(OrgPaths(org), db)
@@ -279,6 +281,7 @@ def register() -> None:
 
 @contextmanager
 def daemon(record: dict) -> Iterator[httpx.Client]:
+    links()  # Before the daemon can refresh instructions, including on reboot.
     env = _nested_daemon_env()
     lock = paths.daemon_home() / 'daemon.lock'
     assert env['HAPPYRANCH_DAEMON_PORT'] == '0'
@@ -450,6 +453,7 @@ def held_delivery(record: dict, prefix: bytes, monkeypatch: pytest.MonkeyPatch) 
         provision()
         register()
         lock = home / 'daemon.lock'
+        links()
         command = [sys.executable, str(SOURCE / 'tests/helpers/identity_rename/delivery.py'), 'observe']
         with (home / 'held.log').open('xb') as log, subprocess.Popen(
                 command, env=_nested_daemon_env(), cwd=SOURCE, stdout=log, stderr=log) as child:
@@ -1310,7 +1314,7 @@ def client(f):
                              headers=f.auth, trust_env=False)
 
 
-def bootstrap(root: Path, agent: str) -> None:
+def bootstrap(root: Path, agent: str, *, reflection: bool) -> None:
     from runtime.orchestrator.context_builder import ContextBuilder
     from runtime.orchestrator.agent_def import parse_agent_file
     settings = Settings(project_root=SOURCE)
@@ -1319,33 +1323,73 @@ def bootstrap(root: Path, agent: str) -> None:
     if not ws.exists():
         ContextBuilder(settings, OrgPaths(root), slug=root.name).ensure_workspace_ready(
             ws, agent, definition.system_prompt, provider=definition.executor)
+    check_instructions(ws, reflection)
     specs = materialize_workspace_skills(ws, settings, slug=root.name, context='bootstrap',
         provider=definition.executor, agent_name=agent, team=definition.team,
         skills_root=SOURCE / 'runtime/skills', org_root=root)
     assert specs
     validate_workspace_skills_integrity(ws, specs, settings=settings, agent_name=agent)
+    check_packages(ws, root.parents[2]/'store', reflection=reflection)
+
+
+def check_instructions(ws: Path, reflection: bool) -> bytes:
+    from runtime.infrastructure.learnings_store import MemoryStore
+    from runtime.orchestrator.agent_def import parse_agent_file
+    from runtime.orchestrator.workspace_adapters import ClaudeWorkspaceAdapter
+    from tests.helpers.identity_rename.work import read
+    root, agent = ws.parent.parent, ws.name
+    assert ws.resolve(strict=True) == ws
+    definition = parse_agent_file(root/'org/agents'/(agent+'.md'))
+    prompt = ('Synthetic worker.' if agent == 'retired' else
+              'Synthetic manager.' if reflection else f'You are {agent}.')
+    assert (definition.name, definition.executor, definition.system_prompt.strip()) == (agent,'claude',prompt)
+    assert not definition.repos and definition.team == 'engineering'
+    memory = ws/'memory'
+    assert memory.is_dir() and memory.resolve() == memory and not MemoryStore(memory).list_entries(for_bootstrap=True)
+    adapter = ClaudeWorkspaceAdapter(Settings(project_root=SOURCE), OrgPaths(root), slug=root.name)
+    expected = adapter.render_claude_md(ws, agent, prompt).encode()
+    assert expected.startswith(f'# Agent: {agent}\n\n## System Prompt\n\n{prompt}\n'.encode())
+    assert b'.claude/skills/start-task/' in expected and b'memory/_index.md' in expected
+    assert read(ws/'AGENTS.md') == expected and os.readlink(ws/'CLAUDE.md') == 'AGENTS.md'
+    return expected
 
 
 def check_packages(ws: Path, store: Path, *, reflection: bool = False) -> None:
-    assert (ws / 'AGENTS.md').is_file() and (ws / 'CLAUDE.md').readlink() == Path('AGENTS.md')
-    packages = 'dream jobs org-secrets start-task thread todos workflows workspace-cleanup'.split()
+    from tests.helpers.identity_rename import controls, work
+    expected = check_instructions(ws, reflection)
+    actual = {'AGENTS.md':work.read(ws/'AGENTS.md'), 'CLAUDE.md':os.readlink(ws/'CLAUDE.md')}
+    names = 'dream jobs org-secrets start-task thread todos workflows workspace-cleanup'.split()
     if reflection:
-        packages.append('reflection')
-    for parent in (ws / '.agents/skills', ws / '.claude/skills'):
-        assert sorted(p.name for p in parent.iterdir()) == sorted(packages)
-        rows = []
-        for name in packages:
-            link = parent / name
+        names.append('reflection')
+    packages, rows = {}, []
+    assert store.resolve(strict=True) == store
+    for name in names:
+        version = '1.0.0' if name == 'reflection' else 'system'
+        directory = store/name/version
+        target, = directory.iterdir()
+        assert target.resolve(strict=True) == target
+        files = [(str(p.relative_to(target)),work.read(p)) for p in sorted(target.rglob('*')) if p.is_file()]
+        checksum = digest(b''.join(k.encode()+b'\0'+v+b'\0' for k,v in files))
+        assert target.name == checksum[:16]
+        rows.append([name, version, checksum, len(files), sum(len(v) for k,v in files)])
+        packages[name] = dict(version=version, package=checksum,
+                              target=os.path.relpath(target, ws/'.agents/skills'))
+    assert fingerprint(rows) == (
+        '5a166b420dc5397611db49d4c99e4a6053989c7d7b777d66bd4796f657f72db2' if reflection else
+        '7397f9a862f0706f3ab393133a25ec2dbe5b41966709dd3b94382b11eff8e10f')
+    for parent in ('.agents','.claude'):
+        directory = ws/parent/'skills'
+        assert directory.resolve(strict=True) == directory
+        actual[parent] = {}
+        for link in directory.iterdir():
             target = link.resolve(strict=True)
-            assert link.is_symlink() and os.readlink(link) == os.path.relpath(target, parent)
-            files = [(str(p.relative_to(target)),p.read_bytes()) for p in sorted(target.rglob('*')) if p.is_file()]
+            assert target.is_relative_to(store) and target.parent.parent.name == link.name
+            files = [(str(p.relative_to(target)),work.read(p)) for p in sorted(target.rglob('*')) if p.is_file()]
             checksum = digest(b''.join(k.encode()+b'\0'+v+b'\0' for k,v in files))
-            version = '1.0.0' if name == 'reflection' else 'system'
-            assert target == store / name / version / checksum[:16]
-            rows.append([name, version, checksum, len(files), sum(len(v) for k,v in files)])
-        assert fingerprint(rows) == (
-            '5a166b420dc5397611db49d4c99e4a6053989c7d7b777d66bd4796f657f72db2' if reflection else
-            '7397f9a862f0706f3ab393133a25ec2dbe5b41966709dd3b94382b11eff8e10f')
+            actual[parent][link.name] = dict(version=target.parent.name,package=checksum,target=os.readlink(link))
+    work.workspace_inventory(actual, expected, packages)
+    if ws.name == 'manager':
+        controls.workspace_controls(expected, packages)
 
 
 async def rename(api, agent, label, revision, lifecycle):
@@ -1362,7 +1406,7 @@ async def retirement(f, api, *, reflection: bool = False) -> None:
     created = (await api.post(BASE+'/agents', json=body)).raise_for_status().json()
     assert created['canonical_id'] == created['addressable_name'] == 'retired'
     org = f.org.root
-    bootstrap(org, 'retired')
+    bootstrap(org, 'retired', reflection=reflection)
     workspace = org / 'workspaces/retired'
     check_packages(workspace, org.parents[2] / 'store', reflection=reflection)
     assert f.org.teams.all_agents().count('retired') == 1
@@ -1397,7 +1441,7 @@ async def business_case(base: Path, role: str, slugs: tuple, expected: dict | No
         for org in f.state.orgs.values():
             check_identity(org,role,shared_rows(org.db),initial=True)
         if role in ('before','absent','returned','edited'):
-            bootstrap(f.org.root, 'manager')
+            bootstrap(f.org.root, 'manager', reflection=True)
         async with client(f) as api:
             if role == 'edited':
                 await rename(api,'waiting','Willow',1,'pending')
@@ -1521,30 +1565,50 @@ def attest_role(path: Path, role: str) -> dict:
 
 async def recovery(base: Path, task: str) -> None:
     from runtime.daemon.__main__ import discover_completed_workflow_handoffs
-    from runtime.workflows.sequential_settlement import sweep_sequential
+    from runtime.workflows.sequential_settlement import _page, logger, sweep_sequential
+    import logging
+    import io
     with attachment(base, ('scratch',)) as f:
         assert_fifo(f)
         before = typed(shared_rows(f.db))
-        await discover_completed_workflow_handoffs(f.state)
-        assert typed(shared_rows(f.db)) == before
-        assert not f.puts
-        for _ in range(2):
-            await joined(f.org.orchestrator._workflow_continuation.rediscover, queue=f.queue, diagnostics=False)
+        run = one_run(f)
+        if task == SOURCE_TASK:
+            assert run['state'] != 'running'
+            assert _page(f.org, '') == ([], False)
+            visits = list(f.db.execute('SELECT task_id FROM workflow_seq_visits'))
+            assert visits
+            for (visit,) in visits:
+                assert visit != task
+                assert f.org.workflow_sequential_dispatch.notify_queued(visit, f.queue) is False
+                assert_fifo(f)
+                assert not f.puts
+        log = io.StringIO()
+        handler = logging.StreamHandler(log)
+        logger.addHandler(handler)
+        try:
+            await discover_completed_workflow_handoffs(f.state)
             assert typed(shared_rows(f.db)) == before
-            assert_fifo(f, task)
-        assert_fifo(f, task)
-        assert f.puts == [('scratch',task,None)]
-        assert f.queue._queue.get_nowait() is f.puts[-1]
-        f.queue._queue.task_done()
-        if task == 'TASK-003':
-            for _ in range(2):
-                await sweep_sequential(f.org, f.queue)
-                assert typed(shared_rows(f.db)) == before
-                assert_fifo(f, task)
-            assert_fifo(f, task)
-            assert len(f.puts) == 2
-            assert f.queue._queue.get_nowait() is f.puts[-1]
-            f.queue._queue.task_done()
+            assert_fifo(f)
+            assert not f.puts
+            for count in (1,2):
+                for _ in range(2):
+                    if count == 1:
+                        await joined(f.org.orchestrator._workflow_continuation.rediscover,
+                                     queue=f.queue, diagnostics=False)
+                    else:
+                        await sweep_sequential(f.org, f.queue)
+                    assert typed(shared_rows(f.db)) == before
+                    assert_fifo(f, task)
+                    assert f.puts == [('scratch',task,None)] * count
+                assert f.queue._queue.get_nowait() is f.puts[-1]
+                f.queue._queue.task_done()
+                assert_fifo(f)
+            assert not any(reason in log.getvalue() for reason in
+                           ('sweep_failed','publication_failed','observation_incomplete','initiator_unavailable'))
+            if task == SOURCE_TASK:
+                assert _page(f.org, '') == ([], False)
+        finally:
+            logger.removeHandler(handler)
 
 
 async def collision(base: Path) -> None:
@@ -1592,7 +1656,18 @@ async def collision(base: Path) -> None:
             assert opened.state == 'active' and closed == opened.model_copy(update={'state':'settled'})
 
 
-async def history_source() -> list:
+def witness_role(path: Path, role: str, operation: str) -> list:
+    """Observe the closed working original independently before relocation."""
+    from tests.helpers.identity_rename import work
+    physical, logical = {}, {}
+    for slug in role_slugs(role):
+        db = OrgPaths(path/'runtime/orgs'/slug).db_path
+        physical[slug] = digest(work.read(db))
+        logical[slug] = fingerprint(typed(work.immutable(db)))
+    return [role, operation, physical, logical]
+
+
+async def history_source(observations: list) -> list:
     from tests.helpers.identity_rename import work
     from tests.helpers.identity_rename import controls
     (ROOT / 'originals').mkdir(mode=0o700)
@@ -1600,7 +1675,10 @@ async def history_source() -> list:
     # before any history attaches. The inert files never enter the live vector.
     fixture = ROOT/'originals/interfaces'
     fixture.mkdir(mode=0o700)
-    controls.interfaces(fixture,controls.prefixes())
+    import tempfile
+    with tempfile.TemporaryDirectory(dir=fixture) as scratch:
+        controls.interfaces(Path(scratch),controls.prefixes())
+        work.capacity()
     work.capacity()
     pending = work.pending_files(work.read(work.PENDING))
     workflows = work.workflow_inputs()
@@ -1632,6 +1710,11 @@ async def history_source() -> list:
                 duplicate(base, twin, inventory(base))
                 await collision(twin)
         await business_case(base, role, slugs, expected)
+        operations = dict(before='capture-before', absent='reject-two', returned='return-two',
+                          edited='Willow-retire-Rowan', task='task-Sam-Cedar', complete='finished',
+                          cancelled='cancelled', eligible='hold-first', spent='retry-hold',
+                          order='mixed-order', **{'web-v1':'five-renames'})
+        observations.append(witness_role(base, role, operations[role]))
         sealed = attest_role(base, role)
         base.rename(seal)
         assert attest_role(seal, role) == sealed
@@ -1810,7 +1893,8 @@ def test_v1_source(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     prefix = held_delivery(record, private_denials(tmp_path), monkeypatch)
     assert not runtimes.load().registered and not paths.token_file().exists()
     try:
-        seals = asyncio.run(history_source())
+        observations = []
+        seals = asyncio.run(history_source(observations))
     finally:
         work.capacity()
     assert witness_file().read_bytes() == prefix
@@ -1860,6 +1944,9 @@ def test_v1_source(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         except FileNotFoundError:
             continue
         assert not target.is_relative_to(LIVE)
+    observations.append(witness_role(LIVE, 'delivery', 'queued-2-3'))
+    with (ROOT/'observations.json').open('xb') as stream:
+        stream.write(work.encoded(observations))
     LIVE.rename(SEALED)
     tree = inventory(SEALED)
     seals.append(['delivery', attest_role(SEALED,'delivery')])

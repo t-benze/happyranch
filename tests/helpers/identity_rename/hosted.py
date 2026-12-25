@@ -468,7 +468,10 @@ class Operation:
                              source=self.sha,candidate=self.sha,source_tree=self.tree,candidate_tree=self.tree,
                              admission=digest(encoded(a)),tools=digest(encoded(self.record['stages']['prepare']['tools'])))
             args.append(encoded(authority).decode())
-        self.record['stages'][key] = stage = dict(name=name, started=time.time(), script=digest(encoded(args)),
+        started = time.time()
+        if key == 'work' and started > self.deadline - 900:
+            raise TimeoutError('work creation')
+        self.record['stages'][key] = stage = dict(name=name, started=started, script=digest(encoded(args)),
                                                   command=digest(encoded(args[args.index(IMAGE)+1:])))
         self.record['uncertain'].append(name)
         self.event('create', key)
@@ -498,6 +501,10 @@ class Operation:
             self.event('mounted', stage['live'])
             self.limit = stage_limit
             return 0
+        if key == 'work':
+            stage['launched'] = time.time()
+            if self.deadline - 120 - stage['launched'] < 780:
+                raise TimeoutError('work admission')
         output = ''
         try:
             output = self.docker('start', '-ai' if data else '-a', cid, timeout=seconds, data=data, cap=8*MIB)
@@ -510,6 +517,8 @@ class Operation:
             self.fail(state['ExitCode'], 'workload')
         stage.update(finished=time.time(), code=state['ExitCode'], peak_error=state['OOMKilled'])
         self.event('exited', [key,cid,state['ExitCode']])
+        if key == 'work' and stage['finished'] > self.deadline-120:
+            raise TimeoutError('disposal reserve')
         if not state['ExitCode']:
             lines = output.splitlines()
             stage['pressure'] = json.loads(lines.pop())
@@ -567,7 +576,8 @@ class Operation:
         self.record['uv'] = digest(uv)
         assert not self.launch('prepare', COMMON + SETUP, 600, uv) and not self.record['status']
         self.space('prepared')
-        self.record['prework_seconds'] = self.limit-time.time()
+        assert self.deadline == self.admission['started'] + 1620
+        self.record['prework_seconds'] = self.deadline-120-time.time()
         self.persist()
         assert self.record['prework_seconds'] >= 780
         self.launch('work', COMMON + WORK, 780)
@@ -627,6 +637,7 @@ class Operation:
             self.space('failed_export')
             return
         self.space('post_export')
+        assert self.deadline == self.admission['started'] + 1620 and time.time() < self.deadline
         sequence(self.record,self.admission['run'],True,(destination()/'verified').exists(),before_removal=True)
         self.dispose()
 
@@ -752,20 +763,31 @@ def sequence(result: dict, run: int, driver: bool, verified: bool, *, before_rem
     assert all(type(code) is int and 0 < code <= 255 and type(reason) is str and reason
                for where,code,reason in errors)
     assert encoded([data for _,action,data in events if action=='error']) == encoded(errors)
-    # A first failure stops acquisition and forward work. Closure, verified
-    # prefix export and disposal each retain their own later observations.
-    failures = []
-    for _,action,data in events:
-        if action == 'error':
-            failures.append(data[0])
-        elif failures:
-            assert action not in ('pull','pulled','volume-create','create','start','mounted')
-            assert not (action=='sample' and data[0] in ('initial','initialized','prepared'))
-            if 'closure' in failures:
-                assert action not in ('exported','remove')
-            if 'dispose' in failures:
-                raise ValueError('continued failed disposal')
-    events = [event for event in events if event[1]!='error']
+    # Errors are journal entries, consumed at the same cut as the action.
+    consumed = []
+    def failure(where: str, *, exit_code: int | None = None) -> bool:
+        if not events or events[0][1] != 'error' or events[0][2][0] != where:
+            return False
+        _, code, reason = events.pop(0)[2]
+        if reason.startswith('command exit '):
+            raw = int(reason.removeprefix('command exit '))
+            assert raw != 0 and code == (raw if raw > 0 else 128-raw)
+        elif reason == 'workload':
+            assert exit_code == code
+        elif reason == 'timeout':
+            assert code == 124
+        elif reason == 'signal':
+            assert code in (130,143)
+        elif reason == 'deadline':
+            assert code == 124 and result['observed'] > result['deadline']
+        else:
+            assert code == 125
+        if exit_code:
+            assert not consumed and code == exit_code
+            assert reason in ('workload','command exit '+str(exit_code))
+        consumed.append(where)
+        return True
+
     positions = [phases.index(e[0]) for e in errors] + [phases.index(phase)]
     assert positions == sorted(positions)
     assert status or phase == ('export' if before_removal else 'disposed')
@@ -825,7 +847,9 @@ def sequence(result: dict, run: int, driver: bool, verified: bool, *, before_rem
     assert result['storage'] == storage and result.get('options',{}) == options
     assert set(stages) == set(order[:len(stages)]) and set(ids) == set(order[:len(ids)]) <= set(stages)
     previous = result['deadline']-1620
-    ready = len(storage) == 2
+    cutoff = result['deadline']-120
+    failure('acquisition')
+    ready = len(storage) == 2 and not consumed
     last = None
     for key in order:
         if not ready:
@@ -834,6 +858,7 @@ def sequence(result: dict, run: int, driver: bool, verified: bool, *, before_rem
         holder = key == 'holder'
         name = tag+'-'+key
         if not take('absent',name,False) or not take('create',key,False):
+            assert failure(key)
             break
         last = key
         stage = stages[key]
@@ -848,14 +873,23 @@ def sequence(result: dict, run: int, driver: bool, verified: bool, *, before_rem
                 (5 if holder else 195)*10**7,(64 if holder else 3840)*MIB,16 if holder else 496,
                 'bridge' if key == 'prepare' else 'none',
                 dict(Type='local',Config={'max-size':'64k' if holder else '2m','max-file':'1','compress':'false'})])
+        creation_failed = failure(key)
+        if key == 'work':
+            assert sampled <= stage['started'] <= cutoff-780
         if key not in ids or not take('owned',[key,ids[key],result['owner'],digest(encoded(
                 {k:stage[k] for k in fields}))],False):
+            assert failure(key) or creation_failed
             uncertain.append(name)
             assert set(stage) == fields
             break
         assert 'config' in fields
         owned.append(key)
         started = take('start',key,False)
+        assert not (started and creation_failed)
+        if key == 'work' and started:
+            fields.add('launched')
+            assert type(stage['launched']) in (float,int)
+            assert stage['started'] <= stage['launched'] <= cutoff-780
         ready = False
         if holder:
             if started and 'live' in stage:
@@ -875,7 +909,7 @@ def sequence(result: dict, run: int, driver: bool, verified: bool, *, before_rem
                 fields.add('closed')
         elif stage.get('unstarted') is True:
             fields.add('unstarted')
-            assert status and not verified
+            assert status and not verified and failure(key)
         elif started and 'code' in stage:
             fields.update(('finished','code','closed','peak_error'))
             code = stage['code']
@@ -884,6 +918,10 @@ def sequence(result: dict, run: int, driver: bool, verified: bool, *, before_rem
             previous = stage['finished']
             assert type(previous) in (float,int) and previous <= result['observed']
             assert 0 < previous-stage['started'] <= {'init':60,'prepare':600,'work':780}[key]
+            if key == 'work':
+                assert stage['launched'] <= previous <= cutoff
+            if code:
+                assert failure(key, exit_code=code)
             take('exited',[key,ids[key],code])
             if 'output' in stage:
                 fields.add('output')
@@ -909,13 +947,20 @@ def sequence(result: dict, run: int, driver: bool, verified: bool, *, before_rem
                     expected.add('prework_seconds')
                     seconds = result['prework_seconds']
                     assert type(seconds) in (float,int) and 0 <= seconds <= 1500
+                    sampled = cutoff-seconds
+                    assert previous <= sampled <= result['observed']
                     ready = seconds >= 780
         assert set(stage) == fields
+        if failure(key):
+            ready = False
+        if consumed:
+            assert consumed[0] == key
+            ready = False
     assert not stages or last == order[len(stages)-1]
     if last is not None and last not in owned:
         assert phase in ('closure',last) and status
     if not driver:
-        assert not events and not stages and phase in ('closure','acquisition')
+        assert not stages and phase in ('closure','acquisition')
     assert status or (stages['work']['code'] == 0 and set(ids) == set(order))
     assert result['uncertain'] == uncertain
     if 'work' in stages and 'code' not in stages['work']:
@@ -924,6 +969,8 @@ def sequence(result: dict, run: int, driver: bool, verified: bool, *, before_rem
         assert errors[0][0] in reached and (last is None or order.index(last) <= order.index(errors[0][0]))
     if errors and errors[0][0] == 'acquisition':
         assert not stages
+    if not consumed:
+        assert last == 'work' and stages[last]['code'] == 0
     reached.add('closure')
     for key in owned[1:]:
         if take('stop',key,False):
@@ -931,10 +978,15 @@ def sequence(result: dict, run: int, driver: bool, verified: bool, *, before_rem
         if take('closed',key,False):
             assert 'code' in stages[key] or stages[key].get('unstarted') is True
             closed.append(key)
+        else:
+            assert failure('closure')
+    if phase == 'closure':
+        failure('closure')
+        assert consumed
     exported = 'inventory' in result
     if 'after' in result or exported:
         assert not any('unstarted' in stages[k] for k in owned[:-1])
-        assert owned and closed == owned[1:] and not uncertain and set(owned) == set(ids)
+        assert 'closure' not in consumed and owned and closed == owned[1:] and not uncertain and set(owned) == set(ids)
         reached.add('export')
         sample('after')
     if exported:
@@ -948,13 +1000,17 @@ def sequence(result: dict, run: int, driver: bool, verified: bool, *, before_rem
             assert status and result['inventory'] == ({} if empty else {'evidence-sentinel':[40,digest(result['sha'].encode())]})
             take('exported','prefix')
     assert not verified or exported
+    if phase == 'export' and not before_removal and 'post_export' not in result:
+        assert failure('export')
     if 'failed_export' in result:
-        assert status and phase == 'export' and not exported and 'after' in samples
+        assert 'export' in consumed and status and phase == 'export' and not exported and 'after' in samples
         sample('failed_export')
     if 'post_export' in result:
         assert exported
         sample('post_export')
         reached.add('dispose')
+        if phase == 'export' and not before_removal:
+            assert failure('export')
     if 'holder' in stages:
         assert set(stages['holder'].get('pressure',{})) == samples
     if before_removal or phase in ('dispose','disposed'):
@@ -977,9 +1033,13 @@ def sequence(result: dict, run: int, driver: bool, verified: bool, *, before_rem
             if not take('absent',tag+'-'+key,False):
                 break
             removed.append(identifier)
+        if phase == 'dispose':
+            assert failure('dispose')
         if phase == 'disposed':
             assert len(removed) == len(ids)+2 and holder_stop
             reached.add('disposed')
+    if before_removal:
+        assert phase == 'export' and 'export' not in consumed and 'closure' not in consumed
     assert holder_stop == ('closed' in stages.get('holder',{}))
     assert phase in ('dispose','disposed') or not removed
     assert not events and result['removed'] == removed and set(result) == expected
