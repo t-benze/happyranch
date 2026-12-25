@@ -40,9 +40,17 @@ export interface TodoListFilters {
 // List, filter and detail reads overlap. Keep one observed version per schedule
 // in the generation-scoped cache. A late reply must not roll back a newer row.
 let readOrder = 0
-function observe(client: QueryClient, org: string, generation: string, row: ScheduleRecord, order: number) {
+export interface ScheduleVersion {
+  row: ScheduleRecord
+  order: number
+  action: boolean
+}
+
+function observe(
+  client: QueryClient, org: string, generation: string, row: ScheduleRecord, order: number, action = false,
+) {
   if (generation !== currentGeneration()) return
-  client.setQueryData<{ row: ScheduleRecord; order: number }>(
+  client.setQueryData<ScheduleVersion>(
     ['scheduleVersion', generation, org, row.schedule_id],
     (previous) => {
       if (previous) {
@@ -50,14 +58,14 @@ function observe(client: QueryClient, org: string, generation: string, row: Sche
         if (delta < 0 || (!delta && order < previous.order) ||
             row.fire_count < previous.row.fire_count) return previous
       }
-      return { row, order }
+      return { row, order, action }
     },
   )
 }
 
 export function useScheduleVersion(org: string, id: string) {
   const generation = useTargetGeneration()
-  return useQuery<{ row: ScheduleRecord; order: number }>({
+  return useQuery<ScheduleVersion>({
     queryKey: ['scheduleVersion', generation, org, id],
     enabled: false,
   }).data
@@ -201,31 +209,46 @@ export function useClearVisitedTaskResult() {
   }, [client, generation, slug, id])
 }
 
-function refreshSchedules(client: QueryClient, org: string) {
-  // Invalidation alone can reuse an outstanding first fetch. Reset removes
-  // cached outcomes and cancels even a pending read before fetching again.
-  void client.resetQueries({ queryKey: scheduleKeys.linked(org) })
-  void client.invalidateQueries({ queryKey: [...scheduleKeys.all(org), 'list'] })
-  void client.invalidateQueries({ queryKey: [...scheduleKeys.all(org), 'detail'] })
+// Keep the write and its reply on the same client, org and target, even
+// if the component changes while the request is outstanding.
+async function refreshSchedules(
+  client: QueryClient, org: string, id: string, request: () => Promise<ScheduleRecord>,
+) {
+  const generation = currentGeneration()
+  const row = await request()
+  if (!generation || generation !== currentGeneration() || row?.schedule_id !== id ||
+      !Number.isFinite(Date.parse(row.updated_at)) || !Array.isArray(row.spawned_task_ids) ||
+      !Number.isInteger(row.fire_count) || !row.status || !row.kind || !row.agent_name ||
+      !row.timezone || !row.fire_at || (row.active !== 0 && row.active !== 1)) {
+    throw new Error('schedule response mismatch')
+  }
+
+  // A successful write is itself an observation. Publish it before closing
+  // the dialog, ahead of any older GETs still in flight.
+  const order = ++readOrder
+  observe(client, org, generation, row, order, true)
+  // Reset cancels even a pending first read before refreshing the outcome.
+  const latest = row.spawned_task_ids.at(-1)
+  if (latest) void client.resetQueries({ queryKey: linkedTaskOptions(org, latest, generation).queryKey, exact: true })
+  void client.invalidateQueries({
+    queryKey: [...scheduleKeys.all(org), 'list'],
+    predicate: query => query.queryKey.at(-1) === generation,
+  })
+  void client.invalidateQueries({ queryKey: [...scheduleKeys.detail(org, id), generation] })
+  return { generation, order }
 }
 
 export function usePauseTodo(org: string) {
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: (scheduleId: string) => pauseSchedule(org, scheduleId),
-    onSuccess: () => {
-      refreshSchedules(qc, org)
-    },
+    mutationFn: (id: string) => refreshSchedules(qc, org, id, () => pauseSchedule(org, id)),
   })
 }
 
 export function useCancelTodo(org: string) {
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: (scheduleId: string) => cancelSchedule(org, scheduleId),
-    onSuccess: () => {
-      refreshSchedules(qc, org)
-    },
+    mutationFn: (id: string) => refreshSchedules(qc, org, id, () => cancelSchedule(org, id)),
   })
 }
 
@@ -238,9 +261,6 @@ export function useEditTodo(org: string) {
     }: {
       scheduleId: string
       fields: ScheduleEditFields
-    }) => editSchedule(org, scheduleId, fields),
-    onSuccess: () => {
-      refreshSchedules(qc, org)
-    },
+    }) => refreshSchedules(qc, org, scheduleId, () => editSchedule(org, scheduleId, fields)),
   })
 }

@@ -17,6 +17,7 @@ import { EditDialog } from './components/EditDialog'
 import { localStamp } from './timezone'
 import { LastTask, useSchedulePresentation, validTaskId } from './presentation'
 import { classifyTodoError, type TodoErrorView } from './strings'
+import { useTargetGeneration } from '@/lib/native/hooks'
 import { useTranslation } from '@/hooks/i18n'
 import { formatCountFor } from '@/lib/i18n/format'
 import type { ScheduleEditFields } from '@/lib/api/types'
@@ -51,7 +52,8 @@ export function TodoDetailPage({
   const org = slug ?? ''
   const { t, locale } = useTranslation()
 
-  const { data, isLoading, isError, refetch, isFetching, isFetchedAfterMount } = useTodoDetail(org, scheduleId)
+  const { data, isLoading, isError, refetch, isFetching, fetchStatus, isFetchedAfterMount } = useTodoDetail(org, scheduleId)
+  const generation = useTargetGeneration()
   const version = useScheduleVersion(org, scheduleId)
   const schedule = version?.row ?? data?.row
   // The parallel list can return the identical claim after the detail read.
@@ -76,7 +78,11 @@ export function TodoDetailPage({
   const [editRefused, setEditRefused] = useState(false)
 
   const trigger = useRef<HTMLButtonElement | null>(null)
-  const restoreFocus = () => trigger.current?.focus()
+  const heading = useRef<HTMLHeadingElement | null>(null)
+  const restoreFocus = () => {
+    const target = trigger.current?.isConnected ? trigger.current : heading.current
+    target?.focus()
+  }
   const [pauseOpen, setPauseOpen] = useState(false)
   const [cancelOpen, setCancelOpen] = useState(false)
   const [editOpen, setEditOpen] = useState(false)
@@ -95,7 +101,13 @@ export function TodoDetailPage({
     )
   }
 
-  if (!schedule || !view || (isError && (!data || schedule.status !== 'firing'))) {
+  // A fresh cache hit needs no fetch after mount. During revalidation
+  // only a confirmed action on this detail can establish a current link.
+  const saved = [pauseMutation.data, cancelMutation.data, editMutation.data].some(action =>
+    action && action.generation === generation && version && version.order >= action.order &&
+    (!data || data.order < action.order),
+  )
+  if (!schedule || !view || (isError && !saved && (!data || schedule.status !== 'firing'))) {
     return (
       <ContentWrap>
         <div className="flex flex-col items-center py-16 text-center">
@@ -164,6 +176,8 @@ export function TodoDetailPage({
           {/* THR-376 r2 To2: clamp the brief to two lines; the full text stays
               in the DOM (screen readers) and in the hover title. */}
           <h1
+            ref={heading}
+            tabIndex={-1}
             className="text-display font-display text-text-primary line-clamp-2 leading-tight break-words"
             title={schedule.normalized_brief}
           >
@@ -207,7 +221,13 @@ export function TodoDetailPage({
             <span className="text-sm font-semibold">{view.kind}</span>
           </div>
         )}
-        <LastTask schedule={schedule} uncertain={view.uncertain} earlier={view.earlier} detail />
+        <LastTask
+          schedule={schedule}
+          uncertain={view.uncertain}
+          earlier={view.earlier}
+          linkReady={saved || (fetchStatus === 'idle' && !isError)}
+          detail
+        />
       </div>
 
       <div className="flex flex-col gap-8 lg:flex-row wrap-anywhere">

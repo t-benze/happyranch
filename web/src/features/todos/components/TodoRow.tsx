@@ -15,7 +15,9 @@ function agentInitials(name: string): string {
     .join('')
 }
 
-export function TodoRow({ schedule, current }: { schedule: ScheduleRecord; current: boolean }): JSX.Element {
+export function TodoRow({ schedule, current, linkReady }: {
+  schedule: ScheduleRecord; current: boolean; linkReady: boolean
+}): JSX.Element {
   const { slug } = useParams()
   const { t, locale } = useTranslation()
   const view = useSchedulePresentation(schedule, current)!
@@ -42,7 +44,7 @@ export function TodoRow({ schedule, current }: { schedule: ScheduleRecord; curre
         <span>{t('todos.row.runs', { count: schedule.fire_count, n: formatCountFor(locale, schedule.fire_count) })}</span>
         <span className="text-text-muted ml-auto font-mono">{schedule.schedule_id}</span>
       </div>
-      <LastTask schedule={schedule} uncertain={view.uncertain} earlier={view.earlier} />
+      <LastTask linkReady={linkReady} schedule={schedule} uncertain={view.uncertain} earlier={view.earlier} />
     </div>
   )
 }

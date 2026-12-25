@@ -83,13 +83,15 @@ const outcomes: Record<string, MessageKey> = {
   cancelled: 'todos.last.cancelled', superseded: 'todos.last.superseded',
 }
 
-export function LastTask({ schedule, uncertain, earlier, detail = false }: {
-  schedule: ScheduleRecord; uncertain: boolean; earlier: boolean; detail?: boolean
+export function LastTask({ schedule, uncertain, earlier, linkReady, detail = false }: {
+  schedule: ScheduleRecord; uncertain: boolean; earlier: boolean; linkReady: boolean; detail?: boolean
 }) {
   const { slug = '' } = useParams()
   const { t, locale } = useTranslation()
   const latest = schedule.spawned_task_ids?.at(-1)
-  const id = validTaskId(latest) ? latest : undefined
+  // Cached history is still useful while a stale schedule is being
+  // revalidated, but it cannot establish which task is latest.
+  const id = linkReady && validTaskId(latest) ? latest : undefined
   const task = useLinkedTask(slug, id)
   const cancelled = task?.status === 'cancelled' || (task?.status === 'failed' && task.cancelled_at)
   const status = cancelled ? 'cancelled' : task?.status

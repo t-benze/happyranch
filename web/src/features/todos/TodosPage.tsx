@@ -18,14 +18,13 @@ import { EmptyState } from '@/design-system/patterns/EmptyState'
 import { cn } from '@/lib/utils'
 import { useTranslation } from '@/hooks/i18n'
 import { formatCountFor } from '@/lib/i18n/format'
-import { useTodoList } from './hooks'
+import { useTodoList, type ScheduleVersion } from './hooks'
 import { TodoRow } from './components/TodoRow'
 import {
   FILTER_GROUPS,
   SECTION_ORDER,
   type FilterGroup,
 } from './strings'
-import type { ScheduleRecord } from '@/lib/api/types'
 import { TodoDetailPage } from './TodoDetailPage'
 
 export function TodosPage(): JSX.Element {
@@ -39,7 +38,7 @@ export function TodosPage(): JSX.Element {
   const [activeFilter, setActiveFilter] = useState<FilterGroup>('all')
   const [agentFilter, setAgentFilter] = useState<string | undefined>(undefined)
 
-  const { data, isLoading, isError, refetch, isFetchedAfterMount, isFetching } = useTodoList(org, {
+  const { data, isLoading, isError, refetch, isFetchedAfterMount, isFetching, fetchStatus } = useTodoList(org, {
     agent: agentFilter,
     limit: 200,
   })
@@ -50,10 +49,15 @@ export function TodosPage(): JSX.Element {
     queries: rows.map(row => ({
       queryKey: ['scheduleVersion', generation, org, row.schedule_id],
       enabled: false,
-      select: (value: { row: ScheduleRecord; order: number }) => value,
+      select: (value: ScheduleVersion) => value,
     })),
   })
   const allSchedules = rows.map((row, i) => versions[i].data?.row ?? row)
+  // The list stays mounted behind detail. Trust a write witnessed here
+  // during its refresh, never an old confirmation from a previous mount.
+  const saved = new Set(versions.flatMap(version =>
+    version.isFetchedAfterMount && version.data?.action ? [version.data.row.schedule_id] : [],
+  ))
   const fresh = new Set(versions.flatMap(({ data: version }) =>
     version && version.order === data?.order && isFetchedAfterMount && !isFetching ? [version.row.schedule_id] : [],
   ))
@@ -208,7 +212,12 @@ export function TodosPage(): JSX.Element {
                 )}
               >
                 {sec.items.map((schedule) => (
-                  <TodoRow key={schedule.schedule_id} schedule={schedule} current={fresh.has(schedule.schedule_id)} />
+                  <TodoRow
+                    key={schedule.schedule_id}
+                    schedule={schedule}
+                    current={fresh.has(schedule.schedule_id)}
+                    linkReady={fetchStatus === 'idle' || saved.has(schedule.schedule_id)}
+                  />
                 ))}
               </div>
             </div>
