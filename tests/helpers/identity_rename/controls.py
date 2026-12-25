@@ -28,7 +28,7 @@ else:
 class Resources(hosted.Operation):
     """Isolate the Docker transport. Run the real closure, export and removal gates."""
 
-    def __init__(self, root: Path, fault: str, status: int, files: dict, scratch: Path) -> None:
+    def __init__(self, root: Path, fault: str, status: int, files: dict, scratch: Path, *, workload=False) -> None:
         self.root = root
         self.fault = fault
         self.running = True
@@ -76,9 +76,13 @@ class Resources(hosted.Operation):
             code = status if key == 'work' else 0
             if key == 'work':
                 stage['launched'] = start+6.25
+                stage['elapsed_ns'] = 3_000_000_000
             if code:
-                self.fail(code, 'command exit '+str(code))
-            stage.update(code=code,peak_error=False,finished=start+2*i+1,
+                if workload:
+                    stage['output'] = h
+                self.fail(code, 'workload' if workload else 'command exit '+str(code))
+            stage_finish = stage['launched']+3 if key == 'work' else start+2*i+1
+            stage.update(code=code,peak_error=False,finished=stage_finish,
                          closed=dict(pid=0,exit=code,running=False,oom=False))
             self.event('exited',[key,cid,code])
             if not code:
@@ -183,6 +187,15 @@ def workspace_controls(instructions: bytes, packages: dict) -> None:
 
 
 def driver_controls() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        detached = Path(tmp)/'retired'
+        reject(work.enrolled_instructions, detached)
+        assert not detached.exists()
+        detached.mkdir()
+        (detached/'AGENTS.md').write_bytes(b'Synthetic worker.')
+        (detached/'CLAUDE.md').symlink_to('AGENTS.md')
+        assert work.enrolled_instructions(detached) == b'Synthetic worker.'
+        print('detached missing enrollment refused before creation, restored instruction pair')
     workspace_controls(b'# Agent: manager\n', {'jobs':dict(version='system',package='bytes',target='../store')})
     print('detached instruction, link, symmetric and unilateral package faults refused and restored')
     sample = [1,2,0,0,0,0,1,2,1,1]
@@ -254,17 +267,19 @@ def prefixes() -> dict:
                                               missing=NODES[len(stages):]))
         if code:
             payload['failure.json'] = encoded(dict(phase=phase,ordinal=len(stages)+1,exit=code,
-                attempt=attempt,faults=[],xml=False,last_good=digest(encoded(stages[-1])) if stages else None,
+                attempt=attempt,faults=['validation'] if attempt is None else [],xml=False,last_good=digest(encoded(stages[-1])) if stages else None,
                 missing=[n+ext for n in NODES[len(stages):] for ext in ('.xml','.json')],
                 unattempted=NODES[len(stages)+int(attempt is not None):]))
+            if phase == 'wait':
+                payload['failure.json'] = encoded(json.loads(payload['failure.json']) | dict(wait_ns=1_000_000_000))
             reject(work.verify, {k:v for k,v in payload.items() if k != 'failure.json'}, sha, code, tree)
         reject(work.verify, dict(payload, extra=b'x'), sha, code, tree)
-        reject(work.verify, payload, sha, 125, tree)
+        reject(work.verify, payload, sha, 19 if code == 125 else 125, tree)
         work.verify(payload, sha, code, tree)
         return payload
 
     for i, node in enumerate(NODES):
-        check(19, 'before', None)
+        check(125, 'before', None)
         check(19, 'wait', dict(pid=i+2, start=i+1, exit=19))
         raw = junit(node, 0)
         for changed in (raw.replace(b'tests="1"', b'tests="2"'), raw.replace(b'skipped="0"', b'skipped="1"'),
@@ -287,7 +302,7 @@ def prefixes() -> dict:
                    delivery=delivery, names=[h,h], attempts=attempts if i else
                    [attempts[0], dict(attempts[1], reply=None, status='pending')])
         files[node+'.json'] = encoded(row)
-    check(19, 'post', None)
+    check(125, 'post', None)
     complete = check(0, '', None)
     print('raw identity, count, skip, declaration, size, error and complete/before/wait/post prefixes')
     return complete
@@ -797,15 +812,16 @@ def archive_controls(op: Resources) -> None:
                 value[2] = 0
         good['stages']['prepare']['tools']['.venv/bin/python'] = digest(b'prefix')
         check(good,0)
-        for start,launch,end,seconds in ((720,720,1500,780),(900,900,1550,780),(6,6.25,7,780),(6,6.25,7,1496),
-                                         (6,721,722,1494.5),(720,720,1501,780),(6,6.25,787,1494.5)):
+        for start,launch,end,seconds in ((720,720,1500,780),(900,900,1550,780),(6,6.25,9.25,780),(6,6.25,9.25,1496),
+                                         (6,721,724,1494.5),(720,720,1501,780),(6,6.25,787,1494.5)):
             altered = json.loads(encoded(good))
             altered.update(prework_seconds=seconds,observed=started+1600)
             stage = altered['stages']['work']
-            stage.update(started=started+start,launched=started+launch,finished=started+end)
+            stage.update(started=started+start,launched=started+launch,finished=started+end,
+                         elapsed_ns=int((end-launch)*1_000_000_000))
             owned = next(e for e in altered['events'] if e[1]=='owned' and e[2][0]=='work')
             owned[2][3] = digest(encoded({k:v for k,v in stage.items() if k not in
-                ('code','peak_error','finished','closed','launched','output','pressure')}))
+                ('code','peak_error','finished','closed','launched','elapsed_ns','output','pressure')}))
             check(altered, 0 if end == 1500 else None)
         check(good,0)
         print('rehashed late work, impossible samples, launch, reserve and duration refused, restored 0')
@@ -844,7 +860,7 @@ def archive_controls(op: Resources) -> None:
         unstarted.pop('raw')
         unstarted['inventory'] = {'evidence-sentinel':[40,digest(op.sha.encode())]}
         stage = unstarted['stages']['work']
-        for key in ('code','finished','closed','peak_error'):
+        for key in ('code','finished','closed','peak_error','elapsed_ns'):
             del stage[key]
         stage['unstarted'] = True
         unstarted['events'] = [e for e in unstarted['events'] if not (e[1]=='exited' and e[2][0]=='work')]
@@ -895,7 +911,30 @@ def parent_files(root: Path, code: int, complete: dict, case: str) -> tuple:
         (scratch/'history').mkdir()
         work.capacity()
         size = (8<<20)+1 if case.startswith('overage') else 1
-        if code:
+        if case.startswith('validation'):
+            count = int(case[-1])
+            (scratch/'stages').mkdir()
+            for i in range(count):
+                node = NODES[i]
+                stages.append(json.loads(complete['result.json'])['stages'][i])
+                directory = scratch/'stages'/f'{i+1:02d}'
+                directory.mkdir()
+                (directory/'wait.json').write_bytes(encoded(dict(exit=0,pid=i+2,start=i+1)))
+                (directory/'parent.log').write_bytes(b'prefix')
+                (scratch/(node+'.xml')).write_bytes(complete[node+'.xml'])
+                for ext in ('.xml','.json'):
+                    (out/(node+ext)).write_bytes(complete[node+ext])
+            # Real verifier fault at a clean boundary, before any next wait.
+            try:
+                work.build_identity(scratch/'missing-build')
+            except FileNotFoundError:
+                faults.append('validation')
+            assert faults == ['validation']
+            phase = 'post' if count == 2 else 'before'
+            status = work.finalize(sha,tree,stages,125,phase,None,faults,True)
+            assert status == 125 and (scratch/'manifest.json').is_file()
+            return status, {p.name:p.read_bytes() for p in out.iterdir()}, scratch
+        if code and case != 'second no XML':
             node, ordinal = NODES[0], 1
         else:
             # Keep the prior good prefix when the second wait crosses the limit.
@@ -907,7 +946,9 @@ def parent_files(root: Path, code: int, complete: dict, case: str) -> tuple:
             (prior/'wait.json').write_bytes(encoded(dict(exit=0,pid=2,start=1)))
             (prior/'parent.log').write_bytes(b'prefix')
             (scratch/(NODES[0]+'.xml')).write_bytes(complete[NODES[0]+'.xml'])
-            for name in (NODES[0]+'.xml', NODES[0]+'.json', node+'.json'):
+            if not code:
+                (out/(node+'.json')).write_bytes(complete[node+'.json'])
+            for name in (NODES[0]+'.xml', NODES[0]+'.json'):
                 (out/name).write_bytes(complete[name])
         directory = scratch/'stages'/f'{ordinal:02d}'
         directory.mkdir(parents=True)
@@ -922,7 +963,7 @@ def parent_files(root: Path, code: int, complete: dict, case: str) -> tuple:
         work.retain_wait(directory,attempt,log,faults)
         assert work.read(directory/'wait.json') == encoded(attempt)
         phase = 'started'
-        if case != 'no XML':
+        if not case.endswith('no XML'):
             data = junit(node,code)
             (scratch/(node+'.xml')).write_bytes(data[:-1] if case=='torn' else data)
         try:
@@ -932,7 +973,7 @@ def parent_files(root: Path, code: int, complete: dict, case: str) -> tuple:
             faults.append('validation')
         else:
             if observed is None:
-                assert case == 'no XML'
+                assert case.endswith('no XML')
                 phase = 'wait'
             else:
                 raw,error = observed
@@ -943,7 +984,8 @@ def parent_files(root: Path, code: int, complete: dict, case: str) -> tuple:
                 phase = 'xml' if code else 'post'
                 if not code:
                     attempt = None
-        status = work.finalize(sha,tree,stages,code,phase,attempt,faults,True)
+        status = work.finalize(sha,tree,stages,code,phase,attempt,faults,True,
+                               wait_ns=1_000_000_000 if phase == 'wait' else None)
         if case == 'torn':
             assert status == 19 and not (scratch/'manifest.json').exists()
             detail = work.receipt(work.read(scratch/'incomplete.json'))
@@ -959,6 +1001,118 @@ def parent_files(root: Path, code: int, complete: dict, case: str) -> tuple:
         else:
             assert status == code and not faults
         return status, {p.name:p.read_bytes() for p in out.iterdir()}, scratch
+
+
+def paired_refusals(op: Resources, case: str) -> None:
+    # Start from a separately admitted download. Never use the failed local
+    # export (which has no verified inventory) to prove download rejection.
+    out = hosted.destination()
+    status = op.record['status']
+    original = (out/'operation.json').read_bytes()
+    def refuse(label, reason, *, code=status, faults=None, span=None, later=None, elapsed=None):
+        files = dict(op.files)
+        result = json.loads(files['result.json'])
+        result['exit'] = code
+        files['result.json'] = encoded(result)
+        if faults is not None:
+            failure = json.loads(files['failure.json'])
+            files['failure.json'] = encoded(dict(failure,exit=code,faults=faults))
+        inventory = {k:[len(v),digest(v)] for k,v in files.items()}
+        record = json.loads(original)
+        record['inventory'] = inventory
+        record['status'] = code
+        stage = record['stages']['work']
+        stage['code'] = stage['closed']['exit'] = code
+        if code != status:
+            record['errors'][0] = ['work',code,f'command exit {code}']
+            for event in record['events']:
+                if event[1] == 'error':
+                    event[2] = record['errors'][0]
+                if event[1] == 'exited' and event[2][0] == 'work':
+                    event[2][2] = code
+        if later:
+            error = ['work',later,f'command exit {later}']
+            record['errors'].append(error)
+            record['status'] = status or later
+            record['unverified_absence'] = []
+            events = record['events']
+            at = next(i for i,e in enumerate(events) if e[1:] == ['exited',['work',op.ids['work'],status]])
+            events.insert(at+1,[events[at][0]+1,'error',error])
+        if span:
+            stage['finished'] = stage['launched']+span
+        if elapsed:
+            stage['elapsed_ns'] = elapsed
+        with tempfile.TemporaryDirectory(dir=op.root) as tmp:
+            root = Path(tmp)
+            os.environ['RUNNER_TEMP'] = tmp
+            hosted.destination().mkdir()
+            private = root/'scratch'
+            shutil.copytree(op.scratch,private)
+            (private/'manifest.json').write_bytes(encoded(inventory))
+            local = Resources(root,'',code,files,private)
+            current = local.record['stages']['work']
+            if span:
+                current['finished'] = current['launched']+span
+            if elapsed:
+                current['elapsed_ns'] = elapsed
+            if later:
+                local.fail(later,f'command exit {later}')
+            # finish catches export faults but propagates journal failures.
+            with patch.object(local,'error',wraps=local.error) as observed:
+                try:
+                    local.finish(code)
+                except AssertionError as exc:
+                    assert later and str(exc) == reason
+                else:
+                    assert not later and observed.call_count == 1
+                    assert str(observed.call_args.args[0]) == reason
+            assert local.running and not local.record['removed']
+            assert all((root/name).exists() for name in (*local.ids.values(),*local.volumes.values()))
+            assert not any(e[1]=='remove' for e in local.record['events'])
+        os.environ['RUNNER_TEMP'] = str(op.root)
+        for name,data in files.items():
+            (out/'verified'/name).write_bytes(data)
+        (out/'operation.json').write_bytes(encoded(record))
+        try:
+            hosted.downloaded(out,op.sha,1)
+        except AssertionError as exc:
+            assert str(exc) == reason, (label,str(exc))
+        else:
+            raise AssertionError(label)
+        for name,data in op.files.items():
+            (out/'verified'/name).write_bytes(data)
+        (out/'operation.json').write_bytes(original)
+        assert hosted.downloaded(out,op.sha,1) == status
+        print(case,label,'refused at removal and download:',reason,'restored download',status)
+
+    if case.startswith('validation'):
+        refuse('bare 19','unwitnessed verifier exit',code=19,faults=[])
+        refuse('wrong 19','unwitnessed verifier exit',code=19,faults=['validation'])
+        refuse('bare 125','unwitnessed verifier exit',faults=[])
+        if case.endswith('0'):
+            refuse('wait capacity','capacity without wait',faults=['wait_capacity'])
+        if not case.endswith('2'):
+            refuse('final only','no stopping fault',faults=['final_capacity'])
+    if case in ('partial','no XML','second no XML'):
+        refuse('wrong wait','failed child exit',code=125,faults=[])
+    if case in ('restored fit','partial','no XML'):
+        refuse('750 ms','serial parents exceed work',span=.75)
+    if case == 'second no XML':
+        refuse('prefix plus wait','serial parents exceed work',span=1.5)
+    if case == 'restored fit':
+        refuse('1 ms','serial parents exceed work',span=.001)
+        refuse('one ns short','serial parents exceed work',elapsed=1_999_999_999)
+    if case in ('restored fit','partial'):
+        refuse('late command','command after operation',later=125 if status else 19)
+    if case.startswith('validation') or case in ('restored fit','partial','no XML','second no XML'):
+        with tempfile.TemporaryDirectory(dir=op.root) as tmp:
+            os.environ['RUNNER_TEMP'] = tmp
+            hosted.destination().mkdir()
+            restored = Resources(Path(tmp),'',status,op.files,op.scratch)
+            restored.finish(status)
+            assert restored.record['status'] == status and len(restored.record['removed']) == 6
+            print(case,'restored local removal',status)
+        os.environ['RUNNER_TEMP'] = str(op.root)
 
 
 def controls() -> None:
@@ -977,13 +1131,15 @@ def controls() -> None:
             for case, fault, code in [('uncertain', 'stop', 0), ('altered', 'digest', 0),
                                       ('raw mismatch', 'raw', 19), ('combined', 'digest', 19), ('absence', 'listing', 19), ('peak','pressure',19),
                                       ('torn','incomplete',19), ('overage 19','',19), ('overage alone','',0),
-                                      ('no XML','',19), ('restored fit','',0), ('partial', '', 19)]:
+                                      ('validation 0','',0), ('validation 1','',0), ('validation 2','',0),
+                                      ('no XML','',19), ('second no XML','',19), ('workload','',19),
+                                      ('restored fit','',0), ('partial', '', 19)]:
                 root = Path(scratch) / case
                 root.mkdir()
                 os.environ['RUNNER_TEMP'] = str(root)
                 hosted.destination().mkdir()
                 status, files, private = parent_files(root,code,complete,case)
-                op = Resources(root, fault, status, files, private)
+                op = Resources(root, fault, status, files, private, workload=case=='workload')
                 try:
                     op.finish(status)
                 except (AssertionError, OSError) as error:
@@ -1008,14 +1164,14 @@ def controls() -> None:
                 else:
                     assert not retained and receipt['phase'] == 'disposed' and len(receipt['removed']) == 6
                     assert set(receipt['inventory']) == set(op.files)
+                    out = hosted.destination()
+                    (out/'admission.json').write_bytes(encoded(op.admission))
+                    (out/'local.go').write_bytes(b'x'*12079)
+                    with patch.object(hosted,'DRIVER_SHA256',digest(b'x'*12079)):
+                        assert hosted.downloaded(out,op.sha,1) == status
+                        paired_refusals(op,case)
                     if case == 'partial':
                         archive_controls(op)
-                    else:
-                        out = hosted.destination()
-                        (out/'admission.json').write_bytes(encoded(op.admission))
-                        (out/'local.go').write_bytes(b'x'*12079)
-                        with patch.object(hosted,'DRIVER_SHA256',digest(b'x'*12079)):
-                            assert hosted.downloaded(out,op.sha,1) == status
                 print(case, receipt['phase'], receipt['status'], len(retained))
         finally:
             if original is None:

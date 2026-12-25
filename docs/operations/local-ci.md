@@ -7635,9 +7635,15 @@ waits and closure, verified export, removals and absence by ID and name.
 An authenticated failure preserves the first exit, later errors, original
 expiry and residual uncertainty. A malformed prefix proves neither cause
 nor disposal. Match a command or workload failure to its stage before the
-exit event. Check later closure, export and listing errors where they occurred.
+exit event. No further work command runs after that exit. Check later
+validation, signal, closure, export and listing errors where they occurred.
+At export and download, fit the serial parent spans, including a failed wait
+without XML, within both the monotonic work duration and the launch-to-finish
+wall interval. Compare at nanosecond precision without a grace period.
 Record the parent wait before capacity sampling. Preserve the first nonzero
-status, actual XML presence and subsequent pressure faults. A torn prefix
+status, actual XML presence and subsequent pressure faults. A failure
+without a failed child requires a verifier fault and exit 125. Only a
+recorded wait can incur a wait capacity fault. A torn prefix
 keeps private diagnostics without an authenticated manifest. Preserve the
 resources if the proof is incomplete.
 
@@ -7678,8 +7684,15 @@ workflow copies receive the existing empty authoring preparation. Check the
 original layouts and prepared histories independently. A separate copy
 of the absent state lets waiting claim Plain. A conflicting enrollment must
 return 409 and leave only the native writer audit pair and sequence change.
-Both original queue owners must close before reservation. Verify zero publication at callback
-commit, one original insertion on report consumption and the tracked dequeue.
+For both edited and web-v1, check the enrolled workspace, regular AGENTS.md
+bytes and raw CLAUDE.md link on POST return before setup can create anything.
+Both original queue owners must close before reservation. Verify the exact
+live owner of the unfinalized attempt on commit return and through consumption
+and retirement. On a fresh attachment require the same authenticated attempt
+and no live owner, including on the lost-publication copy. Require zero
+publication attempts at commit and on both wrong reports. Check one publisher,
+one successful notification and one winning bounded enqueue around the single
+raw insertion, then the tracked dequeue and separate source wake.
 Check recovery of a lost publication on a separate duplicate. No dispatch of
 retained work. Authenticate all seals before opening a duplicate. Finish
 delivery and reboot before reading the other non-serving copies.

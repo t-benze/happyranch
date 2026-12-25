@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from decimal import Decimal
 import json
 import os
 from pathlib import Path
@@ -253,10 +254,19 @@ console.log(JSON.stringify(stats))
 """
 
 
-def authenticate(files: dict[str, bytes], inventory: dict, sha: str, code: int, tree: str) -> None:
+def work_window(stage: dict) -> int:
+    # Use both the controller's monotonic span and the recorded wall window.
+    # Decimal preserves the serialized timestamps without a floating epsilon.
+    elapsed = stage['elapsed_ns']
+    assert type(elapsed) is int and 0 < elapsed <= 780_000_000_000
+    wall = Decimal(str(stage['finished'])) - Decimal(str(stage['launched']))
+    return min(elapsed, int(wall * 1_000_000_000))
+
+
+def authenticate(files: dict[str, bytes], inventory: dict, sha: str, code: int, tree: str, stage: dict) -> None:
     assert set(files) <= FILES and all(0 < len(v) <= 65536 for v in files.values())
     assert encoded(inventory) == encoded({k: [len(v), digest(v)] for k, v in files.items()})
-    verify(files, sha, code, tree)
+    verify(files, sha, code, tree, window_ns=work_window(stage))
 
 
 def command(args: list[str], seconds: float, data: bytes | None = None, cap: int = 65536) -> bytes:
@@ -505,6 +515,7 @@ class Operation:
             stage['launched'] = time.time()
             if self.deadline - 120 - stage['launched'] < 780:
                 raise TimeoutError('work admission')
+            launch_ns = time.monotonic_ns()
         output = ''
         try:
             output = self.docker('start', '-ai' if data else '-a', cid, timeout=seconds, data=data, cap=8*MIB)
@@ -515,6 +526,8 @@ class Operation:
         state = self.stopped(key)
         if state['ExitCode'] and not self.record['status']:
             self.fail(state['ExitCode'], 'workload')
+        if key == 'work':
+            stage['elapsed_ns'] = time.monotonic_ns() - launch_ns
         stage.update(finished=time.time(), code=state['ExitCode'], peak_error=state['OOMKilled'])
         self.event('exited', [key,cid,state['ExitCode']])
         if key == 'work' and stage['finished'] > self.deadline-120:
@@ -664,7 +677,7 @@ class Operation:
             return
         source = receipt(self.binary('/scratch/naming-tests/manifest.json', 65536))
         assert encoded(source) == encoded(items)
-        authenticate(files, items, self.sha, code, self.tree)
+        authenticate(files, items, self.sha, code, self.tree, self.record['stages']['work'])
         stages = receipt(files['result.json'])['stages']
         waits = [{k:s[k] for k in ('pid','start','exit')} for s in stages]
         if code:
@@ -698,7 +711,7 @@ class Operation:
                 with (candidate / name).open('xb') as stream:
                     stream.write(raw)
             copied = {p.name:read(p, 65536) for p in candidate.iterdir()}
-            authenticate(copied, items, self.sha, code, self.tree)
+            authenticate(copied, items, self.sha, code, self.tree, self.record['stages']['work'])
             assert copied == files and inventory() == items
             assert not out.exists() and not out.is_symlink()
             candidate.rename(out)
@@ -765,23 +778,24 @@ def sequence(result: dict, run: int, driver: bool, verified: bool, *, before_rem
     assert encoded([data for _,action,data in events if action=='error']) == encoded(errors)
     # Errors are journal entries, consumed at the same cut as the action.
     consumed = []
-    def failure(where: str, *, exit_code: int | None = None) -> bool:
+    def failure(where: str, *, command: bool = True, exit_code: int | None = None) -> bool:
         if not events or events[0][1] != 'error' or events[0][2][0] != where:
             return False
         _, code, reason = events.pop(0)[2]
         if reason.startswith('command exit '):
             raw = int(reason.removeprefix('command exit '))
-            assert raw != 0 and code == (raw if raw > 0 else 128-raw)
+            assert command, 'command after operation'
+            assert raw != 0 and reason == f'command exit {raw}' and code == (raw if raw > 0 else 128-raw)
         elif reason == 'workload':
             assert exit_code == code
         elif reason == 'timeout':
-            assert code == 124
+            assert command and code == 124
         elif reason == 'signal':
             assert code in (130,143)
-        elif reason == 'deadline':
-            assert code == 124 and result['observed'] > result['deadline']
+            # interrupt records the signal, then raises into the active handler.
+            take('error', [where,125,'InterruptedError'])
         else:
-            assert code == 125
+            assert code == 125 and reason.isidentifier() and reason not in ('deadline','InterruptedError')
         if exit_code:
             assert not consumed and code == exit_code
             # Only a successful docker start -a returns output to launch.
@@ -852,7 +866,7 @@ def sequence(result: dict, run: int, driver: bool, verified: bool, *, before_rem
     assert set(stages) == set(order[:len(stages)]) and set(ids) == set(order[:len(ids)]) <= set(stages)
     previous = result['deadline']-1620
     cutoff = result['deadline']-120
-    failure('acquisition')
+    failure('acquisition', command=len(storage) < 2)
     ready = len(storage) == 2 and not consumed
     last = None
     for key in order:
@@ -895,6 +909,9 @@ def sequence(result: dict, run: int, driver: bool, verified: bool, *, before_rem
             assert type(stage['launched']) in (float,int)
             assert stage['started'] <= stage['launched'] <= cutoff-780
         ready = False
+        # A command can still fail during start or the next space sample.
+        # No start command remains after an exit, even a nonzero one.
+        command_pending = started
         if holder:
             if started and 'live' in stage:
                 fields.update(('live','pressure'))
@@ -909,11 +926,14 @@ def sequence(result: dict, run: int, driver: bool, verified: bool, *, before_rem
                         size,checksum = result['pack']
                         assert type(size) is int and 0 < size <= 512*MIB and re.fullmatch('[0-9a-f]{64}',checksum)
                         ready = True
+                        command_pending = False
             if 'closed' in stage:
                 fields.add('closed')
         elif stage.get('unstarted') is True:
             fields.add('unstarted')
-            assert status and not verified and failure(key)
+            assert status and not verified and failure(key, command=started)
+            assert set(stage) == fields
+            break
         elif started and 'code' in stage:
             fields.update(('finished','code','closed','peak_error'))
             code = stage['code']
@@ -923,10 +943,12 @@ def sequence(result: dict, run: int, driver: bool, verified: bool, *, before_rem
             assert type(previous) in (float,int) and previous <= result['observed']
             assert 0 < previous-stage['started'] <= {'init':60,'prepare':600,'work':780}[key]
             if key == 'work':
-                assert stage['launched'] <= previous <= cutoff
+                fields.add('elapsed_ns')
+                assert stage['launched'] < previous <= cutoff and work_window(stage) > 0
             if code:
                 assert failure(key, exit_code=code)
             take('exited',[key,ids[key],code])
+            command_pending = not code and key in ('init','prepare')
             if 'output' in stage:
                 fields.add('output')
                 assert re.fullmatch('[0-9a-f]{64}',stage['output'])
@@ -942,12 +964,14 @@ def sequence(result: dict, run: int, driver: bool, verified: bool, *, before_rem
                         assert tools[path] == digest(Path(path).read_bytes())
                 if key == 'init' and 'initialized' in result:
                     sample('initialized')
+                    command_pending = False
                     if 'uv' in result:
                         expected.add('uv')
                         assert re.fullmatch('[0-9a-f]{64}',result['uv'])
                         ready = True
                 if key == 'prepare' and 'prepared' in result:
                     sample('prepared')
+                    command_pending = False
                     expected.add('prework_seconds')
                     seconds = result['prework_seconds']
                     assert type(seconds) in (float,int) and 0 <= seconds <= 1500
@@ -955,7 +979,7 @@ def sequence(result: dict, run: int, driver: bool, verified: bool, *, before_rem
                     assert previous <= sampled <= result['observed']
                     ready = seconds >= 780
         assert set(stage) == fields
-        if failure(key):
+        if failure(key, command=command_pending):
             ready = False
         if consumed:
             assert consumed[0] == key
@@ -1094,7 +1118,7 @@ def downloaded(out: Path, sha: str, run: int) -> int:
         assert {p.name for p in directory.iterdir()} <= FILES
         files = {p.name: read(p, 65536) for p in directory.iterdir()}
         code = result['stages']['work']['code']
-        authenticate(files, result['inventory'], sha, code, tree)
+        authenticate(files, result['inventory'], sha, code, tree, result['stages']['work'])
         stages = receipt(files['result.json'])['stages']
         waits = [{k:s[k] for k in ('pid','start','exit')} for s in stages]
         if code:

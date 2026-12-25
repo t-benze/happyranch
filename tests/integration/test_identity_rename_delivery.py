@@ -871,6 +871,9 @@ def attachment(base: Path, slugs: tuple[str, ...], *, expected: dict | None = No
                         assert typed(originals[slug]) == typed(expected)
                 org = OrgState.load(slug=slug, root=root, settings=settings)
                 state.orgs[slug] = org
+                with org.db._lock:
+                    if org.db._v2_live_attempt_owners:
+                        raise AssertionError('transported live owner')
                 if not fresh:
                     checked_load(originals[slug], shared_rows(org.db))
                 org.orchestrator.attach_queue(q)
@@ -1120,7 +1123,37 @@ def bind_source(f, sid: str) -> None:
         manager_agent=MANAGER, manager_session_id=sid) == binding
 
 
-async def retry_source(f, *, lost: bool = False, refusal: str = '') -> None:
+def retry_attempt(f, sid: str, *, live: bool, prior=None):
+    # Durable authentication alone does not prove uninterrupted ownership.
+    with f.db._lock:
+        row = f.db.get_latest_task_result(SOURCE_TASK, MANAGER, sid)
+        assert row is not None and type(row['id']) is int and row['id'] > 1
+        attempt = f.db.get_authority_policy_v2_attempt_for_result(row['id'])
+        assert attempt is not None
+        matches = (attempt.root_task_id, attempt.manager_agent, attempt.manager_session_id,
+                   attempt.result_id, attempt.stage, attempt.finalization_state, attempt.refusal_code) == (
+                       SOURCE_TASK, MANAGER, sid, row['id'], 'admitted', 'unfinalized', None)
+        expected = {attempt.attempt_id:attempt.owner_attempt_id} if live else {}
+        if (not matches or not attempt.owner_attempt_id or not attempt.origin_boot_id
+                or (attempt.origin_boot_id == f.org.authority_v2_origin_boot_id) != live
+                or f.db._v2_live_attempt_owners != expected or (prior is not None and attempt != prior)):
+            raise AssertionError('retry attempt or owner mismatch')
+        return attempt
+
+
+def reopened_retry(f, original=None) -> None:
+    sid = f.db.get_task(SOURCE_TASK).current_session_id
+    if original is not None:
+        previous, attempt = original
+        if previous() is f.db or sid != attempt.manager_session_id:
+            raise AssertionError('retry attachment was not replaced')
+    else:
+        attempt = None
+    retry_attempt(f, sid, live=False, prior=attempt)
+
+
+async def retry_source(f, *, lost: bool = False, refusal: str = ''):
+    from weakref import ref
     from runtime.workflows.sequential_initiator import delivered_page, snapshot_delivery
     from runtime.workflows.sequential_control import parse_control
     from runtime.workflows.sequential_definition import SequentialContractError
@@ -1145,6 +1178,7 @@ async def retry_source(f, *, lost: bool = False, refusal: str = '') -> None:
     tracker.set_active(SOURCE_TASK, MANAGER, sid, org_slug='scratch')
     assert tracker.get_context_by_session(sid) == ('scratch', SOURCE_TASK, MANAGER)
     assert not tracker.is_recovery_session(SOURCE_TASK, MANAGER, sid)
+    publication = pytest.MonkeyPatch()
     try:
         await joined(bind_source, f, sid)
         with f.db.coherent_read_view() as conn:
@@ -1231,20 +1265,46 @@ async def retry_source(f, *, lost: bool = False, refusal: str = '') -> None:
         assert run['cas'] == 1 and run['held_event_id']
         await denied('held_event_conflict', expected_held_event_id=run['held_event_id'][::-1])
         await denied('control_cas_conflict', expected_cas=0)
+        continuation = f.org.orchestrator._workflow_continuation
+        trace = []
+        def observe(owner, name):
+            original = getattr(owner, name)
+            def call(*args, **kwargs):
+                trace.append((name,args,kwargs,len(f.puts)))
+                value = original(*args, **kwargs)
+                trace.append((name, value is True, value is None, len(f.puts)))
+                return value
+            publication.setattr(owner, name, call)
+        observe(continuation, 'publish_result')
+        if bridge is not continuation:
+            observe(bridge, 'publish_result')
+        observe(f.org.workflow_sequential_dispatch, 'notify_queued')
+        observe(f.queue, 'enqueue_if_absent')
         calls = []
         admit = f.db.admit_task_completion_callback
         def observed(**kwargs):
-            assert not f.puts and not f.db.in_transaction
+            assert not trace and not f.puts and not f.db.in_transaction
+            assert_fifo(f)
+            with f.db._lock:
+                if f.db._v2_live_attempt_owners or f.db.get_latest_task_result(SOURCE_TASK, MANAGER, sid):
+                    raise AssertionError('retry owner or result before commit')
             result = admit(**kwargs)
-            assert result is True and not f.db.in_transaction and not f.puts
-            calls.append(result)
+            assert result is True and not f.db.in_transaction
+            attempt = retry_attempt(f, sid, live=True)
+            if kwargs['v2_admission']['origin_boot_id'] != attempt.origin_boot_id:
+                raise AssertionError('retry admission boot mismatch')
+            assert not trace and not f.puts
+            assert_fifo(f)
+            calls.append(attempt)
             return result
         with pytest.MonkeyPatch.context() as observer:
             observer.setattr(f.db, 'admit_task_completion_callback', observed)
             async with client(f) as api:
                 response = await api.post('/api/v1/orgs/scratch/tasks/s3-source/completion', json=body)
                 response.raise_for_status()
-        assert calls == [True] and not f.puts and not tracker.get_active(SOURCE_TASK, MANAGER)
+        attempt, = calls
+        retry_attempt(f, sid, live=True, prior=attempt)
+        assert not trace and not f.puts and not tracker.get_active(SOURCE_TASK, MANAGER)
         committed = shared_rows(f.db)
         additions = ('task_results','authority_policy_v2_attempts','workflow_seq_controls','workflow_seq_events',
                      'workflow_seq_consumption_receipts','workflow_seq_consumed_notifications','workflow_seq_visits',
@@ -1263,7 +1323,7 @@ async def retry_source(f, *, lost: bool = False, refusal: str = '') -> None:
         assert_fifo(f)
         row = f.db.get_latest_task_result(SOURCE_TASK, MANAGER, sid)
         result = row['id']
-        assert type(result) is int and result > 1 and f.db.get_authority_policy_v2_attempt_for_result(result)
+        assert result == attempt.result_id
         assert f.db.execute('SELECT actor_result_id FROM workflow_seq_controls').fetchone()[0] == result
         receipt = f.db.execute('SELECT receipt_bytes FROM workflow_seq_consumption_receipts WHERE result_id=?',
                                  (result,)).fetchone()
@@ -1277,35 +1337,55 @@ async def retry_source(f, *, lost: bool = False, refusal: str = '') -> None:
         assert f.db.execute('SELECT count(*) FROM workflow_seq_consumed_notifications').fetchone()[0] == 1
         assert f.db.execute('SELECT count(*) FROM workflow_seq_inbox_deliveries').fetchone()[0] == 1
         assert f.db.execute("SELECT count(*) FROM workflow_seq_outbox WHERE kind='visit_queued' AND task_id='TASK-003'").fetchone()[0] == 1
+        original = ref(f.db), attempt
+        retry_attempt(f, sid, live=True, prior=attempt)
+        assert not trace and not f.puts
         if lost:
-            return
+            return original
         report = completion_report_from_result_row(SOURCE_TASK, row, fallback_agent=MANAGER)
         assert report.decision.action == 'workflow_control' and report.confidence == 80
-        continuation = f.org.orchestrator._workflow_continuation
-        admitted, publish = continuation.admitted_result, continuation.publish_result
-        outcomes, publications = [], []
+        admitted = continuation.admitted_result
+        outcomes = []
         def verified(*args):
+            retry_attempt(f, sid, live=True, prior=attempt)
             ok = admitted(*args)
+            retry_attempt(f, sid, live=True, prior=attempt)
             outcomes.append(ok)
             return ok
-        def published(*args):
-            value = publish(*args)
-            publications.append(args)
-            return value
         with pytest.MonkeyPatch.context() as observer:
             observer.setattr(continuation, 'admitted_result', verified)
-            observer.setattr(continuation, 'publish_result', published)
             before = snapshot()
             for supplied, identity, ok in ((report.model_copy(update={'confidence':79}),result,False),
                                             (report,1,False), (report,result,True)):
                 await joined(_consume_completion_report, f.org.orchestrator, SOURCE_TASK, supplied, result_row_id=identity)
+                retry_attempt(f, sid, live=True, prior=attempt)
                 assert outcomes[-1] is ok and snapshot() == before
                 if not ok:
-                    assert not f.puts and not publications
-            assert outcomes == [False,False,True] and publications == [(result, SOURCE_TASK)]
+                    assert not f.puts and not trace
+                    assert_fifo(f)
+            assert outcomes == [False,False,True]
+        # A losing bounded enqueue can hide behind the same pending item.
+        # Require the raw loop insertion inside the sole winning call.
+        expected = [
+            ('publish_result',(result,SOURCE_TASK),{},0),
+            ('notify_queued',('TASK-003',f.queue),{},0),
+            ('enqueue_if_absent',('scratch','TASK-003'),{},0),
+            ('enqueue_if_absent',True,False,1),
+            ('notify_queued',True,False,1),
+            ('publish_result',False,True,1),
+        ]
+        assert trace == expected and trace[1][1][1] is f.queue
         assert f.puts == [('scratch','TASK-003',None)]
         await fail_before_reservation(f, 'TASK-003', 2)
+        retry_attempt(f, sid, live=True, prior=attempt)
+        assert trace == expected + [
+            ('enqueue_if_absent',('scratch',SOURCE_TASK),{},1),
+            ('enqueue_if_absent',True,False,2),
+        ]
+        assert f.puts == [('scratch','TASK-003',None),('scratch',SOURCE_TASK,None)]
+        return original
     finally:
+        publication.undo()
         tracker.clear_if_active_session(SOURCE_TASK, MANAGER, sid)
 
 
@@ -1320,7 +1400,8 @@ def bootstrap(root: Path, agent: str, *, reflection: bool) -> None:
     settings = Settings(project_root=SOURCE)
     definition = parse_agent_file(root / 'org/agents' / (agent+'.md'))
     ws = root / 'workspaces' / agent
-    if not ws.exists():
+    # Only imported managers lack a native enrollment in this attachment.
+    if agent == 'manager' and not ws.exists():
         ContextBuilder(settings, OrgPaths(root), slug=root.name).ensure_workspace_ready(
             ws, agent, definition.system_prompt, provider=definition.executor)
     check_instructions(ws, reflection)
@@ -1401,13 +1482,16 @@ async def rename(api, agent, label, revision, lifecycle):
 
 
 async def retirement(f, api, *, reflection: bool = False) -> None:
+    from tests.helpers.identity_rename.work import enrolled_instructions
     body = dict(name='retired', team='engineering', role='worker', executor='claude',
                 description='Synthetic worker', system_prompt='Synthetic worker.')
     created = (await api.post(BASE+'/agents', json=body)).raise_for_status().json()
     assert created['canonical_id'] == created['addressable_name'] == 'retired'
     org = f.org.root
-    bootstrap(org, 'retired', reflection=reflection)
     workspace = org / 'workspaces/retired'
+    enrolled = enrolled_instructions(workspace)
+    assert enrolled == check_instructions(workspace, reflection)
+    bootstrap(org, 'retired', reflection=reflection)
     check_packages(workspace, org.parents[2] / 'store', reflection=reflection)
     assert f.org.teams.all_agents().count('retired') == 1
     assert shared_rows(f.db)['identity_name_owners'][-1][2:] == ('retired','active','retired',1)
@@ -1427,7 +1511,7 @@ async def retirement(f, api, *, reflection: bool = False) -> None:
     assert inventory(org / 'workspaces/_terminated/retired', inert=True) == archived
 
 
-async def business_case(base: Path, role: str, slugs: tuple, expected: dict | None) -> None:
+async def business_case(base: Path, role: str, slugs: tuple, expected: dict | None):
     with attachment(base, slugs, expected=expected, fresh=role in ('task','web-v1')) as f:
         if role in WORKFLOWS:
             replay(f, role == 'order')
@@ -1435,7 +1519,7 @@ async def business_case(base: Path, role: str, slugs: tuple, expected: dict | No
                 await joined(f.org.orchestrator._workflow_continuation.rediscover, queue=f.queue, diagnostics=False)
                 await fail_before_reservation(f, 'TASK-002', 1)
             elif role == 'spent':
-                await retry_source(f)
+                return await retry_source(f)
             return
         initial = shared_rows(f.db)
         for org in f.state.orgs.values():
@@ -1567,13 +1651,17 @@ def attest_role(path: Path, role: str) -> dict:
     return dict(tree=fingerprint(tree), orgs=result)
 
 
-async def recovery(base: Path, task: str) -> None:
+async def recovery(base: Path, task: str, original=None) -> None:
     from runtime.daemon.__main__ import discover_completed_workflow_handoffs
     from runtime.workflows.sequential_settlement import _page, logger, sweep_sequential
     import logging
     import io
     with attachment(base, ('scratch',)) as f:
         assert_fifo(f)
+        if task == 'TASK-003':
+            assert original is not None
+        if original is not None:
+            reopened_retry(f, original)
         before = typed(shared_rows(f.db))
         run = one_run(f)
         if task == SOURCE_TASK:
@@ -1611,6 +1699,8 @@ async def recovery(base: Path, task: str) -> None:
                            ('sweep_failed','publication_failed','observation_incomplete','initiator_unavailable'))
             if task == SOURCE_TASK:
                 assert _page(f.org, '') == ([], False)
+            if original is not None:
+                reopened_retry(f, original)
         finally:
             logger.removeHandler(handler)
 
@@ -1713,7 +1803,7 @@ async def history_source(observations: list) -> list:
                 twin = seal.parent / 'collision'
                 duplicate(base, twin, inventory(base))
                 await collision(twin)
-        await business_case(base, role, slugs, expected)
+        original = await business_case(base, role, slugs, expected)
         operations = dict(before='capture-before', absent='reject-two', returned='return-two',
                           edited='Willow-retire-Rowan', task='task-Sam-Cedar', complete='finished',
                           cancelled='cancelled', eligible='hold-first', spent='retry-hold',
@@ -1728,14 +1818,17 @@ async def history_source(observations: list) -> list:
             duplicate(seal, control, inventory(seal))
             with attachment(control, slugs) as f:
                 if role == 'eligible':
-                    await retry_source(f, lost=True)
+                    lost = await retry_source(f, lost=True)
                 else:
+                    if role == 'spent':
+                        assert original is not None
+                        reopened_retry(f, original)
                     await retry_source(f, refusal='exhausted' if role == 'spent' else 'run_finished')
             if role == 'eligible':
-                await recovery(control, 'TASK-003')
+                await recovery(control, 'TASK-003', lost)
             cold = seal.parent / 'cold'
             duplicate(seal, cold, inventory(seal))
-            await recovery(cold, SOURCE_TASK)
+            await recovery(cold, SOURCE_TASK, original)
             assert attest_role(seal, role) == sealed
         work.capacity()
     return results
@@ -1748,6 +1841,8 @@ async def read_history(seals):
         path = sealed.parent / 'reader'
         assert attest_role(path, role) == expected
         with attachment(path, role_slugs(role)) as f:
+            if role == 'spent':
+                reopened_retry(f)
             if role in WORKFLOWS:
                 replay(f, role == 'order')
             for org in f.state.orgs.values():
@@ -1766,8 +1861,10 @@ async def read_history(seals):
                         assert fingerprint(typed(shared_rows(org.db))) == expected['orgs']['beta']
         if role == 'eligible':
             with attachment(path, ('scratch',)) as f:
-                await retry_source(f)
+                original = await retry_source(f)
             with attachment(path, ('scratch',)) as f:
+                assert original is not None
+                reopened_retry(f, original)
                 await retry_source(f, refusal='exhausted')
         elif role in ('spent','complete','cancelled'):
             with attachment(path, ('scratch',)) as f:

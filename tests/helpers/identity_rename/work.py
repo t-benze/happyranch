@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 from contextlib import closing
+from decimal import Decimal
 from hashlib import sha1, sha256
 import json
 import lzma
@@ -420,7 +421,7 @@ def positive(row: dict, index: int, sha: str) -> None:
     assert all(delivery[k] == row['attempts'][index][k] for k in ('start', 'end', 'body', 'link'))
 
 
-def verify(files: dict[str, bytes], sha: str, code: int, tree: str) -> dict:
+def verify(files: dict[str, bytes], sha: str, code: int, tree: str, *, window_ns: int = 780_000_000_000) -> dict:
     manifest = receipt(files['result.json'])
     assert set(manifest) == {'sha', 'tree', 'exit', 'stages', 'missing', 'closed'}
     assert type(code) is int and 0 <= code <= 255 and type(manifest['exit']) is int
@@ -432,6 +433,7 @@ def verify(files: dict[str, bytes], sha: str, code: int, tree: str) -> dict:
     assert type(stages) is list and len(stages) <= 2 and (code or len(stages) == 2)
     assert manifest['missing'] == list(NODES[len(stages):])
     failed = bool(stages and stages[-1]['exit'])
+    total_ns = 0
     if code:
         expected.add('failure.json')
         assert 'failure.json' in files
@@ -439,18 +441,30 @@ def verify(files: dict[str, bytes], sha: str, code: int, tree: str) -> dict:
         attempt = failure['attempt']
         phase = 'xml' if failed else 'post' if len(stages) == 2 else 'before' if attempt is None else 'wait'
         if phase == 'wait':
+            total_ns = failure['wait_ns']
+            assert type(total_ns) is int and total_ns > 0
             assert set(attempt) == {'pid', 'start', 'exit'}
-            assert all(type(v) is int and v > 0 for v in attempt.values()) and attempt['exit'] == code
+            assert all(type(v) is int and v > 0 for v in attempt.values())
             if stages:
                 assert attempt['pid'] != stages[-1]['pid'] and attempt['start'] > stages[-1]['start']
         elif phase == 'xml':
-            assert attempt == {k: stages[-1][k] for k in ('pid', 'start', 'exit')}
+            assert encoded(attempt) == encoded({k: stages[-1][k] for k in ('pid', 'start', 'exit')})
         else:
             assert attempt is None
         faults = failure['faults']
         assert type(faults) is list and faults == [key for key in
             ('wait_capacity','validation','final_capacity') if key in faults]
-        assert encoded(failure) == encoded(failure_record(stages, code, phase, attempt, faults))
+        # A wait can fail before XML or with a failed XML projection. All
+        # other failures belong to the verifier, never to a prior good child.
+        if attempt is None:
+            assert code == 125 and faults, 'unwitnessed verifier exit'
+            if phase == 'before':
+                assert 'validation' in faults or 'wait_capacity' in faults, 'no stopping fault'
+        else:
+            assert attempt['exit'] == code, 'failed child exit'
+        assert 'wait_capacity' not in faults or stages or attempt, 'capacity without wait'
+        assert encoded(failure) == encoded(failure_record(stages, code, phase, attempt, faults,
+                                                         wait_ns=total_ns or None))
     for i, stage in enumerate(stages):
         node = NODES[i]
         assert set(stage) == set('node ordinal exit log_bytes log_sha256 xml_sha256 xml_bytes error seconds python pid start'.split())
@@ -459,6 +473,9 @@ def verify(files: dict[str, bytes], sha: str, code: int, tree: str) -> dict:
         assert type(stage['error']) is bool and (not stage['error'] or stage['exit'])
         assert 0 < stage['xml_bytes'] <= 1048576 and type(stage['seconds']) in (float, int)
         assert 0 < stage['seconds'] <= 780 and 0 < stage['log_bytes'] <= 1048576
+        span = Decimal(str(stage['seconds'])) * 1_000_000_000
+        assert span == int(span)
+        total_ns += int(span)
         assert type(stage['pid']) is int and type(stage['start']) is int
         assert stage['pid'] > 0 and stage['start'] > 0
         if i:
@@ -485,17 +502,19 @@ def verify(files: dict[str, bytes], sha: str, code: int, tree: str) -> dict:
             assert row['attempts'][1] == dict(source['attempts'][1], status='consumed', reply=4)
         else:
             source = row
-    assert sum(stage['seconds'] for stage in stages) <= 780
+    assert total_ns <= window_ns <= 780_000_000_000, 'serial parents exceed work'
     assert set(files) == expected
     return manifest
 
 
-def failure_record(stages: list, code: int, phase: str, attempt: dict | None, faults: list) -> dict:
+def failure_record(stages: list, code: int, phase: str, attempt: dict | None, faults: list,
+                   *, wait_ns: int | None = None) -> dict:
     good = [row for row in stages if not row['exit']]
     ordinal = len(good) + 1
     missing = [node + ext for i, node in enumerate(NODES) for ext, count in
                (('.xml', len(stages)), ('.json', len(good))) if i >= count]
     return dict(phase=phase, ordinal=ordinal, exit=code, attempt=attempt, faults=faults, xml=phase == 'xml',
+                **({'wait_ns':wait_ns} if phase == 'wait' else {}),
                 last_good=digest(encoded(good[-1])) if good else None, missing=missing,
                 unattempted=NODES[len(good) + int(attempt is not None):])
 
@@ -647,6 +666,12 @@ def inventory(root: Path, *, boundary: Path | None = None, inert: bool = False) 
             assert stat.S_ISDIR(info.st_mode)
         result[str(path.relative_to(root))] = [info.st_mode, None if stat.S_ISDIR(info.st_mode) else info.st_size, data]
     return result
+
+
+def enrolled_instructions(workspace: Path) -> bytes:
+    assert workspace.is_dir() and workspace.resolve(strict=True) == workspace
+    assert os.readlink(workspace/'CLAUDE.md') == 'AGENTS.md'
+    return read(workspace/'AGENTS.md')
 
 
 def workspace_inventory(actual: dict, instructions: bytes, packages: dict) -> None:
@@ -887,7 +912,7 @@ def parent_xml(node: str, code: int) -> tuple[bytes, bool] | None:
 
 
 def finalize(sha: str, tree: str, stages: list, code: int, phase: str, attempt: dict | None,
-             faults: list, closed: bool) -> int:
+             faults: list, closed: bool, *, wait_ns: int | None = None) -> int:
     try:
         capacity()
     except Exception:
@@ -899,7 +924,7 @@ def finalize(sha: str, tree: str, stages: list, code: int, phase: str, attempt: 
             raise ValueError('unverified parent')
         result = dict(sha=sha, tree=tree, exit=code, stages=stages, closed=closed, missing=NODES[len(stages):])
         if code:
-            failure = failure_record(stages, code, phase, attempt, faults)
+            failure = failure_record(stages, code, phase, attempt, faults, wait_ns=wait_ns)
             (OUT / 'failure.json').write_bytes(encoded(failure))
         (OUT / 'result.json').write_bytes(encoded(result))
         files = {p.name: read(p, 65536) for p in OUT.iterdir()}
@@ -912,7 +937,7 @@ def finalize(sha: str, tree: str, stages: list, code: int, phase: str, attempt: 
         code = code or 125
         faults.append('finalization')
         try:
-            detail = failure_record(stages, code, phase, attempt, faults)
+            detail = failure_record(stages, code, phase, attempt, faults, wait_ns=wait_ns)
             detail.update(error=type(error).__name__, stages=stages,
                           xml_present=[os.path.lexists(ROOT/(node+'.xml')) for node in NODES])
             # Required projections can be missing even when raw XML is present.
@@ -941,10 +966,11 @@ def run(sha: str, authority: dict) -> int:
     code = 0
     attempt = None
     phase = 'before'
+    wait_ns = None
     faults = []
     try:
         for i, node in enumerate(NODES):
-            start = time.monotonic()
+            start = time.monotonic_ns()
             directory = stage_dir(i+1)
             directory.mkdir(mode=0o700)
             entry = encoded(descriptor(authority,i+1,previous,seal))
@@ -973,6 +999,7 @@ def run(sha: str, authority: dict) -> int:
             observed_xml = parent_xml(node, code)
             if observed_xml is None:
                 phase = 'wait'
+                wait_ns = time.monotonic_ns() - start
                 break
             raw, error = observed_xml
             checksum = digest(raw)
@@ -1006,7 +1033,7 @@ def run(sha: str, authority: dict) -> int:
             (OUT / xml.name).write_bytes(junit(node, code, error))
             stages.append(dict(node=nodeid, ordinal=i+1, **attempt, error=error, xml_bytes=len(raw),
                                log_bytes=len(log), log_sha256=digest(log), xml_sha256=checksum,
-                               seconds=time.monotonic() - start, python=python))
+                               seconds=(time.monotonic_ns() - start) / 1_000_000_000, python=python))
             if code:
                 phase = 'xml'
                 break
@@ -1022,7 +1049,7 @@ def run(sha: str, authority: dict) -> int:
         closed = not peers()
     except Exception:
         closed = False
-    code = finalize(sha, tree, stages, code, phase, attempt, faults, closed)
+    code = finalize(sha, tree, stages, code, phase, attempt, faults, closed, wait_ns=wait_ns)
     if not code:
         group = Path('/sys/fs/cgroup')
         def counter(name, field=None):
