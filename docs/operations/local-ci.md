@@ -7546,6 +7546,19 @@ WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --s7a=auth
 WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --s7a=author_routes
 ```
 
+Repeat the individual authoring selectors using `WORKFLOW_SCHEMA_PYTHON=3.12`.
+`author_layout` uses both classic and pending copies, checks legacy replay,
+mixed publication revisions, settings ownership, inheritance, retirement,
+creator projection and corruption. `author_guards` covers both table shapes
+with recursive triggers on and off. `author_migration` checks that the
+installer refuses revisioned storage. Fixtures construct the target privately.
+No running org or upgrade is involved. The classic comparison adds 23,000
+synthetic ordinary tasks and 43,000 results to a private copy. Separate
+processes alternate both cache orders and report complete and list times
+and individual meter charges. These are cold processes, without OS cache
+eviction. The measurements do not establish control or publication capacity.
+`author_routes` includes an empty retired middle page with a live successor.
+
 The [transaction model](../specs/formal/workflow-authoring/README.md) is
 review evidence. These cases add no required CI checks.
 
@@ -7559,7 +7572,11 @@ These focused isolated cases cover the compiler, HTTP, integrity and
 custom admission boundary respectively. Integrity covers 128 successive Saves
 and another 32 on a second definition for both 1×1 and 16×7 graphs. It checks
 the package GET after each Save, complete and startup reads, paged audits
-and retained-byte exhaustion with longer responsibilities.
+and retained-byte exhaustion with longer responsibilities. It compares
+both storage variants on copies before the longer refusal control.
+`author_phase` reopens an original custom run after a revision-2 fixture
+edit and Founder Disable. `--start2=audit_settings_resume` includes actual
+private startup, checkpoint reload and a late orphan beyond one full page.
 Node cases use deferred responses and controlled storage. Use the existing
 workflow-setup browser runner with the `--setup-admission=first_save`
 export, ordinary local build and `--workflow-case D08,D09,D10` for the two-tab

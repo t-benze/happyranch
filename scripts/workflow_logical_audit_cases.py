@@ -453,6 +453,44 @@ async def _settings_resume(ns: dict) -> None:
         assert before == _table_digest(f.conn)
         print('PASS audit settings four unpinned generations both ways, restart equality, read-only', flush=True)
 
+    # Real page width and checkpoint reload. A plausible late orphan must
+    # reach each reverse reader, even though its request and receipt agree.
+    from scripts.workflow_authoring_cases import publication_fixture, setting_fixture, target_fixture
+    from scripts.workflow_startup_light_cases import _reload
+
+    with ns['s5fixture'](admitted=False) as f:
+        identity = 'org/scratch/' + 'a' * 32
+        limits = dict(max_visits=64, max_events=4096, max_recoveries=4)
+        with f.conn:
+            target_fixture(f.conn)
+            for version in range(1, 19):
+                receipt, snapshot = publication_fixture(f.conn, identity, version, 2, 'editor',
+                    90+version, version, 'Allowed', limits)
+        loaded, owner = _reload(f)
+        try:
+            assert owner.light_reads and loaded._workflow_light_audit_pending
+            fixture = SimpleNamespace(conn=loaded.db._conn)
+            before = _table_digest(fixture.conn)
+            for domain in (*pages.AUTHOR_DOMAINS, 'settings', 'settings_operations'):
+                plain = _scan_rows(fixture, domain, restart=False)
+                assert _scan_rows(fixture, domain, restart=True) == plain
+                count = fixture.conn.execute('SELECT count(*) FROM workflow_seq_'+domain).fetchone()[0]
+                assert sum(j['count'] for j in plain) == count
+            assert _table_digest(fixture.conn) == before
+            with fixture.conn:
+                setting_fixture(fixture.conn, 'agent:editor', 'author-save/'+'b'*64,
+                                receipt['definition_id'], snapshot, 19)
+            for domain in ('settings', 'settings_operations'):
+                try:
+                    _scan_rows(fixture, domain, restart=True)
+                except pages.PageFailure as exc:
+                    assert exc.job['after'] > 0 and exc.reason == 'logical_page_invalid'
+                else:
+                    raise AssertionError(f'{domain} resumed past orphan publication')
+            print('PASS target OrgState.load, checkpoint wrap and late orphan in both directions')
+        finally:
+            loaded.close()
+
 
 OWNERSHIP = ('mark_missing', 'native_missing', 'org', 'owner', 'parent', 'principal', 'sid', 'hidden_binding')
 

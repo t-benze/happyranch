@@ -243,7 +243,7 @@ def _replay(conn: sqlite3.Connection, metadata: dict, data: dict[str, list[dict]
         _foreign_keys(conn, table, rows, budget, schema_budget=schema_budget)
     definitions = _definitions(conn, data, budget, expected_org_slug)
     settings, snapshots = (_settings if full_settings else _selected_settings)(
-        data, definitions, expected_org_slug, budget)
+        conn, data, definitions, expected_org_slug, budget)
     runs = {row['id']: row for row in data['workflow_seq_runs']}
     visits = {row['id']: row for row in data['workflow_seq_visits']}
     events = {row['id']: row for row in data['workflow_seq_events']}

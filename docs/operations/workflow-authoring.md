@@ -22,6 +22,13 @@ exact-shape reader refuses the previous Founder-only DDL, even when
 empty. Stop and escalate if that layout exists. This procedure neither
 converts it nor migrates existing authoring rows.
 
+The reader also recognizes a revisioned versions table for private
+compatibility tests. This installer refuses that layout with
+`workflow_author_target_unsupported` on inspection and apply. A readable
+history does not establish installation or upgrade authority. Stop there.
+Fresh databases and absent-companion installation keep the version-one
+agent restriction. No production conversion is provided.
+
 ## Per-org procedure
 
 Run each step from the matching source checkout. Use the same locked Python

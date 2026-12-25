@@ -230,6 +230,14 @@ def guards(f):
     publish(f, retire(first))
     # Unoccupied values with real FK targets, including a free definition,
     # settings row and operation. Test every competing unique route separately.
+    collisions(conn)
+    with conn:
+        target_fixture(conn)
+    assert check_history(conn).layout.authoring == 2
+    collisions(conn)
+
+
+def collisions(conn: sqlite3.Connection) -> None:
     for recursive in (0, 1):
         conn.execute(f'PRAGMA recursive_triggers={recursive}')
         for suffix, routes in (
@@ -265,7 +273,19 @@ def guards(f):
                     sql = f"{verb} INTO {table} ({','.join(values)}) VALUES ({','.join('?'*len(values))})"
                     refused(lambda: conn.execute(sql, tuple(values.values())), 'history collision')
                     assert snapshot(conn) == before and not conn.execute('PRAGMA foreign_key_check').fetchall()
-            conn.execute(f"INSERT INTO {table} VALUES ({','.join('?'*len(candidate))})", tuple(candidate.values()))
+            def insert(values: dict) -> None:
+                conn.execute(f"INSERT INTO {table} ({','.join(values)}) VALUES ({','.join('?'*len(values))})",
+                             tuple(values.values()))
+
+            refused(lambda: insert(dict(candidate, rowid=-1)), 'reserved' if suffix == 'definitions' else 'CHECK')
+            if suffix in ('retirements', 'author_versions'):
+                refused(lambda: insert(dict(candidate, operation_key='a'*32)), 'FOREIGN KEY')
+            if 'publication_revision' in candidate:
+                for invalid in (None, 0, 3, 1.5):
+                    refused(lambda: insert(dict(candidate, publication_revision=invalid)))
+                refused(lambda: insert(dict(candidate, principal='agent:editor', version=2, base_version=1)), 'CHECK')
+            assert snapshot(conn) == before
+            insert(candidate)
             conn.rollback()
     print('PASS I2a collisions on every unique key and rowid alias with recursive triggers OFF and ON')
 
@@ -285,6 +305,311 @@ def historical(path, *, expected_org_slug):
     with database.workflow_schema_transaction() as conn:
         _execute_ddl(conn, CANONICAL_WORKFLOW_SEQUENTIAL_PENDING_DDL)
     return database
+
+
+# Private fixture built from the predecessor, independent of the new reference.
+REVISION = "publication_revision INTEGER NOT NULL CHECK(publication_revision IN (1,2)),"
+TARGET = AUTHOR_DDL.replace("CHECK(principal='founder' OR version=1),",
+    REVISION + "\n  CHECK(principal='founder' OR publication_revision=2 OR version=1),")
+
+
+def target_fixture(conn: sqlite3.Connection, ddl: str = TARGET) -> None:
+    table = 'workflow_seq_author_versions'
+    rows = list(conn.execute(f'SELECT rowid,* FROM {table} ORDER BY rowid'))
+    conn.execute(f'DROP TABLE {table}')
+    _execute_ddl(conn, ddl[ddl.index('CREATE TABLE '+table):ddl.index('CREATE TABLE workflow_seq_retirements')])
+    for line in ddl.splitlines():
+        if line.startswith('CREATE TRIGGER '+table):
+            conn.execute(line)
+    conn.executemany(f"INSERT INTO {table} (rowid," + ','.join(
+        r[1] for r in conn.execute(f'PRAGMA table_info({table})')) + ") VALUES (" + ','.join('?'*15) + ")",
+        [(*row, 1) for row in rows])
+    assert [tuple(r) for r in conn.execute(f'SELECT rowid,* FROM {table} ORDER BY rowid')] == [
+        (*row, 1) for row in rows]
+
+
+def encoded(value: object) -> bytes:
+    return json.dumps(value, sort_keys=True, separators=(',', ':'), ensure_ascii=False).encode()
+
+
+def digest(value: bytes) -> str:
+    return sha256(value).hexdigest()
+
+
+def setting_fixture(conn: sqlite3.Connection, principal: str, key: str, definition: str,
+                    snapshot: dict, generation: int) -> str:
+    suffix = digest(encoded([ORG, principal, key]))
+    sid, oid = 'seq-settings-' + suffix, 'seq-settings-operation-' + suffix
+    raw = encoded(snapshot)
+    request = encoded(dict(format='workflow-sequential-settings-operation-storage@1', principal=principal,
+        operation_key=key, settings_id=sid, expected_generation=generation-1, snapshot_digest=digest(raw)))
+    receipt = encoded(dict(format='workflow-sequential-settings-receipt-storage@1', operation_id=oid,
+        settings_id=sid, generation=generation, snapshot_digest=digest(raw)))
+    conn.execute('INSERT INTO workflow_seq_settings VALUES (?,?,?,?,?,?,?)',
+        (sid, ORG, definition, snapshot['definition']['identity'], generation, raw, digest(raw)))
+    conn.execute('INSERT INTO workflow_seq_settings_operations VALUES (?,?,?,?,?,?,?,?,?)',
+        (oid, ORG, principal, key, request, digest(request), sid, receipt, digest(receipt)))
+    return sid
+
+
+def publication_fixture(conn: sqlite3.Connection, identity: str, version: int, revision: int,
+                        actor: str, number: int, generation: int, admission: str, limits: dict) -> tuple:
+    principal = 'agent:' + actor if actor else 'founder'
+    command = save(number, dict(identity=identity, version=version-1) if version > 1 else None)
+    command['format'] = f'org-workflow-save@{revision}'
+    key = command['operation_key']
+    document = encoded(command['document'])
+    compiled = prepared(document, identity, version)
+    pin = compiled.pin
+    definition = 'seq-definition-' + digest(encoded([digest(compiled.raw)]))
+    conn.execute('INSERT INTO workflow_seq_definitions VALUES (?,?,?,?,?,?,?,?,?,?)',
+        (definition, identity, version, compiled.raw, digest(compiled.raw), digest(document),
+         pin.compiler, pin.validator, pin.interpreter, pin.capabilities))
+    snapshot = dict(format='workflow-sequential-settings-storage@2', definition=pin.model_dump(mode='json'),
+                    limits=limits, admission=admission)
+    internal = 'author-save/' + digest(encoded([ORG, principal, key] if actor else [ORG, key]))
+    sid = setting_fixture(conn, principal if revision == 2 else 'founder', internal, definition, snapshot, generation)
+    receipt = dict(format='org-workflow-receipt@3' if revision == 2 else
+                   'org-workflow-receipt@2' if actor else 'org-workflow-receipt@1',
+                   org_slug=ORG, principal=principal, operation_key=key, action='save',
+                   submitted_revision=command['submitted_revision'], request_digest=digest(encoded(command)),
+                   target=command['identity'], base_version=version-1, identity=identity, version=version,
+                   definition_id=definition, definition_digest=digest(compiled.raw), source_digest=digest(document),
+                   settings_id=sid, generation=generation)
+    if actor:
+        receipt.update(provenance=dict(agent_id=actor, task_id=f'TASK-{number}', session_id=f'synthetic-{actor}'))
+    if revision == 2:
+        receipt.update(publication_revision=2, admission=admission)
+    raw = encoded(receipt)
+    conn.execute('INSERT INTO workflow_seq_author_operations VALUES (?,?,?,?,?,?,?,?)',
+        (ORG, principal, key, 'save', command['submitted_revision'], digest(encoded(command)), raw, digest(raw)))
+    conn.execute('INSERT INTO workflow_seq_author_versions VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+        (ORG, principal, key, identity, version, version-1, definition, sid,
+         (C if version == 1 else D)[2:], 'org-workflow@1', 1, document, digest(document), revision))
+    return receipt, snapshot
+
+
+def mixed_history(ns: dict, f: Any) -> None:
+    from runtime.workflows.sequential_author_views import _read
+    from runtime.workflows.sequential_run_validation import _original_pins, _pins
+
+    conn = f.conn
+    left, right = ('org/scratch/' + k*32 for k in 'ab')
+    defaults = dict(max_visits=64, max_events=4096, max_recoveries=4)
+    caps = dict(max_visits=12, max_events=1000, max_recoveries=2, node_revisions={A: 1, B: 1})
+    retained = dict(caps, node_revisions={A: 1})
+    with conn:
+        first, initial = publication_fixture(conn, left, 1, 1, 'creator', 40, 1, 'Disabled', defaults)
+        setup = setting_fixture(conn, 'founder', 'author-save/legacy', first['definition_id'],
+                                dict(initial, limits=caps), 2)
+        edit, _ = publication_fixture(conn, left, 2, 2, 'editor', 40, 3, 'Disabled', retained)
+        latest, last = publication_fixture(conn, left, 3, 1, '', 40, 4, 'Disabled', retained)
+        created, _ = publication_fixture(conn, right, 1, 2, '', 41, 1, 'Allowed', defaults)
+        new, _ = publication_fixture(conn, right, 2, 2, 'editor', 41, 2, 'Allowed', defaults)
+    lookup = dict(key='author-save/legacy', kind='workflow-sequential-settings-put@2', revalidate=lambda: None)
+    prior = asyncio.run(settings_operation(f.org, command=None, **lookup))
+    assert prior.original.id == setup and prior.original.generation == 2
+    assert asyncio.run(settings_operation(f.org, command=prior.command, **lookup)) == prior
+    with ns['s5reopen'](f) as reader:
+        check_history(reader)
+        read_sequential_history(reader, expected_org_slug=ORG, startup=True)
+        meta = _selected_layout(reader, _ReadBudget())
+        for expected in (first, edit, latest, created, new):
+            actual = owner._operation(reader, ORG, expected['operation_key'], _ReadBudget(), expected['principal'])
+            assert actual[1] == expected
+            _original_pins(reader, meta, org_slug=ORG, definition_id=expected['definition_id'],
+                           settings_id=expected['settings_id'], budget=_ReadBudget())
+        refused(lambda: _pins(reader, meta, org_slug=ORG, definition_id=edit['definition_id'],
+                              settings_id=edit['settings_id'], budget=_ReadBudget()), 'settings_generation_stale')
+        _pins(reader, meta, org_slug=ORG, definition_id=new['definition_id'],
+              settings_id=new['settings_id'], budget=_ReadBudget())
+        page = _read(reader, ORG, _ReadBudget(), 'detail', latest['definition_id'])
+        assert page['created_by'] == dict(kind='agent', agent_id='creator', task_id='TASK-40')
+        assert 'session_id' not in encoded(page).decode()
+    with rollback_damage(conn):
+        orphan = setting_fixture(conn, 'agent:editor', 'author-save/'+'0'*64, latest['definition_id'], last, 5)
+        refused(lambda: check_history(conn))
+        refused(lambda: _original_pins(conn, meta, org_slug=ORG, definition_id=latest['definition_id'],
+                                      settings_id=orphan, budget=_ReadBudget()))
+    # Keep the immutable shape intact at the consuming boundary. The
+    # settings below are internally consistent, but not the inherited ones.
+    for admission, limits, generation in (('Allowed', retained, 5), ('Disabled', caps, 5),
+                                          ('Disabled', dict(retained, node_revisions={}), 5),
+                                          ('Disabled', retained, 6)):
+        with rollback_damage(conn):
+            bad, _ = publication_fixture(conn, left, 4, 2, 'next', 45, generation, admission, limits)
+            refused(lambda: check_history(conn))
+            refused(lambda: _original_pins(conn, meta, org_slug=ORG, definition_id=bad['definition_id'],
+                                          settings_id=bad['settings_id'], budget=_ReadBudget()))
+    for table, column, value, key, victim in (
+            ('author_versions', 'publication_revision', 1, 'definition_id', created['definition_id']),
+            ('author_versions', 'high_water', 'f'*16, 'definition_id', edit['definition_id']),
+            ('settings_operations', 'principal', 'founder', 'settings_id', edit['settings_id']),
+            ('settings_operations', 'receipt_digest', '0'*64, 'settings_id', edit['settings_id']),
+            ('settings', 'definition_id', created['definition_id'], 'id', edit['settings_id'])):
+        with rollback_damage(conn):
+            trigger = f'workflow_seq_{table}_no_update'
+            sql = conn.execute('SELECT sql FROM sqlite_schema WHERE name=?', (trigger,)).fetchone()[0]
+            conn.execute('DROP TRIGGER '+trigger)
+            conn.execute(f'UPDATE workflow_seq_{table} SET {column}=? WHERE {key}=?', (value, victim))
+            conn.execute(sql)
+            damaged_pin = created if victim == created['definition_id'] else edit
+            refused(lambda: check_history(conn))
+            refused(lambda: _original_pins(conn, meta, org_slug=ORG, definition_id=damaged_pin['definition_id'],
+                                          settings_id=damaged_pin['settings_id'], budget=_ReadBudget()))
+    for damaged in (dict(edit, admission='Allowed'), dict(edit, generation=2), dict(edit, publication_revision=1),
+                    dict(edit, format='org-workflow-receipt@2'), dict(edit, principal='founder'),
+                    dict(edit, provenance=dict(edit['provenance'], agent_id='creator')),
+                    dict(edit, settings_id=new['settings_id']), dict(edit, unknown=True), None):
+        with rollback_damage(conn):
+            raw = encoded(damaged) if damaged else encoded(edit)+b' '
+            trigger = 'workflow_seq_author_operations_no_update'
+            sql = conn.execute('SELECT sql FROM sqlite_schema WHERE name=?', (trigger,)).fetchone()[0]
+            conn.execute('DROP TRIGGER '+trigger)
+            conn.execute('UPDATE workflow_seq_author_operations SET receipt_bytes=?, receipt_digest=? '
+                         'WHERE principal=? AND operation_key=?', (raw, digest(raw), edit['principal'], edit['operation_key']))
+            conn.execute(sql)
+            refused(lambda: check_history(conn))
+            refused(lambda: _original_pins(conn, meta, org_slug=ORG, definition_id=edit['definition_id'],
+                                          settings_id=edit['settings_id'], budget=_ReadBudget()))
+    with rollback_damage(conn):
+        # Preserve a deliberately empty map across an intervening Setup.
+        setting_fixture(conn, 'founder', 'empty-caps', latest['definition_id'],
+                        dict(last, limits=dict(retained, node_revisions={})), 5)
+        fourth, _ = publication_fixture(conn, left, 4, 2, 'next', 46, 6, 'Disabled',
+                                        dict(retained, node_revisions={}))
+        check_history(conn)
+        _original_pins(conn, meta, org_slug=ORG, definition_id=fourth['definition_id'],
+                       settings_id=fourth['settings_id'], budget=_ReadBudget())
+    # Retirement is an old immutable operation, never a fresh target write.
+    command = retire(new)
+    receipt = dict(new, format='org-workflow-receipt@1', principal='founder', action='retire',
+                   operation_key=command['operation_key'], submitted_revision=command['submitted_revision'],
+                   target=right, base_version=2, request_digest=digest(encoded(command)), settings_id=None, generation=None)
+    for field in ('admission', 'publication_revision', 'provenance'):
+        del receipt[field]
+    with conn:
+        conn.execute('INSERT INTO workflow_seq_author_operations VALUES (?,?,?,?,?,?,?,?)',
+            (ORG, 'founder', command['operation_key'], 'retire', command['submitted_revision'],
+             receipt['request_digest'], encoded(receipt), digest(encoded(receipt))))
+        conn.execute('INSERT INTO workflow_seq_retirements VALUES (?,?,?,?,?,?,?)',
+            (ORG, 'founder', command['operation_key'], right, 2, new['definition_id'], new['definition_digest']))
+    assert publish(f, command) == receipt
+    with ns['s5reopen'](f) as reader:
+        check_history(reader)
+        refused(lambda: _pins(reader, meta, org_slug=ORG, definition_id=new['definition_id'],
+                              settings_id=new['settings_id'], budget=_ReadBudget()), 'retired')
+        _original_pins(reader, meta, org_slug=ORG, definition_id=new['definition_id'],
+                       settings_id=new['settings_id'], budget=_ReadBudget())
+        assert _read(reader, ORG, _ReadBudget(), 'operation', created['operation_key']) == created
+    print('PASS mixed publication 1/2/1 and 2/2, original pins, creator, reverse settings and receipt corruption')
+
+
+def read_pair(old: str, target: str, first: int) -> None:
+    """Cold process, then alternating connections without clearing any cache."""
+    from runtime.workflows.coding_authority_history import _Budget
+    from runtime.workflows.sequential_author_views import _read
+    from runtime.workflows.sequential_history import _sql_budget
+
+    histories = []
+    for attempt, variant in enumerate((first, 3-first, first, 3-first)):
+        path = (old, target)[variant-1]
+        with closing(sqlite3.connect(Path(path).as_uri()+'?mode=ro', uri=True)) as conn:
+            conn.execute('PRAGMA query_only=ON')
+            conn.execute('BEGIN')
+            start = time.monotonic()
+            deadline = start + 5
+            budgets = tuple(_ReadBudget(deadline=deadline, sql_limit=limit)
+                            for limit in (2000000, 2000000, 2000000, 32000000))
+            retained = _Budget()
+            history = read_sequential_history(conn, expected_org_slug=ORG, deadline=deadline,
+                                              _budgets=budgets, retained_budget=retained)
+            assert history.layout.authoring == variant and history.retained is not None
+            complete = time.monotonic()-start
+            selected = _ReadBudget()
+            with _sql_budget(conn, selected):
+                meta = _selected_layout(conn, selected)
+            assert ('publication_revision' in {c[1] for c in meta['workflow_seq_author_versions']}) == (variant == 2)
+            start = time.monotonic()
+            listing = _ReadBudget()
+            with _sql_budget(conn, listing):
+                page = _read(conn, ORG, listing, 'list', '')
+            histories.append((history.definition_ids, history.run_ids, page))
+            assert histories[-1] == histories[0]
+            print('author costs pending/order/attempt/variant', history.layout.pending, first, attempt, variant,
+                  'complete/list seconds', round(complete, 4), round(time.monotonic()-start, 4),
+                  'work/bytes/rows/sql observed,reference,data,legacy,retained,selected,list',
+                  [(m.traversed, m.consumed, m.accepted_rows, getattr(m, 'sql_steps', None))
+                   for m in (*budgets, retained, selected, listing)])
+
+
+def compare_layouts(conn: sqlite3.Connection) -> None:
+    import subprocess
+    import sys
+
+    with _copy(conn) as (root, _, old):
+        if not read_sequential_layout(conn).pending:
+            # Synthetic ordinary history on a private copy. No workflow row
+            # shortcuts and no claim that this models full run pressure.
+            when = '2026-12-01T00:00:00+00:00'
+            with closing(sqlite3.connect(old)) as seed, seed:
+                seed.execute('PRAGMA foreign_keys=ON')
+                seed.executemany('INSERT INTO tasks(id,status,assigned_agent,team,brief,created_at,updated_at) '
+                    'VALUES (?,?,?,?,?,?,?)', ((f'ordinary-{i}', 'completed', 's3_author', 'engineering',
+                    'Synthetic ordinary task', when, when) for i in range(23000)))
+                seed.executemany("INSERT INTO workflow_task_ownership(task_id,org_slug,version,kind,owner_id) "
+                    "VALUES (?,?,1,'legacy',NULL)", ((f'ordinary-{i}', ORG) for i in range(23000)))
+                seed.executemany('INSERT INTO task_results(task_id,agent,session_id,status,created_at) '
+                    'VALUES (?,?,?,?,?)', ((f'ordinary-{i%23000}', 's3_author', f'private-{i}', 'completed', when)
+                    for i in range(43000)))
+            print('classic cost fixture added 23000 tasks and 43000 results')
+        target = root / 'target.db'
+        shutil.copyfile(old, target)
+        with closing(sqlite3.connect(target)) as copy:
+            copy.execute('PRAGMA foreign_keys=ON')
+            with copy:
+                copy.execute('BEGIN')
+                target_fixture(copy)
+        for first in (1, 2):
+            subprocess.run([sys.executable, '-B', '-c',
+                'import sys; from scripts.workflow_authoring_cases import read_pair; '
+                'read_pair(sys.argv[1], sys.argv[2], int(sys.argv[3]))',
+                str(old), str(target), str(first)], check=True)
+
+
+def dual_layout(ns: dict, f: Any) -> None:
+    conn = f.conn
+    first = publish(f, save())
+    before = check_history(conn).layout
+    compare_layouts(conn)
+    for damaged in (TARGET.replace('publication_revision INTEGER NOT NULL', 'publication_revision INTEGER'),
+                    TARGET.replace(REVISION, REVISION[:-1]+' DEFAULT 1,'),
+                    TARGET.replace(' OR publication_revision=2', '')):
+        with rollback_damage(conn):
+            target_fixture(conn, damaged)
+            refused(lambda: check_history(conn))
+            refused(lambda: _selected_layout(conn, _ReadBudget()))
+    with conn:
+        target_fixture(conn)
+    with ns['s5reopen'](f) as reopened:
+        target = check_history(reopened).layout
+        assert target != before and target.authoring and target.pending == before.pending
+        assert read_sequential_history(reopened, expected_org_slug=ORG, startup=True).layout == target
+        assert _selected_layout(reopened, _ReadBudget())['workflow_seq_author_versions'][-1][1] == 'publication_revision'
+    assert publish(f, save()) == first
+    original = snapshot(conn)
+    refused(lambda: publish(f, save(31)), 'author_target_read_only')
+    refused(lambda: publish(f, save(32, first)), 'author_target_read_only')
+    refused(lambda: publish(f, dict(save(33), format='org-workflow-save@2')))
+    assert snapshot(conn) == original
+    for sql in ('DROP INDEX workflow_seq_author_head', 'DROP TRIGGER workflow_seq_author_versions_no_update',
+                'CREATE TEMP TABLE workflow_seq_author_versions(dummy)'):
+        with rollback_damage(conn):
+            conn.execute(sql)
+            refused(lambda: check_history(conn))
+            refused(lambda: _selected_layout(conn, _ReadBudget()))
+    print('PASS dual author layout and replay', target.pending)
+    mixed_history(ns, f)
 
 
 def layouts(ns, f):
@@ -316,6 +641,10 @@ def layouts(ns, f):
                 with old.db.workflow_schema_transaction() as classic:
                     _execute_ddl(classic, AUTHOR_DDL)
                 classic_layout(old.conn)
+            else:
+                with old.db.workflow_schema_transaction() as pending:
+                    _execute_ddl(pending, AUTHOR_DDL)
+            dual_layout(ns, old)
     print('PASS I1a fresh, absent, classic and pre-author pending')
     for statements in (
             ['DROP TABLE workflow_seq_retirements'], ['DROP TRIGGER workflow_seq_definitions_no_replace'],
@@ -608,6 +937,13 @@ def classic_migration(ns: dict, root: Path, home: Path, path: Path) -> None:
     with closing(sqlite3.connect(path)) as conn:
         target = check_history(conn).layout
         assert target.authoring and not target.pending and target.document == layout.document
+        with conn:
+            target_fixture(conn)
+    files = _files(root)
+    for args in ({}, options):
+        refused(lambda: migrate(root, ORG, **args), 'target_unsupported')
+        assert _files(root) == files
+    with closing(sqlite3.connect(path)) as conn:
         conn.execute('DROP INDEX workflow_seq_author_head')
     files = _files(root)
     refused(lambda: migrate(root, ORG, **options), 'workflow_seq_complete_layout_mismatch')
@@ -846,7 +1182,41 @@ def author_list(ns: dict, f: Any, first: dict, *, classic: bool) -> None:
     page(2, 1, damaged=True)
 
 
+def target_pages(ns: dict, f: Any) -> None:
+    from runtime.workflows import sequential_author_views as views
+
+    heads = sorted((publish(f, save(70+i)) for i in range(5)), key=lambda r: r['identity'])
+
+    def pages(retired: bool) -> None:
+        after, observed = '', []
+        for index in range(3):
+            with ns['s5reopen'](f) as reader:
+                page = views._read(reader, ORG, _ReadBudget(), 'list', after)
+            custom = [row['identity'] for row in page['workflows'] if row['origin'] == 'org']
+            assert any(row['origin'] == 'release' for row in page['workflows']) == (index == 0)
+            if retired and index == 1:
+                assert not custom
+            observed.extend(custom)
+            after = page['next_after']
+            assert after == (heads[index*2+1]['identity'] if index < 2 else None)
+        assert observed == [row['identity'] for i, row in enumerate(heads) if not retired or i not in (2, 3)]
+
+    pages(False)
+    for index in (2, 3):
+        publish(f, retire(heads[index], 80+index))
+    pages(True)
+    with f.conn:
+        target_fixture(f.conn)
+    pages(True)
+    for index in (2, 3):
+        with ns['s5reopen'](f) as reader:
+            assert views._read(reader, ORG, _ReadBudget(), 'operation', heads[index]['operation_key']) == heads[index]
+    print('PASS revisioned author list across empty retired page and original lookup')
+
+
 def routes(ns, f):
+    with ns['s5fixture']() as other:
+        target_pages(ns, other)
     first = publish(f, save())
     before = snapshot(f.conn)
     base = '/workflows/sequential/authoring/v1/'
