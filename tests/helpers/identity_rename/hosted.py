@@ -303,7 +303,8 @@ class Operation:
         self.owner = self.tag + '-' + secrets.token_hex(16)
         self.volumes = {k: self.tag + '-' + k for k in ('scratch', 'evidence')}
         self.ids = {}
-        self.record = dict(image=IMAGE, sha=self.sha, deadline=self.deadline, volumes=self.volumes,
+        self.record = dict(image=IMAGE, sha=self.sha, admission=digest(encoded(admission)),
+                           deadline=self.deadline, volumes=self.volumes,
                            containers=self.ids, stages={}, removed=[], errors=[], status=0,
                            owner=self.owner, storage={}, events=[], uncertain=[])
         self.phase = 'acquisition'
@@ -338,7 +339,7 @@ class Operation:
     def fail(self, code: int, reason: str) -> None:
         self.record['status'] = self.record['status'] or code
         self.record['errors'].append([self.phase, code, reason])
-        self.persist()
+        self.event('error',self.record['errors'][-1])
 
     def docker(self, *args: str, timeout: int = 5, data: bytes | None = None, cap: int = 65536) -> str:
         result = command(['docker', *args], min(timeout, self.limit-time.time()), data, cap).decode()
@@ -537,9 +538,11 @@ class Operation:
         values = json.loads(self.docker('exec', self.ids['holder'], 'node', '-e', PRESSURE, timeout=10))
         self.record['stages']['holder'].setdefault('pressure', {})[key] = values
         pressure(values, holder=True)
+        assert values[1] <= 56*MIB and values[7] <= 12
         assert shutil.disk_usage('.').free >= 512*MIB
         stats = json.loads(self.docker('exec', self.ids['holder'], 'node', '-e', SPACE, timeout=10))
         self.record[key] = stats
+        self.holder()
         self.event('sample',[key,self.record['stages']['holder']['live'],digest(encoded([values,stats]))])
         check_space(key,stats)
 
@@ -693,6 +696,7 @@ class Operation:
     def dispose(self) -> None:
         self.holder()
         assert clean(self.sha) == self.tree
+        assert time.time() < self.deadline
         self.phase = 'dispose'
         for key in ('init', 'prepare', 'work', 'holder'):
             if key not in self.ids:
@@ -744,11 +748,26 @@ def sequence(result: dict, run: int, driver: bool, verified: bool, *, before_rem
     assert type(status) is int and 0 <= status <= 255 and (errors[0][1] if errors else 0) == status
     assert all(type(code) is int and 0 < code <= 255 and type(reason) is str and reason
                for where,code,reason in errors)
+    assert encoded([data for _,action,data in events if action=='error']) == encoded(errors)
+    # A first failure stops acquisition and forward work. Closure, verified
+    # prefix export and disposal each retain their own later observations.
+    failures = []
+    for _,action,data in events:
+        if action == 'error':
+            failures.append(data[0])
+        elif failures:
+            assert action not in ('pull','pulled','volume-create','create','start','mounted')
+            assert not (action=='sample' and data[0] in ('initial','initialized','prepared'))
+            if 'closure' in failures:
+                assert action not in ('exported','remove')
+            if 'dispose' in failures:
+                raise ValueError('continued failed disposal')
+    events = [event for event in events if event[1]!='error']
     positions = [phases.index(e[0]) for e in errors] + [phases.index(phase)]
     assert positions == sorted(positions)
     assert status or phase == ('export' if before_removal else 'disposed')
     reached = {'acquisition'}
-    expected = set('image sha deadline volumes containers stages removed errors status owner storage events uncertain phase observed'.split())
+    expected = set('image sha admission deadline volumes containers stages removed errors status owner storage events uncertain phase observed'.split())
     if status or phase == 'disposed':
         expected.add('unverified_absence')
     uncertain, removed, owned, closed = [], [], [], []
@@ -762,7 +781,11 @@ def sequence(result: dict, run: int, driver: bool, verified: bool, *, before_rem
     def sample(name):
         expected.add(name)
         h = stages['holder']
-        pressure(h['pressure'][name],holder=True)
+        values = h['pressure'][name]
+        pressure(values,holder=True)
+        assert values[1] <= 56*MIB and values[7] <= 12
+        for prior in samples:
+            assert all(values[i] >= h['pressure'][prior][i] for i in (1,7,8))
         samples.add(name)
         take('sample',[name,h['live'],digest(encoded([h['pressure'][name],result[name]]))])
         check_space(name,result[name])
@@ -900,12 +923,14 @@ def sequence(result: dict, run: int, driver: bool, verified: bool, *, before_rem
         assert not stages
     reached.add('closure')
     for key in owned[1:]:
-        take('stop',key,False)
+        if take('stop',key,False):
+            assert status and 'code' not in stages[key] and 'unstarted' not in stages[key]
         if take('closed',key,False):
             assert 'code' in stages[key] or stages[key].get('unstarted') is True
             closed.append(key)
     exported = 'inventory' in result
     if 'after' in result or exported:
+        assert not any('unstarted' in stages[k] for k in owned[:-1])
         assert owned and closed == owned[1:] and not uncertain and set(owned) == set(ids)
         reached.add('export')
         sample('after')
@@ -986,7 +1011,7 @@ def downloaded(out: Path, sha: str, run: int) -> int:
     assert admission['workflow_digest'] == digest(Path(WORKFLOW).read_bytes())
     assert admission['run'] == run and admission['attempt'] == 1 and admission['selection'] == 'identity-rename'
     assert admission['started'] + 1620 == admission['deadline'] == result['deadline'] >= result['observed']
-    assert result['image'] == IMAGE
+    assert result['image'] == IMAGE and result['admission'] == digest(encoded(admission))
     assert type(result['deadline']) is int and type(result['observed']) in (float,int)
     assert admission['started'] <= result['observed']
     status = result['status']

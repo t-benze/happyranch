@@ -33,6 +33,10 @@ class Resources(hosted.Operation):
         start = int(time.time())-12
         super().__init__(dict(sha=git('rev-parse', 'HEAD'), tree=git('rev-parse', 'HEAD^{tree}'),
                               run=1, started=start, deadline=start+1620))
+        self.admission.update(job=2,runner=3,group='GitHub Actions',labels=['ubuntu-24.04'],attempt=1,
+            branch='task/control',workflow=hosted.WORKFLOW,workflow_id=4,
+            workflow_digest=digest(Path(hosted.WORKFLOW).read_bytes()),selection='identity-rename')
+        self.record['admission'] = digest(encoded(self.admission))
         h = digest(b'control')
         self.record.update(engine='28.0.4',driver=digest(b'x'*12079),driver_bytes=12079,
                            ram=8192<<20,image_bytes=1,image_id='sha256:'+h,options={})
@@ -122,6 +126,8 @@ class Resources(hosted.Operation):
             if args[4] == hosted.SPACE:
                 return '[[3000000000,80000],[16000000,200]]'
             if args[4] == hosted.PRESSURE:
+                if self.copied and self.fault == 'pressure':
+                    return '[1,2,0,0,1,1,1,2,1,1]'
                 return '[1,2,0,0,0,0,1,2,1,1]'
             if args[4] == hosted.RAW_PREFIX:
                 return json.dumps([[NODES[0]+'.xml'], ['01']])
@@ -164,6 +170,26 @@ def driver_controls() -> None:
         altered[index] = value
         reject(hosted.pressure, altered, True)
         hosted.pressure(sample, True)
+    with tempfile.TemporaryDirectory() as tmp, patch.object(work,'ROOT',Path(tmp)):
+        base = Path(tmp)/'history'
+        base.mkdir()
+        (base/'sealed').write_bytes(b'original')
+        before = work.capacity()
+        reader = base/'reader'
+        reader.mkdir()
+        (reader/'db').write_bytes(b'copy')
+        (reader/'link').symlink_to('db')
+        wal = reader/'db-wal'
+        wal.write_bytes(b'wal')
+        after = work.capacity()
+        assert after[0] == before[0]+4 and after[1] >= before[1]+4*4096
+        with wal.open('rb') as live:
+            wal.unlink()
+            assert not live.closed and work.capacity()==after
+        assert work.capacity()[0]==after[0]-1
+        wal.write_bytes(b'wal')
+        assert work.capacity()==after
+    print('retained copies, working link, WAL and open unlinked pages counted')
     print('holder memory, OOM, PID and shared memory cuts, restored measurements')
     assert hosted.ENGINE == '28.0.4' and hosted.DRIVER_SIZE == 12079
     assert hosted.DRIVER_SHA256 == '593548632129d72b2fe94724355b5240ea071c040cce654e151455cd807f2bf8'
@@ -273,6 +299,8 @@ def interfaces(root: Path, full: dict) -> None:
             path.parent.mkdir(parents=True,exist_ok=True)
             path.write_bytes((key+name).encode())
             inputs[key][name] = digest((key+name).encode())
+    # The negative return uses only the authenticated, unchanged v1 image.
+    image = work.pending_files(work.read(work.PENDING))['returned'][1]['db']
     for objective,vector in vectors.items():
         fields = authority if objective=='qualification' else dict(authority,objective=objective,
             candidate='5'*40,candidate_tree='6'*40)
@@ -326,7 +354,7 @@ def interfaces(root: Path, full: dict) -> None:
                 else:
                     certificate = None
                     if i==4:
-                        cert = encoded(dict.fromkeys(('v1','v2','twin'),digest(b'inert')))
+                        cert = encoded(dict.fromkeys(('v1','v2','twin'),digest(image)))
                         (directory/'return.json').write_bytes(cert)
                         certificate = digest(cert)
                     outcome = dict(node=node,descriptor=expected['descriptor'],handoff=digest(transfer),
@@ -341,7 +369,7 @@ def interfaces(root: Path, full: dict) -> None:
                                                          handoff=digest(transfer),closed=True,ordinal=i)))
             if objective=='feature':
                 for name in ('v1','v2','twin'):
-                    (directory/(name+'.db')).write_bytes(b'inert')
+                    (directory/(name+'.db')).write_bytes(image)
             predecessor = directory.parent/f'{i-1:02d}'
             for path in [base/'closed-01.json',predecessor/'receipt.json',predecessor/'wait.json',
                          predecessor/'expected.json',predecessor/'parent.log',base/(vector[-2][1]+'.xml'),
@@ -374,6 +402,18 @@ def interfaces(root: Path, full: dict) -> None:
                     path.write_bytes(raw)
             assert work.enter(node,sha) == role
             assert (directory/'once').read_bytes() == digest(encoded(row)).encode()
+            if objective=='feature':
+                with patch.object(work,'diagnostic_version',wraps=work.diagnostic_version) as observed:
+                    try:
+                        work.diagnostic_inputs()
+                    except ValueError as error:
+                        assert error.args == ('diagnostic version',)
+                    else:
+                        raise AssertionError('v1 substitution admitted')
+                    assert [c.args for c in observed.call_args_list] == [
+                        (directory/'v1.db',1),(directory/'v2.db',2)]
+                assert all((directory/(n+'.db')).read_bytes()==image for n in ('v1','v2','twin'))
+                print('authenticated v1 positive, v1 substitute refused at v2 marker, no twin open')
     reject(work.descriptor,dict(authority,objective='feature'),1,authority['admission'],None)
     print('independent two/five entry, missing and substituted waits, logs, XML, builds, outcomes, rehashed stale certificate refused and restored')
     directory = root / 'dist'
@@ -627,6 +667,7 @@ def archive_controls(op: Resources) -> None:
         stage = good['stages']['work']
         stage.update(code=0,output=digest(b'control'),pressure=[1,2,0,0,0,0,1,2,1,1])
         stage['closed']['exit'] = 0
+        good['events'] = [event for event in good['events'] if event[1]!='error']
         for _, action, value in good['events']:
             if action == 'exited' and value[0] == 'work':
                 value[2] = 0
@@ -646,10 +687,11 @@ def archive_controls(op: Resources) -> None:
         early = op.root/'early'
         early.mkdir()
         (early/'admission.json').write_bytes(encoded(admission))
-        stopped = dict(sha=op.sha,deadline=admission['deadline'],image=hosted.IMAGE,owner=op.owner,
+        stopped = dict(sha=op.sha,admission=digest(encoded(admission)),deadline=admission['deadline'],image=hosted.IMAGE,owner=op.owner,
             volumes=op.volumes,containers={},storage={},stages={},events=[],uncertain=[],removed=[],
             unverified_absence=list(op.volumes.values()),status=125,observed=time.time(),
             errors=[['acquisition',125,'ValueError']],phase='closure',engine='wrong')
+        stopped['events'] = [[1,'error',stopped['errors'][0]]]
         check(stopped,125,early)
         for key in ('pack','uv','prepared'):
             check(stopped | {key:good[key]},None,early)
@@ -657,9 +699,26 @@ def archive_controls(op: Resources) -> None:
         (early/'local.go').write_bytes(data)
         pulled = stopped | dict(engine='28.0.4',driver=digest(data),driver_bytes=len(data),
             ram=8192<<20,events=[[1,'pull','image']],status=19,errors=[['acquisition',19,'command exit 19']])
+        pulled['events'].append([2,'error',pulled['errors'][0]])
         check(pulled,19,early)
-        check(pulled | dict(phase='dispose',events=pulled['events']+[[2,'remove','work']]),None,early)
+        check(pulled | dict(phase='dispose',events=pulled['events']+[[3,'remove','work']]),None,early)
         check(pulled,19,early)
+        unstarted = json.loads(encoded(op.record))
+        unstarted.pop('waits')
+        unstarted.pop('raw')
+        unstarted['inventory'] = {'evidence-sentinel':[40,digest(op.sha.encode())]}
+        stage = unstarted['stages']['work']
+        for key in ('code','finished','closed','peak_error'):
+            del stage[key]
+        stage['unstarted'] = True
+        unstarted['events'] = [e for e in unstarted['events'] if not (e[1]=='exited' and e[2][0]=='work')]
+        for event in unstarted['events']:
+            if event[1]=='exported':
+                event[2]='prefix'
+        check(unstarted,19,early)
+        check(unstarted | dict(waits=op.record['waits']),None,early)
+        check(unstarted,19,early)
+        print('unstarted work prefix restored, spurious wait refused')
         print('R90 pull/start/mount/closure/sample, late export, engine, owner, space, early fields and unowned removal refused, 0/125/19 restored')
     print('archive hash, recomputed altered driver, receipt, waits, storage, removals, ID absence, restored failed prefix')
 
@@ -700,7 +759,7 @@ def controls() -> None:
         try:
             ambiguous_create(Path(scratch))
             for case, fault, code in [('uncertain', 'stop', 0), ('altered', 'digest', 0),
-                                      ('raw mismatch', 'raw', 19), ('combined', 'digest', 19), ('absence', 'listing', 19), ('partial', '', 19)]:
+                                      ('raw mismatch', 'raw', 19), ('combined', 'digest', 19), ('absence', 'listing', 19), ('peak','pressure',19), ('partial', '', 19)]:
                 root = Path(scratch) / case
                 root.mkdir()
                 os.environ['RUNNER_TEMP'] = str(root)
@@ -723,7 +782,7 @@ def controls() -> None:
                         expected.remove(op.ids['init'])
                     assert retained == expected and op.running and not receipt['removed']
                     assert op.copied == (fault != 'stop')
-                    assert ('inventory' in receipt) == (fault == 'listing')
+                    assert ('inventory' in receipt) == (fault in ('listing','pressure'))
                 else:
                     assert not retained and receipt['phase'] == 'disposed' and len(receipt['removed']) == 6
                     assert set(receipt['inventory']) == set(op.files)

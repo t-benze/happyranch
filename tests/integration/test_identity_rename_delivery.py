@@ -40,7 +40,7 @@ from tests.helpers.identity_rename.delivery import (
     A, DDL, LIVE, NEW, PLAN, ROOT, SEALED, coverage, database, digest, exchange, fingerprint,
     names, observe, process,
 )
-from tests.helpers.identity_rename.work import inventory
+from tests.helpers.identity_rename.work import diagnostic_version, inventory
 from tests.helpers.integration_stub_guard import guard
 from tests.integration.conftest import _nested_daemon_env, seed_workspace
 
@@ -630,6 +630,50 @@ def shared_rows(db):
         return tables(conn)
 
 
+def operation_delta(before, after, *, append=(), mutable=()):
+    """Every other row, signed key and storage class must survive unchanged."""
+    from tests.helpers.identity_rename.work import frame
+    assert before.keys() == after.keys()
+    for table, prior in before.items():
+        if table in mutable:
+            continue
+        actual = after[table][:len(prior)] if table in append else after[table]
+        assert frame(actual) == frame(prior), table
+    sequences = {name:(i,n) for i,name,n in before['sqlite_sequence']}
+    for i,name,n in after['sqlite_sequence']:
+        if name in append:
+            assert n == after[name][-1][0] and i == sequences.get(name,(i,None))[0]
+        else:
+            assert sequences[name] == (i,n)
+    assert sequences.keys() <= {r[1] for r in after['sqlite_sequence']}
+
+
+def check_hold(before, after, f, task, inv):
+    from runtime.workflows.sequential_launch_failures import ACTION
+    operation_delta(before,after,append=('audit_log','workflow_seq_events','workflow_seq_inbox'),
+        mutable=('sqlite_sequence','workflow_seq_runs','workflow_seq_visits','workflow_seq_pending'))
+    prior = before['audit_log']
+    intent,closed = after['audit_log'][len(prior):]
+    for i,row in enumerate((intent,closed),prior[-1][0]+1):
+        assert row[0] == row[1] == i and row[2:5] == (task,'s3_author',ACTION)
+    opened,settled = (json.loads(r[5]) for r in (intent,closed))
+    assert opened['stage'] == 'intent' and settled['stage'] == 'closed'
+    assert settled['intent_id'] == intent[0] and settled['intent_digest'] == fingerprint(opened)
+    assert all(settled[k] == v for k,v in opened.items() if k != 'stage')
+    assert settled['native_close'] == settled['native_release'] == dict(disposition='not_created',
+        invocation_id=inv.identity,task_id=task,principal='s3_author',prospective_session_id=inv.session_id)
+    assert not any(settled[k] for k in ('commit_entered','launch_observed','possible_launch',
+                                        'execution_unknown','cleanup_failed'))
+    assert len(after['workflow_seq_events']) == len(before['workflow_seq_events'])+1
+    assert len(after['workflow_seq_inbox']) == len(before['workflow_seq_inbox'])+1
+    assert len(after['workflow_seq_visits']) == len(before['workflow_seq_visits'])
+    assert after['workflow_seq_visits'][:-1] == before['workflow_seq_visits'][:-1]
+    run = one_run(f)
+    assert run['active_visit_id'] is run['progress'] is None and run['held_node_id']=='draft'
+    assert run['held_event_id'] == run['last_event_id'] == after['workflow_seq_inbox'][-1][5]
+    assert after['workflow_seq_pending'] == [(SOURCE_TASK,after['workflow_seq_inbox'][-1][2])]
+
+
 def checked_load(before, after):
     # The old layouts lack only the generic link family. Compare the DDL to
     # the reviewed twelve explicit definitions and three implicit uniques.
@@ -899,6 +943,7 @@ async def fail_before_reservation(f, task: str, ordinal: int) -> None:
     from runtime.workflows.sequential_history import _ReadBudget, read_sequential_history
     from runtime.workflows.sequential_launch_failures import closed_proof
 
+    before_hold = shared_rows(f.db)
     dispatcher = f.org.workflow_sequential_dispatch
     run = one_run(f)
     assert (run['cas'], run['progress']) == (2*ordinal-2, 'queued')
@@ -1010,6 +1055,7 @@ async def fail_before_reservation(f, task: str, ordinal: int) -> None:
     disposition = json.loads(f.db.execute('SELECT payload FROM audit_log WHERE id=?', (proof['receipt_id'],)).fetchone()[0])
     assert disposition['invocation_id'] == inv.identity and disposition['prospective_session_id'] == inv.session_id
     assert disposition['boundary'] == 'before_reservation' and not disposition['preparation_digests']
+    check_hold(before_hold,shared_rows(f.db),f,task,inv)
     assert_fifo(f, SOURCE_TASK)
     assert f.queue._queue.get_nowait() is f.puts[-1]
     f.queue._queue.task_done()
@@ -1083,6 +1129,7 @@ async def retry_source(f, *, lost: bool = False, refusal: str = '') -> None:
 
     run = one_run(f)
     sid = 'private-' + secrets.token_hex(12)
+    original = shared_rows(f.db)
     source = f.db.get_task(SOURCE_TASK)
     assert source.assigned_agent == MANAGER and source.block_kind == 'delegated'
     async with f.org.db_lock:
@@ -1098,6 +1145,13 @@ async def retry_source(f, *, lost: bool = False, refusal: str = '') -> None:
         await joined(bind_source, f, sid)
         with f.db.coherent_read_view() as conn:
             assert page == delivered_page(conn, SOURCE_TASK, MANAGER, sid)
+        setup = shared_rows(f.db)
+        operation_delta(original,setup,append=('workflow_seq_inbox_deliveries','authority_policy_v2_session_bindings',
+            'workflow_publication_journals','audit_log'),mutable=('tasks','workflow_authority_pointers','sqlite_sequence'))
+        assert len(setup['workflow_seq_inbox_deliveries']) == len(original['workflow_seq_inbox_deliveries'])+1
+        assert len(setup['authority_policy_v2_session_bindings']) == len(original['authority_policy_v2_session_bindings'])+1
+        assert [r for r in original['tasks'] if r[1]!=SOURCE_TASK] == [r for r in setup['tasks'] if r[1]!=SOURCE_TASK]
+        assert f.db.get_task(SOURCE_TASK).current_session_id == sid
         notice, = page['notifications']
         if refusal == 'run_finished':
             assert (run['state'], run['cas'], run['held_event_id']) == ('finished', 2, None)
@@ -1185,6 +1239,21 @@ async def retry_source(f, *, lost: bool = False, refusal: str = '') -> None:
                 response = await api.post('/api/v1/orgs/scratch/tasks/s3-source/completion', json=body)
                 response.raise_for_status()
         assert calls == [True] and not f.puts and not tracker.get_active(SOURCE_TASK, MANAGER)
+        committed = shared_rows(f.db)
+        additions = ('task_results','authority_policy_v2_attempts','workflow_seq_controls','workflow_seq_events',
+                     'workflow_seq_consumption_receipts','workflow_seq_consumed_notifications','workflow_seq_visits',
+                     'workflow_seq_assignments','workflow_seq_outbox','workflow_task_ownership','task_attribute_admissions')
+        operation_delta(setup,committed,append=(*additions,'audit_log','task_pause_controls'),
+                        mutable=('workflow_seq_pending','workflow_seq_runs','workflow_seq_node_counters',
+                                 'tasks','sqlite_sequence'))
+        for table in additions:
+            assert len(committed[table]) == len(setup[table])+1, table
+        assert len(committed['tasks']) == len(setup['tasks'])+1
+        assert [r for r in setup['tasks'] if r[1]!=SOURCE_TASK] == [
+            r for r in committed['tasks'] if r[1] not in (SOURCE_TASK,'TASK-003')]
+        assert f.db.get_task(SOURCE_TASK).block_kind == 'delegated'
+        assert f.db.get_task(SOURCE_TASK).current_session_id == sid
+        assert committed['workflow_seq_node_counters'][0][-3:] == ('draft',2,0)
         assert_fifo(f)
         row = f.db.get_latest_task_result(SOURCE_TASK, MANAGER, sid)
         result = row['id']
@@ -1322,6 +1391,7 @@ async def business_case(base: Path, role: str, slugs: tuple, expected) -> None:
             elif role == 'spent':
                 await retry_source(f)
             return
+        initial = shared_rows(f.db)
         for org in f.state.orgs.values():
             check_identity(org,role,shared_rows(org.db),initial=True)
         if role in ('before','absent','returned','edited'):
@@ -1375,6 +1445,21 @@ async def business_case(base: Path, role: str, slugs: tuple, expected) -> None:
                             'thread_participants','thread_invocations','thread_reply_delivery_state','thread_reply_exchange',
                             'workflow_seq_runs','jobs','task_thread_links'))
             await identity_reads(f, role)
+            final = shared_rows(f.db)
+            if role in ('before','absent','returned'):
+                assert typed(final) == typed(initial)
+            elif role=='task':
+                operation_delta(initial,final,append=('audit_log','tasks','workflow_task_ownership','task_attribute_admissions'),
+                    mutable=('identity_name_owners','identity_name_claims','sqlite_sequence'))
+            else:
+                operation_delta(initial,final,append=('audit_log','workflow_publication_journals'),
+                    mutable=('identity_name_owners','identity_name_claims','sqlite_sequence','workflow_authority_pointers'))
+                assert len(final['workflow_publication_journals']) == len(initial['workflow_publication_journals'])+2
+                for i,journal in enumerate(final['workflow_publication_journals'],1):
+                    assert journal[0] == i and journal[2:5] == ('org/alpha',i,i-1)
+                    assert digest(journal[5]) == journal[6] and journal[10] == 'cache_installed'
+                assert (f.org.root/'org/.workflow-authority.json').read_bytes() == journal[5]
+                assert final['workflow_authority_pointers'] == [(1,'org/alpha',i,journal[1],journal[6],'ready',0)]
             for org in f.state.orgs.values():
                 org.workflow_authority.verify_admission_ready()
                 check_identity(org,role,shared_rows(org.db))
@@ -1629,21 +1714,10 @@ def diagnostic_controls(path: Path) -> None:
         diagnostic_version(database(), 2)
 
 
-def diagnostic_version(path: Path, expected: int) -> None:
-    with closing(sqlite3.connect(path.as_uri()+'?mode=ro', uri=True, timeout=0)) as db:
-        if db.execute('SELECT * FROM identity_name_schema').fetchall() != [(1,expected,'alpha')]:
-            raise ValueError('diagnostic version')
-
-
 def returning_reader() -> None:
     from tests.helpers.identity_rename import work
     root = work.stage_dir(5)
-    certificate,cert = work.return_set()
-    receipt = work.read(work.stage_dir(4)/'receipt.json')
-    assert digest(receipt) == work.receipt(work.read(ROOT/'closed-04.json'))['receipt']
-    raw = work.read(work.stage_dir(4)/'outcome.json')
-    assert digest(raw) == work.receipt(receipt)['outcome']
-    assert work.receipt(raw)['certificate'] == certificate
+    cert = work.diagnostic_inputs()
     assert not witness_file().exists() and not runtimes.load().registered
     for name in ('v1','v2','twin'):
         path = root / (name+'.db')

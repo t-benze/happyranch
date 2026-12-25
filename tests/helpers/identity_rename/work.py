@@ -672,6 +672,28 @@ def return_set():
     return digest(raw),cert
 
 
+def diagnostic_version(path: Path, expected: int) -> None:
+    with closing(sqlite3.connect(path.as_uri()+'?mode=ro&immutable=1',uri=True,timeout=0)) as db:
+        assert db.execute('PRAGMA integrity_check').fetchall() == [('ok',)]
+        assert not db.execute('PRAGMA foreign_key_check').fetchall()
+        if db.execute('SELECT * FROM identity_name_schema').fetchall() != [(1,expected,'alpha')]:
+            raise ValueError('diagnostic version')
+
+
+def diagnostic_inputs():
+    # Authenticate all three byte images and the fourth controller closure
+    # before opening even the v1 positive. A readable v1 substitute fails here.
+    certificate,cert = return_set()
+    completed = read(stage_dir(4)/'receipt.json')
+    assert digest(completed) == receipt(read(ROOT/'closed-04.json'))['receipt']
+    raw = read(stage_dir(4)/'outcome.json')
+    assert digest(raw) == receipt(completed)['outcome']
+    assert receipt(raw)['certificate'] == certificate
+    for name,version in (('v1',1),('v2',2),('twin',2)):
+        diagnostic_version(stage_dir(5)/(name+'.db'),version)
+    return cert
+
+
 def predecessor(entry,seal,parent):
     i,node = entry['ordinal'],entry['node']
     directory = stage_dir(i)
