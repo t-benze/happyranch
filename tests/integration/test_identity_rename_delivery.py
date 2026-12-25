@@ -124,6 +124,11 @@ def isolated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict:
     monkeypatch.setenv('HAPPYRANCH_CANONICAL_STORE_ROOT', str(STORE))
     assert paths.daemon_home() == home and not paths.token_file().exists()
     assert not runtimes.load().registered and not load_registry()
+    guard.validate_registry(json.loads((parent/'daemon/executors.json').read_bytes()),bind)
+    import runtime.orchestrator.executors as executors
+    import cli.main as cli
+    assert Path(executors.__file__).resolve() == SOURCE/'runtime/orchestrator/executors.py'
+    assert executors._resolve_binary._test_stub_guard and Path(cli.__file__).resolve() == SOURCE/'cli/main.py'
     entries = {p: row['path'] for p, row in bind['stubs'].items()}
     assert set(entries) == guard.PROVIDERS
     save_registry(entries)
@@ -509,6 +514,11 @@ def workflow_copy(root: Path, name: str, snapshot: dict) -> None:
     from runtime.orchestrator.agent_def import AgentDef, render_agent_text
     from runtime.workflows.sequential_history import read_sequential_history
     from scripts.workflow_authoring_cases import prepare_frozen_authoring
+    from runtime.workflows.sequential_setup_history import read_setup_history
+    from runtime.workflows.sequential_view_history import view_history
+    from runtime.workflows.sequential_history import _ReadBudget
+    from runtime.workflows.sequential_source_pages import _page
+    from types import SimpleNamespace
     from tests.helpers.identity_rename import work
 
     original = ROOT / 'originals' / name
@@ -555,6 +565,22 @@ def workflow_copy(root: Path, name: str, snapshot: dict) -> None:
         with closing(sqlite3.connect(path.as_uri() + '?mode=ro&immutable=1', uri=True)) as db:
             db.execute('BEGIN')
             history = read_sequential_history(db, expected_org_slug='scratch')
+            assert history.layout.authoring and history.layout.pending and history.layout.schema_version == 2
+            for key in history.definition_ids:
+                selected = read_setup_history(db, expected_org_slug='scratch', deadline=time.monotonic()+5,
+                                              definition_ids=frozenset({key}))
+                assert key in selected.history.definition_ids
+            tasks = {SOURCE_TASK: set(history.run_ids)}
+            for run_id, carrier in db.execute('SELECT id,carrier_task_id FROM workflow_seq_runs'):
+                tasks[carrier] = {run_id}
+            for run_id, task in db.execute('SELECT run_id,task_id FROM workflow_seq_visits'):
+                tasks[task] = {run_id}
+            sid, = db.execute('SELECT current_session_id FROM tasks WHERE id=?',(SOURCE_TASK,)).fetchone()
+            page = _page(db,SimpleNamespace(slug='scratch'),SOURCE_TASK,MANAGER,sid,0,_ReadBudget())
+            assert not page.next_cursor and len(page.runs) == {'held':2,'queued':1,'complete':0,'cancelled':0}[name]
+            for kind, key, keys in [('task',k,v) for k,v in tasks.items()] + [('run',k,{k}) for k in history.run_ids]:
+                _, ids, more = view_history(db, org_slug='scratch',kind=kind, selected=key, after='',budget=_ReadBudget())
+                assert not more and set(ids) == keys
             assert len(history.definition_ids) == 3 and len(history.run_ids) == (2 if name == 'held' else 1)
     assert work.immutable(original / 'happyranch.db') == rows
 
@@ -671,6 +697,11 @@ async def fail_before_reservation(f, task: str, ordinal: int) -> None:
         result = room(data, own, capacity, **kw)
         if not rendered and data['workflow_seq_runs'][0]['id'] == run['id']:
             assert capacity == allowance.fresh_capacity()
+            assert (capacity.bytes,capacity.work,capacity.rows,capacity.sql) == (64<<20,65536,8192,2000000)
+            assert kw['native'] is not None
+            terms = (own, allowance.cancel_room(data), allowance.hold_room(data), allowance.pending_proof_room(data))
+            for unit in ('bytes','work','rows','sql'):
+                assert sum(getattr(term,unit) for term in terms) <= getattr(capacity,unit)
             rooms.append((own, capacity, kw['native']))
         return result
     def instruction(identity, agent, sid, **kw):
@@ -679,7 +710,7 @@ async def fail_before_reservation(f, task: str, ordinal: int) -> None:
         rendered.append((sid, text))
         return text
     def owned(inv):
-        if inv.workflow_dispatcher is not dispatcher or inv.task.id != actual[1]:
+        if getattr(inv, 'workflow_dispatcher', None) is not dispatcher or inv.task.id != actual[1]:
             return prepare(inv)
         owner, = dispatcher._queue_live[task].values()
         assert owner['invocation'] is inv and owner['binding'] is None
@@ -718,6 +749,11 @@ async def fail_before_reservation(f, task: str, ordinal: int) -> None:
     inv, = hits
     assert len(retired) == 1 and not dispatcher._queue_live.get(task)
     assert not inv.store.live_for_task(task) and not inv.move_reservation
+    assert inv.sequential_failure_closed and inv.sequential_failure_settled
+    assert task not in dispatcher._launch_failure_owners
+    assert not f.conn.execute('SELECT 1 FROM task_results WHERE task_id=?',(task,)).fetchone()
+    assert f.conn.execute('SELECT count(*) FROM workflow_seq_pending').fetchone()[0] == 1
+    assert f.conn.execute('SELECT count(*) FROM workflow_seq_inbox').fetchone()[0] == ordinal
     assert not f.org.sessions.count_active() and f.db.get_task(task).current_session_id is None
     assert f.db.get_task(task).status.value == 'pending'
     current = one_run(f)
@@ -878,7 +914,15 @@ async def retry_source(f, *, lost: bool = False, refusal: str = '') -> None:
         receipt = f.conn.execute('SELECT receipt_bytes FROM workflow_seq_consumption_receipts WHERE result_id=?',
                                  (result,)).fetchone()
         assert json.loads(receipt[0])['effects']['new_task_id'] == 'TASK-003'
-        assert one_run(f)['cas'] == 2 and f.db.get_task('TASK-003').parent_task_id == 'TASK-001'
+        admitted_run = one_run(f)
+        assert (admitted_run['cas'],admitted_run['event_count'],admitted_run['recovery_count']) == (2,3,1)
+        successor = f.db.get_task('TASK-003')
+        assert successor.parent_task_id == 'TASK-001' and successor.assigned_agent == 's3_author'
+        assert successor.status.value == 'pending' and successor.current_session_id is None
+        assert f.conn.execute('SELECT count(*) FROM workflow_seq_pending').fetchone()[0] == 0
+        assert f.conn.execute('SELECT count(*) FROM workflow_seq_consumed_notifications').fetchone()[0] == 1
+        assert f.conn.execute('SELECT count(*) FROM workflow_seq_inbox_deliveries').fetchone()[0] == 1
+        assert f.conn.execute("SELECT count(*) FROM workflow_seq_outbox WHERE kind='visit_queued' AND task_id='TASK-003'").fetchone()[0] == 1
         if lost:
             return
         report = completion_report_from_result_row(SOURCE_TASK, row, fallback_agent=MANAGER)
@@ -1176,6 +1220,15 @@ async def read_history(seals):
             for org in f.state.orgs.values():
                 org.workflow_authority.verify_admission_ready()
         assert attest_role(sealed, role) == expected
+        if role == 'eligible':
+            with attachment(path, ('scratch',)) as f:
+                await retry_source(f)
+            with attachment(path, ('scratch',)) as f:
+                await retry_source(f, refusal='exhausted')
+        elif role in ('spent','complete','cancelled'):
+            with attachment(path, ('scratch',)) as f:
+                await retry_source(f, refusal='exhausted' if role == 'spent' else 'run_finished')
+        assert attest_role(sealed, role) == expected
 
 
 
@@ -1244,20 +1297,43 @@ def no_effects():
             data = rows(db)
             selected = {k:v for k,v in data.items() if k.startswith(('thread','attachment','identity_name'))
                         or k in ('tasks','task_results','sqlite_sequence','audit_log')}
+            if slug == 'alpha':
+                audits = selected.pop('audit_log')
+                sequence = selected['sqlite_sequence']
+                selected['sqlite_sequence'] = tuple(r for r in sequence if r[1] != 'audit_log')
+                audit_seq, = [r[2] for r in sequence if r[1] == 'audit_log']
             result.append(history_digest(selected))
         org = RUNTIME / 'orgs' / slug
         for name in ('org','threads','attachments'):
             folder = org/name
             if folder.exists():
                 result.append(fingerprint(inventory(folder, boundary=LIVE)))
-    return result, digest(witness_file().read_bytes())
+    return (result, digest(witness_file().read_bytes())), audits, audit_seq
 
 
 def deny_without_effects(call, code, cause, field):
-    before = no_effects()
+    before, prior, seq = no_effects()
     response = call()
     assert response.status_code == code and response.json()['detail'][field] == cause
-    assert no_effects() == before
+    after, audits, next_seq = no_effects()
+    assert before == after and audits[:len(prior)] == prior
+    if cause in ('stale_identity_revision','identity_name_unavailable'):
+        # The no-effect validation still owns a real durable writer interval.
+        from runtime.infrastructure.producer_admission import NativeWriterLifecycle
+        assert next_seq == seq + 2
+        pair = []
+        for offset, row in enumerate(audits[len(prior):], 1):
+            rowid, identity, scope, actor, action, payload, _ = row
+            assert rowid == identity == seq + offset
+            value = NativeWriterLifecycle.model_validate_json(payload, strict=True)
+            assert (scope,actor,action) == ('config:team-move-writer:'+value.writer_id,
+                                           'native_writer','team_move_native_writer')
+            assert value.org_slug == 'alpha' and value.publisher == 'identity_name_changed'
+            pair.append(value)
+        opened, closed = pair
+        assert opened.state == 'active' and closed == opened.model_copy(update={'state':'settled'})
+    else:
+        assert next_seq == seq and audits == prior
 
 
 def test_v1_source(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

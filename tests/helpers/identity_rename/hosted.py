@@ -141,6 +141,16 @@ export PATH=/scratch:/usr/local/bin:/usr/bin:/bin PYTHONDONTWRITEBYTECODE=1 PYTH
 cd /source
 test "$(git rev-parse HEAD)" = "$4"
 test -z "$(git status --porcelain)"
+test /source -ef /scratch/source
+test /tmp -ef /scratch/tmp
+test ! /source -ef /tmp
+test ! -e /scratch/candidate-sentinel
+test "$(stat -c %u /source)" = 1000
+test "$(stat -c %u /tmp)" = 1000
+test "$(cat /sys/fs/cgroup/memory.events | awk '$1=="oom_kill"{print $2}')" = 0
+test -r /sys/fs/cgroup/memory.peak
+test -r /sys/fs/cgroup/memory.stat
+test -r /sys/fs/cgroup/cpu.stat
 """
 SETUP = """
 cat > /scratch/uv
@@ -318,7 +328,7 @@ class Operation:
     def acquire(self) -> None:
         assert clean(self.sha) == self.tree
         version = self.docker('version', '--format', '{{.Server.Version}}')
-        self.record['engine'] = version if re.fullmatch('[ -~]{1,64}', version) else 'invalid'
+        self.record['engine'] = version if re.fullmatch('[0-9a-zA-Z.+_-]{1,64}', version) else 'invalid'
         self.persist()
         if version != ENGINE:
             raise ValueError('engine')
@@ -334,16 +344,19 @@ class Operation:
         with path.open('xb') as stream:
             stream.write(driver)
         check_driver(version, read(path), self.record)
+        self.event('pull', 'image')
         self.docker('pull', IMAGE, timeout=120, cap=8*MIB)
         image, = json.loads(self.docker('image', 'inspect', IMAGE))
         assert image['Architecture'] == 'amd64' and image['Os'] == 'linux' and image['Size'] <= 2048*MIB
         assert not image['Config'].get('Volumes')
         self.record.update(image_id=image['Id'], image_bytes=image['Size'])
+        self.event('pulled', 'image')
         for key, name in self.volumes.items():
             self.absent('volume', name)
             limits = 'size=4g,nr_inodes=200000' if key == 'scratch' else 'size=192m,nr_inodes=10000'
             options = limits + ',mode=1777'
             self.record['uncertain'].append(name)
+            self.record.setdefault('options', {})[key] = options
             self.event('volume-create', name)
             assert self.docker('volume', 'create', '--driver', 'local', '--label', 'owner=' + self.owner,
                                '--opt', 'type=tmpfs', '--opt', 'device=tmpfs', '--opt', 'o=' + options, name) == name
@@ -450,6 +463,10 @@ class Operation:
             self.error(error)
         self.limit = stage_limit
         state = self.stopped(key)
+        if state['ExitCode'] and not self.record['status']:
+            self.fail(state['ExitCode'], 'workload')
+        stage.update(finished=time.time(), code=state['ExitCode'], peak_error=state['OOMKilled'])
+        self.event('exited', key)
         if key == 'prepare' and state['ExitCode'] == 0:
             tools = output.splitlines()[-5:]
             assert [row.split()[1] for row in tools] == [
@@ -458,10 +475,7 @@ class Operation:
             assert all(re.fullmatch('[0-9a-f]{64}', h) for h in stage['tools'].values())
             for path in ('uv.lock', 'web/package-lock.json'):
                 assert digest(Path(path).read_bytes()) == stage['tools'][path]
-        stage.update(finished=time.time(), code=state['ExitCode'], peak_error=state['OOMKilled'])
         assert stage['finished'] - stage['started'] <= seconds
-        if state['ExitCode'] and not self.record['status']:
-            self.fail(state['ExitCode'], 'nonzero workload')
         self.persist()
         return state['ExitCode']
 
@@ -521,6 +535,7 @@ class Operation:
                 state = self.inspect(key)
                 stage = self.record['stages'][key]
                 if state['Running']:
+                    assert stage['name'] not in self.record['uncertain']
                     self.event('stop', key)
                     assert self.docker('stop', '--time=10', self.ids[key], timeout=15) == self.ids[key]
                 if state['Status'] == 'created':
@@ -538,7 +553,12 @@ class Operation:
     def finish(self, code: int) -> None:
         self.phase = 'closure'
         self.limit = self.deadline
-        if not self.close_payloads():
+        certain = self.close_payloads()
+        if not certain:
+            if 'holder' in self.ids:
+                self.holder()
+            if not self.record['status']:
+                self.fail(125, 'uncertain closure')
             return
         assert not self.record['uncertain']
         if not self.ids and not self.record['storage']:
@@ -650,6 +670,10 @@ def downloaded(out: Path, sha: str, run: int) -> int:
     assert admission['run'] == run and admission['attempt'] == 1 and admission['selection'] == 'identity-rename'
     assert admission['started'] + 1620 == admission['deadline'] == result['deadline'] >= result['observed']
     assert result['image'] == IMAGE
+    allowed = set('image sha deadline volumes containers stages removed errors status owner storage events uncertain '
+                  'phase observed unverified_absence engine driver driver_bytes ram image_id image_bytes options '
+                  'initial pack initialized uv prepared prework_seconds after inventory raw'.split())
+    assert set(result) <= allowed
     status = result['status']
     assert type(status) is int and 0 <= status <= 255
     assert all(type(e) is list and len(e) == 3 and type(e[1]) is int and 0 < e[1] <= 255
@@ -699,7 +723,9 @@ def downloaded(out: Path, sha: str, run: int) -> int:
         if stage.get('unstarted'):
             assert status
             continue
-        assert stage['code'] in (0, status)
+        assert type(stage['code']) is int and stage['code'] in (0, status)
+        assert stage['peak_error'] is False
+        assert stage['name'] == tag + '-' + key
         assert encoded(stage['closed']) == encoded(dict(pid=0, running=False, exit=stage['code'], oom=False))
         assert 0 < stage['finished'] - stage['started'] <= seconds
     return status
@@ -759,8 +785,11 @@ def main() -> int:
         op.finish(op.record['stages'].get('work', {}).get('code', op.record['status']))
     except Exception as error:
         op.error(error)
-    files = list(out.rglob('*'))
-    assert len(files) <= 14000 and sum(len(read(p)) for p in files if p.is_file()) <= 256*MIB
+    try:
+        files = list(out.rglob('*'))
+        assert len(files) <= 14000 and sum(len(read(p,65536)) for p in files if p.is_file()) <= 256*MIB
+    except Exception as error:
+        op.error(error)
     if time.time() > op.deadline:
         op.fail(124, 'deadline')
     return op.record['status']

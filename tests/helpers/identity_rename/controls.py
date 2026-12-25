@@ -34,7 +34,7 @@ class Resources(hosted.Operation):
                               run=1, deadline=int(time.time())+120))
         for key in ('init', 'prepare', 'work', 'holder'):
             self.ids[key] = digest(key.encode())
-            self.record['stages'][key] = dict(code=status if key == 'work' else 0)
+            self.record['stages'][key] = dict(code=status if key == 'work' else 0, name=self.tag+'-'+key, peak_error=False)
         for name in [*self.ids.values(), *self.volumes.values()]:
             (root / name).touch(exist_ok=False)
         self.record['stages']['holder']['live'] = [1, 'start']
@@ -51,7 +51,6 @@ class Resources(hosted.Operation):
             closed=True, stages=[stage], missing=[NODES[1]]))
         if status:
             self.files['failure.json'] = encoded(work.failure_record([stage], status, 'xml', attempt))
-        if status:
             self.fail(status, 'control child')
 
     def inspect(self, key: str) -> dict:
@@ -435,6 +434,29 @@ def archive_controls(op: Resources) -> None:
     print('archive hash, recomputed altered driver, receipt-only refusal, restored failed prefix')
 
 
+def ambiguous_create(root: Path) -> None:
+    case = root / 'ambiguous'
+    case.mkdir()
+    os.environ['RUNNER_TEMP'] = str(case)
+    hosted.destination().mkdir()
+    class Lost(hosted.Operation):
+        def docker(self, *args, **options):
+            if args[:2] == ('container','ls'):
+                if '--no-trunc' not in args:
+                    return ''
+                return '1'*64+'\n'+'2'*64
+            assert args[0] == 'create'
+            (case / 'retained').touch(exist_ok=False)
+            raise TimeoutError
+    op = Lost(dict(sha=git('rev-parse','HEAD'), tree=git('rev-parse','HEAD^{tree}'),
+                   run=1,deadline=int(time.time())+200))
+    reject(op.launch, 'holder', 'exit 0', 5)
+    op.finish(124)
+    assert op.record['status'] == 124 and not op.ids and not op.record['removed']
+    assert op.record['uncertain'] == [op.tag+'-holder'] and (case/'retained').exists()
+    print('lost create, ambiguous listing, no ID adoption or removal')
+
+
 def controls() -> None:
     if not __debug__:
         raise SystemExit(125)
@@ -447,6 +469,7 @@ def controls() -> None:
         source_controls(Path(scratch))
         interpreter_controls(Path(scratch))
         try:
+            ambiguous_create(Path(scratch))
             for case, fault, code in [('uncertain', 'stop', 0), ('altered', 'digest', 0),
                                       ('raw mismatch', 'raw', 19), ('combined', 'digest', 19), ('absence', 'listing', 19), ('partial', '', 19)]:
                 root = Path(scratch) / case
