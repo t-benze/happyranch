@@ -60,8 +60,14 @@ import { OwnerGateProvider } from '@/shared/owners';
 import { ThreadsPage } from '@/features/threads/ThreadsPage';
 import { useAttachmentOrgOwner } from '@/features/threads/AttachmentViewer';
 import { TodosPage } from '@/features/todos/TodosPage';
+import { useClearVisitedTaskResult } from '@/features/todos/hooks';
 import { PROTOTYPES_DISABLED, prototypeRoutes } from '@/prototypes';
 import { features } from '@/config/features';
+
+function TaskDetailRoute(): JSX.Element {
+  useClearVisitedTaskResult();
+  return <TaskDetailPage />;
+}
 
 function RootRedirect(): JSX.Element {
   const orgsQuery = useOrgsList();
@@ -247,7 +253,7 @@ export function AppRoutes(): JSX.Element {
             <Route path="workflows/definitions/:definitionId" element={<SequentialWorkflowsPage view="definition" />} />
             <Route path="workflows/runs/:runId" element={<SequentialWorkflowsPage view="run" />} />
             <Route path="tasks" element={<TasksPage />} />
-            <Route path="tasks/:task_id" element={<TaskDetailPage />} />
+            <Route path="tasks/:task_id" element={<TaskDetailRoute />} />
             <Route path="todos" element={<TodosPage />} />
             <Route path="todos/:scheduleId" element={<TodosPage />} />
             <Route path="kb" element={<KbPage />} />

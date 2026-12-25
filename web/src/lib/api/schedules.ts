@@ -15,8 +15,10 @@ export async function listSchedules(
     status?: string
     limit?: number
   } = {},
+  pinnedRead?: string,
 ): Promise<ScheduleListResponse> {
   return request<ScheduleListResponse>(`/orgs/${org}/schedules`, {
+    pinnedRead,
     params: { agent: params.agent, status: params.status, limit: params.limit },
   })
 }
@@ -24,8 +26,9 @@ export async function listSchedules(
 export async function getSchedule(
   org: string,
   scheduleId: string,
+  pinnedRead?: string,
 ): Promise<ScheduleRecord> {
-  return request<ScheduleRecord>(`/orgs/${org}/schedules/${scheduleId}`)
+  return request<ScheduleRecord>(`/orgs/${org}/schedules/${scheduleId}`, { pinnedRead })
 }
 
 export async function pauseSchedule(
