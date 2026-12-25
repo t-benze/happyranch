@@ -310,6 +310,9 @@ class Operation:
         self.persist()
 
     def persist(self) -> None:
+        if self.record['status']:
+            self.record['unverified_absence'] = [c for c in [*self.ids.values(), *self.volumes.values()]
+                                                 if c not in self.record['removed']]
         self.record['phase'] = self.phase
         self.record['observed'] = time.time()
         data = encoded(self.record)
@@ -319,7 +322,7 @@ class Operation:
             stream.write(data)
         os.replace(stream.name, out)
 
-    def event(self, action: str, key: str) -> None:
+    def event(self, action: str, key: object) -> None:
         self.record['events'].append([time.monotonic_ns(), action, key])
         self.persist()
 
@@ -334,8 +337,6 @@ class Operation:
 
     def fail(self, code: int, reason: str) -> None:
         self.record['status'] = self.record['status'] or code
-        self.record['unverified_absence'] = [c for c in [*self.ids.values(), *self.volumes.values()]
-                                              if c not in self.record['removed']]
         self.record['errors'].append([self.phase, code, reason])
         self.persist()
 
@@ -397,7 +398,7 @@ class Operation:
                                '--opt', 'type=tmpfs', '--opt', 'device=tmpfs', '--opt', 'o=' + options, name) == name
             self.record['storage'][key] = self.volume(key)
             self.record['uncertain'].remove(name)
-            self.event('volume-owned', name)
+            self.event('volume-owned', [name,self.owner,digest(encoded(self.record['storage'][key]))])
 
     def inspect(self, key: str) -> dict:
         cid = self.ids[key]
@@ -480,7 +481,7 @@ class Operation:
         state = self.inspect(key)
         assert state['Status'] == 'created' and not state['Running'] and state['Pid'] == 0
         self.record['uncertain'].remove(name)
-        self.event('owned', key)
+        self.event('owned', [key,cid,self.owner,digest(encoded(stage))])
         if self.record['status']:
             raise RuntimeError('creation receipt lost')
         self.event('start', key)
@@ -489,7 +490,8 @@ class Operation:
             live = self.inspect(key)
             assert live['Running'] and live['Pid'] > 0
             stage['live'] = [live['Pid'], live['StartedAt']]
-            self.event('mounted', key)
+            stage['pressure'] = {}
+            self.event('mounted', stage['live'])
             self.limit = stage_limit
             return 0
         output = ''
@@ -503,7 +505,7 @@ class Operation:
         if state['ExitCode'] and not self.record['status']:
             self.fail(state['ExitCode'], 'workload')
         stage.update(finished=time.time(), code=state['ExitCode'], peak_error=state['OOMKilled'])
-        self.event('exited', key)
+        self.event('exited', [key,cid,state['ExitCode']])
         if not state['ExitCode']:
             lines = output.splitlines()
             stage['pressure'] = json.loads(lines.pop())
@@ -538,10 +540,8 @@ class Operation:
         assert shutil.disk_usage('.').free >= 512*MIB
         stats = json.loads(self.docker('exec', self.ids['holder'], 'node', '-e', SPACE, timeout=10))
         self.record[key] = stats
-        self.persist()
-        if key != 'after':
-            assert stats[0][0] >= (512 if key == 'prepared' else 2048)*MIB and stats[0][1] >= (12000 if key == 'prepared' else 65000)
-            assert stats[1][0] >= 8*MIB and stats[1][1] >= 100
+        self.event('sample',[key,self.record['stages']['holder']['live'],digest(encoded([values,stats]))])
+        check_space(key,stats)
 
     def execute(self) -> None:
         self.limit = min(time.time()+120, self.deadline-120)
@@ -614,7 +614,14 @@ class Operation:
         assert clean(self.sha) == self.tree
         self.phase = 'export'
         self.space('after')
-        self.export(code)
+        try:
+            self.export(code)
+        except Exception as error:
+            self.error(error)
+            self.space('failed_export')
+            return
+        self.space('post_export')
+        sequence(self.record,self.admission['run'],True,(destination()/'verified').exists(),before_removal=True)
         self.dispose()
 
     def binary(self, path: str, cap: int) -> bytes:
@@ -636,7 +643,7 @@ class Operation:
             assert inventory() == items
             self.record['inventory'] = items
             self.holder()
-            self.persist()
+            self.event('exported','prefix')
             return
         source = receipt(self.binary('/scratch/naming-tests/manifest.json', 65536))
         assert encoded(source) == encoded(items)
@@ -719,6 +726,249 @@ class Operation:
         self.persist()
 
 
+def sequence(result: dict, run: int, driver: bool, verified: bool, *, before_removal=False) -> None:
+    """Consume one chronological transcript, including incomplete acquisition and disposal."""
+    tag = f'rename-{run}-1'
+    assert re.fullmatch(tag+'-[0-9a-f]{32}',result['owner'])
+    volumes = {k:tag+'-'+k for k in ('scratch','evidence')}
+    assert result['volumes'] == volumes
+    stages, ids = result['stages'], result['containers']
+    assert len(set(ids.values())) == len(ids) and all(re.fullmatch('[0-9a-f]{64}',v) for v in ids.values())
+    events = list(result['events'])
+    ticks = [t for t,action,key in events]
+    assert all(type(t) is int and t > 0 for t in ticks) and ticks == sorted(set(ticks))
+    status, phase = result['status'], result['phase']
+    order = ('holder','init','prepare','work')
+    phases = ('acquisition',*order,'closure','export','dispose','disposed')
+    errors = result['errors']
+    assert type(status) is int and 0 <= status <= 255 and (errors[0][1] if errors else 0) == status
+    assert all(type(code) is int and 0 < code <= 255 and type(reason) is str and reason
+               for where,code,reason in errors)
+    positions = [phases.index(e[0]) for e in errors] + [phases.index(phase)]
+    assert positions == sorted(positions)
+    assert status or phase == ('export' if before_removal else 'disposed')
+    reached = {'acquisition'}
+    expected = set('image sha deadline volumes containers stages removed errors status owner storage events uncertain phase observed'.split())
+    if status or phase == 'disposed':
+        expected.add('unverified_absence')
+    uncertain, removed, owned, closed = [], [], [], []
+    def take(action, key, required=True):
+        if events and encoded(events[0][1:]) == encoded([action,key]):
+            events.pop(0)
+            return True
+        assert not required, (action,key)
+        return False
+
+    def sample(name):
+        expected.add(name)
+        h = stages['holder']
+        pressure(h['pressure'][name],holder=True)
+        samples.add(name)
+        take('sample',[name,h['live'],digest(encoded([h['pressure'][name],result[name]]))])
+        check_space(name,result[name])
+
+    samples = set()
+    storage, options = {}, {}
+    if 'engine' in result:
+        expected.add('engine')
+        assert re.fullmatch('[0-9a-zA-Z.+_-]{1,64}',result['engine'])
+    if 'driver' in result:
+        expected.update(('driver','driver_bytes','ram'))
+        assert result['engine'] == ENGINE and type(result['ram']) is int and result['ram'] >= 8192*MIB
+        assert type(result['driver_bytes']) is int and 0 <= result['driver_bytes'] <= 65536
+        assert re.fullmatch('[0-9a-f]{64}',result['driver'])
+    pulled = driver and take('pull','image',False) and take('pulled','image',False)
+    if pulled:
+        expected.update(('image_id','image_bytes'))
+        assert type(result['image_bytes']) is int and 0 < result['image_bytes'] <= 2048*MIB
+        assert re.fullmatch('sha256:[a-f0-9]{64}',result['image_id'])
+        for key,name in volumes.items():
+            if not take('absent',name,False) or not take('volume-create',name,False):
+                break
+            expected.add('options')
+            opts = 'size=4g,nr_inodes=200000' if key == 'scratch' else 'size=192m,nr_inodes=10000'
+            options[key] = opts+',mode=1777'
+            if key not in result['storage']:
+                uncertain.append(name)
+                break
+            volume = result['storage'][key]
+            assert isinstance(volume['created'],str) and volume['created']
+            storage[key] = dict(created=volume['created'],name=name,
+                                options=dict(type='tmpfs',device='tmpfs',o=options[key]))
+            take('volume-owned',[name,result['owner'],digest(encoded(volume))])
+    assert result['storage'] == storage and result.get('options',{}) == options
+    assert set(stages) == set(order[:len(stages)]) and set(ids) == set(order[:len(ids)]) <= set(stages)
+    previous = result['deadline']-1620
+    ready = len(storage) == 2
+    last = None
+    for key in order:
+        if not ready:
+            break
+        reached.add(key)
+        holder = key == 'holder'
+        name = tag+'-'+key
+        if not take('absent',name,False) or not take('create',key,False):
+            break
+        last = key
+        stage = stages[key]
+        fields = set('name started script command'.split())
+        assert stage['name'] == name and type(stage['started']) in (float,int)
+        assert previous <= stage['started'] <= result['observed']
+        assert all(re.fullmatch('[0-9a-f]{64}',stage[k]) for k in ('script','command'))
+        if 'config' in stage:
+            fields.update('config cpu memory pids network log'.split())
+            assert re.fullmatch('[0-9a-f]{64}',stage['config'])
+            assert encoded([stage[k] for k in ('cpu','memory','pids','network','log')]) == encoded([
+                (5 if holder else 195)*10**7,(64 if holder else 3840)*MIB,16 if holder else 496,
+                'bridge' if key == 'prepare' else 'none',
+                dict(Type='local',Config={'max-size':'64k' if holder else '2m','max-file':'1','compress':'false'})])
+        if key not in ids or not take('owned',[key,ids[key],result['owner'],digest(encoded(
+                {k:stage[k] for k in fields}))],False):
+            uncertain.append(name)
+            assert set(stage) == fields
+            break
+        assert 'config' in fields
+        owned.append(key)
+        started = take('start',key,False)
+        ready = False
+        if holder:
+            if started and 'live' in stage:
+                fields.update(('live','pressure'))
+                pid,stamp = stage['live']
+                assert type(pid) is int and pid > 0 and type(stamp) is str and stamp
+                take('mounted',stage['live'])
+                previous = stage['started']
+                if 'initial' in result:
+                    sample('initial')
+                    if 'pack' in result:
+                        expected.add('pack')
+                        size,checksum = result['pack']
+                        assert type(size) is int and 0 < size <= 512*MIB and re.fullmatch('[0-9a-f]{64}',checksum)
+                        ready = True
+            if 'closed' in stage:
+                fields.add('closed')
+        elif stage.get('unstarted') is True:
+            fields.add('unstarted')
+            assert status and not verified
+        elif started and 'code' in stage:
+            fields.update(('finished','code','closed','peak_error'))
+            code = stage['code']
+            assert type(code) is int and code in (0,status) and stage['peak_error'] is False
+            assert encoded(stage['closed']) == encoded(dict(pid=0,running=False,exit=code,oom=False))
+            previous = stage['finished']
+            assert type(previous) in (float,int) and previous <= result['observed']
+            assert 0 < previous-stage['started'] <= {'init':60,'prepare':600,'work':780}[key]
+            take('exited',[key,ids[key],code])
+            if 'output' in stage:
+                fields.add('output')
+                assert re.fullmatch('[0-9a-f]{64}',stage['output'])
+            if not code:
+                fields.update(('pressure','output'))
+                pressure(stage['pressure'])
+                if key == 'prepare':
+                    fields.add('tools')
+                    tools = stage['tools']
+                    assert set(tools) == set('uv.lock web/package-lock.json web/dist/index.html .venv/bin/python /usr/local/bin/node'.split())
+                    assert all(re.fullmatch('[0-9a-f]{64}',v) for v in tools.values())
+                    for path in ('uv.lock','web/package-lock.json'):
+                        assert tools[path] == digest(Path(path).read_bytes())
+                if key == 'init' and 'initialized' in result:
+                    sample('initialized')
+                    if 'uv' in result:
+                        expected.add('uv')
+                        assert re.fullmatch('[0-9a-f]{64}',result['uv'])
+                        ready = True
+                if key == 'prepare' and 'prepared' in result:
+                    sample('prepared')
+                    expected.add('prework_seconds')
+                    seconds = result['prework_seconds']
+                    assert type(seconds) in (float,int) and 0 <= seconds <= 1500
+                    ready = seconds >= 780
+        assert set(stage) == fields
+    assert not stages or last == order[len(stages)-1]
+    if last is not None and last not in owned:
+        assert phase in ('closure',last) and status
+    if not driver:
+        assert not events and not stages and phase in ('closure','acquisition')
+    assert status or (stages['work']['code'] == 0 and set(ids) == set(order))
+    assert result['uncertain'] == uncertain
+    if 'work' in stages and 'code' not in stages['work']:
+        assert status
+    if errors and errors[0][0] in order:
+        assert errors[0][0] in reached and (last is None or order.index(last) <= order.index(errors[0][0]))
+    if errors and errors[0][0] == 'acquisition':
+        assert not stages
+    reached.add('closure')
+    for key in owned[1:]:
+        take('stop',key,False)
+        if take('closed',key,False):
+            assert 'code' in stages[key] or stages[key].get('unstarted') is True
+            closed.append(key)
+    exported = 'inventory' in result
+    if 'after' in result or exported:
+        assert owned and closed == owned[1:] and not uncertain and set(owned) == set(ids)
+        reached.add('export')
+        sample('after')
+    if exported:
+        expected.add('inventory')
+        assert verified == ('work' in ids and not stages['work'].get('unstarted'))
+        if verified:
+            expected.update(('raw','waits'))
+            take('exported','work')
+        else:
+            empty = 'init' not in ids or stages['init'].get('unstarted')
+            assert status and result['inventory'] == ({} if empty else {'evidence-sentinel':[40,digest(result['sha'].encode())]})
+            take('exported','prefix')
+    assert not verified or exported
+    if 'failed_export' in result:
+        assert status and phase == 'export' and not exported and 'after' in samples
+        sample('failed_export')
+    if 'post_export' in result:
+        assert exported
+        sample('post_export')
+        reached.add('dispose')
+    if 'holder' in stages:
+        assert set(stages['holder'].get('pressure',{})) == samples
+    if before_removal or phase in ('dispose','disposed'):
+        assert 'post_export' in samples and (status or verified)
+    if not status:
+        assert owned == list(order) and verified
+    holder_stop = False
+    if phase in ('dispose','disposed'):
+        for key in [*closed,'holder',*volumes]:
+            identifier = ids.get(key,volumes.get(key))
+            if not take('remove',key,False):
+                break
+            if key == 'holder' and 'closed' in stages[key]:
+                holder_stop = True
+                end = stages[key]['closed']
+                assert type(end['exit']) is int and end['exit'] in (0,143)
+                assert encoded(end) == encoded(dict(pid=0,running=False,exit=end['exit'],oom=False))
+            if key in ids and not take('absent-id',identifier,False):
+                break
+            if not take('absent',tag+'-'+key,False):
+                break
+            removed.append(identifier)
+        if phase == 'disposed':
+            assert len(removed) == len(ids)+2 and holder_stop
+            reached.add('disposed')
+    assert holder_stop == ('closed' in stages.get('holder',{}))
+    assert not events and result['removed'] == removed and set(result) == expected
+    assert phase in reached and all(e[0] in reached for e in errors)
+    residual = sorted(set([*ids.values(),*volumes.values()])-set(removed))
+    if 'unverified_absence' in result:
+        assert sorted(result['unverified_absence']) == residual
+
+
+def check_space(key, stats):
+    scratch,evidence = stats
+    assert all(len(row)==2 and all(type(v) is int and v > 0 for v in row) for row in stats)
+    assert evidence[0] >= 8*MIB and evidence[1] >= 100
+    minimum = {'initial':(2048,65000),'initialized':(2048,65000),'prepared':(512,12000),
+               'failed_export':(86,1000),'after':(86,1000),'post_export':(86,1000)}[key]
+    assert scratch[0] >= minimum[0]*MIB and scratch[1] >= minimum[1]
+
+
 def downloaded(out: Path, sha: str, run: int) -> int:
     tree = clean(sha)
     assert out.resolve(strict=True) == out and re.fullmatch('[0-9a-f]{40}', sha)
@@ -737,30 +987,14 @@ def downloaded(out: Path, sha: str, run: int) -> int:
     assert admission['run'] == run and admission['attempt'] == 1 and admission['selection'] == 'identity-rename'
     assert admission['started'] + 1620 == admission['deadline'] == result['deadline'] >= result['observed']
     assert result['image'] == IMAGE
-    allowed = set('image sha deadline volumes containers stages removed errors status owner storage events uncertain '
-                  'phase observed unverified_absence engine driver driver_bytes ram image_id image_bytes options '
-                  'initial pack initialized uv prepared prework_seconds after inventory raw waits'.split())
-    assert set(result) <= allowed
+    assert type(result['deadline']) is int and type(result['observed']) in (float,int)
+    assert admission['started'] <= result['observed']
     status = result['status']
-    assert type(status) is int and 0 <= status <= 255
-    assert all(type(e) is list and len(e) == 3 and type(e[1]) is int and 0 < e[1] <= 255
-               for e in result['errors'])
-    assert (result['errors'][0][1] if result['errors'] else 0) == status
-    events = result['events']
-    ticks = [t for t, action, subject in events]
-    assert all(type(t) is int and t > 0 for t in ticks) and ticks == sorted(set(ticks))
-    if 'local.go' not in names:
-        assert status and not result['stages'] and not result['storage'] and 'verified' not in names
-        assert not events and not result['containers'] and not result['removed'] and not result['uncertain']
-        assert result['phase'] in ('closure','acquisition') and result['errors'][0][0] == 'acquisition'
-        assert not {'inventory','image_id','raw','waits'} & result.keys()
-        return status
-    check_driver(result['engine'], read(out / 'local.go', 65536), result)
-    tag = f'rename-{run}-1'
-    assert re.fullmatch(tag + '-[0-9a-f]{32}', result['owner'])
-    assert result['volumes'] == {k: tag+'-'+k for k in ('scratch','evidence')}
-    containers = result['containers']
-    assert all(re.fullmatch('[a-f0-9]{64}', v) for v in containers.values())
+    if 'local.go' in names:
+        check_driver(result['engine'],read(out/'local.go',65536),result)
+    else:
+        assert status and result['errors'][0][0] == 'acquisition'
+    sequence(result,run,'local.go' in names,'verified' in names)
     if 'verified' in names:
         directory = out / 'verified'
         assert directory.resolve(strict=True) == directory and directory.stat().st_uid == os.getuid()
@@ -775,78 +1009,10 @@ def downloaded(out: Path, sha: str, run: int) -> int:
             if failure['phase'] == 'wait':
                 waits.append(failure['attempt'])
         assert encoded(result['waits']) == encoded(waits)
-        assert result['raw'] == [[s['xml_bytes'], s['xml_sha256']] for s in stages]
+        assert encoded(result['raw']) == encoded([[s['xml_bytes'], s['xml_sha256']] for s in stages])
         assert all(s['python'] == result['stages']['prepare']['tools']['.venv/bin/python'] for s in stages)
         assert not code or code == status
-    if result['phase'] != 'disposed':
-        assert status
-        return status
-    order = ('holder','init','prepare','work')
-    assert set(containers) == set(order[:len(containers)]) and 'holder' in containers
-    if 'verified' not in names:
-        assert status and ('work' not in containers or result['stages']['work'].get('unstarted') is True)
-        empty = 'init' not in containers or result['stages']['init'].get('unstarted') is True
-        assert result['inventory'] == ({} if empty else {'evidence-sentinel':[40,digest(sha.encode())]})
-        assert 'raw' not in result and 'waits' not in result
-    assert not result['uncertain'] and not result['unverified_absence']
-    assert set(containers) == set(result['stages']) <= {'holder', 'init', 'prepare', 'work'}
-    if not status or 'work' in containers:
-        assert result['prework_seconds'] >= 780 and len(containers) == 4
-    if not status:
-        assert result['ram'] >= 8192*MIB and 0 < result['image_bytes'] <= 2048*MIB
-        assert re.fullmatch('sha256:[a-f0-9]{64}', result['image_id'])
-        assert [k for _,action,k in events if action == 'owned'] == list(order)
-        assert [k for _,action,k in events if action == 'closed'] == list(order[1:])
-        assert [k for _,action,k in events if action == 'exported'] == ['work']
-        for name in ('initial','initialized','prepared','after'):
-            pressure(result['stages']['holder']['pressure'][name], holder=True)
-            scratch, evidence = result[name]
-            if name != 'after':
-                assert scratch[0] >= (512 if name == 'prepared' else 2048)*MIB
-                assert scratch[1] >= (12000 if name == 'prepared' else 65000)
-                assert evidence[0] >= 8*MIB and evidence[1] >= 100
-        for key in order:
-            stage = result['stages'][key]
-            if key != 'holder':
-                pressure(stage['pressure'])
-            assert stage['cpu'] == (5 if key == 'holder' else 195)*10**7
-            assert stage['memory'] == (64 if key == 'holder' else 3840)*MIB
-            assert stage['pids'] == (16 if key == 'holder' else 496)
-            assert stage['network'] == ('bridge' if key == 'prepare' else 'none')
-            assert all(re.fullmatch('[a-f0-9]{64}',stage[k]) for k in ('config','script','command'))
-    expected = [containers[key] for key in ('init','prepare','work','holder') if key in containers]
-    expected.extend(result['volumes'][key] for key in ('scratch','evidence'))
-    assert len(set(expected)) == len(expected) and expected == result['removed']
-    assert [name for _, action, name in events if action == 'absent-id'] == expected[:-2]
-    assert [k for _, action, k in events if action == 'remove'] == [
-        k for k in ('init','prepare','work','holder','scratch','evidence') if k in containers or k in result['volumes']]
-    holder = result['stages']['holder']
-    assert holder['name'] == tag+'-holder' and holder['live'][0] > 0 and holder['live'][1]
-    assert holder['closed']['exit'] in (0,143)
-    assert encoded(holder['closed']) == encoded(dict(pid=0, running=False, exit=holder['closed']['exit'], oom=False))
-    assert set(result['storage']) == {'scratch','evidence'}
-    for key, volume in result['storage'].items():
-        limits = 'size=4g,nr_inodes=200000' if key == 'scratch' else 'size=192m,nr_inodes=10000'
-        assert volume['name'] == result['volumes'][key] and volume['created']
-        assert volume['options'] == dict(device='tmpfs',type='tmpfs',o=limits+',mode=1777')
-    absent = [name for _, action, name in events if action == 'absent']
-    assert absent[-len(expected):] == [tag+'-'+k for k in
-        ('init','prepare','work','holder','scratch','evidence') if k in containers or k in result['volumes']]
-    for key, seconds in [('init', 60), ('prepare', 600), ('work', 780)]:
-        if key not in containers:
-            continue
-        stage = result['stages'][key]
-        if stage.get('unstarted'):
-            assert status and stage['unstarted'] is True and 'code' not in stage
-            assert key == order[len(containers)-1] and 'verified' not in names
-            continue
-        assert type(stage['code']) is int and stage['code'] in (0, status)
-        assert stage['peak_error'] is False
-        assert stage['name'] == tag + '-' + key
-        assert encoded(stage['closed']) == encoded(dict(pid=0, running=False, exit=stage['code'], oom=False))
-        assert 0 < stage['finished'] - stage['started'] <= seconds
     return status
-
 
 
 def archive(path: Path, metadata: dict, sha: str, run: int) -> int:

@@ -7628,6 +7628,13 @@ sorted and reordered JSON amid other output and rejects missing, duplicate,
 malformed or mismatched observations. It also exercises synthetic stop, digest,
 combined error, listing and authenticated partial disposal cuts with file
 stand-ins. It starts no daemon and cannot prove hosted cleanup.
+Distinguish the synthetic driver comparator, simulated transport, independent
+download checks and actual acquisition. Check the entire chronological record,
+including the initial absence and ownership, holder PID and start, payload
+waits and closure, verified export, removals and absence by ID and name.
+An authenticated failure preserves the first exit, later errors, original
+expiry and residual uncertainty. A malformed prefix proves neither cause
+nor disposal. Preserve the resources if the proof is incomplete.
 
 ```bash
 python3 -B tests/helpers/identity_rename/controls.py
@@ -7672,17 +7679,35 @@ Check recovery of a lost publication on a separate duplicate. No dispatch of
 retained work. Authenticate all seals before opening a duplicate. Finish
 delivery and reboot before reading the other non-serving copies.
 
+Compare typed preimages at attachment, after close and on the reopened
+duplicate, including rowids, schema, claims, membership and retained attempts.
+Use only the historical configuration for reflection. Check both managed
+roots and the inert retirement archive. Verify the five web-v1 alpha renames,
+former and inactive refusals, stale and conflicting writes, unchanged beta
+and no delivery debt. Finished controls consume an explicit empty list at
+CAS 2. Require the actual held event at CAS 3 and draft recovery 1/1 alone
+binding. Compare business state across rediscovery and both recovery sweeps.
+Keep shared reads and progress handler cleanup inside the database lock.
+
 Qualification accepts only the two ordered v1 parents. The future transfer
 interface reserves the source, fresh, upgraded, real-input and read-only
 diagnostic roles in order. Never boot an old reader on v2. Keep the exact
 reviewed branch advertised through later use. These checks grant no feature
-or hosted credit by themselves.
+or hosted credit by themselves. Recheck the expected 12-role manifest,
+input and build digests, controller closure, predecessor waits, logs, XML,
+outcomes and handoff before entry. Bind the complete return set to the
+fourth outcome before diagnostic access. Inert substitutions grant no v2 credit.
 
 All stages share 1,620 seconds from job start, including 120 reserved for
 cleanup. Acquisition, init, preparation and both parents together have ceilings
 of 120, 60, 600 and 780 seconds respectively. Require the full work window
 before launch. Check cgroup memory, OOM, PID, CPU and shared memory
 observations for the holder at transitions and each successful payload.
+Check holder peak and free space again after export and before removal.
+Count retained historical originals, derivatives, reader copies, links,
+allocated blocks, open pages and sidecars through both parents and on
+failure. Stop at the 170 MiB and 8,000 entry targets inside the existing
+256 MiB and 9,000 entry allocation.
 Compare parent waits, raw XML and log digests privately through the holder.
 Verify absence by container ID and name after removal. Scratch is
 4 GiB/200,000 inodes and evidence 192 MiB/10,000. Work files are limited to

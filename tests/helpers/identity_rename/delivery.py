@@ -9,7 +9,6 @@ import os
 import re
 from pathlib import Path
 import sqlite3
-import stat
 import subprocess
 import sys
 import tempfile
@@ -32,28 +31,6 @@ def digest(data: bytes) -> str:
 
 def fingerprint(value: object) -> str:
     return digest(json.dumps(value, sort_keys=True, separators=(',', ':')).encode())
-
-
-def inventory(root: Path, *, boundary: Path | None = None, inert: bool = False) -> dict:
-    """Walk physical entries, including SQLite sidecars and the canonical store."""
-    result = {}
-    assert root.resolve(strict=True) == root
-    for path in [root, *sorted(root.rglob('*'))]:
-        info = path.lstat()
-        assert info.st_uid == os.getuid()
-        data = None
-        if stat.S_ISLNK(info.st_mode):
-            data = os.readlink(path)
-            assert not os.path.isabs(data)
-            if not inert and '_terminated' not in path.relative_to(root).parts:
-                assert path.resolve(strict=True).is_relative_to(boundary or root)
-        elif stat.S_ISREG(info.st_mode):
-            assert info.st_nlink == 1 and info.st_size <= 8 * 1024**2
-            data = digest(path.read_bytes())
-        else:
-            assert stat.S_ISDIR(info.st_mode)
-        result[str(path.relative_to(root))] = [info.st_mode, None if stat.S_ISDIR(info.st_mode) else info.st_size, data]
-    return result
 
 
 def database(slug: str = 'alpha') -> Path:

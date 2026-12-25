@@ -253,18 +253,22 @@ def frame(value: object, *, history: bool = False) -> bytes:
 
 
 def tables(db: sqlite3.Connection) -> dict:
-    assert db.execute('PRAGMA integrity_check').fetchall() == [('ok',)]
-    assert not db.execute('PRAGMA foreign_key_check').fetchall()
-    rows = {'#': db.execute('SELECT rowid,* FROM sqlite_schema ORDER BY rowid').fetchall()}
+    def query(sql):
+        with closing(db.execute(sql)) as cursor:
+            return [tuple(row) for row in cursor]
+    assert query('PRAGMA integrity_check') == [('ok',)]
+    assert not query('PRAGMA foreign_key_check')
+    rows = {'#': query('SELECT rowid,* FROM sqlite_schema ORDER BY rowid')}
     for _, kind, name, _, _, sql in rows['#']:
         if kind != 'table':
             continue
         assert re.fullmatch('[A-Za-z_0-9]+', name)
         fields, order = 'rowid,*', 'rowid'
         if 'WITHOUT ROWID' in sql.upper():
-            assert name == 'workflow_seq_pending'
-            fields, order = '*', 'initiator_task_id,notification_id'
-        rows[name] = db.execute(f'SELECT {fields} FROM "{name}" ORDER BY {order}').fetchall()
+            fields = '*'
+            order = {'workflow_seq_pending':'initiator_task_id,notification_id',
+                     'task_thread_links':'root_task_id'}[name]
+        rows[name] = query(f'SELECT {fields} FROM "{name}" ORDER BY {order}')
     return rows
 
 
@@ -561,6 +565,142 @@ VECTORS = {
 }
 
 
+def capacity(databases=()):
+    """Charge retained I1 trees and open pages at both parent boundaries."""
+    roots = [ROOT/name for name in ('originals','history','web')]
+    count = used = 0
+    def charge(info):
+        nonlocal count, used
+        count += 1
+        assert info.st_size <= 8 << 20
+        # Include metadata and short links even when st_blocks is zero.
+        used += max(4096, info.st_blocks*512, (info.st_size+4095)//4096*4096)
+        assert count <= 8000 and used <= 170 << 20
+
+    for root in roots:
+        if root.exists():
+            assert root.resolve(strict=True) == root
+            charge(root.lstat())
+            for path in root.rglob('*'):
+                charge(path.lstat())
+    for fd in Path('/proc/self/fd').iterdir():
+        try:
+            target = Path(os.readlink(fd))
+            if any(target.is_relative_to(p) for p in roots) and not fd.stat().st_nlink:
+                charge(fd.stat())
+        except FileNotFoundError:
+            continue
+    for db in databases:
+        with db.coherent_read_view():
+            pages = db.execute('PRAGMA page_count').fetchone()[0]
+            size = db.execute('PRAGMA page_size').fetchone()[0]
+            assert pages*size <= 8 << 20
+            used += pages*size
+    assert used <= 170 << 20
+    free = os.statvfs(ROOT)
+    assert free.f_bavail*free.f_frsize >= 86 << 20 and free.f_favail >= 1000
+    return [count,used]
+
+
+SOURCE_ROOT = Path('/source')
+CANDIDATE_ROOT = Path('/candidate')
+OPERATIONS = ('capture-before','reject-two','return-two','Willow-retire-Rowan','task-Sam-Cedar',
+              'finished','cancelled','hold-first','retry-hold','mixed-order','five-renames','queued-2-3')
+
+
+def specimens():
+    return [[name, ['alpha','beta'] if i >= 10 else ['scratch'] if i >= 5 else ['alpha'], operation]
+            for i,(name,operation) in enumerate(zip(ROLES,OPERATIONS,strict=True))]
+
+
+def inputs(root):
+    return {name:digest(read(root/name)) for name in
+            ('uv.lock','web/package-lock.json',str(PENDING),'scripts/fixtures/workflow-pin-history.json.xz')}
+
+
+def expected_stage(entry):
+    root = SOURCE_ROOT if entry['root']=='source' else CANDIDATE_ROOT
+    return dict(descriptor=digest(encoded(entry)),specimens=specimens(),inputs=inputs(root),
+                build=build_identity(root/'web/dist'),previous=entry['previous'],tools=entry['tools'])
+
+
+def inventory(root: Path, *, boundary: Path | None = None, inert: bool = False) -> dict:
+    """Walk physical entries, including SQLite sidecars and the canonical store."""
+    result = {}
+    assert root.resolve(strict=True) == root
+    for path in [root, *sorted(root.rglob('*'))]:
+        info = path.lstat()
+        assert info.st_uid == os.getuid()
+        data = None
+        if stat.S_ISLNK(info.st_mode):
+            data = os.readlink(path)
+            assert not os.path.isabs(data)
+            if not inert and '_terminated' not in path.relative_to(root).parts:
+                assert path.resolve(strict=True).is_relative_to(boundary or root)
+        elif stat.S_ISREG(info.st_mode):
+            assert info.st_nlink == 1 and info.st_size <= 8 * 1024**2
+            data = digest(path.read_bytes())
+        else:
+            assert stat.S_ISDIR(info.st_mode)
+        result[str(path.relative_to(root))] = [info.st_mode, None if stat.S_ISDIR(info.st_mode) else info.st_size, data]
+    return result
+
+
+def sealed_inputs():
+    raw = read(ROOT/'handoff.json')
+    body = json.loads(raw,object_pairs_hook=unique)
+    assert set(body) == {'seals','parent','tree','thread','bodies','queued'}
+    parent = Path(body['parent'])
+    assert parent.is_absolute() and not parent.exists() and not parent.is_symlink()
+    for (role, orgs, _), (name, seal) in zip(specimens(),body['seals'],strict=True):
+        assert name == role and set(seal) == {'orgs','tree'} and sorted(seal['orgs']) == orgs
+        hashes(*seal['orgs'].values())
+        directory = ROOT if role=='delivery' else ROOT/'web' if role=='web-v1' else ROOT/'history'/role
+        assert digest(encoded(inventory(directory/'sealed'))) == seal['tree']
+    assert digest(encoded(body['tree'])) == body['seals'][-1][1]['tree']
+    return digest(raw),digest(body['parent'].encode())
+
+
+def return_set():
+    raw = read(stage_dir(4)/'return.json',65536)
+    cert = receipt(raw)
+    assert set(cert) == {'v1','v2','twin'} and cert['v2'] == cert['twin']
+    for name in ('v1','v2','twin'):
+        path = stage_dir(5)/(name+'.db')
+        assert digest(read(path)) == cert[name]
+        assert not any(os.path.lexists(str(path)+suffix) for suffix in ('-wal','-shm','-journal'))
+    return digest(raw),cert
+
+
+def predecessor(entry,seal,parent):
+    i,node = entry['ordinal'],entry['node']
+    directory = stage_dir(i)
+    wait = receipt(read(directory/'wait.json'))
+    assert set(wait) == {'pid','start','exit'} and all(type(v) is int for v in wait.values())
+    assert wait['exit'] == 0 and min(wait['pid'],wait['start']) > 0
+    xml = read(ROOT/(node+'.xml'),1048576)
+    assert not raw_case(xml,node,0)
+    log = read(directory/'parent.log',1048576)
+    expected = expected_stage(entry)
+    assert read(directory/'expected.json') == encoded(expected)
+    assert read(directory/'once') == expected['descriptor'].encode()
+    if entry['role'] == 'C':
+        raw = read(directory/'outcome.json',65536)
+        outcome = receipt(raw)
+        certificate = return_set()[0] if i==4 else None
+        assert outcome == dict(node=node,descriptor=expected['descriptor'],handoff=seal,
+                               build=expected['build'],certificate=certificate)
+    else:
+        raw = read(ROOT/('source.json' if i==1 else 'reader.json'),65536)
+        outcome = json.loads(raw,object_pairs_hook=unique)
+        positive(outcome,i-1,entry['source'])
+        assert outcome['handoff'] == seal
+        if i==1:
+            assert outcome['parent'] == parent
+    return dict(descriptor=expected['descriptor'],handoff=seal,wait=wait,xml=digest(xml),
+                log=digest(log),outcome=digest(raw),build=expected['build'],inputs=digest(encoded(expected)))
+
+
 def descriptor(authority: dict, ordinal: int, previous: str, seal: str | None) -> dict:
     assert set(authority) == set('objective run job attempt source candidate source_tree candidate_tree admission tools'.split())
     objective = authority['objective']
@@ -579,7 +719,10 @@ def descriptor(authority: dict, ordinal: int, previous: str, seal: str | None) -
     else:
         hashes(seal)
     role, node = VECTORS[objective][ordinal-1]
+    local = CANDIDATE_ROOT if role == 'C' else SOURCE_ROOT
     return dict(authority, version=1, ordinal=ordinal, role=role, node=node, previous=previous,
+                specimens=digest(encoded(specimens())), inputs=digest(encoded(inputs(local))),
+                build=build_identity(local/'web/dist'), output='return' if ordinal==4 else node,
                 root='candidate' if role == 'C' else 'source', handoff=seal, roles=ROLES)
 
 
@@ -598,7 +741,8 @@ def enter(node: str, sha: str) -> str:
     authority = receipt(read(ROOT / 'authority.json', 65536))
     assert authority['source'] == sha == git('rev-parse','HEAD')
     assert authority['source_tree'] == git('rev-parse',sha+'^{tree}')
-    assert Path.cwd() == Path('/source')
+    assert Path.cwd() == SOURCE_ROOT
+    last,pids = 0,set()
     vector = VECTORS[authority['objective']]
     ordinal = 1 if node == NODES[0] else len(vector)
     assert vector[ordinal-1][1] == node
@@ -609,23 +753,25 @@ def enter(node: str, sha: str) -> str:
         assert directory.resolve(strict=True) == directory
         raw = read(directory/'descriptor.json',65536)
         role = resolve_stage(raw,authority,i,previous,seal)
+        entry = receipt(raw)
+        assert read(directory/'expected.json') == encoded(expected_stage(entry))
         if i == ordinal:
-            (directory/'once').touch(exist_ok=False)
+            with (directory/'once').open('xb') as marker:
+                marker.write(digest(raw).encode())
             return role
-        completed = read(directory/'receipt.json',65536)
-        record = receipt(completed)
-        assert set(record) == {'descriptor','handoff','exit','xml','outcome','build'}
-        assert record['descriptor'] == digest(raw) and type(record['exit']) is int and record['exit'] == 0
-        hashes(record['build'],record['xml'],record['outcome'])
-        assert (directory/'once').is_file()
         if i == 1:
-            seal = digest(read(ROOT/'handoff.json'))
-            assert record['xml'] == digest(read(ROOT / (NODES[0]+'.xml'), 1048576))
-            assert record['build'] == build_identity(Path('/source/web/dist'))
-            source = json.loads(read(ROOT / 'source.json', 65536), object_pairs_hook=unique)
-            positive(source, 0, sha)
-            assert source['handoff'] == seal and record['outcome'] == digest(encoded(source))
-        assert record['handoff'] == seal
+            seal,parent = sealed_inputs()
+        completed = read(directory/'receipt.json',65536)
+        actual = predecessor(entry,seal,parent)
+        assert completed == encoded(actual)
+        # The controller writes this independently of the child after wait,
+        # home removal and inspection. Rehashing a child chain is insufficient.
+        closure = receipt(read(ROOT/f'closed-{i:02d}.json'))
+        assert encoded(closure) == encoded(dict(receipt=digest(completed),wait=actual['wait'],
+                                                handoff=seal,closed=True,ordinal=i))
+        assert actual['wait']['start'] > last and actual['wait']['pid'] not in pids
+        last = actual['wait']['start']
+        pids.add(actual['wait']['pid'])
         previous = digest(completed)
     raise AssertionError('empty vector')
 
@@ -667,7 +813,11 @@ def run(sha: str, authority: dict) -> int:
             directory = stage_dir(i+1)
             directory.mkdir(mode=0o700)
             entry = encoded(descriptor(authority,i+1,previous,seal))
-            (directory/'descriptor.json').write_bytes(entry)
+            with (directory/'descriptor.json').open('xb') as descriptor_file:
+                descriptor_file.write(entry)
+            with (directory/'expected.json').open('xb') as expected_file:
+                expected_file.write(encoded(expected_stage(receipt(entry))))
+            capacity()
             assert build_identity(Path('/source/web/dist')) == build
             xml = ROOT / (node + '.xml')
             nodeid = MODULE + '::' + node
@@ -684,6 +834,7 @@ def run(sha: str, authority: dict) -> int:
                     raise RuntimeError('parent output cap')
                 status = child.wait()
             code = status if status >= 0 else 128 - status
+            capacity()
             attempt = dict(pid=child.pid, start=stamp, exit=code)
             with (directory/'wait.json').open('xb') as stream:
                 stream.write(encoded(attempt))
@@ -709,8 +860,13 @@ def run(sha: str, authority: dict) -> int:
                     assert observed == seal
                 seal = observed
                 assert row['handoff'] == seal
-                complete = encoded(dict(descriptor=digest(entry), handoff=seal, exit=code, xml=checksum,
-                                        outcome=digest(encoded(row)), build=build))
+                checked, parent = sealed_inputs()
+                assert checked == seal
+                actual = predecessor(receipt(entry),seal,parent)
+                assert actual['wait'] == attempt and actual['log'] == digest(log) and actual['xml'] == checksum
+                complete = encoded(actual)
+                with (ROOT/f'closed-{i+1:02d}.json').open('xb') as proof:
+                    proof.write(encoded(dict(receipt=digest(complete),wait=attempt,handoff=seal,closed=True,ordinal=i+1)))
                 with (directory/'receipt.json').open('xb') as out:
                     out.write(complete)
                 previous = digest(complete)
@@ -730,6 +886,8 @@ def run(sha: str, authority: dict) -> int:
         if phase == 'started':
             # An unverified wait or torn XML cannot authorize disposal.
             return code
+    finally:
+        capacity()
     result = dict(sha=sha, tree=tree, exit=code, stages=stages, closed=not peers(), missing=NODES[len(stages):])
     if code:
         (OUT / 'failure.json').write_bytes(encoded(failure_record(stages, code, phase, attempt)))
