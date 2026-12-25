@@ -51,6 +51,7 @@ The host supervisor listed above also owns host session supervision.
 | Path | Why protected |
 | --- | --- |
 | `runtime/daemon/zombie_reaper.py` | Sweeps dead sessions and settles tasks; database work or lock waits here can freeze the daemon event loop. |
+| `runtime/platform/linux_systemd.py` | Owns Linux session containment, live finish, passive inspection and the separately authorized preparation stop after handle loss. |
 | `runtime/daemon/job_guardian.py` | Supervises original job process groups and deadlines independently of daemon survival, preserving identity and launch evidence. |
 | `runtime/daemon/job_scope.py` | Selects Linux transient job scopes and authenticates native scope identity and positive closure before fence release. |
 | `runtime/daemon/job_death.py` | Requires original process/fence death proof plus recorded Linux scope emptiness for retained-job settlement. |
@@ -142,6 +143,10 @@ Reviewed exceptions are separate from the shrink-only #2190 baseline.
 | `runtime/infrastructure/db/schema.py` | Bootstraps and migrates existing databases at startup, where history size and old layouts affect readiness. |
 
 ## Required QA: restart on a runtime copy
+
+The [private preparation exercise](../operations/local-ci.md#private-linux-preparation-stop)
+uses the delegated namespace with synthetic files only. Serialize it with
+copy QA, including disposal. It supplies no restart, admission or smoke evidence.
 
 For any PR touching a listed path, QA uses a **copy of the founder's live
 runtime on the founder's machine, never the live runtime**. From the exact

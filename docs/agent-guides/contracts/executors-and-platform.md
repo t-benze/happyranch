@@ -138,6 +138,12 @@ After a failed live bind, successful original clean retirement compare-clears
 only the saved bind-failure generation; newer causes and failed retirement remain
 blocked. An unclean return stays recovery-owned. See the
 [lifecycle contract](runtime-lifecycle.md#outstanding-host-cleanup-1944-slice-2).
+
+Linux also exposes [one explicit preparation stop](../../specs/2026-08-24-host-resource-concurrency.md#bound-preparation-stop)
+to a caller that holds exclusive custody after the original handle is lost.
+It rechecks authorization and native identity for each pidfd signal.
+Only the private synthetic fixture calls it. Ordinary finish, passive recovery,
+unsupported backends and admission retain their existing behavior.
 For Founder abort the org publisher requires original-producer closure and an exact
 final lifecycle row, then appends cleanup evidence before retiring its matching
 record and control. THR-407 seq88 separately permits exact unbound thread

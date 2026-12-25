@@ -147,6 +147,154 @@ class HostCleanupObservationTests(unittest.TestCase):
     def finish(self, native: Any) -> Any:
         return native.backend.finish(native.running, "cancelled", 1.0)
 
+    def test_bound_preparation_stop(self) -> None:
+        """Only pinned, still-owned members may receive TERM and then KILL."""
+        import os
+        import signal
+        from runtime.platform.process_census import ProcessObservation
+        from runtime.platform.session_backend import BackendError, CleanupIdentity
+
+        for case in (
+            "cooperative", "resistant", "residue", "late_child", "no_claim", "transfer",
+            "revoke_at_send", "revoke_force", "wrong_reservation", "unarmed", "unbound",
+            "boot", "parent", "root", "inode", "generation", "birth", "partial",
+            "mixed", "escaped", "prior", "unknown", "overflow", "limit", "deadline",
+            "slow_authority", "unsupported", "query_failure", "send_failure", "post_term_reuse",
+            "post_term_generation", "lost_child", "post_term_deadline", "remembered_foreign",
+            "replace_at_send",
+        ):
+            with self.subTest(case=case), self.native(terminal_at=100) as n, ExitStack() as stack:
+                backend = n.backend
+                stop = getattr(backend, "stop_preparation", None)
+                self.assertIsNotNone(stop, "no guarded stop after producer loss")
+                n.cg = n.cg.rename(n.cg.with_name("happyranch-session-prep-abcdef01.scope"))
+                n.group = "/slice/" + n.cg.name
+                state = backend._launched.pop(n.running.token)
+                state.unit, state.cgroup = n.cg.name, n.group
+                backend._launched[n.cg.name] = state
+                n.running = dataclasses.replace(n.running, token=n.cg.name)
+                target = self.target(n).model_copy(update={"prelaunch_absent": True})
+                backend._launched.clear()
+                n.processes[123] = ProcessObservation(123, 1, 123, "1", state="S")
+                if case in ("mixed", "remembered_foreign", "late_child", "lost_child"):
+                    n.processes[456] = ProcessObservation(456, 123 if case in ("late_child", "lost_child") else 1,
+                                                         456, "22", state="S")
+
+                def census() -> None:
+                    (n.cg/"cgroup.procs").write_text("".join(f"{pid}\n" for pid in n.processes))
+                    (n.cg/"cgroup.events").write_text(f"populated {int(bool(n.processes))}\n")
+                    if not n.processes:
+                        n.terminal_at = 0
+
+                census()
+                remembered = ()
+                if case == "remembered_foreign":
+                    remembered = (CleanupIdentity(pid=456, start_identity="22"),)
+                if case == "prior":
+                    remembered = (CleanupIdentity(pid=789, start_identity="3"),)
+                    n.processes[789] = ProcessObservation(789, 1, 789, "3", state="S")
+                if case in ("limit", "overflow"):
+                    remembered = tuple(CleanupIdentity(pid=i, start_identity="4")
+                                       for i in range(1000, 2023 + int(case == "overflow")))
+                changes = {
+                    "boot": dict(boot_id="00000000-0000-0000-0000-000000000000"),
+                    "parent": dict(parent_inode=1), "root": dict(root_device=0),
+                    "inode": dict(cgroup_inode=1), "unarmed": dict(prelaunch_absent=False),
+                    "unbound": dict(invocation_id=None, cgroup_device=None, cgroup_inode=None,
+                                    original_processes=()),
+                }
+                target = target.model_copy(update=changes.get(case, {}))
+                if case == "partial":
+                    (n.cg/"cgroup.procs").write_text("123\ninvalid\n")
+                if case == "query_failure":
+                    n.error = "error"
+                containment = []
+
+                def group(pid: int) -> str:
+                    containment.append(pid)
+                    return "/other" if case == "escaped" else n.group
+
+                stack.enter_context(patch.object(backend, "_proc_cgroup", side_effect=group))
+                real_query = backend._cleanup_unit
+
+                def query(unit: str, deadline: float) -> Any:
+                    result = real_query(unit, deadline)
+                    if unit == "happyranch.slice":
+                        return dataclasses.replace(result, cgroup="/slice", active="active")
+                    return result
+
+                stack.enter_context(patch.object(backend, "_cleanup_unit", side_effect=query))
+                pinned, effects = {}, []
+
+                def pin(pid: int) -> int:
+                    if case == "unsupported":
+                        raise OSError()
+                    fd = os.open(os.devnull, os.O_RDONLY)
+                    pinned[fd] = pid
+                    if case == "generation":
+                        n.generation = "b"*32
+                    if case == "birth":
+                        n.processes[pid] = dataclasses.replace(n.processes[pid], start_identity="9")
+                    return fd
+
+                def send(fd: int, sig: int) -> None:
+                    pid = pinned[fd]
+                    effects.append((pid, sig, n.clock[0]))
+                    if case == "send_failure":
+                        raise OSError()
+                    if case == "post_term_reuse":
+                        n.processes[pid] = dataclasses.replace(n.processes[pid], start_identity="9")
+                    if case == "post_term_generation":
+                        n.generation = "b"*32
+                    if case == "post_term_deadline":
+                        n.clock[0] = 2
+                    if case == "lost_child":
+                        (n.cg/"cgroup.procs").write_text("123\n")
+                    if case in ("cooperative", "limit", "late_child") or (
+                            sig == signal.SIGKILL and case != "residue"):
+                        del n.processes[pid]
+                        census()
+
+                stack.enter_context(patch.object(os, "pidfd_open", side_effect=pin, create=True))
+                stack.enter_context(patch.object(signal, "pidfd_send_signal", side_effect=send, create=True))
+                stack.enter_context(patch.object(os, "kill", side_effect=AssertionError("numeric fallback")))
+
+                def authorized() -> bool:
+                    if case == "slow_authority":
+                        n.clock[0] = 4
+                    if case == "replace_at_send" and len(containment) >= 2:
+                        n.generation = "b"*32
+                    return not (case == "no_claim" or case == "revoke_at_send" and len(containment) >= 3
+                                or case == "transfer" and effects
+                                or case == "revoke_force" and effects and len(containment) >= 5)
+
+                def attempt() -> Any:
+                    return stop(target, reserved_unit="other" if case == "wrong_reservation" else target.unit,
+                                remembered_processes=remembered, remembered_complete=case != "unknown",
+                                authorized=authorized, deadline=0 if case == "deadline" else 2)
+
+                if case in ("cooperative", "resistant", "limit", "late_child"):
+                    observed = attempt()
+                    self.assertTrue(observed.quiescent)
+                    self.assertEqual(len(observed.survivor_checks), len(remembered) + int(case == "late_child"))
+                else:
+                    with self.assertRaises(BackendError):
+                        attempt()
+                expected = {
+                    "cooperative": [123], "limit": [123], "late_child": [456, 123],
+                    "resistant": [123, 123], "residue": [123, 123], "transfer": [123],
+                    "revoke_force": [123], "send_failure": [123],
+                    "post_term_reuse": [123], "post_term_generation": [123],
+                    "post_term_deadline": [123], "lost_child": [456],
+                }.get(case, [])
+                self.assertEqual([pid for pid, _, _ in effects], expected)
+                force = case in ("resistant", "residue")
+                self.assertEqual([sig for _, sig, _ in effects],
+                    [signal.SIGTERM, signal.SIGKILL] if force else [signal.SIGTERM]*len(expected))
+                if force:
+                    self.assertGreaterEqual(effects[1][2] - effects[0][2], .25)
+                self.assertFalse(any("stop" in cmd or "kill" in cmd for _, cmd, _ in n.calls))
+
     def test_live_binding_retains_descendant_identity_outside_scope(self) -> None:
         from runtime.platform.process_census import ProcessObservation
         with self.native(terminal_at=0.0) as native:

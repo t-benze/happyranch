@@ -38,6 +38,12 @@ binding and pending child request; it never invents a provider attempt.
 Each independent cleanup/sampling cause retains its own generation. Fresh native
 proof clears only covered generations through the scoped re-probe path.
 
+The Linux backend also has a [bounded preparation stop](../../specs/2026-08-24-host-resource-concurrency.md#bound-preparation-stop).
+Only the synthetic private exercise calls it. The daemon has no restart or
+sweep path to it. Host inspection and recovery remain observational. Even
+fresh native quiescence cannot settle a journal, clear a cause or release
+a workflow. Durable claim arbitration and workflow integration remain open.
+
 If `HostCleanupRecovery.bind` fails, it retains the generation returned by
 `note_measurement_failure("cleanup_binding_unavailable", cause_id=record_id)`.
 After `finished` proves quiescence with complete remembered-identity coverage,

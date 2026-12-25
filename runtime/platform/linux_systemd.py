@@ -983,6 +983,165 @@ class LinuxSystemdBackend:
         return CleanupProcessCheck(original=original, result=result,
                                    observed_start=observed_start, observed_state=observed_state)
 
+    def stop_preparation(
+        self, target: CleanupTarget, *, reserved_unit: str,
+        remembered_processes: tuple[CleanupIdentity, ...], remembered_complete: bool,
+        authorized: Callable[[], bool], deadline: float,
+    ) -> CleanupObservation:
+        """One synchronous attempt under the caller's exclusive preparation lock.
+
+        Run on a worker outside DB writers. The caller must exclude launch,
+        migration and claim transfer through return, and recheck the exact
+        owner, generation, target and complete evidence in bounded authorized()
+        calls. A successful observation grants no authority to retire anything.
+        """
+        import math
+        import re
+        import signal
+        from contextlib import ExitStack
+
+        def require(ok: bool, reason: str) -> None:
+            if not ok:
+                raise BackendError(reason)
+
+        def check_time() -> None:
+            require(self._monotonic() < deadline, "preparation stop deadline")
+
+        def custody() -> None:
+            check_time()
+            require(authorized() is True, "preparation custody lost")
+            check_time()
+
+        require(math.isfinite(deadline), "invalid preparation deadline")
+        deadline = min(deadline, self._monotonic() + 2.0)
+        check_time()
+        require(isinstance(target, CleanupTarget) and target.backend == self.name
+                and target.backend_version == _BACKEND_VERSION and target.prelaunch_absent is True
+                and target.invocation_id is not None and bool(target.original_processes)
+                and reserved_unit == target.unit
+                and re.fullmatch(_UNIT_PREFIX + r"[A-Za-z0-9_.-]+-[0-9a-f]{8}\.scope", target.unit) is not None
+                and remembered_complete is True and isinstance(remembered_processes, tuple)
+                and len(remembered_processes) <= 1024
+                and all(isinstance(p, CleanupIdentity) for p in remembered_processes)
+                and callable(authorized), "invalid preparation binding")
+        originals = target.original_processes
+        tracked = dict.fromkeys((*originals, *remembered_processes))
+        require(len(tracked) <= 1024 and len({p.pid for p in tracked}) == len(tracked),
+                "ambiguous preparation identities")
+
+        def observe() -> CleanupObservation:
+            custody()
+            parent = self._cleanup_unit(self._slice_name, deadline)
+            sample = self._observe_cleanup(target.unit, target.expected_cgroup, deadline, target,
+                remembered_processes=tuple(tracked))
+            check_time()
+            checks = (*sample.original_checks, *sample.survivor_checks)
+            require(parent.result == "ok" and parent.active == "active"
+                    and parent.cgroup == target.parent_cgroup and sample.identity_matches
+                    and sample.boot_id == target.boot_id and sample.process_checks_complete
+                    and sample.membership != "unreadable" and sample.cgroup_result != "unknown"
+                    and tuple(c.original for c in checks) == tuple(tracked)
+                    and all(c.result in ("live", "absent", "dead") for c in checks),
+                    "unverified preparation observation")
+            members = set(sample.members)
+            require(all((c.result == "live") == (c.original in members) for c in checks),
+                    "preparation identity outside scope")
+            if members:
+                require(sample.unit_result == "ok" and sample.active_state == "active"
+                        and sample.sub_state == "running" and sample.cgroup_result == "present"
+                        and sample.invocation_id == target.invocation_id
+                        and sample.control_group == target.expected_cgroup,
+                        "inactive preparation binding")
+            return sample
+
+        def contained(member: CleanupIdentity) -> int | None:
+            check_time()
+            proc = self._reader.read_process(member.pid)
+            group = self._proc_cgroup(member.pid)
+            require(proc is not None and proc.pid == member.pid and proc.state is not None
+                    and not is_zombie(proc.state) and proc.start_identity == member.start_identity
+                    and group is not None and (group == target.expected_cgroup
+                        or group.startswith(target.expected_cgroup + "/")),
+                    "preparation member changed")
+            return proc.ppid
+
+        try:
+            # Revalidate even model_copy inputs. No name-based stop or numeric
+            # signal fallback, including after a partial attempt.
+            CleanupTarget.model_validate(target.model_dump())
+            for identity in remembered_processes:
+                CleanupIdentity.model_validate(identity.model_dump())
+            first = observe()
+            require(len(set(tracked).union(first.members)) <= 1024, "preparation evidence exhausted")
+            with ExitStack() as stack:
+                handles = {}
+                for member in first.members:
+                    check_time()
+                    require(member.pid not in (1, os.getpid()), "unsafe preparation member")
+                    fd = os.pidfd_open(member.pid)
+                    stack.callback(os.close, fd)
+                    handles[member] = fd
+
+                # An unrecorded member must descend from an authenticated
+                # process in this same live census. Pin before checking birth.
+                parents = {p: contained(p) for p in handles}
+                # Remembered observations constrain quiescence. Membership
+                # alone did not authenticate those processes for signalling.
+                ordered = [p for p in handles if p in originals]
+                known = {p.pid for p in ordered}
+                while len(ordered) < len(handles):
+                    check_time()
+                    children = [p for p in handles if p.pid not in known and parents[p] in known]
+                    require(bool(children), "unattributed preparation member")
+                    ordered.extend(children)
+                    known.update(p.pid for p in children)
+                tracked.update(dict.fromkeys(ordered))
+                current = observe()
+                require(current.members == first.members, "unstable preparation census")
+                require(all(contained(p) == parents[p] for p in ordered if p not in originals),
+                        "changed preparation ancestry")
+
+                for sig in (signal.SIGTERM, signal.SIGKILL):
+                    for member in reversed(ordered):
+                        if member not in current.members:
+                            continue
+                        fresh = observe()
+                        require(fresh.members == current.members, "changed preparation census")
+                        for live in fresh.members:
+                            contained(live)
+                        # Recheck the whole binding after calling back into
+                        # the owner. Its store read may have taken time.
+                        require(observe().members == fresh.members, "preparation changed at signal")
+                        contained(member)
+                        custody()
+                        signal.pidfd_send_signal(handles[member], sig)
+                        # Let exiting members leave the hierarchy before the
+                        # next bracketed unit query. Never act on a torn read.
+                        self._sleep(min(0.03, max(0.0, deadline - self._monotonic())))
+                        current = observe()
+                        require(set(current.members) <= set(fresh.members), "new preparation member")
+                    if current.quiescent:
+                        break
+                    # No force until a full grace interval after the last TERM.
+                    delay = 0.25 if sig == signal.SIGTERM else 0.1
+                    until = self._monotonic() + delay
+                    require(until < deadline, "insufficient preparation grace")
+                    self._sleep(delay)
+                    require(self._monotonic() >= until, "interrupted preparation grace")
+                    after = observe()
+                    require(set(after.members) <= set(current.members), "unstable preparation grace")
+                    current = after
+                    if current.quiescent:
+                        break
+                final = observe()
+                custody()
+                require(current.quiescent and final.quiescent, "preparation quiescence unproven")
+                return final
+        except BackendError:
+            raise
+        except Exception:
+            raise BackendError("preparation stop unavailable") from None
+
     # ── lifecycle ─────────────────────────────────────────────────
 
     def prepare(self, request, policy) -> PendingHandle:

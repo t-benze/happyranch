@@ -1191,6 +1191,39 @@ observations. It checks same-sweep and prior receipts, refusal on conflicting
 evidence before retirement, and unchanged database contents after release.
 It starts no task executor, serving daemon or retired unit/integration suite.
 
+## Private Linux preparation stop
+
+Run the controlled and service checks in the existing synthetic venue.
+
+```sh
+uv run --frozen python -B -m unittest scripts.test_thread_startup_release.HostCleanupObservationTests scripts.test_thread_startup_release.HostCleanupServiceTests -v
+```
+
+Only on the authorized Linux machine, use a durable job in the guarded
+worktree. Replace TASK-12345 with the current task. Check for other copy
+work and retained trees first. Serialize maker, independent QA and the
+separate [restart on a copy](../agent-guides/protected-core.md) gate.
+
+```sh
+uv run --frozen python -B -m scripts.test_preparation_startup --private-preparation TASK-12345
+```
+
+This fixed synthetic lane locks the empty QA parent, requires 1 GiB free
+and creates a fresh direct child `~/.happyranch-qa/TASK-12345-preparation`.
+It takes no live capture. The outer delegated scope, private namespaces,
+mounts, controller readback, peer checks and native probe must qualify
+before the helper runs. Refuse missing isolation with no host fallback.
+Inspect the sanitized signal, reaping, canary, cgroup and deletion receipts.
+An unsafe teardown retains the tree and blocks further runs.
+
+The independent reaper checks cooperative, resistant and interrupted stops
+after producer exit. Each attempt has at most two seconds including a
+250 ms grace before force, 1,024 combined identities, 256 cgroups, 4,096
+PID entries and 1 MiB of membership per walk. The record limit stays 32 KiB.
+Missing proof or a timeout is incomplete. This exercises the native operation
+only. Git refresh, daemon cleanup policy, workflow release and restart on
+historical data require separate evidence.
+
 ## Focused native terminal observation regression
 
 ```sh

@@ -399,6 +399,28 @@ complete census with unit reads and retain identity results. Positive unit/path
 absence differs from a failed query/stat. These observations alone do not open
 admission or settle a producer.
 
+#### Bound preparation stop
+
+`LinuxSystemdBackend.stop_preparation` is a synchronous worker operation
+outside DB writers and the common backend protocols. Its caller must own
+exclusive custody through return, exclude migration, launch and owner
+transfer, and supply a bounded recheck of the exact attempt, owner,
+generation, reservation and evidence. A pidfd pins process identity only.
+It cannot lock cgroup membership or authorize the caller.
+
+The operation requires a prelaunch-absent, subsequently bound target on the
+same boot, a matching active parent slice and complete remembered identities.
+It brackets the recursive census with unit reads, pins live members, then
+checks births, containment and stable membership. Additional live processes
+need ancestry to a live original. Remembered identities also constrain final
+verification. Each signal requires renewed proof. TERM precedes any KILL
+by at least 250 ms. Changed identities, incomplete evidence, missing pidfd
+support for live targets, command errors and exhausted budgets fail closed,
+including after partial effects. Only fresh terminal, empty, identity-checked
+observations can succeed. There is no automatic caller, retry or receipt.
+
+#### Durable host cleanup records
+
 `HostCleanupStore` owns the closed version-1 outstanding-record format at
 `<daemon_home>/host-cleanup/`: immutable runtime/org/database/permanent-agent/
 session/preparation/attempt owner, optional real thread/strict INTEGER invocation,
