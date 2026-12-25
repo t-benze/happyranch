@@ -37,7 +37,7 @@ from runtime.runtime import RuntimeDir
 from scripts.generate_openapi_snapshot import _summarize
 from tests.helpers.deterministic_plan import DeterministicPlan
 from tests.helpers.identity_rename.delivery import (
-    A, DDL, LIVE, NEW, PLAN, ROOT, SEALED, coverage, database, digest, fingerprint, inventory,
+    A, DDL, LIVE, NEW, PLAN, ROOT, SEALED, coverage, database, digest, exchange, fingerprint, inventory,
     names, observe, process,
 )
 from tests.helpers.integration_stub_guard import guard
