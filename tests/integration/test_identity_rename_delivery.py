@@ -1512,8 +1512,8 @@ def check_packages(ws: Path, store: Path, *, reflection: bool = False) -> None:
         packages[name] = dict(version=version, package=checksum,
                               target=os.path.relpath(target, ws/'.agents/skills'))
     assert fingerprint(rows) == (
-        '5a166b420dc5397611db49d4c99e4a6053989c7d7b777d66bd4796f657f72db2' if reflection else
-        '7397f9a862f0706f3ab393133a25ec2dbe5b41966709dd3b94382b11eff8e10f')
+        'cbf64c42e7ef3bf1960f7583d1cfcca7ce8cfe56c7e08a0c1e29d90b9b7a0be6' if reflection else
+        '7576b3e8693a561cff3757c50dbcf388497fc0e18c06736cd97eed63d7cd1827')
     for parent in ('.agents','.claude'):
         directory = ws/parent/'skills'
         assert directory.resolve(strict=True) == directory

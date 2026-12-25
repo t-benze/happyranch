@@ -7618,8 +7618,12 @@ From a clean support checkout with uv available, the finite command below
 checks the dispatch fields and the eight source pins, including an independent
 bundled-skill comparison and an actual nested tree change. It verifies the
 recursive Git manifest outside the dedicated support owners against
-`315ca296a9b22d46f6d86b32f5e8b55c8cab4028`. Review the complete diff inside
-those owners separately. It reads the three synthetic pending-name cuts from
+`42c3d7e59c5ee6d3388b5979d632253a4112de44`. Review the complete diff inside
+those owners separately. Both workspace inventories pin the updated todos
+package. Count 689,056 bytes per standard store or 695,944 with reflection,
+including the additional 1,129 bytes in every physical copy. Both managed
+link roots still resolve to one store. Keep the same copy and seal limits.
+The command reads the three synthetic pending-name cuts from
 `legacy-pending-v1.json.xz` and the four selected workflow histories on private
 copies. It compares typed rows, rowids, schema and closure before any preparation.
 These checks establish input identity only. Keep both history families out of
@@ -7635,9 +7639,17 @@ waits and closure, verified export, removals and absence by ID and name.
 An authenticated failure preserves the first exit, later errors, original
 expiry and residual uncertainty. A malformed prefix proves neither cause
 nor disposal. Match a command or workload failure to its stage before the
-exit event. Reject command and timeout errors after work exits, including
-class names disguised as generic failures. Match each interrupt to its
-signal and each validation, closure, export or listing failure to its phase.
+exit event. For init and prepare, require the subsequent assertion on normal
+nonzero return. An interruption before return records the signal and
+InterruptedError instead. A persistence failure can also prevent return.
+Keep the first status and require closure and authenticated inventory in
+every case. Distinguish a failed container listing from confirmed absence.
+Neither path decodes JSON. Once absence is recorded there is no command
+until create intent. Only work checks the creation deadline here, strictly
+after job start plus 720 seconds. Reject command and timeout errors after
+work exits, including class names disguised as generic failures. Match each
+interrupt to its signal and each validation, closure, export or listing
+failure to its phase.
 For an owned container still in the created state, a failed start command
 must precede the stopped-state assertion. A start timeout stands alone.
 Reinspect at closure and require the initialized sentinel alone for unstarted

@@ -24,10 +24,10 @@ NODES = ('test_v1_source', 'test_v1_reader')
 MODULE = 'tests/integration/test_identity_rename_delivery.py'
 CLASS = MODULE[:-3].replace('/', '.')
 PINS = {
-    'runtime': 'bd7ace28a47aa35dd206cebb494c6f63275c5521',
-    'cli': 'c2379c57f73d1bc750765f0a133ae3ca2febea59',
-    'web': 'afe6bceb188e477456b789ef5a2bef82d366eddf',
-    'runtime/skills/bundled': '6c3420fcf04eb87bf80423bb32648ab9b0060f34',
+    'runtime': '85f44c8c03afde86a2bddef4563b7bfafa1f36e2',
+    'cli': 'e695221f1ecc2f5fc31b7fc1ede6803c58e5ad35',
+    'web': '309f4e676a30c80a5dbab68f661d1d5e97757aff',
+    'runtime/skills/bundled': '5fdea1a7a9f2e52f3c3e5d789c2bbe050bdfa724',
     'tests/helpers/integration_parent.py': 'afe8622e6f8c9b7c286fcab31584556decabf6ad',
     'tests/helpers/integration_stub_guard': '8c55b3d6549c8f1e39c52e13b8d206a54db2c7f7',
     'tests/helpers/identity_names/naming-v1.sql': '08caceebc3f7f26d1be70af19023a94923cb9c78',
@@ -35,13 +35,13 @@ PINS = {
 }
 
 
-BASE = '315ca296a9b22d46f6d86b32f5e8b55c8cab4028'
-BASE_TREE = 'aa658cb753038cd48638b4ee8928b72f05487cd2'
+BASE = '42c3d7e59c5ee6d3388b5979d632253a4112de44'
+BASE_TREE = 'e480bb6c6b43e7a0a18d4df1d9494296f88fa664'
 PENDING = Path('tests/helpers/identity_rename/legacy-pending-v1.json.xz')
 SUPPORT = {MODULE, 'docs/operations/local-ci.md',
            *(f'tests/helpers/identity_rename/{name}.py' for name in ('controls', 'work', 'delivery', 'hosted'))}
-# Recursive N manifest excluding only the six reviewed text owners. Includes both job exclusions.
-UNCHANGED = 'd12372e1d4a056c31f825e22a9b9964a7368b4d3c539900260dfe9881851fd7a'
+# Recursive M manifest excluding only the six reviewed text owners. Includes both job exclusions.
+UNCHANGED = '13f91468a72b56ecbc8f810774628a021fa91b585266c2a1e9e0b274b8bcece2'
 
 
 def git(*args: str) -> str:

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import ast
 from typing import Callable
-from contextlib import redirect_stdout
+from contextlib import nullcontext, redirect_stdout
 from io import StringIO
 import json
 import os
@@ -28,7 +28,8 @@ else:
 class Resources(hosted.Operation):
     """Isolate the Docker transport. Run the real closure, export and removal gates."""
 
-    def __init__(self, root: Path, fault: str, status: int, files: dict, scratch: Path, *, workload=False) -> None:
+    def __init__(self, root: Path, fault: str | int, status: int, files: dict, scratch: Path, *,
+                 workload=False, until: str | None = None) -> None:
         self.root = root
         self.fault = fault
         self.running = True
@@ -54,7 +55,7 @@ class Resources(hosted.Operation):
             self.record['options'][key] = volume['options']['o']
             self.event('volume-owned',[name,self.owner,digest(encoded(volume))])
         for i,key in enumerate(('holder','init','prepare','work')):
-            if key == 'work' and fault in ('start command','start timeout','lost create'):
+            if key == until:
                 break
             holder = key == 'holder'
             cid = self.ids[key] = digest(key.encode())
@@ -107,7 +108,8 @@ class Resources(hosted.Operation):
                 stage['tools'].update({'web/dist/index.html':h,'.venv/bin/python':h,'/usr/local/bin/node':h})
                 self.space('prepared')
                 self.record['prework_seconds'] = 1500-5.5
-        self.record['stages']['prepare']['tools']['.venv/bin/python'] = digest(b'prefix')
+        if 'prepare' in self.record['stages']:
+            self.record['stages']['prepare']['tools']['.venv/bin/python'] = digest(b'prefix')
 
     def inspect(self, key: str) -> dict:
         assert (self.root / self.ids[key]).is_file()
@@ -617,6 +619,17 @@ def source_controls(root: Path) -> None:
         'aab2fee77517b7b40c858bf5ff016d00f44e5cdf', '4d69d13dc2bee89339d2bab0c4fd343614e6b859')))
     denied('runtime', check, pins=actual | stale)
     check()
+    # Keep the previous reviewed main as a refusal even in a depth-one job.
+    previous = {
+        'runtime': 'bd7ace28a47aa35dd206cebb494c6f63275c5521',
+        'cli': 'c2379c57f73d1bc750765f0a133ae3ca2febea59',
+        'web': 'afe6bceb188e477456b789ef5a2bef82d366eddf',
+        'runtime/skills/bundled': '6c3420fcf04eb87bf80423bb32648ab9b0060f34',
+    }
+    denied('runtime', check, pins=actual | previous)
+    for path, oid in previous.items():
+        denied(path, check, pins=actual | {path: oid})
+        check()
     for path in actual:
         denied(path, check, pins=actual | {path: '0'*40})
         check()
@@ -932,7 +945,7 @@ def unstarted_controls(root: Path, fault: str) -> None:
         path.mkdir()
         os.environ['RUNNER_TEMP'] = str(path)
         hosted.destination().mkdir()
-        op = Created(path,fault,0,{},path)
+        op = Created(path,fault,0,{},path,until='work')
         op.files['evidence-sentinel'] = op.sha.encode()
         op.inspections = []
         try:
@@ -1007,6 +1020,190 @@ def unstarted_controls(root: Path, fault: str) -> None:
     refuse('spurious wait','unstarted work evidence')
     positive(root/(fault+' restored'))
     print(fault,'restored local and downloaded',status,errors)
+
+
+def launch_controls(root: Path, key: str) -> None:
+    """Resume the file transport immediately before this stage's listing."""
+    command = [key,19,'command exit 19']
+    assertion = [key,125,'AssertionError']
+    interrupted = [key,125,'InterruptedError']
+    timeout = [key,124,'timeout']
+    handlers = {}
+    cid = digest(key.encode())
+
+    class Stage(Resources):
+        def docker(self, *args, **options):
+            if self.phase == key and args[:2] == ('container','ls'):
+                assert args[-1] == f'name=^/?{self.tag}-{key}$'
+                if self.fault == 'work listing':
+                    raise subprocess.CalledProcessError(19,['docker'])
+            if args[0] == 'create':
+                assert key != 'work' and args[args.index('--name')+1] == self.tag+'-'+key
+                (self.root/cid).touch(exist_ok=False)
+                return cid
+            if args[0] == 'start':
+                assert args == ('start','-ai',cid)
+                raise subprocess.CalledProcessError(19,['docker'])
+            return super().docker(*args,**options)
+
+        def inspect(self, name):
+            if name != key:
+                return super().inspect(name)
+            assert (self.root/self.ids[key]).is_file()
+            stage = self.record['stages'][key]
+            if 'config' not in stage:
+                stage.update(config=digest(b'control'),cpu=1950000000,
+                    memory=3840<<20,pids=496,network='bridge' if key=='prepare' else 'none',
+                    log=dict(Type='local',Config={'max-size':'2m','max-file':'1','compress':'false'}))
+                return dict(Status='created',Running=False,Pid=0)
+            return dict(Status='exited',Running=False,Pid=0,ExitCode=19,OOMKilled=False,Error='')
+
+        def event(self, action, value):
+            super().event(action,value)
+            if action == 'exited' and value[0] == key and self.fault in (130,143):
+                signum = self.fault-128
+                handlers[signum](signum,None)
+
+        def persist(self):
+            events = self.record['events']
+            if self.fault == 'storage' and events and events[-1][1:] == ['exited',[key,cid,19]]:
+                raise OSError
+            super().persist()
+
+        def execute(self):
+            # Only the selected call from execute, with opaque stdin for setup.
+            if key == 'work':
+                self.launch(key,hosted.COMMON+hosted.WORK,780)
+            else:
+                script, seconds = (hosted.INIT,60) if key == 'init' else (hosted.COMMON+hosted.SETUP,600)
+                assert not self.launch(key,script,seconds,b'input') and not self.record['status']
+
+    def run(fault, errors, change=None, reason=None, *, partial=False):
+        path = Path(tempfile.mkdtemp(dir=root))
+        os.environ['RUNNER_TEMP'] = str(path)
+        out = hosted.destination()
+        out.mkdir()
+        op = Stage(path,fault,0,{},path,until=key)
+        if not partial:
+            op.files['evidence-sentinel'] = op.sha.encode()
+        (out/'admission.json').write_bytes(encoded(op.admission))
+        (out/'local.go').write_bytes(b'x'*12079)
+        failures = []
+        finish_operation = op.finish
+        def finish(code):
+            assert op.record['errors'] == errors and code == op.record['status'] == errors[0][1]
+            if fault in ('work listing','deadline'):
+                assert key not in op.ids and key not in op.record['stages']
+                assert not any(a=='create' and v==key for _,a,v in op.record['events'])
+                assert any(a=='absent' and v==op.tag+'-'+key for _,a,v in op.record['events']) == (fault=='deadline')
+            else:
+                assert op.record['stages'][key]['code'] == 19
+            if change:
+                change(op.record)
+            try:
+                finish_operation(op.record['status'])
+            except AssertionError as exc:
+                failures.append(str(exc))
+                raise
+        handlers.clear()
+        with (patch.object(hosted,'ENV',{'RUNNER_TEMP':str(path)}),
+              patch.object(hosted,'Operation',return_value=op),
+              patch.object(hosted.signal,'signal',side_effect=handlers.__setitem__),
+              patch.object(op,'finish',side_effect=finish),
+              patch.object(time,'time',return_value=op.deadline-899) if fault=='deadline' else nullcontext()):
+            status = hosted.main()
+        record = op.record
+        names = {*op.ids.values(),*op.volumes.values()}
+        assert len(names) == (4 if key == 'init' else 5)
+        assert status == record['status'] == record['errors'][0][1]
+        assert [v for _,a,v in record['events'] if a=='closed'] == list(op.ids)[1:]
+        if partial:
+            assert record['errors'] == errors + [['export',125,'AssertionError']]
+            assert 'inventory' not in record
+        else:
+            assert record['inventory'] == {'evidence-sentinel':[40,digest(op.sha.encode())]}
+            assert any(e[1:] == ['exported','prefix'] for e in record['events'])
+        if change or partial:
+            if change:
+                assert failures == [reason], (key,fault,failures,reason)
+            assert op.running and not record['removed'] and set(record['unverified_absence']) == names
+            assert not any(a=='remove' for _,a,v in record['events'])
+            assert all((path/name).is_file() for name in names)
+        else:
+            assert not failures and record['errors'] == errors, (fault,failures,record['errors'])
+            assert record['phase'] == 'disposed'
+            assert set(record['removed']) == names and record['unverified_absence'] == []
+            assert not any((path/name).exists() for name in names)
+            assert hosted.downloaded(out,op.sha,1) == status
+            print(key,fault,errors,'closed, prefix exported, removed',len(names),'download',status)
+        return out,op.sha,status
+
+    def twins(fault, errors, cases):
+        out,sha,status = run(fault,errors)
+        original = (out/'operation.json').read_bytes()
+        for label, replacement, absent, reason in cases:
+            def change(record):
+                events = record['events']
+                index = next(i for i,e in enumerate(events) if e[1]=='error')
+                if fault == 'work listing':
+                    if absent:
+                        events.insert(index,[events[index][0]-1,'absent',f'rename-1-1-{key}'])
+                        index += 1
+                else:
+                    assert events[index+1][1:] == ['exited',[key,cid,19]]
+                    index += 2
+                tick = events[index][0]
+                events[index:index+1] = [[tick+i,'error',v] for i,v in enumerate(replacement)]
+                record['errors'] = [v for _,a,v in events if a=='error']
+                record['status'] = record['errors'][0][1]
+            run(fault,errors,change,reason)
+            record = json.loads(original)
+            change(record)
+            (out/'operation.json').write_bytes(encoded(record))
+            try:
+                hosted.downloaded(out,sha,1)
+            except AssertionError as exc:
+                assert str(exc) == reason, (label,str(exc))
+            else:
+                raise AssertionError(label)
+            (out/'operation.json').write_bytes(original)
+            assert hosted.downloaded(out,sha,1) == status
+            print(key,label,'retained, download refused',reason,'restored',status)
+        run(fault,errors)
+
+    invalid = 'unexpected operation error'
+    if key == 'work':
+        bad_json = [key,125,'JSONDecodeError']
+        twins('work listing',[command],[
+            ('command after absence',[command],True,'command after operation'),
+            ('listing JSON',[bad_json],False,invalid),
+            ('JSON after absence',[bad_json],True,invalid),
+            ('empty check after absence',[assertion],True,invalid),
+            ('early creation timeout',[timeout],True,'timeout after operation'),
+        ])
+        run('deadline',[timeout])
+        return
+    cases = [('bare exit',[],False,'missing stage cause'),
+             ('wrong error',[[key,125,'ValueError']],False,invalid),
+             ('duplicate assertion',[assertion,assertion],False,'extra stage cause'),
+             ('command after exit',[command],False,'command after operation'),
+             ('timeout after exit',[timeout],False,'timeout after operation'),
+             ('missing signal',[interrupted],False,invalid)]
+    for code in (130,143):
+        signal = [key,code,'signal']
+        pair = [signal,interrupted]
+        run(code,[command,*pair])
+        cases.extend([
+            ('missing interrupt',[signal],False,'unpaired interrupt'),
+            ('reversed pair',[interrupted,signal],False,invalid),
+            ('wrong phase',[signal,['work',125,'InterruptedError']],False,'unpaired interrupt'),
+            ('duplicate pair',pair+pair,False,'extra stage cause'),
+            ('assertion plus pair',[assertion,*pair],False,'extra stage cause'),
+            ('pair plus assertion',[*pair,assertion],False,'extra stage cause'),
+        ])
+    run('storage',[command,[key,125,'OSError']])
+    run('return',[command,assertion],partial=True)
+    twins('return',[command,assertion],cases)
 
 
 def ambiguous_create(root: Path) -> None:
@@ -1285,6 +1482,8 @@ def controls() -> None:
             with patch.object(hosted,'DRIVER_SHA256',digest(b'x'*12079)):
                 for fault in ('start command','start timeout','lost create'):
                     unstarted_controls(Path(scratch),fault)
+                for key in ('work','prepare','init'):
+                    launch_controls(Path(scratch),key)
             for case, fault, code in [('uncertain', 'stop', 0), ('altered', 'digest', 0),
                                       ('raw mismatch', 'raw', 19), ('combined', 'digest', 19), ('absence', 'listing', 19), ('peak','pressure',19),
                                       ('torn','incomplete',19), ('overage 19','',19), ('overage alone','',0),

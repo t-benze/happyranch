@@ -784,7 +784,7 @@ def sequence(result: dict, run: int, driver: bool, verified: bool, *, before_rem
     validation = ('AssertionError','ValueError','TypeError','KeyError','IndexError',
                   'JSONDecodeError','UnicodeDecodeError',*storage_errors)
     def failure(where: str, *, command: bool = True, exit_code: int | None = None,
-                causes: tuple = validation) -> bool:
+                causes: tuple = validation, creation_timeout: bool = False) -> bool:
         if not events or events[0][1] != 'error' or events[0][2][0] != where:
             return False
         _, code, reason = events.pop(0)[2]
@@ -795,11 +795,11 @@ def sequence(result: dict, run: int, driver: bool, verified: bool, *, before_rem
         elif reason == 'workload':
             assert exit_code == code
         elif reason == 'timeout':
-            assert command and code == 124, 'timeout after operation'
+            assert (command or creation_timeout) and code == 124, 'timeout after operation'
         elif reason == 'signal':
             assert code in (130,143)
             # interrupt records the signal, then raises into the active handler.
-            take('error', [where,125,'InterruptedError'])
+            assert take('error', [where,125,'InterruptedError'],False), 'unpaired interrupt'
         else:
             assert code == 125 and reason in causes, 'unexpected operation error'
         if exit_code:
@@ -881,8 +881,16 @@ def sequence(result: dict, run: int, driver: bool, verified: bool, *, before_rem
         reached.add(key)
         holder = key == 'holder'
         name = tag+'-'+key
-        if not take('absent',name,False) or not take('create',key,False):
-            assert failure(key)
+        if not take('absent',name,False):
+            # docker ls decodes text and checks the cap and empty result.
+            assert failure(key, causes=(*storage_errors,'UnicodeDecodeError','AssertionError'))
+            break
+        if not take('create',key,False):
+            # No command between journaling absence and recording intent.
+            # Only work checks the clock here, strictly after the last
+            # admissible start. The final observation must permit that cut.
+            late = key == 'work' and result['observed'] > cutoff-780
+            assert failure(key, command=False, causes=storage_errors, creation_timeout=late)
             break
         last = key
         stage = stages[key]
@@ -1003,8 +1011,10 @@ def sequence(result: dict, run: int, driver: bool, verified: bool, *, before_rem
                     ready = seconds >= 780
         assert set(stage) == fields
         if key in ('init','prepare') and stage.get('code'):
-            # execute asserts success for these two calls only.
-            assert take('error',[key,125,'AssertionError'],False), 'missing stage assertion'
+            # execute asserts only if launch returns. Persisting exited
+            # or the final stage can fail, or the handler can interrupt.
+            assert failure(key, command=False, causes=(*storage_errors,'AssertionError')), 'missing stage cause'
+            assert not events or events[0][1] != 'error' or events[0][2][0] != key, 'extra stage cause'
         else:
             # A completed sample or validated work result leaves only
             # persistence and interrupts. A short prework budget asserts.
