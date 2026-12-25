@@ -9,6 +9,7 @@ import hashlib
 import asyncio
 import json
 import sqlite3
+from contextlib import closing
 from datetime import datetime, timezone
 from typing import Any
 
@@ -33,15 +34,44 @@ def _pins(run: dict, visit: dict, sid: str) -> dict:
         input_selection_digest=visit['input_selection_digest'])
 
 
+def _receipt_page(conn: sqlite3.Connection, task_id: str, ids: list[int],
+                  budget: _ReadBudget) -> dict[tuple[str, int], int]:
+    """Locate all three receipt kinds once per page of actual waits in this snapshot."""
+    _require(conn.in_transaction and 0 < len(ids) <= 32, 'job_wait_receipt_bounds')
+    budget.reserve(512 + 3 * len(ids) * 256)
+    page = {}
+    # Unary + disqualifies the action-only index so SQLite can seek by task.
+    # Invalid JSON is a conflict even when no result ID can be read.
+    keys = ','.join('?' for _ in ids)
+    query = ("SELECT id,action,CASE WHEN json_valid(payload) THEN json_extract(payload,'$.wait_result_id') END "
+             "FROM audit_log WHERE task_id=? AND +action IN (?,?,?) AND CASE WHEN json_valid(payload) "
+             f"THEN json_extract(payload,'$.wait_result_id') IN ({keys}) ELSE 1 END")
+    with closing(conn.execute(query, (task_id, WAIT, CLOSED, RESUMED, *ids))) as rows:
+        for identity, action, result_id in rows:
+            budget.step()
+            key = (action, result_id)
+            _require(action in (WAIT, CLOSED, RESUMED) and result_id in ids and key not in page,
+                     'job_wait_receipt_conflict')
+            page[key] = identity
+    return page
+
+
 def _receipt(conn: sqlite3.Connection, task_id: str, action: str, result_id: int,
-             budget: _ReadBudget | None = None) -> tuple[int, dict] | None:
+             budget: _ReadBudget | None = None, *,
+             page: dict[tuple[str, int], int] | None = None) -> tuple[int, dict] | None:
     budget = budget or _ReadBudget()
     budget.step()
-    rows = conn.execute('SELECT id,agent,typeof(payload),length(CAST(payload AS BLOB)) FROM audit_log '
+    if page is not None and (action, result_id) not in page:
+        return None
+    query = ('SELECT id,agent,typeof(payload),length(CAST(payload AS BLOB)) FROM audit_log '
         'WHERE task_id=? AND action=? AND CASE WHEN json_valid(payload) THEN '
-        'json_extract(payload,\'$.wait_result_id\')=? ELSE 1 END ORDER BY id LIMIT 2',
-        (task_id, action, result_id)).fetchall()
-    _require(len(rows) <= 1, 'job_wait_receipt_conflict')
+        'json_extract(payload,\'$.wait_result_id\')=? ELSE 1 END')
+    args = (task_id, action, result_id)
+    if page is not None:
+        query += ' AND id=?'
+        args += (page[action, result_id],)
+    rows = conn.execute(query + ' ORDER BY id LIMIT 2', args).fetchall()
+    _require(len(rows) == 1 or (page is None and not rows), 'job_wait_receipt_conflict')
     if not rows:
         return None
     identity, agent, kind, size = rows[0]
@@ -83,10 +113,11 @@ def _row(conn: sqlite3.Connection, visit: dict, sid: str, *, wait_only: bool = F
 
 
 def accepted_wait(conn: sqlite3.Connection, run: dict, visit: dict, row: dict,
-                  budget: _ReadBudget | None = None) -> tuple[int, dict] | None:
+                  budget: _ReadBudget | None = None, *,
+                  page: dict[tuple[str, int], int] | None = None) -> tuple[int, dict] | None:
     if row['waiting_on_job_ids'] is None:
         return None
-    receipt = _receipt(conn, visit['task_id'], WAIT, row['id'], budget)
+    receipt = _receipt(conn, visit['task_id'], WAIT, row['id'], budget, page=page)
     _require(receipt is not None, 'job_wait_acceptance_missing')
     value = receipt[1]
     ids = job_ids(json.loads(row['waiting_on_job_ids']))
@@ -115,20 +146,23 @@ def discover_result(conn: sqlite3.Connection, run: dict, visit: dict,
                 + 'ORDER BY id LIMIT 32', (visit['task_id'], visit['principal'], cursor)).fetchall()
             if not ids:
                 break
+            page = None
+            if wait_only and budget._snapshot is not None and budget._snapshot[0] is conn:
+                page = _receipt_page(conn, visit['task_id'], [key for (key,) in ids], budget)
             for (identity,) in ids:
                 budget.step()
                 row = _native_result(conn, identity)
                 budget.reserve(8 * len(row['output_summary'].encode('utf8')) + 32768)
                 _require(final is None and (sid is None or sid == row['session_id']), 'job_wait_lineage_conflict')
-                wait = accepted_wait(conn, run, visit, row, budget)
+                wait = accepted_wait(conn, run, visit, row, budget, page=page)
                 if wait is None:
                     _require(row['session_id'] == visit['session_id'], 'job_wait_lineage_conflict')
                     final = row
                 else:
                     _require(count is None or count == wait[1]['origin_count'], 'job_wait_lineage_conflict')
                     count = wait[1]['origin_count']
-                    closed = _receipt(conn, visit['task_id'], CLOSED, identity, budget)
-                    resumed = _receipt(conn, visit['task_id'], RESUMED, identity, budget)
+                    closed = _receipt(conn, visit['task_id'], CLOSED, identity, budget, page=page)
+                    resumed = _receipt(conn, visit['task_id'], RESUMED, identity, budget, page=page)
                     if resumed is not None:
                         _require(closed is not None and resumed[1].get('closed_id') == closed[0]
                             and resumed[1].get('closed_digest') == _digest(closed[1])

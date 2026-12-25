@@ -75,6 +75,12 @@ def _sequential_completion_audit(audit: dict, sources: dict[int, dict], budget: 
                 # prepaying, or startup cost grows with audits times sources.
                 if (audit['task_id'], audit['agent']) != (source['task_id'], source['agent']):
                     continue
+                # Pinned reports must match both fields in the typed comparison
+                # below. Older unpinned reports still need every possible match.
+                if '_result_row_id' in body or '_result_session_id' in body:
+                    if (body.get('_result_row_id'), body.get('_result_session_id')) != (
+                            source['id'], source['session_id']):
+                        continue
                 # Prepay the original model/parse and full typed equality workspace.
                 # The same original allowance bounds all work within this record.
                 size = 0

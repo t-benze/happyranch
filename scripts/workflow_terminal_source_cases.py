@@ -240,4 +240,15 @@ def run_cases(fixture: Callable[..., Any], land: Callable[..., Any], page: Calla
     assert not _sequential_completion_audit(audit, others, _Budget())
     assert not _sequential_completion_audit(audit, {1: source('own', 1, 'other-agent')}, _Budget())
     assert not _sequential_completion_audit(audit, {1: own, 2: dict(own, id=2)}, _Budget())
+    # A single initiator can submit several starts. Only the pinned source
+    # can match, but its entire report must still agree, including ID types.
+    pinned = dict(json.loads(payload), _result_row_id=1, _result_session_id=own['session_id'])
+    repeated = {n: dict(own, id=n) for n in range(1, 65)}
+    single, multiple = _Budget(), _Budget()
+    exact = dict(audit, payload=json.dumps(pinned))
+    assert _sequential_completion_audit(exact, {1: own}, single)
+    assert _sequential_completion_audit(exact, repeated, multiple)
+    assert multiple.consumed == single.consumed
+    for change in (dict(_result_row_id=True), dict(_result_session_id='wrong'), dict(output_summary='changed')):
+        assert not _sequential_completion_audit(dict(audit, payload=json.dumps(pinned | change)), repeated, _Budget())
     print('PASS completion-audit cost excludes unrelated workflow starts', flush=True)

@@ -9,6 +9,7 @@ import json
 import os
 import sqlite3
 import time
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
@@ -55,8 +56,78 @@ def measure(conn, slug, *, startup=True):
                           for kind, values in per_run.items() if values})
 
 
-def ledger_cases():
+def _wait_history_cases() -> None:
+    """Replay two pages of wait receipts amidst unrelated audit traffic."""
+    from runtime.workflows import sequential_jobs as jobs
+    from runtime.workflows.sequential_business_hold import generic_callback_bytes
+    from runtime.workflows.sequential_dispatch import _native_result
+    from runtime.workflows.sequential_refusals import HistoryRefusal
+
+    run = dict(org_slug='scratch', id='run')
+    visit = dict(task_id='task', principal='agent', id='visit', assignment_id='assignment',
+                 assignment_generation=1, input_selection_digest='0' * 64, session_id='s33')
+    with closing(sqlite3.connect(':memory:')) as conn:
+        conn.executescript("""
+            CREATE TABLE task_results(id INTEGER PRIMARY KEY, task_id, agent, session_id, status,
+                output_summary, decision_json, confidence_score, risks_flagged, output_dir,
+                waiting_on_job_ids, verdict, local_ci);
+            CREATE TABLE audit_log(id INTEGER PRIMARY KEY, task_id TEXT, agent TEXT, action TEXT, payload TEXT);
+            CREATE INDEX by_task ON audit_log(task_id);
+            CREATE INDEX by_action ON audit_log(action);
+        """)
+        insert = "INSERT INTO audit_log(task_id,agent,action,payload) VALUES(?, 'agent', ?, ?)"
+        conn.executemany(insert, (('other', jobs.WAIT, '{') for _ in range(4000)))
+        for n in range(1, 34):
+            sid = 's' + str(n - 1)
+            conn.execute("""INSERT INTO task_results VALUES(?, 'task', 'agent', ?, 'blocked',
+                'summary', NULL, 1, NULL, NULL, '["job"]', NULL, NULL)""", (n, sid))
+            pins = dict(jobs._pins(run, visit, sid), wait_result_id=n)
+            wait = dict(pins, format='workflow-sequential-job-wait@1', origin_count=n,
+                        result_digest=jobs._digest(_native_result(conn, n)))
+            conn.execute(insert, ('task', jobs.WAIT, _bytes(wait).decode()))
+            closed = dict(pins, format='workflow-sequential-job-wait-closed@1')
+            receipt_id = conn.execute(insert, ('task', jobs.CLOSED, _bytes(closed).decode())).lastrowid
+            resume = dict(pins, format='workflow-sequential-job-wait-resumed@1', closed_id=receipt_id,
+                          closed_digest=jobs._digest(closed), session_id='s' + str(n), step_count=n + 1)
+            conn.execute(insert, ('task', jobs.RESUMED, _bytes(resume).decode()))
+
+        def replay() -> None:
+            budget = _ReadBudget(sql_limit=100000)
+            with budget.startup_accounting(), budget.full_snapshot(conn, {}), budget.run_record():
+                assert jobs.discover_result(conn, run, visit, budget, wait_only=True) is None
+
+        replay()
+        for action, payload in ((jobs.WAIT, _bytes(wait).decode()), (jobs.CLOSED, '{'),
+                                (jobs.RESUMED, _bytes(resume).decode())):
+            conn.execute('SAVEPOINT damaged')
+            conn.execute(insert, ('task', action, payload))
+            try:
+                replay()
+            except HistoryRefusal as exc:
+                assert exc.code == 'job_wait_receipt_conflict'
+            else:
+                raise AssertionError('invalid wait history admitted')
+            finally:
+                conn.execute('ROLLBACK TO damaged')
+                conn.execute('RELEASE damaged')
+
+        budget = _ReadBudget(consumed=17)
+        with budget.startup_accounting():
+            for n in range(1, 34):
+                with budget.run_record():
+                    first = generic_callback_bytes(conn, n, budget)
+                    assert budget.consumed > 17 and first is not None
+                    assert generic_callback_bytes(conn, n, budget) is first
+                assert not budget.callback_cache and budget.consumed == 17
+        with budget.run_record():
+            generic_callback_bytes(conn, 1, budget)
+        assert 1 in budget.callback_cache and budget.consumed > 17
+    print('PASS paged waits, damaged receipts and run-local callback charges', flush=True)
+
+
+def ledger_cases() -> None:
     """Original hard record limits, sticky exhaustion and no new runtime credit."""
+    _wait_history_cases()
     for budget in (_Budget(), _ReadBudget()):
         initial = _cost(budget)
         with budget.startup_accounting():
