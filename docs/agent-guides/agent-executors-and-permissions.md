@@ -1567,7 +1567,11 @@ Codex `input_tokens` remains normalized to net uncached input under issue
 #216. A terminal integer `cache_write_input_tokens` is now stored as
 `cache_creation_tokens` exactly (`0` is reported zero); absent/non-integer is
 `NULL`. The normalizer makes Fresh input complete only when both uncached input
-and cache write are reported. See
+and cache write are reported. For built-in Codex conversational REPLY
+launches using `exec resume`, the thread writer preserves the model and
+masked raw evidence but records all five counts as unknown, including on
+explicit decline. The historical 0.153.4 parser example cannot establish
+turn-local counts for these launches. See
 `docs/specs/2026-09-30-usage-v1-design.md` for the complete state,
 coverage, source-evidence, and resumed-conversation regression contract.
 

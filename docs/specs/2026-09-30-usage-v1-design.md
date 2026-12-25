@@ -35,7 +35,7 @@ lifecycle read model/coverage queries, or add a route or UI.
 
 ## Stored Codex contract
 
-For the last terminal `turn.completed` event only:
+The parser uses the last terminal `turn.completed` event only.
 
 - `input_tokens` remains `max(input_tokens - cached_input_tokens, 0)` when
   both source fields are integers (issue #216); otherwise its prior behavior
@@ -107,6 +107,27 @@ is absent.
 
 ## Codex resumed-conversation regression
 
+For new conversational REPLY writes, including explicit declines, the built-in
+Codex `exec resume` interface cannot reliably attribute counts to this wake.
+The thread writer keeps the returned model and masked raw evidence and stores
+SQL NULL for all five counters, even for zero or plausible turn-local values.
+Without a Usage object there is no insert. Workload and Efficiency still count
+each start. An unknown row contributes no reported classes or known decline
+usage. This deliberately reduces measured coverage without rewriting history.
+
+The producing launch decides, including on interruption. A fresh retry after
+eviction or a fresh corrective nudge retains normal parsing. The first committed
+row for the runtime session still wins. Other executors, BOOTSTRAP,
+TASK_FOLLOWUP and task accounting are unchanged.
+
+On 0.179.0, omitted usage and explicit zero could yield identical observations
+on both SSE and WebSocket. Subtracting endpoints cannot establish complete
+coverage. Positive attribution requires supported numeric evidence exclusive
+to the final attempt through post-callback work, or continuous exclusive
+checkpoints with equivalent field presence and completeness.
+
+### Historical parser evidence
+
 THR-272 seq44 records a controlled two-turn resume test, and seq47 confirms
 the result against live resumed conversations. The offline fixtures preserved
 here are two consecutive turns from one resumed product-lead conversation on
@@ -117,7 +138,8 @@ deployed codex-cli 0.153.4:
 | A | 2,634,338 | 2,452,096 | 0 | 10,353 | 5,108 |
 | B | 545,539 | 460,160 | 0 | 1,827 | 979 |
 
-Turn B is lower than turn A, which a cumulative counter cannot be. Tests parse
+The decrease in this 0.153.4 pair is historical evidence only. It cannot
+establish turn scope for other resumes. Parser controls read
 both objects independently and also place both `turn.completed` events in one
 stdout stream to prove the parser returns the last event, never their sum.
 
@@ -134,10 +156,11 @@ On every Codex CLI major-version change:
 3. Parse each turn independently with `_parse_codex_usage`; verify the second
    object represents that turn rather than approximately A+B. Feed both
    terminal events to one parser call and verify the second event wins.
-4. Replace the two numeric fixtures, update the recorded CLI version and this
+4. Add the two numeric fixtures, update the recorded CLI version and this
    evidence table, and run the focused parser/normalizer/database tests.
-5. If the check is ambiguous or cumulative, withhold Codex Efficiency until
-   the semantics are understood. Codex Workload remains available.
+5. Keep unsupported resumed REPLY counts unknown. A two-turn parser check
+   alone cannot establish attribution. Keep the historical evidence dated
+   and distinguish any newly verified interface and scope.
 
 This procedure is opt-in and never runs live in CI.
 
