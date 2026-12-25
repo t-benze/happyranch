@@ -784,7 +784,11 @@ def sequence(result: dict, run: int, driver: bool, verified: bool, *, before_rem
             assert code == 125
         if exit_code:
             assert not consumed and code == exit_code
-            assert reason in ('workload','command exit '+str(exit_code))
+            # Only a successful docker start -a returns output to launch.
+            if 'output' in stages[where]:
+                assert reason == 'workload'
+            else:
+                assert reason.startswith('command exit ')
         consumed.append(where)
         return True
 

@@ -463,7 +463,18 @@ def interfaces(root: Path, full: dict) -> None:
                     other.write_bytes(alternate)
                 (base/'handoff.json').write_bytes(transfer)
                 assert work.sealed_inputs() == (digest(transfer),source['parent'])
-            print(objective, 'literal roots, 12 roles/14 DBs, empty/missing/extra/swapped refusals and restoration')
+            closure_path = base/'closed-01.json'
+            original = closure_path.read_bytes()
+            closure_path.write_bytes(encoded(dict(json.loads(original),observations='0'*64)))
+            try:
+                work.enter(node,sha)
+            except ValueError as error:
+                assert error.args == ('controller specimen binding',)
+            else:
+                raise AssertionError('unbound observations')
+            assert not (directory/'once').exists()
+            closure_path.write_bytes(original)
+            print(objective, 'literal roots, 12 roles/14 DBs, empty/missing/extra/swapped/closure refusals and restoration')
             predecessor = directory.parent/f'{i-1:02d}'
             for path in [base/'closed-01.json',predecessor/'receipt.json',predecessor/'wait.json',
                          predecessor/'expected.json',predecessor/'parent.log',base/(vector[-2][1]+'.xml'),
@@ -754,11 +765,16 @@ def archive_controls(op: Resources) -> None:
         error[0] = events[-1][0]+1
         events.append(error)
         check(moved)
-        for field,value in ((0,'dispose'),(2,'command exit 125')):
+        for field,value in ((0,'dispose'),(2,'command exit 125'),(2,'workload')):
             wrong = json.loads(encoded(op.record))
             wrong['errors'][0][field] = value
             next(e for e in wrong['events'] if e[1]=='error')[2][field] = value
             check(wrong)
+        workload = json.loads(encoded(op.record))
+        workload['stages']['work']['output'] = digest(b'control')
+        workload['errors'][0][2] = 'workload'
+        next(e for e in workload['events'] if e[1]=='error')[2][2] = 'workload'
+        check(workload,19)
         check(op.record,19)
         print('late error, dispose relabel and command status mismatch refused, restored 19')
 
@@ -781,7 +797,7 @@ def archive_controls(op: Resources) -> None:
                 value[2] = 0
         good['stages']['prepare']['tools']['.venv/bin/python'] = digest(b'prefix')
         check(good,0)
-        for start,launch,end,seconds in ((900,900,1550,780),(6,6.25,7,780),(6,6.25,7,1496),
+        for start,launch,end,seconds in ((720,720,1500,780),(900,900,1550,780),(6,6.25,7,780),(6,6.25,7,1496),
                                          (6,721,722,1494.5),(720,720,1501,780),(6,6.25,787,1494.5)):
             altered = json.loads(encoded(good))
             altered.update(prework_seconds=seconds,observed=started+1600)
@@ -790,7 +806,7 @@ def archive_controls(op: Resources) -> None:
             owned = next(e for e in altered['events'] if e[1]=='owned' and e[2][0]=='work')
             owned[2][3] = digest(encoded({k:v for k,v in stage.items() if k not in
                 ('code','peak_error','finished','closed','launched','output','pressure')}))
-            check(altered)
+            check(altered, 0 if end == 1500 else None)
         check(good,0)
         print('rehashed late work, impossible samples, launch, reserve and duration refused, restored 0')
         for key in ('pull','start','mounted','closed','sample','absent-id'):
@@ -905,26 +921,34 @@ def parent_files(root: Path, code: int, complete: dict, case: str) -> tuple:
         assert (scratch/'history/retained').stat().st_size == size
         work.retain_wait(directory,attempt,log,faults)
         assert work.read(directory/'wait.json') == encoded(attempt)
-        if case == 'no XML':
-            phase = 'wait'
-        else:
-            raw = junit(node,code)
-            (scratch/(node+'.xml')).write_bytes(raw)
-            (out/(node+'.xml')).write_bytes(raw)
-            stages.append(dict(node=MODULE+'::'+node, ordinal=ordinal, seconds=1, **attempt,
-                               python=digest(b'prefix'),log_bytes=len(log),log_sha256=digest(log),
-                               xml_sha256=digest(raw),xml_bytes=len(raw),error=work.raw_case(raw,node,code)))
-            phase = 'xml' if code else 'post'
-            if not code:
-                attempt = None
-        if case == 'torn':
-            phase = 'started'
+        phase = 'started'
+        if case != 'no XML':
+            data = junit(node,code)
+            (scratch/(node+'.xml')).write_bytes(data[:-1] if case=='torn' else data)
+        try:
+            observed = work.parent_xml(node,code)
+        except work.ET.ParseError:
+            assert case == 'torn'
             faults.append('validation')
+        else:
+            if observed is None:
+                assert case == 'no XML'
+                phase = 'wait'
+            else:
+                raw,error = observed
+                (out/(node+'.xml')).write_bytes(junit(node,code,error))
+                stages.append(dict(node=MODULE+'::'+node, ordinal=ordinal, seconds=1, **attempt,
+                                   python=digest(b'prefix'),log_bytes=len(log),log_sha256=digest(log),
+                                   xml_sha256=digest(raw),xml_bytes=len(raw),error=error))
+                phase = 'xml' if code else 'post'
+                if not code:
+                    attempt = None
         status = work.finalize(sha,tree,stages,code,phase,attempt,faults,True)
         if case == 'torn':
             assert status == 19 and not (scratch/'manifest.json').exists()
             detail = work.receipt(work.read(scratch/'incomplete.json'))
-            assert detail['attempt'] == attempt and detail['xml'] == [True,False]
+            assert detail['attempt'] == attempt and detail['xml_present'] == [True,False]
+            assert detail['unattempted'] == [NODES[1]]
             assert detail['faults'] == ['validation','finalization']
         elif case.startswith('overage'):
             assert status == (code or 125)

@@ -1555,8 +1555,12 @@ def attest_role(path: Path, role: str) -> dict:
                 history = read_sequential_history(conn, expected_org_slug=slug)
                 assert len(history.run_ids) == (2 if role == 'order' else 1)
         if role not in WORKFLOWS:
-            for definition in (root / 'org/agents').glob('*.md'):
-                check_packages(root / 'workspaces' / definition.stem, path / 'store', reflection=role in HISTORY[:4])
+            agents = ('manager',) if role in HISTORY[:4] else ROSTER
+            if role == 'web-v1':
+                agents = (*agents, 'zo','wellness','x','k')
+            assert {p.stem for p in (root/'org/agents').glob('*.md')} == set(agents)
+            for agent in agents:
+                check_packages(root/'workspaces'/agent, path/'store', reflection=role in HISTORY[:4])
         result[slug] = fingerprint(typed(work.immutable(db)))
     tree = inventory(path)
     assert len(tree) <= 8000

@@ -836,9 +836,11 @@ def enter(node: str, sha: str) -> str:
         # The controller writes this independently of the child after wait,
         # home removal and inspection. Rehashing a child chain is insufficient.
         closure = receipt(read(ROOT/f'closed-{i:02d}.json'))
+        if closure['observations'] != digest(read(ROOT/'observations.json',65536)):
+            raise ValueError('controller specimen binding')
         assert encoded(closure) == encoded(dict(receipt=digest(completed),wait=actual['wait'],
                                                 handoff=seal,closed=True,ordinal=i,
-                                                observations=digest(read(ROOT/'observations.json',65536))))
+                                                observations=closure['observations']))
         assert actual['wait']['start'] > last and actual['wait']['pid'] not in pids
         last = actual['wait']['start']
         pids.add(actual['wait']['pid'])
@@ -876,6 +878,14 @@ def retain_wait(directory: Path, attempt: dict, log: bytes, faults: list) -> Non
         faults.append('wait_capacity')
 
 
+def parent_xml(node: str, code: int) -> tuple[bytes, bool] | None:
+    path = ROOT/(node+'.xml')
+    if code and not os.path.lexists(path):
+        return None
+    raw = read(path, 1048576)
+    return raw, raw_case(raw, node, code)
+
+
 def finalize(sha: str, tree: str, stages: list, code: int, phase: str, attempt: dict | None,
              faults: list, closed: bool) -> int:
     try:
@@ -902,9 +912,11 @@ def finalize(sha: str, tree: str, stages: list, code: int, phase: str, attempt: 
         code = code or 125
         faults.append('finalization')
         try:
-            detail = dict(exit=code, phase=phase, attempt=attempt, faults=faults,
-                          error=type(error).__name__, stages=stages,
-                          xml=[os.path.lexists(ROOT/(node+'.xml')) for node in NODES])
+            detail = failure_record(stages, code, phase, attempt, faults)
+            detail.update(error=type(error).__name__, stages=stages,
+                          xml_present=[os.path.lexists(ROOT/(node+'.xml')) for node in NODES])
+            # Required projections can be missing even when raw XML is present.
+            del detail['xml']
             (ROOT/'incomplete.json').write_bytes(encoded(detail))
         except Exception:
             print('incomplete parent proof', file=sys.stderr)
@@ -958,15 +970,15 @@ def run(sha: str, authority: dict) -> int:
                 attempt = wait_parent(child, stamp)
                 code = attempt['exit']
             retain_wait(directory, attempt, log, faults)
-            if not os.path.lexists(xml) and code:
+            observed_xml = parent_xml(node, code)
+            if observed_xml is None:
                 phase = 'wait'
                 break
-            raw = read(xml, 1048576)
+            raw, error = observed_xml
             checksum = digest(raw)
             assert not peers() and clean(sha) == tree
             python = interpreter_digest(log, Path('/source'), sha)
             assert read(xml, 1048576) == raw
-            error = raw_case(raw, node, code)
             if not code:
                 assert build_identity(Path('/source/web/dist')) == build
                 assert read(directory/'descriptor.json') == entry and (directory/'once').is_file()
