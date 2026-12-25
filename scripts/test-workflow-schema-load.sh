@@ -14789,6 +14789,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
         loop=asyncio.get_running_loop();real=httpx.Client;out,err=io.StringIO(),io.StringIO()
         def transport(request):
             assert request.method=='GET' and 'authorization' not in request.headers
+            assert request.headers['x-happyranch-surface']=='cli' and 'origin' not in request.headers and not request.content
             if old_context is not None:
                 assert set(request.url.params.get_list('definitions')) == {d['selector'] for d in old_context['definitions']}
                 return httpx.Response(200, content=s4bytes(old_context))
@@ -14810,6 +14811,10 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
         raw=out.getvalue().removesuffix('\n').encode();assert raw==s4bytes(json.loads(raw))
         decision=json.loads(raw)
         assert decision['action']=='workflow_start' and 'workflow' not in decision
+        if any('assignee' in role for member in members for role in member['role_overrides']):
+            warning = err.getvalue()
+            assert 'founder_assignment_not_ready' in warning and 'Do not submit' in warning, warning
+            assert 'copy the decision' not in warning, warning
         return decision
 
     async def dr_post(f, decision, *, status=200, code=None, body=None, consume=True):

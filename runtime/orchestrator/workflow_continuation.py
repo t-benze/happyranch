@@ -281,7 +281,7 @@ class WorkflowContinuation:
         from runtime.workflows.sequential_task_history import read_write_history, read_cancellation_headroom
         from runtime.workflows.sequential_start_discovery import read_start_source_v2
         from runtime.workflows.sequential_start import _generic_selection, _selected_layout
-        from runtime.workflows.sequential_assignments import parse_assignment_start
+        from runtime.workflows.sequential_assignments import captured_entry_principal, parse_assignment_start
         starts = _start_capture.get()
         _require(starts is not None, 'workflow_start_capture_missing')
         captures, revise_limit = starts
@@ -329,7 +329,7 @@ class WorkflowContinuation:
                 run_id = _identity('run', self.org.slug, task.assigned_agent, task_id, command.operation_key)
                 # Every fresh member starts with the definition's entry assignment.
                 resolved = json.loads(capture.snapshot_bytes)
-                principal = next(node['principal'] for node in resolved['nodes'] if node['node'] == compiled.definition.entry_node)
+                principal = captured_entry_principal(resolved, compiled)
                 visit_id = _identity('visit', run_id, '1')
                 runs.append(dict(engine_version=2, state='running', id=run_id, source_task_id=task_id,
                     source_principal=task.assigned_agent, source_session_id=task.current_session_id,

@@ -304,6 +304,7 @@ def _recognized_plural(value: dict, raw: object, result_id: int, sequential: dic
     every other residual scalar is scanned on the original budget.
     """
     from runtime.workflows.sequential_assignments import validate_assignment_snapshot
+    from runtime.workflows.sequential_contracts import BindingClaim
     from runtime.workflows.sequential_definition import compile_generic_definition, parse_generic_start, validate_generic_start
     from runtime.workflows.sequential_history import GenericStorageSettings
     _require(set(value) in ({'action', 'workflows'}, {'action', 'workflows', 'consume_notifications'},
@@ -321,6 +322,7 @@ def _recognized_plural(value: dict, raw: object, result_id: int, sequential: dic
         _reserve(budget, 12 * len(raw) + 4096)
         command_raw = json.dumps(item, sort_keys=True, separators=(',', ':'), ensure_ascii=False, allow_nan=False).encode('utf8')
         command = parse_generic_start(command_raw)
+        _require(all(isinstance(role, BindingClaim) for role in command.role_overrides))
         _require(command.operation_key not in keys)
         keys.add(command.operation_key)
         pin = item['definition']

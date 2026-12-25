@@ -295,7 +295,11 @@ and `zh-CN`.
 Start@2 B2+B3 uses genuine atomic first/later completion admission, original source
 settlement, initiator-owned hold recovery and source-never-auto-completes semantics;
 [the current contract](contracts/reusable-workflows.md#r2-unit-b-start2-admission-and-continuation) owns details.
-Discovery/composition remain read-only; no UI or thread/wake/dream authority is added.
+Discovery and composition remain read-only. Custom roles expose static Founder
+eligibility and direct conflicts. The definition reports closed readiness.
+Mixed previews carry a do-not-submit warning on stderr. Fresh completion refuses
+the whole batch with `founder_assignment_not_ready` after graph checks.
+No UI or thread/wake/dream authority is added.
 
 [Draft → Review was withdrawn](contracts/reusable-workflows.md#withdrawn-preset-history).
 An old `?workflow=draft-review` link opens default Coding Setup with no write.

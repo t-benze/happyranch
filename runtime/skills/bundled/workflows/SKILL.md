@@ -83,6 +83,10 @@ Never fill a missing role from a bundle, org setting or a previous run. Use the
 discovered `eligible_agent_ids`; candidate listing is advisory and
 does not prove that a whole tuple meets independence. Settings control Allow/Disable; preserve their generation/snapshot_digest pins.
 Role agents are always assigned at launch, without defaults.
+Founder assignment is closed. Custom role eligibility and conflict fields
+describe the graph only. Use eligible agents for every launch. Never submit
+a Founder preview. The entire batch would refuse with
+`founder_assignment_not_ready` even when its graph is valid.
 
 Create an absolute canonical UTF-8 JSON input file: sorted keys, compact
 separators, Unicode verbatim, no duplicate keys or trailing newline; at most

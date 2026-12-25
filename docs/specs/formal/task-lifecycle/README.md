@@ -61,6 +61,24 @@ finite abstraction results, not proof of SQLite execution, native cleanup or
 production deployment; no CI gate is added. Author receipts are in
 `dev_agent/output/TASK-20503/terminal-source-layout*.log`.
 
+## Closed Founder assignment at admission
+
+`FounderAdmission.tla` models a two-member Start@2 batch, first adoption or
+an existing source owner, drift before commit, outer settlement, advance,
+public replay, payload conflict and the stricter internal replay boundary.
+`Check` abstracts fresh selection and writer validation. `Commit` abstracts the
+single result, membership, allocation and receipt transaction. `Advance`
+requires settlement. Refusal and replay preserve ownership. Terminal refusal
+stutters. SQLite locking, byte budgets, actual principal checks and later
+Founder actions are outside this model.
+
+Use the [pinned command](#run-tlc) with module `FounderAdmission`, config
+`founder-admission.cfg` and a fresh task-private metadir per invocation.
+TLC 2.19 on Java 21 generated 61 states, 41 distinct, depth 7, exit 0.
+With `founder-admission-unsafe.cfg` TLC exited 12 at depth 3. An agent followed
+by a Founder refusal left the first member allocated without a receipt,
+violating `Atomic`.
+
 ## Sequential per-run allowance (PR2 Stage2C)
 
 `SequentialAllowance.tla` covers pristine and acceptance holds, native owner
