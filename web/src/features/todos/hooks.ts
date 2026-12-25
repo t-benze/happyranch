@@ -4,7 +4,7 @@
 import { ApiError, tasks } from '@/lib/api'
 import { useTargetGeneration } from '@/lib/native/hooks'
 import { currentGeneration } from '@/lib/native/target'
-import { useEffect } from 'react'
+import { useLayoutEffect } from 'react'
 import { useParams } from 'react-router-dom'
 import { QueryObserver, type QueryClient, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 // eslint-disable-next-line no-restricted-imports -- schedule API has no @/hooks accessor yet; THR-105 local hook wrapper
@@ -72,7 +72,9 @@ export function useTodoList(org: string, filters: TodoListFilters = {}) {
   const generation = useTargetGeneration()
   const client = useQueryClient()
   const { scheduleId } = useParams()
-  useEffect(() => {
+  // Cached rows can mount with the list. Register before their passive
+  // query subscriptions start the first batch of reads.
+  useLayoutEffect(() => {
     if (scheduleId || !generation) return
     const pending = new Set<() => void>()
     const retain = (owner: string, id: string, target: string) => {
