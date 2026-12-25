@@ -778,6 +778,7 @@ def enter(node: str, sha: str) -> str:
 
 def build_identity(directory: Path) -> str:
     assert directory.resolve(strict=True) == directory.absolute()
+    read(directory/'index.html')
     paths = sorted(directory.rglob('*'))
     assert paths and len(paths) <= 14000
     values = []
