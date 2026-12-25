@@ -13,6 +13,7 @@ import { Button } from '@/design-system/primitives/Button'
 import { useTranslation } from '@/hooks/i18n'
 
 interface ConfirmDialogProps {
+  restoreFocus: () => void
   open: boolean
   onOpenChange: (open: boolean) => void
   title: string
@@ -24,6 +25,7 @@ interface ConfirmDialogProps {
 }
 
 export function ConfirmDialog({
+  restoreFocus,
   open,
   onOpenChange,
   title,
@@ -36,7 +38,7 @@ export function ConfirmDialog({
   const { t } = useTranslation()
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent closeLabel={t('common.close')}>
+      <DialogContent onCloseAutoFocus={restoreFocus} closeLabel={t('common.close')}>
         <DialogHeader>
           <DialogTitle>{title}</DialogTitle>
           <DialogDescription>{description}</DialogDescription>

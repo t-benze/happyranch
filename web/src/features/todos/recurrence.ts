@@ -1,5 +1,6 @@
 import type { ScheduleRecurrence } from '@/lib/api/types'
-import type { MessageKey } from '@/lib/i18n'
+import { formatDateShapeFor } from '@/lib/i18n/format'
+import type { Locale, MessageKey } from '@/lib/i18n'
 import type { Translate } from './strings'
 
 /** RRULE weekday token -> catalog key; unknown tokens render verbatim. */
@@ -34,18 +35,33 @@ export function ordinalName(token: string, t: Translate): string {
   return lookup(ORDINAL_KEYS, token, t)
 }
 
-/**
- * Presentation of a native recurrence rule through catalog templates. Raw
- * daemon values (time strings, IANA timezone ids, `until` dates, unknown
- * tokens) are interpolated verbatim.
- */
+function civil(value: unknown, locale: Locale, year = true): string {
+  const date = new Date(String(value) + 'T00:00:00Z')
+  if (!Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== value) return ''
+  return formatDateShapeFor(locale, date, year ? 'monthDayYear' : 'monthDay', 'UTC')
+}
+
+function monthDay(day: number, locale: Locale): string {
+  if (locale !== 'en') return String(day)
+  const suffix = { one: 'st', two: 'nd', few: 'rd' } as Record<string, string>
+  return day + (suffix[new Intl.PluralRules(locale, { type: 'ordinal' }).select(day)] ?? 'th')
+}
+
 export function formatRecurringRule(
   rule: ScheduleRecurrence | null,
   timezone: string,
   t: Translate,
+  locale: Locale,
 ): string {
-  if (!rule) return t('todos.recurrence.fallback')
+  if (!rule || !Object.hasOwn(EVERY_KEYS, String(rule.freq))) return ''
   const interval = Number(rule.interval ?? 1)
+  if (!Number.isInteger(interval) || interval < 1 ||
+      (rule.count != null && (!Number.isInteger(rule.count) || Number(rule.count) < 1 || rule.until)) ||
+      (rule.until && !civil(rule.until, locale))) return ''
+  const validDays = Array.isArray(rule.byday) && rule.byday.length && rule.byday.every(day => Object.hasOwn(DAY_KEYS, day))
+  if (rule.freq === 'WEEKLY' && !validDays) return ''
+  if (rule.freq === 'MONTHLY' && !(Number.isInteger(rule.bymonthday) && Number(rule.bymonthday) >= 1 && Number(rule.bymonthday) <= 31)
+      && !(validDays && Array.isArray(rule.byday) && rule.byday.length === 1 && Object.hasOwn(ORDINAL_KEYS, String(rule.ordinal)))) return ''
   const freq = String(rule.freq)
   const [oneKey, manyKey] = Object.prototype.hasOwnProperty.call(EVERY_KEYS, freq)
     ? EVERY_KEYS[freq]
@@ -58,7 +74,7 @@ export function formatRecurringRule(
     })
   }
   if (rule.freq === 'MONTHLY') {
-    if (rule.bymonthday) base = t('todos.recurrence.onMonthDay', { every: base, day: String(rule.bymonthday) })
+    if (rule.bymonthday) base = t('todos.recurrence.onMonthDay', { every: base, day: monthDay(Number(rule.bymonthday), locale) })
     else if (rule.ordinal && Array.isArray(rule.byday)) {
       base = t('todos.recurrence.onOrdinal', {
         every: base,
@@ -67,11 +83,16 @@ export function formatRecurringRule(
       })
     }
   }
+  if (rule.freq === 'YEARLY') {
+    const days = civil(rule.anchor_date, locale, false)
+    if (!days) return ''
+    base = t('todos.recurrence.onDays', { every: base, days })
+  }
   const timed = rule.time
     ? t('todos.recurrence.atTime', { rule: base, time: String(rule.time), timezone })
     : t('todos.recurrence.inTimezone', { rule: base, timezone })
   const ending = rule.until
-    ? t('todos.recurrence.endsOn', { date: String(rule.until) })
+    ? t('todos.recurrence.endsOn', { date: civil(rule.until, locale) })
     : rule.count
       ? t('todos.recurrence.endsAfter', { count: Number(rule.count) })
       : t('todos.recurrence.endsNever')

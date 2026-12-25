@@ -4,46 +4,28 @@ import { IdentityName } from '@/shared/identities/IdentityName';
  *
  * Routes at /orgs/:slug/todos/:scheduleId.
  */
-import { useState } from 'react'
-import { Link, useParams } from 'react-router-dom'
-import { ArrowLeft, Clock, ExternalLink, Pause, Pencil, X } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
+import { Link, useLocation, useParams } from 'react-router-dom'
+import { ArrowLeft, ExternalLink, Pause, Pencil, X } from 'lucide-react'
 import { ContentWrap } from '@/design-system/layouts/ContentWrap/ContentWrap'
 import { Button } from '@/design-system/primitives/Button'
-import { useTodoDetail, usePauseTodo, useCancelTodo, useEditTodo } from './hooks'
+import { useScheduleVersion, useTodoDetail, usePauseTodo, useCancelTodo, useEditTodo } from './hooks'
 import { StatusBadge } from '@/design-system/patterns/StatusBadge'
 import { Avatar } from '@/design-system/primitives/Avatar'
 import { ConfirmDialog } from './components/ConfirmDialog'
 import { EditDialog } from './components/EditDialog'
-import { formatFireAtInTz, formatReviewDate } from './timezone'
-import { formatRecurringRule } from './recurrence'
-import {
-  classifyTodoError,
-  scheduleStatusBadge,
-  shortDayLabel,
-  type TodoErrorView,
-  type Translate,
-} from './strings'
+import { localStamp } from './timezone'
+import { LastTask, useSchedulePresentation, validTaskId } from './presentation'
+import { classifyTodoError, type TodoErrorView } from './strings'
 import { useTranslation } from '@/hooks/i18n'
-import type { Locale, MessageKey } from '@/lib/i18n'
-import { formatCountFor, formatDateTimeFor } from '@/lib/i18n/format'
-import type { ScheduleRecord, ScheduleEditFields } from '@/lib/api/types'
+import { formatCountFor } from '@/lib/i18n/format'
+import type { ScheduleEditFields } from '@/lib/api/types'
 import { REMOTE_OPS, isRemoteReadOnlyError, useRemoteHost, useRemoteReadOnly } from '@/lib/remotePolicy'
 import { RemoteReadOnlyNote } from '@/shared/remotePolicy/RemoteReadOnlyNote'
 import { isOrgSecretContentRefused } from '@/lib/orgSecretRefusal'
 
 interface TodoDetailPageProps {
   scheduleId: string
-}
-
-/** Format a UTC timestamp to a readable date (UTC metadata only). */
-function fmtDate(iso: string, locale: Locale): string {
-  try {
-    const d = new Date(iso)
-    if (Number.isNaN(d.getTime())) return iso
-    return formatDateTimeFor(locale, d, { timeZone: 'UTC' })
-  } catch {
-    return iso
-  }
 }
 
 /** Initials from agent name. */
@@ -55,59 +37,11 @@ function agentInitials(name: string): string {
     .join('')
 }
 
-/** Describe the schedule concisely in the stored IANA timezone, status-aware. */
-function describeSchedule(s: ScheduleRecord, t: Translate, locale: Locale): string {
-  const tz = s.timezone || 'UTC'
-  const isPast = ['fired', 'failed', 'timeout', 'expired', 'cancelled'].includes(s.status)
-
-  if (s.kind === 'one_shot') {
-    if (s.fire_at) {
-      const formatted = formatFireAtInTz(s.fire_at, tz, locale)
-      if (formatted !== s.fire_at) return t('todos.schedule.onceOn', { when: formatted })
-    }
-    return t('todos.schedule.oneShotSchedule')
-  }
-
-  if (s.kind === 'recurring') return formatRecurringRule(s.recurrence, tz, t)
-
-  const day = shortDayLabel(String(s.recurrence?.day ?? '?'), t)
-  const time = String(s.recurrence?.time ?? '?')
-  let line = t(isPast ? 'todos.schedule.wasEvery' : 'todos.schedule.every', { day, time })
-  if (s.indefinite) line += ` · ${t('todos.indefinite')}`
-  else if (s.expires_at) {
-    const d = new Date(s.expires_at)
-    if (!Number.isNaN(d.getTime())) {
-      line += ` · ${t('todos.row.reviewBy', { date: formatReviewDate(d, locale) })}`
-    }
-  }
-  return line
-}
-
-/** Fire-at display in the stored IANA timezone. */
-function fireAtDisplay(s: ScheduleRecord, t: Translate, locale: Locale): string {
-  if (!s.fire_at) return t('todos.schedule.notScheduled')
-  const tz = s.timezone || 'UTC'
-  return formatFireAtInTz(s.fire_at, tz, locale)
-}
-
-/** Catalog key for the schedule kind label. */
-function kindKey(kind: ScheduleRecord['kind']): MessageKey {
-  return kind === 'recurring' ? 'todos.kind.recurring' : kind === 'weekly' ? 'todos.kind.weekly' : 'todos.kind.oneShot'
-}
-
 /** Derive the actions available for a given status. */
 function permittedActions(status: string): 'armed' | 'paused' | 'readonly' {
   if (status === 'armed') return 'armed'
   if (status === 'paused') return 'paused'
   return 'readonly'
-}
-
-/** Fired one-shot explanation. */
-function terminalExplanation(s: ScheduleRecord): MessageKey | null {
-  if (s.kind === 'one_shot' && s.status === 'fired') {
-    return 'todos.detail.firedOnce'
-  }
-  return null
 }
 
 export function TodoDetailPage({
@@ -117,7 +51,21 @@ export function TodoDetailPage({
   const org = slug ?? ''
   const { t, locale } = useTranslation()
 
-  const { data: schedule, isLoading, isError, refetch } = useTodoDetail(org, scheduleId)
+  const { data, isLoading, isError, refetch, isFetching, isFetchedAfterMount } = useTodoDetail(org, scheduleId)
+  const version = useScheduleVersion(org, scheduleId)
+  const schedule = version?.row ?? data?.row
+  // The parallel list can return the identical claim after the detail read.
+  // Require fresh detail evidence for this occurrence, regardless of send order.
+  const confirmed = isFetchedAfterMount && !isError && !isFetching && !!data &&
+    data.row.status === schedule?.status && data.row.fire_at === schedule.fire_at &&
+    data.row.updated_at === schedule.updated_at && data.row.fire_count === schedule.fire_count &&
+    data.row.active === schedule.active
+  const view = useSchedulePresentation(schedule, confirmed)
+  const { hash } = useLocation()
+  const loaded = !!schedule && !isLoading && !isError
+  useEffect(() => {
+    if (loaded && hash === '#history') document.getElementById('history')?.focus()
+  }, [loaded, hash])
   const pauseMutation = usePauseTodo(org)
   const cancelMutation = useCancelTodo(org)
   const editMutation = useEditTodo(org)
@@ -127,6 +75,8 @@ export function TodoDetailPage({
   const liveHost = useRemoteHost()
   const [editRefused, setEditRefused] = useState(false)
 
+  const trigger = useRef<HTMLButtonElement | null>(null)
+  const restoreFocus = () => trigger.current?.focus()
   const [pauseOpen, setPauseOpen] = useState(false)
   const [cancelOpen, setCancelOpen] = useState(false)
   const [editOpen, setEditOpen] = useState(false)
@@ -136,7 +86,7 @@ export function TodoDetailPage({
   if (isLoading) {
     return (
       <ContentWrap>
-        <div className="animate-pulse space-y-4">
+        <div className="animate-pulse space-y-4 overflow-hidden">
           <div className="bg-surface-sunken h-8 w-32 rounded-sm" />
           <div className="bg-surface-sunken h-16 w-96 rounded-sm" />
           <div className="bg-surface-sunken h-24 rounded-lg" />
@@ -145,7 +95,7 @@ export function TodoDetailPage({
     )
   }
 
-  if (isError || !schedule) {
+  if (!schedule || !view || (isError && (!data || schedule.status !== 'firing'))) {
     return (
       <ContentWrap>
         <div className="flex flex-col items-center py-16 text-center">
@@ -157,7 +107,6 @@ export function TodoDetailPage({
   }
 
   const actions = permittedActions(schedule.status)
-  const termExplanation = terminalExplanation(schedule)
 
   const handlePause = async () => {
     try {
@@ -198,7 +147,7 @@ export function TodoDetailPage({
     }
   }
 
-  const tz = schedule.timezone || 'UTC'
+  const tz = schedule.timezone
 
   return (
     <ContentWrap>
@@ -210,7 +159,7 @@ export function TodoDetailPage({
         {t('todos.list.title')}
       </Link>
 
-      <div className="mb-8 flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
+      <div className="mb-8 flex flex-col gap-4 wrap-anywhere lg:flex-row lg:items-start lg:justify-between">
         <div>
           {/* THR-376 r2 To2: clamp the brief to two lines; the full text stays
               in the DOM (screen readers) and in the hover title. */}
@@ -221,7 +170,7 @@ export function TodoDetailPage({
             {schedule.normalized_brief}
           </h1>
           <div className="text-text-secondary mt-3 flex flex-wrap items-center gap-3 text-sm">
-            <StatusBadge {...scheduleStatusBadge(schedule.status, t)} />
+            <StatusBadge {...view.badge} />
             <Avatar initials={agentInitials(schedule.agent_name)} tone="soft" size="sm" />
             <span className="text-text-primary"><IdentityName canonicalId={schedule.agent_name} /></span>
             <span className="text-text-muted font-mono text-xs">
@@ -231,18 +180,18 @@ export function TodoDetailPage({
         </div>
 
         {actions !== 'readonly' && (
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {actions === 'armed' && (
-              <Button variant="secondary" onClick={() => setPauseOpen(true)}>
+              <Button variant="secondary" onClick={(event) => { trigger.current = event.currentTarget; setPauseOpen(true) }}>
                 <Pause size={16} className="mr-1.5" />
                 {t('todos.action.pause')}
               </Button>
             )}
-            <Button variant="secondary" onClick={() => setEditOpen(true)} disabled={editReadOnlyHost !== null}>
+            <Button variant="secondary" onClick={(event) => { trigger.current = event.currentTarget; setEditOpen(true) }} disabled={editReadOnlyHost !== null}>
               <Pencil size={16} className="mr-1.5" />
               {t('todos.action.edit')}
             </Button>
-            <Button variant="destructive" onClick={() => setCancelOpen(true)}>
+            <Button variant="destructive" onClick={(event) => { trigger.current = event.currentTarget; setCancelOpen(true) }}>
               <X size={16} className="mr-1.5" />
               {t('todos.action.cancel')}
             </Button>
@@ -251,41 +200,31 @@ export function TodoDetailPage({
       </div>
       {actions !== 'readonly' && editReadOnlyHost && <RemoteReadOnlyNote host={editReadOnlyHost} />}
 
-      {schedule.fire_at && (
-        <div className="border-tier-green bg-tier-green-tint text-status-open mb-8 flex items-center justify-between rounded-lg border px-6 py-3">
-          <div>
-            <span className="text-overline block font-semibold tracking-wider uppercase">
-              {t('todos.row.nextFire')}
-            </span>
-            <span className="text-lg font-semibold tabular-nums">
-              {fireAtDisplay(schedule, t, locale)}
-              {tz && <span className="ml-1.5 font-normal opacity-80">{tz}</span>}
-            </span>
+      <div className="mb-8 space-y-2 wrap-anywhere">
+        {view.next && (
+          <div className="border-tier-green bg-tier-green-tint text-status-open flex flex-wrap items-center justify-between gap-2 rounded-lg border px-6 py-3">
+            <span className="text-lg font-semibold tabular-nums">{view.next}</span>
+            <span className="text-sm font-semibold">{view.kind}</span>
           </div>
-          <div className="text-right">
-            <span className="text-overline block font-semibold tracking-wider uppercase">
-              {t('todos.detail.recurrence')}
-            </span>
-            <span className="text-sm font-semibold">{t(kindKey(schedule.kind))}</span>
-          </div>
-        </div>
-      )}
+        )}
+        <LastTask schedule={schedule} uncertain={view.uncertain} earlier={view.earlier} detail />
+      </div>
 
-      <div className="flex flex-col gap-8 lg:flex-row">
+      <div className="flex flex-col gap-8 lg:flex-row wrap-anywhere">
         <div className="min-w-0 flex-1 space-y-6">
           <div className="border-border-default bg-surface-raised space-y-4 rounded-lg border p-6">
             <h2 className="text-text-muted text-overline font-semibold tracking-wider uppercase">
               {t('todos.detail.schedule')}
             </h2>
             <p className="text-text-primary text-h1 font-display">
-              {describeSchedule(schedule, t, locale)}
+              {view.description}
             </p>
-            <div className="border-border-subtle grid grid-cols-3 gap-4 border-t pt-4">
+            <div className="border-border-subtle grid grid-cols-1 sm:grid-cols-2 gap-4 border-t pt-4">
               <div>
                 <span className="text-text-muted text-overline block font-semibold tracking-wider uppercase">
                   {t('todos.detail.recurrence')}
                 </span>
-                <span className="text-text-primary text-sm font-medium">{t(kindKey(schedule.kind))}</span>
+                <span className="text-text-primary text-sm font-medium">{view.kind}</span>
               </div>
               <div>
                 <span className="text-text-muted text-overline block font-semibold tracking-wider uppercase">
@@ -293,44 +232,9 @@ export function TodoDetailPage({
                 </span>
                 <span className="text-text-primary text-sm font-medium">{tz}</span>
               </div>
-              {schedule.kind === 'weekly' && !schedule.indefinite && schedule.expires_at && (
-                <div>
-                  <span className="text-text-muted text-overline block font-semibold tracking-wider uppercase">
-                    {t('todos.detail.review')}
-                  </span>
-                  <span className="text-text-primary text-sm font-medium">
-                    {formatReviewDate(new Date(schedule.expires_at), locale)}
-                  </span>
-                </div>
-              )}
-              {Boolean(schedule.indefinite) && (
-                <div>
-                  <span className="text-text-muted text-overline block font-semibold tracking-wider uppercase">
-                    {t('todos.detail.review')}
-                  </span>
-                  <span className="text-text-primary text-sm font-medium">{t('todos.indefinite')}</span>
-                </div>
-              )}
             </div>
+            {view.renewal && <p className="text-text-secondary text-sm">{view.renewal}</p>}
           </div>
-
-          {schedule.kind === 'weekly' &&
-            !schedule.indefinite &&
-            schedule.expires_at &&
-            schedule.status !== 'expired' && (
-              <div className="border-attention-soft bg-attention-soft/30 text-attention-text mb-6 flex items-start gap-2 rounded-sm border px-3 py-2 text-sm">
-                <Clock
-                  size={14}
-                  className="mt-0.5 shrink-0"
-                  aria-hidden="true"
-                />
-                <span>
-                  {t('todos.detail.reviewDue', {
-                    date: formatReviewDate(new Date(schedule.expires_at), locale),
-                  })}
-                </span>
-              </div>
-            )}
 
           <div className="border-border-default bg-surface-raised space-y-2 rounded-lg border p-6">
             <h2 className="text-text-muted text-overline font-semibold tracking-wider uppercase">
@@ -348,37 +252,21 @@ export function TodoDetailPage({
             </blockquote>
           </div>
 
-          {termExplanation && (
-            <div className="border-border-default bg-surface-raised rounded-lg border p-6">
-              <p className="text-text-secondary text-sm">{t(termExplanation)}</p>
-            </div>
-          )}
         </div>
 
-        <div className="space-y-6">
-          <div className="border-border-default bg-surface-raised space-y-3 rounded-lg border p-6">
+        <div className="min-w-0 space-y-6 lg:w-72">
+          <div id="history" tabIndex={-1} className="border-border-default bg-surface-raised space-y-3 rounded-lg border p-6">
             <h2 className="text-text-muted text-overline font-semibold tracking-wider uppercase">
               {t('todos.detail.activity')}
             </h2>
-            {schedule.fire_count > 0 && (
-              <div className="flex justify-between gap-2 text-sm">
-                <span className="text-text-muted">{t('todos.detail.runs')}</span>
-                <span className="text-text-primary font-semibold tabular-nums">
-                  {formatCountFor(locale, schedule.fire_count)}
-                </span>
-              </div>
-            )}
-            {schedule.last_fired_at && (
-              <div className="flex justify-between gap-2 text-sm">
-                <span className="text-text-muted">{t('todos.detail.lastFired')}</span>
-                <span className="text-text-primary font-semibold tabular-nums">
-                  {fmtDate(schedule.last_fired_at, locale)}
-                </span>
-              </div>
-            )}
+            <div className="flex justify-between gap-2 text-sm">
+              <span className="text-text-muted">{t('todos.detail.runs')}</span>
+              <span className="text-text-primary font-semibold tabular-nums">{formatCountFor(locale, schedule.fire_count)}</span>
+            </div>
+            {!schedule.spawned_task_ids?.some(validTaskId) && <p className="text-sm">{t('todos.emptyHistory')}</p>}
             {schedule.spawned_task_ids && schedule.spawned_task_ids.length > 0 && (
               <div className="flex flex-wrap gap-1.5">
-                {schedule.spawned_task_ids.map((taskId) => (
+                {Array.from(new Set(schedule.spawned_task_ids.filter(validTaskId))).map((taskId) => (
                   <Link
                     key={taskId}
                     to={`/orgs/${org}/tasks/${taskId}`}
@@ -407,19 +295,19 @@ export function TodoDetailPage({
             </h2>
             <dl className="space-y-2 text-xs">
               <div className="flex justify-between gap-2">
-                <dt className="text-text-muted">{t('todos.detail.created')}</dt>
-                <dd className="text-text-secondary">{fmtDate(schedule.created_at, locale)}</dd>
+                <dt className="text-text-muted shrink-0">{t('todos.detail.created')}</dt>
+                <dd className="text-text-secondary text-right">{localStamp(schedule.created_at, tz, locale)}</dd>
               </div>
               <div className="flex justify-between gap-2">
-                <dt className="text-text-muted">{t('todos.detail.updated')}</dt>
-                <dd className="text-text-secondary">{fmtDate(schedule.updated_at, locale)}</dd>
+                <dt className="text-text-muted shrink-0">{t('todos.detail.updated')}</dt>
+                <dd className="text-text-secondary text-right">{localStamp(schedule.updated_at, tz, locale)}</dd>
               </div>
               <div className="flex justify-between gap-2">
-                <dt className="text-text-muted">{t('todos.detail.team')}</dt>
-                <dd className="text-text-secondary">{schedule.team}</dd>
+                <dt className="text-text-muted shrink-0">{t('todos.detail.team')}</dt>
+                <dd className="text-text-secondary text-right">{schedule.team}</dd>
               </div>
               <div className="flex justify-between gap-2">
-                <dt className="text-text-muted">{t('todos.detail.scheduleId')}</dt>
+                <dt className="text-text-muted shrink-0">{t('todos.detail.scheduleId')}</dt>
                 <dd className="text-text-secondary font-mono">{schedule.schedule_id}</dd>
               </div>
             </dl>
@@ -431,6 +319,7 @@ export function TodoDetailPage({
         <>
           <ConfirmDialog
             open={pauseOpen}
+            restoreFocus={restoreFocus}
             onOpenChange={setPauseOpen}
             title={t('todos.pause.title')}
             description={t('todos.pause.description')}
@@ -442,6 +331,7 @@ export function TodoDetailPage({
 
           <ConfirmDialog
             open={cancelOpen}
+            restoreFocus={restoreFocus}
             onOpenChange={setCancelOpen}
             title={t('todos.cancel.title')}
             description={t('todos.cancel.description')}
@@ -453,6 +343,7 @@ export function TodoDetailPage({
 
           <EditDialog
             open={editOpen}
+            restoreFocus={restoreFocus}
             onOpenChange={(open) => {
               setEditOpen(open)
               if (!open) {

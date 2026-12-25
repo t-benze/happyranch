@@ -205,15 +205,15 @@ SYSTEM_CONTRACTS: tuple[SystemContract, ...] = (
     ),
     SystemContract(
         id="todos",
-        name="Todos",
+        name="Schedules",
         description=(
-            "Agent-owned scheduled commitments (THR-105): create one-shot, weekly, "
-            "or bounded recurring self-schedules from explicit founder/operator "
+            "Schedule work once, weekly, "
+            "or on a supported repeat pattern from explicit founder/operator "
             "instruction. Self-only, immutable brief."
         ),
         when_to_use=(
             "Use when the founder or operator has explicitly instructed you to "
-            "schedule a Todo for yourself."
+            "schedule work for yourself."
         ),
         source_path="runtime/skills/bundled/todos/SKILL.md",
         contexts=(
