@@ -1259,11 +1259,18 @@ def sequence(result: dict, run: int, driver: bool, verified: bool, *, before_rem
                 if not take('created-removal',[key,identifier,['created',False,0]],False):
                     assert phase == 'dispose' and events and events[0][1] == 'error', 'invalid removal observation'
                     break
-            if key == 'holder' and 'closed' in stages[key]:
-                holder_stop = True
+            if key == 'holder':
+                if 'closed' not in stages[key]:
+                    # Intent can precede a failed stop or inspection. Only
+                    # the disposal error below can end this prefix.
+                    assert phase == 'dispose' and events and events[0][1] == 'error', 'missing holder stop'
+                    break
                 end = stages[key]['closed']
-                assert type(end['exit']) is int and end['exit'] in (0,143)
-                assert encoded(end) == encoded(dict(pid=0,running=False,exit=end['exit'],oom=False))
+                assert type(end) is dict and type(end.get('exit')) is int, 'invalid holder stop'
+                assert end['exit'] in (0,143), 'invalid holder stop'
+                facts = dict(pid=0,running=False,exit=end['exit'],oom=False)
+                assert encoded(end) == encoded(facts), 'invalid holder stop'
+                holder_stop = True
             if key in ids and not take('absent-id',identifier,False):
                 break
             if not take('absent',tag+'-'+key,False):

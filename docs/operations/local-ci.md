@@ -7671,6 +7671,16 @@ Keep exited payloads and the running holder distinct. On a late failure
 retain the current and remaining resources. Count removal only after both
 ID and name listings establish absence, even if the command succeeded.
 
+Keep the holder live through the pre-removal export check. On download,
+require an intentional holder stop before accepting even its ID absence.
+Verify integer PID zero, boolean false for running and OOM, and integer
+exit 0 or 143. If stop or inspection fails before proof, accept only the
+failure at that point and leave the holder and both volumes unconfirmed.
+ID absence alone still leaves all three unconfirmed. Require the holder
+name absence before proceeding to scratch, then evidence. A later listing
+or final checkout failure preserves earlier confirmations and the first
+error. Cleanup can fail even when no resources remain unconfirmed.
+
 For every prefix without executed work, including refusal before work
 creation, have the live holder enumerate the scratch root twice without
 following links. Require a stable directory and no naming-tests entry,

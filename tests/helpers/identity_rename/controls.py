@@ -32,6 +32,8 @@ class Resources(hosted.Operation):
                  workload=False, until: str | None = None) -> None:
         self.root = root
         self.fault = fault
+        self.disposal_fault = ''
+        self.disposal_calls = []
         self.running = True
         self.files, self.scratch = files, scratch
         self.copied = False
@@ -129,11 +131,32 @@ class Resources(hosted.Operation):
 
     def inspect(self, key: str) -> dict:
         assert (self.root / self.ids[key]).is_file()
+        if key == 'holder' and self.phase == 'dispose':
+            self.disposal_calls.append(('inspect',self.ids[key]))
+            if self.disposal_fault == 'inspect':
+                raise OSError('holder inspection')
         if not any(e[1:] == ['start',key] for e in self.record['events']):
             return dict(Status='created',Running=False,Pid=0)
         running = (key == 'holder' and self.running) or (key == 'work' and self.fault == 'stop')
+        code = self.record['stages'][key].get('code',0)
+        if key == 'holder' and not running and self.disposal_fault == 'holder name':
+            code = 143
         return dict(Status='running' if running else 'exited', Running=running, Pid=int(running),
-                    StartedAt='start', ExitCode=self.record['stages'][key].get('code',0), OOMKilled=False, Error='')
+                    StartedAt='start', ExitCode=code, OOMKilled=False, Error='')
+
+    def dispose(self) -> None:
+        if self.disposal_fault != 'checkout':
+            return super().dispose()
+
+        def checkout(sha: str) -> str:
+            tree = work.clean(sha)
+            if self.phase == 'dispose':
+                self.disposal_calls.append(('checkout',sha))
+                raise OSError('final checkout')
+            return tree
+
+        with patch.object(hosted,'clean',checkout):
+            super().dispose()
 
     def binary(self, path: str, cap: int) -> bytes:
         self.copied = True
@@ -150,6 +173,15 @@ class Resources(hosted.Operation):
         return value
 
     def docker(self, *args: str, **kwargs: object) -> str:
+        if self.phase == 'dispose':
+            self.disposal_calls.append(args)
+            if args[0] == 'stop' and self.disposal_fault == 'stop':
+                raise OSError('holder stop')
+            if args[1] == 'ls' and self.disposal_fault and self.disposal_fault == {
+                'id='+self.ids['holder']:'holder ID', f'name=^/?{self.tag}-holder$':'holder name',
+                f'name=^/?{self.tag}-scratch$':'scratch', f'name=^/?{self.tag}-evidence$':'evidence',
+            }.get(args[-1]):
+                raise OSError('late listing')
         if args[0] == 'exec':
             assert self.running and args[1] == self.ids['holder']
             if args[4] == hosted.SPACE:
@@ -932,6 +964,96 @@ def retained(op: Resources, count: int = 6) -> None:
     assert not any(e[1]=='remove' for e in op.record['events'])
 
 
+def disposal_controls(op: Resources, out: Path, errors: list) -> None:
+    """Compare transport calls and stand-ins before challenging a separate download."""
+    cut = op.disposal_fault
+    record = op.record
+    assert record['phase'] == 'dispose' and record['errors'] == errors + [['dispose',125,'OSError']]
+    status = errors[0][1] if errors else 125
+    assert record['status'] == status and record['deadline'] == op.admission['started']+1620
+    payloads = list(op.ids)[1:]
+    keys = [*payloads,'holder','scratch','evidence']
+    names = [op.tag+'-'+key for key in keys]
+    resources = [op.ids[k] for k in [*payloads,'holder']] + names[-2:]
+    count = len(payloads) + {'stop':0,'inspect':0,'holder ID':0,'holder name':0,
+                             'scratch':1,'evidence':2,'checkout':3}[cut]
+    attempts = count + int(cut in ('holder ID','holder name','scratch','evidence'))
+    assert record['removed'] == resources[:count]
+    assert record['unverified_absence'] == resources[count:]
+    assert [v for v in resources if (op.root/v).is_file()] == resources[attempts:]
+    assert op.running == (cut == 'stop')
+    calls = []
+    for key in [*payloads,'holder']:
+        cid = op.ids[key]
+        if key == 'holder':
+            calls.append(('stop','--time=2',cid))
+            if cut == 'stop':
+                break
+            calls.append(('inspect',cid))
+            if cut == 'inspect':
+                break
+        calls.extend([('rm',cid),('container','ls','-aq','--no-trunc','--filter','id='+cid)])
+        if key == 'holder' and cut == 'holder ID':
+            break
+        calls.append(('container','ls','-aq','--filter',f'name=^/?{op.tag}-{key}$'))
+    for name in names[len(op.ids):attempts]:
+        calls.extend([('volume','inspect',name),('volume','rm',name),
+                      ('volume','ls','-q','--filter',f'name=^/?{name}$')])
+    if cut == 'checkout':
+        calls.append(('checkout',op.sha))
+    assert op.disposal_calls == calls, (cut,op.disposal_calls,calls)
+    events = [e[1:] for e in record['events']]
+    events = events[events.index(['remove',keys[0]]):]
+    assert [v for a,v in events if a=='remove'] == keys[:min(count+1,len(keys))]
+    ids_seen = len(payloads) + int(cut not in ('stop','inspect','holder ID'))
+    assert [v for a,v in events if a=='absent-id'] == resources[:ids_seen]
+    assert [v for a,v in events if a=='absent'] == names[:count]
+
+    holder_download(op,out,status)
+    print(op.fault,payloads,cut,record['errors'],'confirmed',count,'of',len(keys),'rm',attempts,
+          'unverified',len(keys)-count,'download',status)
+
+
+def holder_download(op: Resources, out: Path, status: int) -> None:
+    cut = op.disposal_fault
+    copy = shutil.copytree(out,op.root/'disposal-download')
+    path = copy/'operation.json'
+    original = path.read_bytes()
+    assert original == encoded(op.record) and hosted.downloaded(copy,op.sha,1) == status
+
+    def refuse(changed: dict, reason: str) -> None:
+        path.write_bytes(encoded(changed))
+        try:
+            result = hosted.downloaded(copy,op.sha,1)
+        except AssertionError as exc:
+            assert str(exc) == reason, (cut,exc)
+        else:
+            raise AssertionError((cut,reason,'accepted',result))
+        path.write_bytes(original)
+        assert path.read_bytes() == original and hosted.downloaded(copy,op.sha,1) == status
+        print(cut or 'disposed',reason,'refused, restored',status)
+
+    holder = op.record['stages']['holder']
+    if cut in ('stop','inspect'):
+        assert 'closed' not in holder
+        changed = json.loads(original)
+        journal = changed['events']
+        journal.insert(-1,[journal[-2][0]+1,'absent-id',op.ids['holder']])
+        refuse(changed,'missing holder stop')
+    else:
+        facts = dict(pid=0,running=False,exit=143 if cut == 'holder name' else 0,oom=False)
+        assert encoded(holder['closed']) == encoded(facts)
+        if cut != 'holder ID':
+            changed = json.loads(original)
+            del changed['stages']['holder']['closed']
+            refuse(changed,'missing holder stop')
+        if cut == 'holder name':
+            for field,value in (('exit',False),('exit',1),('pid',False),('pid',1),('running',0),('oom',True)):
+                changed = json.loads(original)
+                changed['stages']['holder']['closed'][field] = value
+                refuse(changed,'invalid holder stop')
+
+
 def unstarted_controls(root: Path, fault: str, key: str = 'work') -> None:
     """Exercise launch through main, with only the selected payload still created."""
     command = [key,19,'command exit 19']
@@ -1095,12 +1217,13 @@ def unstarted_controls(root: Path, fault: str, key: str = 'work') -> None:
             return state
 
     def run(path: Path, change: Callable | None = None, reason: str = '', *, block: str = '',
-            cut: str = '', response: dict | None = None) -> Created:
+            cut: str = '', response: dict | None = None, disposal: str = '') -> Created:
         path.mkdir()
         os.environ['RUNNER_TEMP'] = str(path)
         out = hosted.destination()
         out.mkdir()
         op = Created(path,fault,0,{},path,until=key)
+        op.disposal_fault = disposal
         op.block, op.cut, op.response = block, cut, response
         op.listings = []
         op.initialize_files(sentinel and block != 'inventory')
@@ -1161,6 +1284,11 @@ def unstarted_controls(root: Path, fault: str, key: str = 'work') -> None:
         removed = [op.ids[k] for k in [*payloads,'holder']] + list(op.volumes.values())
         listings = [v for k in [*payloads,'holder'] for v in ('id='+op.ids[k],f'name=^/?{op.tag}-{k}$')]
         listings += [f'name=^/?{name}$' for name in op.volumes.values()]
+        if disposal:
+            assert not failures and op.inventory_reads == 2 and not (out/'verified').exists()
+            assert len(removed) == {'init':4,'prepare':5,'work':6}[key]
+            disposal_controls(op,out,errors)
+            return op
         if cut or block:
             assert not any(e[1:] == ['start',key] for e in record['events']) or intent
             assert not {'waits','raw'}.intersection(record) and not (out/'verified').exists()
@@ -1179,6 +1307,13 @@ def unstarted_controls(root: Path, fault: str, key: str = 'work') -> None:
                 assert sorted(record['unverified_absence']) == sorted(removed[count:])
                 assert [v for v in removed if (path/v).is_file()] == removed[count+listing:]
                 assert hosted.downloaded(copy,op.sha,1) == status
+                if listing and key == 'work':
+                    premature = json.loads(encoded(record))
+                    premature['stages']['holder']['closed'] = dict(pid=0,running=False,exit=0,oom=False)
+                    (copy/'operation.json').write_bytes(encoded(premature))
+                    reject(hosted.downloaded,copy,op.sha,1)
+                    (copy/'operation.json').write_bytes(encoded(record))
+                    assert hosted.downloaded(copy,op.sha,1) == status
                 print(key,fault,cut or block,response,'verified absent',count,'rm calls',count+listing,
                       'unverified',len(removed)-count)
                 return op
@@ -1333,6 +1468,12 @@ def unstarted_controls(root: Path, fault: str, key: str = 'work') -> None:
         for block in ('wait','xml','directory','link','unreadable','drift','stale'):
             run(root/(key+fault+block),block=block)
     if fault in ('lost create','crossing'):
+        run(root/(key+fault+' evidence'),disposal='evidence')
+        if key == 'work':
+            run(root/(key+fault+' checkout'),disposal='checkout')
+        if fault == 'crossing':
+            for disposal in ('stop','inspect','holder ID','holder name','scratch'):
+                run(root/(key+fault+disposal),disposal=disposal)
         for second in (False,True):
             challenge('scratch','invalid scratch observation',second=second)
 
@@ -1428,12 +1569,13 @@ def launch_controls(root: Path, key: str) -> None:
                 script, seconds = (hosted.INIT,60) if key == 'init' else (hosted.COMMON+hosted.SETUP,600)
                 assert not self.launch(key,script,seconds,b'input') and not self.record['status']
 
-    def run(fault, errors, change=None, reason=None, *, partial=False):
+    def run(fault, errors, change=None, reason=None, *, partial=False, disposal=''):
         path = Path(tempfile.mkdtemp(dir=root))
         os.environ['RUNNER_TEMP'] = str(path)
         out = hosted.destination()
         out.mkdir()
         op = Stage(path,fault,0,{},path,until=key)
+        op.disposal_fault = disposal
         op.initialize_files(not partial or key == 'work', initialized=True)
         (out/'admission.json').write_bytes(encoded(op.admission))
         (out/'local.go').write_bytes(b'x'*12079)
@@ -1475,7 +1617,10 @@ def launch_controls(root: Path, key: str) -> None:
         else:
             assert record['inventory'] == {'evidence-sentinel':[40,digest(op.sha.encode())]}
             assert any(e[1:] == ['exported','prefix'] for e in record['events'])
-        if change or partial:
+        if disposal:
+            assert not failures
+            disposal_controls(op,out,errors)
+        elif change or partial:
             if change:
                 assert failures == [reason], (key,fault,failures,reason)
             assert op.running and not record['removed'] and set(record['unverified_absence']) == names
@@ -1534,6 +1679,9 @@ def launch_controls(root: Path, key: str) -> None:
             ('early creation timeout',[timeout],True,'timeout after operation'),
         ])
         run('deadline',[timeout],partial=True)
+        for disposal in ('evidence','checkout'):
+            run('deadline',[timeout],disposal=disposal)
+        run('work listing',[command],disposal='evidence')
         run('deadline',[timeout])
         return
     unstarted_controls(root,'lost create',key)
@@ -1842,7 +1990,9 @@ def controls() -> None:
                     unstarted_controls(Path(scratch),fault)
                 for key in ('work','prepare','init'):
                     launch_controls(Path(scratch),key)
-            for case, fault, code in [('uncertain', 'stop', 0), ('altered', 'digest', 0),
+            for case, fault, code in [(f'executed {code} {cut}',cut,code)
+                                      for code in (0,19) for cut in ('scratch','evidence','checkout')] + [
+                                      ('uncertain', 'stop', 0), ('altered', 'digest', 0),
                                       ('raw mismatch', 'raw', 19), ('combined', 'digest', 19), ('absence', 'listing', 19), ('peak','pressure',19),
                                       ('torn','incomplete',19), ('overage 19','',19), ('overage alone','',0),
                                       ('validation 0','',0), ('validation 1','',0), ('validation 2','',0),
@@ -1854,6 +2004,8 @@ def controls() -> None:
                 hosted.destination().mkdir()
                 status, files, private = parent_files(root,code,complete,case)
                 op = Resources(root, fault, status, files, private, workload=case=='workload')
+                if case.startswith('executed'):
+                    op.disposal_fault = fault
                 try:
                     op.finish(status)
                 except (AssertionError, OSError) as error:
@@ -1862,7 +2014,13 @@ def controls() -> None:
                 assert receipt['status'] == (status or (125 if fault else 0))
                 assert [entry[1] for entry in receipt['errors']] == ([status] if status else []) + ([125] if fault else [])
                 retained = {p.name for p in root.iterdir() if p.is_file()}
-                if fault:
+                if case.startswith('executed'):
+                    out = hosted.destination()
+                    (out/'admission.json').write_bytes(encoded(op.admission))
+                    (out/'local.go').write_bytes(b'x'*12079)
+                    with patch.object(hosted,'DRIVER_SHA256',digest(b'x'*12079)):
+                        disposal_controls(op,out,[['work',19,'command exit 19']] if code else [])
+                elif fault:
                     expected = {*op.ids.values(), *op.volumes.values()}
                     if fault == 'listing':
                         expected.remove(op.ids['init'])
@@ -1883,6 +2041,8 @@ def controls() -> None:
                     (out/'local.go').write_bytes(b'x'*12079)
                     with patch.object(hosted,'DRIVER_SHA256',digest(b'x'*12079)):
                         assert hosted.downloaded(out,op.sha,1) == status
+                        if case in ('partial','restored fit'):
+                            holder_download(op,out,status)
                         paired_refusals(op,case)
                     if case == 'partial':
                         archive_controls(op)
