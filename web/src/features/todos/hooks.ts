@@ -4,7 +4,9 @@
 import { ApiError, tasks } from '@/lib/api'
 import { useTargetGeneration } from '@/lib/native/hooks'
 import { currentGeneration } from '@/lib/native/target'
-import { type QueryClient, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useEffect } from 'react'
+import { useParams } from 'react-router-dom'
+import { QueryObserver, type QueryClient, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 // eslint-disable-next-line no-restricted-imports -- schedule API has no @/hooks accessor yet; THR-105 local hook wrapper
 import {
   listSchedules,
@@ -22,6 +24,7 @@ export { listSchedules, getSchedule, pauseSchedule, cancelSchedule, editSchedule
 /** Query key factory scoped to the active org. */
 export const scheduleKeys = {
   all: (org: string) => ['schedules', org] as const,
+  linked: (org: string) => [...scheduleKeys.all(org), 'lastTask'] as const,
   list: (org: string, filters: Record<string, unknown>) =>
     [...scheduleKeys.all(org), 'list', filters] as const,
   detail: (org: string, id: string) =>
@@ -60,9 +63,37 @@ export function useScheduleVersion(org: string, id: string) {
   }).data
 }
 
+// Filters unmount rows while the same list still owns its initial reads.
+// Share only sends that have started. Queued work stays owned by visible
+// rows, and leaving the list releases even the active batch.
+const listReaders = new Set<(org: string, id: string, generation: string) => void>()
+
 export function useTodoList(org: string, filters: TodoListFilters = {}) {
   const generation = useTargetGeneration()
   const client = useQueryClient()
+  const { scheduleId } = useParams()
+  useEffect(() => {
+    if (scheduleId || !generation) return
+    const pending = new Set<() => void>()
+    const retain = (owner: string, id: string, target: string) => {
+      if (owner !== org || target !== generation) return
+      const observer = new QueryObserver(client, {
+        ...linkedTaskOptions(org, id, generation),
+        enabled: false,
+      })
+      const release = observer.subscribe(result => {
+        if (result.fetchStatus !== 'idle') return
+        pending.delete(release)
+        release()
+      })
+      pending.add(release)
+    }
+    listReaders.add(retain)
+    return () => {
+      listReaders.delete(retain)
+      for (const release of pending) release()
+    }
+  }, [client, org, generation, scheduleId])
   return useQuery({
     queryKey: [...scheduleKeys.list(org, filters as Record<string, unknown>), generation],
     queryFn: async () => {
@@ -97,12 +128,26 @@ export function useTodoDetail(org: string, scheduleId: string) {
 // (including its own retry delays) settles. Never carry queued work to a new Host.
 let running = 0
 const waiting: Array<() => void> = []
-export async function readLinkedTask(org: string, id: string, generation: string) {
-  if (running >= 4) await new Promise<void>((resolve) => waiting.push(resolve))
-  else running++
+export async function readLinkedTask(org: string, id: string, generation: string, signal: AbortSignal) {
+  signal.throwIfAborted()
+  if (running < 4) running++
+  else await new Promise<void>((resolve, reject) => {
+    const start = () => {
+      signal.removeEventListener('abort', cancel)
+      resolve()
+    }
+    const cancel = () => {
+      waiting.splice(waiting.indexOf(start), 1)
+      reject(signal.reason)
+    }
+    waiting.push(start)
+    signal.addEventListener('abort', cancel, { once: true })
+  })
   try {
+    signal.throwIfAborted()
     if (currentGeneration() !== generation) return null
-    const { task } = await tasks.getTask(org, id, { pinnedRead: generation })
+    for (const retain of listReaders) retain(org, id, generation)
+    const { task } = await tasks.getTask(org, id, { pinnedRead: generation, signal })
     if (currentGeneration() !== generation || task?.task_id !== id) return null
     // The task detail wire includes completed_at. closed_at is not a substitute.
     const { status, block_kind, cancelled_at } = task
@@ -116,13 +161,12 @@ export async function readLinkedTask(org: string, id: string, generation: string
   }
 }
 
-export function useLinkedTask(org: string, id: string | undefined) {
-  const generation = useTargetGeneration()
-  const query = useQuery({
-    queryKey: [...scheduleKeys.all(org), 'lastTask', generation, id],
-    queryFn: async () => {
+export function linkedTaskOptions(org: string, id: string | undefined, generation: string | null) {
+  return {
+    queryKey: [...scheduleKeys.linked(org), generation, id],
+    queryFn: async ({ signal }: { signal: AbortSignal }) => {
       try {
-        return await readLinkedTask(org, id!, generation!)
+        return await readLinkedTask(org, id!, generation!, signal)
       } catch (error) {
         // Cache an unavailable link across filter changes for the same short
         // freshness window. Transient failures still reach native recovery.
@@ -133,8 +177,21 @@ export function useLinkedTask(org: string, id: string | undefined) {
     enabled: !!org && !!generation && !!id,
     staleTime: 15_000,
     retryOnMount: false,
-  })
+  }
+}
+
+export function useLinkedTask(org: string, id: string | undefined) {
+  const generation = useTargetGeneration()
+  const query = useQuery(linkedTaskOptions(org, id, generation))
   return query.isSuccess && !query.isFetching ? query.data : null
+}
+
+function refreshSchedules(client: QueryClient, org: string) {
+  // Invalidation alone can reuse an outstanding first fetch. Reset removes
+  // cached outcomes and cancels even a pending read before fetching again.
+  void client.resetQueries({ queryKey: scheduleKeys.linked(org) })
+  void client.invalidateQueries({ queryKey: [...scheduleKeys.all(org), 'list'] })
+  void client.invalidateQueries({ queryKey: [...scheduleKeys.all(org), 'detail'] })
 }
 
 export function usePauseTodo(org: string) {
@@ -142,7 +199,7 @@ export function usePauseTodo(org: string) {
   return useMutation({
     mutationFn: (scheduleId: string) => pauseSchedule(org, scheduleId),
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: scheduleKeys.all(org) })
+      refreshSchedules(qc, org)
     },
   })
 }
@@ -152,7 +209,7 @@ export function useCancelTodo(org: string) {
   return useMutation({
     mutationFn: (scheduleId: string) => cancelSchedule(org, scheduleId),
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: scheduleKeys.all(org) })
+      refreshSchedules(qc, org)
     },
   })
 }
@@ -168,7 +225,7 @@ export function useEditTodo(org: string) {
       fields: ScheduleEditFields
     }) => editSchedule(org, scheduleId, fields),
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: scheduleKeys.all(org) })
+      refreshSchedules(qc, org)
     },
   })
 }

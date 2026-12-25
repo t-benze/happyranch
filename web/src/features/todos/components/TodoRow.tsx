@@ -25,6 +25,7 @@ export function TodoRow({ schedule, current }: { schedule: ScheduleRecord; curre
         <div className="flex min-w-0 flex-wrap items-center gap-2.5">
           <StatusBadge {...view.badge} />
           <Link to={`/orgs/${slug}/todos/${schedule.schedule_id}`}
+            aria-label={schedule.normalized_brief + ' ' + schedule.schedule_id}
             className="text-text-primary text-sm font-semibold after:absolute after:inset-0">
             {schedule.normalized_brief}
           </Link>
