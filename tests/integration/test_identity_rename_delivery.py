@@ -619,18 +619,18 @@ def workflow_copy(root: Path, name: str, snapshot: dict) -> dict:
     return after
 
 
-def typed(rows):
+def typed(rows: dict) -> dict:
     from tests.helpers.identity_rename.work import frame
     return {k:digest(frame(v)) for k,v in rows.items()}
 
 
-def shared_rows(db):
+def shared_rows(db: object) -> dict:
     from tests.helpers.identity_rename.work import tables
     with db.coherent_read_view() as conn:
         return tables(conn)
 
 
-def operation_delta(before, after, *, append=(), mutable=()):
+def operation_delta(before: dict, after: dict, *, append: tuple = (), mutable: tuple = ()) -> None:
     """Every other row, signed key and storage class must survive unchanged."""
     from tests.helpers.identity_rename.work import frame
     assert before.keys() == after.keys()
@@ -648,7 +648,7 @@ def operation_delta(before, after, *, append=(), mutable=()):
     assert sequences.keys() <= {r[1] for r in after['sqlite_sequence']}
 
 
-def check_hold(before, after, f, task, inv):
+def check_hold(before: dict, after: dict, f: object, task: str, inv: object) -> None:
     from runtime.workflows.sequential_launch_failures import ACTION
     operation_delta(before,after,append=('audit_log','workflow_seq_events','workflow_seq_inbox'),
         mutable=('sqlite_sequence','workflow_seq_runs','workflow_seq_visits','workflow_seq_pending'))
@@ -674,7 +674,7 @@ def check_hold(before, after, f, task, inv):
     assert after['workflow_seq_pending'] == [(SOURCE_TASK,after['workflow_seq_inbox'][-1][2])]
 
 
-def checked_load(before, after):
+def checked_load(before: dict, after: dict) -> None:
     # The old layouts lack only the generic link family. Compare the DDL to
     # the reviewed twelve explicit definitions and three implicit uniques.
     if 'task_thread_links' not in before:
@@ -690,7 +690,7 @@ def checked_load(before, after):
     assert typed(before) == typed(after)
 
 
-def writer_delta(before, after, publisher):
+def writer_delta(before: dict, after: dict, publisher: str) -> None:
     from runtime.infrastructure.producer_admission import NativeWriterLifecycle
     seq = before['audit_log'][-1][0]
     records = []
@@ -707,7 +707,7 @@ def writer_delta(before, after, publisher):
     assert typed(expected) == typed(after)
 
 
-def check_identity(org, role, rows, *, initial=False):
+def check_identity(org: OrgState, role: str, rows: dict, *, initial: bool = False) -> None:
     from tests.helpers.identity_rename import work
     web = role == 'web-v1'
     edited = role == 'edited' and not initial
@@ -735,7 +735,7 @@ def check_identity(org, role, rows, *, initial=False):
         assert teams.all_agents() == members
         assert teams.manager_for_team('engineering').workers == tuple(members[1:])
     changes = []
-    def edit(agent, label):
+    def edit(agent: str, label: str) -> None:
         i, row = next((i,r) for i,r in enumerate(owners) if r[2] == agent)
         changes.append(dict(org_slug='alpha',kind='agent',canonical_id=agent,source='founder',actor='founder',
                             old_label=row[4],new_label=label,old_revision=row[5],new_revision=row[5]+1))
@@ -782,7 +782,7 @@ def check_identity(org, role, rows, *, initial=False):
         assert rows['workflow_task_ownership'] == [(1,'TASK-001','alpha',1,'legacy',None)]
 
 
-async def identity_reads(f, role):
+async def identity_reads(f: object, role: str) -> None:
     if role not in ('web-v1','edited','returned'):
         return
     before = shared_rows(f.db)
@@ -826,7 +826,7 @@ async def identity_reads(f, role):
 
 
 @contextmanager
-def attachment(base: Path, slugs: tuple[str, ...], *, expected=None, fresh=False):
+def attachment(base: Path, slugs: tuple[str, ...], *, expected: dict | None = None, fresh: bool = False) -> Iterator:
     """A non-serving attachment with an inert, loop-bound production FIFO."""
     from types import SimpleNamespace
     from runtime.daemon.app import create_app
@@ -1173,7 +1173,8 @@ async def retry_source(f, *, lost: bool = False, refusal: str = '') -> None:
         parse_control(_bytes(command))
         bridge = f.db._workflow_continuation
         def snapshot():
-            return typed(shared_rows(f.db)), dict(f.db._v2_live_attempt_owners)
+            with f.db._lock:
+                return typed(shared_rows(f.db)), dict(f.db._v2_live_attempt_owners)
         async def denied(reason, **changes):
             wrong = dict(decision, workflow=command | changes)
             model = CompletionBody(**dict(body, decision=wrong))
@@ -1189,7 +1190,8 @@ async def retry_source(f, *, lost: bool = False, refusal: str = '') -> None:
                                 waiting_on_job_ids=None, decision_json=_bytes(dict(wrong, _manager_self_evaluation=carrier)).decode(),
                                 v2_admission=admission)
                         assert snapshot() == before
-            assert not f.puts and not f.db._v2_live_attempt_owners
+            with f.db._lock:
+                assert not f.puts and not f.db._v2_live_attempt_owners
         if refusal:
             from runtime.workflows import sequential_control
             reduce = sequential_control.reduce_generic_control
@@ -1324,7 +1326,7 @@ def bootstrap(root: Path, agent: str) -> None:
     validate_workspace_skills_integrity(ws, specs, settings=settings, agent_name=agent)
 
 
-def check_packages(ws: Path, store: Path, *, reflection=False) -> None:
+def check_packages(ws: Path, store: Path, *, reflection: bool = False) -> None:
     assert (ws / 'AGENTS.md').is_file() and (ws / 'CLAUDE.md').readlink() == Path('AGENTS.md')
     packages = 'dream jobs org-secrets start-task thread todos workflows workspace-cleanup'.split()
     if reflection:
@@ -1354,7 +1356,7 @@ async def rename(api, agent, label, revision, lifecycle):
         agent,revision+1,label,lifecycle)
 
 
-async def retirement(f, api, *, reflection=False) -> None:
+async def retirement(f, api, *, reflection: bool = False) -> None:
     body = dict(name='retired', team='engineering', role='worker', executor='claude',
                 description='Synthetic worker', system_prompt='Synthetic worker.')
     created = (await api.post(BASE+'/agents', json=body)).raise_for_status().json()
@@ -1381,7 +1383,7 @@ async def retirement(f, api, *, reflection=False) -> None:
     assert inventory(org / 'workspaces/_terminated/retired', inert=True) == archived
 
 
-async def business_case(base: Path, role: str, slugs: tuple, expected) -> None:
+async def business_case(base: Path, role: str, slugs: tuple, expected: dict | None) -> None:
     with attachment(base, slugs, expected=expected, fresh=role in ('task','web-v1')) as f:
         if role in WORKFLOWS:
             replay(f, role == 'order')
@@ -1592,7 +1594,14 @@ async def collision(base: Path) -> None:
 
 async def history_source() -> list:
     from tests.helpers.identity_rename import work
+    from tests.helpers.identity_rename import controls
     (ROOT / 'originals').mkdir(mode=0o700)
+    # Exercise the same closed resolver under the guarded, offline interpreter
+    # before any history attaches. The inert files never enter the live vector.
+    fixture = ROOT/'originals/interfaces'
+    fixture.mkdir(mode=0o700)
+    controls.interfaces(fixture,controls.prefixes())
+    work.capacity()
     pending = work.pending_files(work.read(work.PENDING))
     workflows = work.workflow_inputs()
     results = []

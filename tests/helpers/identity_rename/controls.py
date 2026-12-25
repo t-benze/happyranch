@@ -16,9 +16,13 @@ import tempfile
 import time
 from unittest.mock import patch
 
-import hosted
-import work
-from work import MODULE, NODES, digest, encoded, git, interpreter_digest, junit
+if __package__:
+    from . import hosted, work
+    from .work import MODULE, NODES, digest, encoded, git, interpreter_digest, junit
+else:
+    import hosted
+    import work
+    from work import MODULE, NODES, digest, encoded, git, interpreter_digest, junit
 
 
 class Resources(hosted.Operation):
@@ -357,7 +361,10 @@ def interfaces(root: Path, full: dict) -> None:
                         cert = encoded(dict.fromkeys(('v1','v2','twin'),digest(image)))
                         (directory/'return.json').write_bytes(cert)
                         certificate = digest(cert)
+                    expired = base/('expired-'+str(i))
+                    (directory/'parent.json').write_bytes(encoded(dict(root=str(expired))))
                     outcome = dict(node=node,descriptor=expected['descriptor'],handoff=digest(transfer),
+                                   parent=digest(str(expired).encode()),
                                    build=builds[key],certificate=certificate)
                     (directory/'outcome.json').write_bytes(encoded(outcome))
                 completed = encoded(dict(descriptor=expected['descriptor'],handoff=digest(transfer),wait=wait,
@@ -374,7 +381,7 @@ def interfaces(root: Path, full: dict) -> None:
             for path in [base/'closed-01.json',predecessor/'receipt.json',predecessor/'wait.json',
                          predecessor/'expected.json',predecessor/'parent.log',base/(vector[-2][1]+'.xml'),
                          root/'source/web/dist/index.html',base/'handoff.json',*(
-                         [predecessor/'outcome.json',predecessor/'return.json',directory/'twin.db',
+                         [predecessor/'parent.json',predecessor/'outcome.json',predecessor/'return.json',directory/'twin.db',
                           root/'candidate/web/dist/index.html'] if objective=='feature' else [])]:
                 original = path.read_bytes()
                 path.unlink()
@@ -647,7 +654,7 @@ def archive_controls(op: Resources) -> None:
             reject(hosted.downloaded,out,op.sha,1)
         op.persist()
         assert hosted.downloaded(out,op.sha,1) == 19
-        def check(record, code=None, directory=out):
+        def check(record: dict, code: int | None = None, directory: Path = out) -> None:
             (directory/'operation.json').write_bytes(encoded(record))
             if code is None:
                 reject(hosted.downloaded,directory,op.sha,1)

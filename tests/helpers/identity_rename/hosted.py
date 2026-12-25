@@ -17,7 +17,10 @@ import time
 from urllib.parse import quote
 from urllib.request import Request, urlopen
 
-from work import BASE, NODES, clean, digest, encoded, git, read, unique, verify, raw_case, receipt
+if __package__:
+    from .work import BASE, NODES, clean, digest, encoded, git, read, unique, verify, raw_case, receipt
+else:
+    from work import BASE, NODES, clean, digest, encoded, git, read, unique, verify, raw_case, receipt
 
 IMAGE = 'node@sha256:107ceb6ad85808049dccef12414bf17b08eceb299eaf755c0339dc5fc8958d6b'
 ENGINE = '28.0.4'
@@ -730,7 +733,7 @@ class Operation:
         self.persist()
 
 
-def sequence(result: dict, run: int, driver: bool, verified: bool, *, before_removal=False) -> None:
+def sequence(result: dict, run: int, driver: bool, verified: bool, *, before_removal: bool = False) -> None:
     """Consume one chronological transcript, including incomplete acquisition and disposal."""
     tag = f'rename-{run}-1'
     assert re.fullmatch(tag+'-[0-9a-f]{32}',result['owner'])
@@ -771,14 +774,14 @@ def sequence(result: dict, run: int, driver: bool, verified: bool, *, before_rem
     if status or phase == 'disposed':
         expected.add('unverified_absence')
     uncertain, removed, owned, closed = [], [], [], []
-    def take(action, key, required=True):
+    def take(action: str, key: object, required: bool = True) -> bool:
         if events and encoded(events[0][1:]) == encoded([action,key]):
             events.pop(0)
             return True
         assert not required, (action,key)
         return False
 
-    def sample(name):
+    def sample(name: str) -> None:
         expected.add(name)
         h = stages['holder']
         values = h['pressure'][name]
@@ -978,6 +981,7 @@ def sequence(result: dict, run: int, driver: bool, verified: bool, *, before_rem
             assert len(removed) == len(ids)+2 and holder_stop
             reached.add('disposed')
     assert holder_stop == ('closed' in stages.get('holder',{}))
+    assert phase in ('dispose','disposed') or not removed
     assert not events and result['removed'] == removed and set(result) == expected
     assert phase in reached and all(e[0] in reached for e in errors)
     residual = sorted(set([*ids.values(),*volumes.values()])-set(removed))
@@ -985,7 +989,7 @@ def sequence(result: dict, run: int, driver: bool, verified: bool, *, before_rem
         assert sorted(result['unverified_absence']) == residual
 
 
-def check_space(key, stats):
+def check_space(key: str, stats: list) -> None:
     scratch,evidence = stats
     assert all(len(row)==2 and all(type(v) is int and v > 0 for v in row) for row in stats)
     assert evidence[0] >= 8*MIB and evidence[1] >= 100

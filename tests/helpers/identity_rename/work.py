@@ -253,7 +253,7 @@ def frame(value: object, *, history: bool = False) -> bytes:
 
 
 def tables(db: sqlite3.Connection) -> dict:
-    def query(sql):
+    def query(sql: str) -> list[tuple]:
         with closing(db.execute(sql)) as cursor:
             return [tuple(row) for row in cursor]
     assert query('PRAGMA integrity_check') == [('ok',)]
@@ -565,11 +565,11 @@ VECTORS = {
 }
 
 
-def capacity(databases=()):
+def capacity(databases: tuple | list = ()) -> list[int]:
     """Charge retained I1 trees and open pages at both parent boundaries."""
     roots = [ROOT/name for name in ('originals','history','web')]
     count = used = 0
-    def charge(info):
+    def charge(info: os.stat_result) -> None:
         nonlocal count, used
         count += 1
         assert info.st_size <= 8 << 20
@@ -608,17 +608,17 @@ OPERATIONS = ('capture-before','reject-two','return-two','Willow-retire-Rowan','
               'finished','cancelled','hold-first','retry-hold','mixed-order','five-renames','queued-2-3')
 
 
-def specimens():
+def specimens() -> list:
     return [[name, ['alpha','beta'] if i >= 10 else ['scratch'] if i >= 5 else ['alpha'], operation]
             for i,(name,operation) in enumerate(zip(ROLES,OPERATIONS,strict=True))]
 
 
-def inputs(root):
+def inputs(root: Path) -> dict:
     return {name:digest(read(root/name)) for name in
             ('uv.lock','web/package-lock.json',str(PENDING),'scripts/fixtures/workflow-pin-history.json.xz')}
 
 
-def expected_stage(entry):
+def expected_stage(entry: dict) -> dict:
     root = SOURCE_ROOT if entry['root']=='source' else CANDIDATE_ROOT
     return dict(descriptor=digest(encoded(entry)),specimens=specimens(),inputs=inputs(root),
                 build=build_identity(root/'web/dist'),previous=entry['previous'],tools=entry['tools'])
@@ -646,7 +646,7 @@ def inventory(root: Path, *, boundary: Path | None = None, inert: bool = False) 
     return result
 
 
-def sealed_inputs():
+def sealed_inputs() -> tuple[str, str]:
     raw = read(ROOT/'handoff.json')
     body = json.loads(raw,object_pairs_hook=unique)
     assert set(body) == {'seals','parent','tree','thread','bodies','queued'}
@@ -661,7 +661,7 @@ def sealed_inputs():
     return digest(raw),digest(body['parent'].encode())
 
 
-def return_set():
+def return_set() -> tuple[str, dict]:
     raw = read(stage_dir(4)/'return.json',65536)
     cert = receipt(raw)
     assert set(cert) == {'v1','v2','twin'} and cert['v2'] == cert['twin']
@@ -680,7 +680,7 @@ def diagnostic_version(path: Path, expected: int) -> None:
             raise ValueError('diagnostic version')
 
 
-def diagnostic_inputs():
+def diagnostic_inputs() -> dict:
     # Authenticate all three byte images and the fourth controller closure
     # before opening even the v1 positive. A readable v1 substitute fails here.
     certificate,cert = return_set()
@@ -694,7 +694,7 @@ def diagnostic_inputs():
     return cert
 
 
-def predecessor(entry,seal,parent):
+def predecessor(entry: dict, seal: str, parent: str) -> dict:
     i,node = entry['ordinal'],entry['node']
     directory = stage_dir(i)
     wait = receipt(read(directory/'wait.json'))
@@ -709,8 +709,12 @@ def predecessor(entry,seal,parent):
     if entry['role'] == 'C':
         raw = read(directory/'outcome.json',65536)
         outcome = receipt(raw)
+        home = receipt(read(directory/'parent.json'))
+        expired = Path(home['root'])
+        assert set(home) == {'root'} and expired.is_absolute() and not os.path.lexists(expired)
         certificate = return_set()[0] if i==4 else None
         assert outcome == dict(node=node,descriptor=expected['descriptor'],handoff=seal,
+                               parent=digest(str(expired).encode()),
                                build=expected['build'],certificate=certificate)
     else:
         raw = read(ROOT/('source.json' if i==1 else 'reader.json'),65536)
@@ -778,6 +782,9 @@ def enter(node: str, sha: str) -> str:
         entry = receipt(raw)
         assert read(directory/'expected.json') == encoded(expected_stage(entry))
         if i == ordinal:
+            assert not any(os.path.lexists(directory/name) for name in
+                           ('wait.json','parent.log','receipt.json','outcome.json','return.json'))
+            assert not os.path.lexists(ROOT/f'closed-{i:02d}.json')
             with (directory/'once').open('xb') as marker:
                 marker.write(digest(raw).encode())
             return role
