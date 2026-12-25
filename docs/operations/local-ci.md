@@ -7635,11 +7635,17 @@ waits and closure, verified export, removals and absence by ID and name.
 An authenticated failure preserves the first exit, later errors, original
 expiry and residual uncertainty. A malformed prefix proves neither cause
 nor disposal. Match a command or workload failure to its stage before the
-exit event. No further work command runs after that exit. Check later
-validation, signal, closure, export and listing errors where they occurred.
+exit event. Reject command and timeout errors after work exits, including
+class names disguised as generic failures. Match each interrupt to its
+signal and each validation, closure, export or listing failure to its phase.
+For an owned container still in the created state, a failed start command
+must precede the stopped-state assertion. A start timeout stands alone.
+Reinspect at closure and require the initialized sentinel alone for unstarted
+work, with no exit, waits, raw evidence or verified directory.
 At export and download, fit the serial parent spans, including a failed wait
 without XML, within both the monotonic work duration and the launch-to-finish
-wall interval. Compare at nanosecond precision without a grace period.
+wall interval. The elapsed nanoseconds must also fit between the work start
+and exited journal ticks. Accept exact fits without a grace period.
 Record the parent wait before capacity sampling. Preserve the first nonzero
 status, actual XML presence and subsequent pressure faults. A failure
 without a failed child requires a verifier fault and exit 125. Only a
@@ -7690,7 +7696,11 @@ Both original queue owners must close before reservation. Verify the exact
 live owner of the unfinalized attempt on commit return and through consumption
 and retirement. On a fresh attachment require the same authenticated attempt
 and no live owner, including on the lost-publication copy. Require zero
-publication attempts at commit and on both wrong reports. Check one publisher,
+publication attempts at commit and on both wrong inputs. Observe the real
+receipt and comparison path on each call. Confidence 79 for the current
+result must reach material comparison and fail there. Result 1 must miss
+the current session receipt without comparison. The original confidence 80
+for the current result must compare once and pass. Check one publisher,
 one successful notification and one winning bounded enqueue around the single
 raw insertion, then the tracked dequeue and separate source wake.
 Check recovery of a lost publication on a separate duplicate. No dispatch of

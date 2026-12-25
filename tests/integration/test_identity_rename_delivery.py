@@ -1344,26 +1344,82 @@ async def retry_source(f, *, lost: bool = False, refusal: str = ''):
             return original
         report = completion_report_from_result_row(SOURCE_TASK, row, fallback_agent=MANAGER)
         assert report.decision.action == 'workflow_control' and report.confidence == 80
+        assert report.task_id == SOURCE_TASK and report.agent == MANAGER and report.status == 'completed'
+        # Result 1 also differs materially. A false return alone would mask
+        # admission against its old session followed by a projection mismatch.
+        with f.db.coherent_read_view():
+            receipts = f.db.execute(
+                'SELECT c.result_id,c.initiator_task_id,c.principal,c.session_id,r.session_id '
+                'FROM workflow_seq_consumption_receipts c JOIN task_results r ON r.id=c.result_id '
+                'WHERE c.result_id IN (1,?) ORDER BY c.result_id', (result,)).fetchall()
+            if (len(receipts) != 2 or tuple(receipts[0][:3]) != (1,SOURCE_TASK,MANAGER)
+                    or not receipts[0][3] or receipts[0][3] != receipts[0][4] or receipts[0][3] == sid
+                    or tuple(receipts[1]) != (result,SOURCE_TASK,MANAGER,sid,sid)):
+                raise AssertionError('retry receipt identities')
+            persisted = f.db._v2_completion_material_projection_from_row(
+                f.db.execute('SELECT * FROM task_results WHERE id=?', (result,)).fetchone())
+        assert persisted is not None and persisted['confidence'] == 80
         admitted = continuation.admitted_result
-        outcomes = []
-        def verified(*args):
+        binds = f.db.authority_policy_v2_decision_result_report_binds
+        equal = f.db._v2_json_type_sensitive_equal
+        def verified(task, result_id, report):
+            if ((task.id, task.assigned_agent, task.current_session_id) != (SOURCE_TASK,MANAGER,sid)
+                    or type(result_id) is not int or result_id != identity or report is not supplied):
+                raise AssertionError('retry bridge arguments')
+            checks.append('admitted')
+            match = f.db.execute(
+                'SELECT result_id FROM workflow_seq_consumption_receipts WHERE result_id=? '
+                'AND initiator_task_id=? AND principal=? AND session_id=?',
+                (result_id, task.id, task.assigned_agent, task.current_session_id)).fetchall()
+            if [row[0] for row in match] != ([result] if identity == result else []):
+                raise AssertionError('retry current-session lookup')
             retry_attempt(f, sid, live=True, prior=attempt)
-            ok = admitted(*args)
+            value = admitted(task, result_id, report)
             retry_attempt(f, sid, live=True, prior=attempt)
-            outcomes.append(ok)
-            return ok
+            assert type(value) is bool
+            checks.append(('admitted',value))
+            return value
+
+        def compared(left, right):
+            if not equal(left,persisted) or not equal(right,projection):
+                raise AssertionError('retry material inputs')
+            checks.append('equal')
+            value = equal(left,right)
+            assert type(value) is bool
+            checks.append(('equal',value))
+            return value
+
+        def binding(*, root_task_id, spending_result_id, report):
+            if (root_task_id != SOURCE_TASK or type(spending_result_id) is not int
+                    or spending_result_id != identity or report is not supplied):
+                raise AssertionError('retry comparison arguments')
+            checks.append('binds')
+            with pytest.MonkeyPatch.context() as material:
+                material.setattr(f.db, '_v2_json_type_sensitive_equal', compared)
+                value = binds(root_task_id=root_task_id, spending_result_id=spending_result_id, report=report)
+            assert type(value) is bool
+            checks.append(('binds',value))
+            return value
+
         with pytest.MonkeyPatch.context() as observer:
             observer.setattr(continuation, 'admitted_result', verified)
+            observer.setattr(f.db, 'authority_policy_v2_decision_result_report_binds', binding)
             before = snapshot()
             for supplied, identity, ok in ((report.model_copy(update={'confidence':79}),result,False),
                                             (report,1,False), (report,result,True)):
-                await joined(_consume_completion_report, f.org.orchestrator, SOURCE_TASK, supplied, result_row_id=identity)
+                projection = f.db._v2_completion_material_projection_from_report(supplied)
+                if not equal(projection,dict(persisted,confidence=79 if supplied is not report else 80)):
+                    raise AssertionError('retry confidence twin')
+                checks = []
+                comparison = ['binds','equal',('equal',ok),('binds',ok)] if identity == result else []
+                assert not f.db.in_transaction
+                assert await joined(_consume_completion_report, f.org.orchestrator, SOURCE_TASK, supplied,
+                                    result_row_id=identity) is None
                 retry_attempt(f, sid, live=True, prior=attempt)
-                assert outcomes[-1] is ok and snapshot() == before
+                assert checks == ['admitted',*comparison,('admitted',ok)] and snapshot() == before
                 if not ok:
                     assert not f.puts and not trace
                     assert_fifo(f)
-            assert outcomes == [False,False,True]
         # A losing bounded enqueue can hide behind the same pending item.
         # Require the raw loop insertion inside the sole winning call.
         expected = [

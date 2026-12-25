@@ -778,7 +778,13 @@ def sequence(result: dict, run: int, driver: bool, verified: bool, *, before_rem
     assert encoded([data for _,action,data in events if action=='error']) == encoded(errors)
     # Errors are journal entries, consumed at the same cut as the action.
     consumed = []
-    def failure(where: str, *, command: bool = True, exit_code: int | None = None) -> bool:
+    # Only known causes at this cut can authenticate a prefix. Command
+    # exceptions and interrupts never pass through as generic class names.
+    storage_errors = ('OSError','FileNotFoundError','PermissionError','FileExistsError')
+    validation = ('AssertionError','ValueError','TypeError','KeyError','IndexError',
+                  'JSONDecodeError','UnicodeDecodeError',*storage_errors)
+    def failure(where: str, *, command: bool = True, exit_code: int | None = None,
+                causes: tuple = validation) -> bool:
         if not events or events[0][1] != 'error' or events[0][2][0] != where:
             return False
         _, code, reason = events.pop(0)[2]
@@ -789,13 +795,13 @@ def sequence(result: dict, run: int, driver: bool, verified: bool, *, before_rem
         elif reason == 'workload':
             assert exit_code == code
         elif reason == 'timeout':
-            assert command and code == 124
+            assert command and code == 124, 'timeout after operation'
         elif reason == 'signal':
             assert code in (130,143)
             # interrupt records the signal, then raises into the active handler.
             take('error', [where,125,'InterruptedError'])
         else:
-            assert code == 125 and reason.isidentifier() and reason not in ('deadline','InterruptedError')
+            assert code == 125 and reason in causes, 'unexpected operation error'
         if exit_code:
             assert not consumed and code == exit_code
             # Only a successful docker start -a returns output to launch.
@@ -902,6 +908,7 @@ def sequence(result: dict, run: int, driver: bool, verified: bool, *, before_rem
             break
         assert 'config' in fields
         owned.append(key)
+        start_tick = events[0][0] if events else None
         started = take('start',key,False)
         assert not (started and creation_failed)
         if key == 'work' and started:
@@ -931,7 +938,19 @@ def sequence(result: dict, run: int, driver: bool, verified: bool, *, before_rem
                 fields.add('closed')
         elif stage.get('unstarted') is True:
             fields.add('unstarted')
-            assert status and not verified and failure(key, command=started)
+            assert status and not verified
+            if not started:
+                # A recovered ID after a lost create response never reaches start.
+                assert creation_failed and take('error',[key,125,'RuntimeError'])
+            else:
+                assert events and events[0][1] == 'error', 'missing start error'
+                reason = events[0][2][2]
+                assert failure(key, causes=storage_errors), 'missing start error'
+                if reason.startswith('command exit '):
+                    # launch catches the command, then stopped rejects created.
+                    assert take('error',[key,125,'AssertionError'],False), 'missing stopped assertion'
+            assert not events or events[0][1] != 'error' or events[0][2][0] != key, 'extra start error'
+            assert 'waits' not in result and 'raw' not in result, 'unstarted work evidence'
             assert set(stage) == fields
             break
         elif started and 'code' in stage:
@@ -947,7 +966,11 @@ def sequence(result: dict, run: int, driver: bool, verified: bool, *, before_rem
                 assert stage['launched'] < previous <= cutoff and work_window(stage) > 0
             if code:
                 assert failure(key, exit_code=code)
+            assert events, 'missing exit event'
+            exit_tick = events[0][0]
             take('exited',[key,ids[key],code])
+            if key == 'work':
+                assert stage['elapsed_ns'] <= exit_tick - start_tick, 'work exceeds event span'
             command_pending = not code and key in ('init','prepare')
             if 'output' in stage:
                 fields.add('output')
@@ -979,8 +1002,17 @@ def sequence(result: dict, run: int, driver: bool, verified: bool, *, before_rem
                     assert previous <= sampled <= result['observed']
                     ready = seconds >= 780
         assert set(stage) == fields
-        if failure(key, command=command_pending):
-            ready = False
+        if key in ('init','prepare') and stage.get('code'):
+            # execute asserts success for these two calls only.
+            assert take('error',[key,125,'AssertionError'],False), 'missing stage assertion'
+        else:
+            # A completed sample or validated work result leaves only
+            # persistence and interrupts. A short prework budget asserts.
+            causes = validation if command_pending else storage_errors
+            if key == 'prepare' and 'prepared' in result and not ready:
+                causes = (*storage_errors,'AssertionError')
+            if failure(key, command=command_pending, causes=causes):
+                ready = False
         if consumed:
             assert consumed[0] == key
             ready = False

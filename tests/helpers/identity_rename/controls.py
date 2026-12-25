@@ -54,6 +54,8 @@ class Resources(hosted.Operation):
             self.record['options'][key] = volume['options']['o']
             self.event('volume-owned',[name,self.owner,digest(encoded(volume))])
         for i,key in enumerate(('holder','init','prepare','work')):
+            if key == 'work' and fault in ('start command','start timeout','lost create'):
+                break
             holder = key == 'holder'
             cid = self.ids[key] = digest(key.encode())
             (root/cid).touch(exist_ok=False)
@@ -85,6 +87,16 @@ class Resources(hosted.Operation):
             stage.update(code=code,peak_error=False,finished=stage_finish,
                          closed=dict(pid=0,exit=code,running=False,oom=False))
             self.event('exited',[key,cid,code])
+            if key == 'work':
+                # Backdate through start. Keep the actual error just before
+                # exit, inside even the shortest negative interval.
+                for event in self.record['events']:
+                    event[0] -= 4_000_000_000
+                    if event[1:] == ['start','work']:
+                        break
+                if code:
+                    self.record['events'][-2][0] = self.record['events'][-1][0]-1
+                work_ticks(self.record,4_000_000_000)
             if not code:
                 stage.update(output=h,pressure=[1,2,0,0,0,0,1,2,1,1])
             if key == 'init':
@@ -151,6 +163,12 @@ class Resources(hosted.Operation):
         assert args[-1] in {*self.ids.values(), *self.volumes.values()}
         (self.root / args[-1]).unlink()
         return args[-1]
+
+
+def work_ticks(record: dict, span: int) -> None:
+    start, = (e for e in record['events'] if e[1:] == ['start','work'])
+    exited, = (t for t,a,k in record['events'] if a == 'exited' and k[0] == 'work')
+    start[0] = exited - span
 
 
 def reject(call: Callable, *args: object) -> None:
@@ -819,6 +837,13 @@ def archive_controls(op: Resources) -> None:
             stage = altered['stages']['work']
             stage.update(started=started+start,launched=started+launch,finished=started+end,
                          elapsed_ns=int((end-launch)*1_000_000_000))
+            # Stretch the archive's enclosing interval too, so the reserve,
+            # sample and wall-limit failures remain independent.
+            shift = max(0, stage['elapsed_ns'] - 4_000_000_000)
+            events = altered['events']
+            at = next(i for i,e in enumerate(events) if e[1]=='exited' and e[2][0]=='work')
+            for event in events[at:]:
+                event[0] += shift
             owned = next(e for e in altered['events'] if e[1]=='owned' and e[2][0]=='work')
             owned[2][3] = digest(encoded({k:v for k,v in stage.items() if k not in
                 ('code','peak_error','finished','closed','launched','elapsed_ns','output','pressure')}))
@@ -855,24 +880,133 @@ def archive_controls(op: Resources) -> None:
         check(pulled,19,early)
         check(pulled | dict(phase='dispose',events=pulled['events']+[[3,'remove','work']]),None,early)
         check(pulled,19,early)
-        unstarted = json.loads(encoded(op.record))
-        unstarted.pop('waits')
-        unstarted.pop('raw')
-        unstarted['inventory'] = {'evidence-sentinel':[40,digest(op.sha.encode())]}
-        stage = unstarted['stages']['work']
-        for key in ('code','finished','closed','peak_error','elapsed_ns'):
-            del stage[key]
-        stage['unstarted'] = True
-        unstarted['events'] = [e for e in unstarted['events'] if not (e[1]=='exited' and e[2][0]=='work')]
-        for event in unstarted['events']:
-            if event[1]=='exported':
-                event[2]='prefix'
-        check(unstarted,19,early)
-        check(unstarted | dict(waits=op.record['waits']),None,early)
-        check(unstarted,19,early)
-        print('unstarted work prefix restored, spurious wait refused')
         print('R90 pull/start/mount/closure/sample, late export, engine, owner, space, early fields and unowned removal refused, 0/125/19 restored')
     print('archive hash, recomputed altered driver, receipt, waits, storage, removals, ID absence, restored failed prefix')
+
+
+def retained(op: Resources) -> None:
+    names = {*op.ids.values(),*op.volumes.values()}
+    assert len(names) == 6 and all((op.root/name).is_file() for name in names)
+    assert op.running and not op.record['removed']
+    assert not any(e[1]=='remove' for e in op.record['events'])
+
+
+def unstarted_controls(root: Path, fault: str) -> None:
+    class Created(Resources):
+        def docker(self, *args, **options):
+            cid = digest(b'work')
+            if args[0] == 'create':
+                assert self.phase == 'work' and args[args.index('--name')+1] == self.tag+'-work'
+                (self.root/cid).touch(exist_ok=False)
+                if fault == 'lost create':
+                    raise TimeoutError
+                return cid
+            if args[:2] == ('container','ls') and args[-1] == 'label=owner='+self.owner:
+                assert fault == 'lost create' and f'name=^/{self.tag}-work$' in args
+                return cid
+            if args[0] == 'start':
+                assert args == ('start','-a',cid) and options['timeout'] == 780
+                assert fault != 'lost create'
+                if fault == 'start command':
+                    raise subprocess.CalledProcessError(19,['docker'])
+                raise subprocess.TimeoutExpired(['docker'],780)
+            return super().docker(*args,**options)
+
+        def inspect(self, key):
+            if key != 'work':
+                return super().inspect(key)
+            assert (self.root/self.ids[key]).is_file()
+            self.inspections.append(self.phase)
+            self.record['stages'][key].update(config=digest(b'control'),cpu=1950000000,
+                memory=3840<<20,pids=496,network='none',
+                log=dict(Type='local',Config={'max-size':'2m','max-file':'1','compress':'false'}))
+            return dict(Status='created',Running=False,Pid=0,ExitCode=0,OOMKilled=False,Error='')
+
+    command = ['work',19,'command exit 19']
+    stopped = ['work',125,'AssertionError']
+    timeout = ['work',124,'timeout']
+    errors = {'start command':[command,stopped], 'start timeout':[timeout],
+              'lost create':[timeout,['work',125,'RuntimeError']]}[fault]
+    status = errors[0][1]
+    def launch(path):
+        path.mkdir()
+        os.environ['RUNNER_TEMP'] = str(path)
+        hosted.destination().mkdir()
+        op = Created(path,fault,0,{},path)
+        op.files['evidence-sentinel'] = op.sha.encode()
+        op.inspections = []
+        try:
+            op.launch('work',hosted.COMMON+hosted.WORK,780)
+        except Exception as error:
+            op.error(error)
+        assert op.record['errors'] == errors and op.record['status'] == status
+        assert op.inspections == ['work'] * (2 if fault == 'start command' else 1)
+        assert not any(a=='exited' and k[0]=='work' for _,a,k in op.record['events'])
+        return op
+
+    def positive(path):
+        op = launch(path)
+        op.finish(status)
+        out = hosted.destination()
+        assert op.inspections[-2:] == ['closure','dispose']
+        assert op.record['stages']['work']['unstarted'] is True
+        assert op.record['errors'] == errors and op.record['status'] == status
+        assert op.record['inventory'] == {'evidence-sentinel':[40,digest(op.sha.encode())]}
+        assert not {'waits','raw'}.intersection(op.record) and not (out/'verified').exists()
+        assert len(op.record['removed']) == 6 and op.record['unverified_absence'] == []
+        assert not any((path/name).exists() for name in op.record['removed'])
+        (out/'admission.json').write_bytes(encoded(op.admission))
+        (out/'local.go').write_bytes(b'x'*12079)
+        assert hosted.downloaded(out,op.sha,1) == status
+        return op
+
+    op = positive(root/fault)
+    out = hosted.destination()
+    original = (out/'operation.json').read_bytes()
+    def refuse(label, reason, replacement=None):
+        def change(record):
+            if replacement is None:
+                record['waits'] = [dict(pid=2,start=1,exit=19)]
+                return
+            events = record['events']
+            first = next(i for i,e in enumerate(events) if e[1]=='error')
+            tick = events[first][0]
+            events[first:first+len(errors)] = [[tick+i,'error',e] for i,e in enumerate(replacement)]
+            record.update(errors=replacement,status=replacement[0][1])
+        local = launch(root/(fault+label))
+        change(local.record)
+        try:
+            local.finish(local.record['status'])
+        except AssertionError as exc:
+            assert str(exc) == reason, (label,str(exc))
+        else:
+            raise AssertionError(label)
+        assert local.inspections[-1] == 'closure'
+        retained(local)
+        record = json.loads(original)
+        change(record)
+        (out/'operation.json').write_bytes(encoded(record))
+        try:
+            hosted.downloaded(out,op.sha,1)
+        except AssertionError as exc:
+            assert str(exc) == reason, (label,str(exc))
+        else:
+            raise AssertionError(label)
+        (out/'operation.json').write_bytes(original)
+        assert hosted.downloaded(out,op.sha,1) == status
+        print(fault,label,'refused at removal and download',reason,'restored download',status)
+
+    if fault == 'start command':
+        refuse('truncated','missing stopped assertion',[command])
+        refuse('wrong second','missing stopped assertion',[command,['work',125,'ValueError']])
+        refuse('missing first','unexpected operation error',[stopped])
+        refuse('reversed','unexpected operation error',[stopped,command])
+        refuse('duplicate','extra start error',[command,stopped,stopped])
+    if fault == 'start timeout':
+        refuse('extra assertion','extra start error',[timeout,stopped])
+    refuse('spurious wait','unstarted work evidence')
+    positive(root/(fault+' restored'))
+    print(fault,'restored local and downloaded',status,errors)
 
 
 def ambiguous_create(root: Path) -> None:
@@ -1009,7 +1143,8 @@ def paired_refusals(op: Resources, case: str) -> None:
     out = hosted.destination()
     status = op.record['status']
     original = (out/'operation.json').read_bytes()
-    def refuse(label, reason, *, code=status, faults=None, span=None, later=None, elapsed=None):
+    def exercise(label, reason, *, code=status, faults=None, span=None, later=(), elapsed=None, ticks=None):
+        expected = status or (later[0][0] if later else 0)
         files = dict(op.files)
         result = json.loads(files['result.json'])
         result['exit'] = code
@@ -1031,13 +1166,16 @@ def paired_refusals(op: Resources, case: str) -> None:
                 if event[1] == 'exited' and event[2][0] == 'work':
                     event[2][2] = code
         if later:
-            error = ['work',later,f'command exit {later}']
-            record['errors'].append(error)
-            record['status'] = status or later
+            record['status'] = expected
             record['unverified_absence'] = []
             events = record['events']
             at = next(i for i,e in enumerate(events) if e[1:] == ['exited',['work',op.ids['work'],status]])
-            events.insert(at+1,[events[at][0]+1,'error',error])
+            for index,(value,cause) in enumerate(later,1):
+                error = ['work',value,cause]
+                record['errors'].append(error)
+                events.insert(at+index,[events[at][0]+index,'error',error])
+        if ticks:
+            work_ticks(record,ticks)
         if span:
             stage['finished'] = stage['launched']+span
         if elapsed:
@@ -1055,55 +1193,71 @@ def paired_refusals(op: Resources, case: str) -> None:
                 current['finished'] = current['launched']+span
             if elapsed:
                 current['elapsed_ns'] = elapsed
-            if later:
-                local.fail(later,f'command exit {later}')
+            for value,cause in later:
+                local.fail(value,cause)
+            if ticks:
+                work_ticks(local.record,ticks)
             # finish catches export faults but propagates journal failures.
             with patch.object(local,'error',wraps=local.error) as observed:
                 try:
                     local.finish(code)
                 except AssertionError as exc:
-                    assert later and str(exc) == reason
+                    assert (later or ticks) and str(exc) == reason, (label,str(exc))
                 else:
-                    assert not later and observed.call_count == 1
-                    assert str(observed.call_args.args[0]) == reason
-            assert local.running and not local.record['removed']
-            assert all((root/name).exists() for name in (*local.ids.values(),*local.volumes.values()))
-            assert not any(e[1]=='remove' for e in local.record['events'])
+                    if reason:
+                        assert not later and not ticks and observed.call_count == 1
+                        assert str(observed.call_args.args[0]) == reason
+                    else:
+                        assert not observed.called and local.record['status'] == expected
+                        assert len(local.record['removed']) == 6 and not local.running
+            if reason:
+                retained(local)
         os.environ['RUNNER_TEMP'] = str(op.root)
         for name,data in files.items():
             (out/'verified'/name).write_bytes(data)
         (out/'operation.json').write_bytes(encoded(record))
         try:
-            hosted.downloaded(out,op.sha,1)
+            observed_status = hosted.downloaded(out,op.sha,1)
         except AssertionError as exc:
-            assert str(exc) == reason, (label,str(exc))
+            assert reason and str(exc) == reason, (label,str(exc))
         else:
-            raise AssertionError(label)
+            assert reason is None and observed_status == expected, label
         for name,data in op.files.items():
             (out/'verified'/name).write_bytes(data)
         (out/'operation.json').write_bytes(original)
         assert hosted.downloaded(out,op.sha,1) == status
-        print(case,label,'refused at removal and download:',reason,'restored download',status)
+        print(case,label,'removal and download',reason or expected,'restored download',status)
 
     if case.startswith('validation'):
-        refuse('bare 19','unwitnessed verifier exit',code=19,faults=[])
-        refuse('wrong 19','unwitnessed verifier exit',code=19,faults=['validation'])
-        refuse('bare 125','unwitnessed verifier exit',faults=[])
+        exercise('bare 19','unwitnessed verifier exit',code=19,faults=[])
+        exercise('wrong 19','unwitnessed verifier exit',code=19,faults=['validation'])
+        exercise('bare 125','unwitnessed verifier exit',faults=[])
         if case.endswith('0'):
-            refuse('wait capacity','capacity without wait',faults=['wait_capacity'])
+            exercise('wait capacity','capacity without wait',faults=['wait_capacity'])
         if not case.endswith('2'):
-            refuse('final only','no stopping fault',faults=['final_capacity'])
+            exercise('final only','no stopping fault',faults=['final_capacity'])
     if case in ('partial','no XML','second no XML'):
-        refuse('wrong wait','failed child exit',code=125,faults=[])
+        exercise('wrong wait','failed child exit',code=125,faults=[])
     if case in ('restored fit','partial','no XML'):
-        refuse('750 ms','serial parents exceed work',span=.75)
+        exercise('750 ms','serial parents exceed work',span=.75)
     if case == 'second no XML':
-        refuse('prefix plus wait','serial parents exceed work',span=1.5)
+        exercise('prefix plus wait','serial parents exceed work',span=1.5)
     if case == 'restored fit':
-        refuse('1 ms','serial parents exceed work',span=.001)
-        refuse('one ns short','serial parents exceed work',elapsed=1_999_999_999)
+        exercise('1 ms','serial parents exceed work',span=.001)
+        exercise('one ns short','serial parents exceed work',elapsed=1_999_999_999)
     if case in ('restored fit','partial'):
-        refuse('late command','command after operation',later=125 if status else 19)
+        late = 125 if status else 19
+        exercise('late command','command after operation',later=[(late,f'command exit {late}')])
+        exercise('late timeout','timeout after operation',later=[(124,'timeout')])
+        for name in ('CalledProcessError','TimeoutExpired','TimeoutError','InventedError',
+                     'RuntimeError','AssertionError','InterruptedError'):
+            exercise(name,'unexpected operation error',later=[(125,name)])
+        for signal in (130,143):
+            exercise(f'signal {signal}',None,later=[(signal,'signal'),(125,'InterruptedError')])
+    if case in ('restored fit','partial','no XML','second no XML'):
+        exercise('1 ms ticks','work exceeds event span',ticks=1_000_000)
+        exercise('ticks one ns short','work exceeds event span',ticks=2_999_999_999)
+        exercise('exact ticks',None,ticks=3_000_000_000)
     if case.startswith('validation') or case in ('restored fit','partial','no XML','second no XML'):
         with tempfile.TemporaryDirectory(dir=op.root) as tmp:
             os.environ['RUNNER_TEMP'] = tmp
@@ -1128,6 +1282,9 @@ def controls() -> None:
         interpreter_controls(Path(scratch))
         try:
             ambiguous_create(Path(scratch))
+            with patch.object(hosted,'DRIVER_SHA256',digest(b'x'*12079)):
+                for fault in ('start command','start timeout','lost create'):
+                    unstarted_controls(Path(scratch),fault)
             for case, fault, code in [('uncertain', 'stop', 0), ('altered', 'digest', 0),
                                       ('raw mismatch', 'raw', 19), ('combined', 'digest', 19), ('absence', 'listing', 19), ('peak','pressure',19),
                                       ('torn','incomplete',19), ('overage 19','',19), ('overage alone','',0),
