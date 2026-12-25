@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Callable, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import closing
 from dataclasses import replace
 from datetime import datetime, timezone
@@ -329,6 +329,7 @@ async def invoke(
     state: OrgState, token: str, mode: str, responses: list[tuple], *,
     defer: str | None = None, fault: str | None = None,
     after_write: Callable | None = None, interrupt: str | None = None,
+    before_counts: Callable[[list, list[TokenUsage]], Awaitable[None]] | None = None,
 ) -> tuple[list, list, list[TokenUsage], list]:
     """Only the process and containment are synthetic. Retain each real writer call."""
     db = state.db
@@ -427,7 +428,8 @@ async def invoke(
                 assert not observer.is_alive()
 
     def inserted(**kwargs: Any) -> None:
-        writes.append((len(observations), kwargs))
+        # Snapshot the attempt before forwarding the original to the real writer.
+        writes.append((len(observations), dict(kwargs, token_usage=kwargs["token_usage"].model_copy())))
         if fault == "before" and len(writes) == 1:
             raise RuntimeError("synthetic pre-insert failure")
         insert(**kwargs)
@@ -534,6 +536,7 @@ async def invoke(
         assert len(item.input.encode()) <= 524288
     assert all(result.token_usage == original for result, original in observations)
     assert [i for i, _ in writes] == [i for i, (_, u) in enumerate(observations, 1) if u]
+    vectors = []
     for i, call in writes:
         result, original = observations[i - 1]
         launch = producers[i - 1]
@@ -544,7 +547,7 @@ async def invoke(
         else:
             assert launch.argv[1:3] == ["exec", "--sandbox"]
         suppress = resumed and call["invocation_purpose"] == "reply"
-        assert counts(call["token_usage"]) == (UNKNOWN if suppress else counts(original))
+        vectors.append((counts(call["token_usage"]), UNKNOWN if suppress else counts(original)))
     if not responses:
         assert not writes and not observations
     forwarded = writes[1:] if fault == "before" else writes
@@ -556,7 +559,12 @@ async def invoke(
         assert call["token_usage"].model == original.model
         assert call["token_usage"].usage_raw_json == original.usage_raw_json
         assert "private-value" not in masked_raw
-    return launches, observations, [call["token_usage"] for _, call in writes], masks
+    attempted = [call["token_usage"] for _, call in writes]
+    if before_counts is not None:
+        await before_counts(launches, attempted)
+    for actual, expected in vectors:
+        assert actual == expected
+    return launches, observations, attempted, masks
 
 
 @pytest.mark.parametrize("mode", ["direct", "contained", "passthrough"])
@@ -653,53 +661,105 @@ async def test_deferred_usage(
             owner.selection_stale = True
         before(owner)
 
-    with patch.object(ThreadPreparation, "before_fifo", stale):
-        launches, _, writes, _ = await invoke(state, token, "contained", responses,
-                                               defer="thread_selection_changed")
-    first, = selected
-    admission = first.admission
-    inv = db.get_invocation_any_status(token)
-    saved = first.state
-    rows = usage_rows(db)
-    pair = db.get_thread_session(THREAD, WORKER)
-    assert pair == ((None, 1) if phase == "fallback" else (PROVIDER, 1) if resume else (None, 0))
-    assert (saved.boundary, saved.retry_initialized, saved.schedule) == ("host", spent, (0,) if spent else ())
-    assert len(saved.attempts) == len(launches) and all(
-        a.launched and a.settled and a.quiescent and a.ordinal == 0 for a in saved.attempts)
-    assert saved.deferred and saved.producer_settled and not saved.unknown
-    assert inv.id not in admission.live and admission.controls[inv.id] is first.abort_control
-    assert admission.runnable_tokens() == (token,)
-    assert inv.status == "pending" and inv.started_at and inv.session_id == first.session_id
-    assert saved.ordinal == int(spent) and saved.phase == phase
-    second = []
+    async def check_resubmission(launches: list, writes: list[TokenUsage]) -> None:
+        first, = selected
+        admission = first.admission
+        inv = db.get_invocation_any_status(token)
+        saved = first.state.model_copy(deep=True)
+        journal = "SELECT id, task_id, agent, payload FROM audit_log WHERE action='thread_move_lifecycle' ORDER BY id"
+        history = read_rows(db, journal)
+        settled = saved.model_dump(mode="json")
+        assert json.loads(history[-1]["payload"]) == settled
+        assert first.claimed and first.claim.invocation_token == token
+        assert first.session_id == saved.session_id and inv.id == saved.invocation_id
+        assert launches[0].argv[2] == ("resume" if resume else "--sandbox")
+        assert [item.attempt.phase for item in launches] == ["initial"] + (
+            [phase] if spent and phase != "initial" else [])
+        rows = usage_rows(db)
+        pair = db.get_thread_session(THREAD, WORKER)
+        running = db.get_reply_delivery_state(THREAD, WORKER)
+        assert pair == ((None, 1) if phase == "fallback" else (PROVIDER, 1) if resume else (None, 0))
+        assert (saved.boundary, saved.retry_initialized, saved.schedule) == ("host", spent, (0,) if spent else ())
+        assert len(saved.attempts) == len(launches) and all(
+            a.launched and a.settled and a.quiescent and a.ordinal == 0 for a in saved.attempts)
+        assert saved.deferred and saved.producer_settled and not saved.unknown
+        assert inv.id not in admission.live and admission.controls[inv.id] is first.abort_control
+        assert admission.runnable_tokens() == (token,)
+        assert inv.status == "pending" and inv.started_at and inv.session_id == first.session_id
+        assert saved.ordinal == int(spent) and saved.phase == phase
+        second = []
 
-    def observe(owner: ThreadPreparation) -> None:
-        second.append(owner)
-        before(owner)
+        def observe(owner: ThreadPreparation) -> None:
+            assert owner.claimed and owner.claim is None and owner.abort_control is first.abort_control
+            second.append(owner)
+            before(owner)
 
-    with patch.object(ThreadPreparation, "before_fifo", observe):
-        await invoke(state, token, "contained", [], defer="team_move_thread_running_claim_changed")
-    owner, = second
-    assert owner is not first and owner.claimed and owner.claim is None
-    assert actions(db).count("thread_reply_wake_claimed") == 1
-    assert not {"agent_session_reused", "thread_reply_wake_settled"}.intersection(actions(db))
-    assert owner.abort_control is first.abort_control and owner.state == saved
-    assert inv.id not in admission.live and admission.controls[inv.id] is owner.abort_control
-    assert db.get_invocation_any_status(token) == inv and db.get_thread_session(THREAD, WORKER) == pair
-    delivery = db.get_reply_delivery_state(THREAD, WORKER)
-    assert (delivery.acknowledged_through_seq, delivery.required_through_seq, delivery.running_from_seq,
-            delivery.running_through_seq, delivery.running_invocation_token, delivery.queued_invocation_token
-            ) == (1, 3, 2, 3, token, None)
-    assert usage_rows(db) == rows and len(rows) == len(writes) == int(prior)
+        with patch.object(ThreadPreparation, "before_fifo", observe), \
+                patch.object(db, "update_thread_session", wraps=db.update_thread_session) as save:
+            await invoke(state, token, "contained", [], defer="team_move_thread_running_claim_changed")
+        save.assert_not_called()
+        owner, = second
+        assert not owner.owner_live and not owner.attempt_open and owner.abort_control.failure is None
+        assert owner.session_id == saved.session_id and owner.state.preparation_id == saved.preparation_id
+        after = read_rows(db, journal)
+        assert after[:len(history)] == history
+        reserve, finish = after[len(history):]
+        assert all((r["task_id"], r["agent"]) == (THREAD, WORKER) for r in (reserve, finish))
+        assert json.loads(reserve["payload"]) == dict(settled, deferred=False, producer_settled=False)
+        assert json.loads(finish["payload"]) == settled
+        assert owner is not first and owner.claimed and owner.claim is None
+        assert actions(db).count("thread_reply_wake_claimed") == 1
+        assert not {"agent_session_reused", "thread_reply_wake_settled"}.intersection(actions(db))
+        assert owner.abort_control is first.abort_control and owner.state == saved
+        assert inv.id not in admission.live and admission.controls[inv.id] is owner.abort_control
+        assert db.get_invocation_any_status(token) == inv and db.get_thread_session(THREAD, WORKER) == pair
+        delivery = db.get_reply_delivery_state(THREAD, WORKER)
+        claim.assert_called_once()
+        assert delivery == running
+        assert (delivery.acknowledged_through_seq, delivery.required_through_seq, delivery.running_from_seq,
+                delivery.running_through_seq, delivery.running_invocation_token, delivery.queued_invocation_token
+                ) == (1, 3, 2, 3, token, None)
+        assert usage_rows(db) == rows and len(rows) == len(writes) == int(prior)
+        if prior:
+            assert launches[0].argv[1:4] == ["exec", "resume", PROVIDER]
+            assert rows[0]["session_id"] == saved.session_id
+            assert tuple(rows[0][k] for k in FIELDS) == counts(writes[0])
+
+    # Finish the one resubmission on both revisions before reporting the vector mismatch.
+    with patch.object(ThreadPreparation, "before_fifo", stale), \
+            patch.object(db, "claim_conversational_reply", wraps=db.claim_conversational_reply) as claim:
+        _, observations, writes, _ = await invoke(
+            state, token, "contained", responses,
+            defer="thread_selection_changed", before_counts=check_resubmission)
     if prior:
-        assert tuple(rows[0][k] for k in FIELDS) == counts(writes[0]) == UNKNOWN
+        assert counts(observations[0][1]) == HISTORY
+        assert tuple(usage_rows(db)[0][k] for k in FIELDS) == counts(writes[0]) == UNKNOWN
 
 
 def actions(db: Database) -> list[str]:
     return [r["action"] for r in read_rows(db, "SELECT action FROM audit_log ORDER BY id")]
 
 
-def assert_terminal(db: Database, token: str, outcome: str, seq: int, through: int) -> None:
+def wake_audits(db: Database) -> tuple:
+    return tuple(read_rows(db, "SELECT id,task_id,agent,action,payload FROM audit_log WHERE action IN "
+                           "('thread_reply_wake_claimed','thread_reply_wake_settled') ORDER BY id"))
+
+
+def assert_wake(db: Database, token: str, outcome: str, through: int, previous: tuple = ()) -> None:
+    audits = wake_audits(db)
+    assert audits[:len(previous)] == previous
+    claim, settlement = audits[len(previous):]
+    assert (claim["action"], settlement["action"]) == ("thread_reply_wake_claimed", "thread_reply_wake_settled")
+    assert all((r["task_id"], r["agent"]) == (THREAD, WORKER) for r in (claim, settlement))
+    claimed, settled = json.loads(claim["payload"]), json.loads(settlement["payload"])
+    assert claimed["agent_name"] == settled["agent_name"] == WORKER
+    assert claimed["token_prefix"] == token[:8] and settled["outcome"] == outcome
+    assert claimed["from_seq"] == settled["covered_from_seq"] == (2 if through == 3 else 4)
+    assert claimed["through_seq"] == settled["covered_through_seq"] == through
+
+
+def assert_terminal(db: Database, token: str, outcome: str, seq: int, through: int,
+                    previous: tuple = ()) -> None:
     row, = read_rows(db, "SELECT * FROM thread_invocations WHERE invocation_token=?", token)
     assert row["consumed_at"] and row["thread_id"] == THREAD and row["agent_name"] == WORKER
     assert row["status"] == ("declined" if outcome == "decline" else "consumed")
@@ -710,13 +770,7 @@ def assert_terminal(db: Database, token: str, outcome: str, seq: int, through: i
     assert delivery.acknowledged_through_seq == delivery.required_through_seq == through
     assert delivery.running_invocation_token is delivery.queued_invocation_token is None
     assert db.get_thread_reply_breaker(THREAD, WORKER, "codex:default:3:900") is None
-    audits = read_rows(db, "SELECT action,payload FROM audit_log WHERE action IN "
-                       "('thread_reply_wake_claimed','thread_reply_wake_settled') ORDER BY id")
-    claim, settlement = audits[-2:]
-    assert (claim["action"], settlement["action"]) == ("thread_reply_wake_claimed", "thread_reply_wake_settled")
-    claimed, settled = json.loads(claim["payload"]), json.loads(settlement["payload"])
-    assert claimed["from_seq"] == settled["covered_from_seq"] == (2 if through == 3 else 4)
-    assert claimed["through_seq"] == settled["covered_through_seq"] == through
+    assert_wake(db, token, outcome, through, previous)
 
 
 def check_readers(db: Database, outcomes: list[str], vectors: list[Vector], *, model: str | None = None) -> None:
@@ -777,6 +831,7 @@ async def test_two_wakes(
     token = pending(state, not fresh)
     tokens, sids = [], []
     through = 3
+    previous = ()
     for index, (outcome, output, vector) in enumerate(((first, a, expected), (second, b, UNKNOWN))):
         tokens.append(token)
         body = f"answer {index}"
@@ -784,7 +839,8 @@ async def test_two_wakes(
             (output, "", 0, lambda owner: settle(db, token, outcome, body))])
         assert (launches[0].argv[2] == "--sandbox") == (fresh and not index)
         assert counts(writes[0]) == vector
-        assert_terminal(db, token, outcome, through + 1, through)
+        assert_terminal(db, token, outcome, through + 1, through, previous)
+        previous = wake_audits(db)
         if outcome == "reply":
             msg = db.get_thread_message_by_seq(THREAD, through + 1)
             assert msg.speaker == WORKER and msg.body_markdown == body
@@ -792,6 +848,7 @@ async def test_two_wakes(
         assert db.get_thread_session(THREAD, WORKER) == (PROVIDER, through)
         rows = usage_rows(db)
         await invoke(state, token, "contained", [])
+        assert wake_audits(db) == previous
         assert usage_rows(db) == rows
         if not index:
             token = arrival(db)
@@ -1002,6 +1059,13 @@ async def test_replacement_usage(conversation: Conversation, reset: bool, suppli
     token = pending(state)
     await invoke(state, token, "contained", [(stream() if supplied else "", "", 0, None)], interrupt="shutdown")
     old_rows = usage_rows(db)
+    previous = wake_audits(db)
+    retired, = previous
+    assert retired["action"] == "thread_reply_wake_claimed"
+    assert (retired["task_id"], retired["agent"]) == (THREAD, WORKER)
+    payload = json.loads(retired["payload"])
+    assert (payload["agent_name"], payload["token_prefix"], payload["from_seq"], payload["through_seq"]) == (
+        WORKER, token[:8], 2, 3)
     replacement, = db.recover_reply_delivery_state()
     delivery = db.get_reply_delivery_state(THREAD, WORKER)
     assert (delivery.acknowledged_through_seq, delivery.required_through_seq,
@@ -1015,6 +1079,7 @@ async def test_replacement_usage(conversation: Conversation, reset: bool, suppli
     assert old.status == "failed" and old.decline_reason == "daemon_restart" and not old.reply_message_seq
     assert settle_old(db, token) is None
     await invoke(state, token, "contained", [])
+    assert wake_audits(db) == previous
     assert db.get_thread_session(THREAD, WORKER) == (PROVIDER, 1)
     if reset:
         db.reset_thread_session(THREAD, WORKER)
@@ -1023,7 +1088,8 @@ async def test_replacement_usage(conversation: Conversation, reset: bool, suppli
     launches, _, writes, _ = await invoke(state, new, "contained", [
         (stream(LOCAL, echo), "", 0, lambda owner: settle(db, new, outcome))])
     assert (launches[0].argv[2] == "resume") != reset
-    assert_terminal(db, new, outcome, 4, 3)
+    assert_terminal(db, new, outcome, 4, 3, previous)
+    completed = wake_audits(db)
     assert db.get_invocation_any_status(new).session_id != old.session_id
     assert db.get_thread_session(THREAD, WORKER) == (echo, 3)
     assert actions(db).count("agent_session_reused") == int(not reset)
@@ -1034,11 +1100,13 @@ async def test_replacement_usage(conversation: Conversation, reset: bool, suppli
     if supplied:
         assert tuple(old_rows[0][k] for k in FIELDS) == UNKNOWN
     await invoke(state, new, "contained", [])
+    assert wake_audits(db) == completed
     for expired in (token, new):
         replay = await client.post(f"/api/v1/orgs/alpha/threads/{THREAD}/decline", json=dict(
             thread_id=THREAD, speaker=WORKER, invocation_token=expired, in_response_to_seq=old.triggering_seq,
             reason="already answered"))
         assert replay.status_code == 409
+        assert wake_audits(db) == completed
     assert usage_rows(db) == rows
     check_readers(db, ["failed", outcome], [UNKNOWN, LOCAL if reset else UNKNOWN])
 
@@ -1072,7 +1140,10 @@ async def test_callback_routes(conversation: Conversation, outcome: str, case: s
             assert response.status_code == 200
             assert response.json() == (dict(thread_id=THREAD, seq=5 if case == "arrival" else 4, kind="message")
                                        if outcome == "reply" else dict(thread_id=THREAD, status="declined"))
+            assert_wake(db, token, outcome, 3)
+            completed = wake_audits(db)
             assert (await client.post(f"{path}/{outcome}", json=body)).status_code == 409
+            assert wake_audits(db) == completed
         if "abort" in case:
             response = await client.post(path + "/abort-replies")
             assert response.status_code == 200 and response.json()["aborted_count"] == int(case == "abort")
@@ -1101,6 +1172,7 @@ async def test_callback_routes(conversation: Conversation, outcome: str, case: s
         assert not event.await_count and settled == [(inv.triggering_seq, "failed")]
         assert db.get_reply_delivery_state(THREAD, WORKER).acknowledged_through_seq == 3
         return
+    assert_wake(db, token, outcome, 3)
     event.assert_awaited_once()
     assert event.await_args.kwargs["kind"] == ("message" if outcome == "reply" else "decline_status")
     assert event.await_args.kwargs["seq"] == inv.reply_message_seq
@@ -1114,10 +1186,11 @@ async def test_callback_routes(conversation: Conversation, outcome: str, case: s
         following = (await asyncio.wait_for(state.thread_queue.get(), 5)).invocation_token
         assert following == delivery.queued_invocation_token and following != token
         assert db.get_thread_session(THREAD, WORKER) == (PROVIDER, 3)
+        previous = wake_audits(db)
         later, _, _, _ = await invoke(state, following, "contained", [
             (stream(), "", 0, lambda owner: settle(db, following, "decline"))])
         assert "messages 4 through 4" in later[0].input
-        assert_terminal(db, following, "decline", 5, 4)
+        assert_terminal(db, following, "decline", 5, 4, previous)
         assert db.get_thread_session(THREAD, WORKER) == (PROVIDER, 5 if outcome == "reply" else 4)
 
 
@@ -1483,22 +1556,22 @@ def counter_cases() -> Iterator[tuple[str, str, Vector | None]]:
 
 
 @pytest.mark.parametrize("outcome", ["reply", "decline"])
-@pytest.mark.parametrize("output,received", [
-    (" ", None), ("{broken", UNKNOWN), (MISSING, UNKNOWN),
-    (stream().replace('"output_tokens": 61', '"output_tokens": 1.5'), None),
-    (stream().replace('"input_tokens": 520', f'"input_tokens": {2**63 + 185}'), (2**63, 185, 0, 61, 11)),
-    (stream(LOCAL).splitlines()[-1], LOCAL), (stream(LOCAL, "foreign"), LOCAL),
-    (stream() + "\n" + stream(), HISTORY), (stream() + "\n" + stream(ZERO), ZERO),
-    (stream(ZERO) + "\n{broken\n" + stream() + "\n{", HISTORY),
-    (stream().replace('"output_tokens": 61, ', ''), (335, 185, 0, None, 11)),
-    (stream(LOCAL) + "\n" + stream(HISTORY, "other"), HISTORY),
-    (MISSING + '\n{"type":"turn.completed"}', UNKNOWN),
-    *[(output, parsed) for _, output, parsed in counter_cases()],
+@pytest.mark.parametrize("output,received,echo", [
+    (" ", None, None), ("{broken", UNKNOWN, None), (MISSING, UNKNOWN, PROVIDER),
+    (stream().replace('"output_tokens": 61', '"output_tokens": 1.5'), None, PROVIDER),
+    (stream().replace('"input_tokens": 520', f'"input_tokens": {2**63 + 185}'), (2**63, 185, 0, 61, 11), PROVIDER),
+    (stream(LOCAL).splitlines()[-1], LOCAL, None), (stream(LOCAL, "foreign"), LOCAL, "foreign"),
+    (stream() + "\n" + stream(), HISTORY, PROVIDER), (stream() + "\n" + stream(ZERO), ZERO, PROVIDER),
+    (stream(ZERO) + "\n{broken\n" + stream() + "\n{", HISTORY, PROVIDER),
+    (stream().replace('"output_tokens": 61, ', ''), (335, 185, 0, None, 11), PROVIDER),
+    (stream(LOCAL) + "\n" + stream(HISTORY, "other"), HISTORY, PROVIDER),
+    (MISSING + '\n{"type":"turn.completed"}', UNKNOWN, PROVIDER),
+    *[(output, parsed, PROVIDER) for _, output, parsed in counter_cases()],
 ], ids=["blank", "malformed", "no-terminal", "fraction", "oversized", "missing-echo", "foreign-echo",
         "repeat", "reset", "gap", "partial", "foreign-start", "no-report",
         *(label for label, _, _ in counter_cases())])
 async def test_resume_stream(
-    conversation: Conversation, output: str, received: Vector | None, outcome: str,
+    conversation: Conversation, output: str, received: Vector | None, echo: str | None, outcome: str,
 ) -> None:
     state, _ = conversation
     db = state.db
@@ -1513,7 +1586,7 @@ async def test_resume_stream(
         row, = usage_rows(db)
         assert tuple(row[k] for k in FIELDS) == UNKNOWN
     assert len(usage_rows(db)) == len(masks) == len(writes) == int(received is not None)
-    echo = result.agent_session_id
+    assert result.agent_session_id == echo
     assert db.get_thread_session(THREAD, WORKER) == ((echo, 3) if echo else (PROVIDER, 1))
     assert actions(db).count("agent_session_reused") == int(bool(echo))
     assert_terminal(db, token, outcome, 4, 3)
