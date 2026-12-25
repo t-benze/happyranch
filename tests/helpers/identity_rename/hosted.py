@@ -16,7 +16,7 @@ import time
 from urllib.parse import quote
 from urllib.request import Request, urlopen
 
-from work import NODES, clean, digest, encoded, git, read, verify
+from work import BASE, NODES, clean, digest, encoded, git, read, unique, verify
 
 IMAGE = 'node@sha256:107ceb6ad85808049dccef12414bf17b08eceb299eaf755c0339dc5fc8958d6b'
 WORKFLOW = '.github/workflows/attachment-focused-qa.yml'
@@ -27,16 +27,27 @@ ENV = os.environ
 FILES = {'result.json', 'evidence-sentinel', *(n + ext for n in NODES for ext in ('.xml', '.json'))}
 
 
-def admission() -> None:
-    sha = ENV['EXPECTED_SHA']
-    assert re.fullmatch('[a-f0-9]{40}', sha) and sha == ENV['GITHUB_SHA'] == ENV['GITHUB_WORKFLOW_SHA']
-    assert ENV['GITHUB_REPOSITORY'] == REPO and ENV['GITHUB_EVENT_NAME'] == 'workflow_dispatch'
-    assert ENV['GITHUB_RUN_ATTEMPT'] == '1' and ENV['GITHUB_REF_TYPE'] == 'branch'
-    assert ENV['GITHUB_WORKFLOW_REF'] == REPO + '/' + WORKFLOW + '@' + ENV['GITHUB_REF']
-    assert ENV['RUNNER_ENVIRONMENT'] == 'github-hosted' and ENV['RUNNER_ARCH'] == 'X64'
-    assert ENV['RUNNER_OS'] == 'Linux' and 'VERSION_ID="24.04"' in Path('/etc/os-release').read_text()
-    event = json.loads(Path(ENV['GITHUB_EVENT_PATH']).read_bytes())
+def dispatch(env: dict, event: dict) -> str:
+    sha = env['EXPECTED_SHA']
+    assert re.fullmatch('[a-f0-9]{40}', sha) and sha != BASE
+    assert sha == env['GITHUB_SHA'] == env['GITHUB_WORKFLOW_SHA']
+    assert env['GITHUB_REPOSITORY'] == REPO and env['GITHUB_EVENT_NAME'] == 'workflow_dispatch'
+    assert env['GITHUB_RUN_ATTEMPT'] == '1' and env['GITHUB_REF_TYPE'] == 'branch'
+    assert env['GITHUB_REF_NAME'] and env['GITHUB_REF'] == 'refs/heads/' + env['GITHUB_REF_NAME']
+    assert env['GITHUB_WORKFLOW_REF'] == REPO + '/' + WORKFLOW + '@' + env['GITHUB_REF']
+    assert env['RUNNER_ENVIRONMENT'] == 'github-hosted' and env['RUNNER_ARCH'] == 'X64'
+    assert env['RUNNER_OS'] == 'Linux' and env['RUNNER_NAME']
     assert event['inputs']['selection'] == 'identity-rename' and event['inputs']['expected_sha'] == sha
+    assert event['repository']['full_name'] == REPO and event['ref'] == env['GITHUB_REF']
+    return sha
+
+
+def admission() -> None:
+    event = json.loads(Path(ENV['GITHUB_EVENT_PATH']).read_bytes(), object_pairs_hook=unique)
+    sha = dispatch(ENV, event)
+    assert 'VERSION_ID="24.04"' in Path('/etc/os-release').read_text()
+    assert git('rev-list', '--count', sha) == '1' and git('rev-parse', '--is-shallow-repository') == 'true'
+    assert not git('ls-files', '--others', '--ignored', '--exclude-standard')
     tree = clean(sha)
     run = int(ENV['GITHUB_RUN_ID'])
 
@@ -44,23 +55,35 @@ def admission() -> None:
         request = Request('https://api.github.com/repos/' + REPO + path,
                           headers={'Authorization': 'Bearer ' + ENV['GH_TOKEN']})
         with urlopen(request, timeout=10) as response:
-            return json.load(response)
+            return json.load(response, object_pairs_hook=unique)
 
     branch = ENV['GITHUB_REF_NAME']
     assert get('/branches/' + quote(branch, safe=''))['commit']['sha'] == sha
     path = '/actions/runs/' + str(run)
     meta = get(path)
+    assert type(run) is int and run > 0 and meta['repository']['full_name'] == REPO
+    assert type(meta['workflow_id']) is int and meta['workflow_id'] > 0
+    assert type(meta['run_attempt']) is int and type(meta['id']) is int
     assert meta['event'] == 'workflow_dispatch' and meta['path'] == WORKFLOW and meta['run_attempt'] == 1
     assert meta['id'] == run and meta['head_branch'] == branch and meta['head_sha'] == sha
     jobs = get(path + '/attempts/1/jobs?per_page=100')
-    assert jobs['total_count'] == len(jobs['jobs'])
+    assert jobs['total_count'] == len(jobs['jobs']) >= 3
+    assert len({j['id'] for j in jobs['jobs']}) == len(jobs['jobs'])
+    for item in jobs['jobs']:
+        assert item['run_id'] == run and item['head_sha'] == sha and item['run_attempt'] == 1
+        assert type(item['id']) is int and item['id'] > 0 and type(item['run_attempt']) is int
+        if item['conclusion'] == 'skipped':
+            assert item['status'] == 'completed' and item['name'] != JOB
     job, = [j for j in jobs['jobs'] if j['conclusion'] != 'skipped']
+    assert job['conclusion'] is None and type(job['runner_id']) is int
     assert job['name'] == JOB and job['run_id'] == run and job['head_sha'] == sha
     assert job['status'] == 'in_progress' and job['runner_name'] == ENV['RUNNER_NAME']
     assert job['runner_group_name'] == 'GitHub Actions' and job['runner_id'] > 0 and job['id'] > 0
     assert job['labels'] == ['ubuntu-24.04']
     started = int(datetime.fromisoformat(job['started_at']).timestamp())
     assert 0 <= time.time() - started < 1620
+    assert get('/branches/' + quote(branch, safe=''))['commit']['sha'] == sha
+    assert clean(sha) == tree
     out = destination()
     out.mkdir(mode=0o700)
     (out / 'admission.json').write_bytes(encoded(dict(

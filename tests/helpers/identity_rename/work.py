@@ -1,11 +1,16 @@
 """Fixed offline workload and closed receipt schema. No pytest imports here."""
 from __future__ import annotations
 
-from hashlib import sha256
+import base64
+from contextlib import closing
+from hashlib import sha1, sha256
 import json
+import lzma
 import os
 from pathlib import Path
 import re
+import sqlite3
+import struct
 import subprocess
 import sys
 import time
@@ -17,10 +22,10 @@ NODES = ('test_v1_source', 'test_v1_reader')
 MODULE = 'tests/integration/test_identity_rename_delivery.py'
 CLASS = MODULE[:-3].replace('/', '.')
 PINS = {
-    'runtime': '84baebb6e47264ced9b56adcb3e0937f68b2e795',
-    'cli': '3b5dc1e65e981bc2b3b67826fdc0ea91222fb449',
-    'web': 'aab2fee77517b7b40c858bf5ff016d00f44e5cdf',
-    'runtime/skills/bundled': '4d69d13dc2bee89339d2bab0c4fd343614e6b859',
+    'runtime': 'bd7ace28a47aa35dd206cebb494c6f63275c5521',
+    'cli': 'c2379c57f73d1bc750765f0a133ae3ca2febea59',
+    'web': 'afe6bceb188e477456b789ef5a2bef82d366eddf',
+    'runtime/skills/bundled': '6c3420fcf04eb87bf80423bb32648ab9b0060f34',
     'tests/helpers/integration_parent.py': 'afe8622e6f8c9b7c286fcab31584556decabf6ad',
     'tests/helpers/integration_stub_guard': '8c55b3d6549c8f1e39c52e13b8d206a54db2c7f7',
     'tests/helpers/identity_names/naming-v1.sql': '08caceebc3f7f26d1be70af19023a94923cb9c78',
@@ -28,14 +33,83 @@ PINS = {
 }
 
 
+BASE = '315ca296a9b22d46f6d86b32f5e8b55c8cab4028'
+BASE_TREE = 'aa658cb753038cd48638b4ee8928b72f05487cd2'
+PENDING = Path('tests/helpers/identity_rename/legacy-pending-v1.json.xz')
+SUPPORT = {MODULE, 'docs/operations/local-ci.md',
+           *(f'tests/helpers/identity_rename/{name}.py' for name in ('controls', 'work', 'delivery', 'hosted'))}
+# Recursive N manifest excluding only the six reviewed text owners. Includes both job exclusions.
+UNCHANGED = 'd12372e1d4a056c31f825e22a9b9964a7368b4d3c539900260dfe9881851fd7a'
+
+
 def git(*args: str) -> str:
     return subprocess.check_output(['git', *args], text=True, timeout=10).strip()
 
 
+def compare_source(expected: str, head: str, tree: str, status: str, pins: dict) -> None:
+    if not re.fullmatch('[a-f0-9]{40}', expected) or head != expected:
+        raise ValueError('head')
+    if not re.fullmatch('[a-f0-9]{40}', tree) or (head == BASE and tree != BASE_TREE):
+        raise ValueError('tree')
+    if status:
+        raise ValueError('dirty')
+    if pins.keys() != PINS.keys():
+        raise ValueError('pin set')
+    for path, value in PINS.items():
+        if pins[path] != value:
+            raise ValueError(path)
+
+
+def manifest(sha: str) -> dict:
+    raw = subprocess.check_output(['git', 'ls-tree', '-r', '-z', sha], timeout=10)
+    result = {}
+    for line in raw.removesuffix(b'\0').split(b'\0'):
+        entry, path = line.split(b'\t', 1)
+        assert path not in result
+        result[path] = entry
+    return result
+
+
+def delta(entries: dict, support: bool) -> None:
+    other = dict(entries)
+    for name in SUPPORT:
+        if not re.fullmatch(rb'100644 blob [a-f0-9]{40}', other.pop(name.encode(), b'')):
+            raise ValueError('support path or mode')
+    if support and other.pop(bytes(PENDING), None) != b'100644 blob 7440f775b81c6fe0ed9e087ac7e11331bf951e65':
+        raise ValueError('pending asset')
+    if digest(b''.join(entry + b'\t' + path + b'\0' for path, entry in other.items())) != UNCHANGED:
+        raise ValueError('outside support')
+
+
+def tracked(entries: dict) -> None:
+    for name, entry in entries.items():
+        mode, kind, oid = entry.split()
+        path = Path(os.fsdecode(name))
+        assert kind == b'blob' and path.parent.resolve(strict=True) == Path.cwd() / path.parent
+        info = path.lstat()
+        if mode == b'120000':
+            assert path == Path('CLAUDE.md') and path.is_symlink()
+            raw = os.readlink(name)
+        else:
+            assert path.is_file() and not path.is_symlink() and mode == (b'100755' if info.st_mode & 0o111 else b'100644')
+            raw = path.read_bytes()
+        # Reproduce Git's raw object identity without text conversion or filters.
+        assert sha1(b'blob %d\0' % len(raw) + raw).hexdigest().encode() == oid
+
+
 def clean(sha: str) -> str:
-    assert git('rev-parse', 'HEAD') == sha and not git('status', '--porcelain')
-    assert git('rev-parse', *('HEAD:' + key for key in PINS)).splitlines() == list(PINS.values())
-    return git('rev-parse', 'HEAD^{tree}')
+    head = git('rev-parse', 'HEAD')
+    tree = git('rev-parse', head + '^{tree}')
+    observed = git('rev-parse', *(head + ':' + key for key in PINS)).splitlines()
+    compare_source(sha, head, tree, git('status', '--porcelain', '--untracked-files=all'),
+                   dict(zip(PINS, observed, strict=True)))
+    entries = manifest(head)
+    delta(entries, head != BASE)
+    tracked(entries)
+    if head != BASE:
+        pending_files(read(PENDING))
+    assert git('rev-parse', sha + '^{tree}') == tree
+    return tree
 
 
 def digest(data: bytes) -> str:
@@ -50,6 +124,238 @@ def read(path: Path) -> bytes:
     info = path.lstat()
     assert path.is_file() and not path.is_symlink() and info.st_nlink == 1 and 0 < info.st_size <= 8 * 1024**2
     return path.read_bytes()
+
+
+CUTS = ('before', 'absent', 'returned')
+PENDING_FILES = {
+    'db': 'happyranch.db', 'marker': '.org_settings_seeded', 'mirror': 'org/.workflow-authority.json',
+    'config': 'org/config.yaml', 'teams': 'org/teams.yaml', 'manager': 'org/agents/manager.md',
+    **{name: f'org/agents/_pending/{name}.md' for name in ('plain', 'chosen', 'waiting')},
+}
+
+
+def unique(items: list) -> dict:
+    if len(items) != len(dict(items)):
+        raise ValueError('duplicate key')
+    return dict(items)
+
+
+def invalid_number(_: str) -> None:
+    raise ValueError('non-integer number')
+
+
+def strict(raw: bytes) -> dict:
+    result = json.loads(raw.decode('utf-8'), object_pairs_hook=unique, parse_constant=invalid_number,
+                        parse_float=invalid_number)
+    assert type(result) is dict and json.dumps(
+        result, ensure_ascii=False, sort_keys=True, separators=(',', ':')).encode() == raw
+    return result
+
+
+def unpack(raw: bytes, size: int, checksum: str, limit: int, memory: int) -> dict:
+    stream = lzma.LZMADecompressor(format=lzma.FORMAT_XZ, memlimit=memory)
+    decoded = stream.decompress(raw, max_length=limit + 1)
+    assert stream.eof and not stream.unused_data and stream.check == lzma.CHECK_CRC64
+    assert len(decoded) == size <= limit and digest(decoded) == checksum
+    return strict(decoded)
+
+
+def binary(text: str, size: int, checksum: str) -> bytes:
+    assert type(text) is str and len(text) == 4 * ((size + 2) // 3)
+    value = base64.b64decode(text, validate=True)
+    assert len(value) == size and base64.b64encode(value).decode() == text and digest(value) == checksum
+    return value
+
+
+def pending_files(raw: bytes) -> dict:
+    """Authenticate the whole historical input before interpreting a single filename."""
+    assert len(raw) == 85200 <= 1 << 20
+    assert digest(raw) == '0b8a7dd1bad83d030539517296e8fe26ea5d554fd09c93da12849763e11d8cf3'
+    obj = unpack(raw, 12503388, '59e3f5adc05cc371c33ae1233b7ee3c214c52b8d36f9a0978b1c6bd53dac61be',
+                 20 << 20, 32 << 20)
+    cuts, blobs = obj.pop('cuts'), obj.pop('blobs')
+    assert obj == dict(format='legacy-pending-v1', producer='7cf6863e73db1425fd64a20cf25c401a5eaed6fb',
+                       lock_sha256='bc4d35cc877f360d55ee22e7438b59fd01ae3ad0339ddaac392d8efcebb9f2d3',
+                       environment_sha256='028906c6b355d79fdc331ec10f545d178ae21aefc15409eb2a05b789f8c35a48',
+                       generator_sha256='51c4d029e970863e26087f4efc90ed0338186fa88b6486e82b71fac3aac3878c')
+    assert len(encoded(cuts)) == 54571
+    assert digest(encoded(cuts)) == '32b5f288e95f7d44889b2fc39139becda9566bfd56ceb3a68ae82531f815c1b9'
+    excluded = 'db-wal db-shm db-journal terminated workspaces credentials instructions skills registration'
+    excluded += ' active-plain active-chosen active-waiting active-founder'
+    operations = (['enroll-plain', 'enroll-chosen', 'enroll-waiting', 'chosen-Amber'],
+                  ['reject-plain', 'reject-chosen'], ['return-plain', 'return-chosen'])
+    result = {}
+    used = set()
+    previous = None
+    for i, (name, cut) in enumerate(zip(CUTS, cuts, strict=True)):
+        meta = cut['checkpoint']
+        assert cut == dict(name=name, ordinal=i+1, org='alpha', previous=previous, checkpoint=meta,
+                           checkpoint_sha256=digest(encoded(meta)), dir_mode=0o700,
+                           directories=['org', 'agents', 'pending', 'threads'], operations=operations[i])
+        previous = digest(encoded(cut))
+        missing = ['chosen', 'plain'] if name == 'absent' else []
+        assert meta['absent'] == missing + excluded.split()
+        assert set(meta['files']) == PENDING_FILES.keys() - set(missing)
+        assert len(meta['files']) + len(meta['absent']) + 4 <= 64
+        files = {}
+        for role, info in meta['files'].items():
+            size, checksum = info['size'], info['sha256']
+            assert info['mode'] == 0o600 and 0 <= size <= (4194304 if role == 'db' else 262144)
+            data = binary(blobs[checksum], size, checksum)
+            used.add(checksum)
+            assert not data.startswith((b'#!', b'MZ', b'\x7fELF', b'PK\x03\x04'))
+            assert not re.search(rb'/home/|/tmp/|/usr/|benze|TASK-23541|Bearer |-----BEGIN |ghp_|github_pat_|AKIA|hrreg_', data)
+            if role == 'db':
+                assert data.startswith(b'SQLite format 3\0')
+                assert len(set(re.findall(rb'sess-[0-9a-f]{32}', data))) == 1
+            else:
+                assert b'\0' not in data and data.decode().encode() == data
+            files[role] = data
+        assert sum(len(v) for k, v in files.items() if k != 'db') <= 262144
+        result[name] = meta, files
+    assert len(used) == 16 and used == blobs.keys()
+    return result
+
+
+def frame(value: object, *, history: bool = False) -> bytes:
+    """Keep the original writer's storage classes, rowids and byte lengths."""
+    if value is None:
+        tag, body = b'n', b''
+    elif type(value) is int:
+        tag, body = b'i', struct.pack('>q', value)
+    elif type(value) is float:
+        tag, body = b'r', struct.pack('>d', value)
+    elif isinstance(value, str):
+        tag, body = b't', value.encode()
+    elif isinstance(value, bytes):
+        tag, body = b'b', value
+    else:
+        assert isinstance(value, (list, tuple))
+        tag, body = b'l', b''.join(frame(item, history=history) for item in value)
+    if history:
+        tag = b'F' if tag == b'r' else tag.upper()
+    return tag + struct.pack('>Q', len(body)) + body
+
+
+def tables(db: sqlite3.Connection) -> dict:
+    assert db.execute('PRAGMA integrity_check').fetchall() == [('ok',)]
+    assert not db.execute('PRAGMA foreign_key_check').fetchall()
+    rows = {'#': db.execute('SELECT rowid,* FROM sqlite_schema ORDER BY rowid').fetchall()}
+    for _, kind, name, _, _, sql in rows['#']:
+        if kind != 'table':
+            continue
+        assert re.fullmatch('[A-Za-z_0-9]+', name)
+        fields, order = 'rowid,*', 'rowid'
+        if 'WITHOUT ROWID' in sql.upper():
+            assert name == 'workflow_seq_pending'
+            fields, order = '*', 'initiator_task_id,notification_id'
+        rows[name] = db.execute(f'SELECT {fields} FROM "{name}" ORDER BY {order}').fetchall()
+    return rows
+
+
+def immutable(path: Path) -> dict:
+    with closing(sqlite3.connect(path.as_uri() + '?mode=ro&immutable=1', uri=True, timeout=0)) as db:
+        db.execute('PRAGMA query_only=ON')
+        db.execute('PRAGMA trusted_schema=OFF')
+        db.execute('PRAGMA temp_store=MEMORY')
+        db.execute('BEGIN')
+        return tables(db)
+
+
+def restore_pending(root: Path, name: str, meta: dict, files: dict) -> dict:
+    assert name in CUTS and root.parent.resolve(strict=True) == root.parent
+    root.mkdir(mode=0o700)
+    for directory in ('org', 'org/agents', 'org/agents/_pending', 'threads'):
+        (root / directory).mkdir(mode=0o700)
+    for role, raw in files.items():
+        path = root / PENDING_FILES[role]
+        with os.fdopen(os.open(path, os.O_WRONLY | os.O_NOFOLLOW | os.O_CREAT | os.O_EXCL, 0o600), 'wb') as out:
+            assert out.write(raw) == len(raw)
+    rows = immutable(root / PENDING_FILES['db'])
+    assert {str(p.relative_to(root)) for p in root.rglob('*') if not p.is_dir()} == {
+        PENDING_FILES[k] for k in files}
+    for role, raw in files.items():
+        path = root / PENDING_FILES[role]
+        info = path.lstat()
+        assert info.st_mode == 0o100600 and info.st_nlink == 1 and path.read_bytes() == raw
+    assert len(rows) == 172 and len(rows['#']) == 794 and digest(frame(rows['#'])) == meta['schema']
+    assert {k: digest(frame(v)) for k, v in rows.items() if k != '#'} == meta['typed']
+    assert sum(len(v) for k, v in rows.items() if k != '#') == meta['rows'] == (65, 72, 83)[CUTS.index(name)]
+    assert frame(rows['identity_name_owners']) == frame(meta['owners'])
+    assert frame(rows['identity_name_claims']) == frame(meta['claims'])
+    assert rows['identity_name_schema'] == [(1, 1, 1, 'alpha')]
+    assert rows['tasks'][0][:7] == (1, 'TASK-001', 'in_progress', 'manager', 'engineering', 'Synthetic setup only.', 'task')
+    assert rows['workflow_task_ownership'] == [(1, 'TASK-001', 'alpha', 1, 'legacy', None)]
+    assert not any(rows[k] for k in ('workflow_seq_pending', 'task_pause_controls', 'team_move_operations'))
+    journal = rows['workflow_publication_journals']
+    assert len(journal) == meta['generation'] == (5, 7, 9)[CUTS.index(name)]
+    for i, row in enumerate(journal, 1):
+        assert row[0] == i and row[2:5] == ('org/alpha', i, i-1)
+        assert digest(row[5]) == row[6] and row[10] == 'cache_installed'
+    assert journal[-1][5] == files['mirror']
+    assert rows['workflow_authority_pointers'] == [(1, 'org/alpha', len(journal), journal[-1][1],
+                                                    digest(files['mirror']), 'ready', 0)]
+    assert strict(files['mirror'])['teams'][0]['workers'] == sorted(meta['roster'])
+    return rows
+
+
+# Independently reviewed old-writer observations. No generated substitute for an absent history.
+WORKFLOW_INPUTS = {
+    'complete': (3182592, 'a9954b83de924dc63c28c60e42ed76c610b99981e4fd8c9b8f92e4454a21829c',
+                 117, '9e7507f000868bd0fd5eab76292bfa3aa48be9babbe2efacd750d5a602b0769a'),
+    'cancelled': (3170304, '21ebd9375d26788026855512f9b8e58222980e8ca602d4b1c9c54e47020b4fc8',
+                  112, 'aa10bc8ce96e192f453f8e697c0d3ffde15485eccb276d694bd956f62137b160'),
+    'held': (3198976, '7e195dd0ceb3630b614d1e854b96547e907f09f6df0963378da966c8a1fb2120',
+             137, '481bdbf9239c60c973abc4923e7ca78b9e93a5e141e806a263a5166cfb8ec313'),
+    'queued': (3166208, '9756bdd91714f1decf15f0613850fe5850e5bd7075ab850950156369b3df2f39',
+               97, '029821ed1a8998f737b23177bd55c61ecf652f1b5229b6174e11b030d6888f06'),
+}
+
+
+def workflow_inputs() -> dict:
+    raw = read(Path('scripts/fixtures/workflow-pin-history.json.xz'))
+    assert len(raw) == 136432 and digest(raw) == '417c3e5551ea4924d2e01d415fcb3a18f86ec8e6db64b97187ee9630b68d3bc9'
+    obj = unpack(raw, 38369951, '67990855da4fd471f4cd33720e91cb8fe2097c37e7f92d78b0e9b7df66514fd8',
+                 38369951, 64 << 20)
+    assert set(obj) == {'writer', 'snapshots'} and obj['writer'] == '6ebe3d088c29066ecd23844009480717c66e036c'
+    snapshots = obj['snapshots']
+    assert set(snapshots) == set('source queued bound result held job cancelling complete cancelled'.split())
+    for row in snapshots.values():
+        assert set(row) == set('callback commands db digest receipts views'.split())
+        assert len(row['commands']) == 2 and len(row['receipts']) == 4
+        assert set(row['callback']) == set('agent confidence decision output_summary session_id status'.split())
+        for document in [*row['receipts'].values(), *row['views'].values()]:
+            json.loads(document, object_pairs_hook=unique, parse_constant=invalid_number)
+    return {k: snapshots[k] for k in WORKFLOW_INPUTS}
+
+
+def history_digest(rows: dict) -> str:
+    return digest(frame(sorted((key, group) for key, group in rows.items() if key != '#'), history=True))
+
+
+def restore_history(root: Path, name: str, snapshot: dict) -> dict:
+    size, checksum, count, expected = WORKFLOW_INPUTS[name]
+    assert snapshot['digest'] == checksum
+    raw = binary(snapshot['db'], size, checksum)
+    assert raw[18:20] == b'\x02\x02' and root.parent.resolve(strict=True) == root.parent
+    root.mkdir(mode=0o700)
+    path = root / 'happyranch.db'
+    with os.fdopen(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600), 'wb') as stream:
+        assert stream.write(raw) == size
+    assert read(path) == raw
+    rows = immutable(path)
+    assert len(rows) == 176 and len(rows['#']) == 817
+    assert sum(len(group) for key, group in rows.items() if key != '#') == count
+    assert history_digest(rows) == expected
+    assert rows['identity_name_schema'] == [(1, 1, 1, 'scratch')]
+    obsolete = ('workflow_seq_author_operations', 'workflow_seq_author_versions', 'workflow_seq_retirements')
+    assert all(rows[key] == [] for key in obsolete)
+    guards = ('workflow_seq_definitions_no_replace', 'workflow_seq_definitions_no_sentinel')
+    group = sorted((n, sql) for _, _, n, table, _, sql in rows['#'] if table in obsolete or n in guards)
+    assert len(group) == 22 and {n for n, _ in group} >= set(guards)
+    assert digest(encoded(group)) == 'bd3d0a20cc96150829968bce8de7ac26f40bbf21169571772483d7a374f64f00'
+    assert list(root.iterdir()) == [path] and read(path) == raw
+    return rows
 
 
 def hashes(*values: str) -> None:
@@ -155,12 +461,6 @@ def peers() -> set[int]:
 
 def interpreter_digest(log: bytes, source: Path, sha: str) -> str:
     """Check the single parent observation among uv and pytest output."""
-    def unique(pairs: list[tuple[str, object]]) -> dict:
-        result = dict(pairs)
-        if len(result) != len(pairs):
-            raise ValueError('duplicate parent JSON key')
-        return result
-
     observations = []
     for line in log.splitlines():
         if not line.lstrip().startswith(b'{'):

@@ -1,6 +1,8 @@
 """Finite interpreter and disposal controls. File stand-ins cannot certify Docker teardown."""
 from __future__ import annotations
 
+import ast
+from typing import Callable
 from contextlib import redirect_stdout
 from io import StringIO
 import json
@@ -14,6 +16,7 @@ import tempfile
 import time
 
 import hosted
+import work
 from work import MODULE, NODES, digest, encoded, git, interpreter_digest, junit
 
 
@@ -80,6 +83,130 @@ class Resources(hosted.Operation):
         return args[-1]
 
 
+def dispatch_controls() -> None:
+    sha = '1' * 40
+    ref = 'refs/heads/task/control'
+    env = dict(EXPECTED_SHA=sha, GITHUB_SHA=sha, GITHUB_WORKFLOW_SHA=sha,
+               GITHUB_REPOSITORY=hosted.REPO, GITHUB_EVENT_NAME='workflow_dispatch',
+               GITHUB_RUN_ATTEMPT='1', GITHUB_REF_TYPE='branch', GITHUB_REF=ref,
+               GITHUB_REF_NAME='task/control', GITHUB_WORKFLOW_REF=hosted.REPO + '/' + hosted.WORKFLOW + '@' + ref,
+               RUNNER_NAME='control', RUNNER_ENVIRONMENT='github-hosted', RUNNER_ARCH='X64', RUNNER_OS='Linux')
+    event = dict(inputs=dict(selection='identity-rename', expected_sha=sha),
+                 ref=ref, repository=dict(full_name=hosted.REPO))
+    for key in env:
+        for value in (('', '2') if key == 'GITHUB_RUN_ATTEMPT' else ('',)):
+            try:
+                hosted.dispatch(env | {key: value}, event)
+            except AssertionError:
+                continue
+            raise AssertionError('accepted dispatch field ' + key)
+    for fields in ({'selection': 'identity-names'}, {'expected_sha': '2' * 40}):
+        try:
+            hosted.dispatch(env, event | {'inputs': event['inputs'] | fields})
+        except AssertionError:
+            continue
+        raise AssertionError('accepted wrong dispatch input')
+    assert hosted.dispatch(env, event) == sha
+    print('dispatch fields: missing, rerun, selector and SHA refusals, restored binding')
+
+
+def source_controls(root: Path) -> None:
+    head = git('rev-parse', 'HEAD')
+    tree = git('rev-parse', head + '^{tree}')
+    values = git('rev-parse', *(head + ':' + path for path in work.PINS)).splitlines()
+    actual = dict(zip(work.PINS, values, strict=True))
+    entries = work.manifest(head)
+
+    def check(**changes: object) -> None:
+        args = dict(expected=head, head=head, tree=tree, status='', pins=actual)
+        work.compare_source(**(args | changes))
+
+    def denied(reason: str, call: Callable, *args: object, **kwargs: object) -> None:
+        try:
+            call(*args, **kwargs)
+        except ValueError as error:
+            assert error.args == (reason,)
+        else:
+            raise AssertionError('admitted ' + reason)
+
+    stale = dict(zip(work.PINS, (
+        '84baebb6e47264ced9b56adcb3e0937f68b2e795', '3b5dc1e65e981bc2b3b67826fdc0ea91222fb449',
+        'aab2fee77517b7b40c858bf5ff016d00f44e5cdf', '4d69d13dc2bee89339d2bab0c4fd343614e6b859')))
+    denied('runtime', check, pins=actual | stale)
+    check()
+    for path in actual:
+        denied(path, check, pins=actual | {path: '0'*40})
+        check()
+    denied('head', check, head='0'*40)
+    denied('tree', check, head=work.BASE, expected=work.BASE, tree='0'*40)
+    denied('dirty', check, status=' M file')
+    denied('pin set', check, pins=actual | {'foreign': head})
+    denied('pin set', check, pins={k: v for k, v in actual.items() if k != 'cli'})
+    check()
+    for path in (b'tests/integration/fake_claude.sh', b'tests/conftest.py', b'tests/integration/conftest.py',
+                 b'uv.lock', b'web/package-lock.json', b'.github/workflows/attachment-focused-qa.yml'):
+        assert path in entries
+        check()
+        denied('outside support', work.delta, entries | {path: entries[b'AGENTS.md']}, head != work.BASE)
+        work.delta(entries, head != work.BASE)
+    for name in work.SUPPORT:
+        denied('support path or mode', work.delta, entries | {name.encode(): b'100755 blob ' + b'0'*40},
+               head != work.BASE)
+
+    # A real nested tree change couples the two OIDs, unlike the independent comparison above.
+    fixture = root / 'objects'
+    fixture.mkdir()
+
+    def obj(*args: str, data: bytes = b'') -> str:
+        return subprocess.check_output(['git', *args], input=data, cwd=fixture, timeout=5).decode().strip()
+
+    obj('init', '--quiet', '--bare')
+
+    def nested(body: bytes) -> tuple:
+        leaf = obj('hash-object', '-w', '--stdin', data=body)
+        bundled = obj('mktree', data=f'100644 blob {leaf}\tSKILL.md\n'.encode())
+        skills = obj('mktree', data=f'040000 tree {bundled}\tbundled\n'.encode())
+        runtime = obj('mktree', data=f'040000 tree {skills}\tskills\n'.encode())
+        return runtime, bundled
+
+    original = nested(b'approved')
+    changed = nested(b'changed')
+    assert all(a != b for a, b in zip(original, changed, strict=True))
+    assert nested(b'approved') == original
+    sql = ast.parse(Path('runtime/identities/schema.py').read_bytes())
+    literals = {node.targets[0].id: ast.literal_eval(node.value).encode() for node in sql.body
+                if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name)
+                and node.targets[0].id in ('NAMING_DDL', 'REFERENCE_DDL')}
+    copies = [Path(path).read_bytes() for path in actual if path.endswith('.sql')]
+    assert len(literals) == len(copies) == 2
+    for raw in [*literals.values(), *copies]:
+        assert len(raw) == 1646 and digest(raw) == '9b195182d835f50d527b52afe362312ee6c56f533d18c72a5de435394b98d75e'
+    print('source: stale and eight independent pins, nested trees, dirty/head/tree, path, mode, SQL controls')
+
+    asset = work.read(work.PENDING)
+    for invalid in (asset[:-1], asset+b'x', asset[:100]+bytes([asset[100] ^ 1])+asset[101:]):
+        try:
+            work.pending_files(invalid)
+        except AssertionError:
+            continue
+        raise AssertionError('changed pending input')
+    for name, snapshot in work.workflow_inputs().items():
+        rows = work.restore_history(root / name, name, snapshot)
+        assert len(rows['workflow_seq_definitions']) == 3
+        print(name, work.WORKFLOW_INPUTS[name][2], 'rows in 175 original tables')
+    previous = None
+    for name, (meta, files) in work.pending_files(asset).items():
+        rows = work.restore_pending(root / name, name, meta, files)
+        if previous:
+            for key in ('audit_log', 'workflow_publication_journals'):
+                assert rows[key][:len(previous[key])] == previous[key]
+            assert {k for k in rows if work.frame(rows[k]) != work.frame(previous[k])} == {
+                'identity_name_owners', 'identity_name_claims', 'sqlite_sequence', 'audit_log',
+                'workflow_publication_journals', 'workflow_authority_pointers'}
+        previous = rows
+        print(name, meta['rows'], 'rows, generation', meta['generation'])
+
+
 def interpreter_controls(root: Path) -> None:
     # Exercise only the pinned parent's offline interpreter probe, never main/pytest.
     probe = runpy.run_path('tests/helpers/integration_parent.py')['verify_interpreter_binding']
@@ -127,6 +254,8 @@ def controls() -> None:
         raise SystemExit(125)
     original = os.environ.get('RUNNER_TEMP')
     with tempfile.TemporaryDirectory() as scratch:
+        dispatch_controls()
+        source_controls(Path(scratch))
         interpreter_controls(Path(scratch))
         try:
             for case, fault, code in [('uncertain', 'stop', 0), ('altered', 'digest', 0),

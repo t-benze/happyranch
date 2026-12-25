@@ -7615,7 +7615,15 @@ be skipped), branch, event SHA, workflow revision, runner and job IDs against
 The manual job does not change required checks or authorize a product rollout.
 
 From a clean support checkout with uv available, the finite command below
-runs the parent's interpreter probe offline in a temporary directory. It checks
+checks the dispatch fields and the eight source pins, including an independent
+bundled-skill comparison and an actual nested tree change. It verifies the
+recursive Git manifest outside the dedicated support owners against
+`315ca296a9b22d46f6d86b32f5e8b55c8cab4028`. Review the complete diff inside
+those owners separately. It reads the three synthetic pending-name cuts from
+`legacy-pending-v1.json.xz` and the four selected workflow histories on private
+copies. It compares typed rows, rowids, schema and closure before any preparation.
+These checks establish input identity only. Keep both history families out of
+the delivery daemon. The offline interpreter probe checks
 sorted and reordered JSON amid other output and rejects missing, duplicate,
 malformed or mismatched observations. It also exercises synthetic stop, digest,
 combined error, listing and authenticated partial disposal cuts with file
@@ -7634,9 +7642,14 @@ or browser coverage is claimed. Offline work runs only
 selection. Each bounded log must contain exactly one interpreter observation
 matching the source, revision, resolved executable, SHA-256, environment prefix
 and full Python version. The private runtime and canonical store travel together.
-The source consumes range 1, queues 2–3, and closes. The reader verifies the
-sealed tree and working copy before opening, checks v1, consumes 2–3 and
-restarts at idle.
+The source consumes range 1, stops the daemon and queues 2–3. Each boot uses
+an isolated child subreaper to wait for the launcher and checks normal shutdown.
+The reader verifies the sealed tree and working copy before opening,
+checks v1 and requires
+`retained_queued` for the original token before claim. It checks reply 4,
+acknowledgement through 3, the deferred participants and an idle restart.
+Validate the CLI acknowledgement and plan wait separately from the durable
+attempt, supervisor result and wrapper exit.
 Only deterministic registered stubs may reach the pinned CLI.
 
 All stages share 1,620 seconds from job start, including 120 reserved for

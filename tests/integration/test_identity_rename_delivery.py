@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import selectors
 import shutil
 import socket
 import subprocess
@@ -35,7 +36,7 @@ from runtime.runtime import RuntimeDir
 from scripts.generate_openapi_snapshot import _summarize
 from tests.helpers.deterministic_plan import DeterministicPlan
 from tests.helpers.identity_rename.delivery import (
-    A, DDL, LIVE, NEW, ROOT, SEALED, coverage, database, digest, fingerprint, inventory,
+    A, DDL, LIVE, NEW, PLAN, ROOT, SEALED, coverage, database, digest, fingerprint, inventory,
     names, observe, process,
 )
 from tests.helpers.integration_stub_guard import guard
@@ -141,8 +142,7 @@ def isolated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict:
         for suffix in ('PLAN', 'THREAD_PLAN'):
             key = f'FAKE_{provider.upper()}_{suffix}'
             plan = DeterministicPlan(tmp_path / key)
-            body = 'exec python /source/tests/helpers/identity_rename/delivery.py "$@"' if key == 'FAKE_CLAUDE_THREAD_PLAN' else 'exit 86'
-            plan.write_text('#!/bin/bash\nset -eu\n' + body + '\n')
+            plan.write_text(PLAN if key == 'FAKE_CLAUDE_THREAD_PLAN' else '#!/bin/bash\nset -eu\nexit 86\n')
             guard.validate_plan(str(plan))
             monkeypatch.setenv(key, str(plan))
     assert not witness_file().exists()
@@ -164,13 +164,20 @@ def register() -> None:
 
 @contextmanager
 def daemon(record: dict) -> Iterator[httpx.Client]:
-    script = str(SOURCE / 'scripts/daemon.sh')
     env = _nested_daemon_env()
     lock = paths.daemon_home() / 'daemon.lock'
     assert env['HAPPYRANCH_DAEMON_PORT'] == '0'
+    child = subprocess.Popen([sys.executable, str(SOURCE / 'tests/helpers/identity_rename/delivery.py'),
+                              'supervise'], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                             stderr=subprocess.DEVNULL)
     try:
-        started = subprocess.run([script, 'start'], env=env, capture_output=True, timeout=135, check=True)
-        wrapper, port = map(int, re.search(rb'daemon started \(pid (\d+), port (\d+)\)', started.stdout).groups())
+        with selectors.DefaultSelector() as poll:
+            poll.register(child.stdout, selectors.EVENT_READ)
+            assert poll.select(140)
+            identity, port = json.loads(child.stdout.readline(256))
+        wrapper = identity[0]
+        assert process(wrapper) == identity
+        inode = lock.stat()
         pid = int(paths.pid_file().read_text())
         assert int(paths.port_file().read_text()) == port > 0
         assert int(lock.with_suffix('.lock.pid').read_text()) == pid
@@ -208,8 +215,15 @@ def daemon(record: dict) -> Iterator[httpx.Client]:
             assert api.get('/').raise_for_status().content == (SOURCE / 'web/dist/index.html').read_bytes()
             yield api
     finally:
-        subprocess.run([script, 'stop'], env=env, capture_output=True, timeout=75, check=True)
+        try:
+            log_hash, _ = child.communicate(b'stop\n', timeout=80)
+            assert child.returncode == 0 and re.fullmatch(rb'[0-9a-f]{64}\n', log_hash)
+        finally:
+            if child.poll() is None:
+                child.kill()
+                child.wait()
     with lock.open() as stream:
+        assert os.path.samestat(inode, os.fstat(stream.fileno()))
         fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
     with socket.socket() as probe:
         probe.settimeout(1)
@@ -265,6 +279,13 @@ def witness(record: dict, expected: dict) -> None:
         assert delivery[key] == expected[key]
     for key in ('stub', 'plan', 'callback'):
         assert not Path(f'/proc/{delivery[key][0]}').exists()
+    shell = delivery['plan'][0]
+    shell_pid, stub_pid, code = map(int, (ROOT / f'shell-{shell}').read_bytes().split())
+    assert (shell_pid, stub_pid, code) == (shell, delivery['stub'][0], 0)
+    parent, child, provider = json.loads((ROOT / f'child-{shell}').read_bytes())
+    assert parent == delivery['plan'] and provider == delivery['stub']
+    assert len({shell, child[0], stub_pid, delivery['callback'][0]}) == 4
+    assert not Path(f'/proc/{child[0]}').exists()
     record.update(delivery=delivery, plan=stub['plan_sha256'], witness=digest(raw))
 
 
@@ -293,6 +314,11 @@ def publish(role: str, record: dict) -> None:
 def test_v1_source(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     record = isolated(tmp_path, monkeypatch)
     assert not LIVE.exists() and not SEALED.exists()
+    for code in (0, 19):
+        probe = subprocess.run(['uv', 'run', 'python', '-c',
+                                f'import sys; assert sys.prefix == "/source/.venv"; raise SystemExit({code})'],
+                               cwd=SOURCE, env=_nested_daemon_env(), timeout=15, capture_output=True)
+        assert probe.returncode == code
     provision()
     register()
     bodies = [secrets.token_hex(12) + ' @' + label for label in (NEW, A)]
@@ -362,7 +388,7 @@ def test_v1_reader(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     thread, bodies = transfer['thread'], transfer['bodies']
     assert coverage(thread, bodies, True) == old['attempts']
     register()
-    (ROOT / 'expected.json').write_text(json.dumps(dict(seq=3, body=bodies[1], thread=thread, queued=transfer['queued'])))
+    (ROOT / 'expected.json').write_text(json.dumps(dict(seq=3, body=bodies[1], first=bodies[0], thread=thread, queued=transfer['queued'])))
     for count in (1, 0):
         with daemon(record) as api:
             resolve(api, NEW)
