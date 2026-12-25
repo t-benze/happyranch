@@ -14,6 +14,13 @@ Explicit reconciliation returns an authorized decision
 or permanently closes the missing key. No ordinary thread, membership,
 invocation, charge or notification is created.
 
+The [private logical writer](../../specs/2026-12-22-subthreads.md#private-logical-turns)
+keeps Start immutable. It reserves openings in order, at most two named
+follow-ups in total and a separate lead summary. Only committed answers
+count. Stop freezes that prefix. Recheck the exact owner and generation,
+including on reopen. A pending slot or returned result grants no execution,
+cleanup or parent access.
+
 A damaged link blocks operations that depend on it. An open owner can
 still use intact intervals. Orphaned rows prevent a fresh database open
 at the shared foreign-key check. Neither refusal settles a pending key.

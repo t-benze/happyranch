@@ -1,0 +1,291 @@
+"""Logical turns on a disposable IntentStore. No process or delivery authority."""
+from __future__ import annotations
+
+import hashlib
+import re
+import secrets
+import sqlite3
+from collections.abc import Callable
+from contextlib import closing
+from dataclasses import dataclass, replace
+from time import monotonic, time
+from typing import TYPE_CHECKING
+
+from runtime.infrastructure.subthread_history import (
+    SubthreadHistory, Unavailable, _Projection, _content, encode, identifier, require,
+)
+from runtime.infrastructure.subthread_intent import (
+    Authority, IntentStore, Ledger, Lost, Scope, _authorized, _correlation, _digest,
+    _existing, _neighbors, _sql,
+)
+
+if TYPE_CHECKING:
+    from runtime.daemon.subthread_input import Admission, Reply
+    from runtime.daemon.subthread_protocol import Summary
+
+
+@dataclass(frozen=True, repr=False)
+class Reservation:
+    # The immutable Start seal includes intent, child, scope, original
+    # rights, review digest, policy, deadline, attempt limit and roles.
+    original: str
+    version: int
+    slot: int
+    phase: str
+    speaker: str
+    preparation: str
+    session: str
+    attempt: str
+
+
+@dataclass(frozen=True, repr=False)
+class Progress:
+    version: int
+    phase: str
+    slot: int
+    speaker: str
+    remaining: int = 2
+    replies: tuple[Reply, ...] = ()
+    nomination: tuple[str, str] | None = None
+    pending: Reservation | None = None
+    custody: Reservation | None = None
+    summary: Summary | None = None
+    reason: str = ""
+
+    def row(self) -> tuple:
+        return self.version, self.phase, self.slot, self.speaker, self.remaining, len(self.replies)
+
+
+@dataclass(frozen=True, repr=False)
+class Reading:
+    progress: Progress
+    admission: Admission | None = None
+    prompt: bytes | None = None
+    overflow: bool = False
+
+
+class _ReviewedHistory(SubthreadHistory):
+    """Start the ordinary reader at the verified stored cutoff, even after reopen."""
+
+    def __init__(self, store: IntentStore, cutoff: int) -> None:
+        self._through = cutoff
+        super().__init__(store.org, lambda: store.current().rights)
+
+    def _capture(self, cutoff: int | None) -> _Projection:
+        require(cutoff is None or cutoff == self._through)
+        return super()._capture(self._through)
+
+
+_FAILURES = ("timeout", "missing", "failed", "invalid", "prompt_too_large")
+_TERMINAL = ("finished", "unresolved", "stopped")
+
+
+@dataclass(frozen=True, repr=False)
+class _Discussion:
+    child: str
+    question: str
+    projection: _Projection
+    digest: str
+    ledger: Ledger
+
+    def admission(self, state: Progress) -> Admission:
+        from runtime.daemon.subthread_input import Admission
+
+        require(state.pending is not None)
+        nominated = state.nomination[1] if state.phase == "follow_up" else None
+        return Admission(self.digest, self.child, state.pending.attempt, self.ledger.agents[1:],
+                         self.question, state.phase, state.speaker, state.remaining, state.replies, nominated)
+
+    def advance(self, state: Progress, step: tuple, raw: bytes | None) -> Progress:
+        from runtime.daemon.subthread_input import Reply
+        from runtime.daemon.subthread_protocol import Answer, Decline, Summary, candidate, decode
+
+        v, kind, slot, speaker, prep, sid, attempt, reply = step
+        require(state.phase not in _TERMINAL and v == state.version + 1
+                and slot == state.slot and speaker == state.speaker)
+        state = replace(state, version=v)
+        if kind == "stop":
+            return replace(state, phase="stopped", speaker="", pending=None, nomination=None)
+        if kind == "reserve":
+            require(state.pending is None and all(identifier(x) for x in (prep, sid, attempt)))
+            claim = Reservation(self.ledger.original, v, slot, state.phase, speaker, prep, sid, attempt)
+            remaining = state.remaining - int(state.phase == "follow_up")
+            require(remaining >= 0)
+            return replace(state, pending=claim, custody=claim, remaining=remaining)
+
+        require(state.pending is not None)
+        lead, *invitees = self.ledger.agents
+        value = None
+        if kind == "final":
+            require(type(raw) is bytes and 0 < len(raw) <= 131072)
+            value = candidate(decode(raw), self.admission(state), lead)
+        else:
+            require(kind in _FAILURES and raw is None)
+        state = replace(state, pending=None)
+        if state.phase == "summary":
+            require(not reply and (value is None or type(value) is Summary))
+            unresolved = value is None or value.disposition == "unresolved"
+            return replace(state, phase="unresolved" if unresolved else "finished", speaker="",
+                           summary=value, reason=kind if value is None else "")
+        # Later openings cannot replace the winning nomination. A directed
+        # answer consumes the old route even on decline or final failure.
+        route = state.nomination if state.phase == "opening" else None
+        if type(value) is Answer:
+            require(identifier(reply) and all(r.id != reply for r in state.replies))
+            state = replace(state, replies=(*state.replies, Reply(self.child, reply, speaker, value.answer)))
+            if route is None and value.target is not None:
+                route = value.target, reply
+        else:
+            require(not reply and (value is None or type(value) is Decline))
+        if slot < len(invitees):
+            return replace(state, slot=slot + 1, speaker=invitees[slot], nomination=route)
+        return replace(state, slot=slot + 1, phase="follow_up" if route else "summary",
+                       speaker=route[0] if route else lead, nomination=route)
+
+    def replay(self) -> Progress:
+        state = Progress(1, "opening", 1, self.ledger.agents[1])
+        finals = dict(self.ledger.finals)
+        for step in self.ledger.steps:
+            state = self.advance(state, step, finals.pop(step[0], None))
+        require(not finals and state.row() == self.ledger.current)
+        return state
+
+    def reading(self, store: IntentStore, state: Progress) -> Reading:
+        from runtime.daemon.subthread_input import SubthreadAttempt
+
+        if state.pending is None:
+            return Reading(state)
+        history = _ReviewedHistory(store, self.projection.cutoff)
+        require(history.digest == self.digest)
+        grant = self.admission(state)
+        try:
+            prompt = SubthreadAttempt(history, lambda: grant).render()
+        except ValueError as exc:
+            if exc.args != ("prompt_too_large",):
+                raise
+            return Reading(state, overflow=True)
+        return Reading(state, grant, prompt)
+
+
+def _load(c: sqlite3.Connection, key: str, proof: Authority, end: float, child: str) -> _Discussion:
+    _neighbors(c, key)
+    receipt, projection, question, _, ledger = _existing(c, key, proof, end, None)
+    require(ledger is not None and receipt.child == child and projection is not None
+            and ledger.generation == proof.rights.generation and ledger.deadline == proof.deadline)
+    return _Discussion(child, question, projection, _digest(proof.rights, projection), ledger)
+
+
+def _commit(c: sqlite3.Connection, key: str, ledger: Ledger, step: tuple,
+            raw: bytes | None, after: Progress) -> None:
+    _sql(c, "INSERT INTO st_step VALUES(?,?,?,?,?,?,?,?,?)", key, *step)
+    finals = ledger.finals
+    if raw is not None:
+        _sql(c, "INSERT INTO st_final VALUES(?,?,?)", key, step[0], raw)
+        finals = (*finals, (step[0], raw))
+    updated = replace(ledger, current=after.row(), steps=(*ledger.steps, step), finals=finals)
+    with closing(c.cursor()) as cursor:
+        cursor.execute("""UPDATE st_progress SET version=?,phase=?,slot=?,speaker=?,remaining=?,answers=?,seal=?
+            WHERE intent=? AND version=? AND seal=?""",
+            (*updated.current, updated.seal(), key, ledger.current[0], ledger.seal()))
+        require(cursor.rowcount == 1)
+
+
+def _matches(value: Reservation | None, expected: Reservation | None) -> bool:
+    if expected is None:
+        return value is None
+    return (type(value) is Reservation and type(value.version) is int and type(value.slot) is int
+            and value == expected)
+
+
+class Turns:
+    """Private, synchronous owner operations. Closure is supplied independently
+    by the synthetic owner. A matching callback alone never clears custody.
+    """
+
+    def __init__(self, store: IntentStore, scope: Scope, key: str, child: str,
+                 closed: Callable[[], Reservation | None]) -> None:
+        self.store, self.scope, self.key, self.child = store, scope, key, child
+        self.closed = closed
+
+    def read(self) -> Reading:
+        return self._apply("read")
+
+    def reserve(self, version: int) -> Reading:
+        return self._apply("reserve", version)
+
+    def stop(self, version: int) -> Reading:
+        return self._apply("stop", version)
+
+    def result(self, claim: Reservation, raw: bytes) -> Reading:
+        return self._apply("final", claim=claim, raw=raw)
+
+    def fail(self, claim: Reservation, reason: str) -> Reading:
+        require(type(reason) is str and reason in _FAILURES)
+        return self._apply(reason, claim=claim)
+
+    def _apply(self, kind: str, version: int | None = None,
+               claim: Reservation | None = None, raw: bytes | None = None) -> Reading:
+        from runtime.daemon.subthread_protocol import Answer, candidate, decode
+
+        store = self.store
+        committed = False
+        try:
+            with store._owner(self.scope) as proof:
+                require(type(self.key) is str and re.fullmatch("[0-9a-f]{128}", self.key)
+                        and self.key == _correlation(self.scope, self.key[:64]) and identifier(self.child))
+                key = hashlib.sha256(self.key.encode()).hexdigest()
+                with store._transaction(proof) as (c, end):
+                    discussion = _load(c, key, proof, end, self.child)
+                ledger = discussion.ledger
+                state = discussion.replay()
+                require(store.current() == proof)
+                _authorized(proof, self.scope)
+                values = None
+                prep = sid = attempt = reply = ""
+                if kind in ("reserve", "stop"):
+                    require(type(version) is int and version == state.version)
+                    if kind == "reserve":
+                        require(state.pending is None and state.phase not in _TERMINAL
+                                and (state.custody is None or _matches(self.closed(), state.custody)))
+                        prep, sid, attempt = (secrets.token_hex(32) for _ in range(3))
+                        prior = {field for row in ledger.steps for field in row[4:7]}
+                        require(len({prep, sid, attempt} - prior) == 3)
+                elif kind != "read":
+                    require(state.pending is not None and _matches(claim, state.pending))
+                    current = discussion.reading(store, state)
+                    require(current.overflow == (kind == "prompt_too_large"))
+                    if kind == "final":
+                        require(type(raw) is bytes and 0 < len(raw) <= 131072)
+                        data = decode(raw)
+                        parsed = candidate(data, current.admission, proof.rights.lead)
+                        values = raw, data, encode(data)
+                        if type(parsed) is Answer:
+                            reply = secrets.token_hex(32)
+                step = (state.version + 1, kind, state.slot, state.speaker, prep, sid, attempt, reply)
+                after = state if kind == "read" else discussion.advance(state, step, raw)
+                reading = discussion.reading(store, after)
+                limit = _content(store.org, discussion.projection,
+                                 (discussion.question, ledger.content(), values, step, reading.prompt))
+
+                # Preflight can touch files. Reprove every stored fact on the
+                # one-use writer after it, without crossing another owner.
+                def valid() -> None:
+                    require(store.current() == proof and monotonic() < limit)
+                    _authorized(proof, self.scope)
+                    if kind not in ("read", "stop"):
+                        require(time() < ledger.deadline)
+
+                valid()
+                with store._transaction(proof) as (c, end):
+                    valid()
+                    require(_load(c, key, proof, end, self.child) == discussion)
+                    if kind != "read":
+                        _commit(c, key, ledger, step, raw, after)
+                    valid()
+                committed = kind != "read"
+                valid()
+            return reading
+        except Unavailable:
+            if committed:
+                raise Lost() from None
+            raise

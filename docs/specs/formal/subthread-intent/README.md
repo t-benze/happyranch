@@ -99,3 +99,47 @@ actual bounds, writer overlap, rollback and disposal. The model assumes
 serialized decisions and truthful authority. It excludes coordinated
 replacement, old writers, whole-image rollback, installation, grants,
 later turns and product exposure.
+
+## Logical turns
+
+`Turns.tla` begins with one winning Start. Original and parent represent
+the immutable Start family and ordinary image. The Intent checks above
+still cover issuance, selective loss, independent proof bounds, settlement
+and the unconditional L4 counterexamples. The new model checks logical
+transitions after Start. See [writer contract](../../2026-12-22-subthreads.md#private-logical-turns).
+
+| Action | Concrete boundary |
+| --- | --- |
+| Init | IntentStore._write commits original and first progress together. Replay of that Start is a stutter on these variables. |
+| Reserve | Turns.reserve and _commit compare the sealed version, append the owner step and replace progress. Actor labels stand for distinct reservation identities within the current slot. The previous exact closure is assumed available. |
+| Result | Turns.result or fail checks the current reservation. The bounded parser outcome is abstracted to answer versus no answer, or summary versus failure. A nominates L and B nominates A on success. Directed L nominates B. Later B finishes. Step, optional final, prefix and next debt commit together. |
+| Stop | Turns.stop races the same version. Preserve custody and all accepted replies. Terminal attempts, duplicates, wrong proof and malformed packets stutter. |
+| Rollback, Lose, Release | A proved abort preserves disk. A committed return may be suppressed or lost. The release checks a live generation. Packet stands for the pending return, never an execution grant. |
+| Readback, Reopen, Change | Turns.read verifies exact durable progress. A reopen drops volatile output, at most twice. Epoch 1 loses access and 2 restores it without restoring the original generation. |
+
+Safety uses independent claim and outcome histories. An enumerated path
+checks opening order, competing nominations, directed debit, countable
+reply slots, terminal version, immutable original and no parent effect.
+Current checks both stale commits and releases. Available checks actual
+enabledness. The model serializes at the SQL writer and abstracts equal
+bindings, closure, prompt validation, collision-free IDs and resource
+bounds. SQLite tests own those concrete checks. There is no installed
+writer, archive, launch, physical attempt ledger or cleanup proof here.
+
+Use the reproduction procedure above with module Turns and fresh state
+paths. Run SANY once and use each name below for the TLC invocation.
+
+```sh
+/usr/bin/java -Djava.io.tmpdir="$TASK_TMP" -cp "$TASK_TMP/tla2tools.jar" tla2sany.SANY Turns.tla
+/usr/bin/java -Djava.io.tmpdir="$TASK_TMP" -XX:+UseParallelGC -Xmx512m -cp "$TASK_TMP/tla2tools.jar" tlc2.TLC -workers 1 -fp 0 -seed 1 -metadir "$TASK_TMP/states-$name" -config "$name.cfg" Turns
+```
+
+- turns checks Safety, Current and Available without fairness.
+- turnsProgress checks eventual terminal readback with stable authority,
+  available matching closure, sufficient time and resources, strong
+  fairness of opportunities to advance and deliver, and weak fairness of
+  durable readback. Continued loss of custody or proof has no such promise.
+- turnsStale disables the generation comparison alone. Expect Current to
+  fail after loss and restoration.
+- turnsPath negates reachability. Expect Witness to fail after rollback,
+  lost return, two reopens, four answers and delivered terminal summary.
