@@ -35,6 +35,11 @@ class Resources(hosted.Operation):
         self.running = True
         self.files, self.scratch = files, scratch
         self.copied = False
+        self.inventory_reads = 0
+        if until:
+            self.scratch = root/'scratch'/'naming-tests'
+            self.scratch.parent.mkdir()
+            (root/'evidence').mkdir()
         start = int(time.time())-12
         super().__init__(dict(sha=git('rev-parse', 'HEAD'), tree=git('rev-parse', 'HEAD^{tree}'),
                               run=1, started=start, deadline=start+1620))
@@ -68,7 +73,7 @@ class Resources(hosted.Operation):
                 log=dict(Type='local',Config={'max-size':'64k' if holder else '2m','max-file':'1','compress':'false'}))
             self.event('absent',stage['name'])
             self.event('create',key)
-            self.event('owned',[key,cid,self.owner,digest(encoded(stage))])
+            self.event('owned',[key,cid,self.owner,digest(encoded(stage)),hosted.created(self.inspect(key))])
             self.event('start',key)
             if holder:
                 stage['live'] = [1,'start']
@@ -114,8 +119,18 @@ class Resources(hosted.Operation):
         if 'prepare' in self.record['stages']:
             self.record['stages']['prepare']['tools']['.venv/bin/python'] = digest(b'prefix')
 
+    def initialize_files(self, sentinel: bool, *, initialized: bool = False) -> None:
+        if initialized or 'init' in self.ids:
+            (self.scratch.parent/'source').mkdir()
+            (self.scratch.parent/'source-sentinel').write_bytes(self.sha.encode())
+        if sentinel:
+            self.files['evidence-sentinel'] = self.sha.encode()
+            (self.root/'evidence'/'evidence-sentinel').write_bytes(self.sha.encode())
+
     def inspect(self, key: str) -> dict:
         assert (self.root / self.ids[key]).is_file()
+        if not any(e[1:] == ['start',key] for e in self.record['events']):
+            return dict(Status='created',Running=False,Pid=0)
         running = (key == 'holder' and self.running) or (key == 'work' and self.fault == 'stop')
         return dict(Status='running' if running else 'exited', Running=running, Pid=int(running),
                     StartedAt='start', ExitCode=self.record['stages'][key].get('code',0), OOMKilled=False, Error='')
@@ -147,6 +162,14 @@ class Resources(hosted.Operation):
                 return json.dumps([sorted(p.name for p in self.scratch.glob('*.xml')),
                                    sorted(p.parent.name for p in (self.scratch/'stages').glob('*/wait.json'))])
             assert args[4] == hosted.INVENTORY
+            if args[8]:
+                # Use the holder program on private mounts. Map only the mount
+                # paths and container UID to this unprivileged file transport.
+                self.inventory_reads += 1
+                script = args[4].replace("'/scratch", "'./scratch").replace("'/evidence", "'./evidence")
+                script = script.replace('s.uid!==1000', 's.uid!==process.getuid()')
+                return subprocess.check_output(['node','-e',script,*args[5:]],cwd=self.root,
+                                               timeout=10,stderr=subprocess.PIPE,text=True)
             return json.dumps({name: [len(raw), digest(raw)] for name, raw in self.files.items()})
         if args[0] == 'stop':
             assert args[-1] == self.ids['holder']
@@ -902,9 +925,9 @@ def archive_controls(op: Resources) -> None:
     print('archive hash, recomputed altered driver, receipt, waits, storage, removals, ID absence, restored failed prefix')
 
 
-def retained(op: Resources) -> None:
+def retained(op: Resources, count: int = 6) -> None:
     names = {*op.ids.values(),*op.volumes.values()}
-    assert len(names) == 6 and all((op.root/name).is_file() for name in names)
+    assert len(names) == count and all((op.root/name).is_file() for name in names)
     assert op.running and not op.record['removed']
     assert not any(e[1]=='remove' for e in op.record['events'])
 
@@ -1007,30 +1030,80 @@ def unstarted_controls(root: Path, fault: str, key: str = 'work') -> None:
                     Mounts=[dict(Source=m['Name'],Type='volume',Target=m['Destination'],
                             VolumeOptions=dict(NoCopy=True,Subpath=n if n in ('tmp','source') else ''))
                             for m,n in zip(mounts,targets)])
+                state = dict(Status='created',Running=False,Pid=0)
+                if self.phase == self.cut:
+                    state = self.response
                 return json.dumps([dict(Id=cid,Name='/'+self.tag+'-'+key,Image=self.record['image_id'],
                     Config=dict(User='1000:1000',Labels=dict(owner='other' if self.phase == key and
                         self.block == 'ownership' else self.owner),Cmd=self.argv),
-                    HostConfig=host,Mounts=mounts,State=dict(Status='created',Running=False,Pid=0))])
+                    HostConfig=host,Mounts=mounts,State=state)])
+            if args[0] == 'exec' and args[4] == hosted.INVENTORY:
+                if self.block == 'drift' and self.inventory_reads:
+                    (self.scratch.parent/'changed').touch()
+                value = super().docker(*args,**options)
+                if self.block == 'stale' and self.inventory_reads == 2:
+                    return self.first
+                self.first = value
+                return value
             if args[0] == 'rm' or args[:2] == ('volume','rm'):
                 self.calls.append(('remove',args[-1]))
+            if self.phase == 'dispose' and args[1] == 'ls':
+                self.listings.append(args[-1])
+                if self.block == 'listing' and args[-1] == 'id='+cid:
+                    raise OSError
             return super().docker(*args,**options)
+
+        def dispose(self) -> None:
+            self.before = encoded(self.record)
+            super().dispose()
+
+        def export(self, code: int) -> None:
+            if self.block in ('wait','xml','directory'):
+                self.scratch.mkdir()
+                if self.block == 'wait':
+                    stage = self.scratch/'stages'/'01'
+                    stage.mkdir(parents=True)
+                    (stage/'wait.json').write_bytes(encoded(dict(pid=2,start=1,exit=19)))
+                if self.block == 'xml':
+                    (self.scratch/'test_v1_source.xml').write_bytes(junit('test_v1_source',0))
+                raw = self.docker('exec',self.ids['holder'],'node','-e',hosted.RAW_PREFIX)
+                assert json.loads(raw) == [['test_v1_source.xml'] if self.block == 'xml' else [],
+                                           ['01'] if self.block == 'wait' else []]
+            if self.block == 'link':
+                self.scratch.symlink_to('missing')
+            if self.block == 'unreadable':
+                self.scratch.parent.chmod(0)
+            if self.block == 'nonempty':
+                (self.scratch.parent/'unexpected').touch()
+            try:
+                super().export(code)
+            finally:
+                if self.block == 'unreadable':
+                    self.scratch.parent.chmod(0o700)
 
         def inspect(self, name: str) -> dict:
             if hasattr(self,'calls'):
                 self.calls.append((self.phase,name))
             if name == key:
                 return inspect_container(self,name)
-            return super().inspect(name)
+            state = super().inspect(name)
+            if self.phase == 'closure' and getattr(self,'block',None) == name:
+                if name == 'holder':
+                    state['Pid'] = True
+                elif self.calls.count(('closure',name)) == 1:
+                    state['Running'] = None
+            return state
 
-    def run(path: Path, change: Callable | None = None, reason: str = '', *, block: str = '') -> Created:
+    def run(path: Path, change: Callable | None = None, reason: str = '', *, block: str = '',
+            cut: str = '', response: dict | None = None) -> Created:
         path.mkdir()
         os.environ['RUNNER_TEMP'] = str(path)
         out = hosted.destination()
         out.mkdir()
         op = Created(path,fault,0,{},path,until=key)
-        op.block = block
-        if sentinel and block != 'inventory':
-            op.files['evidence-sentinel'] = op.sha.encode()
+        op.block, op.cut, op.response = block, cut, response
+        op.listings = []
+        op.initialize_files(sentinel and block != 'inventory')
         op.calls = []
         start = op.admission['started']
         op.clock = start + (719 if fault in ('crossing','boundary') else 12.51)
@@ -1041,7 +1114,7 @@ def unstarted_controls(root: Path, fault: str, key: str = 'work') -> None:
 
         def finish(code: int) -> None:
             assert code == op.record['status'] == status
-            if block == 'ownership':
+            if block == 'ownership' or cut == key:
                 assert op.record['errors'] == [timeout,stopped]
                 assert op.record['uncertain'] == [op.tag+'-'+key]
                 assert op.calls == ['listing','create','lookup',(key,key)]
@@ -1084,8 +1157,61 @@ def unstarted_controls(root: Path, fault: str, key: str = 'work') -> None:
             returned = hosted.main()
         record = op.record
         assert returned == record['status'] == record['errors'][0][1]
-        if block:
-            retained(op)
+        payloads = list(op.ids)[1:]
+        removed = [op.ids[k] for k in [*payloads,'holder']] + list(op.volumes.values())
+        listings = [v for k in [*payloads,'holder'] for v in ('id='+op.ids[k],f'name=^/?{op.tag}-{k}$')]
+        listings += [f'name=^/?{name}$' for name in op.volumes.values()]
+        if cut or block:
+            assert not any(e[1:] == ['start',key] for e in record['events']) or intent
+            assert not {'waits','raw'}.intersection(record) and not (out/'verified').exists()
+            copy = shutil.copytree(out,path/'download')
+            assert (copy/'operation.json').read_bytes() == encoded(record), (cut,block)
+            if cut == 'dispose' or block == 'listing':
+                count = payloads.index(key)
+                listing = block == 'listing'
+                assert record['phase'] == 'dispose' and op.running
+                assert record['errors'] == errors+[['dispose',125,'OSError' if listing else 'AssertionError']]
+                assert [e[2] for e in record['events'] if e[1]=='remove'] == payloads[:count+1]
+                assert [v for a,v in op.calls if a=='remove'] == removed[:count+listing]
+                assert op.listings == listings[:2*count+listing]
+                assert [v for _,a,v in record['events'] if a=='absent-id'] == removed[:count]
+                assert record['removed'] == removed[:count]
+                assert sorted(record['unverified_absence']) == sorted(removed[count:])
+                assert [v for v in removed if (path/v).is_file()] == removed[count+listing:]
+                assert hosted.downloaded(copy,op.sha,1) == status
+                print(key,fault,cut or block,response,'verified absent',count,'rm calls',count+listing,
+                      'unverified',len(removed)-count)
+                return op
+            assert not op.listings and not any(c[0]=='remove' for c in op.calls)
+            assert not any(c == 'start' for c in op.calls)
+            retained(op,{'init':4,'prepare':5,'work':6}[key])
+            assert sorted(record['unverified_absence']) == sorted(removed)
+            if cut:
+                assert record['phase'] == 'closure' and 'inventory' not in record
+                expected = [timeout,stopped] if cut == key else errors+[['closure',125,'AssertionError']]
+                assert record['errors'] == expected
+                assert [v for _,a,v in record['events'] if a=='closure-failed'] == ([] if cut == key else [key])
+                assert record['uncertain'] == ([op.tag+'-'+key] if cut == key else [])
+                assert not any(e[1:] == ['closed',key] for e in record['events'])
+                print(key,fault,cut,response,'retained',len(removed),record['errors'])
+                return op
+            if block in ('init','holder'):
+                assert record['phase'] == 'closure' and 'inventory' not in record
+                assert record['errors'] == errors+[['closure',125,'AssertionError']]
+                assert record['stages']['init']['closed'] == dict(pid=0,running=False,exit=0,oom=False)
+                print(key,fault,block,'contradictory inspection retained',len(removed))
+                return op
+            if block not in ('ownership','closure','inventory'):
+                assert record['phase'] == 'export' and 'failed_export' in record
+                assert 'inventory' not in record and not any(e[1]=='exported' for e in record['events'])
+                assert op.files == ({'evidence-sentinel':op.sha.encode()} if sentinel else {})
+                assert op.inventory_reads == (2 if block in ('drift','stale') else 1)
+                error = ([125,'AssertionError'] if block in ('drift','stale') else
+                         [1,'command exit 1'] if block == 'unreadable' else [94,'command exit 94'])
+                assert record['errors'] == errors+[['export',*error]], record['errors']
+                assert hosted.downloaded(copy,op.sha,1) == status
+                print(key,fault,block,'export refused',record['errors'],'retained',len(removed))
+                return op
             assert 'inventory' not in record and not (out/'verified').exists()
             assert record['phase'] == ('export' if block == 'inventory' else 'closure')
             if block != 'ownership':
@@ -1100,7 +1226,6 @@ def unstarted_controls(root: Path, fault: str, key: str = 'work') -> None:
             assert record['waits'] == [dict(pid=2,start=1,exit=19)]
         else:
             assert 'waits' not in record
-        payloads = list(op.ids)[1:]
         assert [v for _,a,v in record['events'] if a=='closed'] == payloads
         calls = [('closure',k) for k in payloads for _ in range(1 if k == key else 2)]
         calls += [('closure','holder')] + [('export','holder')]*5
@@ -1115,14 +1240,14 @@ def unstarted_controls(root: Path, fault: str, key: str = 'work') -> None:
                 calls.extend([('dispose',k),('remove',op.ids[k])])
             calls.extend(('remove',name) for name in op.volumes.values())
             assert op.calls == calls, (fault,op.calls)
-            removed = [op.ids[k] for k in [*payloads,'holder']] + list(op.volumes.values())
+            assert op.listings == listings and op.inventory_reads == 2
             assert record['removed'] == removed and record['unverified_absence'] == []
             assert not op.running and not any((path/name).exists() for name in removed)
-            assert hosted.downloaded(out,op.sha,1) == status
+            assert hosted.downloaded(shutil.copytree(out,path/'download'),op.sha,1) == status
         return op
 
     op = run(root/(key+fault))
-    out = hosted.destination()
+    out = op.root/'download'
     original = (out/'operation.json').read_bytes()
     def refuse(label: str, reason: str, replacement: list | None = None, **fields: object) -> None:
         def change(record: dict) -> None:
@@ -1157,6 +1282,60 @@ def unstarted_controls(root: Path, fault: str, key: str = 'work') -> None:
         assert hosted.downloaded(out,op.sha,1) == status
         print(key,fault,label,'refused at removal and download',reason,'restored download',status)
 
+    def challenge(action: str, reason: str, *, second: bool = False) -> None:
+        # Use the actual pre-disposal snapshot and a separately copied download.
+        # Final inspection has not happened at the first of those boundaries.
+        for omit in (True,False):
+            for local in (True,False):
+                if local and action == 'created-removal':
+                    continue
+                record = json.loads(op.before if local else original)
+                values = [v for _,a,v in record['events'] if a == action and (action == 'scratch' or v[0] == key)]
+                value = values[int(second)]
+                if omit:
+                    value.pop()
+                elif action == 'scratch':
+                    value[2] = 'present'
+                else:
+                    value[-1][2] = False
+                if not local:
+                    (out/'operation.json').write_bytes(encoded(record))
+                try:
+                    if local:
+                        hosted.sequence(record,1,True,False,before_removal=True)
+                    else:
+                        hosted.downloaded(out,op.sha,1)
+                except AssertionError as exc:
+                    expected = 'missing scratch observation' if action == 'scratch' and omit else reason
+                    assert str(exc) == expected, (action,local,omit,str(exc))
+                else:
+                    raise AssertionError((action,local,omit))
+            (out/'operation.json').write_bytes(original)
+            hosted.sequence(json.loads(op.before),1,True,False,before_removal=True)
+            assert hosted.downloaded(out,op.sha,1) == status
+        print(key,fault,action,int(second)+1,'omitted/contradictory refused, restored',status)
+
+    if fault == 'lost create':
+        valid = dict(Status='created',Running=False,Pid=0)
+        for cut in (key,'closure','dispose'):
+            for i,response in enumerate((valid | dict(Running=None),valid | dict(Pid=False),
+                                         valid | dict(Pid=0.0),dict(Status='created'),
+                                         valid | dict(Running=True,Pid=81))):
+                run(root/(key+cut+str(i)),cut=cut,response=response)
+        run(root/(key+' listing'),block='listing')
+        for block in ('directory','nonempty') if not sentinel else ('directory',):
+            run(root/(key+fault+block),block=block)
+        for action,where in (('owned','ownership'),('created-closure','closure'),('created-removal','removal')):
+            challenge(action,'invalid '+where+' observation')
+        if key != 'work':
+            run(root/(key+fault+' restored'))
+    if fault in ('crossing','start timeout'):
+        for block in ('wait','xml','directory','link','unreadable','drift','stale'):
+            run(root/(key+fault+block),block=block)
+    if fault in ('lost create','crossing'):
+        for second in (False,True):
+            challenge('scratch','invalid scratch observation',second=second)
+
     if key == 'work':
         if fault == 'start command':
             refuse('truncated','missing stopped assertion',[command])
@@ -1168,7 +1347,7 @@ def unstarted_controls(root: Path, fault: str, key: str = 'work') -> None:
             refuse('extra assertion','extra start error',[timeout,stopped])
             refuse('future','launch outside observation',launched=op.admission['started']+710)
         if fault == 'lost create':
-            for block in ('ownership','closure','inventory'):
+            for block in ('ownership','closure','inventory','init','holder'):
                 run(root/(key+fault+block),block=block)
         if fault in ('lost create','lost command'):
             for name in ('JSONDecodeError','IndexError'):
@@ -1190,7 +1369,7 @@ def unstarted_controls(root: Path, fault: str, key: str = 'work') -> None:
             refuse('misplaced',expect,prefix+[lost])
         refuse('spurious wait','unstarted work evidence')
         run(root/(key+fault+' restored'))
-    print(key,fault,'local and downloaded',status,errors)
+    print(key,fault,'local and downloaded',status,errors,'restored removals',len(op.record['removed']))
 
 
 def launch_controls(root: Path, key: str) -> None:
@@ -1255,8 +1434,7 @@ def launch_controls(root: Path, key: str) -> None:
         out = hosted.destination()
         out.mkdir()
         op = Stage(path,fault,0,{},path,until=key)
-        if not partial:
-            op.files['evidence-sentinel'] = op.sha.encode()
+        op.initialize_files(not partial or key == 'work', initialized=True)
         (out/'admission.json').write_bytes(encoded(op.admission))
         (out/'local.go').write_bytes(b'x'*12079)
         failures = []
@@ -1264,6 +1442,8 @@ def launch_controls(root: Path, key: str) -> None:
         def finish(code):
             assert op.record['errors'] == errors and code == op.record['status'] == errors[0][1]
             if fault in ('work listing','deadline'):
+                if partial:
+                    op.scratch.mkdir()
                 assert key not in op.ids and key not in op.record['stages']
                 assert not any(a=='create' and v==key for _,a,v in op.record['events'])
                 assert any(a=='absent' and v==op.tag+'-'+key for _,a,v in op.record['events']) == (fault=='deadline')
@@ -1289,7 +1469,8 @@ def launch_controls(root: Path, key: str) -> None:
         assert status == record['status'] == record['errors'][0][1]
         assert [v for _,a,v in record['events'] if a=='closed'] == list(op.ids)[1:]
         if partial:
-            assert record['errors'] == errors + [['export',125,'AssertionError']]
+            cause = [94,'command exit 94'] if key == 'work' else [125,'AssertionError']
+            assert record['errors'] == errors + [['export',*cause]]
             assert 'inventory' not in record
         else:
             assert record['inventory'] == {'evidence-sentinel':[40,digest(op.sha.encode())]}
@@ -1352,8 +1533,10 @@ def launch_controls(root: Path, key: str) -> None:
             ('empty check after absence',[assertion],True,invalid),
             ('early creation timeout',[timeout],True,'timeout after operation'),
         ])
+        run('deadline',[timeout],partial=True)
         run('deadline',[timeout])
         return
+    unstarted_controls(root,'lost create',key)
     unstarted_controls(root,'owned interrupt',key)
     unstarted_controls(root,'start command',key)
     cases = [('bare exit',[],False,'missing stage cause'),

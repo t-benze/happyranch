@@ -196,11 +196,27 @@ exec /source/.venv/bin/python tests/helpers/identity_rename/work.py "$4" "$7"
 INVENTORY = """
 const f=require('fs'), crypto=require('crypto')
 const source='/scratch/source-sentinel'
+const binding=process.argv[4]
+let scratch
+if (binding) {
+ const fd=f.openSync('/scratch',f.constants.O_RDONLY|f.constants.O_DIRECTORY|f.constants.O_NOFOLLOW)
+ const stamp=s=>[s.dev,s.ino,s.ctimeNs,s.mtimeNs].map(String)
+ const before=stamp(f.fstatSync(fd,{bigint:true}))
+ const dir=f.opendirSync('/proc/self/fd/'+fd)
+ let count=0
+ for(let entry; (entry=dir.readSync())!==null;) {
+   if(++count>9000 || entry.name==='naming-tests' || process.argv[3]==='empty') process.exit(94)
+ }
+ dir.closeSync()
+ if(JSON.stringify(before)!==JSON.stringify(stamp(f.lstatSync('/scratch',{bigint:true})))) process.exit(95)
+ f.closeSync(fd)
+ scratch=[binding,before,'absent']
+}
 if (process.argv[3]==='empty') {
- if (f.readdirSync('/scratch').includes('source-sentinel') || f.readdirSync('/evidence').length) process.exit(89)
+ if (!binding || f.readdirSync('/evidence').length) process.exit(89)
 } else {
  const s=f.lstatSync(source)
- if(!s.isFile()||s.nlink!==1||s.uid!==1000||s.size!==40||f.readFileSync(source,'ascii')!==process.argv[1]) process.exit(89)
+ if(!s.isFile()||s.nlink!==1||s.uid!==1000||s.size!==40||!checked(source,s).equals(Buffer.from(process.argv[1]))) process.exit(89)
 }
 const items={}
 function checked(p,s) {
@@ -219,7 +235,7 @@ for (const name of f.readdirSync('/evidence')) {
  if(!s.isFile() || s.nlink!==1 || s.uid!==1000 || !s.size || s.size>65536) process.exit(91)
  items[name]=[s.size,crypto.createHash('sha256').update(checked(p,s)).digest('hex')]
 }
-console.log(JSON.stringify(items))
+console.log(JSON.stringify(binding ? [items,scratch] : items))
 """
 RAW_PREFIX = """
 const f=require('fs'), root='/scratch/naming-tests'
@@ -303,6 +319,42 @@ def check_driver(engine: str, raw: bytes, receipt: dict) -> None:
     if (receipt['driver'] != DRIVER_SHA256 or type(receipt['driver_bytes']) is not int
             or receipt['driver_bytes'] != DRIVER_SIZE):
         raise ValueError('driver receipt')
+
+
+def created(state: dict) -> list:
+    assert type(state) is dict
+    facts = [state.get(k) for k in ('Status','Running','Pid')]
+    assert encoded(facts) == encoded(['created',False,0]), 'invalid created state'
+    return facts
+
+
+def live(state: dict) -> list:
+    assert state['Status'] == 'running' and state['Running'] is True
+    assert type(state['Pid']) is int and state['Pid'] > 0
+    assert type(state['StartedAt']) is str and state['StartedAt']
+    return [state['Pid'],state['StartedAt']]
+
+
+def exited(state: dict) -> dict:
+    assert state['Status'] == 'exited' and state['Running'] is False
+    assert type(state['Pid']) is int and state['Pid'] == 0
+    assert type(state['ExitCode']) is int and 0 <= state['ExitCode'] <= 255
+    assert state['OOMKilled'] is False and state['Error'] == ''
+    return dict(pid=state['Pid'], running=state['Running'], exit=state['ExitCode'], oom=state['OOMKilled'])
+
+
+def scratch_binding(record: dict, mode: str, previous_tick: int) -> str:
+    return digest(encoded([record['owner'],record['sha'],record['storage'],record['containers'],
+                           record['stages']['holder']['live'],mode,previous_tick]))
+
+
+def scratch_stamp(proof: list, binding: str) -> list:
+    assert type(proof) is list and len(proof) == 3, 'missing scratch observation'
+    token, stamp, entry = proof
+    assert token == binding and entry == 'absent', 'invalid scratch observation'
+    assert type(stamp) is list and len(stamp) == 4 and all(
+        type(v) is str and re.fullmatch('[1-9][0-9]{0,19}',v) for v in stamp), 'invalid scratch stamp'
+    return stamp
 
 
 class Operation:
@@ -416,7 +468,7 @@ class Operation:
 
     def inspect(self, key: str) -> dict:
         cid = self.ids[key]
-        item, = json.loads(self.docker('inspect', cid, cap=MIB))
+        item, = json.loads(self.docker('inspect', cid, cap=MIB), object_pairs_hook=unique)
         assert item['Id'] == cid and item['Name'] == '/' + self.tag + '-' + key
         assert item['Image'] == self.record['image_id'] and item['Config']['User'] == '1000:1000'
         stage = self.record['stages'][key]
@@ -444,8 +496,9 @@ class Operation:
         assert host['PidsLimit'] == (16 if holder else 496) and host['NanoCpus'] == (5 if holder else 195)*10**7
         assert host['ShmSize'] == 256*MIB and host['LogConfig'] == dict(
             Type='local', Config={'max-size':'64k' if holder else '2m', 'max-file':'1', 'compress':'false'})
-        self.record['stages'][key].update(config=digest(encoded(host)), cpu=host['NanoCpus'],
-            pids=host['PidsLimit'], memory=host['Memory'], network=host['NetworkMode'], log=host['LogConfig'])
+        if self.phase == key and 'config' not in stage:
+            stage.update(config=digest(encoded(host)), cpu=host['NanoCpus'], pids=host['PidsLimit'],
+                         memory=host['Memory'], network=host['NetworkMode'], log=host['LogConfig'])
         return item['State']
 
     def launch(self, key: str, script: str, seconds: int, data: bytes | None = None) -> int:
@@ -497,17 +550,15 @@ class Operation:
         self.ids[key] = cid
         self.persist()
         state = self.inspect(key)
-        assert state['Status'] == 'created' and not state['Running'] and state['Pid'] == 0
+        facts = created(state)
         self.record['uncertain'].remove(name)
-        self.event('owned', [key,cid,self.owner,digest(encoded(stage))])
+        self.event('owned', [key,cid,self.owner,digest(encoded(stage)),facts])
         if self.record['status']:
             raise RuntimeError('creation receipt lost')
         self.event('start', key)
         if holder:
             self.docker('start', cid)
-            live = self.inspect(key)
-            assert live['Running'] and live['Pid'] > 0
-            stage['live'] = [live['Pid'], live['StartedAt']]
+            stage['live'] = live(self.inspect(key))
             stage['pressure'] = {}
             self.event('mounted', stage['live'])
             self.limit = stage_limit
@@ -556,13 +607,17 @@ class Operation:
         state = self.inspect(key)
         stage = self.record['stages'][key]
         if self.phase == key and stage.get('start_check') == 'inspecting':
-            stage['start_check'] = state['Status']
-        assert state['Status'] == 'exited' and not state['Running'] and state['Pid'] == 0
-        assert not state['OOMKilled'] and not state['Error']
-        if 'code' in self.record['stages'][key]:
-            assert self.record['stages'][key]['code'] == state['ExitCode']
-        self.record['stages'][key]['closed'] = dict(pid=state['Pid'], running=state['Running'],
-                                                   exit=state['ExitCode'], oom=state['OOMKilled'])
+            stage['start_check'] = 'invalid'
+            if state.get('Status') == 'created':
+                stage['start_state'] = created(state)
+                stage['start_check'] = 'created'
+                raise AssertionError('start did not run')
+        facts = exited(state)
+        if self.phase == key and stage.get('start_check') == 'invalid':
+            stage['start_check'] = 'exited'
+        if 'code' in stage:
+            assert stage['code'] == state['ExitCode']
+        assert encoded(stage.setdefault('closed',facts)) == encoded(facts)
         return state
 
     def space(self, key: str) -> None:
@@ -604,7 +659,7 @@ class Operation:
 
     def holder(self) -> None:
         state = self.inspect('holder')
-        assert state['Running'] and [state['Pid'], state['StartedAt']] == self.record['stages']['holder']['live']
+        assert encoded(live(state)) == encoded(self.record['stages']['holder']['live'])
         for key in self.volumes:
             assert self.volume(key) == self.record['storage'][key]
 
@@ -616,18 +671,27 @@ class Operation:
             try:
                 state = self.inspect(key)
                 stage = self.record['stages'][key]
-                if state['Running']:
-                    assert stage['name'] not in self.record['uncertain']
-                    self.event('stop', key)
-                    assert self.docker('stop', '--time=10', self.ids[key], timeout=15) == self.ids[key]
+                if stage['name'] in self.record['uncertain']:
+                    self.persist()
+                    continue  # A fresh read cannot confer missing ownership.
                 if state['Status'] == 'created':
-                    assert not state['Running'] and state['Pid'] == 0
+                    facts = created(state)
+                    assert 'closed' not in stage
                     stage['unstarted'] = True
+                    self.event('created-closure',[key,self.ids[key],facts])
                 else:
+                    if state['Status'] == 'running':
+                        live(state)
+                        assert 'code' not in stage and stage.get('attempted') is True
+                        self.event('stop', key)
+                        assert self.docker('stop', '--time=10', self.ids[key], timeout=15) == self.ids[key]
+                    else:
+                        assert encoded(exited(state)) == encoded(stage['closed'])
                     stopped = self.stopped(key)
                     assert stage['code'] == stopped['ExitCode']
                 self.event('closed', key)
             except Exception as exc:
+                self.event('closure-failed',key)
                 self.error(exc)
                 certain = False
         return certain
@@ -667,19 +731,32 @@ class Operation:
 
     def export(self, code: int) -> None:
         empty = 'init' not in self.ids or self.record['stages']['init'].get('unstarted', False)
+        no_work = 'work' not in self.ids or self.record['stages']['work'].get('unstarted')
+        mode = 'empty' if empty else 'initialized'
+        stamps = []
         def inventory() -> dict:
-            return json.loads(self.docker('exec', self.ids['holder'], 'node', '-e', INVENTORY,
-                                          self.sha, json.dumps(sorted(FILES)), 'empty' if empty else 'initialized',
-                                          timeout=10), object_pairs_hook=unique)
+            binding = scratch_binding(self.record,mode,self.record['events'][-1][0]) if no_work else ''
+            response = json.loads(self.docker('exec', self.ids['holder'], 'node', '-e', INVENTORY,
+                                              self.sha, json.dumps(sorted(FILES)), mode, binding,
+                                              timeout=10), object_pairs_hook=unique)
+            if not no_work:
+                return response
+            assert type(response) is list and len(response) == 2, 'missing prefix inventory'
+            items, proof = response
+            stamp = scratch_stamp(proof,binding)
+            assert not stamps or stamp == stamps[0], 'scratch changed'
+            stamps.append(stamp)
+            self.event('scratch',proof)
+            return items
         items = inventory()
         assert set(items) <= FILES
         files = {name: self.binary('/evidence/' + name, 65536) for name in items}
-        if 'work' not in self.ids or self.record['stages']['work'].get('unstarted'):
+        if no_work:
             assert self.record['status'] and files == ({} if empty else {'evidence-sentinel': self.sha.encode()})
-            assert items == {k:[len(v),digest(v)] for k,v in files.items()}
-            assert inventory() == items
-            self.record['inventory'] = items
+            assert encoded(items) == encoded({k:[len(v),digest(v)] for k,v in files.items()})
+            assert encoded(inventory()) == encoded(items)
             self.holder()
+            self.record['inventory'] = items
             self.event('exported','prefix')
             return
         source = receipt(self.binary('/scratch/naming-tests/manifest.json', 65536))
@@ -740,7 +817,8 @@ class Operation:
             if key == 'holder':
                 assert self.docker('stop', '--time=2', cid) == cid
             if self.record['stages'][key].get('unstarted'):
-                assert self.inspect(key)['Status'] == 'created'
+                facts = created(self.inspect(key))
+                self.event('created-removal',[key,cid,facts])
             else:
                 state = self.stopped(key)
                 if key == 'holder':
@@ -864,6 +942,8 @@ def sequence(result: dict, run: int, driver: bool, verified: bool, *, before_rem
                           'AssertionError','ValueError','TypeError','KeyError'), command=True)
                 else:
                     assert check == 'created', 'expected created before closure'
+                    fields.add('start_state')
+                    assert encoded(stage.get('start_state')) == encoded(['created',False,0]), 'invalid start state'
                     assert take('error',[key,125,'AssertionError'],False), 'missing stopped assertion'
             else:
                 # CalledProcessError is caught. Other transport failures escape.
@@ -979,8 +1059,10 @@ def sequence(result: dict, run: int, driver: bool, verified: bool, *, before_rem
                 raise AssertionError(f'{key} expected create command failure before recovery, got {event}') from error
         if key == 'work':
             assert sampled <= stage['started'] <= cutoff-780
-        if key not in ids or not take('owned',[key,ids[key],result['owner'],digest(encoded(
-                {k:stage[k] for k in fields}))],False):
+        if key in ids and events and events[0][1] == 'owned':
+            assert take('owned',[key,ids[key],result['owner'],digest(encoded(
+                {k:stage[k] for k in fields})),['created',False,0]],False), 'invalid ownership observation'
+        else:
             assert failure(key)
             if key not in ids:
                 failure(key, causes=(*storage_errors,'UnicodeDecodeError','AssertionError'))
@@ -1113,10 +1195,13 @@ def sequence(result: dict, run: int, driver: bool, verified: bool, *, before_rem
     for key in owned[1:]:
         if take('stop',key,False):
             assert status and 'code' not in stages[key] and 'unstarted' not in stages[key]
+        if stages[key].get('unstarted'):
+            assert take('created-closure',[key,ids[key],['created',False,0]],False), 'invalid closure observation'
         if take('closed',key,False):
             assert 'code' in stages[key] or stages[key].get('unstarted') is True
             closed.append(key)
         else:
+            take('closure-failed',key)
             assert failure('closure')
     if phase == 'closure':
         failure('closure')
@@ -1127,6 +1212,14 @@ def sequence(result: dict, run: int, driver: bool, verified: bool, *, before_rem
         assert 'closure' not in consumed and owned and closed == owned[1:] and not uncertain and set(owned) == set(ids)
         reached.add('export')
         sample('after')
+        if 'work' not in ids or stages['work'].get('unstarted'):
+            mode = 'empty' if 'init' not in ids or stages['init'].get('unstarted') else 'initialized'
+            stamps = []
+            while events and events[0][1] == 'scratch':
+                binding = scratch_binding(result,mode,ticks[len(ticks)-len(events)-1])
+                stamps.append(scratch_stamp(events.pop(0)[2],binding))
+            assert not exported or len(stamps) == 2, 'missing scratch observation'
+            assert len(stamps) <= 2 and (len(stamps) < 2 or stamps[0] == stamps[1]), 'scratch changed'
     if exported:
         expected.add('inventory')
         assert verified == ('work' in ids and not stages['work'].get('unstarted'))
@@ -1135,7 +1228,8 @@ def sequence(result: dict, run: int, driver: bool, verified: bool, *, before_rem
             take('exported','work')
         else:
             empty = 'init' not in ids or stages['init'].get('unstarted')
-            assert status and result['inventory'] == ({} if empty else {'evidence-sentinel':[40,digest(result['sha'].encode())]})
+            assert status and encoded(result['inventory']) == encoded(
+                {} if empty else {'evidence-sentinel':[40,digest(result['sha'].encode())]})
             take('exported','prefix')
     assert not verified or exported
     if phase == 'export' and not before_removal and 'post_export' not in result:
@@ -1161,6 +1255,10 @@ def sequence(result: dict, run: int, driver: bool, verified: bool, *, before_rem
             identifier = ids.get(key,volumes.get(key))
             if not take('remove',key,False):
                 break
+            if key in ids and stages[key].get('unstarted'):
+                if not take('created-removal',[key,identifier,['created',False,0]],False):
+                    assert phase == 'dispose' and events and events[0][1] == 'error', 'invalid removal observation'
+                    break
             if key == 'holder' and 'closed' in stages[key]:
                 holder_stop = True
                 end = stages[key]['closed']

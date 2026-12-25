@@ -7614,7 +7614,7 @@ be skipped), branch, event SHA, workflow revision, runner and job IDs against
 `admission.json`. Stop on selector refusal or drift. Keep the original run ID.
 The manual job does not change required checks or authorize a product rollout.
 
-From a clean support checkout with uv available, the finite command below
+From a clean Linux support checkout with uv and Node available, the finite command below
 checks the dispatch fields and the eight source pins, including an independent
 bundled-skill comparison and an actual nested tree change. It verifies the
 recursive Git manifest outside the dedicated support owners against
@@ -7663,10 +7663,25 @@ attempt. A signal and its adjacent InterruptedError must belong to the same
 phase. They can interrupt ownership, intent or the first stopped inspection.
 Keep a preceding command failure even if reporting or inspection fails.
 When that inspection returns created, require the stopped-state assertion.
-A start timeout stands alone. Reinspect at closure and before removal.
-Unstarted init requires empty storage. Unstarted prepare or work requires
-only the initialized sentinel, with no exit, waits, raw evidence or verified
-directory. Check the same sequence on download.
+A start timeout stands alone. At adoption, closure and again immediately
+before removal, require a fresh inspection of the same container. For a
+never-started payload record created status, boolean false for Running and
+integer zero for Pid at each cut. Reject incomplete or contradictory state.
+Keep exited payloads and the running holder distinct. On a late failure
+retain the current and remaining resources. Count removal only after both
+ID and name listings establish absence, even if the command succeeded.
+
+For every prefix without executed work, including refusal before work
+creation, have the live holder enumerate the scratch root twice without
+following links. Require a stable directory and no naming-tests entry,
+even an empty directory or dangling link. Bind both observations to the
+operation, volumes and stage. Unstarted init requires empty scratch and
+evidence. After initialization allow setup files and require the exact
+source and evidence sentinels. Never invent an exit, wait, raw evidence
+or verified directory for unstarted work. Check the ordered observations
+before disposal and independently on download, including the later removal
+inspections on download. The file controls exercise this holder program
+on private Linux directories. They provide no physical disposal evidence.
 
 At export and download, fit the serial parent spans, including a failed wait
 without XML, within both the monotonic work duration and the launch-to-finish
