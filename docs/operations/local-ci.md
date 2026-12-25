@@ -7650,10 +7650,24 @@ after job start plus 720 seconds. Reject command and timeout errors after
 work exits, including class names disguised as generic failures. Match each
 interrupt to its signal and each validation, closure, export or listing
 failure to its phase.
-For an owned container still in the created state, a failed start command
-must precede the stopped-state assertion. A start timeout stands alone.
-Reinspect at closure and require the initialized sentinel alone for unstarted
-work, with no exit, waits, raw evidence or verified directory.
+
+For a lost create response, check the original command, text decoding or ID
+failure before accepting recovery. JSON inspection happens later. Require
+one full ID from the owner-filtered all-state lookup and matching configuration
+and created state. An uncertain lookup or inspection blocks removal. Recovered
+ownership normally ends in RuntimeError without start intent. Persistence
+failure or interruption can prevent that return.
+
+Distinguish ownership, start intent, work admission and the actual start
+attempt. A signal and its adjacent InterruptedError must belong to the same
+phase. They can interrupt ownership, intent or the first stopped inspection.
+Keep a preceding command failure even if reporting or inspection fails.
+When that inspection returns created, require the stopped-state assertion.
+A start timeout stands alone. Reinspect at closure and before removal.
+Unstarted init requires empty storage. Unstarted prepare or work requires
+only the initialized sentinel, with no exit, waits, raw evidence or verified
+directory. Check the same sequence on download.
+
 At export and download, fit the serial parent spans, including a failed wait
 without XML, within both the monotonic work duration and the launch-to-finish
 wall interval. The elapsed nanoseconds must also fit between the work start
@@ -7751,7 +7765,11 @@ All stages share 1,620 seconds from job start, including 120 reserved for
 cleanup. Acquisition, init, preparation and both parents together have ceilings
 of 120, 60, 600 and 780 seconds respectively. Require the full work window
 at admission and launch. The remaining-time sample must fall between
-preparation and work, launch by +720 seconds and finish by +1500 seconds.
+preparation and work creation. Every launch sample must fall between creation
+and observation. A sample exactly at +720 seconds still permits a start.
+If creation at +719 crosses to +721 before admission, require timeout 124
+without a start command. Verify the closed prefix within the original deadline.
+Actual work must finish by +1500 seconds.
 Check cgroup memory, OOM, PID, CPU and shared memory
 observations for the holder at transitions and each successful payload.
 Check holder peak and free space again after export and before removal.

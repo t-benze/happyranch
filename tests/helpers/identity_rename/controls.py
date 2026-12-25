@@ -76,6 +76,7 @@ class Resources(hosted.Operation):
                 self.space('initial')
                 self.record['pack'] = [7,h]
                 continue
+            stage['attempted'] = True
             code = status if key == 'work' else 0
             if key == 'work':
                 stage['launched'] = start+6.25
@@ -83,6 +84,8 @@ class Resources(hosted.Operation):
             if code:
                 if workload:
                     stage['output'] = h
+                else:
+                    stage['start_check'] = 'exited'
                 self.fail(code, 'workload' if workload else 'command exit '+str(code))
             stage_finish = stage['launched']+3 if key == 'work' else start+2*i+1
             stage.update(code=code,peak_error=False,finished=stage_finish,
@@ -817,6 +820,7 @@ def archive_controls(op: Resources) -> None:
             next(e for e in wrong['events'] if e[1]=='error')[2][field] = value
             check(wrong)
         workload = json.loads(encoded(op.record))
+        del workload['stages']['work']['start_check']
         workload['stages']['work']['output'] = digest(b'control')
         workload['errors'][0][2] = 'workload'
         next(e for e in workload['events'] if e[1]=='error')[2][2] = 'workload'
@@ -835,6 +839,7 @@ def archive_controls(op: Resources) -> None:
                     waits=[dict(pid=i+2,start=i+1,exit=0) for i in range(2)],
                     raw=[[len(full[n+'.xml']),digest(full[n+'.xml'])] for n in NODES])
         stage = good['stages']['work']
+        del stage['start_check']
         stage.update(code=0,output=digest(b'control'),pressure=[1,2,0,0,0,0,1,2,1,1])
         stage['closed']['exit'] = 0
         good['events'] = [event for event in good['events'] if event[1]!='error']
@@ -859,7 +864,7 @@ def archive_controls(op: Resources) -> None:
                 event[0] += shift
             owned = next(e for e in altered['events'] if e[1]=='owned' and e[2][0]=='work')
             owned[2][3] = digest(encoded({k:v for k,v in stage.items() if k not in
-                ('code','peak_error','finished','closed','launched','elapsed_ns','output','pressure')}))
+                ('code','peak_error','finished','closed','launched','elapsed_ns','output','pressure','attempted')}))
             check(altered, 0 if end == 1500 else None)
         check(good,0)
         print('rehashed late work, impossible samples, launch, reserve and duration refused, restored 0')
@@ -904,122 +909,288 @@ def retained(op: Resources) -> None:
     assert not any(e[1]=='remove' for e in op.record['events'])
 
 
-def unstarted_controls(root: Path, fault: str) -> None:
+def unstarted_controls(root: Path, fault: str, key: str = 'work') -> None:
+    """Exercise launch through main, with only the selected payload still created."""
+    command = [key,19,'command exit 19']
+    stopped = [key,125,'AssertionError']
+    timeout = [key,124,'timeout']
+    storage = [key,125,'OSError']
+    lost = [key,125,'RuntimeError']
+    interrupted = [key,125,'InterruptedError']
+    term = [[key,143,'signal'],interrupted]
+    interrupt = [[key,130,'signal'],interrupted]
+    errors = {
+        'start command':[command,stopped], 'start timeout':[timeout],
+        'lost create':[timeout,lost], 'lost command':[[key,125,'command exit 125'],lost],
+        'lost interrupted':[timeout,*term], 'lost storage':[timeout,storage],
+        'crossing':[timeout], 'boundary':[timeout],
+        'owned interrupt':term, 'intent interrupt':interrupt, 'inspect interrupt':[command,*term],
+        'owned storage':[storage], 'intent storage':[storage], 'command storage':[command,storage],
+    }[fault]
+    recovered = fault.startswith('lost')
+    intent = not recovered and not fault.startswith('owned')
+    attempted = fault in ('start command','start timeout','boundary','inspect interrupt','command storage')
+    status = errors[0][1]
+    cid = digest(key.encode())
+    handlers = {}
+    script, seconds = {'init':(hosted.INIT,60), 'prepare':(hosted.COMMON+hosted.SETUP,600),
+                       'work':(hosted.COMMON+hosted.WORK,780)}[key]
+    sentinel = key != 'init'
+
+    # Keep the real inspector when main's constructor is replaced below.
+    inspect_container = hosted.Operation.inspect
+
     class Created(Resources):
-        def docker(self, *args, **options):
-            cid = digest(b'work')
+        def execute(self) -> None:
+            self.launch(key,script,seconds,None if key == 'work' else b'input')
+
+        def event(self, action: str, value: object) -> None:
+            super().event(action,value)
+            if action == 'owned' and value[0] == key:
+                if fault in ('crossing','boundary'):
+                    self.clock = self.admission['started'] + (721 if fault == 'crossing' else 720)
+                if fault in ('owned interrupt','lost interrupted'):
+                    handlers[15](15,None)
+            if action == 'start' and value == key and fault == 'intent interrupt':
+                handlers[2](2,None)
+
+        def persist(self) -> None:
+            events = self.record['events']
+            if events and self.phase == key:
+                _,action,value = events[-1]
+                if ((action == 'owned' and fault in ('lost storage','owned storage')) or
+                        (action == 'start' and fault == 'intent storage') or
+                        (action == 'error' and value == command and fault == 'command storage')):
+                    raise OSError
+            super().persist()
+
+        def docker(self, *args: str, **options: object) -> str:
+            if self.phase == key and args[:2] == ('container','ls'):
+                if '--no-trunc' in args:
+                    self.calls.append('lookup')
+                    assert args == ('container','ls','-aq','--no-trunc','--filter',
+                                    f'name=^/{self.tag}-{key}$','--filter','label=owner='+self.owner)
+                    return cid
+                self.calls.append('listing')
+                assert args == ('container','ls','-aq','--filter',f'name=^/?{self.tag}-{key}$')
             if args[0] == 'create':
-                assert self.phase == 'work' and args[args.index('--name')+1] == self.tag+'-work'
+                self.calls.append('create')
+                assert self.phase == key and args[args.index('--name')+1] == self.tag+'-'+key
+                assert args[args.index('--label')+1] == 'owner='+self.owner
+                self.argv = list(args[args.index(hosted.IMAGE)+1:])
                 (self.root/cid).touch(exist_ok=False)
-                if fault == 'lost create':
+                if fault == 'lost command':
+                    raise subprocess.CalledProcessError(125,['docker'])
+                if recovered:
                     raise TimeoutError
                 return cid
-            if args[:2] == ('container','ls') and args[-1] == 'label=owner='+self.owner:
-                assert fault == 'lost create' and f'name=^/{self.tag}-work$' in args
-                return cid
             if args[0] == 'start':
-                assert args == ('start','-a',cid) and options['timeout'] == 780
-                assert fault != 'lost create'
-                if fault == 'start command':
+                self.calls.append('start')
+                assert args == ('start','-a' if key == 'work' else '-ai',cid)
+                assert options['timeout'] == seconds and attempted
+                if fault in ('start command','inspect interrupt','command storage'):
                     raise subprocess.CalledProcessError(19,['docker'])
-                raise subprocess.TimeoutExpired(['docker'],780)
+                raise subprocess.TimeoutExpired(['docker'],seconds)
+            if args[0] == 'inspect':
+                assert args == ('inspect',cid) and (self.root/cid).is_file()
+                if self.phase == 'closure' and self.block == 'closure':
+                    raise OSError
+                if self.phase == key and fault == 'inspect interrupt' and 'start' in self.calls:
+                    handlers[15](15,None)
+                targets = ['scratch','evidence'] + ([] if key == 'init' else ['tmp','source'])
+                mounts = [dict(Type='volume',RW=True,Destination='/'+name,
+                               Name=self.volumes.get(name,self.volumes['scratch'])) for name in targets]
+                host = dict(Init=True,Privileged=False,ReadonlyRootfs=True,CapAdd=None,CapDrop=['ALL'],
+                    SecurityOpt=['no-new-privileges'],NetworkMode='bridge' if key=='prepare' else 'none',
+                    Memory=3840<<20,MemorySwap=3840<<20,PidsLimit=496,NanoCpus=1950000000,ShmSize=256<<20,
+                    LogConfig=dict(Type='local',Config={'max-size':'2m','max-file':'1','compress':'false'}),
+                    Mounts=[dict(Source=m['Name'],Type='volume',Target=m['Destination'],
+                            VolumeOptions=dict(NoCopy=True,Subpath=n if n in ('tmp','source') else ''))
+                            for m,n in zip(mounts,targets)])
+                return json.dumps([dict(Id=cid,Name='/'+self.tag+'-'+key,Image=self.record['image_id'],
+                    Config=dict(User='1000:1000',Labels=dict(owner='other' if self.phase == key and
+                        self.block == 'ownership' else self.owner),Cmd=self.argv),
+                    HostConfig=host,Mounts=mounts,State=dict(Status='created',Running=False,Pid=0))])
+            if args[0] == 'rm' or args[:2] == ('volume','rm'):
+                self.calls.append(('remove',args[-1]))
             return super().docker(*args,**options)
 
-        def inspect(self, key):
-            if key != 'work':
-                return super().inspect(key)
-            assert (self.root/self.ids[key]).is_file()
-            self.inspections.append(self.phase)
-            self.record['stages'][key].update(config=digest(b'control'),cpu=1950000000,
-                memory=3840<<20,pids=496,network='none',
-                log=dict(Type='local',Config={'max-size':'2m','max-file':'1','compress':'false'}))
-            return dict(Status='created',Running=False,Pid=0,ExitCode=0,OOMKilled=False,Error='')
+        def inspect(self, name: str) -> dict:
+            if hasattr(self,'calls'):
+                self.calls.append((self.phase,name))
+            if name == key:
+                return inspect_container(self,name)
+            return super().inspect(name)
 
-    command = ['work',19,'command exit 19']
-    stopped = ['work',125,'AssertionError']
-    timeout = ['work',124,'timeout']
-    errors = {'start command':[command,stopped], 'start timeout':[timeout],
-              'lost create':[timeout,['work',125,'RuntimeError']]}[fault]
-    status = errors[0][1]
-    def launch(path):
+    def run(path: Path, change: Callable | None = None, reason: str = '', *, block: str = '') -> Created:
         path.mkdir()
         os.environ['RUNNER_TEMP'] = str(path)
-        hosted.destination().mkdir()
-        op = Created(path,fault,0,{},path,until='work')
-        op.files['evidence-sentinel'] = op.sha.encode()
-        op.inspections = []
-        try:
-            op.launch('work',hosted.COMMON+hosted.WORK,780)
-        except Exception as error:
-            op.error(error)
-        assert op.record['errors'] == errors and op.record['status'] == status
-        assert op.inspections == ['work'] * (2 if fault == 'start command' else 1)
-        assert not any(a=='exited' and k[0]=='work' for _,a,k in op.record['events'])
-        return op
-
-    def positive(path):
-        op = launch(path)
-        op.finish(status)
         out = hosted.destination()
-        assert op.inspections[-2:] == ['closure','dispose']
-        assert op.record['stages']['work']['unstarted'] is True
-        assert op.record['errors'] == errors and op.record['status'] == status
-        assert op.record['inventory'] == {'evidence-sentinel':[40,digest(op.sha.encode())]}
-        assert not {'waits','raw'}.intersection(op.record) and not (out/'verified').exists()
-        assert len(op.record['removed']) == 6 and op.record['unverified_absence'] == []
-        assert not any((path/name).exists() for name in op.record['removed'])
+        out.mkdir()
+        op = Created(path,fault,0,{},path,until=key)
+        op.block = block
+        if sentinel and block != 'inventory':
+            op.files['evidence-sentinel'] = op.sha.encode()
+        op.calls = []
+        start = op.admission['started']
+        op.clock = start + (719 if fault in ('crossing','boundary') else 12.51)
         (out/'admission.json').write_bytes(encoded(op.admission))
         (out/'local.go').write_bytes(b'x'*12079)
-        assert hosted.downloaded(out,op.sha,1) == status
+        failures = []
+        finish_operation = op.finish
+
+        def finish(code: int) -> None:
+            assert code == op.record['status'] == status
+            if block == 'ownership':
+                assert op.record['errors'] == [timeout,stopped]
+                assert op.record['uncertain'] == [op.tag+'-'+key]
+                assert op.calls == ['listing','create','lookup',(key,key)]
+                assert not any(a == 'owned' and v[0] == key for _,a,v in op.record['events'])
+                finish_operation(code)
+                return
+            assert op.record['errors'] == errors
+            stage = op.record['stages'][key]
+            assert op.ids[key] == cid and not op.record['uncertain']
+            assert (stage.get('recovered') == cid) == recovered
+            assert any(e[1:] == ['start',key] for e in op.record['events']) == intent
+            assert ('launched' in stage) == (key == 'work' and (attempted or fault == 'crossing'))
+            if 'launched' in stage:
+                assert stage['launched'] == op.clock
+            assert stage['started'] == start + (719 if fault in ('crossing','boundary') else 12.51)
+            assert ('attempted' in stage) == attempted
+            assert not any(a=='exited' and v[0]==key for _,a,v in op.record['events'])
+            calls = ['listing','create'] + (['lookup'] if recovered else []) + [(key,key)]
+            if attempted:
+                calls.append('start')
+            if fault in ('start command','inspect interrupt'):
+                calls.append((key,key))
+            assert op.calls == calls, (fault,op.calls)
+            assert not {'waits','raw'}.intersection(op.record)
+            op.calls.clear()
+            if change:
+                change(op.record)
+            try:
+                finish_operation(op.record['status'])
+            except AssertionError as exc:
+                failures.append(str(exc))
+                raise
+
+        handlers.clear()
+        with (patch.object(hosted,'ENV',{'RUNNER_TEMP':str(path)}),
+              patch.object(hosted,'Operation',return_value=op),
+              patch.object(hosted.signal,'signal',side_effect=handlers.__setitem__),
+              patch.object(op,'finish',side_effect=finish),
+              patch.object(time,'time',side_effect=lambda:op.clock)):
+            returned = hosted.main()
+        record = op.record
+        assert returned == record['status'] == record['errors'][0][1]
+        if block:
+            retained(op)
+            assert 'inventory' not in record and not (out/'verified').exists()
+            assert record['phase'] == ('export' if block == 'inventory' else 'closure')
+            if block != 'ownership':
+                error = ['export',125,'AssertionError'] if block == 'inventory' else ['closure',125,'OSError']
+                assert record['errors'] == errors+[error]
+            print(key,fault,block,'unverified, all retained',returned)
+            return op
+        assert record['stages'][key]['unstarted'] is True
+        assert record['inventory'] == ({'evidence-sentinel':[40,digest(op.sha.encode())]} if sentinel else {})
+        assert 'raw' not in record and not (out/'verified').exists()
+        if reason == 'unstarted work evidence':
+            assert record['waits'] == [dict(pid=2,start=1,exit=19)]
+        else:
+            assert 'waits' not in record
+        payloads = list(op.ids)[1:]
+        assert [v for _,a,v in record['events'] if a=='closed'] == payloads
+        calls = [('closure',k) for k in payloads for _ in range(1 if k == key else 2)]
+        calls += [('closure','holder')] + [('export','holder')]*5
+        if change:
+            assert len(failures)==1 and failures[0].startswith(reason), (fault,failures,reason)
+            assert op.calls == calls
+            retained(op)
+        else:
+            assert not failures and record['errors'] == errors, (fault,failures,record['errors'])
+            calls.append(('export','holder'))
+            for k in [*payloads,'holder']:
+                calls.extend([('dispose',k),('remove',op.ids[k])])
+            calls.extend(('remove',name) for name in op.volumes.values())
+            assert op.calls == calls, (fault,op.calls)
+            removed = [op.ids[k] for k in [*payloads,'holder']] + list(op.volumes.values())
+            assert record['removed'] == removed and record['unverified_absence'] == []
+            assert not op.running and not any((path/name).exists() for name in removed)
+            assert hosted.downloaded(out,op.sha,1) == status
         return op
 
-    op = positive(root/fault)
+    op = run(root/(key+fault))
     out = hosted.destination()
     original = (out/'operation.json').read_bytes()
-    def refuse(label, reason, replacement=None):
-        def change(record):
+    def refuse(label: str, reason: str, replacement: list | None = None, **fields: object) -> None:
+        def change(record: dict) -> None:
+            if fields:
+                record['stages'][key].update(fields)
+                return
             if replacement is None:
                 record['waits'] = [dict(pid=2,start=1,exit=19)]
                 return
             events = record['events']
-            first = next(i for i,e in enumerate(events) if e[1]=='error')
-            tick = events[first][0]
-            events[first:first+len(errors)] = [[tick+i,'error',e] for i,e in enumerate(replacement)]
-            record.update(errors=replacement,status=replacement[0][1])
-        local = launch(root/(fault+label))
-        change(local.record)
-        try:
-            local.finish(local.record['status'])
-        except AssertionError as exc:
-            assert str(exc) == reason, (label,str(exc))
-        else:
-            raise AssertionError(label)
-        assert local.inspections[-1] == 'closure'
-        retained(local)
+            indices = [i for i,e in enumerate(events) if e[1]=='error']
+            for index,value in zip(indices,replacement):
+                events[index][2] = value
+            for index in reversed(indices[len(replacement):]):
+                events.pop(index)
+            for value in replacement[len(indices):]:
+                index = indices[-1]+1
+                events.insert(index,[events[index-1][0]+1,'error',value])
+                indices.append(index)
+            record.update(errors=list(replacement),status=replacement[0][1])
+        run(root/(key+fault+label),change,reason)
         record = json.loads(original)
         change(record)
         (out/'operation.json').write_bytes(encoded(record))
         try:
             hosted.downloaded(out,op.sha,1)
         except AssertionError as exc:
-            assert str(exc) == reason, (label,str(exc))
+            assert str(exc).startswith(reason), (label,str(exc))
         else:
             raise AssertionError(label)
         (out/'operation.json').write_bytes(original)
         assert hosted.downloaded(out,op.sha,1) == status
-        print(fault,label,'refused at removal and download',reason,'restored download',status)
+        print(key,fault,label,'refused at removal and download',reason,'restored download',status)
 
-    if fault == 'start command':
-        refuse('truncated','missing stopped assertion',[command])
-        refuse('wrong second','missing stopped assertion',[command,['work',125,'ValueError']])
-        refuse('missing first','unexpected operation error',[stopped])
-        refuse('reversed','unexpected operation error',[stopped,command])
-        refuse('duplicate','extra start error',[command,stopped,stopped])
-    if fault == 'start timeout':
-        refuse('extra assertion','extra start error',[timeout,stopped])
-    refuse('spurious wait','unstarted work evidence')
-    positive(root/(fault+' restored'))
-    print(fault,'restored local and downloaded',status,errors)
+    if key == 'work':
+        if fault == 'start command':
+            refuse('truncated','missing stopped assertion',[command])
+            refuse('wrong second','missing stopped assertion',[command,[key,125,'ValueError']])
+            refuse('missing first','expected failed start command',[stopped])
+            refuse('reversed','expected failed start command',[stopped,command])
+            refuse('duplicate','extra start error',[command,stopped,stopped])
+        if fault == 'start timeout':
+            refuse('extra assertion','extra start error',[timeout,stopped])
+            refuse('future','launch outside observation',launched=op.admission['started']+710)
+        if fault == 'lost create':
+            for block in ('ownership','closure','inventory'):
+                run(root/(key+fault+block),block=block)
+        if fault in ('lost create','lost command'):
+            for name in ('JSONDecodeError','IndexError'):
+                refuse(name,'work expected create command failure',[[key,125,name],lost])
+            refuse('wrong return','work expected lost create return',[errors[0],stopped])
+        if fault == 'crossing':
+            refuse('command','expected admission timeout',[command])
+            refuse('attempt','start command after admission deadline',attempted=True)
+            refuse('result','unexpected unstarted payload fields',code=0)
+        if fault in ('owned interrupt','intent interrupt','inspect interrupt'):
+            prefix, pair = errors[:-2],errors[-2:]
+            expect = 'work expected '+{'owned interrupt':'interrupted ownership',
+                'intent interrupt':'interrupted start intent','inspect interrupt':'failed stopped inspection'}[fault]
+            refuse('incomplete',expect,prefix+pair[:1])
+            refuse('reversed',expect,prefix+pair[::-1])
+            refuse('wrong phase',expect,prefix+[pair[0],['closure',125,'InterruptedError']])
+            refuse('duplicate','extra start error',errors+pair)
+            refuse('extra assertion','extra start error',errors+[stopped])
+            refuse('misplaced',expect,prefix+[lost])
+        refuse('spurious wait','unstarted work evidence')
+        run(root/(key+fault+' restored'))
+    print(key,fault,'local and downloaded',status,errors)
 
 
 def launch_controls(root: Path, key: str) -> None:
@@ -1183,6 +1354,8 @@ def launch_controls(root: Path, key: str) -> None:
         ])
         run('deadline',[timeout])
         return
+    unstarted_controls(root,'owned interrupt',key)
+    unstarted_controls(root,'start command',key)
     cases = [('bare exit',[],False,'missing stage cause'),
              ('wrong error',[[key,125,'ValueError']],False,invalid),
              ('duplicate assertion',[assertion,assertion],False,'extra stage cause'),
@@ -1480,7 +1653,9 @@ def controls() -> None:
         try:
             ambiguous_create(Path(scratch))
             with patch.object(hosted,'DRIVER_SHA256',digest(b'x'*12079)):
-                for fault in ('start command','start timeout','lost create'):
+                for fault in ('start command','start timeout','lost create','lost command','lost interrupted',
+                              'lost storage','crossing','boundary','owned interrupt','intent interrupt',
+                              'inspect interrupt','owned storage','intent storage','command storage'):
                     unstarted_controls(Path(scratch),fault)
                 for key in ('work','prepare','init'):
                     launch_controls(Path(scratch),key)

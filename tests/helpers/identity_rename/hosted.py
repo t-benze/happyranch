@@ -493,6 +493,7 @@ class Operation:
             cid = self.docker('container', 'ls', '-aq', '--no-trunc', '--filter', f'name=^/{name}$',
                               '--filter', 'label=owner=' + self.owner)
             assert re.fullmatch('[a-f0-9]{64}', cid)
+            stage['recovered'] = cid
         self.ids[key] = cid
         self.persist()
         state = self.inspect(key)
@@ -518,10 +519,13 @@ class Operation:
             launch_ns = time.monotonic_ns()
         output = ''
         try:
+            stage['attempted'] = True
             output = self.docker('start', '-ai' if data else '-a', cid, timeout=seconds, data=data, cap=8*MIB)
             stage['output'] = digest(output.encode())
         except subprocess.CalledProcessError as error:
+            stage['start_check'] = 'reporting'
             self.error(error)
+            stage['start_check'] = 'inspecting'
         self.limit = stage_limit
         state = self.stopped(key)
         if state['ExitCode'] and not self.record['status']:
@@ -550,6 +554,9 @@ class Operation:
 
     def stopped(self, key: str) -> dict:
         state = self.inspect(key)
+        stage = self.record['stages'][key]
+        if self.phase == key and stage.get('start_check') == 'inspecting':
+            stage['start_check'] = state['Status']
         assert state['Status'] == 'exited' and not state['Running'] and state['Pid'] == 0
         assert not state['OOMKilled'] and not state['Error']
         if 'code' in self.record['stages'][key]:
@@ -769,6 +776,7 @@ def sequence(result: dict, run: int, driver: bool, verified: bool, *, before_rem
     ticks = [t for t,action,key in events]
     assert all(type(t) is int and t > 0 for t in ticks) and ticks == sorted(set(ticks))
     status, phase = result['status'], result['phase']
+    assert type(result['observed']) in (float,int) and result['deadline']-1620 <= result['observed'] <= result['deadline']
     order = ('holder','init','prepare','work')
     phases = ('acquisition',*order,'closure','export','dispose','disposed')
     errors = result['errors']
@@ -811,6 +819,59 @@ def sequence(result: dict, run: int, driver: bool, verified: bool, *, before_rem
                 assert reason.startswith('command exit ')
         consumed.append(where)
         return True
+
+    def unstarted(key: str, stage: dict, intent: bool, recovered: bool, fields: set) -> None:
+        # Consume the entire remaining launch, up to the independent closure.
+        # In particular, an intent is neither a clock reading nor a command.
+        def cause(operation: str, allowed: tuple = (), *, command: bool = False) -> None:
+            event = events[0][1:] if events else None
+            try:
+                assert failure(key, command=command, causes=allowed)
+            except AssertionError as error:
+                raise AssertionError(f'{key} expected {operation}, got {event}') from error
+
+        assert status and not verified
+        assert 'waits' not in result and 'raw' not in result, 'unstarted work evidence'
+        if not intent:
+            if recovered:
+                cause('lost create return or interrupted ownership', ('RuntimeError',*storage_errors))
+            else:
+                cause('interrupted ownership', storage_errors)
+        elif key == 'work' and 'launched' not in stage:
+            cause('interrupted start intent', storage_errors)
+        elif key == 'work' and stage['launched'] > cutoff-780:
+            assert 'attempted' not in stage, 'start command after admission deadline'
+            assert take('error',[key,124,'timeout'],False), 'expected admission timeout'
+            consumed.append(key)
+        elif 'attempted' not in stage:
+            # Work has already persisted intent if it sampled the clock.
+            cause('interruption before start command', () if key == 'work' else storage_errors)
+        else:
+            fields.add('attempted')
+            assert stage['attempted'] is True, 'expected start attempt'
+            if 'start_check' in stage:
+                fields.add('start_check')
+                assert events and events[0][1] == 'error' and events[0][2][2].startswith('command exit '), (
+                    'expected failed start command')
+                cause('failed start command', command=True)
+                check = stage['start_check']
+                if check == 'reporting':
+                    cause('interrupted command reporting', storage_errors)
+                elif check == 'inspecting':
+                    # inspect reads one JSON object and checks its identity,
+                    # configuration and state. No positional indexing here.
+                    cause('failed stopped inspection', (*storage_errors,'UnicodeDecodeError','JSONDecodeError',
+                          'AssertionError','ValueError','TypeError','KeyError'), command=True)
+                else:
+                    assert check == 'created', 'expected created before closure'
+                    assert take('error',[key,125,'AssertionError'],False), 'missing stopped assertion'
+            else:
+                # CalledProcessError is caught. Other transport failures escape.
+                assert not (events and events[0][1] == 'error' and
+                            events[0][2][2].startswith('command exit ')), 'missing stopped inspection'
+                cause('start transport failure', (*storage_errors,'UnicodeDecodeError'), command=True)
+        assert not events or events[0][1] != 'error' or events[0][2][0] != key, 'extra start error'
+        assert set(stage) == fields, 'unexpected unstarted payload fields'
 
     positions = [phases.index(e[0]) for e in errors] + [phases.index(phase)]
     assert positions == sorted(positions)
@@ -905,12 +966,24 @@ def sequence(result: dict, run: int, driver: bool, verified: bool, *, before_rem
                 (5 if holder else 195)*10**7,(64 if holder else 3840)*MIB,16 if holder else 496,
                 'bridge' if key == 'prepare' else 'none',
                 dict(Type='local',Config={'max-size':'64k' if holder else '2m','max-file':'1','compress':'false'})])
-        creation_failed = failure(key)
+        recovered = 'recovered' in stage
+        if recovered:
+            fields.add('recovered')
+            assert key in ids and stage['recovered'] == ids[key], 'expected recovered create ID'
+            # Only command execution, text decoding and full-ID validation are
+            # caught here. Inspection (including JSON) follows the lookup.
+            event = events[0][1:] if events else None
+            try:
+                assert failure(key, causes=(*storage_errors,'UnicodeDecodeError','AssertionError'))
+            except AssertionError as error:
+                raise AssertionError(f'{key} expected create command failure before recovery, got {event}') from error
         if key == 'work':
             assert sampled <= stage['started'] <= cutoff-780
         if key not in ids or not take('owned',[key,ids[key],result['owner'],digest(encoded(
                 {k:stage[k] for k in fields}))],False):
-            assert failure(key) or creation_failed
+            assert failure(key)
+            if key not in ids:
+                failure(key, causes=(*storage_errors,'UnicodeDecodeError','AssertionError'))
             uncertain.append(name)
             assert set(stage) == fields
             break
@@ -918,11 +991,20 @@ def sequence(result: dict, run: int, driver: bool, verified: bool, *, before_rem
         owned.append(key)
         start_tick = events[0][0] if events else None
         started = take('start',key,False)
-        assert not (started and creation_failed)
-        if key == 'work' and started:
+        assert not (started and recovered), 'start intent after recovered create'
+        if key == 'work' and 'launched' in stage:
             fields.add('launched')
-            assert type(stage['launched']) in (float,int)
-            assert stage['started'] <= stage['launched'] <= cutoff-780
+            assert started and type(stage['launched']) in (float,int), 'expected intent before launch sample'
+            assert stage['started'] <= stage['launched'] <= result['observed'], 'launch outside observation'
+        if not holder and stage.get('unstarted') is True:
+            fields.add('unstarted')
+            unstarted(key,stage,started,recovered,fields)
+            break
+        if not holder and started:
+            fields.add('attempted')
+            assert stage.get('attempted') is True, 'expected start attempt'
+            if key == 'work':
+                assert 'launched' in stage and stage['launched'] <= cutoff-780, 'expected timely work admission'
         ready = False
         # A command can still fail during start or the next space sample.
         # No start command remains after an exit, even a nonzero one.
@@ -944,23 +1026,6 @@ def sequence(result: dict, run: int, driver: bool, verified: bool, *, before_rem
                         command_pending = False
             if 'closed' in stage:
                 fields.add('closed')
-        elif stage.get('unstarted') is True:
-            fields.add('unstarted')
-            assert status and not verified
-            if not started:
-                # A recovered ID after a lost create response never reaches start.
-                assert creation_failed and take('error',[key,125,'RuntimeError'])
-            else:
-                assert events and events[0][1] == 'error', 'missing start error'
-                reason = events[0][2][2]
-                assert failure(key, causes=storage_errors), 'missing start error'
-                if reason.startswith('command exit '):
-                    # launch catches the command, then stopped rejects created.
-                    assert take('error',[key,125,'AssertionError'],False), 'missing stopped assertion'
-            assert not events or events[0][1] != 'error' or events[0][2][0] != key, 'extra start error'
-            assert 'waits' not in result and 'raw' not in result, 'unstarted work evidence'
-            assert set(stage) == fields
-            break
         elif started and 'code' in stage:
             fields.update(('finished','code','closed','peak_error'))
             code = stage['code']
@@ -974,6 +1039,9 @@ def sequence(result: dict, run: int, driver: bool, verified: bool, *, before_rem
                 assert stage['launched'] < previous <= cutoff and work_window(stage) > 0
             if code:
                 assert failure(key, exit_code=code)
+                if 'output' not in stage:
+                    fields.add('start_check')
+                    assert stage.get('start_check') == 'exited', 'expected exited after failed start command'
             assert events, 'missing exit event'
             exit_tick = events[0][0]
             take('exited',[key,ids[key],code])
