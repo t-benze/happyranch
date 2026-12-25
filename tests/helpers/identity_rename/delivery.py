@@ -34,7 +34,7 @@ def fingerprint(value: object) -> str:
     return digest(json.dumps(value, sort_keys=True, separators=(',', ':')).encode())
 
 
-def inventory(root: Path) -> dict:
+def inventory(root: Path, *, boundary: Path | None = None, inert: bool = False) -> dict:
     """Walk physical entries, including SQLite sidecars and the canonical store."""
     result = {}
     assert root.resolve(strict=True) == root
@@ -44,13 +44,15 @@ def inventory(root: Path) -> dict:
         data = None
         if stat.S_ISLNK(info.st_mode):
             data = os.readlink(path)
-            assert not os.path.isabs(data) and path.resolve(strict=True).is_relative_to(root)
+            assert not os.path.isabs(data)
+            if not inert and '_terminated' not in path.relative_to(root).parts:
+                assert path.resolve(strict=True).is_relative_to(boundary or root)
         elif stat.S_ISREG(info.st_mode):
             assert info.st_nlink == 1 and info.st_size <= 8 * 1024**2
             data = digest(path.read_bytes())
         else:
             assert stat.S_ISDIR(info.st_mode)
-        result[str(path.relative_to(root))] = [info.st_mode, None if path.is_dir() else info.st_size, data]
+        result[str(path.relative_to(root))] = [info.st_mode, None if stat.S_ISDIR(info.st_mode) else info.st_size, data]
     return result
 
 
@@ -182,7 +184,9 @@ def callback() -> None:
         link = digest(token.encode())
         if 'queued' in plan:
             assert (thread, link) == (plan['thread'], plan['queued'])
-    (ROOT / f'once-{end}').touch(exist_ok=False)
+    slot = 'held-' + str(plan['held']) if 'held' in plan else str(end)
+    assert re.fullmatch(r'(held-[12]|1|3)', slot)
+    (ROOT / f'once-{slot}').touch(exist_ok=False)
     binding = manifest()
     validate_callback(binding)
     payload = dict(thread_id=thread, speaker=A, invocation_token=token,
@@ -220,7 +224,7 @@ def callback() -> None:
 
 def exchange(db: sqlite3.Connection, thread: str, frontier: int, *, live: bool) -> None:
     item, = db.execute("""SELECT thread_id,exchange_id,state,open_seq,close_seq,opened_at,last_activity_at
-                          FROM thread_reply_exchange""")
+                          FROM thread_reply_exchange WHERE thread_id=?""", (thread,))
     assert item[:5] == (thread, 1, 'open', 1, frontier)
     running, token, required = db.execute('''SELECT running_through_seq,queued_invocation_token,
         required_through_seq FROM thread_reply_delivery_state WHERE thread_id=? AND agent_name=?''',
@@ -325,8 +329,304 @@ def coverage(thread: str, bodies: list[str], queued: bool) -> list[dict]:
         return result
 
 
+
+PROBE = """#!/bin/bash
+set -eu
+python -c 'from guard import witness; witness(dict(kind="probe", code=0))'
+"""
+
+
+def private_guard(cut: str) -> None:
+    """Exercise the installed guard in an independent integration-parent home."""
+    import runpy
+    import guard
+    from runtime.orchestrator import executors
+    from runtime.orchestrator.executor_binary_registry import load_registry
+
+    guard.require_parent_environment()
+    binding = guard.manifest()
+    assert executors._resolve_binary._test_stub_guard
+    assert Path(guard.__file__).resolve() == Path(os.environ['HAPPYRANCH_TEST_STUB_GUARD'])
+    entries = load_registry()
+    stub = binding['stubs']['claude']['path']
+    plan = os.environ['FAKE_CLAUDE_THREAD_PLAN']
+    callback = Path(binding['callback'])
+    if cut in ('stale', 'missing', 'registry', 'path', 'bytes'):
+        try:
+            executors._resolve_binary('claude')
+        except executors.ExecutorBinaryBlocked as exc:
+            if cut == 'stale':
+                assert entries['claude'] == stub and 'is registered at' in str(exc) and not Path(stub).exists()
+            else:
+                assert cut == 'missing' and 'claude' not in entries and 'is not registered' in str(exc)
+                guard.validate_stub('claude', stub)
+        except RuntimeError as exc:
+            expected = {'registry': 'test_registry_unexpected', 'path': 'test_executable_unexpected',
+                        'bytes': 'test_executable_changed'}
+            assert exc.args == (expected[cut],)
+        else:
+            raise AssertionError(cut)
+        return
+
+    assert executors._resolve_binary('claude') == stub
+    if cut == 'clean':
+        for call, reason in [(lambda: guard.validate_stub('unsupported', stub), 'test_provider_unavailable'),
+                             (executors.CustomAdapterExecutor.build_launch_spec, 'test_custom_provider_unavailable')]:
+            try:
+                call()
+            except RuntimeError as exc:
+                assert exc.args == (reason,)
+            else:
+                raise AssertionError(reason)
+    if cut == 'callback-path':
+        os.environ['PATH'] = str(callback.parents[1] / 'shadow') + ':' + os.environ['PATH']
+    if cut == 'changed-pair':
+        guard.validate_plan(plan)
+        assert Path(plan).read_bytes() != PROBE.encode()
+        try:
+            reviewed_plan(plan, PROBE)
+        except ValueError as exc:
+            assert exc.args == ('plan bytes',)
+            return
+        raise AssertionError('unreviewed action')
+    if cut == 'clean':
+        reviewed_plan(plan, PROBE)
+        guard.validate_callback()
+        return
+    if cut in ('callback-path', 'callback-bytes'):
+        import shutil
+        assert (shutil.which('happyranch') == str(callback)) == (cut == 'callback-bytes')
+        assert (digest(callback.read_bytes()) == binding['callback_sha256']) == (cut == 'callback-path')
+    sys.argv = [guard.__file__, stub, 'claude', plan, '-p']
+    try:
+        runpy.run_path(guard.__file__, run_name='__main__')
+    except SystemExit as exc:
+        assert exc.code == 'deterministic stub setup refused'
+        cause = exc.__context__
+        if cut == 'sidecar':
+            assert isinstance(cause, FileNotFoundError) and cause.filename == plan + '.sha256'
+        else:
+            assert isinstance(cause, RuntimeError)
+            assert cause.args == ('test_plan_changed' if cut == 'changed' else 'test_callback_unexpected',)
+        trace = cause.__traceback__
+        frames = []
+        while trace:
+            frames.append((trace.tb_frame.f_code.co_filename, trace.tb_lineno))
+            trace = trace.tb_next
+        assert (guard.__file__, 172 if cut.startswith('callback') else 171) in frames
+        return
+    raise AssertionError('unexpected action')
+
+
+def reviewed_plan(path: str, expected: str) -> None:
+    from guard import validate_plan
+    validate_plan(path)
+    if Path(path).read_bytes() != expected.encode():
+        raise ValueError('plan bytes')
+
+
+
+def observe_returns() -> None:
+    """Child-only observers. Every production owner runs and returns on its original thread."""
+    import asyncio
+    from contextlib import contextmanager
+    from runtime.daemon import thread_runner as runner
+    from runtime.daemon.__main__ import main
+    from runtime.daemon.org_state import OrgState
+    from runtime.daemon.thread_queue import ThreadQueue
+    from runtime.orchestrator.executors import ClaudeExecutor
+    from runtime.orchestrator.host_supervisor import HostSessionSupervisor, TerminalReason
+    from runtime.orchestrator.thread_move import ThreadPreparation
+
+    traces = {}
+    active = {}
+    workers = {}
+    def mark(row, key):
+        assert key not in row['events']
+        row['events'].append(key)
+
+    put, get = ThreadQueue.put_once, ThreadQueue.get
+    async def publish(queue, job):
+        token = job.invocation_token
+        assert token not in traces and token not in queue._published_once_tokens
+        result = await put(queue, job)
+        assert token in queue._published_once_tokens and queue._q._queue[-1] is job
+        traces[token] = dict(job=job, queue=queue, events=['put'], index=len(traces)+1)
+        return result
+
+    async def take(queue):
+        job = await get(queue)
+        row = traces[job.invocation_token]
+        assert row['job'] is job and row['queue'] is queue
+        mark(row, 'get')
+        return job
+
+    def queue_tail(original, name):
+        def tail(queue, job):
+            row = traces[job.invocation_token]
+            assert job is row['job'] and queue is row['queue'] and job.invocation_token in queue._published_once_tokens
+            result = original(queue, job)
+            assert job.invocation_token not in queue._published_once_tokens
+            mark(row, name)
+            (ROOT / f"joined-{row['index']}").touch(exist_ok=False)
+            return result
+        return tail
+
+    ThreadQueue.put_once = publish
+    ThreadQueue.get = take
+    ThreadQueue.acknowledge_once = queue_tail(ThreadQueue.acknowledge_once, 'ack')
+    ThreadQueue.release_once = queue_tail(ThreadQueue.release_once, 'release')
+    run = runner.run_invocation
+
+    async def invoke(**kwargs):
+        row = traces[kwargs['invocation_token']]
+        task = asyncio.current_task()
+        active[task] = row
+        row.update(task=task, loop=asyncio.get_running_loop(), org=kwargs['org_state'])
+        try:
+            result = await run(**kwargs)
+        except asyncio.CancelledError:
+            mark(row, 'cancelled')
+            raise
+        else:
+            mark(row, 'returned')
+            return result
+        finally:
+            del active[task]
+    runner.run_invocation = invoke
+
+    lifetime = OrgState._runner_lifetime
+    @contextmanager
+    def retained(org):
+        task = asyncio.current_task()
+        with lifetime(org) as admitted:
+            yield admitted
+        if task in active:
+            assert task not in org._runner_tasks
+            mark(active[task], 'lifetime')
+    OrgState._runner_lifetime = retained
+
+    pair = runner._invocation_lock
+    def observe_pair(org, thread, agent):
+        lock = pair(org, thread, agent)
+        row = active[asyncio.current_task()]
+        row.update(lock=lock, thread=thread)
+        release = lock.release
+        def released():
+            result = release()
+            assert not lock.locked()
+            mark(row, 'unlock')
+            return result
+        lock.release = released
+        return lock
+    runner._invocation_lock = observe_pair
+
+    worker = runner._InvocationWorker
+    call, entered, interrupt = worker.call, worker.run, worker.interrupt
+    def called(w):
+        value = call(w)
+        workers[w]['called'] = True
+        return value
+    def returned(w):
+        workers[w] = dict(called=False, exited=False)
+        result = entered(w)
+        workers[w]['exited'] = True
+        return result
+    def interrupted(w, stage, exc):
+        value = interrupt(w, stage, exc)
+        if isinstance(exc, asyncio.CancelledError):
+            assert stage == 'waiter cancellation' and not w.returned.is_set()
+            mark(traces[w.owner.inv.invocation_token], 'interrupt')
+            (ROOT / 'interrupted').touch(exist_ok=False)
+        return value
+    worker.call, worker.run, worker.interrupt = called, returned, interrupted
+
+    exits, outcomes = [], []
+    execute, supervise = ClaudeExecutor.run, HostSessionSupervisor.run
+    def executed(*args, **kwargs):
+        result = execute(*args, **kwargs)
+        exits.append((result.success, result.returncode))
+        return result
+    def supervised(*args, **kwargs):
+        result = supervise(*args, **kwargs)
+        outcomes.append(result.terminal_reason)
+        return result
+    ClaudeExecutor.run, HostSessionSupervisor.run = executed, supervised
+
+    finish, acknowledge = ThreadPreparation.finish, ThreadPreparation.acknowledge_runner_return
+    def held(owner, **kwargs):
+        value = finish(owner, **kwargs)
+        token = owner.inv.invocation_token
+        row = traces[token]
+        row['owner'] = owner
+        assert owner.inv.thread_id == row['thread'] and owner.inv.agent_name == A
+        assert owner.state.producer_settled and not owner.state.unknown and not owner._finish_failed
+        final = owner._invocation_workers[-1]
+        assert not final.returned.is_set() and not owner._original_returned
+        assert row['lock'].locked() and row['task'] in row['org']._runner_tasks
+        assert token in row['queue']._published_once_tokens
+        assert exits == [(True, 0)] * row['index'] and outcomes == [TerminalReason.SUCCESS] * row['index']
+        mark(row, 'held')
+        index = row['index']
+        (ROOT / f'held-{index}').touch(exist_ok=False)
+        deadline = time.monotonic() + 10
+        requested = False
+        while not (ROOT / f'resume-{index}').exists():
+            if time.monotonic() > deadline:
+                raise TimeoutError('finish observer')
+            if index == 2 and not requested and (ROOT / 'cancel').exists():
+                row['loop'].call_soon_threadsafe(row['task'].cancel)
+                requested = True
+            time.sleep(.01)
+        assert requested == (index == 2) and not final.returned.is_set()
+        mark(row, 'resume')
+        return value
+
+    def acknowledged(owner):
+        result = acknowledge(owner)
+        row = traces[owner.inv.invocation_token]
+        assert owner is row['owner'] and owner._original_returned
+        assert not row['lock'].locked() and row['task'] not in row['org']._runner_tasks
+        assert all(w.returned.is_set() and w not in row['org']._native_task_users
+                   for w in workers if w.owner is owner)
+        control = owner.abort_control
+        assert control.failure is None
+        if row['index'] == 2:
+            assert control.dispatch_future.done() and control.dispatch_future.result() is None
+        mark(row, 'acknowledged')
+        return result
+    ThreadPreparation.finish, ThreadPreparation.acknowledge_runner_return = held, acknowledged
+    try:
+        code = main(['--reader-guarded-start=online-team-move@3'])
+    except SystemExit as exc:
+        code = exc.code
+    assert code == 0 and len(traces) == 2 and not active
+    assert len({w.generation for w in workers}) == len(workers) > 2
+    for w, observed in workers.items():
+        assert all(observed.values()) and w.entered.is_set() and w.returned.is_set()
+        assert w.original_error is w.submission_error is None and w.key == w.owner.abort_control.key
+    rows = []
+    for token, row in traces.items():
+        owner = row['owner']
+        assert row['task'].done() and not row['org']._runner_tasks and not row['org']._native_task_users
+        assert not row['queue']._published_once_tokens
+        expected = ['put', 'get', 'held']
+        if row['index'] == 2:
+            expected.append('interrupt')
+        expected.extend(['resume', 'unlock', 'lifetime', 'acknowledged'])
+        expected.extend(['returned','ack'] if row['index'] == 1 else ['cancelled','release'])
+        assert row['events'] == expected
+        rows.append([digest(token.encode()), fingerprint(owner.abort_control.key), expected])
+    assert all(len({row[i] for row in rows}) == 2 for i in (0, 1))
+    (ROOT / 'joins').write_text(fingerprint(rows))
+
+
 if __name__ == '__main__':
-    if sys.argv[1:] == ['supervise']:
+    if sys.argv[1:] == ['observe']:
+        observe_returns()
+    elif sys.argv[1:2] == ['private']:
+        private_guard(sys.argv[2])
+    elif sys.argv[1:] == ['supervise']:
         supervisor()
     else:
         callback()

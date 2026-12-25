@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from unittest.mock import patch
 
 import hosted
 import work
@@ -32,17 +33,24 @@ class Resources(hosted.Operation):
         super().__init__(dict(sha=git('rev-parse', 'HEAD'), tree=git('rev-parse', 'HEAD^{tree}'),
                               run=1, deadline=int(time.time())+120))
         for key in ('init', 'prepare', 'work', 'holder'):
-            self.ids[key] = self.tag + '-' + key
+            self.ids[key] = digest(key.encode())
             self.record['stages'][key] = dict(code=status if key == 'work' else 0)
         for name in [*self.ids.values(), *self.volumes.values()]:
             (root / name).touch(exist_ok=False)
-        # An intentionally failed first stage and an explicitly missing reader.
-        self.files = {'evidence-sentinel': self.sha.encode(), NODES[0]+'.xml': junit(NODES[0], status)}
+        self.record['stages']['holder']['live'] = [1, 'start']
+        self.record['storage'] = {key: self.volume(key) for key in self.volumes}
         h = digest(b'control')
-        stage = dict(node=MODULE+'::'+NODES[0], ordinal=1, exit=status, seconds=1, start=1,
-                     pid=2, python=h, log_bytes=7, log_sha256=h, xml_sha256=h)
+        self.record['stages']['prepare']['tools'] = {'.venv/bin/python': h}
+        self.raw = junit(NODES[0], status)
+        self.files = {'evidence-sentinel': self.sha.encode(), NODES[0]+'.xml': self.raw}
+        attempt = dict(exit=status, pid=2, start=1)
+        stage = dict(node=MODULE+'::'+NODES[0], ordinal=1, seconds=1, **attempt,
+                     python=h, log_bytes=7, log_sha256=h, xml_sha256=digest(self.raw),
+                     xml_bytes=len(self.raw), error=False)
         self.files['result.json'] = encoded(dict(sha=self.sha, tree=self.tree, exit=status,
             closed=True, stages=[stage], missing=[NODES[1]]))
+        if status:
+            self.files['failure.json'] = encoded(work.failure_record([stage], status, 'xml', attempt))
         if status:
             self.fail(status, 'control child')
 
@@ -50,16 +58,24 @@ class Resources(hosted.Operation):
         assert (self.root / self.ids[key]).is_file()
         running = (key == 'holder' and self.running) or (key == 'work' and self.fault == 'stop')
         return dict(Status='running' if running else 'exited', Running=running, Pid=int(running),
-                    ExitCode=self.record['stages'][key]['code'], OOMKilled=False, Error='')
+                    StartedAt='start', ExitCode=self.record['stages'][key]['code'], OOMKilled=False, Error='')
+
+    def binary(self, path: str, cap: int) -> bytes:
+        self.copied = True
+        name = Path(path).name
+        if name == 'manifest.json':
+            return encoded({k: [len(v), digest(v)] for k, v in self.files.items()})
+        if path.startswith('/scratch/'):
+            return self.raw.replace(b'tests=', b'testy=') if self.fault == 'raw' else self.raw
+        value = self.files[name]
+        assert len(value) <= cap
+        if self.fault == 'digest' and name == 'result.json':
+            return value[:-1] + b'!'
+        return value
 
     def docker(self, *args: str, **kwargs: object) -> str:
         if args[0] == 'exec':
             assert self.running and args[1] == self.ids['holder']
-            if args[2] == 'cat':
-                self.copied = True
-                name = Path(args[3]).name
-                value = self.files[name].decode()
-                return value + 'x' if self.fault == 'digest' and name == 'result.json' else value
             if args[4] == hosted.SPACE:
                 return '[[1,1],[1,1]]'
             assert args[4] == hosted.INVENTORY
@@ -69,18 +85,134 @@ class Resources(hosted.Operation):
             self.running = False
             return args[-1]
         if args[:2] == ('volume', 'inspect'):
-            return json.dumps([{'Labels': {'owner': self.tag}}])
+            limits = 'size=4g,nr_inodes=200000' if args[-1].endswith('scratch') else 'size=192m,nr_inodes=10000'
+            return json.dumps([dict(Name=args[-1], Driver='local', CreatedAt='created', Scope='local',
+                                    Labels=dict(owner=self.owner),
+                                    Options=dict(device='tmpfs', type='tmpfs', o=limits+',mode=1777'))])
         if args[1] == 'ls':
             if args[0] == 'container' and args[2] != '-aq':
                 raise RuntimeError('absence listing excluded stopped containers')
             if self.fault == 'listing':
                 raise OSError('injected listing failure')
-            name = args[-1].removeprefix('name=^/?').removesuffix('$')
+            name = args[-1].removeprefix('id=').removeprefix('name=^/?').removesuffix('$')
             return name if (self.root / name).exists() else ''
         assert args[0] == 'rm' or args[:2] == ('volume', 'rm')
         assert args[-1] in {*self.ids.values(), *self.volumes.values()}
         (self.root / args[-1]).unlink()
         return args[-1]
+
+
+def reject(call: Callable, *args: object) -> None:
+    try:
+        call(*args)
+    except (ValueError, AssertionError):
+        return
+    raise AssertionError('unexpected admission')
+
+
+def driver_controls() -> None:
+    assert hosted.ENGINE == '28.0.4' and hosted.DRIVER_SIZE == 12079
+    assert hosted.DRIVER_SHA256 == '593548632129d72b2fe94724355b5240ea071c040cce654e151455cd807f2bf8'
+    assert hosted.DRIVER_URL == ('https://raw.githubusercontent.com/moby/moby/'
+                                 '6430e49a55babd9b8f4d08e70ecb2b68900770fe/volume/local/local.go')
+    good = b'a' * hosted.DRIVER_SIZE
+    bad = good[:-1] + b'b'
+    evidence = dict(driver=digest(good), driver_bytes=len(good))
+    # Substitute a synthetic reference in this process only. No acquisition or live Docker.
+    with patch.object(hosted, 'DRIVER_SHA256', digest(good)):
+        for version, data, fields, reason in [
+            ('28.0.4-dev', good, evidence, 'engine'),
+            ('28.0.4', good[:-1], evidence, 'driver size'),
+            ('28.0.4', bad, evidence, 'driver digest'),
+            ('28.0.4', bad, dict(evidence, driver=digest(bad)), 'driver digest'),
+            ('28.0.4', good, dict(evidence, driver=digest(bad)), 'driver receipt'),
+            ('28.0.4', good, dict(evidence, driver_bytes=len(good)-1), 'driver receipt'),
+        ]:
+            try:
+                hosted.check_driver(version, data, fields)
+            except ValueError as error:
+                assert error.args == (reason,)
+            else:
+                raise AssertionError(reason)
+            hosted.check_driver(hosted.ENGINE, good, evidence)
+    print('engine, length, bytes, matching altered receipt, independent receipt and restorations')
+
+
+def prefixes() -> None:
+    sha = git('rev-parse', 'HEAD')
+    tree = git('rev-parse', sha+'^{tree}')
+    h = digest(b'prefix')
+    # File-only observations. No credential, delivery or lifetime authority.
+    files = {'evidence-sentinel': sha.encode()}
+    stages = []
+    attempts = [dict(thread='THR-001', start=i+1, end=2*i+1, link=digest(bytes([i])),
+                     status='consumed', reply=2*i+2, body=digest(bytes([i+2]))) for i in range(2)]
+    def check(code: int, phase: str, attempt: dict | None) -> None:
+        payload = dict(files)
+        payload['result.json'] = encoded(dict(sha=sha, tree=tree, stages=stages, exit=code, closed=True,
+                                              missing=NODES[len(stages):]))
+        if code:
+            payload['failure.json'] = encoded(work.failure_record(stages, code, phase, attempt))
+            reject(work.verify, {k:v for k,v in payload.items() if k != 'failure.json'}, sha, code, tree)
+        reject(work.verify, dict(payload, extra=b'x'), sha, code, tree)
+        reject(work.verify, payload, sha, 125, tree)
+        work.verify(payload, sha, code, tree)
+
+    for i, node in enumerate(NODES):
+        check(19, 'before', None)
+        check(19, 'wait', dict(pid=i+1, start=i+1, exit=19))
+        raw = junit(node, 0)
+        for changed in (raw.replace(b'tests="1"', b'tests="2"'), raw.replace(b'skipped="0"', b'skipped="1"'),
+                        raw.replace(node.encode(), b'wrong'), b'<!DOCTYPE x>'+raw, raw + b' ' * 1048576):
+            reject(work.raw_case, changed, node, 0)
+        assert not work.raw_case(raw, node, 0)
+        assert work.raw_case(junit(node, 19, True), node, 19)
+        files[node+'.xml'] = raw
+        stages.append(dict(node=MODULE+'::'+node, ordinal=i+1, seconds=1, pid=i+2, start=i+1,
+                           exit=0, python=h, log_bytes=7, log_sha256=h, xml_sha256=digest(raw),
+                           xml_bytes=len(raw), error=False))
+        delivery = dict(kind='delivery', stub=[11,1], plan=[12,2], callback=[13,3], ack=i, exit=0,
+                        agent='wellness_consultant', org='alpha',
+                        **{k:attempts[i][k] for k in ('thread','start','end','link','body')})
+        boot = dict(daemon=[1,1], wrapper=[2,2], port=1, backend='macos-process-group', closed=True)
+        row = dict(sha=sha, python=h, parent=digest(bytes([i])), shim=h, denials=6, boots=[boot]*(i+1),
+                   stubs={k:digest(Path(f'tests/integration/fake_{k}.sh').read_bytes())
+                          for k in ('claude','codex','opencode')},
+                   cli=digest(Path('cli/main.py').read_bytes()), plan=h, witness=h, links=h, seal=h, handoff=h,
+                   delivery=delivery, names=[h,h], attempts=attempts if i else
+                   [attempts[0], dict(attempts[1], reply=None, status='pending')])
+        files[node+'.json'] = encoded(row)
+    check(19, 'post', None)
+    check(0, '', None)
+    print('raw identity, count, skip, declaration, size, error and complete/before/wait/post prefixes')
+
+
+def interfaces(root: Path) -> None:
+    authority = dict(objective='qualification',run=1,job=2,attempt=1,source='1'*40,candidate='1'*40,
+                     source_tree='2'*40,candidate_tree='2'*40,admission='3'*64,tools='4'*64)
+    for objective, vector in work.VECTORS.items():
+        fields = authority if objective == 'qualification' else dict(authority, objective=objective,
+            candidate='5'*40,candidate_tree='6'*40)
+        prior = fields['admission']
+        for i, (role, node) in enumerate(vector, 1):
+            seal = None if i == 1 else '7'*64
+            row = work.descriptor(fields, i, prior, seal)
+            for change in (dict(ordinal=True),dict(previous='0'*64),dict(extra=True),dict(role='other'),
+                           dict(roles=work.ROLES[::-1]),dict(root='bad'),dict(node='test_injected')):
+                reject(work.resolve_stage, encoded(row | change), fields, i, prior, seal)
+            assert work.resolve_stage(encoded(row), fields, i, prior, seal) == role
+            prior = digest(encoded(row))
+    reject(work.descriptor, dict(authority, objective='feature'),1,authority['admission'],None)
+    directory = root / 'dist'
+    directory.mkdir()
+    index = directory/'index.html'
+    index.write_bytes(b'original')
+    original = work.build_identity(directory)
+    index.write_bytes(b'modified')
+    assert work.build_identity(directory) != original
+    index.write_bytes(b'original')
+    assert work.build_identity(directory) == original
+    print('two and five fixed roles, failed pair and descriptor cuts, changed and restored ignored build')
 
 
 def dispatch_controls() -> None:
@@ -173,6 +305,22 @@ def source_controls(root: Path) -> None:
     changed = nested(b'changed')
     assert all(a != b for a, b in zip(original, changed, strict=True))
     assert nested(b'approved') == original
+    # Two actual commits in a private object database. Only the fake blob changes.
+    def commit(payload: bytes) -> str:
+        blob = obj('hash-object', '-w', '--stdin', data=payload)
+        tree = obj('mktree', data=f'{entries[fake].split()[0].decode()} blob {blob}\tfake_claude.sh\n'.encode())
+        return obj('-c', 'user.name=Control', '-c', 'user.email=control@example.invalid',
+                   'commit-tree', tree, '-m', 'synthetic')
+    fake = b'tests/integration/fake_claude.sh'
+    body = Path(fake.decode()).read_bytes()
+    for data in (body, body+b'# drift\n', body):
+        row = obj('ls-tree', commit(data)).split('\t')[0].encode()
+        candidate = entries | {fake: row}
+        check()
+        if data == body:
+            work.delta(candidate, head != work.BASE)
+        else:
+            denied('outside support', work.delta, candidate, head != work.BASE)
     sql = ast.parse(Path('runtime/identities/schema.py').read_bytes())
     literals = {node.targets[0].id: ast.literal_eval(node.value).encode() for node in sql.body
                 if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name)
@@ -249,17 +397,58 @@ def interpreter_controls(root: Path) -> None:
     print('interpreter: sorted and reordered accepted, rejected', *invalid)
 
 
+
+def archive_controls(op: Resources) -> None:
+    import zipfile
+    out = hosted.destination()
+    started = int(time.time()) - 2
+    admission = dict(run=1, job=2, runner=3, group='GitHub Actions', labels=['ubuntu-24.04'],
+        attempt=1, started=started, deadline=started+1620, sha=op.sha, tree=op.tree, branch='task/control',
+        workflow=hosted.WORKFLOW, workflow_id=4, workflow_digest=digest(Path(hosted.WORKFLOW).read_bytes()),
+        selection='identity-rename')
+    (out / 'admission.json').write_bytes(encoded(admission))
+    data = b'x'*12079
+    (out / 'local.go').write_bytes(data)
+    op.record.update(engine='28.0.4',driver=digest(data),driver_bytes=len(data),
+                     prework_seconds=780,deadline=admission['deadline'])
+    for stage in op.record['stages'].values():
+        stage.update(started=started,finished=started+1)
+    op.persist()
+    path = op.root / 'test.zip'
+    with zipfile.ZipFile(path, 'x') as bundle:
+        for item in out.rglob('*'):
+            if item.is_file():
+                bundle.write(item, str(item.relative_to(out)))
+    meta = dict(id=1,name='identity-rename-1-1',expired=False,workflow_run=dict(id=1,head_sha=op.sha),
+                size_in_bytes=path.stat().st_size,digest='sha256:'+digest(path.read_bytes()))
+    with patch.object(hosted,'DRIVER_SHA256',digest(data)):
+        reject(hosted.archive,path,dict(meta,digest='sha256:'+'0'*64),op.sha,1)
+        assert hosted.archive(path,meta,op.sha,1) == 19
+        wrong = data[:-1]+b'y'
+        (out/'local.go').write_bytes(wrong)
+        (out/'operation.json').write_bytes(encoded(dict(op.record,driver=digest(wrong))))
+        reject(hosted.downloaded,out,op.sha,1)
+        (out/'local.go').write_bytes(data)
+        reject(hosted.downloaded,out,op.sha,1)
+        op.persist()
+        assert hosted.downloaded(out,op.sha,1) == 19
+    print('archive hash, recomputed altered driver, receipt-only refusal, restored failed prefix')
+
+
 def controls() -> None:
     if not __debug__:
         raise SystemExit(125)
     original = os.environ.get('RUNNER_TEMP')
     with tempfile.TemporaryDirectory() as scratch:
         dispatch_controls()
+        driver_controls()
+        prefixes()
+        interfaces(Path(scratch))
         source_controls(Path(scratch))
         interpreter_controls(Path(scratch))
         try:
             for case, fault, code in [('uncertain', 'stop', 0), ('altered', 'digest', 0),
-                                      ('combined', 'digest', 19), ('absence', 'listing', 19), ('partial', '', 19)]:
+                                      ('raw mismatch', 'raw', 19), ('combined', 'digest', 19), ('absence', 'listing', 19), ('partial', '', 19)]:
                 root = Path(scratch) / case
                 root.mkdir()
                 os.environ['RUNNER_TEMP'] = str(root)
@@ -286,6 +475,7 @@ def controls() -> None:
                 else:
                     assert not retained and receipt['phase'] == 'disposed' and len(receipt['removed']) == 6
                     assert set(receipt['inventory']) == set(op.files)
+                    archive_controls(op)
                 print(case, receipt['phase'], receipt['status'], len(retained))
         finally:
             if original is None:

@@ -7633,6 +7633,13 @@ stand-ins. It starts no daemon and cannot prove hosted cleanup.
 python3 -B tests/helpers/identity_rename/controls.py
 ```
 
+The dedicated job requires Docker Server 28.0.4. Before pull or storage
+creation and again on download, compare the exact 12,079 bytes of Moby
+`volume/local/local.go` at `6430e49a55babd9b8f4d08e70ecb2b68900770fe` with
+SHA-256 `593548632129d72b2fe94724355b5240ea071c040cce654e151455cd807f2bf8`.
+A different version or digest stops the attempt. This reference check does
+not establish the installed binary, mounted storage lifetime or disposal.
+
 The driver streams the depth-one Git objects and pinned uv into two bounded
 tmpfs volumes. Setup alone downloads frozen dependencies and builds the SPA.
 It uses the image's existing tools without an extra /usr copy. No desktop
@@ -7652,6 +7659,22 @@ Validate the CLI acknowledgement and plan wait separately from the durable
 attempt, supervisor result and wrapper exit.
 Only deterministic registered stubs may reach the pinned CLI.
 
+The source seals before, absent, returned, edited, task, complete, cancelled,
+eligible, spent and order histories, then the debt-free web-v1 pair, then
+the delivery pair. Require all 12 roles and 14 org inventories. Only disposable
+workflow copies receive the existing empty authoring preparation. Both original
+queue owners must close before reservation. Verify zero publication at callback
+commit, one original insertion on report consumption and the tracked dequeue.
+Check recovery of a lost publication on a separate duplicate. No dispatch of
+retained work. Authenticate all seals before opening a duplicate. Finish
+delivery and reboot before reading the other non-serving copies.
+
+Qualification accepts only the two ordered v1 parents. The future transfer
+interface reserves the source, fresh, upgraded, real-input and read-only
+diagnostic roles in order. Never boot an old reader on v2. Keep the exact
+reviewed branch advertised through later use. These checks grant no feature
+or hosted credit by themselves.
+
 All stages share 1,620 seconds from job start, including 120 reserved for
 cleanup. Acquisition, init, preparation and both parents together have ceilings
 of 120, 60, 600 and 780 seconds respectively. Require the full work window
@@ -7659,8 +7682,17 @@ before launch. Check cgroup, exit, memory and space receipts. Scratch is
 4 GiB/200,000 inodes and evidence 192 MiB/10,000. Work files are limited to
 8 MiB each and the final export to 256 MiB/14,000 entries.
 
-Authenticate the downloaded archive digest against Actions metadata before
-extracting into a fresh private directory outside the clean reviewed checkout.
+Independently match the Actions artifact ID and run, job, attempt, branch
+and head to the admission. Save the original artifact metadata separately.
+Verify the archive size, digest and bounded contents before relying on any
+projection, including a failed prefix. From the clean reviewed checkout run
+
+```bash
+python3 -B tests/helpers/identity_rename/hosted.py archive ABSOLUTE_ZIP ABSOLUTE_METADATA_JSON FULL_HEAD_SHA RUN_ID
+```
+
+The verifier uses an empty private directory and returns the recorded failure
+status for a valid failed attempt. Any verification error leaves proof incomplete.
 Reject duplicate, unsafe, hidden or additional entries. For a successful run use
 
 ```bash

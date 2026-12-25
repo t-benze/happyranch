@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+import stat
 import struct
 import subprocess
 import sys
@@ -120,10 +121,24 @@ def encoded(value: object) -> bytes:
     return json.dumps(value, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()
 
 
-def read(path: Path) -> bytes:
-    info = path.lstat()
-    assert path.is_file() and not path.is_symlink() and info.st_nlink == 1 and 0 < info.st_size <= 8 * 1024**2
-    return path.read_bytes()
+def read(path: Path, cap: int = 8 * 1024**2) -> bytes:
+    def identity(info: os.stat_result) -> tuple:
+        assert stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and info.st_nlink == 1
+        assert 0 < info.st_size <= cap
+        return info.st_dev, info.st_ino, info.st_mode, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+    before = identity(path.lstat())
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as stream:
+        assert identity(os.fstat(stream.fileno())) == before
+        data = stream.read(cap + 1)
+        assert identity(os.fstat(stream.fileno())) == before == identity(path.lstat())
+        assert len(data) == before[3]
+        return data
+
+
+def receipt(raw: bytes) -> dict:
+    value = json.loads(raw.decode(), object_pairs_hook=unique, parse_constant=invalid_number)
+    assert type(value) is dict and encoded(value) == raw and len(raw) <= 65536
+    return value
 
 
 CUTS = ('before', 'absent', 'returned')
@@ -400,36 +415,54 @@ def positive(row: dict, index: int, sha: str) -> None:
 
 
 def verify(files: dict[str, bytes], sha: str, code: int, tree: str) -> dict:
-    manifest = json.loads(files['result.json'])
-    assert files['result.json'] == encoded(manifest)
+    manifest = receipt(files['result.json'])
     assert set(manifest) == {'sha', 'tree', 'exit', 'stages', 'missing', 'closed'}
-    assert (manifest['sha'], manifest['tree'], manifest['exit'], manifest['closed']) == (sha, tree, code, True)
+    assert type(code) is int and 0 <= code <= 255 and type(manifest['exit']) is int
+    assert (manifest['sha'], manifest['tree'], manifest['exit']) == (sha, tree, code)
+    assert manifest['closed'] is True
     expected = {'result.json', 'evidence-sentinel'}
     assert files['evidence-sentinel'] == sha.encode()
     stages = manifest['stages']
-    assert 1 <= len(stages) <= 2 and (code or len(stages) == 2)
+    assert type(stages) is list and len(stages) <= 2 and (code or len(stages) == 2)
     assert manifest['missing'] == list(NODES[len(stages):])
+    failed = bool(stages and stages[-1]['exit'])
+    if code:
+        expected.add('failure.json')
+        assert 'failure.json' in files
+        failure = receipt(files['failure.json'])
+        attempt = failure['attempt']
+        phase = 'xml' if failed else 'post' if len(stages) == 2 else 'before' if attempt is None else 'wait'
+        if phase == 'wait':
+            assert set(attempt) == {'pid', 'start', 'exit'}
+            assert all(type(v) is int and v > 0 for v in attempt.values()) and attempt['exit'] == code
+        elif phase == 'xml':
+            assert attempt == {k: stages[-1][k] for k in ('pid', 'start', 'exit')}
+        else:
+            assert attempt is None
+        assert encoded(failure) == encoded(failure_record(stages, code, phase, attempt))
     for i, stage in enumerate(stages):
         node = NODES[i]
-        assert set(stage) == set('node ordinal exit log_bytes log_sha256 xml_sha256 seconds python pid start'.split())
+        assert set(stage) == set('node ordinal exit log_bytes log_sha256 xml_sha256 xml_bytes error seconds python pid start'.split())
         assert stage['node'] == MODULE + '::' + node and stage['ordinal'] == i + 1
+        assert all(type(stage[key]) is int for key in ('ordinal', 'exit', 'xml_bytes', 'log_bytes'))
+        assert type(stage['error']) is bool and (not stage['error'] or stage['exit'])
+        assert 0 < stage['xml_bytes'] <= 1048576 and type(stage['seconds']) in (float, int)
         assert 0 < stage['seconds'] <= 780 and 0 < stage['log_bytes'] <= 1048576
         assert type(stage['pid']) is int and type(stage['start']) is int
         assert stage['pid'] > 0 and stage['start'] > 0
         if i:
             assert stage['start'] > stages[0]['start'] and stage['pid'] != stages[0]['pid']
         hashes(stage['log_sha256'], stage['xml_sha256'], stage['python'])
-        assert stage['exit'] == (code if i == len(stages) - 1 else 0)
+        assert stage['exit'] == (code if failed and i == len(stages) - 1 else 0)
         name = node + '.xml'
         expected.add(name)
         xml = files[name]
-        assert xml == junit(node, stage['exit'])
+        assert xml == junit(node, stage['exit'], stage['error'])
         if stage['exit']:
             continue
         expected.add(node + '.json')
         raw = files[node + '.json']
-        row = json.loads(raw)
-        assert encoded(row) == raw
+        row = receipt(raw)
         positive(row, i, sha)
         assert row['python'] == stage['python']
         if i:
@@ -446,12 +479,45 @@ def verify(files: dict[str, bytes], sha: str, code: int, tree: str) -> dict:
     return manifest
 
 
-def junit(node: str, code: int) -> bytes:
-    # Emit only a verified projection. The original may contain raw captured logs.
-    suite = ET.Element('testsuite', tests='1', skipped='0', errors='0', failures=str(int(bool(code))))
+def failure_record(stages: list, code: int, phase: str, attempt: dict | None) -> dict:
+    good = [row for row in stages if not row['exit']]
+    ordinal = len(good) + 1
+    missing = [node + ext for i, node in enumerate(NODES) for ext, count in
+               (('.xml', len(stages)), ('.json', len(good))) if i >= count]
+    return dict(phase=phase, ordinal=ordinal, exit=code, attempt=attempt, xml=phase == 'xml',
+                last_good=digest(encoded(good[-1])) if good else None, missing=missing,
+                unattempted=NODES[len(good) + int(attempt is not None):])
+
+
+def raw_case(raw: bytes, node: str, code: int) -> bool:
+    assert 0 < len(raw) <= 1048576
+    text = raw.decode('utf-8')
+    assert '<!' not in text and '\0' not in text
+    root = ET.fromstring(text)
+    if root.tag == 'testsuites':
+        suite, = root
+    else:
+        suite = root
+    assert suite.tag == 'testsuite'
+    case, = suite
+    assert case.tag == 'testcase' and case.get('classname') == CLASS and case.get('name') == node
+    outcomes = [c.tag for c in case]
+    assert outcomes in (['failure'], ['error']) if code else not outcomes
+    assert all(len(c) == 0 for c in case)
+    counts = dict(tests=1, skipped=0, failures=outcomes.count('failure'), errors=outcomes.count('error'))
+    for key, value in counts.items():
+        assert suite.get(key) == str(value)
+        if root is not suite and key in root.attrib:
+            assert root.get(key) == str(value)
+    return bool(counts['errors'])
+
+
+def junit(node: str, code: int, error: bool = False) -> bytes:
+    suite = ET.Element('testsuite', tests='1', skipped='0', errors=str(int(error)),
+                       failures=str(int(bool(code) and not error)))
     case = ET.SubElement(suite, 'testcase', classname=CLASS, name=node)
     if code:
-        ET.SubElement(case, 'failure', type='workload_failed')
+        ET.SubElement(case, 'error' if error else 'failure', type='workload_failed')
     return ET.tostring(suite)
 
 
@@ -482,54 +548,181 @@ def interpreter_digest(log: bytes, source: Path, sha: str) -> str:
     return checksum
 
 
-def run(sha: str) -> int:
+
+ROLES = ('before','absent','returned','edited','task','complete','cancelled','eligible','spent','order','web-v1','delivery')
+VECTORS = {
+    'qualification': (('S-produce-qualification', NODES[0]), ('S-boot', NODES[1])),
+    'feature': (('S-produce-transfer', NODES[0]), ('C', 'test_delivery_fresh'),
+                ('C', 'test_delivery_upgraded'), ('C', 'test_real_input'), ('S-diagnostic', NODES[1])),
+}
+
+
+def descriptor(authority: dict, ordinal: int, previous: str, seal: str | None) -> dict:
+    assert set(authority) == set('objective run job attempt source candidate source_tree candidate_tree admission tools'.split())
+    objective = authority['objective']
+    assert objective in VECTORS
+    for key in ('run','job','attempt'):
+        assert type(authority[key]) is int and authority[key] > 0
+    assert authority['attempt'] == 1
+    for key in ('source','candidate','source_tree','candidate_tree'):
+        assert re.fullmatch('[0-9a-f]{40}', authority[key])
+    for key in ('','_tree'):
+        assert (authority['source'+key] == authority['candidate'+key]) == (objective == 'qualification')
+    hashes(authority['admission'], authority['tools'], previous)
+    assert type(ordinal) is int and 1 <= ordinal <= len(VECTORS[objective])
+    if ordinal == 1:
+        assert previous == authority['admission'] and seal is None
+    else:
+        hashes(seal)
+    role, node = VECTORS[objective][ordinal-1]
+    return dict(authority, version=1, ordinal=ordinal, role=role, node=node, previous=previous,
+                root='candidate' if role == 'C' else 'source', handoff=seal, roles=ROLES)
+
+
+def resolve_stage(raw: bytes, authority: dict, ordinal: int, previous: str, seal: str | None) -> str:
+    expected = descriptor(authority, ordinal, previous, seal)
+    if raw != encoded(expected):
+        raise ValueError('stage binding')
+    return expected['role']
+
+
+def stage_dir(ordinal: int) -> Path:
+    return ROOT / 'stages' / f'{ordinal:02d}'
+
+
+def enter(node: str, sha: str) -> str:
+    authority = receipt(read(ROOT / 'authority.json', 65536))
+    assert authority['source'] == sha == git('rev-parse','HEAD')
+    assert authority['source_tree'] == git('rev-parse',sha+'^{tree}')
+    assert Path.cwd() == Path('/source')
+    vector = VECTORS[authority['objective']]
+    ordinal = 1 if node == NODES[0] else len(vector)
+    assert vector[ordinal-1][1] == node
+    previous, seal = authority['admission'], None
+    assert sorted(p.name for p in (ROOT/'stages').iterdir()) == [f'{i:02d}' for i in range(1,ordinal+1)]
+    for i in range(1,ordinal+1):
+        directory = stage_dir(i)
+        assert directory.resolve(strict=True) == directory
+        raw = read(directory/'descriptor.json',65536)
+        role = resolve_stage(raw,authority,i,previous,seal)
+        if i == ordinal:
+            (directory/'once').touch(exist_ok=False)
+            return role
+        completed = read(directory/'receipt.json',65536)
+        record = receipt(completed)
+        assert record['descriptor'] == digest(raw) and record['exit'] == 0
+        assert (directory/'once').is_file()
+        if i == 1:
+            seal = digest(read(ROOT/'handoff.json'))
+        assert record['handoff'] == seal
+        previous = digest(completed)
+    raise AssertionError('empty vector')
+
+
+def build_identity(directory: Path) -> str:
+    assert directory.resolve(strict=True) == directory.absolute()
+    paths = sorted(directory.rglob('*'))
+    assert paths and len(paths) <= 14000
+    values = []
+    for path in paths:
+        assert not path.is_symlink()
+        if not path.is_dir():
+            values.append([str(path.relative_to(directory)), digest(read(path))])
+    assert values
+    return digest(encoded(values))
+
+
+def run(sha: str, authority: dict) -> int:
     tree = clean(sha)
     assert os.environ['HAPPYRANCH_TEST_REAL_PLATFORM'] == '1'
     assert sys.version_info[:2] == (3, 14) and sys.prefix == '/source/.venv'
     assert os.getuid() == os.getgid() == 1000 and not peers()
     ROOT.mkdir(mode=0o700)
     (ROOT / 'admission').write_text(sha)
+    assert authority['objective'] == 'qualification' and authority['source'] == sha
+    assert authority['source_tree'] == tree
+    (ROOT/'authority.json').write_bytes(encoded(authority))
+    (ROOT/'stages').mkdir()
+    previous = authority['admission']
+    seal = None
+    build = build_identity(Path('/source/web/dist'))
     stages = []
     code = 0
-    for i, node in enumerate(NODES):
-        start = time.monotonic()
-        xml = ROOT / (node + '.xml')
-        nodeid = MODULE + '::' + node
-        args = ['uv', 'run', '--frozen', '--no-sync', 'python', 'tests/helpers/integration_parent.py',
-                '--', 'pytest', '-m', 'integration', nodeid, '-q', '--tb=no', '--show-capture=no',
-                '-o', 'tmp_path_retention_policy=all', '--basetemp=' + str(ROOT / node), '--junitxml=' + str(xml)]
-        with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as child:
-            stamp = int(Path(f'/proc/{child.pid}/stat').read_text().rsplit(')', 1)[1].split()[19])
-            log = child.stdout.read(1048577)
-            if len(log) > 1048576:
-                child.terminate()
-                raise RuntimeError('parent output cap')
-            code = child.wait()
-        try:
+    attempt = None
+    phase = 'before'
+    try:
+        for i, node in enumerate(NODES):
+            start = time.monotonic()
+            directory = stage_dir(i+1)
+            directory.mkdir(mode=0o700)
+            entry = encoded(descriptor(authority,i+1,previous,seal))
+            (directory/'descriptor.json').write_bytes(entry)
+            assert build_identity(Path('/source/web/dist')) == build
+            xml = ROOT / (node + '.xml')
+            nodeid = MODULE + '::' + node
+            args = ['uv', 'run', '--frozen', '--no-sync', 'python', 'tests/helpers/integration_parent.py',
+                    '--', 'pytest', '-m', 'integration', nodeid, '-q', '--tb=no', '--show-capture=no',
+                    '-o', 'tmp_path_retention_policy=all', '--basetemp=' + str(ROOT / node), '--junitxml=' + str(xml)]
+            assert not xml.exists() and not (ROOT / node).exists()
+            with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as child:
+                phase = 'started'
+                stamp = int(Path(f'/proc/{child.pid}/stat').read_text().rsplit(')', 1)[1].split()[19])
+                log = child.stdout.read(1048577)
+                if len(log) > 1048576:
+                    child.terminate()
+                    raise RuntimeError('parent output cap')
+                status = child.wait()
+            code = status if status >= 0 else 128 - status
+            attempt = dict(pid=child.pid, start=stamp, exit=code)
+            if not xml.exists() and code:
+                phase = 'wait'
+                break
+            raw = read(xml, 1048576)
+            checksum = digest(raw)
             assert not peers() and clean(sha) == tree
             python = interpreter_digest(log, Path('/source'), sha)
-            raw = read(xml)
-            case, = ET.fromstring(raw).iter('testcase')
-            assert case.get('classname') == CLASS and case.get('name') == node
-            assert case.find('skipped') is None and bool(code) == any(c.tag in ('failure', 'error') for c in case)
+            assert read(xml, 1048576) == raw
+            error = raw_case(raw, node, code)
             if not code:
-                row = json.loads(read(ROOT / (node.removeprefix('test_v1_') + '.json')))
+                assert build_identity(Path('/source/web/dist')) == build
+                assert read(directory/'descriptor.json') == entry and (directory/'once').is_file()
+                assert read(ROOT/'authority.json') == encoded(authority)
+                row = json.loads(read(ROOT / (node.removeprefix('test_v1_') + '.json')), object_pairs_hook=unique)
                 positive(row, i, sha)
+                seal = digest(read(ROOT/'handoff.json'))
+                assert row['handoff'] == seal
+                complete = encoded(dict(descriptor=digest(entry), handoff=seal, exit=code, xml=checksum,
+                                        outcome=digest(encoded(row)), build=build))
+                with (directory/'receipt.json').open('xb') as out:
+                    out.write(complete)
+                previous = digest(complete)
                 (OUT / (node + '.json')).write_bytes(encoded(row))
-            (OUT / xml.name).write_bytes(junit(node, code))
-            stages.append(dict(node=nodeid, ordinal=i+1, exit=code, pid=child.pid, start=stamp,
-                               log_bytes=len(log), log_sha256=digest(log), xml_sha256=digest(raw),
+            (OUT / xml.name).write_bytes(junit(node, code, error))
+            stages.append(dict(node=nodeid, ordinal=i+1, **attempt, error=error, xml_bytes=len(raw),
+                               log_bytes=len(log), log_sha256=digest(log), xml_sha256=checksum,
                                seconds=time.monotonic() - start, python=python))
-            result = dict(sha=sha, tree=tree, exit=code, stages=stages, closed=True, missing=NODES[i+1:])
-            (OUT / 'result.json').write_bytes(encoded(result))
-        except Exception:
-            return code or 125
-        if code:
+            if code:
+                phase = 'xml'
+                break
+            attempt = None
+            phase = 'post' if len(stages) == len(NODES) else 'before'
+        assert clean(sha) == tree
+    except Exception:
+        code = code or 125
+        if phase == 'started':
+            # An unverified wait or torn XML cannot authorize disposal.
             return code
+    result = dict(sha=sha, tree=tree, exit=code, stages=stages, closed=not peers(), missing=NODES[len(stages):])
+    if code:
+        (OUT / 'failure.json').write_bytes(encoded(failure_record(stages, code, phase, attempt)))
+    (OUT / 'result.json').write_bytes(encoded(result))
+    files = {p.name: read(p, 65536) for p in OUT.iterdir()}
+    verify(files, sha, code, tree)
+    (ROOT / 'manifest.json').write_bytes(encoded({k: [len(v), digest(v)] for k, v in files.items()}))
     return code
 
 
 if __name__ == '__main__':
     if not __debug__:
         raise SystemExit(125)
-    sys.exit(run(sys.argv[1]))
+    sys.exit(run(sys.argv[1], receipt(sys.argv[2].encode())))

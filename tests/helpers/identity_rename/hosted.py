@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import secrets
 import signal
 import resource
 import tempfile
@@ -16,15 +17,20 @@ import time
 from urllib.parse import quote
 from urllib.request import Request, urlopen
 
-from work import BASE, NODES, clean, digest, encoded, git, read, unique, verify
+from work import BASE, NODES, clean, digest, encoded, git, read, unique, verify, raw_case, receipt
 
 IMAGE = 'node@sha256:107ceb6ad85808049dccef12414bf17b08eceb299eaf755c0339dc5fc8958d6b'
+ENGINE = '28.0.4'
+DRIVER_URL = ('https://raw.githubusercontent.com/moby/moby/'
+              '6430e49a55babd9b8f4d08e70ecb2b68900770fe/volume/local/local.go')
+DRIVER_SIZE = 12079
+DRIVER_SHA256 = '593548632129d72b2fe94724355b5240ea071c040cce654e151455cd807f2bf8'
 WORKFLOW = '.github/workflows/attachment-focused-qa.yml'
 REPO = 't-benze/happyranch'
 JOB = 'Identity rename v1'
 MIB = 1024**2
 ENV = os.environ
-FILES = {'result.json', 'evidence-sentinel', *(n + ext for n in NODES for ext in ('.xml', '.json'))}
+FILES = {'failure.json', 'result.json', 'evidence-sentinel', *(n + ext for n in NODES for ext in ('.xml', '.json'))}
 
 
 def dispatch(env: dict, event: dict) -> str:
@@ -152,19 +158,42 @@ ulimit -f 8192
 export UV_NO_SYNC=1 UV_OFFLINE=1 UV_NO_CONFIG=1 UV_PYTHON_DOWNLOADS=never
 export UV_PROJECT_ENVIRONMENT=/source/.venv UV_PYTHON=/source/.venv/bin/python
 export HAPPYRANCH_TEST_REAL_PLATFORM=1
-exec /source/.venv/bin/python tests/helpers/identity_rename/work.py "$4"
+exec /source/.venv/bin/python tests/helpers/identity_rename/work.py "$4" "$7"
 """
 INVENTORY = """
 const f=require('fs'), crypto=require('crypto')
 if (f.readFileSync('/scratch/source-sentinel','ascii')!==process.argv[1]) process.exit(89)
 const items={}
+function checked(p,s) {
+ const fd=f.openSync(p,f.constants.O_NOFOLLOW|f.constants.O_RDONLY)
+ const raw=f.readFileSync(fd)
+ for (const t of [f.fstatSync(fd),f.lstatSync(p)]) {
+   for (const k of ['dev','ino','mode','uid','nlink','size','ctimeMs','mtimeMs']) if(s[k]!==t[k]) process.exit(92)
+ }
+ f.closeSync(fd)
+ if(raw.length!==s.size)process.exit(93)
+ return raw
+}
 for (const name of f.readdirSync('/evidence')) {
  if(!JSON.parse(process.argv[2]).includes(name)) process.exit(90)
  const p='/evidence/'+name, s=f.lstatSync(p)
  if(!s.isFile() || s.nlink!==1 || s.uid!==1000 || !s.size || s.size>65536) process.exit(91)
- items[name]=[s.size,crypto.createHash('sha256').update(f.readFileSync(p)).digest('hex')]
+ items[name]=[s.size,crypto.createHash('sha256').update(checked(p,s)).digest('hex')]
 }
 console.log(JSON.stringify(items))
+"""
+READ = """
+const f=require('fs'), p=process.argv[1], cap=Number(process.argv[2])
+const identity=s=>[s.dev,s.ino,s.mode,s.uid,s.nlink,s.size,s.ctimeNs,s.mtimeNs].join()
+const s=f.lstatSync(p,{bigint:true})
+if(!s.isFile()||s.uid!=1000||s.nlink!=1||s.size<1||s.size>cap)process.exit(91)
+const fd=f.openSync(p,f.constants.O_RDONLY|f.constants.O_NOFOLLOW)
+const buf=Buffer.alloc(cap+1)
+const n=f.readSync(fd,buf)
+if(n!=s.size||identity(s)!==identity(f.fstatSync(fd,{bigint:true}))||
+   identity(s)!==identity(f.lstatSync(p,{bigint:true})))process.exit(92)
+f.closeSync(fd)
+process.stdout.write(buf.subarray(0,n))
 """
 SPACE = """
 const fs=require('fs')
@@ -177,7 +206,8 @@ console.log(JSON.stringify(stats))
 
 
 def authenticate(files: dict[str, bytes], inventory: dict, sha: str, code: int, tree: str) -> None:
-    assert set(files) <= FILES and inventory == {k: [len(v), digest(v)] for k, v in files.items()}
+    assert set(files) <= FILES and all(0 < len(v) <= 65536 for v in files.values())
+    assert encoded(inventory) == encoded({k: [len(v), digest(v)] for k, v in files.items()})
     verify(files, sha, code, tree)
 
 
@@ -205,24 +235,57 @@ def command(args: list[str], seconds: float, data: bytes | None = None, cap: int
                 proc.wait()
 
 
+def check_driver(engine: str, raw: bytes, receipt: dict) -> None:
+    if engine != ENGINE:
+        raise ValueError('engine')
+    if len(raw) != DRIVER_SIZE:
+        raise ValueError('driver size')
+    if digest(raw) != DRIVER_SHA256:
+        raise ValueError('driver digest')
+    if (receipt['driver'] != DRIVER_SHA256 or type(receipt['driver_bytes']) is not int
+            or receipt['driver_bytes'] != DRIVER_SIZE):
+        raise ValueError('driver receipt')
+
+
 class Operation:
     def __init__(self, admission: dict) -> None:
+        self.admission = admission
         self.sha = admission['sha']
         self.tree = admission['tree']
         self.deadline = admission['deadline']
         self.limit = self.deadline - 120
         self.tag = f"rename-{admission['run']}-1"
+        self.owner = self.tag + '-' + secrets.token_hex(16)
         self.volumes = {k: self.tag + '-' + k for k in ('scratch', 'evidence')}
         self.ids = {}
         self.record = dict(image=IMAGE, sha=self.sha, deadline=self.deadline, volumes=self.volumes,
-                           containers=self.ids, stages={}, removed=[], errors=[], status=0)
+                           containers=self.ids, stages={}, removed=[], errors=[], status=0,
+                           owner=self.owner, storage={}, events=[], uncertain=[])
         self.phase = 'acquisition'
         self.persist()
 
     def persist(self) -> None:
         self.record['phase'] = self.phase
         self.record['observed'] = time.time()
-        (destination() / 'operation.json').write_bytes(encoded(self.record))
+        data = encoded(self.record)
+        assert len(data) <= 65536
+        out = destination() / 'operation.json'
+        with tempfile.NamedTemporaryFile(dir=out.parent.parent, delete=False) as stream:
+            stream.write(data)
+        os.replace(stream.name, out)
+
+    def event(self, action: str, key: str) -> None:
+        self.record['events'].append([time.monotonic_ns(), action, key])
+        self.persist()
+
+    def error(self, exc: Exception) -> None:
+        if isinstance(exc, subprocess.CalledProcessError):
+            raw = exc.returncode
+            self.fail(raw if raw > 0 else 128 - raw, 'command exit ' + str(raw))
+        elif isinstance(exc, (TimeoutError, subprocess.TimeoutExpired)):
+            self.fail(124, 'timeout')
+        else:
+            self.fail(125, type(exc).__name__)
 
     def fail(self, code: int, reason: str) -> None:
         self.record['status'] = self.record['status'] or code
@@ -232,25 +295,45 @@ class Operation:
         self.persist()
 
     def docker(self, *args: str, timeout: int = 5, data: bytes | None = None, cap: int = 65536) -> str:
-        return command(['docker', *args], min(timeout, self.limit-time.time()), data, cap).decode().strip()
+        result = command(['docker', *args], min(timeout, self.limit-time.time()), data, cap).decode()
+        return result.removesuffix('\n') if args[0] == 'version' else result.strip()
 
     def absent(self, kind: str, name: str) -> None:
         flags = ['-aq'] if kind == 'container' else ['-q']
         assert not self.docker(kind, 'ls', *flags, '--filter', f'name=^/?{name}$')
+        self.event('absent', name)
+
+    def volume(self, key: str) -> dict:
+        name = self.volumes[key]
+        volume, = json.loads(self.docker('volume', 'inspect', name), object_pairs_hook=unique)
+        limits = 'size=4g,nr_inodes=200000' if key == 'scratch' else 'size=192m,nr_inodes=10000'
+        options = dict(type='tmpfs', device='tmpfs', o=limits + ',mode=1777')
+        assert volume['Name'] == name and volume['Driver'] == 'local'
+        assert volume['Labels'] == {'owner': self.owner} and volume['Options'] == options
+        assert volume['CreatedAt'] and volume['Scope'] == 'local'
+        observed = dict(created=volume['CreatedAt'], options=options, name=name)
+        assert self.record['storage'].get(key, observed) == observed
+        return observed
 
     def acquire(self) -> None:
         assert clean(self.sha) == self.tree
         version = self.docker('version', '--format', '{{.Server.Version}}')
-        assert re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', version) and int(version.split('.')[0]) >= 26
+        self.record['engine'] = version if re.fullmatch('[ -~]{1,64}', version) else 'invalid'
+        self.persist()
+        if version != ENGINE:
+            raise ValueError('engine')
         info = json.loads(self.docker('info', '--format', '{{json .}}', cap=MIB))
         assert info['CgroupVersion'] == '2' and 'local' in info['Plugins']['Volume']
         assert info['MemoryLimit'] and info['PidsLimit'] and info['NCPU'] >= 2
         assert info['MemTotal'] >= 8192 * MIB and shutil.disk_usage('.').free >= 3 * 1024 * MIB
-        driver = command(['curl', '-fsS', '--max-time', '9',
-                          f'https://raw.githubusercontent.com/moby/moby/v{version}/volume/local/local.go'], 10)
-        assert b'package local' in driver
-        (destination() / 'local.go').write_bytes(driver)
-        self.record.update(engine=version, driver=digest(driver), ram=info['MemTotal'])
+        driver = command(['curl', '-q', '-fsS', '--proto', '=https', '--max-time', '9', DRIVER_URL], 10)
+        self.record.update(driver=digest(driver), driver_bytes=len(driver), ram=info['MemTotal'])
+        self.persist()
+        check_driver(version, driver, self.record)
+        path = destination() / 'local.go'
+        with path.open('xb') as stream:
+            stream.write(driver)
+        check_driver(version, read(path), self.record)
         self.docker('pull', IMAGE, timeout=120, cap=8*MIB)
         image, = json.loads(self.docker('image', 'inspect', IMAGE))
         assert image['Architecture'] == 'amd64' and image['Os'] == 'linux' and image['Size'] <= 2048*MIB
@@ -260,18 +343,22 @@ class Operation:
             self.absent('volume', name)
             limits = 'size=4g,nr_inodes=200000' if key == 'scratch' else 'size=192m,nr_inodes=10000'
             options = limits + ',mode=1777'
-            assert self.docker('volume', 'create', '--driver', 'local', '--label', 'owner=' + self.tag,
+            self.record['uncertain'].append(name)
+            self.event('volume-create', name)
+            assert self.docker('volume', 'create', '--driver', 'local', '--label', 'owner=' + self.owner,
                                '--opt', 'type=tmpfs', '--opt', 'device=tmpfs', '--opt', 'o=' + options, name) == name
-            volume, = json.loads(self.docker('volume', 'inspect', name))
-            assert volume['Driver'] == 'local' and volume['Labels']['owner'] == self.tag
-            assert volume['Options'] == dict(type='tmpfs', device='tmpfs', o=options)
-            self.persist()
+            self.record['storage'][key] = self.volume(key)
+            self.record['uncertain'].remove(name)
+            self.event('volume-owned', name)
 
     def inspect(self, key: str) -> dict:
         cid = self.ids[key]
         item, = json.loads(self.docker('inspect', cid, cap=MIB))
         assert item['Id'] == cid and item['Name'] == '/' + self.tag + '-' + key
         assert item['Image'] == self.record['image_id'] and item['Config']['User'] == '1000:1000'
+        stage = self.record['stages'][key]
+        assert item['Config']['Labels']['owner'] == self.owner
+        assert digest(encoded(item['Config']['Cmd'])) == stage['command']
         mounts = item['Mounts']
         assert all(m['Type'] == 'volume' and m['RW'] for m in mounts)
         expected = {'/scratch': self.volumes['scratch'], '/evidence': self.volumes['evidence']}
@@ -279,6 +366,13 @@ class Operation:
             expected.update({'/source': self.volumes['scratch'], '/tmp': self.volumes['scratch']})
         assert len(mounts) == len(expected) and {m['Destination']:m['Name'] for m in mounts} == expected
         host = item['HostConfig']
+        assert host['Init'] is True and len(host['Mounts']) == len(expected)
+        for mount in host['Mounts']:
+            target = mount['Target']
+            assert mount['Source'] == expected[target] and mount['Type'] == 'volume'
+            opts = mount['VolumeOptions']
+            assert opts['NoCopy'] and opts.get('Subpath', '') == (target[1:] if target in ('/source', '/tmp') else '')
+        assert stage.get('config', digest(encoded(host))) == digest(encoded(host))
         assert not host['Privileged'] and host['ReadonlyRootfs'] and not host['CapAdd']
         assert host['CapDrop'] == ['ALL'] and 'no-new-privileges' in host['SecurityOpt']
         assert host['NetworkMode'] == ('bridge' if key == 'prepare' else 'none')
@@ -299,7 +393,7 @@ class Operation:
         self.absent('container', name)
         holder = key == 'holder'
         mem, cpu, pids = (64, 5000, 16) if holder else (3840, 195000, 496)
-        args = ['create', '--init', '--name', name, '--user=1000:1000', '--read-only', '--cap-drop=ALL',
+        args = ['create', '--init', '--label', 'owner=' + self.owner, '--name', name, '--user=1000:1000', '--read-only', '--cap-drop=ALL',
                 '--security-opt=no-new-privileges', '--network=' + ('bridge' if key == 'prepare' else 'none'),
                 '--cpus=' + str(cpu/100000), f'--memory={mem}m', f'--memory-swap={mem}m',
                 f'--pids-limit={pids}', '--shm-size=256m', '--log-driver=local', '--log-opt=max-file=1',
@@ -313,15 +407,39 @@ class Operation:
                 args.extend(['--mount', f'type=volume,src={self.volumes["scratch"]},dst=/{path},volume-subpath={path},volume-nocopy'])
         args += [IMAGE, 'bash', '-c', BOUNDARY + script, key, str(mem*MIB), str(pids), str(cpu),
                  self.sha, self.record.get('uv', ''), str(self.deadline)]
-        self.record['stages'][key] = stage = dict(name=name, started=time.time(), script=digest(encoded(args)))
-        self.persist()
-        cid = self.docker(*args)
-        assert re.fullmatch('[a-f0-9]{64}', cid)
+        if key == 'work':
+            a = self.admission
+            authority = dict(objective='qualification', run=a['run'], job=a['job'], attempt=a['attempt'],
+                             source=self.sha,candidate=self.sha,source_tree=self.tree,candidate_tree=self.tree,
+                             admission=digest(encoded(a)),tools=digest(encoded(self.record['stages']['prepare']['tools'])))
+            args.append(encoded(authority).decode())
+        self.record['stages'][key] = stage = dict(name=name, started=time.time(), script=digest(encoded(args)),
+                                                  command=digest(encoded(args[args.index(IMAGE)+1:])))
+        self.record['uncertain'].append(name)
+        self.event('create', key)
+        try:
+            cid = self.docker(*args)
+            assert re.fullmatch('[a-f0-9]{64}', cid)
+        except Exception as exc:
+            self.error(exc)
+            cid = self.docker('container', 'ls', '-aq', '--no-trunc', '--filter', f'name=^/{name}$',
+                              '--filter', 'label=owner=' + self.owner)
+            assert re.fullmatch('[a-f0-9]{64}', cid)
         self.ids[key] = cid
         self.persist()
+        state = self.inspect(key)
+        assert state['Status'] == 'created' and not state['Running'] and state['Pid'] == 0
+        self.record['uncertain'].remove(name)
+        self.event('owned', key)
+        if self.record['status']:
+            raise RuntimeError('creation receipt lost')
+        self.event('start', key)
         if holder:
             self.docker('start', cid)
-            assert self.inspect(key)['Running']
+            live = self.inspect(key)
+            assert live['Running'] and live['Pid'] > 0
+            stage['live'] = [live['Pid'], live['StartedAt']]
+            self.event('mounted', key)
             self.limit = stage_limit
             return 0
         output = ''
@@ -329,7 +447,7 @@ class Operation:
             output = self.docker('start', '-ai' if data else '-a', cid, timeout=seconds, data=data, cap=8*MIB)
             stage['output'] = digest(output.encode())
         except subprocess.CalledProcessError as error:
-            self.fail(error.returncode, 'start or workload')
+            self.error(error)
         self.limit = stage_limit
         state = self.stopped(key)
         if key == 'prepare' and state['ExitCode'] == 0:
@@ -351,6 +469,8 @@ class Operation:
         state = self.inspect(key)
         assert state['Status'] == 'exited' and not state['Running'] and state['Pid'] == 0
         assert not state['OOMKilled'] and not state['Error']
+        if 'code' in self.record['stages'][key]:
+            assert self.record['stages'][key]['code'] == state['ExitCode']
         self.record['stages'][key]['closed'] = dict(pid=state['Pid'], running=state['Running'],
                                                    exit=state['ExitCode'], oom=state['OOMKilled'])
         return state
@@ -374,6 +494,7 @@ class Operation:
         # working-tree state, host configuration or persisted checkout credentials.
         assert git('rev-list', '--count', 'HEAD') == '1'
         pack = command(['git', 'pack-objects', '--stdout', '--revs'], 30, (self.sha+'\n').encode(), 512*MIB)
+        self.record['pack'] = [len(pack), digest(pack)]
         assert not self.launch('init', INIT, 60, pack) and not self.record['status']
         self.space('initialized')
         uv = Path(shutil.which('uv')).read_bytes()
@@ -383,54 +504,124 @@ class Operation:
         self.record['prework_seconds'] = self.limit-time.time()
         self.persist()
         assert self.record['prework_seconds'] >= 780
-        code = self.launch('work', COMMON + WORK, 780)
-        self.finish(code)
+        self.launch('work', COMMON + WORK, 780)
+
+    def holder(self) -> None:
+        state = self.inspect('holder')
+        assert state['Running'] and [state['Pid'], state['StartedAt']] == self.record['stages']['holder']['live']
+        for key in self.volumes:
+            assert self.volume(key) == self.record['storage'][key]
+
+    def close_payloads(self) -> bool:
+        certain = not self.record['uncertain']
+        for key in ('init', 'prepare', 'work'):
+            if key not in self.ids:
+                continue
+            try:
+                state = self.inspect(key)
+                stage = self.record['stages'][key]
+                if state['Running']:
+                    self.event('stop', key)
+                    assert self.docker('stop', '--time=10', self.ids[key], timeout=15) == self.ids[key]
+                if state['Status'] == 'created':
+                    assert not state['Running'] and state['Pid'] == 0
+                    stage['unstarted'] = True
+                else:
+                    stopped = self.stopped(key)
+                    assert stage['code'] == stopped['ExitCode']
+                self.event('closed', key)
+            except Exception as exc:
+                self.error(exc)
+                certain = False
+        return certain
 
     def finish(self, code: int) -> None:
         self.phase = 'closure'
         self.limit = self.deadline
-        for key in ('init', 'prepare', 'work'):
-            assert self.stopped(key)['ExitCode'] == self.record['stages'][key]['code']
+        if not self.close_payloads():
+            return
+        assert not self.record['uncertain']
+        if not self.ids and not self.record['storage']:
+            assert self.record['status']
+            return
+        self.holder()
+        assert clean(self.sha) == self.tree
         self.phase = 'export'
         self.space('after')
         self.export(code)
         self.dispose()
 
-    def export(self, code: int) -> None:
-        assert self.inspect('holder')['Running']
+    def binary(self, path: str, cap: int) -> bytes:
+        return command(['docker', 'exec', self.ids['holder'], 'node', '-e', READ, path, str(cap)],
+                       min(10, self.limit-time.time()), cap=cap)
 
+    def export(self, code: int) -> None:
         def inventory() -> dict:
             return json.loads(self.docker('exec', self.ids['holder'], 'node', '-e', INVENTORY,
-                                          self.sha, json.dumps(sorted(FILES)), timeout=10))
+                                          self.sha, json.dumps(sorted(FILES)), timeout=10), object_pairs_hook=unique)
         items = inventory()
         assert set(items) <= FILES
-        files = {name: self.docker('exec', self.ids['holder'], 'cat', '/evidence/' + name).encode() for name in items}
+        files = {name: self.binary('/evidence/' + name, 65536) for name in items}
+        if 'work' not in self.ids:
+            assert self.record['status'] and files == {'evidence-sentinel': self.sha.encode()}
+            assert items == {'evidence-sentinel': [40, digest(self.sha.encode())]}
+            assert inventory() == items
+            self.record['inventory'] = items
+            self.holder()
+            self.persist()
+            return
+        source = receipt(self.binary('/scratch/naming-tests/manifest.json', 65536))
+        assert encoded(source) == encoded(items)
         authenticate(files, items, self.sha, code, self.tree)
-        if not code:
-            assert json.loads(files['result.json'])['stages'][0]['python'] == self.record['stages']['prepare']['tools']['.venv/bin/python']
+        stages = receipt(files['result.json'])['stages']
+        for node, stage in zip(NODES, stages):
+            raw = self.binary('/scratch/naming-tests/' + node + '.xml', MIB)
+            assert [len(raw), digest(raw)] == [stage['xml_bytes'], stage['xml_sha256']]
+            assert raw_case(raw, node, stage['exit']) == stage['error']
+            assert stage['python'] == self.record['stages']['prepare']['tools']['.venv/bin/python']
         assert inventory() == items
+        self.holder()
         out = destination() / 'verified'
-        out.mkdir()
-        for name, raw in files.items():
-            (out / name).write_bytes(raw)
-        authenticate({p.name:read(p) for p in out.iterdir()}, items, self.sha, code, self.tree)
+        with tempfile.TemporaryDirectory(dir=out.parent.parent) as staging:
+            candidate = Path(staging) / 'verified'
+            candidate.mkdir(mode=0o700)
+            for name, raw in files.items():
+                with (candidate / name).open('xb') as stream:
+                    stream.write(raw)
+            copied = {p.name:read(p, 65536) for p in candidate.iterdir()}
+            authenticate(copied, items, self.sha, code, self.tree)
+            assert copied == files and inventory() == items
+            assert not out.exists() and not out.is_symlink()
+            candidate.rename(out)
         self.record['inventory'] = items
-        self.persist()
+        self.record['raw'] = [[s['xml_bytes'], s['xml_sha256']] for s in stages]
+        self.event('exported', 'work')
 
     def dispose(self) -> None:
+        self.holder()
+        assert clean(self.sha) == self.tree
         self.phase = 'dispose'
         for key in ('init', 'prepare', 'work', 'holder'):
+            if key not in self.ids:
+                continue
             cid = self.ids[key]
+            self.event('remove', key)
             if key == 'holder':
                 assert self.docker('stop', '--time=2', cid) == cid
-            self.stopped(key)
+            if self.record['stages'][key].get('unstarted'):
+                assert self.inspect(key)['Status'] == 'created'
+            else:
+                state = self.stopped(key)
+                if key == 'holder':
+                    assert state['ExitCode'] in (0, 143)
             assert self.docker('rm', cid) == cid
+            assert not self.docker('container', 'ls', '-aq', '--no-trunc', '--filter', 'id=' + cid)
             self.absent('container', self.tag + '-' + key)
             self.record['removed'].append(cid)
             self.persist()
-        for name in self.volumes.values():
-            volume, = json.loads(self.docker('volume', 'inspect', name))
-            assert volume['Labels']['owner'] == self.tag
+        for key, name in self.volumes.items():
+            assert self.volume(key) == self.record['storage'][key]
+            self.event('remove', key)
             assert self.docker('volume', 'rm', name) == name
             self.absent('volume', name)
             self.record['removed'].append(name)
@@ -441,44 +632,133 @@ class Operation:
         self.persist()
 
 
-def downloaded(out: Path, sha: str, run: int) -> None:
+def downloaded(out: Path, sha: str, run: int) -> int:
     tree = clean(sha)
     assert out.resolve(strict=True) == out and re.fullmatch('[0-9a-f]{40}', sha)
-    assert {p.name for p in out.iterdir()} == {'verified', 'admission.json', 'operation.json', 'local.go'}
-    assert not (out / 'verified').is_symlink()
-    admission = json.loads(read(out / 'admission.json'))
-    result = json.loads(read(out / 'operation.json'))
+    assert out.is_dir() and out.stat().st_uid == os.getuid()
+    names = {p.name for p in out.iterdir()}
+    assert names <= {'verified', 'admission.json', 'operation.json', 'local.go'}
+    admission = receipt(read(out / 'admission.json', 65536))
+    result = receipt(read(out / 'operation.json', 65536))
+    assert set(admission) == set('run job runner group labels attempt started deadline sha tree branch workflow workflow_id workflow_digest selection'.split())
+    assert all(type(admission[k]) is int and admission[k] > 0
+               for k in ('run', 'job', 'runner', 'attempt', 'workflow_id', 'started', 'deadline'))
     assert admission['sha'] == result['sha'] == sha and admission['tree'] == tree
+    assert admission['workflow'] == WORKFLOW and admission['branch']
+    assert admission['group'] == 'GitHub Actions' and admission['labels'] == ['ubuntu-24.04']
     assert admission['workflow_digest'] == digest(Path(WORKFLOW).read_bytes())
     assert admission['run'] == run and admission['attempt'] == 1 and admission['selection'] == 'identity-rename'
     assert admission['started'] + 1620 == admission['deadline'] == result['deadline'] >= result['observed']
-    assert result['phase'] == 'disposed' and result['status'] == 0 and not result['errors']
-    assert result['image'] == IMAGE and result['driver'] == digest(read(out / 'local.go'))
-    assert result['prework_seconds'] >= 780 and not result['unverified_absence']
-    assert set(result['containers']) == set(result['stages']) == {'holder', 'init', 'prepare', 'work'}
-    assert set(result['volumes']) == {'scratch', 'evidence'}
-    removed = [*result['containers'].values(), *result['volumes'].values()]
-    assert len(set(removed)) == len(result['removed']) == 6 and sorted(removed) == sorted(result['removed'])
+    assert result['image'] == IMAGE
+    status = result['status']
+    assert type(status) is int and 0 <= status <= 255
+    assert all(type(e) is list and len(e) == 3 and type(e[1]) is int and 0 < e[1] <= 255
+               for e in result['errors'])
+    assert (result['errors'][0][1] if result['errors'] else 0) == status
+    events = result['events']
+    ticks = [t for t, action, subject in events]
+    assert all(type(t) is int and t > 0 for t in ticks) and ticks == sorted(set(ticks))
+    if 'local.go' not in names:
+        assert status and not result['stages'] and not result['storage'] and 'verified' not in names
+        return status
+    check_driver(result['engine'], read(out / 'local.go', 65536), result)
+    tag = f'rename-{run}-1'
+    assert re.fullmatch(tag + '-[0-9a-f]{32}', result['owner'])
+    assert result['volumes'] == {k: tag+'-'+k for k in ('scratch','evidence')}
+    containers = result['containers']
+    assert all(re.fullmatch('[a-f0-9]{64}', v) for v in containers.values())
+    if 'verified' in names:
+        directory = out / 'verified'
+        assert directory.resolve(strict=True) == directory and directory.stat().st_uid == os.getuid()
+        assert {p.name for p in directory.iterdir()} <= FILES
+        files = {p.name: read(p, 65536) for p in directory.iterdir()}
+        code = result['stages']['work']['code']
+        authenticate(files, result['inventory'], sha, code, tree)
+        stages = receipt(files['result.json'])['stages']
+        assert result['raw'] == [[s['xml_bytes'], s['xml_sha256']] for s in stages]
+        assert all(s['python'] == result['stages']['prepare']['tools']['.venv/bin/python'] for s in stages)
+        assert not code or code == status
+    if result['phase'] != 'disposed':
+        assert status
+        return status
+    assert 'verified' in names or (status and 'work' not in containers)
+    assert not result['uncertain'] and not result['unverified_absence']
+    assert set(containers) == set(result['stages']) <= {'holder', 'init', 'prepare', 'work'}
+    if not status or 'work' in containers:
+        assert result['prework_seconds'] >= 780 and len(containers) == 4
+    expected = [containers[key] for key in ('init','prepare','work','holder') if key in containers]
+    expected.extend(result['volumes'][key] for key in ('scratch','evidence'))
+    assert len(set(expected)) == len(expected) and expected == result['removed']
+    absent = [name for _, action, name in events if action == 'absent']
+    assert absent[-len(expected):] == [tag+'-'+k for k in
+        ('init','prepare','work','holder','scratch','evidence') if k in containers or k in result['volumes']]
     for key, seconds in [('init', 60), ('prepare', 600), ('work', 780)]:
+        if key not in containers:
+            continue
         stage = result['stages'][key]
-        assert stage['closed'] == dict(pid=0, running=False, exit=0, oom=False)
+        if stage.get('unstarted'):
+            assert status
+            continue
+        assert stage['code'] in (0, status)
+        assert encoded(stage['closed']) == encoded(dict(pid=0, running=False, exit=stage['code'], oom=False))
         assert 0 < stage['finished'] - stage['started'] <= seconds
-    files = {p.name:read(p) for p in (out / 'verified').iterdir()}
-    authenticate(files, result['inventory'], sha, 0, tree)
+    return status
+
+
+
+def archive(path: Path, metadata: dict, sha: str, run: int) -> int:
+    """Caller independently supplies the Actions metadata for the original run."""
+    import io
+    import stat
+    import zipfile
+    assert metadata['name'] == f'identity-rename-{run}-1' and metadata['expired'] is False
+    assert type(metadata['id']) is int and metadata['id'] > 0
+    assert metadata['workflow_run']['id'] == run and metadata['workflow_run']['head_sha'] == sha
+    assert path.resolve(strict=True) == path
+    data = read(path, 256*MIB)
+    assert metadata['size_in_bytes'] == len(data) and metadata['digest'] == 'sha256:' + digest(data)
+    permitted = {'admission.json', 'operation.json', 'local.go', *('verified/'+key for key in FILES)}
+    with tempfile.TemporaryDirectory() as folder, zipfile.ZipFile(io.BytesIO(data)) as bundle:
+        root = Path(folder).resolve()
+        entries = bundle.infolist()
+        assert 0 < len(entries) <= len(permitted)+1
+        assert len({p.filename for p in entries}) == len(entries)
+        for item in entries:
+            name = item.filename
+            assert name == item.orig_filename and not item.flag_bits & 1
+            mode = stat.S_IFMT(item.external_attr >> 16)
+            if name == 'verified/':
+                assert item.file_size == 0 and mode in (0,stat.S_IFDIR)
+                continue
+            assert name in permitted and mode in (0,stat.S_IFREG)
+            assert 0 < item.file_size <= 65536 and item.compress_type in (zipfile.ZIP_STORED,zipfile.ZIP_DEFLATED)
+            with bundle.open(item) as stream:
+                raw = stream.read(65537)
+            assert len(raw) == item.file_size
+            target = root / name
+            target.parent.mkdir(exist_ok=True)
+            with target.open('xb') as out:
+                out.write(raw)
+        return downloaded(root,sha,run)
 
 
 def main() -> int:
     assert 'GH_TOKEN' not in ENV
     out = destination()
-    op = Operation(json.loads(read(out / 'admission.json')))
+    op = Operation(receipt(read(out / 'admission.json', 65536)))
     def interrupt(signum: int, frame: object) -> None:
+        op.fail(128 + signum, 'signal')
         raise InterruptedError
     signal.signal(signal.SIGTERM, interrupt)
     signal.signal(signal.SIGINT, interrupt)
     try:
         op.execute()
     except Exception as error:
-        op.fail(125, type(error).__name__)
+        op.error(error)
+    try:
+        op.finish(op.record['stages'].get('work', {}).get('code', op.record['status']))
+    except Exception as error:
+        op.error(error)
     files = list(out.rglob('*'))
     assert len(files) <= 14000 and sum(len(read(p)) for p in files if p.is_file()) <= 256*MIB
     if time.time() > op.deadline:
@@ -491,9 +771,12 @@ if __name__ == '__main__':
         raise SystemExit(125)
     if sys.argv[1:] == ['admit']:
         admission()
+    elif sys.argv[1:2] == ['archive']:
+        path, meta, commit, number = sys.argv[2:]
+        sys.exit(archive(Path(path), json.loads(read(Path(meta),65536), object_pairs_hook=unique), commit, int(number)))
     elif sys.argv[1:2] == ['verify']:
         folder, commit, number = sys.argv[2:]
-        downloaded(Path(folder), commit, int(number))
+        sys.exit(downloaded(Path(folder), commit, int(number)))
     elif not sys.argv[1:]:
         sys.exit(main())
     else:

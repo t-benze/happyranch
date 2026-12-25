@@ -11,6 +11,7 @@ import re
 import secrets
 import selectors
 import shutil
+import sqlite3
 import socket
 import subprocess
 import sys
@@ -52,24 +53,29 @@ ROSTER = ('manager', A, 'b', 'c')
 BASE = '/api/v1/orgs/alpha'
 
 
-def provision() -> None:
-    runtime = RuntimeDir.init(RUNTIME)
+def provision(base: Path = LIVE, slugs: tuple = ORGS, *, web: bool = False) -> None:
+    from tests.integration.conftest import seed_agent_definition
+    roster = (*ROSTER, 'zo','wellness','x','k') if web else ROSTER
+    runtime = RuntimeDir.init(base / 'runtime')
     settings = Settings(project_root=SOURCE)
-    for slug in ORGS:
+    for slug in slugs:
         org = runtime.orgs_dir / slug
         (org / 'org/agents').mkdir(parents=True)
         teams = TeamsRegistry({}, root=org)
         teams.add_team('engineering', 'manager')
-        for worker in ROSTER[1:]:
+        for worker in roster[1:]:
             teams.add_worker('engineering', worker)
-        for agent in ROSTER:
+        if web:
+            teams.add_worker('engineering', 'waiting')
+            seed_agent_definition(org,'waiting',pending=True)
+        for agent in roster:
             ws = seed_workspace(org, agent)
             specs = materialize_workspace_skills(
                 ws, settings, slug=slug, context='bootstrap', provider='claude', agent_name=agent,
                 team='engineering', skills_root=SOURCE / 'runtime/skills', org_root=org)
             assert specs
             validate_workspace_skills_integrity(ws, specs, settings=settings, agent_name=agent)
-        with closing(initialize_fresh_org_database(database(slug), expected_org_slug=slug)) as db:
+        with closing(initialize_fresh_org_database(OrgPaths(org).db_path, expected_org_slug=slug)) as db:
             install_pause_schema(db, org_slug=slug)
             initialize_fresh_reviewer_agents(OrgPaths(org), db)
 
@@ -87,6 +93,7 @@ def links() -> str:
                     assert target.is_relative_to(STORE) and (target / 'SKILL.md').is_file()
                     found[path.name] = str(target.relative_to(STORE))
                 return found
+            check_packages(ws, STORE)
             roots = targets(ws / '.agents/skills')
             assert roots and roots == targets(ws / '.claude/skills')
             rows[slug + '/' + agent] = roots
@@ -154,6 +161,88 @@ def isolated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict:
 
 def witness_file() -> Path:
     return Path(os.environ['HAPPYRANCH_TEST_WITNESS_DIR']) / 'identities.jsonl'
+
+
+
+def private_denials(tmp_path: Path) -> bytes:
+    from tests.helpers.integration_parent import build_environment
+    from tests.helpers.identity_rename.delivery import PROBE
+    original = guard.manifest()
+    registry = load_registry()
+    for cut in ('stale', 'missing', 'registry', 'path', 'bytes', 'callback-path', 'callback-bytes',
+                'changed-pair', 'no-plan', 'sidecar', 'changed', 'clean'):
+        root = tmp_path / cut
+        root.mkdir(mode=0o700)
+        env = build_environment(root, SOURCE, Path(sys.executable), Path(shutil.which('uv')).resolve(),
+                                original['revision'], real_platform=True)
+        env['HAPPYRANCH_TEST_WITNESS_DIR'] = str(witness_file().parent)
+        bound = json.loads((root / 'manifest.json').read_bytes())
+        registry_file = root / 'daemon/executors.json'
+        entries = json.loads(registry_file.read_bytes())
+        guard.validate_registry(entries, bound)
+        assert bound['source'] == str(SOURCE) and bound['python'] == sys.executable
+        assert bound['root'] == str(root) != original['root']
+        assert all(item['sha256'] == original['stubs'][k]['sha256'] for k, item in bound['stubs'].items())
+        stub = Path(entries['claude'])
+        plan = DeterministicPlan(root / 'inert')
+        env['FAKE_CLAUDE_THREAD_PLAN'] = str(plan)
+        if cut != 'no-plan':
+            plan.write_text(PROBE)
+        if cut == 'stale':
+            stub.unlink()
+        elif cut in ('missing', 'registry', 'path'):
+            if cut == 'path':
+                entries['claude'] = str(shutil.copy2(stub, root / 'other'))
+            else:
+                del entries['codex' if cut == 'registry' else 'claude']
+            registry_file.write_text(json.dumps(entries))
+        elif cut in ('bytes', 'callback-bytes'):
+            file = stub if cut == 'bytes' else Path(bound['callback'])
+            file.write_bytes(file.read_bytes()[:-1] + b' ')
+        elif cut == 'callback-path':
+            (root / 'shadow').mkdir()
+            shadow = root / 'shadow/happyranch'
+            shadow.write_text('#!/bin/sh\nexit 86\n')
+            shadow.chmod(0o700)
+        elif cut == 'sidecar':
+            Path(str(plan)+'.sha256').unlink()
+        elif cut == 'changed':
+            Path(plan).write_text(PROBE + '# changed\n')
+        elif cut == 'changed-pair':
+            plan.write_text(PROBE + '# changed\n')
+        cwd = root / 'alpha/workspaces' / A
+        cwd.mkdir(parents=True)
+        before = inventory(root / 'daemon')
+        if cut != 'no-plan':
+            result = subprocess.run([sys.executable, str(SOURCE / 'tests/helpers/identity_rename/delivery.py'),
+                                     'private', cut], cwd=cwd, env=env, timeout=10, capture_output=True)
+            assert result.returncode == 0 and not result.stdout and not witness_file().exists(), cut
+        if cut in ('no-plan', 'sidecar', 'changed', 'clean'):
+            prompt = (b'You are participating in thread THR-001: probe\n'
+                      b'Your invocation_token for this turn is: inert\n  Message 1 addressed you\n')
+            with subprocess.Popen([str(stub), '-p'], cwd=cwd, env=env, stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE) as shell:
+                identity = process(shell.pid)
+                stdout, stderr = shell.communicate(prompt, timeout=10)
+                assert not Path(f'/proc/{identity[0]}').exists() and not stdout
+                if cut == 'no-plan':
+                    assert shell.returncode == 86 and stderr == b'deterministic stub plan missing or unavailable\n'
+                elif cut != 'clean':
+                    assert shell.returncode == 1 and stderr == b'deterministic stub setup refused\n'
+                else:
+                    assert shell.returncode == 0 and not stderr
+        assert before == inventory(root / 'daemon') and not list(cwd.iterdir())
+        assert witness_file().exists() == (cut == 'clean')
+        assert guard.manifest() == original and load_registry() == registry
+        guard.validate_registry(registry)
+        guard.validate_callback()
+    raw = witness_file().read_bytes()
+    stub_row, probe = map(json.loads, raw.splitlines())
+    assert len(raw) <= 324 and probe == {'kind':'probe','code':0}
+    assert stub_row == dict(kind='stub', provider='claude', source_sha=original['revision'],
+                            stub_sha256=original['stubs']['claude']['sha256'], plan_sha256=digest(PROBE.encode()),
+                            flags=['-p'], argc=1, format_json=False)
+    return raw
 
 
 def register() -> None:
@@ -251,8 +340,8 @@ def idle(api: httpx.Client, count: int) -> None:
         assert admissions['admitted_total'] <= count and not receipts['with_residue_count']
         if (admissions['admitted_total'] == admissions['released_total'] == receipts['published_total'] == count
                 and not admissions['active'] and not admissions['queue_depth']):
-            assert receipts['by_invocation_kind'] == ({'thread': 1} if count else {})
-            assert receipts['by_terminal_reason'] == ({'success': 1} if count else {})
+            assert receipts['by_invocation_kind'] == ({'thread': count} if count else {})
+            assert receipts['by_terminal_reason'] == ({'success': count} if count else {})
             assert receipts['quiescent_count'] == count and not health['residue']['admission_blocked']
             consecutive += 1
             if consecutive == 6:
@@ -263,15 +352,19 @@ def idle(api: httpx.Client, count: int) -> None:
     pytest.fail('supervisor did not drain')
 
 
-def witness(record: dict, expected: dict) -> None:
+def witness(record: dict, expected: dict, *, prefix: bytes = b'', binding: dict | None = None) -> bytes:
+    bound = record if binding is None else binding
     raw = witness_file().read_bytes()
     assert len(raw) <= 65536 and all(len(line) < 1024 for line in raw.splitlines())
-    stub, callback, delivery = map(json.loads, raw.splitlines())
+    assert raw.startswith(prefix) and raw.endswith(b'\n') and len(raw) - len(prefix) <= 1436
+    stub, callback, delivery = map(json.loads, raw[len(prefix):].splitlines())
+    assert 0 < stub['argc'] <= 32 and '-p' in stub['flags'] and '--output-format' in stub['flags']
+    assert '--resume' not in stub['flags'] and not stub['format_json']
     assert stub['kind'] == 'stub' and stub['provider'] == 'claude'
-    assert stub['source_sha'] == callback['source_sha'] == record['sha']
-    assert stub['stub_sha256'] == record['stubs']['claude']
+    assert stub['source_sha'] == callback['source_sha'] == bound['sha']
+    assert stub['stub_sha256'] == bound['stubs']['claude']
     assert stub['plan_sha256'] == digest(Path(os.environ['FAKE_CLAUDE_THREAD_PLAN']).read_bytes())
-    assert callback['kind'] == 'callback' and callback['cli_sha256'] == record['cli']
+    assert callback['kind'] == 'callback' and callback['cli_sha256'] == bound['cli']
     assert delivery['kind'] == 'delivery' and delivery['exit'] == 0
     assert delivery['ack'] == expected['start'] - 1
     assert delivery['agent'] == A and delivery['org'] == 'alpha'
@@ -287,6 +380,7 @@ def witness(record: dict, expected: dict) -> None:
     assert len({shell, child[0], stub_pid, delivery['callback'][0]}) == 4
     assert not Path(f'/proc/{child[0]}').exists()
     record.update(delivery=delivery, plan=stub['plan_sha256'], witness=digest(raw))
+    return raw
 
 
 async def enqueue(thread: str, body: str) -> str:
@@ -311,7 +405,866 @@ def publish(role: str, record: dict) -> None:
         stream.write(raw)
 
 
+
+def wait_file(path: Path, seconds: int, child: subprocess.Popen) -> None:
+    deadline = time.monotonic() + seconds
+    while not path.exists():
+        assert child.poll() is None and time.monotonic() < deadline
+        time.sleep(.04)
+
+
+def held_delivery(record: dict, prefix: bytes, monkeypatch: pytest.MonkeyPatch) -> bytes:
+    with monkeypatch.context() as private:
+        home = Path(guard.manifest()['root']) / 'held-home'
+        home.mkdir(mode=0o700)
+        private.setenv('HAPPYRANCH_DAEMON_HOME', str(home))
+        assert not load_registry() and not runtimes.load().registered
+        save_registry({k:v['path'] for k,v in guard.manifest()['stubs'].items()})
+        guard.validate_registry(load_registry())
+        provision()
+        register()
+        lock = home / 'daemon.lock'
+        command = [sys.executable, str(SOURCE / 'tests/helpers/identity_rename/delivery.py'), 'observe']
+        with (home / 'held.log').open('xb') as log, subprocess.Popen(
+                command, env=_nested_daemon_env(), cwd=SOURCE, stdout=log, stderr=log) as child:
+            try:
+                wait_file(paths.port_file(), 120, child)
+                wait_file(paths.pid_file(), 5, child)
+                assert int(paths.pid_file().read_text()) == child.pid
+                port = int(paths.port_file().read_text())
+                inode = lock.stat()
+                with lock.open() as stream, pytest.raises(BlockingIOError):
+                    fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                with httpx.Client(base_url=f'http://127.0.0.1:{port}', timeout=8, trust_env=False) as api:
+                    deadline = time.monotonic() + 120
+                    while time.monotonic() < deadline:
+                        try:
+                            if api.get('/api/v1/health').status_code == 200:
+                                break
+                        except httpx.TransportError:
+                            pass
+                        time.sleep(.2)
+                    api.headers['Authorization'] = 'Bearer ' + paths.read_token()
+                    threads = set()
+                    for i in (1,2):
+                        body = secrets.token_hex(12) + ' @' + A
+                        (ROOT / 'expected.json').write_text(json.dumps(dict(seq=1, body=body, held=i)))
+                        before = prefix
+                        try:
+                            tid = api.post(BASE + '/threads', json=dict(subject='return', recipients=[A,'b','c'],
+                                body_markdown=body)).raise_for_status().json()['thread_id']
+                            assert tid not in threads
+                            threads.add(tid)
+                            wait_file(ROOT / f'held-{i}', 60, child)
+                            with closing(observe()) as db:
+                                item, = db.execute('SELECT invocation_token,status,reply_message_seq FROM thread_invocations WHERE thread_id=?', (tid,))
+                                assert item[1:] == ('consumed', 2)
+                                exchange(db, tid, 2, live=False)
+                            expected = dict(start=1, end=1, thread=tid, link=digest(item[0].encode()), body=digest(body.encode()))
+                            prefix = witness({}, expected, prefix=before, binding=record)
+                            assert not (ROOT / f'joined-{i}').exists()
+                            if i == 2:
+                                (ROOT / 'cancel').touch(exist_ok=False)
+                                wait_file(ROOT / 'interrupted', 4, child)
+                                assert not (ROOT / 'joined-2').exists()
+                        finally:
+                            (ROOT / f'resume-{i}').touch(exist_ok=False)
+                        wait_file(ROOT / f'joined-{i}', 8, child)
+                        assert witness_file().read_bytes() == prefix
+                        with closing(observe()) as db:
+                            assert db.execute('SELECT invocation_token,status,reply_message_seq FROM thread_invocations WHERE thread_id=?', (tid,)).fetchall() == [item]
+                    idle(api, 2)
+            finally:
+                if child.poll() is None:
+                    child.terminate()
+                try:
+                    assert child.wait(timeout=60) == 0
+                finally:
+                    if child.poll() is None:
+                        child.kill()
+                        child.wait()
+        assert re.fullmatch('[0-9a-f]{64}', (ROOT / 'joins').read_text())
+        assert b'workflow_integrity_monitor_closed cleared=True' in (home / 'held.log').read_bytes()
+        with lock.open() as stream:
+            assert os.path.samestat(inode, os.fstat(stream.fileno()))
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with socket.socket() as probe:
+            probe.settimeout(1)
+            assert probe.connect_ex(('127.0.0.1', port)) != 0
+        assert len(prefix.splitlines()) == 8 and len(prefix) <= 3196 and witness_file().read_bytes() == prefix
+        LIVE.rename(ROOT / 'held-runtime')
+        return prefix
+
+
+
+HISTORY = ('before', 'absent', 'returned', 'edited', 'task', 'complete', 'cancelled', 'eligible', 'spent', 'order')
+ROLES = (*HISTORY, 'web-v1', 'delivery')
+WORKFLOWS = HISTORY[5:]
+SOURCE_TASK = 's3-source'
+MANAGER = 's3_manager'
+
+
+def workflow_copy(root: Path, name: str, snapshot: dict) -> None:
+    from runtime.daemon.routes.orgs import _seed_skeleton
+    from runtime.orchestrator.agent_def import AgentDef, render_agent_text
+    from runtime.workflows.sequential_history import read_sequential_history
+    from scripts.workflow_authoring_cases import prepare_frozen_authoring
+    from tests.helpers.identity_rename import work
+
+    original = ROOT / 'originals' / name
+    rows = work.restore_history(original, name, snapshot)
+    _seed_skeleton(root, from_example=None)
+    config = root / 'org'
+    (config / 'config.yaml').write_text('reviewer_agents: []\n')
+    (config / 'teams.yaml').write_text('teams:\n  engineering:\n    manager: s3_manager\n'
+        '    workers: [s3_author, s3_alt, s3_review]\n  other:\n    manager: s3_other_manager\n    workers: [s3_other]\n')
+    for agent in (MANAGER, 's3_author', 's3_alt', 's3_review', 's3_other_manager', 's3_other'):
+        definition = AgentDef(name=agent, team='other' if agent.startswith('s3_other') else 'engineering',
+            role='manager' if agent.endswith('manager') else 'worker', executor='codex', model='gpt-5-target',
+            reasoning_effort='high', allow_rules=(), repos={}, enrolled_by=None, enrolled_at_task=None,
+            enrolled_at=None, system_prompt='Private no-launch assignment proof')
+        (config / 'agents' / (agent + '.md')).write_text(render_agent_text(definition))
+    assets = {str(p.relative_to(config)): digest(p.read_bytes()) for p in config.rglob('*') if p.is_file()}
+    assert fingerprint(assets) == '94733d69abe3c3b6e41e08defb65306ba666b12f26841d236ecf87942e008263'
+    path = OrgPaths(root).db_path
+    assert not path.exists()
+    shutil.copyfile(original / 'happyranch.db', path)
+    assert work.read(path) == work.read(original / 'happyranch.db')
+    with closing(sqlite3.connect(path, timeout=1)) as conn:
+        conn.execute('PRAGMA foreign_keys=ON')
+        assert conn.execute('PRAGMA foreign_keys').fetchone() == (1,)
+        statements = []
+        conn.set_trace_callback(lambda sql: statements.append(sql.lstrip().split()[0].upper()))
+        prepare_frozen_authoring(conn)
+        conn.set_trace_callback(None)
+        assert statements.count('DROP') == 5 and statements.count('CREATE') == 15
+        assert not conn.in_transaction and not conn.total_changes
+        after = work.tables(conn)
+        assert work.history_digest(after) == work.history_digest(rows)
+        group = sorted((n, sql) for _, _, n, table, _, sql in after['#']
+                       if table in ('workflow_seq_author_operations','workflow_seq_author_versions','workflow_seq_retirements')
+                       or n in ('workflow_seq_definitions_no_replace','workflow_seq_definitions_no_sentinel'))
+        assert len(group) == 22 and fingerprint(group) == '0e0c89ad5543e54479738f2b172f1145cfbc7feb7a834e90b277de1409443a5f'
+        assert len(set(rows['#']) & set(after['#'])) == 795
+        mirror = after['workflow_publication_journals'][-1]
+        assert len(mirror[5]) == 2985 and digest(mirror[5]) == mirror[6]
+        (config / '.workflow-authority.json').write_bytes(mirror[5])
+        assert conn.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchone() == (0,0,0)
+    for _ in range(2):
+        assert work.immutable(path) == after
+        with closing(sqlite3.connect(path.as_uri() + '?mode=ro&immutable=1', uri=True)) as db:
+            db.execute('BEGIN')
+            history = read_sequential_history(db, expected_org_slug='scratch')
+            assert len(history.definition_ids) == 3 and len(history.run_ids) == (2 if name == 'held' else 1)
+    assert work.immutable(original / 'happyranch.db') == rows
+
+
+@contextmanager
+def attachment(base: Path, slugs: tuple[str, ...]):
+    """A non-serving attachment with an inert, loop-bound production FIFO."""
+    from types import SimpleNamespace
+    from runtime.daemon.app import create_app
+    from runtime.daemon.coding_startup_validation import require_ready
+    from runtime.daemon.state import DaemonState
+    from runtime.workflows.profile_coordinator import ProfileCoordinator
+
+    loop = asyncio.get_running_loop()
+    with pytest.MonkeyPatch.context() as local:
+        home = Path(guard.manifest()['root']) / ('attachment-' + secrets.token_hex(8))
+        home.mkdir(mode=0o700)
+        local.setenv('HAPPYRANCH_DAEMON_HOME', str(home))
+        local.setenv('HAPPYRANCH_CANONICAL_STORE_ROOT', str(base / 'store'))
+        save_registry({k:v['path'] for k,v in guard.manifest()['stubs'].items()})
+        guard.validate_registry(load_registry())
+        settings = Settings(project_root=SOURCE)
+        state = DaemonState(runtime=RuntimeDir(base / 'runtime'), settings=settings)
+        q = state.queue
+        q.bind_loop(loop)
+        puts = []
+        put = q._queue.put_nowait
+        def observed(item):
+            assert asyncio.get_running_loop() is loop
+            result = put(item)
+            puts.append(item)
+            return result
+        local.setattr(q._queue, 'put_nowait', observed)
+        try:
+            for slug in slugs:
+                root = base / 'runtime/orgs' / slug
+                org = OrgState.load(slug=slug, root=root, settings=settings)
+                state.orgs[slug] = org
+                org.orchestrator.attach_queue(q)
+                org.orchestrator.attach_sessions(org.sessions)
+                org.orchestrator.attach_thread_queue(org.thread_queue, loop, rediscover=False)
+            coordinator = ProfileCoordinator(daemon_home=home, orgs=state.orgs)
+            state.profile_coordinator = coordinator
+            for org in state.orgs.values():
+                org._profile_coordinator = org.workflow_authority._profile_coordinator = coordinator
+            coordinator.reconcile_startup()
+            for org in state.orgs.values():
+                org.workflow_authority.verify_admission_ready()
+                require_ready(org.db)
+                assert not org.sessions.count_active()
+            org = state.orgs[slugs[0]]
+            app = create_app(state)
+            auth = {'Authorization': 'Bearer ' + paths.ensure_token(), 'X-HappyRanch-Surface': 'cli'}
+            assert not puts and not q._worker_tasks
+            yield SimpleNamespace(org=org, db=org.db, conn=org.db._conn, queue=q, puts=puts, state=state,
+                                  app=app, auth=auth, coordinator=coordinator)
+            assert not q._admission_reservations and not q._worker_tasks and not q._native_work
+        finally:
+            for org in state.orgs.values():
+                org.close()
+            state.metrics_store.close()
+            state.direct_connect_authority_store.close()
+
+
+def assert_fifo(f, *tasks: str) -> None:
+    with f.queue._admission_lock:
+        assert list(f.queue._queue._queue) == [('scratch', task, None) for task in tasks]
+        assert dict(f.queue._pending_counts) == {('scratch', task): 1 for task in tasks}
+        assert not f.queue._admission_reservations and not f.queue._native_publication_puts
+
+
+async def joined(function, *args, **kwargs):
+    task = asyncio.create_task(asyncio.to_thread(function, *args, **kwargs))
+    try:
+        return await asyncio.shield(task)
+    finally:
+        while not task.done():
+            try:
+                await asyncio.shield(task)
+            except asyncio.CancelledError:
+                continue
+        task.result()
+
+
+def one_run(f) -> dict:
+    run, = f.conn.execute('SELECT * FROM workflow_seq_runs')
+    return dict(run)
+
+
+async def fail_before_reservation(f, task: str, ordinal: int) -> None:
+    from runtime.orchestrator.task_pause import TaskInvocation
+    from runtime.workflows import sequential_history_allowance as allowance
+    from runtime.workflows.sequential_history import _ReadBudget, read_sequential_history
+    from runtime.workflows.sequential_launch_failures import closed_proof
+
+    dispatcher = f.org.workflow_sequential_dispatch
+    run = one_run(f)
+    assert (run['cas'], run['progress']) == (2*ordinal-2, 'queued')
+    visit = dict(f.conn.execute('SELECT * FROM workflow_seq_visits WHERE task_id=?', (task,)).fetchone())
+    assert visit['selected'] and visit['session_id'] is visit['result_id'] is None
+    assert visit['principal'] == 's3_author' and visit['id'] == run['active_visit_id']
+    assert_fifo(f, task)
+    actual = f.queue._queue.get_nowait()
+    assert actual is f.puts[-1] and actual == ('scratch', task, None)
+    assert_fifo(f)
+    prepare, retire = TaskInvocation.prepare, dispatcher.queue_finished
+    render, room = dispatcher._render_node_instruction, allowance.require_room
+    fault = RuntimeError('private before reservation')
+    hits = []
+    rendered = []
+    owners = []
+    rooms = []
+    def priced(data, own, capacity, **kw):
+        result = room(data, own, capacity, **kw)
+        if not rendered and data['workflow_seq_runs'][0]['id'] == run['id']:
+            assert capacity == allowance.fresh_capacity()
+            rooms.append((own, capacity, kw['native']))
+        return result
+    def instruction(identity, agent, sid, **kw):
+        text = render(identity, agent, sid, **kw)
+        assert rooms and text and identity == task and agent == visit['principal']
+        rendered.append((sid, text))
+        return text
+    def owned(inv):
+        if inv.workflow_dispatcher is not dispatcher or inv.task.id != actual[1]:
+            return prepare(inv)
+        owner, = dispatcher._queue_live[task].values()
+        assert owner['invocation'] is inv and owner['binding'] is None
+        assert rendered == [(inv.session_id, inv.sequential_instruction)]
+        assert inv.draft_request_key == fingerprint(dict(visit_id=visit['id'], invocation_id=inv.identity))
+        owners.append(owner)
+        store = inv.store
+        held = store.held_uncommitted
+        def read(key):
+            caller = sys._getframe(1)
+            if not hits and key == task and caller.f_code is TaskInvocation._prepare.__code__ and caller.f_locals['self'] is inv:
+                assert not inv.journal_entered and not inv.reserve_entered and f.conn.in_transaction
+                hits.append(inv)
+                raise fault
+            return held(key)
+        with pytest.MonkeyPatch.context() as inside:
+            inside.setattr(store, 'held_uncommitted', read)
+            return prepare(inv)
+    retired = []
+    def finished(identity, owner):
+        assert identity == task and owners[0] is owner
+        value = retire(identity, owner)
+        retired.append(owner)
+        return value
+    try:
+        with pytest.MonkeyPatch.context() as observer:
+            observer.setattr(allowance, 'require_room', priced)
+            observer.setattr(dispatcher, '_render_node_instruction', instruction)
+            observer.setattr(TaskInvocation, 'prepare', owned)
+            observer.setattr(dispatcher, 'queue_finished', finished)
+            with pytest.raises(RuntimeError) as caught:
+                await joined(dispatcher.queue_started, actual[1])
+            assert caught.value is fault and not getattr(fault, '__notes__', [])
+    finally:
+        f.queue._queue.task_done()
+    inv, = hits
+    assert len(retired) == 1 and not dispatcher._queue_live.get(task)
+    assert not inv.store.live_for_task(task) and not inv.move_reservation
+    assert not f.org.sessions.count_active() and f.db.get_task(task).current_session_id is None
+    assert f.db.get_task(task).status.value == 'pending'
+    current = one_run(f)
+    assert current['state'] == 'held' and current['cas'] == 2*ordinal-1
+    assert current['event_count'] == 2*ordinal and current['recovery_count'] == ordinal-1
+    visit = dict(f.conn.execute('SELECT * FROM workflow_seq_visits WHERE task_id=?', (task,)).fetchone())
+    assert not visit['selected'] and visit['result_id'] is None
+    proof = closed_proof(f.conn, current, visit, _ReadBudget())
+    assert proof['kind'] == 'launch_failed_before_start'
+    disposition = json.loads(f.conn.execute('SELECT payload FROM audit_log WHERE id=?', (proof['receipt_id'],)).fetchone()[0])
+    assert disposition['invocation_id'] == inv.identity and disposition['prospective_session_id'] == inv.session_id
+    assert disposition['boundary'] == 'before_reservation' and not disposition['preparation_digests']
+    assert len(read_sequential_history(f.conn, expected_org_slug='scratch').run_ids) == 1
+    assert_fifo(f, SOURCE_TASK)
+    assert f.queue._queue.get_nowait() is f.puts[-1]
+    f.queue._queue.task_done()
+    assert_fifo(f)
+
+
+def replay(f, reverse: bool) -> None:
+    from runtime.workflows.sequential_initiator import consume_decision_uncommitted
+    from runtime.workflows.sequential_refusals import HistoryRefusal
+    from runtime.workflows.sequential_history import _bytes
+    row = dict(f.conn.execute('SELECT * FROM workflow_seq_consumption_receipts WHERE result_id=1').fetchone())
+    args = {k:row[k] for k in ('initiator_task_id','principal','session_id','result_id')}
+    raw = row['decision_bytes']
+    def check(**changes):
+        return consume_decision_uncommitted(f.conn, **(dict(args, decision=raw) | changes),
+                                            apply=lambda: pytest.fail('replayed effect'))
+    with f.db._lock:
+        f.conn.execute('BEGIN IMMEDIATE')
+        try:
+            assert check() == row['receipt_bytes']
+            cases = [('native_result_conflict', dict(principal='s3_other_manager')),
+                     ('native_result_conflict', dict(session_id='wrong-session')),
+                     ('native_result_conflict', dict(initiator_task_id='s5-parent')),
+                     ('initiator_result_invalid', dict(result_id=0)),
+                     ('initiator_decision_canonical', dict(decision=b' '+raw))]
+            if reverse:
+                body = json.loads(raw)
+                assert len(body['workflows']) == 2
+                body['workflows'].reverse()
+                cases.append(('initiator_decision_conflict', dict(decision=_bytes(body))))
+            for reason, change in cases:
+                with pytest.raises(HistoryRefusal, match='^workflow_seq_'+reason+'$'):
+                    check(**change)
+            assert check() == row['receipt_bytes']
+        finally:
+            f.conn.rollback()
+
+
+def bind_source(f, sid: str) -> None:
+    from runtime.models import (AuthorityPolicyV2SessionBinding, AUTHORITY_POLICY_V2_CONTRACT_ID,
+        AUTHORITY_POLICY_V2_CONTRACT_VERSION, authority_policy_v2_contract_digest)
+    selector = f.db.get_authority_selector('engineering')
+    assert selector.selector_epoch == 1 and selector.v2_activation_id
+    activation = f.db.get_authority_policy_v2_activation(selector.v2_activation_id)
+    release = f.db.get_authority_policy_v2_release(activation.release_id)
+    binding = AuthorityPolicyV2SessionBinding(team='engineering', root_task_id=SOURCE_TASK, manager_agent=MANAGER,
+        manager_session_id=sid, selector_id=selector.selector_id, activation_epoch=selector.selector_epoch,
+        release_id=release.release_id, policy_version=release.version, policy_digest=release.policy_digest,
+        activation_id=selector.v2_activation_id, contract_id=AUTHORITY_POLICY_V2_CONTRACT_ID,
+        contract_version=AUTHORITY_POLICY_V2_CONTRACT_VERSION, contract_digest=authority_policy_v2_contract_digest(),
+        provider_id='synthetic', executor_kind='synthetic', model_id='synthetic')
+    f.db.bind_authority_policy_v2_session(binding)
+    f.coordinator.synchronize_all_dependencies()
+    f.org.workflow_authority.publish_current(publisher='private-s6-v2-binding')
+    assert f.db.get_authority_policy_v2_session_binding(root_task_id=SOURCE_TASK,
+        manager_agent=MANAGER, manager_session_id=sid) == binding
+
+
+async def retry_source(f, *, lost: bool = False, refusal: str = '') -> None:
+    from runtime.workflows.sequential_initiator import delivered_page, snapshot_delivery
+    from runtime.workflows.sequential_control import parse_control
+    from runtime.workflows.sequential_definition import SequentialContractError
+    from runtime.workflows.sequential_refusals import HistoryRefusal
+    from runtime.workflows.sequential_history import _bytes
+    from runtime.orchestrator.orchestrator import completion_report_from_result_row
+    from runtime.orchestrator.run_step import _consume_completion_report
+    from runtime.daemon.routes.tasks import CompletionBody, _completion_v2_evidence
+    from runtime.orchestrator.active_authority_policy import load_session_policy_binding
+
+    run = one_run(f)
+    sid = 'private-' + secrets.token_hex(12)
+    source = f.db.get_task(SOURCE_TASK)
+    assert source.assigned_agent == MANAGER and source.block_kind == 'delegated'
+    async with f.org.db_lock:
+        with f.db._lock, f.conn:
+            f.conn.execute('BEGIN IMMEDIATE')
+            f.db.update_task_uncommitted(SOURCE_TASK, current_session_id=sid, block_kind=None)
+            page = snapshot_delivery(f.conn, SOURCE_TASK, MANAGER, sid)
+    tracker = f.org.sessions
+    tracker.set_active(SOURCE_TASK, MANAGER, sid, org_slug='scratch')
+    assert tracker.get_context_by_session(sid) == ('scratch', SOURCE_TASK, MANAGER)
+    assert not tracker.is_recovery_session(SOURCE_TASK, MANAGER, sid)
+    try:
+        await joined(bind_source, f, sid)
+        assert page == delivered_page(f.conn, SOURCE_TASK, MANAGER, sid)
+        notice, = page['notifications']
+        command = dict(format='workflow-sequential-control@2', action='retry', run_id=run['id'],
+                       operation_key='private-'+secrets.token_hex(8), expected_cas=run['cas'],
+                       expected_held_event_id=run['held_event_id'], reason='Private retry evidence')
+        decision = dict(action='workflow_control', workflow=command,
+                        consume_notifications=[notice['notification_id']])
+        body = dict(agent=MANAGER, session_id=sid, status='completed', confidence=80,
+                    output_summary='Private retry evidence', decision=decision)
+        with pytest.raises(SequentialContractError, match='^invalid_control$'):
+            parse_control(_bytes({k:v for k,v in command.items() if k != 'operation_key'}))
+        with pytest.raises(HistoryRefusal, match='^workflow_seq_control_not_canonical$'):
+            parse_control(json.dumps(command).encode())
+        parse_control(_bytes(command))
+        bridge = f.db._workflow_continuation
+        def snapshot():
+            from scripts.workflow_pin_history_cases import rows
+            return rows(f.conn)
+        async def denied(reason, **changes):
+            wrong = dict(decision, workflow=command | changes)
+            model = CompletionBody(**dict(body, decision=wrong))
+            binding = load_session_policy_binding(db=f.db, task_id=SOURCE_TASK, session_id=sid, agent_name=MANAGER)
+            carrier, admission = _completion_v2_evidence(org=f.org, body=model, binding=binding, task_id=SOURCE_TASK)
+            async with bridge.callback_admission(SOURCE_TASK, wrong, status='completed'):
+                async with f.org.db_lock:
+                    with bridge.writer_ownership(SOURCE_TASK), tracker.binding_lease(SOURCE_TASK, MANAGER):
+                        before = snapshot()
+                        with pytest.raises(SequentialContractError, match='^'+reason+'$'):
+                            f.db.admit_task_completion_callback(task_id=SOURCE_TASK, agent=MANAGER, session_id=sid,
+                                output_summary=body['output_summary'], confidence_score=80, status='completed',
+                                waiting_on_job_ids=None, decision_json=_bytes(dict(wrong, _manager_self_evaluation=carrier)).decode(),
+                                v2_admission=admission)
+                        assert snapshot() == before
+            assert not f.puts and not f.db._v2_live_attempt_owners
+        if refusal:
+            await denied(refusal)
+            assert f.db.get_task('TASK-004') is None
+            return
+        assert run['cas'] == 1 and run['held_event_id']
+        await denied('held_event_conflict', expected_held_event_id=run['held_event_id'][::-1])
+        await denied('control_cas_conflict', expected_cas=0)
+        calls = []
+        admit = f.db.admit_task_completion_callback
+        def observed(**kwargs):
+            assert not f.puts and not f.conn.in_transaction
+            result = admit(**kwargs)
+            assert result is True and not f.conn.in_transaction and not f.puts
+            calls.append(result)
+            return result
+        with pytest.MonkeyPatch.context() as observer:
+            observer.setattr(f.db, 'admit_task_completion_callback', observed)
+            async with client(f) as api:
+                response = await api.post('/api/v1/orgs/scratch/tasks/s3-source/completion', json=body)
+                response.raise_for_status()
+        assert calls == [True] and not f.puts and not tracker.get_active(SOURCE_TASK, MANAGER)
+        assert_fifo(f)
+        row = f.db.get_latest_task_result(SOURCE_TASK, MANAGER, sid)
+        result = row['id']
+        assert type(result) is int and result > 1 and f.db.get_authority_policy_v2_attempt_for_result(result)
+        assert f.conn.execute('SELECT actor_result_id FROM workflow_seq_controls').fetchone()[0] == result
+        receipt = f.conn.execute('SELECT receipt_bytes FROM workflow_seq_consumption_receipts WHERE result_id=?',
+                                 (result,)).fetchone()
+        assert json.loads(receipt[0])['effects']['new_task_id'] == 'TASK-003'
+        assert one_run(f)['cas'] == 2 and f.db.get_task('TASK-003').parent_task_id == 'TASK-001'
+        if lost:
+            return
+        report = completion_report_from_result_row(SOURCE_TASK, row, fallback_agent=MANAGER)
+        assert report.decision.action == 'workflow_control' and report.confidence == 80
+        continuation = f.org.orchestrator._workflow_continuation
+        admitted, publish = continuation.admitted_result, continuation.publish_result
+        outcomes, publications = [], []
+        def verified(*args):
+            ok = admitted(*args)
+            outcomes.append(ok)
+            return ok
+        def published(*args):
+            value = publish(*args)
+            publications.append(args)
+            return value
+        with pytest.MonkeyPatch.context() as observer:
+            observer.setattr(continuation, 'admitted_result', verified)
+            observer.setattr(continuation, 'publish_result', published)
+            before = snapshot()
+            for supplied, identity, ok in ((report.model_copy(update={'confidence':79}),result,False),
+                                            (report,1,False), (report,result,True)):
+                await joined(_consume_completion_report, f.org.orchestrator, SOURCE_TASK, supplied, result_row_id=identity)
+                assert outcomes[-1] is ok and snapshot() == before
+                if not ok:
+                    assert not f.puts and not publications
+            assert outcomes == [False,False,True] and publications == [(result, SOURCE_TASK)]
+        assert f.puts == [('scratch','TASK-003',None)]
+        await fail_before_reservation(f, 'TASK-003', 2)
+    finally:
+        tracker.clear_if_active_session(SOURCE_TASK, MANAGER, sid)
+
+
+def client(f):
+    return httpx.AsyncClient(transport=httpx.ASGITransport(app=f.app), base_url='http://test',
+                             headers=f.auth, trust_env=False)
+
+
+def bootstrap(root: Path, agent: str) -> None:
+    from runtime.orchestrator.context_builder import ContextBuilder
+    from runtime.orchestrator.agent_def import parse_agent_file
+    settings = Settings(project_root=SOURCE)
+    definition = parse_agent_file(root / 'org/agents' / (agent+'.md'))
+    ws = root / 'workspaces' / agent
+    if not ws.exists():
+        ContextBuilder(settings, OrgPaths(root), slug=root.name).ensure_workspace_ready(
+            ws, agent, definition.system_prompt, provider=definition.executor)
+    specs = materialize_workspace_skills(ws, settings, slug=root.name, context='bootstrap',
+        provider=definition.executor, agent_name=agent, team=definition.team,
+        skills_root=SOURCE / 'runtime/skills', org_root=root)
+    assert specs
+    validate_workspace_skills_integrity(ws, specs, settings=settings, agent_name=agent)
+
+
+def check_packages(ws: Path, store: Path) -> None:
+    assert (ws / 'AGENTS.md').is_file() and (ws / 'CLAUDE.md').readlink() == Path('AGENTS.md')
+    packages = 'dream jobs org-secrets start-task thread todos workflows workspace-cleanup'.split()
+    for parent in (ws / '.agents/skills', ws / '.claude/skills'):
+        assert sorted(p.name for p in parent.iterdir()) == packages
+        rows = []
+        for name in packages:
+            link = parent / name
+            target = link.resolve(strict=True)
+            assert link.is_symlink() and os.readlink(link) == os.path.relpath(target, parent)
+            files = [(str(p.relative_to(target)),p.read_bytes()) for p in sorted(target.rglob('*')) if p.is_file()]
+            checksum = digest(b''.join(k.encode()+b'\0'+v+b'\0' for k,v in files))
+            assert target == store / name / 'system' / checksum[:16]
+            rows.append([name, 'system', checksum, len(files), sum(len(v) for k,v in files)])
+        assert fingerprint(rows) == '7397f9a862f0706f3ab393133a25ec2dbe5b41966709dd3b94382b11eff8e10f'
+
+
+async def rename(api, agent, label, revision, lifecycle):
+    response = await api.put(BASE+f'/agents/{agent}/addressable-name',
+                             json=dict(addressable_name=label, expected_name_revision=revision))
+    data = response.raise_for_status().json()
+    assert (data['canonical_id'],data['name_revision'],data['addressable_name'],data['lifecycle']) == (
+        agent,revision+1,label,lifecycle)
+
+
+async def retirement(f, api) -> None:
+    body = dict(name='retired', team='engineering', role='worker', executor='claude',
+                description='Synthetic worker', system_prompt='Synthetic worker.')
+    created = (await api.post(BASE+'/agents', json=body)).raise_for_status().json()
+    assert created['canonical_id'] == created['addressable_name'] == 'retired'
+    org = f.org.root
+    bootstrap(org, 'retired')
+    workspace = org / 'workspaces/retired'
+    check_packages(workspace, org.parents[2] / 'store')
+    definition = (org / 'org/agents/retired.md').read_bytes()
+    archived = inventory(workspace, boundary=org.parents[2])
+    result = (await api.post(BASE+'/agents/retired/retire')).raise_for_status().json()
+    assert result['status'] == 'terminated' and not result['team_retired']
+    assert not workspace.exists() and not (org / 'org/agents/retired.md').exists()
+    assert (org / 'org/agents/_terminated/retired.md').read_bytes() == definition
+    assert inventory(org / 'workspaces/_terminated/retired', inert=True) == archived
+    await rename(api, 'retired', 'Rowan', 2, 'terminated')
+    refused = await api.post(BASE+'/agents', json=body)
+    assert refused.status_code == 409 and refused.json()['detail']['code'] == 'agent_exists'
+    assert f.conn.execute("SELECT count(*) FROM audit_log WHERE action='agent_managed' AND task_id='founder'").fetchone()[0] == 2
+    assert 'retired' not in f.org.teams.all_agents()
+
+
+async def business_case(base: Path, role: str, slugs: tuple) -> None:
+    from scripts.workflow_pin_history_cases import rows
+    with attachment(base, slugs) as f:
+        if role in WORKFLOWS:
+            replay(f, role == 'order')
+            if role == 'eligible':
+                await joined(f.org.orchestrator._workflow_continuation.rediscover, queue=f.queue, diagnostics=False)
+                await fail_before_reservation(f, 'TASK-002', 1)
+            elif role == 'spent':
+                await retry_source(f)
+            return
+        if role in ('before','absent','returned','edited'):
+            bootstrap(f.org.root, 'manager')
+        async with client(f) as api:
+            if role == 'edited':
+                await rename(api,'waiting','Willow',1,'pending')
+                await retirement(f, api)
+                for context in ('lookup','task_owner','thread_recipient'):
+                    results = (await api.post(BASE+'/identities/resolve',json=dict(context=context,
+                        addresses=['waiting','Willow','retired','Rowan','chosen','Amber','plain']))).raise_for_status().json()
+                    ordinary = 'resolved' if context == 'lookup' else 'ineligible_identity'
+                    assert [r['status'] for r in results['resolutions']] == [ordinary]*4 + [
+                        'former_name','former_name','unknown_identity']
+                for agent in ('plain','chosen','unknown'):
+                    response = await api.put(BASE+f'/agents/{agent}/addressable-name',
+                                             json=dict(addressable_name='Other', expected_name_revision=1))
+                    assert response.status_code == 404
+                for agent in ('waiting','retired','plain'):
+                    refused = await api.post(BASE+'/tasks',json=dict(owner=agent,brief='Refused'))
+                    assert refused.status_code == 400 and refused.json()['detail']['code'] == 'unknown_owner'
+                assert not f.puts
+            if role in ('task','web-v1'):
+                if role == 'task':
+                    result = (await api.post(BASE+'/tasks',json=dict(owner=A,team='engineering',
+                        brief='Literal Sam',attributes={},attachments=[]))).raise_for_status().json()
+                    assert result['task_id'] == 'TASK-001' and f.puts == [('alpha','TASK-001',None)]
+                    before = rows(f.conn)
+                else:
+                    beta = rows(f.state.orgs['beta'].db._conn)
+                    await retirement(f, api)
+                for rev,label in enumerate(('Sam',NEW),1):
+                    await rename(api,A,label,rev,'active')
+                    if role == 'task':
+                        for target in dict.fromkeys(('Sam',label)):
+                            denied = await api.post(BASE+'/tasks',json=dict(owner=target,brief='Refused'))
+                            assert denied.status_code == 400 and denied.json()['detail']['code'] == 'unknown_owner'
+                if role == 'task':
+                    current = rows(f.conn)
+                    assert all(current[k] == before[k] for k in ('tasks','task_results','workflow_task_ownership'))
+                    assert f.puts == [('alpha','TASK-001',None)] and f.queue._queue.get_nowait() is f.puts[0]
+                    f.queue._queue.task_done()
+                else:
+                    for agent in ('zo','wellness'):
+                        await rename(api,agent,agent.title(),1,'active')
+                    assert f.conn.execute("SELECT count(*) FROM audit_log WHERE action='identity_name_changed'").fetchone()[0] == 5
+                    assert rows(f.state.orgs['beta'].db._conn) == beta and not f.puts
+                    for org in f.state.orgs.values():
+                        contents = rows(org.db._conn)
+                        assert not any(contents[k] for k in ('tasks','task_results','threads','thread_messages',
+                            'thread_participants','thread_invocations','thread_reply_delivery_state','thread_reply_exchange',
+                            'workflow_seq_runs','jobs','task_thread_links'))
+            for org in f.state.orgs.values():
+                org.workflow_authority.verify_admission_ready()
+
+
+def duplicate(source: Path, target: Path, seal: dict) -> None:
+    assert inventory(source) == seal and not target.exists() and not target.is_symlink()
+    shutil.copytree(source, target, symlinks=True)
+    assert inventory(target) == seal == inventory(source)
+
+
+def role_path(role):
+    assert role in ROLES
+    if role == 'web-v1':
+        return ROOT / 'web/sealed'
+    if role == 'delivery':
+        return SEALED
+    return ROOT / 'history' / role / 'sealed'
+
+
+def role_slugs(role):
+    return ORGS if role in ROLES[-2:] else ('scratch',) if role in WORKFLOWS else ('alpha',)
+
+
+def attest_role(path: Path, role: str) -> dict:
+    from runtime.identities.schema import validate_names
+    from tests.helpers.identity_rename import work
+    orgs = path / 'runtime/orgs'
+    assert {p.name for p in orgs.iterdir()} == set(role_slugs(role))
+    result = {}
+    for slug in role_slugs(role):
+        root = orgs / slug
+        db = OrgPaths(root).db_path
+        assert not Path(str(db)+'-journal').exists()
+        wal = Path(str(db)+'-wal')
+        assert not wal.exists() or wal.stat().st_size == 0
+        with closing(sqlite3.connect(db.as_uri()+'?mode=ro&immutable=1', uri=True)) as conn:
+            assert validate_names(conn, org_slug=slug) == 1
+            if role in WORKFLOWS:
+                from runtime.workflows.sequential_history import read_sequential_history
+                conn.execute('BEGIN')
+                history = read_sequential_history(conn, expected_org_slug=slug)
+                assert len(history.run_ids) == (2 if role == 'order' else 1)
+        if role not in WORKFLOWS:
+            for definition in (root / 'org/agents').glob('*.md'):
+                check_packages(root / 'workspaces' / definition.stem, path / 'store')
+        result[slug] = work.history_digest(work.immutable(db))
+    tree = inventory(path)
+    assert len(tree) <= 8000
+    return dict(tree=fingerprint(tree), orgs=result)
+
+
+async def recovery(base: Path, task: str) -> None:
+    from runtime.daemon.__main__ import discover_completed_workflow_handoffs
+    from runtime.workflows.sequential_settlement import sweep_sequential
+    with attachment(base, ('scratch',)) as f:
+        assert_fifo(f)
+        await discover_completed_workflow_handoffs(f.state)
+        assert not f.puts
+        for _ in range(2):
+            await joined(f.org.orchestrator._workflow_continuation.rediscover, queue=f.queue, diagnostics=False)
+        assert_fifo(f, task)
+        assert f.puts == [('scratch',task,None)]
+        assert f.queue._queue.get_nowait() is f.puts[-1]
+        f.queue._queue.task_done()
+        if task == 'TASK-003':
+            for _ in range(2):
+                await sweep_sequential(f.org, f.queue)
+            assert_fifo(f, task)
+            assert len(f.puts) == 2
+            assert f.queue._queue.get_nowait() is f.puts[-1]
+            f.queue._queue.task_done()
+
+
+async def history_source() -> list:
+    from tests.helpers.identity_rename import work
+    (ROOT / 'originals').mkdir(mode=0o700)
+    pending = work.pending_files(work.read(work.PENDING))
+    workflows = work.workflow_inputs()
+    results = []
+    for role in ROLES[:-1]:
+        seal = role_path(role)
+        seal.parent.mkdir(parents=True)
+        base = seal.parent / 'working'
+        slugs = role_slugs(role)
+        if role == 'spent':
+            eligible = role_path('eligible')
+            duplicate(eligible, base, inventory(eligible))
+        elif role in WORKFLOWS:
+            runtime = RuntimeDir.init(base / 'runtime')
+            name = {'eligible':'queued','order':'held'}.get(role,role)
+            workflow_copy(runtime.orgs_dir / 'scratch', name, workflows[name])
+        elif role in ('task','web-v1'):
+            with pytest.MonkeyPatch.context() as local:
+                local.setenv('HAPPYRANCH_CANONICAL_STORE_ROOT', str(base / 'store'))
+                provision(base, slugs, web=role == 'web-v1')
+        else:
+            runtime = RuntimeDir.init(base / 'runtime')
+            name = 'absent' if role == 'edited' else role
+            work.restore_pending(runtime.orgs_dir / 'alpha', name, *pending[name])
+        await business_case(base, role, slugs)
+        sealed = attest_role(base, role)
+        base.rename(seal)
+        assert attest_role(seal, role) == sealed
+        results.append([role, sealed])
+        if role in ('complete','cancelled','eligible','spent'):
+            control = seal.parent / 'control'
+            duplicate(seal, control, inventory(seal))
+            with attachment(control, slugs) as f:
+                if role == 'eligible':
+                    await retry_source(f, lost=True)
+                else:
+                    await retry_source(f, refusal='exhausted' if role == 'spent' else 'run_finished')
+            if role == 'eligible':
+                await recovery(control, 'TASK-003')
+            cold = seal.parent / 'cold'
+            duplicate(seal, cold, inventory(seal))
+            await recovery(cold, SOURCE_TASK)
+            assert attest_role(seal, role) == sealed
+    costs = [p.lstat() for folder in ('history','web','originals') for p in (ROOT / folder).rglob('*')]
+    assert len(costs) <= 8000 and sum(s.st_blocks*512 for s in costs) <= 170 * 1024**2
+    return results
+
+
+async def read_history(seals):
+    for role, expected in seals[:-1]:
+        sealed = role_path(role)
+        duplicate(sealed, sealed.parent / 'reader', inventory(sealed))
+        path = sealed.parent / 'reader'
+        assert attest_role(path, role) == expected
+        with attachment(path, role_slugs(role)) as f:
+            if role in WORKFLOWS:
+                replay(f, role == 'order')
+            for org in f.state.orgs.values():
+                org.workflow_authority.verify_admission_ready()
+        assert attest_role(sealed, role) == expected
+
+
+
+def diagnostic(path: Path, slug: str, cause: str | None = None) -> None:
+    from runtime.identities.schema import NamingError, preflight, validate_names
+    assert path.is_file() and path.resolve(strict=True) == path
+    original = digest(path.read_bytes())
+    with closing(sqlite3.connect(path.as_uri()+'?mode=ro', uri=True, timeout=0)) as db:
+        db.execute('PRAGMA query_only=ON')
+        assert db.execute('PRAGMA integrity_check').fetchall() == [('ok',)]
+        if cause:
+            with pytest.raises(NamingError, match='^'+cause+'$'):
+                validate_names(db, org_slug=slug)
+        else:
+            assert validate_names(db, org_slug=slug) == 1
+            assert db.execute('SELECT * FROM identity_name_schema').fetchall() == [(1,1,slug)]
+            assert not db.execute('PRAGMA foreign_key_check').fetchall()
+    assert preflight(path, org_slug=slug) == ('naming_preflight_unavailable' if cause else None)
+    assert digest(path.read_bytes()) == original
+
+
+def diagnostic_controls(path: Path) -> None:
+    from runtime.identities.schema import preflight
+    assert preflight(path, org_slug='alpha') is None and not path.exists()
+    with pytest.raises(AssertionError):
+        diagnostic(path, 'alpha')
+    with closing(sqlite3.connect(path)) as conn:
+        conn.execute('CREATE TABLE identity_name_schema(singleton INTEGER)')
+    diagnostic(path, 'alpha', 'naming_schema_layout_mismatch')
+    beta = database('beta')
+    diagnostic(beta,'alpha','naming_schema_marker_mismatch')
+    diagnostic(beta,'beta')
+    diagnostic(database(),'alpha')
+
+
+def returning_reader() -> None:
+    from tests.helpers.identity_rename import work
+    root = work.stage_dir(5)
+    cert = work.receipt(work.read(work.stage_dir(4) / 'return.json',65536))
+    assert set(cert) == {'v1','v2','twin'} and cert['v2'] == cert['twin']
+    assert not witness_file().exists() and not runtimes.load().registered
+    for name in ('v1','v2','twin'):
+        path = root / (name+'.db')
+        assert digest(work.read(path)) == cert[name]
+        assert not any(Path(str(path)+suffix).exists() for suffix in ('-wal','-shm','-journal'))
+        with closing(sqlite3.connect(path.as_uri()+'?mode=ro', uri=True)) as db:
+            assert db.execute('PRAGMA journal_mode').fetchone() == ('delete',)
+            assert db.execute('SELECT * FROM identity_name_schema').fetchall() == [(1,1 if name == 'v1' else 2,'alpha')]
+        if name == 'twin':
+            os.close(os.open(path,os.O_RDWR|os.O_NOFOLLOW))
+            sibling = root/'write-probe'
+            sibling.touch(exist_ok=False)
+            sibling.unlink()
+        diagnostic(path,'alpha',None if name == 'v1' else 'naming_schema_layout_mismatch')
+        assert digest(work.read(path)) == cert[name]
+    assert not witness_file().exists() and not runtimes.load().registered
+
+
+
+def no_effects():
+    from scripts.workflow_pin_history_cases import rows
+    from tests.helpers.identity_rename.work import history_digest
+    result = []
+    for slug in ORGS:
+        with closing(observe(slug)) as db:
+            data = rows(db)
+            selected = {k:v for k,v in data.items() if k.startswith(('thread','attachment','identity_name'))
+                        or k in ('tasks','task_results','sqlite_sequence','audit_log')}
+            result.append(history_digest(selected))
+        org = RUNTIME / 'orgs' / slug
+        for name in ('org','threads','attachments'):
+            folder = org/name
+            if folder.exists():
+                result.append(fingerprint(inventory(folder, boundary=LIVE)))
+    return result, digest(witness_file().read_bytes())
+
+
+def deny_without_effects(call, code, cause, field):
+    before = no_effects()
+    response = call()
+    assert response.status_code == code and response.json()['detail'][field] == cause
+    assert no_effects() == before
+
+
 def test_v1_source(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from tests.helpers.identity_rename import work
+    role = work.enter('test_v1_source', guard.manifest()['revision'])
+    assert role in ('S-produce-qualification','S-produce-transfer')
+    assert tuple(ROLES) == work.ROLES
     record = isolated(tmp_path, monkeypatch)
     assert not LIVE.exists() and not SEALED.exists()
     for code in (0, 19):
@@ -319,6 +1272,10 @@ def test_v1_source(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
                                 f'import sys; assert sys.prefix == "/source/.venv"; raise SystemExit({code})'],
                                cwd=SOURCE, env=_nested_daemon_env(), timeout=15, capture_output=True)
         assert probe.returncode == code
+    prefix = held_delivery(record, private_denials(tmp_path), monkeypatch)
+    assert not runtimes.load().registered and not paths.token_file().exists()
+    seals = asyncio.run(history_source())
+    assert witness_file().read_bytes() == prefix
     provision()
     register()
     bodies = [secrets.token_hex(12) + ' @' + label for label in (NEW, A)]
@@ -332,24 +1289,25 @@ def test_v1_source(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
             resolve(api, label)
         before = names('alpha')
         for revision, label, reason in [(2, 'Again', 'stale_identity_revision'), (3, 'b', 'identity_name_unavailable')]:
-            denied = api.put(url, json=dict(addressable_name=label, expected_name_revision=revision))
-            assert denied.status_code == 409 and denied.json()['detail']['code'] == reason
+            deny_without_effects(lambda: api.put(url, json=dict(addressable_name=label,
+                                 expected_name_revision=revision)), 409, reason, 'code')
         def send(body: str) -> httpx.Response:
             return api.post(BASE + '/threads', json=dict(subject='v1 handoff', recipients=[NEW, 'b', 'c'], body_markdown=body))
-        refused = send('@Sam')
-        assert refused.status_code == 409 and refused.json()['detail']['code'] == 'former_name'
+        deny_without_effects(lambda: send('@Sam'),409,'former_name','code')
         for label, reason in [('missing_agent', 'unknown_identity'), ('manager', 'not_participant')]:
-            denied = send('@' + label)
-            assert denied.status_code == 422 and denied.json()['detail']['reason'] == reason
+            deny_without_effects(lambda: send('@' + label),422,reason,'reason')
         assert names('alpha') == before
-        assert not witness_file().exists()
+        assert witness_file().read_bytes() == prefix
         with closing(observe()) as db:
             assert not db.execute('SELECT 1 FROM threads').fetchall()
         thread = send(bodies[0]).raise_for_status().json()['thread_id']
         idle(api, 1)
         first, = coverage(thread, bodies[:1], False)
-        witness(record, first)
+        full = witness(record, first, prefix=prefix)
+        assert len(full.splitlines()) == 11 and len(full) <= 4632
+    diagnostic_controls(tmp_path/'partial.db')
     queued = asyncio.run(enqueue(thread, bodies[1]))
+    assert witness_file().read_bytes() == full
     attempts = coverage(thread, bodies, True)
     assert attempts[0] == first and attempts[1]['link'] == queued != first['link']
     record.update(attempts=attempts, names=[names(s) for s in ORGS], links=links())
@@ -366,13 +1324,21 @@ def test_v1_source(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         assert not target.is_relative_to(LIVE)
     LIVE.rename(SEALED)
     tree = inventory(SEALED)
-    HANDOFF.write_text(json.dumps(dict(tree=tree, parent=guard.manifest()['root'], bodies=bodies,
+    seals.append(['delivery', attest_role(SEALED,'delivery')])
+    assert sum(len(row['orgs']) for _,row in seals) == 14
+    HANDOFF.write_text(json.dumps(dict(tree=tree, seals=seals, parent=guard.manifest()['root'], bodies=bodies,
                                        thread=thread, queued=queued), sort_keys=True))
     record.update(seal=fingerprint(tree), handoff=digest(HANDOFF.read_bytes()))
     publish('source', record)
 
 
 def test_v1_reader(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from tests.helpers.identity_rename import work
+    role = work.enter('test_v1_reader', guard.manifest()['revision'])
+    if role == 'S-diagnostic':
+        returning_reader()
+        return
+    assert role == 'S-boot' and not (ROOT/'return.json').exists()
     record = isolated(tmp_path, monkeypatch)
     old = json.loads((ROOT / 'source.json').read_bytes())
     assert old['sha'] == record['sha'] and old['parent'] != record['parent']
@@ -380,25 +1346,37 @@ def test_v1_reader(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     transfer = json.loads(HANDOFF.read_bytes())
     assert digest(transfer['parent'].encode()) == old['parent']
     assert not Path(transfer['parent']).exists()
+    seals = transfer['seals']
+    assert [role for role, _ in seals] == list(ROLES)
+    for role, row in seals:
+        assert set(row['orgs']) == set(role_slugs(role))
+        assert fingerprint(inventory(role_path(role))) == row['tree']
     tree = transfer['tree']
     assert inventory(SEALED) == tree and fingerprint(tree) == old['seal']
-    shutil.copytree(SEALED, LIVE, symlinks=True)
+    duplicate(SEALED, LIVE, tree)
+    assert attest_role(LIVE, 'delivery') == seals[-1][1]
     assert inventory(LIVE) == tree and links() == old['links']
     assert [names(s) for s in ORGS] == old['names']
     thread, bodies = transfer['thread'], transfer['bodies']
     assert coverage(thread, bodies, True) == old['attempts']
     register()
     (ROOT / 'expected.json').write_text(json.dumps(dict(seq=3, body=bodies[1], first=bodies[0], thread=thread, queued=transfer['queued'])))
+    first_read = None
     for count in (1, 0):
         with daemon(record) as api:
             resolve(api, NEW)
             idle(api, count)
             attempts = coverage(thread, bodies, False)
             assert attempts[0] == old['attempts'][0] and attempts[1]['link'] == transfer['queued']
-            witness(record, attempts[1])
+            observed = witness(record, attempts[1])
+            if first_read is None:
+                first_read = (observed, attempts)
+            else:
+                assert first_read == (observed, attempts)
             assert [names(s) for s in ORGS] == old['names']
     assert inventory(SEALED) == tree and coverage(thread, bodies, False) == attempts
     assert [names(s) for s in ORGS] == old['names']
     witness(record, attempts[1])
     record.update(attempts=attempts, names=old['names'], seal=fingerprint(tree), links=links(), handoff=old['handoff'])
+    asyncio.run(read_history(seals))
     publish('reader', record)
