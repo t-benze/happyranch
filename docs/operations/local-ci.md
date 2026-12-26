@@ -7724,10 +7724,19 @@ The fixture checks both exclusion positions and the ordered incoming
 pages, byte-exact stored finals, cited writer ID, independent logical
 retirement, two keyed reads and typed store complements. A held sibling
 receipt and a held result delivered after selected Stop have independent
-controls. The backpressure cut accounts for bytes already buffered at the
-receiver. An unchanged committed image only establishes the observed
-durable boundary. The first protected statement in either SQL window is
-source-reviewed with the statement-level discriminator **PROOF NOT RUN**.
+controls. Both Stop writers face a full pipe with live work, exact pre-cut
+bytes plus the queued prefix through raw EOF, a progressing sibling and
+a matched live full frame. A saved reading after Stop keeps the unused
+ends with its caller. Occupied and expired first admission retire original
+ends before outer teardown. A duplicate leaves the admitted owner able to
+complete and deliver the bound receipt. The seed checks wake ordering,
+invocation linkage and the exact consumption stamp.
+
+An unchanged committed image establishes the observed durable boundary.
+Review both original SQL deadlines after disposal and the second through
+acceptance. The first protected statement on either handle, tentative SQL
+rollback, native commit/disposal uncertainty and separately localized
+native overruns remain **PROOF NOT RUN**.
 
 For the private duplex exchange and ordinary prompt controls, use the same
 isolated environment. These commands are focused developer checks only.

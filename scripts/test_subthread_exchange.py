@@ -1,4 +1,5 @@
 """Private R only. The peer is a simulated server on three actual OS pipes."""
+import errno
 import json
 import os
 import select
@@ -192,7 +193,7 @@ class Peer:
         turn.update(changes)
         self.event(method="turn/completed", params=dict(threadId=self.sid, turn=turn))
 
-    def run(self, script, *, expect_close=False, exchange=None):
+    def run(self, script, *, expect_close=False, exchange=None, before_admission=None):
         if exchange is None:
             exchange = Prepared(self.owner.history, self.owner).exchange
         r, i = pipe()
@@ -200,6 +201,47 @@ class Peer:
         e, self.err = pipe()
         self.reader = os.fdopen(r.fileno(), "rb", closefd=False)
         process = self.owner.process = SimpleNamespace(stdin=i, stdout=o, stderr=e)
+        if before_admission is not None:
+            original = (i, o, e)
+            remote = (r, self.out, self.err)
+            with r, self.reader, self.out, self.err, i, o, e:
+                fds = tuple(stream.fileno() for stream in original)
+                identities = tuple((info.st_dev, info.st_ino) for info in map(os.fstat, fds))
+                assert len(set(identities)) == 3
+                self.quiet()
+                assert (process.stdin, process.stdout, process.stderr) == original
+                with ThreadPoolExecutor(2) as pool:
+                    if before_admission == "caller":
+                        with pytest.raises(Unavailable):
+                            exchange(process)
+                        assert all(not stream.closed for stream in original)
+                        self.quiet()
+                        result = None
+                        for stream in original:
+                            stream.close()
+                        observer = pool.submit(script, self)
+                    elif before_admission == "occupied":
+                        with self.owner.lock:
+                            began = time.monotonic()
+                            future = pool.submit(exchange, process)
+                            observer = pool.submit(script, self)
+                            result = future.result(2)
+                            assert .95 <= time.monotonic() - began < 2
+                    else:
+                        assert before_admission == "expired"
+                        observer = pool.submit(script, self)
+                        result = pool.submit(exchange, process).result(2)
+                    assert all(stream.closed for stream in original), "First transferee left original pipes open"
+                    for fd, peer_end, identity in zip(fds, remote, identities, strict=True):
+                        with pytest.raises(OSError) as error:
+                            os.fstat(fd)
+                        assert error.value.errno == errno.EBADF
+                        info = os.fstat(peer_end.fileno())
+                        assert (info.st_dev, info.st_ino) == identity
+                    assert observer.result(3) == b""
+                assert all(not stream.closed for stream in remote)
+                assert "private-canary" not in repr(result)
+            return result
         with ThreadPoolExecutor(1) as pool, r, self.reader:
             future = pool.submit(exchange, process)
             try:
@@ -784,6 +826,7 @@ async def test_agent_stages(venue, summary, case):
 async def test_consumer_limits(venue, field, limit, delta):
     history = await sample(venue)
     size = limit + delta
+    oversized_json = field == "json" and delta > 0
     text = "é" * (size // 2) + "x" * (size % 2)
     owner = Owner(history)
     if field in ("issue", "count", "takeaway"):
@@ -801,7 +844,14 @@ async def test_consumer_limits(venue, field, limit, delta):
             raw = raw.ljust(size)
             assert len(raw) == size
         p.final(raw.decode())
-        p.complete(items=[])
+        if oversized_json:
+            # The final notification itself exceeds the limit. Observe refusal
+            # while the peer is still open instead of racing a completion send.
+            fd = p.reader.fileno()
+            assert select.select([fd], [], [], 3)[0], "Oversized final did not close the exchange"
+            assert os.read(fd, 1) == b""
+        else:
+            p.complete(items=[])
 
     outcome = Peer(owner).run(consume)
     result = outcome.candidate

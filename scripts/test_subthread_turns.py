@@ -12,6 +12,7 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import astuple, replace
+from datetime import datetime
 from pathlib import Path
 from tempfile import gettempdir, mkdtemp
 from threading import Barrier, Event, Lock, local
@@ -703,6 +704,8 @@ async def test_selected_stop(monkeypatch: Any) -> None:
     home_lock = acquire_daemon_lock(home)
     runtime = RuntimeDir.init(scratch / "runtime")
     root = runtime.orgs_dir / "alpha"
+    assert scratch.parent == Path(gettempdir()).resolve(strict=True)
+    assert not any(outside.is_relative_to(protected) for protected in (home, runtime.root, root))
     (root / "org").mkdir(mode=0o700, parents=True)
     (root / "org" / "teams.yaml").write_text(
         "default_team: fixture\ntask_default_team: fixture\nteams:\n  fixture:\n"
@@ -893,10 +896,15 @@ def _retired_pipes(identities: tuple) -> None:
             assert (info.st_dev, info.st_ino) not in identities
 
 
-def _received_packet(reserved, store, cwd, child, rows, prefix=(), *, cut=None):
+def _received_packet(reserved, store, cwd, child, rows, prefix=(), *, cut=None, pressure=None,
+                     before_admission=None, duplicate=False):
+    from select import select
+
     from scripts.test_subthread_exchange import Owner as PipeOwner, Peer, wire
 
     class RecordingPeer(Peer):
+        wire_in = 0
+
         def launch(self):
             self.event(id=self.negotiate(), result=self.start)
             self.event(method="thread/started", params=dict(thread=self.thread))
@@ -906,6 +914,7 @@ def _received_packet(reserved, store, cwd, child, rows, prefix=(), *, cut=None):
 
         def send(self, data, target=None):
             super().send(data, target)
+            self.wire_in += len(data)
             if target is None:
                 frame = json.loads(data)
                 if frame.get("method") == "item/completed":
@@ -921,20 +930,45 @@ def _received_packet(reserved, store, cwd, child, rows, prefix=(), *, cut=None):
     owner.grant = reserved.admission
     owner.lock = store.gate
     proof = store.current()
+    deadline = min(proof.expires, monotonic() + .75) if before_admission == "expired" else proof.expires
     owner.evidence = replace(owner.evidence, generation=proof.rights.generation,
-                             deadline=proof.expires, cwd=str(cwd), roots=(str(cwd),))
+                             deadline=deadline, cwd=str(cwd), roots=(str(cwd),))
     peer = RecordingPeer(owner)
     peer.thread["cwd"] = peer.start["cwd"] = peer.inventory["cwd"] = str(cwd)
     peer.start["runtimeWorkspaceRoots"] = [str(cwd)]
-    binding.prepare(owner)
+    if before_admission != "caller":
+        binding.prepare(owner)
+    if before_admission == "expired":
+        sleep(max(0, deadline - monotonic()) + .01)
+        assert deadline <= monotonic() < proof.expires and time() < proof.deadline
     sent, pipes = [], []
+
+    def obsolete(process):
+        owner.process = None
+        try:
+            binding.prepare(owner)
+        finally:
+            owner.process = process
+        pytest.fail("Obsolete saved reading reached preparation before transfer")
 
     def reply(p):
         for stream in (p.reader, p.out, p.err):
             info = os.fstat(stream.fileno())
             pipes.append((info.st_dev, info.st_ino))
-        prompt = p.begin()
         assert len(set(pipes)) == 3
+        if before_admission is not None:
+            fd = p.reader.fileno()
+            assert select([fd], [], [], 3)[0]
+            observed = os.read(fd, 1)
+            assert observed == b"", "Pre-admission refusal sent bytes"
+            return observed
+        prompt = p.begin()
+        if duplicate:
+            process = owner.process
+            original = process.stdin, process.stdout, process.stderr
+            refused, receipt = binding.exchange(process)
+            assert refused.candidate is None and refused.usage is None and not refused.uncertain and receipt is None
+            assert all(not stream.closed for stream in original), "Duplicate retired the first owner's pipes"
         opening = claim.phase == "opening"
         assert prompt == wire(dict(question=QUESTION, discussion=child, lead=L, invitees=[A],
                    speaker=A if opening else L, phase=claim.phase, remaining=2, replies=list(prefix),
@@ -942,19 +976,22 @@ def _received_packet(reserved, store, cwd, child, rows, prefix=(), *, cut=None):
                    omitted=0))
         assert not any(marker.encode() in wire(p.trace[:4]) for marker in (QUESTION, child, rows[0][2]))
         if cut is not None:
-            _cut_buffered_page(p, rows, cut)
+            _cut_buffered_page(p, rows, lambda: cut(binding, owner), pressure)
             return
         cursor = None
         found = {}
         for index in range(128):
-            argument = dict(cursor=cursor)
-            namespace = {"namespace": None} if opening else {}
-            call = dict(type="dynamicToolCall", id=f"call_{index}", tool="history_page", arguments=argument,
-                        **namespace)
-            p.notify("item/started", item=dict(call, status="inProgress"))
-            p.call(index, arguments=argument, **namespace)
-            page = json.loads(p.response(index))
-            p.notify("item/completed", item=dict(call, status="completed", success=True))
+            if index == 0 and pressure is not None:
+                page = _cut_buffered_page(p, rows, None, pressure)
+            else:
+                argument = dict(cursor=cursor)
+                namespace = {"namespace": None} if opening else {}
+                call = dict(type="dynamicToolCall", id=f"call_{index}", tool="history_page", arguments=argument,
+                            **namespace)
+                p.notify("item/started", item=dict(call, status="inProgress"))
+                p.call(index, arguments=argument, **namespace)
+                page = json.loads(p.response(index))
+                p.notify("item/completed", item=dict(call, status="completed", success=True))
             for part in page["rows"]:
                 seq, speaker = part["seq"], part["speaker"]
                 known, previous = found.get(seq, (speaker, b""))
@@ -980,12 +1017,21 @@ def _received_packet(reserved, store, cwd, child, rows, prefix=(), *, cut=None):
         p.final(raw)
         p.complete(items=[])
 
-    outcome, packet = peer.run(reply, exchange=binding.exchange)
+    result = peer.run(reply, exchange=obsolete if before_admission == "caller" else binding.exchange,
+                      before_admission=before_admission)
+    if before_admission is not None:
+        assert not peer.sent and not peer.trace and not sent and not peer.wire_in
+        if before_admission != "caller":
+            outcome, packet = result
+            assert outcome.candidate is None and outcome.usage is None and not outcome.uncertain and packet is None
+        _retired_pipes(tuple(pipes))
+        return tuple(pipes)
+    outcome, packet = result
     if cut is not None:
         assert outcome.candidate is None and outcome.uncertain and packet is None and not peer.extra
         assert not sent
         _retired_pipes(tuple(pipes))
-        return
+        return tuple(pipes)
     assert outcome.candidate is not None and not outcome.uncertain and not peer.extra and packet is not None
     assert outcome.usage == (13 if claim.phase == "opening" else 14)
     thread, turn, sender, raw = sent.pop()
@@ -998,7 +1044,7 @@ def _received_packet(reserved, store, cwd, child, rows, prefix=(), *, cut=None):
     return packet, raw, tuple(pipes)
 
 
-def _cut_buffered_page(peer, rows, cut):
+def _cut_buffered_page(peer, rows, cut, pressure):
     import array
     import fcntl
     import select
@@ -1006,7 +1052,7 @@ def _cut_buffered_page(peer, rows, cut):
 
     from scripts.test_subthread_exchange import wire
 
-    peer.announce(cursor=None)
+    announcement = peer.announce(cursor=None)
     peer.call(namespace=None)
     fd = peer.reader.fileno()
     capacity = fcntl.fcntl(fd, fcntl.F_GETPIPE_SZ)
@@ -1025,6 +1071,16 @@ def _cut_buffered_page(peer, rows, cut):
     expected = wire(dict(id=0, result=dict(success=True, contentItems=[
         dict(type="inputText", text=page_start.decode())])))
     assert len(expected) > capacity * 2
+    earlier = b"".join(wire(frame) + b"\n" for frame in peer.trace)
+    if pressure is not None:
+        pressure.update(capacity=capacity, prefix=expected[:capacity], inbound=peer.wire_in, earlier=len(earlier))
+    if cut is None:
+        page = json.loads(peer.response(0))
+        frame = wire(peer.trace[-1]) + b"\n"
+        assert frame.startswith(expected[:capacity]) and len(frame) > capacity
+        pressure["frame"] = len(frame)
+        peer.notify("item/completed", item=dict(announcement, status="completed", success=True))
+        return page
     cut()
     observed = bytearray()
     until = monotonic() + 3
@@ -1039,6 +1095,10 @@ def _cut_buffered_page(peer, rows, cut):
         pytest.fail("Pipe did not retire after the authority cut")
     assert observed == expected[:capacity] and b"\n" not in observed
     print(f"authority cut: {capacity} already-buffered disclosure bytes, zero later bytes, no complete page")
+    if pressure is not None:
+        pressure["disclosed"] = len(earlier) + len(observed)
+        print(f"earlier={len(earlier)} buffered={len(observed)} inbound_written={peer.wire_in} "
+              f"disclosed_sha256={hashlib.sha256(earlier + observed).hexdigest()}")
 
 
 def _untyped(rows):
@@ -1068,6 +1128,8 @@ def _received_effect(before, after, turn, state, step, raw=None):
 
 @pytest.mark.parametrize(("excluded", "case"), [(4, "roundtrip"), (12, "roundtrip"), (12, "sibling"),
     (12, "stop"), (12, "buffer-live"), (12, "buffer-loss"), (12, "buffer-expiry"),
+    (12, "buffer-selected"), (12, "buffer-keyed"), (12, "saved-reading"),
+    (12, "first-occupied"), (12, "first-expired"), (12, "duplicate"),
     (12, "expired-receipt"), (12, "control-expiry"), (12, "busy-abort")])
 async def test_received_final(monkeypatch, excluded, case):
     """Observe actual guarded receipt delivery against independently captured pipe and SQLite data."""
@@ -1090,9 +1152,10 @@ async def test_received_final(monkeypatch, excluded, case):
         (root / "workspaces" / agent).mkdir(mode=0o700, parents=True)
     main = root / "happyranch.db"
     gate, queue = Lock(), ThreadQueue()
-    task = TaskRecord(id="TASK-23957001", assigned_agent=L, team="fixture", brief="Synthetic attribution")
+    task = TaskRecord(id=f"TASK-{uuid4().int % 900000000 + 100000000}", assigned_agent=L, team="fixture",
+                      brief="Synthetic attribution")
     texts = tuple('雪"' * 23000 if case.startswith("buffer-") and i == 3 else
-                  f" Private message {i:02} — 雪 e\u0301 " for i in range(1, 20))
+                  f" Private {case} message {i:02} — 雪 e\u0301 " for i in range(1, 20))
     rows = tuple((i, L if i == 2 else "founder", texts[i - 1])
                  for i in range(1, 19) if i != excluded)
 
@@ -1184,6 +1247,7 @@ async def test_received_final(monkeypatch, excluded, case):
 
             async def add(seq):
                 sender, task_id = (L, task.id) if seq == excluded else ("founder", None)
+                prior = observe(db)[1] if task_id else None
                 addresses = db.prepare_thread_message(texts[seq - 1])
                 with db._lock:
                     actual, jobs = db.record_conversational_arrival(thread_id=parent, speaker=sender,
@@ -1194,6 +1258,11 @@ async def test_received_final(monkeypatch, excluded, case):
                 AuditLogger(db).log_thread_message_sent(parent, seq=seq, speaker=sender, kind="message")
                 if task_id:
                     assert not jobs
+                    after = observe(db)[1]
+                    for name in ("thread_reply_delivery_state", "thread_invocations"):
+                        assert after[name] == prior[name]
+                    assert all(row[3] == "thread_message_sent"
+                               for row in _untyped(after["audit_log"] - prior["audit_log"]))
                 else:
                     job = await take(jobs)
                     result = db.settle_conversational_reply(token=job.invocation_token, outcome="decline",
@@ -1213,6 +1282,7 @@ async def test_received_final(monkeypatch, excluded, case):
             store = IntentStore(org, layout, gate, lambda: live[0])
             review = store.review()
             assert review.projection.cutoff == 18 and review.projection.rows == rows
+            original_seed = observe(db)[1]
             await add(19)
             fresh = store.review()
             assert fresh.projection.cutoff == 19 and fresh.projection.rows == (*rows, (19, "founder", texts[18]))
@@ -1223,14 +1293,45 @@ async def test_received_final(monkeypatch, excluded, case):
             assert [(r[1], r[2], r[3], r[4], r[5], r[9]) for r in messages] == [
                 (parent, n, L if n in (2, excluded) else "founder", "message", texts[n - 1],
                  task.id if n == excluded else None) for n in range(1, 20)]
-            invocations = _untyped(committed["thread_invocations"])
-            assert Counter(row[6] for row in invocations) == {"consumed": 1, "declined": 16}
-            consumed, = [row for row in invocations if row[6] == "consumed"]
-            assert consumed[13] == 2
-            assert json.loads(review.replies)[0][:2] == [2, consumed[0]]
-            sends = sorted((json.loads(r[4])["seq"], r[2], r[1]) for r in _untyped(committed["audit_log"])
-                           if r[3] == "thread_message_sent")
-            assert sends == [(n, L if n in (2, excluded) else "founder", parent) for n in range(1, 20)]
+            def check_seed(image, through, reviewed):
+                threads = _untyped(image["threads"])
+                assert len(threads) == 1 and threads[0][0] == parent and threads[0][8] == through
+                delivery, = _untyped(image["thread_reply_delivery_state"])
+                assert delivery[:8] == (parent, L, through, through, None, None, None, None)
+                invocations = sorted(_untyped(image["thread_invocations"]))
+                mint_ends = [n for n in range(1, through + 1) if n not in (2, excluded)]
+                assert len(invocations) == len(mint_ends)
+                assert Counter(row[6] for row in invocations) == {"consumed": 1, "declined": through - 3}
+                consumed, *declines = invocations
+                assert consumed[3] == opening.invocation_token and consumed[13] == 2 and consumed[8] is not None
+                assert all(row[8] is None and row[13] is None for row in declines)
+                stamp = consumed[9].encode()
+                datetime.fromisoformat(stamp.decode())
+                assert json.loads(reviewed.replies) == [[2, consumed[0], stamp.hex().upper()]]
+                audits = sorted(_untyped(image["audit_log"]))
+                sends = [(json.loads(r[4])["seq"], r[2], r[1]) for r in audits if r[3] == "thread_message_sent"]
+                assert sends == [(n, L if n in (2, excluded) else "founder", parent) for n in range(1, through + 1)]
+                started, = [r for r in audits if r[3] == "thread_started" and r[1] == parent]
+                assert started[2] == "founder"
+                wakes = [(r[3], json.loads(r[4])) for r in audits
+                         if r[3].startswith("thread_reply_wake_") and r[1] == parent and r[2] == L]
+                expected = []
+                for invocation, preceding, end in zip(invocations, [0, *mint_ends[:-1]], mint_ends, strict=True):
+                    start = preceding + 1
+                    assert invocation[1:3] == (parent, L) and invocation[4:6] == (start, "reply")
+                    expected.append(("thread_reply_wake_created", dict(from_seq=start, through_seq=end,
+                                                                     token_prefix=invocation[3][:8])))
+                    if end == 1:
+                        expected.append(("thread_reply_wake_claimed", dict(from_seq=1, through_seq=1,
+                                                                         token_prefix=invocation[3][:8])))
+                    expected.append(("thread_reply_wake_settled", dict(covered_from_seq=start,
+                        covered_through_seq=end, acknowledged_through_seq=end, required_through_seq=end,
+                        outcome="reply" if end == 1 else "decline", claimed_at=invocation[8], minted_at=invocation[7])))
+                for (event, payload), (action, fields) in zip(wakes, expected, strict=True):
+                    assert event == action and all(payload[name] == value for name, value in fields.items())
+                return threads[0][7]
+
+            assert check_seed(original_seed, 18, review) == check_seed(committed, 19, fresh)
 
             def reserve():
                 _, ordinary = observe(db)
@@ -1265,11 +1366,112 @@ async def test_received_final(monkeypatch, excluded, case):
                 return turn, pending
 
             first, opening = reserve()
-            if case in ("sibling", "stop"):
+            if case in ("sibling", "stop", "buffer-selected", "buffer-keyed"):
                 sibling, other = reserve()
             before = observe(db)
-            if case in ("buffer-loss", "buffer-expiry"):
-                def cut():
+            cwd = root / "workspaces" / A
+
+            def selected_stop(turn, reservation, *, counterpart=None):
+                control = replace(proof, expires=monotonic() + 10)
+                tab = IntentStore(org, layout, gate, lambda: control)
+                selection = _Selection(tab, control, digest(turn.key), turn.child,
+                                       reservation.progress.pending.original, "stop", 2, reservation._binding)
+                select = _SelectedTurns(tab, scope, lambda: selection)
+                assert tab is not store and tab.gate is store.gate and control is not proof
+                denied(select.stop, turn.child, 1)
+                if counterpart is not None:
+                    denied(select.stop, counterpart.child, 2)
+                missing = replace(selection, pending_owner=None)
+                denied(_SelectedTurns(tab, scope, lambda: missing).stop, turn.child, 2)
+                result = select.stop(turn.child, 2)
+                assert (result.child, result.phase, result.version) == (turn.child, "stopped", 3)
+
+            def stopped_image():
+                current = observe(db)
+                _received_effect(before, current, first, (3, "stopped", 1, "", 2, 0),
+                                 (3, "stop", 1, A, "", "", "", ""))
+                return current
+
+            def reopen_stopped():
+                with gate:
+                    verify_custody()
+                    reopened = Database(main, acquisition_timeout=.25)
+                with closing(reopened):
+                    fresh = IntentStore(reopen(org, reopened), layout, gate, lambda: proof)
+                    restored = Turns(fresh, scope, first.key, first.child, lambda: None).read().progress
+                    assert restored.row() == (3, "stopped", 1, "", 2, 0)
+                    assert restored.custody == opening.progress.pending and restored.pending is None
+                    assert restored.replies == () and restored.summary is None
+
+            def advance(turn, reserved, previous, *, pressure=None, duplicate=False):
+                packet, raw, pipes = _received_packet(reserved, store, cwd, turn.child, rows,
+                                                      pressure=pressure, duplicate=duplicate)
+                advanced = reserved._binding.deliver(packet)
+                reply, = advanced.progress.replies
+                _received_effect(previous, observe(db), turn, (3, "summary", 2, L, 2, 1),
+                                 (3, "final", 1, A, "", "", "", reply.id), raw)
+                assert reply.text == _RECEIVED_ANSWER and advanced.progress.custody == reserved.progress.pending
+                return pipes
+
+            if case in ("buffer-selected", "buffer-keyed"):
+                from runtime.daemon.subthread_exchange import FRAME, WIRE
+
+                stopped_facts, live_facts = {}, {}
+
+                def stop_at_pressure(binding, transport):
+                    prepared = binding._prepared
+                    with gate:
+                        prepared._live()
+                        assert store.current() is proof and prepared.grant is opening.admission
+                        assert prepared.evidence.generation == proof.rights.generation == 17
+                        assert transport.current(transport.process) is prepared.evidence
+                    if case == "buffer-selected":
+                        selected_stop(first, opening, counterpart=sibling)
+                    else:
+                        denied(first.stop, 1)
+                        assert first.stop(2).progress.row() == (3, "stopped", 1, "", 2, 0)
+                    assert store.current() is proof and time() < proof.deadline
+                    assert monotonic() < min(proof.expires, prepared.deadline)
+                    assert sibling.read().progress == other.progress
+                    stopped_image()
+
+                pipes = _received_packet(opening, store, cwd, first.child, rows, cut=stop_at_pressure,
+                                         pressure=stopped_facts)
+                stopped = stopped_image()
+                reopen_stopped()
+                assert sibling.read().progress == other.progress and observe(db) == stopped
+                sibling_pipes = advance(sibling, other, stopped)
+                match, live_opening = reserve()
+                live_pipes = advance(match, live_opening, observe(db), pressure=live_facts)
+                assert len(set((*pipes, *live_pipes, *sibling_pipes))) == 9
+                assert (live_facts["capacity"], live_facts["prefix"]) == (stopped_facts["capacity"],
+                                                                         stopped_facts["prefix"])
+                frame, buffered = live_facts["frame"], stopped_facts["capacity"]
+                prior = stopped_facts["earlier"] + stopped_facts["inbound"]
+                assert stopped_facts["disclosed"] == stopped_facts["earlier"] + buffered
+                assert buffered < frame <= FRAME and prior + FRAME <= WIRE
+                print(f"matched full frame={frame}, inferred charge={prior + frame}, inferred withheld={frame-buffered}")
+            elif case == "saved-reading":
+                selected_stop(first, opening)
+                stopped = stopped_image()
+                unused = _received_packet(opening, store, cwd, first.child, rows, before_admission="caller")
+                reopen_stopped()
+                assert observe(db) == stopped
+                live_turn, live_opening = reserve()
+                live_pipes = advance(live_turn, live_opening, observe(db))
+                assert len(set((*unused, *live_pipes))) == 6
+            elif case in ("first-occupied", "first-expired"):
+                _received_packet(opening, store, cwd, first.child, rows, before_admission=case.removeprefix("first-"))
+                assert observe(db) == before and first.read().progress == opening.progress
+                assert store.current() is proof and time() < proof.deadline and monotonic() < proof.expires
+                assert observe(db) == before
+            elif case == "duplicate":
+                advance(first, opening, before, duplicate=True)
+                after = observe(db)
+                denied(first.stop, 2)
+                assert observe(db) == after
+            elif case in ("buffer-loss", "buffer-expiry"):
+                def cut(binding, owner):
                     if case == "buffer-loss":
                         with gate:
                             live[0] = replace(proof, allowed=False)
@@ -1337,14 +1539,8 @@ async def test_received_final(monkeypatch, excluded, case):
                         assert monotonic() < proof.expires
                         denied(opening._binding.deliver, packet)
                         assert observe(db) == before
-                    intent = digest(first.key)
-                    other_control = replace(proof, expires=monotonic() + 10)
-                    control_store = IntentStore(org, layout, gate, lambda: other_control)
-                    binding = _Selection(control_store, other_control, intent, first.child, opening.progress.pending.original, "stop", 2)
-                    stopped = _SelectedTurns(control_store, scope, lambda: binding).stop(first.child, 2)
-                    assert (stopped.child, stopped.phase, stopped.version) == (first.child, "stopped", 3)
-                    cut = observe(db)
-                    _received_effect(before, cut, first, (3, "stopped", 1, "", 2, 0), (3, "stop", 1, A, "", "", "", ""))
+                    selected_stop(first, opening)
+                    cut = stopped_image()
                     if case == "stop":
                         denied(opening._binding.deliver, packet)
                         assert sibling.read().progress == other.progress

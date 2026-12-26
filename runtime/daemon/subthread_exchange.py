@@ -8,6 +8,7 @@ import select
 import stat
 from contextlib import contextmanager
 from dataclasses import dataclass
+from threading import Lock
 from time import monotonic
 from typing import Any, Protocol
 
@@ -90,6 +91,7 @@ class Prepared:
     def __init__(self, history: SubthreadHistory, owner: Owner):
         self.history, self.owner = history, owner
         self.deadline = monotonic() + 300
+        self._transfer = Lock()
         self.process = None
         self._streams = ()
         self._receipt: _FinalReceipt | None = None
@@ -154,16 +156,20 @@ class Prepared:
 
     def _exchange(self, process: Any, *, expected_prompt: bytes | None = None
                   ) -> tuple[Outcome, _FinalReceipt | None]:
-        streams = []
+        streams = ()
         attempted = False
         try:
-            with self._gate():
-                require(self.process is None and process is not None)
-                streams = [getattr(process, name, None) for name in ("stdin", "stdout", "stderr")]
+            # Only the first caller can take custody. Arm its cleanup before
+            # the owner gate can refuse admission, and never wait with both locks.
+            with self._transfer:
+                if self.process is not None or process is None:
+                    return Outcome(None, None, False), None
+                streams = tuple(getattr(process, name, None) for name in ("stdin", "stdout", "stderr"))
                 self.process = process
+            with self._gate():
                 if expected_prompt is not None:
                     require(self.prompt == expected_prompt)
-                    self._streams = tuple(streams)
+                    self._streams = streams
                     info = [os.fstat(stream.fileno()) for stream in streams]
                     pipes = tuple((entry.st_dev, entry.st_ino) for entry in info)
                     require(len(set(pipes)) == 3 and all(stat.S_ISFIFO(entry.st_mode) for entry in info))
@@ -196,12 +202,12 @@ class Prepared:
                     self.dialog.pending = None
             with self._gate():
                 self._live()
-                process.stdin.close()
+                streams[0].close()
             while (frame := io.receive(draining=True)) is not None:
                 io.notify(frame, None)
             for stream in streams:
                 stream.close()
-            streams.clear()
+            streams = ()
             with self._gate():
                 self._live()
                 raw = self.dialog.final["text"]

@@ -183,11 +183,22 @@ receipt, physical issue and retirement have separate evidence requirements.
 ### Disconnected received final
 
 The handoff schedule starts with separate A and B assignments. The two
-reservations can be pending at the same version. `WireRelease` and
-`ReceiveReceipt` require original live authority. `ConsumeReceipt` checks
+reservations can be pending at the same version. `Transfer` records a single
+owner before admission. `FirstAdmissionRefusal` retires its captured ends
+before any release, and `DuplicateRefusal` preserves the winner's ends.
+`WireRelease` separates a first fragment from the last fragment.
+`BeginHandoffStop` represents each authorized writer closing eligibility
+before a possible effect. `EndHandoffStop` can confirm the Stop or hold
+custody with an uncertain outcome. `ReceiveReceipt` requires the live
+original reservation after the last fragment. `ConsumeReceipt` checks
 independent receipt origin against the recipient's pending reservation.
+A rejects B's packet without disposing it. `OutsideForeignDisposal`
+explicitly gives disposal to B's outside owner, as in the fixture's
+separate disposal and fresh B control.
 The post-wait layout guards hold in both SQL windows. The comparison uses
-a detached first-window version and the original recipient. Effect,
+a detached first-window version and the original recipient. A late first
+disposal refuses before the second acquisition. A late second disposal
+holds uncertainty after a possible effect and suppresses acceptance. Effect,
 commit, disposal, return and independently authorized outside retirement
 are distinct. The v4 summary cites A's committed v3 answer before v5
 readback. Stop freezes the pending prefix and keeps original custody.
@@ -209,6 +220,13 @@ Use the Turns SANY and TLC commands above with fresh state paths.
 | handoff | Original receipt and authority, custody, committed prefix and summary constraints hold. |
 | handoffPath | The negated witness fails after live B-to-A refusal, matched A through v5, outside retirement, loss and two useful reads. |
 | handoffStop | The negated witness fails after selected Stop on A and refusal of its previously held receipt, with live B pending. |
+| handoffSelectedPartial, handoffKeyedPartial | Each negated witness fails after its Stop entrance cuts a partial release and B can progress. |
+| handoffSavedReading | The negated witness fails after selected Stop before transfer. |
+| handoffAdmission, handoffDuplicate | Negated witnesses fail at pre-admission retirement and successful delivery after duplicate refusal. |
+| handoffStopUnknown | The negated witness fails after Stop opens possible effect following a partial release and holds original custody. |
+| handoffFirstDisposal, handoffSecondDisposal | Negated witnesses fail at first-window refusal and second-window withheld acceptance with retained custody. |
+| handoffLateRelease | Removing the release veto allows an additional fragment after Stop begins. |
+| handoffLateFirst, handoffLateSecond | Removing one post-disposal guard permits a second acquisition or late acceptance. |
 | handoffAbort | The negated witness fails after valid rollback with no committed final and original custody. |
 | handoffUncertain | The negated witness fails after a committed final whose return is uncertain, with original custody. |
 | handoffRegrant | The negated witness fails with the old receipt held at its first wait after regrant. |

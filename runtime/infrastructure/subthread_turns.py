@@ -208,6 +208,7 @@ class Turns:
                  closed: Callable[[], Reservation | None]) -> None:
         self.store, self.scope, self.key, self.child = store, scope, key, child
         self.closed = closed
+        self._pending: _TurnBinding | None = None
 
     def read(self) -> Reading:
         return self._apply("read")
@@ -232,16 +233,21 @@ class Turns:
 
         store = self.store
         committed = False
-        checked = None if delivery is None else delivery._check_delivery
+        acceptance_end = float("inf")
+
+        def checked(proof: Authority) -> None:
+            require(monotonic() < acceptance_end)
+            delivery._check_delivery(proof)
+
         if delivery is not None:
             require(kind == "final" and delivery.turns is self and claim is delivery.claim)
         try:
-            with store._owner(self.scope, selected=checked) as proof:
+            with store._owner(self.scope, selected=checked if delivery is not None else None) as proof:
                 require(type(self.key) is str and re.fullmatch("[0-9a-f]{128}", self.key)
                         and self.key == _correlation(self.scope, self.key[:64]) and identifier(self.child))
                 key = hashlib.sha256(self.key.encode()).hexdigest()
                 def original() -> None:
-                    if checked is not None:
+                    if delivery is not None:
                         checked(proof)
                         require(time() < proof.deadline)
 
@@ -259,12 +265,13 @@ class Turns:
                     return neighbors, _Discussion(self.child, question, projection,
                                                    _digest(proof.rights, projection), ledger)
 
-                if checked is None:
+                if delivery is None:
                     with store._transaction(proof) as (c, end):
                         discussion = _load(c, key, proof, end, self.child)
                 else:
-                    with store._transaction(proof, selected=original) as (c, end, anchors):
-                        neighbors, discussion = family(c, end)
+                    with store._transaction(proof, selected=original) as (c, read_end, anchors):
+                        neighbors, discussion = family(c, read_end)
+                    require(monotonic() < read_end)
                     original()
                 ledger = discussion.ledger
                 state = discussion.replay()
@@ -312,24 +319,32 @@ class Turns:
                         require(time() < ledger.deadline)
 
                 valid()
-                if checked is None:
+                if delivery is None:
                     with store._transaction(proof) as (c, end):
                         valid()
                         require(_load(c, key, proof, end, self.child) == discussion)
                         if kind != "read":
+                            if kind == "stop":
+                                valid()
+                                require(monotonic() < end)
+                                if state.pending is not None:
+                                    _revoke_pending(self._pending, store, self.scope, key, discussion, state)
                             _commit(c, key, ledger, step, raw, after)
                         valid()
                 else:
-                    with store._transaction(proof, selected=valid) as (c, end, again):
-                        require(again == anchors and family(c, end) == (neighbors, discussion))
+                    with store._transaction(proof, selected=valid) as (c, write_end, again):
+                        require(again == anchors and family(c, write_end) == (neighbors, discussion))
                         valid()
+                        require(monotonic() < write_end)
                         _commit(c, key, ledger, step, raw, after)
                         valid()
+                    acceptance_end = write_end
                 committed = kind != "read"
                 valid()
-                if kind == "reserve" and not reading.overflow:
-                    reading = replace(reading, _binding=_TurnBinding(
-                        self, proof, key, discussion.projection.cutoff, reading))
+                if kind == "reserve":
+                    self._pending = _TurnBinding(self, proof, key, discussion.projection.cutoff, reading)
+                    if not reading.overflow:
+                        reading = replace(reading, _binding=self._pending)
                 return reading
         except Unavailable:
             if committed:
@@ -355,18 +370,19 @@ class _TurnBinding:
 
     def __init__(self, turns: Turns, proof: Authority, assignment: str, cutoff: int,
                  reserved: Reading) -> None:
-        require(reserved.progress.pending is not None and reserved.admission is not None
-                and reserved.prompt is not None)
+        require(reserved.progress.pending is not None)
         self.turns, self.lock = turns, turns.store.gate
         self.original = _BoundReservation(proof, turns.store, turns.scope, turns.store.db,
                                           turns.key, turns.child, assignment, cutoff, reserved)
         self.claim = reserved.progress.pending
+        self._eligible = True
         self._transport: Owner | None = None
         self._prepared: Prepared | None = None
 
     def _check(self, proof: Authority) -> None:
         original = self.original
-        require(self.turns.store is original.store and original.store.db is original.db
+        require(self._eligible and self.turns._pending is self
+                and self.turns.store is original.store and original.store.db is original.db
                 and original.store.org.db is original.db and original.store.gate is self.lock
                 and proof is original.proof and original.store.current() is proof
                 and self.turns.scope == original.scope and self.turns.key == original.key
@@ -400,6 +416,7 @@ class _TurnBinding:
         try:
             original = self.original
             self._check(original.proof)
+            require(original.reserved.admission is not None and original.reserved.prompt is not None)
             require(self._transport is None and owner.lock is self.lock)
             self._transport = owner
             history = _ReviewedHistory(original.store, original.cutoff)
@@ -430,6 +447,25 @@ class _TurnBinding:
         return self.turns._apply("final", claim=self.claim, raw=raw, delivery=self)
 
 
+def _revoke_pending(owner: _TurnBinding | None, store: IntentStore, scope: Scope, key: str,
+                    discussion: _Discussion, state: Progress) -> None:
+    """Called under the controlling writer's gate, immediately before a possible Stop effect."""
+    require(type(owner) is _TurnBinding and owner.turns._pending is owner and owner._eligible)
+    original = owner.original
+    ledger = discussion.ledger
+    require(owner.lock is store.gate and original.store.gate is store.gate
+            and owner.turns.store is original.store and owner.turns.scope == original.scope
+            and owner.turns.key == original.key and owner.turns.child == original.child
+            and original.db is store.db and original.store.db is store.db and original.store.org.db is store.db
+            and original.scope == scope and original.assignment == key and original.child == discussion.child
+            and original.cutoff == discussion.projection.cutoff and original.proof.rights.generation == ledger.generation
+            and original.proof.deadline == ledger.deadline and owner.claim.original == ledger.original
+            and _matches(state.pending, owner.claim))
+    # A possible effect latches the veto. Transaction failure alone cannot
+    # prove a safe rollback and independent disposition of the original owner.
+    owner._eligible = False
+
+
 @dataclass(frozen=True, repr=False)
 class _Selection:
     """Independent, in-memory admission held by the synthetic owner."""
@@ -440,6 +476,7 @@ class _Selection:
     original_seal: str
     action: str
     version: int | None = None
+    pending_owner: _TurnBinding | None = None
 
 
 @dataclass(frozen=True, repr=False)
@@ -485,6 +522,7 @@ class _SelectedTurns:
         binding = None
         committed = False
         limit = float("inf")
+        acceptance_end = float("inf")
 
         def checked(proof: Authority) -> None:
             nonlocal binding
@@ -499,7 +537,7 @@ class _SelectedTurns:
                     and child == binding.child and re.fullmatch("[0-9a-f]{64}", child)
                     and type(binding.assignment) is str and re.fullmatch("[0-9a-f]{64}", binding.assignment)
                     and type(binding.original_seal) is str and re.fullmatch("[0-9a-f]{64}", binding.original_seal)
-                    and monotonic() < limit)
+                    and monotonic() < min(limit, acceptance_end))
             _authorized(proof, self.scope)
             if action == "stop":
                 require(type(version) is int and type(binding.version) is int
@@ -513,8 +551,9 @@ class _SelectedTurns:
                     checked(proof)
 
                 valid()
-                with store._transaction(proof, selected=valid) as (c, end, anchors):
-                    first = _selected_family(c, end, binding, child, valid)
+                with store._transaction(proof, selected=valid) as (c, read_end, anchors):
+                    first = _selected_family(c, read_end, binding, child, valid)
+                require(monotonic() < read_end)
                 valid()
                 discussion, _, _ = first
                 state = discussion.replay()
@@ -526,13 +565,17 @@ class _SelectedTurns:
                                  (discussion.question, discussion.ledger.content(), None, step, None))
 
                 valid()
-                with store._transaction(proof, selected=valid) as (c, end, latest_anchors):
-                    second = _selected_family(c, end, binding, child, valid)
+                with store._transaction(proof, selected=valid) as (c, write_end, latest_anchors):
+                    second = _selected_family(c, write_end, binding, child, valid)
                     require(second == first and latest_anchors == anchors)
                     confirmed, key, _ = second
                     valid()
+                    require(monotonic() < write_end)
                     if action == "stop":
+                        if state.pending is not None:
+                            _revoke_pending(binding.pending_owner, store, self.scope, key, confirmed, state)
                         _commit(c, key, confirmed.ledger, step, None, after)
+                acceptance_end = write_end
                 committed = action == "stop"
                 valid()
                 reading = _SelectedReading(confirmed.child, after.phase, after.version)
