@@ -121,6 +121,18 @@ def precheck(paths: list[Path], *, limit: int) -> None:
             raise TransferError(f"attachment_too_large: max_bytes={limit}", 2)
 
 
+def _matches_naming_receipt(result: dict, send_id: str, thread_id: str | None) -> bool:
+    destination = result.get("thread_id")
+    sequence = result.get("message_seq")
+    if (result.get("send_id") != send_id or not isinstance(destination, str)
+            or type(sequence) is not int or not 1 <= sequence <= 9_007_199_254_740_991):
+        return False
+    if thread_id is not None:
+        return destination == thread_id
+    # next_thread_id pads positive numbers to a minimum of three digits.
+    return re.fullmatch(r"THR-(?:00[1-9]|0[1-9][0-9]|[1-9][0-9]{2,})", destination) is not None
+
+
 class ThreadFiles:
     def __init__(self, client: OpcClient, slug: str, control: dict) -> None:
         self.client, self.slug, self.control = client, slug, control
@@ -128,18 +140,27 @@ class ThreadFiles:
         self.base = f"/api/v1/orgs/{slug}/thread-file-operations/"
         self.operations: list[str] = []
         self.not_admitted: set[str] = set()
+        self.naming_receiver: str | None = None
+        self.naming_task = False
 
-    def request(self, method: str, path: str, **kwargs: object) -> httpx.Response:
+    def pin_naming_receiver(self, receiver: str, comparison: str, *, task: bool = False) -> None:
+        self.naming_receiver, self.naming_task = receiver, task
+        base = f"{receiver}/threads/compose-as-agent" if task else receiver
+        self.base = f"{base}/thread-file-operations/"
+        self.headers["X-HappyRanch-Naming-Comparison"] = comparison
+
+    def request(self, method: str, path: str, *, retry_busy: bool = True, **kwargs: object) -> httpx.Response:
         begin_id = path.removeprefix(self.base) if method == "PUT" and path.startswith(self.base) else None
         for attempt in range(RETRIES + 1):
             headers = {**self.headers, **({"Content-Type": "application/octet-stream"} if "content" in kwargs else {})}
             # A new Begin attempt can be admitted even after an earlier busy reply.
             if begin_id in self.operations:
                 self.not_admitted.discard(begin_id)
-            response = self.client.request(method, path, headers=headers, timeout=TRANSFER_TIMEOUT, **kwargs)
+            options = {"follow_redirects": False} if self.naming_receiver else {}
+            response = self.client.request(method, path, headers=headers, timeout=TRANSFER_TIMEOUT, **options, **kwargs)
             if begin_id in self.operations and refusal(response) in ("HTTP 429 upload_busy", "HTTP 422 invalid_metadata"):
                 self.not_admitted.add(begin_id)
-            if response.status_code != 429 or refusal(response) != "HTTP 429 upload_busy":
+            if not retry_busy or response.status_code != 429 or refusal(response) != "HTTP 429 upload_busy":
                 return response
             if attempt == RETRIES:
                 raise TransferError("HTTP 429 upload_busy: retry limit reached")
@@ -169,7 +190,13 @@ class ThreadFiles:
         identifier(operation_id)
         path = (f"/api/v1/orgs/{self.slug}/thread-message-operations/{operation_id}/status" if send
                 else self.base + operation_id + "/status")
-        return require(self.request("POST", path, json=self.control))
+        if send and self.naming_receiver:
+            route = f"threads/compose-as-agent/status/{operation_id}" if self.naming_task else f"thread-message-operations/{operation_id}/status"
+            path = f"{self.naming_receiver}/{route}"
+        result = require(self.request("POST", path, json=self.control))
+        if send and self.naming_receiver and result.get("send_id") != operation_id:
+            raise TransferError("unattributable send status; delivery unknown", 5)
+        return result
 
     def cancel(self, operation_id: str) -> dict:
         identifier(operation_id)
@@ -194,6 +221,9 @@ class ThreadFiles:
             result["check_status"] = "threads message-status " + send_id
         else:
             result["check_status"] = "threads attachments status <operation-uuid>"
+        if self.naming_receiver:
+            result["naming_generation"] = self.naming_receiver.rsplit("/", 1)[1]
+            result["check_status"] += " --naming-generation " + result["naming_generation"]
         print(json.dumps(result))
 
     def cancel_all(self) -> bool:
@@ -291,7 +321,7 @@ class ThreadFiles:
         except OSError:
             raise TransferError("source_changed or unreadable during upload") from None
 
-    def post_message(self, path: str, payload: dict) -> httpx.Response:
+    def post_message(self, path: str, payload: dict, *, thread_id: str | None = None) -> httpx.Response:
         commit = payload.get("file_commit")
         if not commit:
             return self.client.post(path, json=payload)
@@ -299,12 +329,20 @@ class ThreadFiles:
         self.operations = list(commit["operation_ids"])
         print("Sending", file=sys.stderr)
         try:
-            response = self.request("POST", path, json=payload)
-            if response.status_code < 500:
+            # A pinned final POST consumes its comparison before capacity
+            # admission. Never replay it, even on upload_busy.
+            response = self.request("POST", path, json=payload, retry_busy=self.naming_receiver is None)
+            if (self.naming_receiver and response.status_code == 409
+                    and refusal(response) == "HTTP 409 naming_comparison_required"):
+                raise TransferError("Delivery unknown: comparison unavailable", 5)
+            if response.status_code < 500 and not (self.naming_receiver and response.is_redirect):
                 # A malformed successful reply is also uncertain.
                 if response.is_success:
                     result = require(response)
-                    if (result.get("send_id") != send_id or not isinstance(result.get("thread_id"), str)
+                    if self.naming_receiver:
+                        if not _matches_naming_receipt(result, send_id, thread_id):
+                            raise TransferError("invalid send receipt; check original send status", 5)
+                    elif (result.get("send_id") != send_id or not isinstance(result.get("thread_id"), str)
                             or type(result.get("message_seq")) is not int or result["message_seq"] < 1):
                         raise TransferError("invalid send receipt; check original send status", 5)
                     print("Sent", file=sys.stderr)
@@ -327,15 +365,28 @@ class ThreadFiles:
         try:
             status = self.status(send_id, send=True)
         except (TransferError, httpx.HTTPError, KeyboardInterrupt):
-            if interrupted:
+            if interrupted and not self.naming_receiver:
                 self.cancel_all()
             self.recovery_receipt(send_id=send_id)
+            if self.naming_receiver:
+                raise TransferError("Delivery unknown: check the original send status", 5) from None
             raise TransferError("send result unknown; use threads message-status with the original ID", 5) from None
+        if self.naming_receiver:
+            # status() checked the original send ID. Missing fields cannot
+            # establish failure, even when the state label says failed.
+            match status:
+                case {"state": "committed"} if _matches_naming_receipt(status, send_id, thread_id):
+                    pass
+                case {"state": "failed", "thread_id": None, "message_seq": None}:
+                    pass
+                case _:
+                    self.recovery_receipt(send_id=send_id)
+                    raise TransferError("Delivery unknown: check the original send status", 5)
         if status.get("state") == "committed":
             print(json.dumps(status))
             print("Sent (confirmed by status)", file=sys.stderr)
             raise SystemExit(0)
-        cancelled = self.cancel_all() if interrupted else False
+        cancelled = self.cancel_all() if interrupted and not self.naming_receiver else False
         self.recovery_receipt(state=status.get("state", "unknown"), send_id=send_id)
         # A delayed send may still commit even after upload cancellation.
         exit_code = 3 if status.get("state") == "failed" else 5

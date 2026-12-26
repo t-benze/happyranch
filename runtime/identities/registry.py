@@ -22,8 +22,9 @@ from runtime.infrastructure.thread_mentions import MessageAddresses
 
 from runtime.orchestrator.agent_def import parse_agent_text
 from runtime.orchestrator.teams import TeamsRegistry
-from .schema import (MAX_ROWS, NamingError, NAMING_DDL, SCAN_SECONDS,
-                     execute_literal, read_rows, transaction, validate_names)
+from .naming_v2 import NAMING_V2_DDL, name_key, valid_agent_key, valid_agent_label
+from .schema import (MAX_ROWS, NamingError, SCAN_SECONDS, execute_literal, read_rows,
+                     transaction, upgrade_names, validate_names)
 
 _LABEL = re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}', re.ASCII)
 _ID = re.compile(r'[a-z0-9_]{1,64}', re.ASCII)
@@ -176,7 +177,21 @@ def capture_namespace(root: Path, teams):
     return second
 
 
-def validate_rows(owner_rows, claim_rows, namespace=None):
+def _valid_label(label: str, kind: str, version: int) -> bool:
+    if kind == 'agent' and version == 2:
+        return valid_agent_label(label)
+    return _LABEL.fullmatch(label) is not None
+
+
+def _valid_claim(token: str, kind: str, name: str, version: int) -> bool:
+    if token == name:
+        return True
+    if kind == 'agent' and version == 2:
+        return valid_agent_key(token)
+    return token == token.lower() and _LABEL.fullmatch(token) is not None
+
+
+def validate_rows(owner_rows, claim_rows, namespace=None, *, version: int = 2):
     owners = {}
     claims = {}
     deadline = time.monotonic() + SCAN_SECONDS
@@ -194,7 +209,7 @@ def validate_rows(owner_rows, claim_rows, namespace=None):
                 or (kind == 'agent' and life == 'founder')
                 or (label is None and life != 'absent')
                 or (label is not None and (not isinstance(label, str)
-                    or (label != name and _LABEL.fullmatch(label) is None)))):
+                    or (label != name and not _valid_label(label, kind, version))))):
             raise NamingError('naming_owner_corrupt')
         owners[key] = row
     if ('founder', 'founder') not in owners:
@@ -206,8 +221,7 @@ def validate_rows(owner_rows, claim_rows, namespace=None):
         key = (kind, name)
         owner = owners.get(key)
         if (owner is None or not isinstance(token, str) or token in claims
-                or token != token.lower() or not token
-                or (token != name.lower() and _LABEL.fullmatch(token) is None)
+                or not _valid_claim(token, kind, name, version)
                 or type(reserved) is not int or reserved not in (0, 1)
                 or type(permanent) is not int or permanent not in (0, 1)
                 or not (reserved or permanent)
@@ -221,7 +235,7 @@ def validate_rows(owner_rows, claim_rows, namespace=None):
         if life != 'absent' and (own_id is None or own_id[1:3] != key or own_id[3] != 1):
             raise NamingError('naming_live_id_missing')
         if label is not None:
-            current = claims.get(label.lower())
+            current = claims.get(name_key(label))
             if current is None or current[1:3] != key or (label != name and not current[4]):
                 raise NamingError('naming_current_claim_missing')
         if life == 'absent' and label is None and key in chosen_owners:
@@ -295,13 +309,15 @@ def reconcile_namespace(org: Any, namespace: Namespace, *, install: bool = False
         version = (validate_naming_install_admission(
             conn, org_slug=org.slug, expected_db_path=expected_db_path, load_source=True,
         ) if install else validate_names(conn, org_slug=org.slug))
+        if compare_only and version != 2:
+            return False
+        if install and version == 1:
+            upgrade_names(conn, org_slug=org.slug)
         if not version:
-            if compare_only:
-                return False
             if not install:
                 raise NamingError('naming_not_installed')
-            execute_literal(conn, NAMING_DDL)
-            conn.execute('INSERT INTO identity_name_schema VALUES (1,1,?)', (org.slug,))
+            execute_literal(conn, NAMING_V2_DDL)
+            conn.execute('INSERT INTO identity_name_schema VALUES (1,2,?)', (org.slug,))
             conn.execute('INSERT INTO identity_name_owners VALUES (?,?,?,?,?)',
                          ('founder', 'founder', 'founder', 'founder', 1))
             conn.execute('INSERT INTO identity_name_claims VALUES (?,?,?,?,?)',
@@ -502,7 +518,11 @@ async def naming_writer(org, interval):
 
 
 async def rename_owner(org, *, kind, canonical_id, label, expected_revision):
-    editable_label(label)  # ID default exceptions never broaden editing.
+    if kind == 'agent':
+        if not valid_agent_label(label):
+            raise NamingError('invalid_identity_label')
+    else:
+        editable_label(label)  # ID default exceptions never broaden editing.
     if type(expected_revision) is not int or expected_revision <= 0:
         raise NamingError('invalid_identity_revision')
     async with org.workflow_authority.async_writer_interval(publisher='identity_name_changed') as interval:
@@ -517,8 +537,8 @@ async def rename_owner(org, *, kind, canonical_id, label, expected_revision):
                     # transaction must still finish rollback before interval exit;
                     # a rollback failure has a different exception identity.
                     with interval.validation():
-                        validate_names(conn, org_slug=org.slug)
-                        owners, claims = validate_rows(*read_rows(conn), snapshot)
+                        version = validate_names(conn, org_slug=org.slug)
+                        owners, claims = validate_rows(*read_rows(conn), snapshot, version=version)
                         key = (kind, canonical_id)
                         owner = owners.get(key)
                         if owner is None or owner[2] == 'absent':
@@ -527,7 +547,9 @@ async def rename_owner(org, *, kind, canonical_id, label, expected_revision):
                             raise NamingError('stale_identity_revision')
                         if owner[3] == label:
                             return Subject(*owner, 'current')
-                        token = label.lower()
+                        if version == 1 and _LABEL.fullmatch(label) is None:
+                            raise NamingError('naming_upgrade_required')
+                        token = name_key(label)
                         claimed = claims.get(token)
                         if claimed is not None and claimed[1:3] != key:
                             raise NamingError('identity_name_unavailable')
@@ -535,7 +557,7 @@ async def rename_owner(org, *, kind, canonical_id, label, expected_revision):
                         conn.execute('INSERT INTO identity_name_claims VALUES (?,?,?,?,?)', (token, *key, 0, 1))
                     else:
                         conn.execute('UPDATE identity_name_claims SET permanent=1 WHERE normalized_name=?', (token,))
-                    conn.execute('UPDATE identity_name_claims SET permanent=1 WHERE normalized_name=?', (owner[3].lower(),))
+                    conn.execute('UPDATE identity_name_claims SET permanent=1 WHERE normalized_name=?', (name_key(owner[3]),))
                     conn.execute('UPDATE identity_name_owners SET current_label=?,revision=revision+1 WHERE kind=? AND canonical_id=? AND revision=?',
                                  (label, *key, expected_revision))
                     payload = json.dumps({'org_slug': org.slug, 'kind': kind, 'canonical_id': canonical_id,
@@ -548,17 +570,17 @@ async def rename_owner(org, *, kind, canonical_id, label, expected_revision):
                     return Subject(kind, canonical_id, owner[2], label, expected_revision + 1, 'current')
 
 
-def classify(org, token):
+def classify(org, token, *, human_lookup: bool = False):
     """Typed internal lookup with actual ID precedence and fresh alias capture."""
     from runtime.orchestrator import prompt_loader
     from runtime.orchestrator._paths import OrgPaths
-    if not isinstance(token, str) or not token.isascii():
+    if not isinstance(token, str) or (not token.isascii() and not human_lookup):
         return None
-    folded = token.lower()
+    folded = token.lower() if token.isascii() else None
     direct = None
     if folded == 'founder':
         direct = Subject('founder', 'founder', 'founder', None, None, 'id')
-    elif _ID.fullmatch(folded):
+    elif folded is not None and _ID.fullmatch(folded):
         paths = OrgPaths(org.root)
         for lifecycle, loader in (('active', prompt_loader.load_agent),
                                   ('pending', prompt_loader.load_pending_agent),
@@ -574,26 +596,36 @@ def classify(org, token):
         # No stale cached alias; filesystem capture is outside the DB read lock.
         namespace = capture_namespace(org.root, org.teams)
         with org.db.coherent_read_view() as conn:
-            if not validate_names(conn, org_slug=org.slug):
+            version = validate_names(conn, org_slug=org.slug)
+            if not version:
                 raise NamingError('naming_not_installed')
-            owners, claims = validate_rows(*read_rows(conn), namespace)
+            owners, claims = validate_rows(*read_rows(conn), namespace, version=version)
             if direct is not None:
                 owner = owners.get((direct.kind, direct.canonical_id))
                 if owner is None or owner[2] != direct.lifecycle:
                     raise NamingError('naming_projection_mismatch')
                 return Subject(*owner, 'id')
-            claim = claims.get(folded)
-            if claim is None:
+            if version == 1 and not token.isascii():
                 return None
-            owner = owners[claim[1:3]]
-            category = 'current' if owner[2] != 'absent' and owner[3].lower() == folded else 'former'
-            return Subject(*owner, category)
+            return _classify_claim(owners, claims, name_key(token))
     except (ValueError, OSError, UnicodeError, sqlite3.DatabaseError):
         org.naming_readiness = 'unavailable'
         org.naming_diagnostic = 'naming_lookup_unavailable'
         if direct is not None:
             return direct
         raise NamingError('naming_unavailable') from None
+
+
+def _classify_claim(owners: dict, claims: dict, folded: str) -> Subject | None:
+    claim = claims.get(folded)
+    if claim is None:
+        return None
+    owner = owners[claim[1:3]]
+    if owner[2] != 'absent' and name_key(owner[3]) == folded:
+        return Subject(*owner, 'current')
+    if claim[4]:
+        return Subject(*owner, 'former')
+    return None
 
 
 class FormerNameError(NamingError):
@@ -605,49 +637,70 @@ class FormerNameError(NamingError):
                         'canonical_id': subject.canonical_id, 'kind': subject.kind}
 
 
-def classify_message_addresses(org: Any, tokens: list[str]) -> tuple[list[Subject | None], tuple | None]:
+class AmbiguousMessageName(NamingError):
+    def __init__(self, address: str) -> None:
+        super().__init__('ambiguous_body_mention')
+        self.details = {'address': address}
+
+
+def classify_message_addresses(
+    org: Any,
+    tokens: list[str],
+    *,
+    enhanced: bool = False,
+    longer: tuple[str, ...] = (),
+) -> tuple[list[Subject | None], tuple | None]:
     """One read-only namespace capture before any message/attachment effect.
 
     Unknown message text is not a lookup error when names are available.
     When unavailable, preserve actual ID access, while non-ID addresses refuse
     with the existing org-local naming_unavailable policy. No reconciliation.
     """
-    if not tokens:
+    if not tokens and not longer:
         return [], None
     if getattr(org, 'naming_readiness', 'unavailable') != 'ready':
-        return [classify(org, token) for token in tokens], None
+        if longer:
+            raise NamingError('naming_unavailable')
+        return [classify(org, token, human_lookup=enhanced) for token in tokens], None
     try:
         namespace = capture_namespace(org.root, org.teams)
         with org.db.coherent_read_view() as conn:
-            if not validate_names(conn, org_slug=org.slug):
+            version = validate_names(conn, org_slug=org.slug)
+            if not version:
                 raise NamingError('naming_not_installed')
             rows = read_rows(conn)
-            owners, claims = validate_rows(*rows, namespace)
+            owners, claims = validate_rows(*rows, namespace, version=version)
     except (ValueError, OSError, UnicodeError, sqlite3.DatabaseError):
         org.naming_readiness = 'unavailable'
         org.naming_diagnostic = 'naming_lookup_unavailable'
-        return [classify(org, token) for token in tokens], None
+        if longer:
+            raise NamingError('naming_unavailable') from None
+        return [classify(org, token, human_lookup=enhanced) for token in tokens], None
     subjects = []
     for token in tokens:
-        folded = token.lower()
+        if not token.isascii() and (not enhanced or version == 1):
+            subjects.append(None)
+            continue
+        folded = name_key(token) if enhanced else token.lower()
         key = ('founder', 'founder') if folded == 'founder' else ('agent', folded)
-        owner = owners.get(key)
+        owner = owners.get(key) if token.isascii() else None
         if owner is not None and owner[2] != 'absent':
             subject = Subject(*owner, 'id')
         else:
-            claim = claims.get(folded)
-            if claim is None:
-                subject = None
-            else:
-                owner = owners[claim[1:3]]
-                category = 'current' if owner[2] != 'absent' and owner[3].lower() == folded else 'former'
-                subject = Subject(*owner, category)
+            subject = _classify_claim(owners, claims, folded)
         subjects.append(subject)
     # Check the whole input before eligibility/unknown fallback, including
     # mixed founder/current/unknown/former inputs.
     for token, subject in zip(tokens, subjects):
         if subject is not None and subject.classification == 'former':
             raise FormerNameError(token, subject)
+    for candidate in longer:
+        subject = _classify_claim(owners, claims, name_key(candidate))
+        if subject is not None and subject.classification == 'former':
+            raise FormerNameError(candidate, subject)
+    for candidate in longer:
+        if _classify_claim(owners, claims, name_key(candidate)) is not None:
+            raise AmbiguousMessageName(candidate)
     proof = tuple(tuple(sorted(tuple(row) for row in group)) for group in rows)
     return subjects, proof
 
@@ -668,15 +721,22 @@ def prepare_message_addresses(org: Any, body_markdown: str | None) -> MessageAdd
 
 def validate_message_addresses(org: Any, addresses: MessageAddresses | None) -> None:
     """DB-only recheck under the action's synchronization, no file capture."""
-    if addresses is None or addresses.naming_rows is None:
+    from runtime.infrastructure.thread_mentions import naming_proof_digest
+
+    if addresses is None or (addresses.naming_rows is None and addresses.naming_digest is None):
         return
     with org.db.coherent_read_view() as conn:
-        if not validate_names(conn, org_slug=org.slug):
+        version = validate_names(conn, org_slug=org.slug)
+        if not version:
             raise NamingError('naming_unavailable')
         rows = read_rows(conn)
-        validate_rows(*rows)
+        validate_rows(*rows, version=version)
         proof = tuple(tuple(sorted(tuple(row) for row in group)) for group in rows)
-        if proof != addresses.naming_rows:
+        if addresses.naming_digest is not None:
+            matches = naming_proof_digest(proof) == addresses.naming_digest
+        else:
+            matches = proof == addresses.naming_rows
+        if not matches:
             raise NamingError('naming_classification_changed')
 
 

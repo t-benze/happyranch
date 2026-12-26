@@ -19,7 +19,10 @@ mentions_json contains canonical eligible participant IDs, never label proof.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+import unicodedata
+from dataclasses import dataclass, replace
+from hashlib import sha256
+from json import dumps
 from functools import wraps
 from typing import Any, Callable
 
@@ -32,6 +35,16 @@ class MessageAddresses:
     founder_only: bool = False
     naming_rows: tuple | None = None
     founder_addressed: bool = False
+    naming_digest: str | None = None
+
+    def compact(self) -> MessageAddresses:
+        if self.naming_rows is None:
+            return self
+        return replace(self, naming_rows=None, naming_digest=naming_proof_digest(self.naming_rows))
+
+
+def naming_proof_digest(rows: tuple) -> str:
+    return sha256(dumps(rows, ensure_ascii=True, separators=(",", ":")).encode()).hexdigest()
 
 
 def classify_message_write(method: Callable[..., Any]) -> Callable[..., Any]:
@@ -140,18 +153,7 @@ def _code_mask(text: str) -> bytearray:
     return mask
 
 
-def parse_mentions(body_markdown: str | None) -> list[str]:
-    """Extract explicit prose addresses, exact-spelling dedup in input order.
-
-    Email/word interiors, escaped tokens and supported code are literal.
-    Explicit quote lines are literal; ASCII quoted prose remains eligible. No owner/routing knowledge or I/O.
-    """
-    if not body_markdown:
-        return []
-    text = body_markdown
-    mask = _code_mask(text)
-    seen: set[str] = set()
-    out: list[str] = []
+def _mention_openers(text: str, mask: bytearray):
     for offset, char in enumerate(text):
         if char != "@" or mask[offset]:
             continue
@@ -159,11 +161,90 @@ def parse_mentions(body_markdown: str | None) -> list[str]:
         if (offset - boundary) % 2 or (boundary > 0 and
                 not (_mention_space(text[boundary - 1]) or text[boundary - 1] in _BOUNDARIES)):
             continue
+        yield offset
+
+
+def parse_mentions(body_markdown: str | None) -> list[str]:
+    """Extract legacy prose tokens in first-occurrence order."""
+    text = body_markdown or ""
+    out: dict[str, None] = {}
+    for offset in _mention_openers(text, _code_mask(text)):
         token = _TOKEN_RE.match(text, offset + 1)
-        if token is not None and token[0] not in seen:
-            seen.add(token[0])
-            out.append(token[0])
-    return out
+        if token is not None:
+            out[token[0]] = None
+    return list(out)
+
+
+@dataclass(frozen=True)
+class MessageMention:
+    """One authored occurrence, including strict intent that cannot be resolved."""
+
+    start: int
+    end: int
+    address: str
+    bracketed: bool = False
+    invalid: bool = False
+    longer: tuple[str, ...] = ()
+
+    @property
+    def needs_compatible_receiver(self) -> bool:
+        return self.bracketed or self.invalid or bool(self.longer)
+
+
+def _name_continuation(char: str) -> bool:
+    return char in "_-" or unicodedata.category(char)[0] in "LMN"
+
+
+def scan_message_mentions(body_markdown: str | None) -> list[MessageMention]:
+    """Scan ordinary delivery intent without changing the legacy file parser."""
+    from runtime.identities.naming_v2 import MAX_LABEL_SCALARS, valid_agent_label
+
+    text = body_markdown or ""
+    mask = _code_mask(text)
+    occurrences = []
+    previous_end = 0
+    for offset in _mention_openers(text, mask):
+        if offset < previous_end:
+            continue
+        start = offset + 1
+        if text[start:start + 1] == "[":
+            end = start + 1
+            while end < len(text) and text[end] not in "]\r\n":
+                end += 1
+            address = text[start + 1:end]
+            closed = text[end:end + 1] == "]"
+            end += int(closed)
+            suffix = text[end:end + 1]
+            glued = bool(suffix and (suffix == "]" or _name_continuation(suffix)))
+            valid = valid_agent_label(address) or re.fullmatch(r"_[a-zA-Z0-9_]{0,63}", address)
+            previous_end = end
+            occurrences.append(MessageMention(offset, end, address, True, not (
+                closed and valid and not glued and not any(mask[start:end])
+            )))
+            continue
+        token = _TOKEN_RE.match(text, start)
+        end = token.end() if token is not None else start
+        suffix = text[end:end + 1]
+        if suffix and not suffix.isascii() and _name_continuation(suffix):
+            while end < len(text) and _name_continuation(text[end]) and not mask[end]:
+                end += 1
+            occurrences.append(MessageMention(offset, end, text[start:end], invalid=True))
+            continue
+        if token is None:
+            continue
+        longer = []
+        if suffix == " " and valid_agent_label(token[0]):
+            for stop in range(end, min(len(text), start + MAX_LABEL_SCALARS)):
+                if mask[stop] or (text[stop] != " " and not _name_continuation(text[stop])):
+                    break
+                after = stop + 1
+                if after < len(text) and not mask[after] and _name_continuation(text[after]):
+                    continue
+                candidate = text[start:after]
+                if valid_agent_label(candidate):
+                    longer.append(candidate)
+        occurrences.append(MessageMention(offset, end, token[0], longer=tuple(longer)))
+    return occurrences
 
 
 def valid_mentions(

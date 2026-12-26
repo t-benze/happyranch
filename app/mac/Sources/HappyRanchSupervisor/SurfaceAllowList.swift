@@ -309,6 +309,25 @@ public struct SurfaceAllowList: Sendable {
                 return false
             }
             let parts = candidate.split(separator: "/", omittingEmptySubsequences: false)
+            if ["POST", "PUT"].contains(method),
+               deniedMethods.contains("POST /threads/compose-as-agent"),
+               parts.count >= 6, parts[0].isEmpty, parts[1] == "naming-delivery", parts[2] == "v1",
+               !parts[3].isEmpty, parts[4] == "threads", parts[5] == "compose-as-agent" {
+                if method == "POST",
+                   parts.count == 6 || (parts.count == 7 && parts[6] == "preflight")
+                       || (parts.count == 8 && parts[6] == "status" && !parts[7].isEmpty) {
+                    return false
+                }
+                if parts.count >= 8, parts[6] == "thread-file-operations", !parts[7].isEmpty {
+                    let suffix = Array(parts.dropFirst(8))
+                    if (method == "PUT" && (suffix.isEmpty
+                            || (suffix.count == 2 && ["check", "store"].contains(suffix[0]) && !suffix[1].isEmpty)))
+                        || (method == "POST" && suffix.count == 1
+                            && ["checked", "finalize", "status", "cancel"].contains(suffix[0])) {
+                        return false
+                    }
+                }
+            }
             if method == "GET", candidate == "/workflows/sequential/source-runs",
                deniedMethods.contains("GET \(candidate)") {
                 return false

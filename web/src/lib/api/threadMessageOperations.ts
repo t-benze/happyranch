@@ -1,5 +1,6 @@
 /** P5 send receipts only. Transfer orchestration and composer UI live elsewhere. */
 import { request } from './client';
+import { namingDeliveryPath } from './identities';
 import type {
   ThreadFileControl, ThreadFileError, ThreadFileContentRefusal,
 } from './threadFiles.generated';
@@ -21,13 +22,16 @@ export interface ThreadMessageOperationStatus {
 
 export function getThreadMessageOperationStatus(
   slug: string, sendId: string, control: ThreadFileControl, signal?: AbortSignal, target?: string,
+  namingGeneration?: string,
 ): Promise<ThreadMessageOperationStatus> {
   const proof = new TextEncoder().encode(JSON.stringify(control));
   if (proof.byteLength > 4096) throw new Error('invalid_file_proof');
   const encoded = btoa(String.fromCharCode(...proof))
     .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-  return request(`/orgs/${encodeURIComponent(slug)}/thread-message-operations/${encodeURIComponent(sendId)}/status`, {
+  const base = namingGeneration ? `${namingDeliveryPath(slug)}/${namingGeneration}` : `/orgs/${encodeURIComponent(slug)}`;
+  return request(`${base}/thread-message-operations/${encodeURIComponent(sendId)}/status`, {
     method: 'POST', body: control, signal, replayOnUnauthorized: false, pinnedTarget: target,
+    redirect: namingGeneration ? 'error' : undefined,
     headers: { 'X-HappyRanch-File-Proof': encoded },
   });
 }

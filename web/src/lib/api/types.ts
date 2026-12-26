@@ -586,6 +586,7 @@ export interface ArtifactLifecycle {
 
 export interface ThreadAttachmentRef {
   artifact_name: string;
+  generation?: number;
   display_name?: string;
   content_type?: string | null;
 }
@@ -1464,6 +1465,7 @@ export type NamingDiagnostic =
   | 'naming_whole_database_mismatch'
   | 'naming_workflow_read_exhausted';
 export interface IdentityList {
+  naming_delivery?: { version: 1; generation: string; operations?: string[] };
   identities: IdentityView[];
   /** Captured category only; absent on older servers means unknown, never ready. */
   naming_diagnostic?: NamingDiagnostic | null;

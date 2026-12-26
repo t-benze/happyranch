@@ -71,20 +71,104 @@ function codeMask(text: string): Uint8Array {
   return mask;
 }
 export interface Mention { tokenStart: number; end: number; query: string }
-export function scanMentions(text: string): Mention[] {
-  const mask = codeMask(text);
-  const result: Mention[] = [];
+function* mentionOpeners(text: string, mask: Uint8Array): Generator<number> {
   for (let offset = 0; offset < text.length; offset++) {
     if (text[offset] !== '@' || mask[offset]) continue;
     const boundary = backslashStart(text, offset);
     if ((offset - boundary) % 2 !== 0 || (boundary > 0
         && !mentionSpace(text[boundary - 1]) && !boundaries.has(text[boundary - 1]))) continue;
+    yield offset;
+  }
+}
+
+export function scanMentions(text: string): Mention[] {
+  const result: Mention[] = [];
+  for (const offset of mentionOpeners(text, codeMask(text))) {
     tokenPattern.lastIndex = offset + 1;
     const query = tokenPattern.exec(text)?.[0] ?? '';
     if (!query && offset + 1 < text.length && text.charCodeAt(offset + 1) > 127) continue;
     result.push({ tokenStart: offset, end: offset + 1 + query.length, query });
   }
   return result;
+}
+
+const namePart = /^[\p{L}\p{M}\p{N}_-]/u;
+const namePrefix = /^[\p{L}\p{M}\p{N}_ -]*$/u;
+
+export function needsNamingDelivery(text: string, recipients: readonly string[] = []): boolean {
+  if (recipients.some((raw) => !/^(?:[A-Za-z0-9][A-Za-z0-9_-]{0,63}|_[A-Za-z0-9_]{0,63})$/.test(raw.replace(/^@/, '')))) return true;
+  const mask = codeMask(text);
+  for (const offset of mentionOpeners(text, mask)) {
+    const start = offset + 1;
+    if (text[start] === '[') return true;
+    tokenPattern.lastIndex = start;
+    const bare = tokenPattern.exec(text)?.[0] ?? '';
+    const suffix = text.slice(start + bare.length);
+    if (/^[^\x00-\x7f]/u.test(suffix) && namePart.test(suffix)) return true;
+    if (bare && !bare.includes('.') && /^ +[\p{L}\p{N}_-]/u.test(suffix)
+        && !mask[start + bare.length + suffix.search(/[^ ]/)]) return true;
+  }
+  return false;
+}
+
+export function hasBracketIntent(text: string): boolean {
+  for (const offset of mentionOpeners(text, codeMask(text))) {
+    if (text[offset + 1] === '[') return true;
+  }
+  return false;
+}
+
+function deliveryOccurrences(text: string): { address: string; bracketed: boolean }[] {
+  const mask = codeMask(text);
+  const occurrences = [];
+  let previousEnd = 0;
+  for (const offset of mentionOpeners(text, mask)) {
+    if (offset < previousEnd) continue;
+    const start = offset + 1;
+    if (text[start] === '[') {
+      const match = /^\[([^\]\r\n]*)(\]|$|(?=[\r\n]))/u.exec(text.slice(start));
+      if (!match) continue;
+      previousEnd = start + match[0].length;
+      if (match[2] === ']' && !mask.subarray(start, previousEnd).some(Boolean)
+          && !namePart.test(text.slice(previousEnd)) && text[previousEnd] !== ']'
+          && match[1] && namePrefix.test(match[1])) {
+        occurrences.push({ address: match[1], bracketed: true });
+      }
+    } else {
+      tokenPattern.lastIndex = start;
+      const token = tokenPattern.exec(text)?.[0];
+      const suffix = text.slice(start + (token?.length ?? 0));
+      if (token && !(/^[^\x00-\x7f]/u.test(suffix) && namePart.test(suffix))) {
+        occurrences.push({ address: token, bracketed: false });
+      }
+    }
+  }
+  return occurrences;
+}
+
+export function bracketAddresses(text: string): string[] {
+  return deliveryOccurrences(text).filter((mention) => mention.bracketed).map((mention) => mention.address);
+}
+
+export function orderedDeliveryAddresses(text: string): string[] {
+  return deliveryOccurrences(text).map((mention) => mention.address);
+}
+
+/** Candidate prefix around a UTF-16 caret. Existing literal masking still applies. */
+export function openNamingMention(text: string, caret: number): Mention | null {
+  const mask = codeMask(text);
+  let active: Mention | null = null;
+  for (const offset of mentionOpeners(text, mask)) {
+    if (offset >= caret) break;
+    const bracketed = text[offset + 1] === '[';
+    const start = offset + (bracketed ? 2 : 1);
+    const query = text.slice(start, caret);
+    if (caret < start || !namePrefix.test(query)
+        || mask.subarray(offset, caret).some(Boolean)) continue;
+    const end = bracketed && text[caret] === ']' ? caret + 1 : caret;
+    active = { tokenStart: offset, query, end };
+  }
+  return active;
 }
 export function proseAddresses(text: string): string[] {
   return [...new Set(scanMentions(text).map(m => m.query).filter(Boolean))];

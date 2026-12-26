@@ -489,18 +489,18 @@ Behaviour:
   `send_id` with the same operation IDs (no re-upload). A lost response shows
   *Check message status* on the original `send_id`. A `committed` answer, direct or
   recovered, runs the same success path: the reply draft is cleared only if it
-  still equals the submitted text (in the mounted composer and the stored draft).
+  still matches the submitted revision and text.
   New thread navigation to the thread and close apply only to the original
   dialog that sent it, while it is still open and still owns the send; a closed
   dialog's send is recovered detached, through the draft settlement below and the
   unresolved-operations row (*Message sent*), and never navigates, closes or
-  clears a reopened replacement dialog. `not_started`
+  clears a reopened replacement dialog for naming sends. Legacy `not_started`
   keeps every control locked and offers **Send again**, which resends the
   identical frozen payload under the **same** `send_id`; edited content is never
   sent under that ID. Draft clearing on `committed` goes through a settlement
   channel owned with the custody (keyed by org and thread or `new`), not through
   the page that sent it: the Composer or New thread dialog mounted now (or the
-  next one to mount) clears its draft only if it still equals the submitted text,
+  next one to mount) acknowledges the settlement after matching the draft,
   and Send in that scope stays blocked until the settlement is applied. A later
   edit or a replacement draft is kept.
 - If capabilities turn true while a draft already holds small-file chips, that
@@ -557,7 +557,7 @@ Behaviour:
   through the verified repin above; nothing is checked or sent on its own, and the
   restored entry blocks Send in its scope while its send is unresolved. Rows read
   as unknown (a Ready file in the unresolved send stays Ready). Because no text was
-  kept, a restored send cannot be reissued: if it reads `not_started`, its files
+  kept, a restored send cannot be reissued. For legacy sends, `not_started` means its files
   are cancelled on their original IDs so a delayed original request cannot commit,
   and only when every cancel is confirmed terminal does the row read *This message
   wasn't sent… its files were released* (Dismiss); a `bound` answer or an
@@ -2373,7 +2373,9 @@ readback and an uncertain nonzero exit, never a blind retry. Names confer no
 human authentication beyond the existing shared-bearer operator surface.
 
 Human `run --owner`, operator init/approve/reject/model/executor targets and
-compose/invite/forward recipients resolve names to canonical IDs. Founder
+compose/invite/remove-participant/forward recipients resolve names to canonical IDs.
+For invite and remove-participant, quote a spaced name as one argument, for
+example `--agent "健康 顾问"`. Only the permanent ID reaches the action. Founder
 recipients retain literal `@founder`, never agent participation/ownership.
 Task/audit/token/Todo/dream/work-hours human filters resolve names while retaining
 historical ID queries and naming-unavailable baseline ID access. Existing action
@@ -2494,7 +2496,7 @@ and closing the form does not select an agent later (browser regression:
 See the [naming contract](contracts/threads-and-naming.md) for derivation,
 transaction and rollback details. No manager-session enrollment contract changes.
 
-## Naming v1 core, API and routing source
+## Naming core, API and routing source
 
 Naming install alone uses N-SAC-1 transaction-time structural admission over the
 selected org DB, actual task/audit dependencies, closed naming interactions and
@@ -2529,20 +2531,24 @@ Resolver body is bounded addresses (1–128 raw names/IDs), context
 thread_recipient/task_owner/lookup and optional thread_id only for thread context.
 Responses retain input order and typed per-address statuses; unknown lookup is
 unknown_identity, former_name exposes current name with eligible=false and never
-forwards. ASCII fold and actual owner-bound canonical-ID defaults apply. Pending/
-terminated are lookup diagnostics, not eligible agent targets; founder is human,
+forwards. Human diagnostic lookup and task-owner lookup fold Unicode 15.0 names.
+The thread-recipient context keeps its existing ASCII syntax. Actual owner-bound
+canonical-ID defaults apply. Pending and terminated identities are lookup diagnostics, not eligible agent targets; founder is human,
 never task owner/agent participant. Reads grant no action authority/reservation;
 later action owners must revalidate. An optional thread must exist locally and
 be open, and agent recipients must be participants. Message parser/unknown @text
 is unchanged.
 
-Operator editing reuses shared bearer/human dependency, rejects raw body/query
-binding-key presence before decoding, and takes no authority from label headers.
-CAS/no-op/case-only/former reclaim and audit remain the A service. Lost-response
-clients read GET /identities before another CAS. No enrollment-label expansion,
-namespace generation or request receipt is added. CLI/prompt consumers are
-described above; the provider-aware UI/TS adapters, editors, current labels and
-pickers are described in the functional naming UI and API contract below.
+Operator editing reuses the existing bearer/human dependency and rejects raw
+body/query binding-key presence before decoding. Agent Settings, agent PUT and
+`identities rename` preserve the exact submitted Unicode 15.0 name. Use a letter
+or number first and 1–64 scalars total. Attached marks, underscores, hyphens and
+internal spaces are allowed. The Founder PUT and creation retain ASCII rules.
+Quote a name with spaces as a single CLI argument for human rename or resolve.
+The editor retains the draft on stale revisions, collisions and denials. An
+unconfirmed response leads to a fresh GET and deliberate CAS using the observed
+owner and revision. On deferred v1, enhanced edits preserve the input and report
+that an eligible cold load must complete the naming upgrade.
 
 
 Current routing source resolves names/IDs case-insensitively with the unchanged
@@ -4926,13 +4932,94 @@ The Nightly integration workflow (schedule and manual lanes) was retired under T
 The existing org surface has an independent human-founder name editor. Active
 agent detail and terminated identity surfaces expose agent
 name editors, keeping immutable ID and definition settings separate. Editable
-names use exact ASCII 1–64 grammar (first letter/digit, then letters/digits/_/-),
-without trimming. PUT sends only `addressable_name` and positive
+agent names use the Unicode naming grammar above. Founder names use the original
+ASCII grammar. The editor submits the exact spelling. PUT sends only `addressable_name` and positive
 `expected_name_revision`. A stale conflict performs authoritative GET, retains
 the draft and requires explicit resubmission. An ambiguous response reads back
 and reports the observed name/revision or uncertainty, with no blind retry or
 claim that failed transport rolled back a commit. Absent/unavailable metadata
 cannot rename. A displayed human label provides no authentication proof.
+
+The CLI and browser discover supported naming operations before
+dispatching bracketed, ambiguous bare or enhanced To addressing. The CLI
+checks for ASCII after removing one optional `@`, before lowercasing for an
+ID match. Both `Kevin` and `@Kevin` use compatible lookup for `Kevin`, even
+with a literal message body. Browser mutations carry the captured org and
+generation beside the payload. The receiver checks raw To and the original
+body. The browser retains its draft
+on Not sent or Delivery unknown. A missing naming inventory route, including
+HTTP 404 with code `not_found`, means Not sent before resolution or upload.
+The CLI keeps the source input and exits nonzero on refusal or uncertain
+acknowledgment. Deliberate edits can
+disambiguate a short ID with brackets or a comma.
+
+On an enhanced text-only send, New thread and follow-up require resolve, text
+and references support on the captured receiver generation. They preflight the
+frozen draft with empty attachment references and submit the resulting comparison
+with the final POST. A final POST carrying a comparison that receives HTTP 409
+`naming_comparison_required` leaves Delivery unknown. The browser keeps the draft
+and blocks an unchanged Send. For New thread text and shared attachments,
+only the submitting org, dialog opening and draft revision can receive the
+result. Cancel and reopen starts a new draft. A late response cannot replace
+its warning, unlock it or navigate away. After delivery becomes uncertain,
+Send and Enter compare the org, subject, parsed recipients and body before
+any lookup or upload. Editing and restoring the same values still blocks
+submission. A different body can be sent explicitly.
+
+For follow-ups, Send and Enter stay blocked on
+that draft revision after switching threads, losing file chips or reloading.
+While the response is pending, the page claims the origin, org, thread and
+draft revision before discovery. Both controls check that claim even after
+leaving and returning. A different thread or a new revision can send
+independently. Definite refusal releases the claim for an explicit retry.
+The existing origin, org and thread key holds one body with its revision and
+uncertainty flag. Legacy plaintext loads as usual. Edits save after 300 ms
+up to 65,536 characters. An unknown result immediately marks only the
+submitted revision. A text change starts a new revision, and clearing the
+text or confirming delivery removes the matching draft. Storage failure
+leaves in-memory protection only while the page lives.
+A 409 at shared upload is a definite upload refusal and stops submission
+before the final POST.
+
+For naming Ready sends, direct and recovered success require the original
+`send_id`, a positive safe integer `message_seq` and either the exact reply
+thread or a new `THR-` ID with a positive ASCII decimal number padded to
+three digits for values below 100 (e.g. `THR-001`, `THR-099`, `THR-1000`).
+An incomplete or conflicting acknowledgment keeps the draft and files in
+custody. Only
+**Check message status** on the original target, generation and send ID can
+resolve it. Even `not_started` leaves the send unresolved after reload.
+A matching `failed` status has null thread and sequence. The attached composer
+keeps editable files, while a detached controller can release its own rows.
+A matching commit clears only the original reply revision or the same open
+New thread dialog revision. Reopening or retyping identical text creates a
+different revision. A restored journal has no draft identity and clears no
+draft. Legacy creation still compares subject and body.
+
+The CLI sends a comparison-bearing final POST once, even on `upload_busy`.
+A final HTTP 409 `naming_comparison_required` leaves text, multipart or reference delivery unknown
+(exit 5). For compatible Ready sends, the CLI validates direct success against
+the original send ID, destination and sequence rules above. After a lost or
+malformed reply it checks each original operation in order, then the original
+send on the same generation. A matching committed result must pass the same
+checks (exit 0). A matching failed result must include both `thread_id` and
+`message_seq` explicitly set to null (exit 3). Otherwise the CLI reports
+Delivery unknown (exit 5) with the generation, send ID, ordered operation IDs
+and status command. It never resends during recovery.
+If the second preflight fails after Finalize, no message was submitted.
+Use the printed operation IDs and generation with `threads attachments status`
+or `threads attachments cancel` and `--agent founder --naming-generation GENERATION`.
+The CLI does not renew the comparison or release the files automatically.
+
+For compatible file delivery, the CLI and browser preflight the frozen draft
+before upload or queue admission. They retain the original comparison and carry
+the actual attachment IDs or shared artifact generations into the writer.
+When the compatible receiver advertises a naming generation, the New thread
+and follow-up pickers insert `@[Current Name]` after a name or permanent ID
+lookup, including when a pending or Ready file is already selected.
+A separately Ready file can be sent with a new preflight for the same owner
+and destination without another Begin. Use the receipt’s naming generation
+with `threads message-status` to check an uncertain private-file send.
 
 Provider-aware naming hooks share one org-scoped identity list/query. Successful
 rename/readback refreshes identity metadata, preserving canonical IDs, settings

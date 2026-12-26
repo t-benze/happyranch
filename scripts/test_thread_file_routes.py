@@ -540,12 +540,26 @@ class Routes(unittest.IsolatedAsyncioTestCase):
     async def test_openapi_classification_and_generated_mirror(self) -> None:
         schema = (await self.v.client.get("/openapi.json")).json()
         root = Path(__file__).resolve().parents[1]
-        classified = json.loads((root / "tests/contract/route-classification.json").read_text())["included"]
+        classified = json.loads((root / "tests/contract/route-classification.json").read_text())
         paths = {path: methods for path, methods in schema["paths"].items() if "thread-file-" in path}
-        self.assertEqual(sum(len(methods) for methods in paths.values()), 8)
+        org = "/api/v1/orgs/{slug}"
+        naming = f"{org}/naming-delivery/v1/{{generation}}"
+        operations = {
+            ("PUT", ""), ("PUT", "/check/{index}"), ("POST", "/checked"),
+            ("PUT", "/store/{index}"), ("POST", "/finalize"), ("POST", "/status"), ("POST", "/cancel"),
+        }
+        expected = {f"GET {org}/thread-file-capabilities"}
+        for prefix in (org, naming, f"{naming}/threads/compose-as-agent"):
+            expected.update(f"{method} {prefix}/thread-file-operations/{{operation_id}}{suffix}"
+                            for method, suffix in operations)
+        self.assertEqual({f"{method.upper()} {path}" for path, methods in paths.items() for method in methods}, expected)
         for path, methods in paths.items():
             for method, operation in methods.items():
-                self.assertIn(method.upper() + " " + path, classified)
+                key = f"{method.upper()} {path}"
+                bucket = "excluded" if "/compose-as-agent/" in path else "included"
+                other = "included" if bucket == "excluded" else "excluded"
+                self.assertIn(key, classified[bucket])
+                self.assertNotIn(key, classified[other])
                 self.assertIn(PROOF_HEADER, [p["name"] for p in operation["parameters"]])
                 self.assertIn("413", operation["responses"])
                 if method != "get":

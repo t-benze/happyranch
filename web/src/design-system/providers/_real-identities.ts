@@ -27,11 +27,12 @@ function refreshSummaryMetadata(qc: ReturnType<typeof useQueryClient>, slug: str
 }
 
 export const realIdentitiesApi: IdentitiesApi = {
-  useIdentities: () => {
+  useIdentities: (delivery) => {
     const slug = useSlug();
     return useQuery({
-      queryKey: identityKey(slug), queryFn: ({ signal }) => identities.listIdentities(slug, signal),
-      enabled: !!slug, staleTime: 30_000, refetchInterval: 30_000,
+      queryKey: delivery ? [...identityKey(slug), delivery] : identityKey(slug),
+      queryFn: ({ signal }) => delivery === 'naming-delivery' ? identities.listNamingDelivery(slug, signal) : identities.listIdentities(slug, signal),
+      enabled: !!slug && delivery !== 'disabled', staleTime: 30_000, refetchInterval: 30_000,
     });
   },
   useReadIdentities: () => {
@@ -60,7 +61,11 @@ export const realIdentitiesApi: IdentitiesApi = {
         const result = kind === 'founder'
           ? await identities.renameFounder(slug, body)
           : await identities.renameAgent(slug, canonicalId, body);
-        if (result.kind !== kind || result.canonical_id !== canonicalId) throw new Error('Identity receipt mismatch');
+        if (result.kind !== kind || result.canonical_id !== canonicalId || result.naming_status !== 'ready'
+            || result.addressable_name !== body.addressable_name
+            || result.name_revision !== body.expected_name_revision + 1) {
+          throw new Error('Identity receipt mismatch');
+        }
         qc.setQueryData<IdentityList>(identityKey(slug), (cached) => cached && ({ identities: cached.identities.map((i: IdentityView) =>
           i.kind === kind && i.canonical_id === canonicalId && (i.name_revision ?? 0) <= (result.name_revision ?? 0) ? result : i) }));
         refreshSummaryMetadata(qc, slug, [result]);
@@ -71,4 +76,5 @@ export const realIdentitiesApi: IdentitiesApi = {
     });
   },
   usePreflightAddresses: () => useMutation({ mutationFn: identities.preflightAddresses, retry: false }),
+  usePreflightNamingDelivery: () => useMutation({ mutationFn: identities.preflightNamingDelivery, retry: false }),
 };
