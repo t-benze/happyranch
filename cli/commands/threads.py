@@ -115,6 +115,8 @@ def _merge_uploaded_attachments(
     (TASK-1616). Set use_shared_artifacts=True for the explicit cross-task
     handoff escape hatch.
     """
+    if attach_paths and identities.needs_text_delivery(payload.get("body_markdown") or ""):
+        identities.fail("Not sent: compatible file delivery is unavailable for this action; input retained")
     if not preflight_done:
         identities.preflight_body(client, slug, payload.get("body_markdown"),
                                   thread_id=thread_id, agent=agent if agent != 'founder' else None)
@@ -200,7 +202,7 @@ def _submit_naming_file_message(client, slug, payload, paths, *, thread_id=None,
             extras = ("upload-shared" if shared else "upload-private-reference",)
     path = identities.text_delivery_path(
         client, slug, payload.get("body_markdown") or "", recipients=payload.get("recipients"),
-        thread_id=thread_id, task_compose=operation if task else None,
+        thread_id=thread_id, task_compose=operation if task else None, agent=agent if task else None,
         file_operation=operation, extra_operations=extras,
     )
     base, generation_path = path.split("/naming-delivery/v1/", 1)
@@ -325,6 +327,7 @@ def cmd_threads_compose(args: argparse.Namespace) -> None:
             else:
                 delivery_path = identities.text_delivery_path(
                     client, slug, body_markdown, recipients=payload["recipients"], task_compose="text",
+                    agent=payload["composer"],
                 )
                 comparison, _ = identities.naming_comparison(client, delivery_path, payload)
                 r = identities.post_text_delivery(client, delivery_path, payload, comparison=comparison)
@@ -680,7 +683,9 @@ def cmd_threads_send(args: argparse.Namespace) -> None:
     delivery_path = None
     if (not malformed_binding and isinstance(text, str) and not getattr(args, "attach", None)
             and not any(payload.get(key) for key in ("attachments", "file_commit", "resolution"))):
-        delivery_path = identities.text_delivery_path(client, slug, text, thread_id=args.thread_id)
+        delivery_path = identities.text_delivery_path(
+            client, slug, text, thread_id=args.thread_id, agent=agent if agent != "founder" else None,
+        )
     if delivery_path is not None:
         r = identities.post_text_delivery(client, delivery_path, payload)
         if _ok(r):

@@ -77,7 +77,7 @@ def needs_text_delivery(body: str, recipients: list[str] | None = None) -> bool:
 
 
 def text_delivery_path(client, slug: str, body: str, *, recipients: list[str] | None = None,
-                       thread_id: str | None = None, task_compose: str | None = None,
+                       thread_id: str | None = None, task_compose: str | None = None, agent: str | None = None,
                        file_operation: str | None = None, extra_operations: tuple[str, ...] = ()) -> str | None:
     """Choose the versioned receiver before any draft reaches the transport."""
     from urllib.parse import quote
@@ -112,12 +112,19 @@ def text_delivery_path(client, slug: str, body: str, *, recipients: list[str] | 
     # One reply per original occurrence, in order. Malformed body syntax stays
     # for authoritative send validation so an observed former To wins.
     combined = explicit + [mention.address for mention in mentions if not mention.invalid]
+    context = ({"context": "thread_recipient", "thread_id": thread_id}
+               if agent and thread_id else {"context": "lookup"})
+    roster: set[str] = set()
+    ignored: list[str] = []
+    targets: list[str] = []
+    excluded_self = False
+    warn = agent and not any(m.invalid for m in mentions)
     for start in range(0, len(combined), 128):
         chunk = combined[start:start + 128]
         try:
             preflight = client.post(
                 f"{base}/{generation}/identities/resolve", follow_redirects=False,
-                json={"addresses": chunk, "context": "lookup"},
+                json={"addresses": chunk, **context},
             )
             preflight.raise_for_status()
             rows = preflight.json()["resolutions"]
@@ -126,8 +133,31 @@ def text_delivery_path(client, slug: str, body: str, *, recipients: list[str] | 
                 raise ValueError("invalid naming reply")
         except (httpx.HTTPError, KeyError, TypeError, AttributeError, ValueError):
             fail("Not sent: naming preflight unavailable; input retained")
-        for row in rows:
+        for index, row in enumerate(rows, start):
             _former(row)
+            if not warn:
+                continue
+            identity = row.get("identity") or {}
+            target = identity.get("canonical_id")
+            if index < len(explicit):
+                # Preview canonical To without rewriting the submitted addresses.
+                if target:
+                    roster.add(target)
+                continue
+            if target == "founder":
+                continue
+            mention = mentions[index - len(explicit)]
+            # Bound send checks membership in the versioned resolver.
+            if target == agent:
+                excluded_self = True
+            elif (target and row["eligible"] and identity.get("lifecycle") == "active"
+                  and (thread_id or target in roster)):
+                if target not in targets:
+                    targets.append(target)
+            elif not mention.bracketed:
+                ignored.append(mention.address)
+    if warn:
+        _warn_agent_audience(ignored, targets, excluded_self)
     receiver = f"{base}/{generation}/threads"
     if thread_id:
         return f"{receiver}/{quote(thread_id, safe='')}/send"
@@ -337,16 +367,23 @@ def preflight_body(
         suggestions = get_close_matches(invalid[0], choices, n=3, cutoff=0.4)
         fail(f"invalid_body_mention: @{invalid[0]}; select an eligible recipient in To and use "
              f"their current name or permanent ID" + (f"; closest: {', '.join(suggestions)}" if suggestions else ""))
-    if agent and (invalid or self_only):
-        ignored = ', '.join('@' + token[:64] + ('…' if len(token) > 64 else '') for token in invalid[:8]) or 'none (self is recognized and excluded)'
+    if agent:
+        _warn_agent_audience(invalid, valid, self_only)
+    # Founder-only and quote-only require no extra informational lookup/warning.
+    return resolved
+
+
+def _warn_agent_audience(invalid: list[str], valid: list[str], excluded_self: bool) -> None:
+    if invalid or excluded_self:
+        ignored = ', '.join('@' + token[:64] + ('…' if len(token) > 64 else '') for token in invalid[:8]) or 'none'
+        if excluded_self:
+            ignored += ' (self is recognized and excluded)'
         audience = ("current-message canonical targets: " + ', '.join(valid) if valid else
                     "conditional fallback: recipients minus speaker outside an exchange; "
                     "inside an exchange, frozen cohort intersect recipients minus speaker (possibly empty)")
         print(f"warning: ignored body intentions: {ignored}; {audience}. "
               "Final binding, roster and exchange state are revalidated by the action. "
               "Independent prior due catch-up may wake others; pending_replies is not audience proof.", file=sys.stderr)
-    # Founder-only and quote-only require no extra informational lookup/warning.
-    return resolved
 
 
 def filter_target(client, slug: str, address: str | None) -> str | None:

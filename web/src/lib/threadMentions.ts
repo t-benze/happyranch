@@ -165,8 +165,8 @@ export function openNamingMention(text: string, caret: number): Mention | null {
     const query = text.slice(start, caret);
     if (caret < start || !namePrefix.test(query)
         || mask.subarray(offset, caret).some(Boolean)) continue;
-    const close = bracketed ? /^[\p{L}\p{M}\p{N}_ -]*\]/u.exec(text.slice(caret)) : null;
-    active = { tokenStart: offset, query, end: caret + (close?.[0].length ?? 0) };
+    const end = bracketed && text[caret] === ']' ? caret + 1 : caret;
+    active = { tokenStart: offset, query, end };
   }
   return active;
 }

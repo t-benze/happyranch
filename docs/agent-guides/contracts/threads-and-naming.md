@@ -884,11 +884,12 @@ Code, quote lines and escaped mentions remain literal.
 
 Legacy file submissions with active bracket intent, invalid enhanced syntax
 or a possible longer name require compatible preflight. The daemon refuses
-them before new file preparation or publication. Prior Ready custody and
-historical interpretation remain intact. For follow-ups, the complete open
-thread roster must still match. Check live eligibility for selected agents
-without requiring an unaddressed retired participant to have an active
-workspace. New To targets still require eligibility.
+them before new file preparation or publication. The invocation reply CLI
+also refuses fresh `--attach` input in these cases before Begin, legacy upload
+or shared put. Prior Ready custody and historical interpretation remain intact.
+For follow-ups, the complete open thread roster must still match. Check live
+eligibility for selected agents without requiring an unaddressed retired
+participant to have an active workspace. New To targets still require eligibility.
 
 No-draft GET `/naming-delivery/v1/identities` returns the inventory, receiver
 generation and its supported operations with `Cache-Control: no-store`.
@@ -899,6 +900,10 @@ active session, recovery and participant checks still apply. Task-bound compose
 uses the local-only `threads/compose-as-agent` alias and carries its ordered
 raw To and exact body into the native task writer. Browser compose does not
 accept task credentials.
+
+A new text thread submitted with a comparison keeps the original deadline.
+The transaction checks it before writing and again before commit. Taking the
+comparison spends it even on rollback.
 
 Compatible multipart, private uploads, Ready sends and shared-reference
 delivery carry a short-lived comparison returned by preflight. The receiver
@@ -1009,7 +1014,9 @@ CLI's fully serialized quoted excerpt is at most4096 UTF8 bytes, metadata/prefix
 newlines/marker included; separator and note excluded. Reserve the quoted marker
 and retain the longest valid source prefix. Web retains its last-message selection
 and size policy. Raw occurrence ranges keep duplicates; admission spellings dedup.
-Insertion replaces only the prefix through caret, preserving suffix/spaces/focus.
+Picker insertion replaces the prefix through the caret and consumes a closing
+bracket only when it immediately follows a bracketed prefix. Keep all other
+suffix text, spaces and focus.
 Thread-body rendering styles only proven exact raw intervals, noninteractively;
 ambiguous transformations stay plain, code/Mermaid stay undecorated, task/KB defaults
 and historical delivery stay unchanged. No render-time naming or recipient inference.

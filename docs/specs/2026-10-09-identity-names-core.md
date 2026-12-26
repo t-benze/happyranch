@@ -885,7 +885,9 @@ CLI's fully serialized quoted excerpt is at most4096 UTF8 bytes, metadata/prefix
 newlines/marker included; separator and note excluded. Reserve the quoted marker
 and retain the longest valid source prefix. Web retains its last-message selection
 and size policy. Raw occurrence ranges keep duplicates; admission spellings dedup.
-Insertion replaces only the prefix through caret, preserving suffix/spaces/focus.
+Picker insertion replaces the prefix through the caret and consumes a closing
+bracket only when it immediately follows a bracketed prefix. Keep all other
+suffix text, spaces and focus.
 Thread-body rendering styles only proven exact raw intervals, noninteractively;
 ambiguous transformations stay plain, code/Mermaid stay undecorated, task/KB defaults
 and historical delivery stay unchanged. No render-time naming or recipient inference.

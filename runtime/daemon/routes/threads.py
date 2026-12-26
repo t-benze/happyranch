@@ -1288,6 +1288,8 @@ async def _compose_thread(slug: str, org: Any, request: Request, *, generation: 
                                   forwarded_from_id=body.forwarded_from_id,
                                   forwarded_from_kind=body.forwarded_from_kind),
                 "founder", body.recipients, body_text, addresses,
+                revalidate=(lambda: _validate_founder_file_comparison(org, comparison))
+                if comparison is not None else None,
             )
     else:
         thread_id, seq, arrivals = await _compose_legacy_text(
@@ -3215,7 +3217,8 @@ async def _send_thread_message_inprocess(
                 org.db.insert_audit_log_uncommitted(
                     task_id=thread_id, agent=speaker, action="thread_message_sent",
                     payload=dict(seq=seq, kind="message", **(
-                        {"attachment_names": [a.artifact_name for a in normalized]} if normalized else {}
+                        {"attachment_count": len(normalized),
+                         "attachment_names": [a.artifact_name for a in normalized]} if normalized else {}
                     )),
                 )
                 if comparison is not None:
