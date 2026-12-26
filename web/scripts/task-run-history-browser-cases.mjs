@@ -1,3 +1,4 @@
+import { taskResponse } from './task-run-read-fixture.mjs';
 /** THR-436 PR 3 (W13): retained Draft → Review history after the preset left Setup and
  * authoring. Run detail and task rows use the baseline-produced `pinned_assignment_history`
  * export (authenticated stored runs, not catalog data), re-addressed to one synthetic
@@ -67,6 +68,11 @@ export function createRunHistoryFixture(seed, org) {
       if (!match) return false;
       const id = decodeURIComponent(match[1]), suffix = match[2];
       const record = tasks.get(id); if (!record) return false;
+      if (suffix.startsWith('/sequential-workflows/')) {
+        const response = taskResponse(details, org, id, suffix);
+        if (!response) return false;
+        json(200, response); return true;
+      }
       if (suffix === '/sequential-workflows') {
         json(200, { format: 'workflow-sequential-task-runs@2', org_slug: org, task_id: id, storage: 'readable',
           runs: details.filter(d => d.run.tasks.some(t => t.task_id === id)).map(d => d.run), next_cursor: null }); return true;

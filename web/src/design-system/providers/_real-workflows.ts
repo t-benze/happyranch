@@ -21,6 +21,14 @@ function admissionStore(qc: QueryClient): SequentialAdmission {
   if (!value) { value = { generation: new Map(), inflight: new Map() }; sequentialAdmissions.set(qc, value); }
   return value;
 }
+/** Task detail keeps only mount-local snapshots. Drop them on the same refusal as query data. */
+const taskObservers = new WeakMap<QueryClient, Set<(slug: string) => void>>();
+export function observeSequentialRefusal(qc: QueryClient, observer: (slug: string) => void) {
+  const listeners = taskObservers.get(qc) ?? new Set();
+  taskObservers.set(qc, listeners);
+  listeners.add(observer);
+  return () => listeners.delete(observer);
+}
 /**
  * A 403/404 on ANY sequential read refuses the whole org's sequential projections:
  * bump the generation (late sibling successes then throw instead of caching), abort
@@ -31,6 +39,7 @@ function refuseSequentialOrg(qc: QueryClient, slug: string, ownHash: string) {
   const store = admissionStore(qc);
   store.generation.set(slug, (store.generation.get(slug) ?? 0) + 1);
   for (const controller of store.inflight.get(slug) ?? []) controller.abort();
+  for (const notify of taskObservers.get(qc) ?? []) notify(slug);
   for (const q of qc.getQueryCache().findAll({ queryKey: ['workflow-sequential', slug] })) {
     q.setState(q.queryHash === ownHash ? { ...q.state, data: undefined, dataUpdatedAt: 0 }
       : { ...q.state, data: undefined, dataUpdatedAt: 0, error: new SequentialAccessFenced(), errorUpdatedAt: Date.now(), status: 'error' });

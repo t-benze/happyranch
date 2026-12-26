@@ -332,6 +332,11 @@ export interface Fenced {
   captured: string;
 }
 
+// Only errors observed at the fetch boundary qualify for task workflow retention.
+// Keep the original exception and all existing HTTP/target handling intact.
+const fetchLosses = new WeakSet<TypeError>();
+export const isFetchLoss = (error: unknown) => error instanceof TypeError && fetchLosses.has(error);
+
 /**
  * Send one scheme API request under the captured target generation.
  *
@@ -366,6 +371,7 @@ export async function schemeFetch(url: string, init: RequestInit, pinned?: strin
       res = await fetch(url, { ...init, headers });
     } catch (error) {
       if (isStaleTarget(captured)) throw staleOutcome(read);
+      if (read && !init.signal?.aborted && error instanceof TypeError) fetchLosses.add(error);
       // F5: a native change whose transfer failed may already have been
       // forwarded (upstream bytes can precede page delivery): unknown, never
       // replayed. A caller's own abort keeps its error.

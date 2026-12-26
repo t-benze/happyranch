@@ -139,7 +139,7 @@ export function createWorkflowSetupFixture(seed, baseAgent, org) {
       const match = path.match(/^\/api\/v1\/orgs\/([^/]+)\/(.*)$/);
       if (!match || ![org, OTHER].includes(match[1])) return false;
       const [, slug, leaf] = match;
-      if (subtasks.active && subtasks.handle(req, res, leaf)) return true;
+      if (subtasks.active && subtasks.handle(req, res, leaf, slug)) return true;
       if (history.active && history.handle(req, res, leaf)) return true;
       if (grouping.active && grouping.handle(req, res, leaf)) return true;
       if (leaf === 'jobs' || leaf === 'jobs/') { json(res, 200, {jobs:[], next_cursor:null}); return true; }
@@ -159,9 +159,23 @@ export function createWorkflowSetupFixture(seed, baseAgent, org) {
             superseded_by_task_id: null, work_status: null, escalation_reason: null }); return true;
         }
         const taskList = leaf === `tasks/${taskId}/sequential-workflows`;
-        if (leaf === 'workflows/sequential/views/v2/runs' || taskList) {
+        const summaries = leaf === `tasks/${taskId}/sequential-workflows/summaries`;
+        const opened = seed.paging.histories?.find(h => leaf === `tasks/${taskId}/sequential-workflows/runs/${h.binding.run_id}`);
+        if (opened) {
+          json(res, 200, { ...opened, org_slug: slug, history: { ...opened.history, org_slug: slug } });
+          return true;
+        }
+        if (leaf === 'workflows/sequential/views/v2/runs' || taskList || summaries) {
           const cursor = new URL(req.url, 'http://private').searchParams.get('cursor');
-          const value = copy(cursor ? seed.paging.last : seed.paging.first);
+          const value = copy(summaries ? seed.paging.summaries[cursor ? 1 : 0] : cursor ? seed.paging.last : seed.paging.first);
+          if (summaries) {
+            // Re-address the authenticated fixture's task cursor to the controlled browser org.
+            const decoded = JSON.parse(Buffer.from(seed.paging.summaries[0].next_cursor, 'base64url'));
+            decoded.org = slug;
+            const next = Buffer.from(JSON.stringify(decoded)).toString('base64url');
+            if (cursor && cursor !== next) { fail(res, 422, 'sequential_cursor_invalid'); return true; }
+            if (!cursor) value.next_cursor = next;
+          }
           value.org_slug = slug;
           if (taskList) { value.format = 'workflow-sequential-task-runs@2'; value.task_id = taskId; }
           const finish = () => json(res, 200, value);
@@ -1355,7 +1369,7 @@ export async function runWorkflowSetupCases(h, { org, fixture: f, selected = 'al
   check('no workflow Start/Draft registration request',ledger.filter(r => r.method !== 'GET' && /\/workflows\//.test(r.path) && !/\/settings(?:\/v2|\/admission)?$/.test(r.path)),[]);
   if (selected === 'W07') check('real cancel POST exercised', ledger.some(r => r.method === 'POST' && r.path.endsWith('/cancel')), true);
   else if (selected === 'W06') check('real run detail GET exercised',ledger.some(r=>r.method==='GET'&&r.path.includes('/views/v2/runs/')),true);
-  else if (selected.startsWith('W08')) check('real task paged reads and no workflow mutations',ledger.some(r=>r.path.endsWith('/sequential-workflows')&&r.search.includes('cursor='))&&!ledger.some(r=>r.method!=='GET'&&r.path.includes('/workflows/')),true);
+  else if (selected.startsWith('W08')) check('real task paged reads and no workflow mutations',ledger.some(r=>r.path.endsWith('/sequential-workflows/summaries')&&r.search.includes('cursor='))&&!ledger.some(r=>r.method!=='GET'&&r.path.includes('/workflows/')),true);
   // Read-only selections (landing, absence, authoring) assert reads and zero writes; action cases still require a PUT.
   else if (selected.split(',').every(id => /^D0[346]/.test(id))) check('real workflow reads exercised and zero writes',ledger.some(r=>r.method==='GET'&&r.path.includes('/workflows/sequential/'))&&!ledger.some(r=>r.method!=='GET'),true);
   else check('real setup GET and mutation paths exercised',ledger.some(r=>r.path.endsWith('/views/v2/definitions'))&&ledger.some(r=>r.method==='PUT'),true);

@@ -14,7 +14,7 @@ unavailable" with an inline Unavailable row and Retry (ordinary rows and Tracks 
 visible; the permitted plain node-task links are grouped beneath that row, never
 promoted to loose Subtasks rows or counted; the execution tree still lists them), and
 with retained data after a failed refresh "N runs (stale)" with a "stale · HH:MM" chip
-(last successful load) on each run row. A run whose own history refresh fails keeps
+(last successful load) on each run row. An open row whose history refresh loses transport keeps
 its retained history with its own "stale · HH:MM" chip (that read's last successful
 load) and a note whose Retry repeats only that read. It never shows a false
 zero. With zero confirmed runs the Subtasks list is unchanged. A run row reuses the
@@ -36,18 +36,19 @@ Coding run). Each hold shows only the actions that run allows. Open
 row state is kept per initiating task in session storage: one run opens by default, several
 start collapsed unless a deep link (`/tasks/<id>?run=RUN-N`, display ID or run ID)
 names one, which opens it, scrolls it into view and focuses its toggle. Expand all
-runs / Collapse all runs acts only on run rows whose history loaded and never on
-Tracks. Expand all runs, each run's disclosure and its run ID link have 44px-tall hit
+runs opens eligible summaries, skipping refused rows and already pending reads.
+Collapse all closes open rows including pending ones. Neither changes Tracks.
+A closed failed row keeps Retry. Retry opens it explicitly before reading history. Expand all runs, each run's disclosure and its run ID link have 44px-tall hit
 areas (negative margins keep the row layout compact). Opening a task link changes no toggle; Back restores the open run rows and
 the Track disclosures (both kept per task in session storage), then the scroll
 position and focus on the opened link. That restore waits until the list is ready
-(the link is rendered and nothing in the list is still loading: the run list, run
+(the link is rendered and nothing in the list is still loading: the run list, open run
 histories, and the ordinary rows from recall and their classification until those
 reads resolve or fail), with no time cutoff. A Track disclosure the user never toggled
 keeps its default (completed Tracks collapsed with 6+ children, failed ones open), and
 that default is taken from the complete, classified rows, so it is in place before the
 restore whichever read answers first. Expand all runs appears in the same render as the
-run history that makes it available, so the header does not grow after the restore; user
+complete summary list that makes it available, so the header does not grow after the restore; user
 interaction (pointer, key, wheel, touch) or navigating away cancels a pending restore,
 from the Back onward. On a cold Back (for example after reloading the child) the page
 first shows a classification skeleton; the restore binds to the real scroll surface
@@ -56,7 +57,7 @@ without duplicates. While the initiating task is paused, a note under the header
 held or returned runs wait for its resume. Held, Failed and Cancelled rows
 show the cause and the initiating manager as owner. A
 return-limit hold lists returns per destination (`return_counters`). The row says the
-run is paused at the return limit and only the initiating manager can cancel it.
+run is paused at the return limit and the initiating manager’s only remaining action is to cancel it.
 It offers no retry, rebrief or reassign action. The two return-limit cases are
 `revision_limit_exhausted` (null outcome: release presets, and explicit custom holds,
 which also serve `cancel_only_destination`), and `limit_exhausted` with a served
@@ -64,8 +65,11 @@ which also serve `cancel_only_destination`), and `limit_exhausted` with a served
 the served target is the return). `limit_exhausted` without a served
 target is another cap (visits, events, recoveries): it keeps the P1 cause and recovery
 wording, with no return-limit copy or counters. Other holds qualify retry/rebrief/reassign by the
-run's remaining recovery allowances and say cancel-only once the served counts reach
-the definition's ceilings (for example `max_recoveries` 0). Cancelled rows name the
+remaining allowances for both the run and the stopped step. The task summary
+checks run visits, result events, event storage and recoveries, plus the step's
+attempts, recoveries and effective revision limit. A zero revision limit still
+allows recovery at revision zero. If any applicable limit prevents another
+attempt, the initiating manager can only cancel the run. Cancelled rows name the
 origin: the cancelling agent for a control cancel, the founder, or the initiating task
 ending. Only the actor is shown: the read serves no cancel time (EM decision, no API
 change in THR-424). Running rows read "Now:
@@ -94,10 +98,12 @@ choice (the engine's fixed "Can't proceed") is always localized. A visit with a 
 outcome reads "No outcome" in Outcome & reason (also after the run is cancelled); its
 native task status appears only as a separate, labelled "Node task status" fact in
 neutral text, never as an outcome or in a success colour. The client renders
-gracefully if `destination`, `revision` or `return_counters` is absent. A failed
-run-list or run read shows Unavailable with Retry, never zero runs; a failed refresh
-(including a later page) keeps the last loaded runs marked stale with Unavailable and
-Retry, and an empty retained list shows Unavailable. Run detail keeps the step rows. Step detail links
+older standalone responses even when optional fields are absent. Task detail
+requires the closed summary and bound history records. HTTP, protocol, identity
+and evidence failures show Unavailable with Retry, suppressing affected success
+and totals even during Retry. Only a transport loss on the same mount may keep
+a nonempty result marked stale. A later-page loss also requires the previous
+prefix to match. A step requires exactly one direct visit and its matching history. Run detail keeps the step rows. Step detail links
 the initiating task, run and role/attempt; its lineage parent is labelled Initiator.
 Carrier task rows/links are hidden on these surfaces, including the execution tree.
 Task list/dashboard/search changes are reserved for PR B.
@@ -6838,6 +6844,12 @@ entry and rejects older responses/receipts. Only post-refusal reads can succeed;
 finite 409 unavailable bodies do not advance admission. Positive absent storage,
 settings-not-saved and original-operation-absent exceptions stay unchanged.
 Transport-only refresh failures retain this mount's data with freshness flags.
+Task detail uses `useTaskRunGroups` to drain `sequential-workflows/summaries`
+through explicit null before revealing any counts. Entry and each focus refresh
+the complete list. Only open rows and visible step contexts read
+`sequential-workflows/runs/{run_id}`, plus the pinned definition for historical
+detail. Matching org, task, run, direct link, pins and revision are required.
+The mount-local reads use the same shared refusal and abort boundary.
 S7a helpers use enums/keys,
 with no new display strings. S7b supplies UI/providers and locales (below). See the
 [S7a contract](contracts/reusable-workflows.md#s7a-additive-founder-read-projections-2)

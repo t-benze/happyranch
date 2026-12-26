@@ -332,6 +332,45 @@ export const getSequentialRunV2 = (slug: string, id: string, signal?: AbortSigna
 export const getTaskSequentialWorkflows = (slug: string, id: string, signal?: AbortSignal, cursor?: string): Promise<SequentialProjection<SequentialTaskRuns>> =>
   projectionV2(`/orgs/${encodeURIComponent(slug)}/tasks/${encodeURIComponent(id)}/sequential-workflows${cursor === undefined ? '' : `?cursor=${encodeURIComponent(cursor)}`}`, slug, signal);
 
+export type TaskRunBinding = Pick<SequentialRun, 'run_number' | 'display_id' | 'definition_id' | 'settings_id' | 'settings' | 'tasks'> & {
+  run_id: string; direct: SequentialRun['tasks'][number]; revision: string;
+} & ({ abi: '@2'; history_label: 'current_v2'; definition: GenericDefinitionPin }
+  | { abi: '@1'; history_label: 'historical_v1'; definition: DefinitionPin });
+
+interface TaskRunNode { node_id: string; role: string; title: string | null }
+interface TaskRunOccurrence { node: TaskRunNode; ordinal: number }
+interface TaskRunPosition extends TaskRunOccurrence { attempt: number; agent: string }
+export interface TaskRunPresentation {
+  run_id: string; workflow_name: string; scope: string | null;
+  state: GenericSequentialRun['state'] | SequentialRun['state'];
+  terminal_outcome: GenericSequentialRun['terminal_outcome']; progress: GenericSequentialRun['progress'];
+  visit_count: number; earlier: number;
+  path: (TaskRunOccurrence & {
+    outcome: string | null; choice_label: string | null; destination: GenericVisitDestination | null;
+    state: string; current: boolean; held: boolean; return_not_started: boolean;
+  })[];
+  current: TaskRunPosition | null; stopped: TaskRunPosition | null;
+  fixing_from: TaskRunNode | null; returns: TaskRunOccurrence[];
+  cause: string | null; reason: string | null; owner: string; next_owner: string | null; action: string | null;
+  recovery: 'qualified' | 'exhausted' | 'return-limit' | 'historical' | null;
+  cancel_only_destination: string | null;
+  counters: { node: TaskRunNode; used: number; limit: number }[];
+  cancellation: { origin: 'control' | 'founder_cancel' | 'source_terminal'; actor: string | null } | null;
+}
+export interface TaskRunSummary { binding: TaskRunBinding; presentation: TaskRunPresentation }
+export interface TaskRunSummaries {
+  format: 'task-workflow-summaries@1'; org_slug: string; task_id: string;
+  storage: 'absent' | 'readable'; entries: TaskRunSummary[]; next_cursor: string | null;
+}
+export interface TaskRunHistory {
+  format: 'task-workflow-history@1'; org_slug: string; task_id: string;
+  binding: TaskRunBinding; history: SequentialRunDetailV2;
+}
+export const getTaskRunSummaries = (slug: string, id: string, signal?: AbortSignal, cursor?: string): Promise<SequentialProjection<TaskRunSummaries>> =>
+  projectionV2(`/orgs/${encodeURIComponent(slug)}/tasks/${encodeURIComponent(id)}/sequential-workflows/summaries${cursor === undefined ? '' : `?cursor=${encodeURIComponent(cursor)}`}`, slug, signal);
+export const getTaskRunHistory = (slug: string, id: string, run: string, signal?: AbortSignal): Promise<SequentialProjection<TaskRunHistory>> =>
+  projectionV2(`/orgs/${encodeURIComponent(slug)}/tasks/${encodeURIComponent(id)}/sequential-workflows/runs/${encodeURIComponent(run)}`, slug, signal);
+
 export interface AuthorSummary {
   identity: string; version: number; definition_id: string; definition_digest: string; source_digest: string;
   origin: 'org' | 'release'; actions: ('view' | 'edit' | 'retire')[]; name: string; node_count: number;

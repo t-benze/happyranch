@@ -206,6 +206,8 @@
     "GET /api/v1/orgs/{slug}/workflows/sequential/runs/{run_id}",
     "GET /api/v1/orgs/{slug}/tasks/{task_id}/sequential-workflow",
     "GET /api/v1/orgs/{slug}/tasks/{task_id}/sequential-workflows",
+    "GET /api/v1/orgs/{slug}/tasks/{task_id}/sequential-workflows/summaries",
+    "GET /api/v1/orgs/{slug}/tasks/{task_id}/sequential-workflows/runs/{run_id}",
     "GET /api/v1/orgs/{slug}/workflows/sequential/views/v2/runs",
     "GET /api/v1/orgs/{slug}/workflows/sequential/views/v2/runs/{run_id}",
     "PUT /api/v1/orgs/{slug}/workflows/sequential/settings",

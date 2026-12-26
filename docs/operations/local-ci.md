@@ -7294,7 +7294,28 @@ are unchanged by this scheduling hook.
 
 Use Python3.14 in the existing private schema/ASGI venue:
 `WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --pr3=views`.
-For short focused runs select `--pr3=views_cursor`, `views_boundary`,
+Use `WORKFLOW_SCHEMA_PYTHON=3.12 bash scripts/test-workflow-schema-load.sh --pr3=views_task`
+and repeat with `--pr2-classic --pr3=views_task` for the task-only reads.
+This covers direct source, carrier and visit bindings, sibling refusal,
+same-count revision changes, restoration, holds and retained @1 detail. The repeated hold cases compare
+the summary and bound history with real synthetic replacement and cancellation
+controls at step attempt, recovery and lowered revision limits.
+Use `--pr3=views_integrity` for installed-SPA errors, nested transactions,
+disconnected corruption, reverse ownership and pending callback damage.
+`--pr3=views_closing` delays the second real validation until the original
+deadline expires and checks both fresh follow-ups. `--pr3=views_task_pages`
+targets 65 ordinary linked runs and `--pr3=views_dense` targets 32 escaped
+16 KiB requests. The page cases report serialized bytes, closing charge,
+projection work, replay count and selected key plans. On pending storage they
+damage the first unseen event, check refusal on the next page, restore it
+and replay the emitted cursor. Repeat both cases with `--pr2-classic`.
+Before writer refusal, compare the old and new reads on clean prefixes
+through 14 ordinary or 2 dense starts. Check a constructed continuation
+after the first real key, damage that key and verify recovery. The next
+admission must exhaust retained traversal after allocation and roll back
+workflow rows while preserving the saved native decision. Report unreachable
+classic widths as unverified. Writer exhaustion proves no read limit.
+For other short focused runs select `--pr3=views_cursor`, `views_boundary`,
 `views_cost`, or `views_compatibility` individually. The boundary uses 33 real
 finished admissions, checks 32/33, cursor replay, fresh inserts and act-local damage.
 Cost observes all existing meters on nonempty org/task pages and detail as
@@ -7309,11 +7330,12 @@ reader still refuse. No test is retired or skipped by this change.
 Browser paging uses the existing ordinary-build runner, not retired Vitest:
 export the optional absolute `WORKFLOW_VIEW_BROWSER_FIXTURE` on `views_boundary`,
 and `WORKFLOW_SETUP_BROWSER_FIXTURE` on `--setup-admission=first_save`; combine
-the former under the latter's `paging` member. After `npm ci`,
+the former under the latter's `paging` member. Regenerate the paging export
+for the task summaries and both selected histories. After `npm ci`,
 `npm run build:local -- --outDir ABS_DIST` in web, run
 `node scripts/w4a-browser-evidence.mjs --slice workflow-setup --workflow-fixture ABS_JSON --workflow-case W08-en-390 --dist ABS_DIST --out ABS_OUTPUT --head SHA`.
 Substitute `W08-en-1440`, `W08-zh-CN-390`, `W08-zh-CN-1440`; each covers both
-Runs and task-banner first/last/denied states, restart, reachable controls and
+task summary pages, first and last histories, denial, restart, reachable controls and
 late prior-org response rejection. API fixtures are synthetic; schema cases own
 authentication/persistence. No live daemon/org, new test venue, dependency or CI
 trigger. Founder msg598/msg605: changed-area selectors/direct callers and both
@@ -7495,6 +7517,23 @@ checks task detail collecting all 33 runs, later-page refusal, Retry restart and
 late prior-org response rejection. Its paging export still needs combining with
 the first_save export as documented above. No CI trigger/check or retired suite
 is added. Full private-daemon state/theme/locale/device acceptance remains QA.
+
+For the task-only summary and open-history HTTP fixtures use the same
+first_save export and ordinary bundle. From web run
+`node scripts/w4a-browser-evidence.mjs --slice workflow-setup --workflow-fixture ABS_JSON --workflow-case W12-en-1440 --dist ABS_DIST --out ABS_OUTPUT --head SHA --chrome-temp PRIVATE_SHORT_DIR`.
+The full W12 starts with demand, also selectable as `W12-en-1440-demand`.
+It counts workflow requests on entry, two foreground transitions, opening
+only the second row, closing it and returning to the foreground. It holds
+the history reply and checks all six task links after release.
+`W12-en-1440-crossed` also checks keyboard selection and the intermediate
+Retry states after a crossed history revision. Use `W12-en-1440-invalid`
+for inconsistent progress, chips, missing stops, a wrong nested hold visit
+and an extra selected visit behind an unchanged binding.
+`W12-en-1440-access` changes status at a fixed row count and races a
+current denial with an open sibling. It holds complete replies across
+task and org switches, including a pending Retry and a late denial.
+Substitute `zh-CN` and `390` for locale and width. These controlled
+responses exercise the shipping UI only. They cannot establish authenticated latency.
 
 ### Disposable org-fence helper cleanup
 

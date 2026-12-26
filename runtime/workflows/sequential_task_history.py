@@ -308,13 +308,15 @@ def _replay(conn: sqlite3.Connection, metadata: dict, data: dict[str, list[dict]
 
 
 def read_task_history(conn: sqlite3.Connection, *, expected_org_slug: str,
-                      task_id: str, deadline: float) -> SequentialHistory:
+                      task_id: str, deadline: float, page=None) -> SequentialHistory:
     """Complete schema + selected data, under the projection's existing locks.
 
     Full per-run replay includes @1/Coding evidence and original native results;
     selected ownership checks reject cross-family bindings. No retained family
     has a sequential run FK. Unrelated retained rows and unpinned settings
-    generations are deliberately outside this read contract.
+    generations are deliberately outside this read contract. Only the opt-in
+    page can select keyed pending replay. Its projection consumes proof rows
+    synchronously, before leaving this transaction.
     """
     _require(conn.in_transaction, 'task_history_requires_snapshot')
     observed = _ReadBudget(deadline=deadline)
@@ -327,6 +329,17 @@ def read_task_history(conn: sqlite3.Connection, *, expected_org_slug: str,
         _native_contract(conn, observed)
     with _sql_budget(conn, budget):
         _require(layout.ownership == 2, 'companion_ownership_required')
+        if page is not None:
+            # Retain the page metadata reservation even though compatibility
+            # no longer builds and compares the identical layout twice.
+            page.budget.reserve(128 * len(metadata))
+            from runtime.workflows.sequential_run_read_set import use_run_read_set
+            with _sql_budget(conn, page.budget):
+                if use_run_read_set(conn, layout.pending, page.budget):
+                    relation, owner, _ = read_sequential_owner(conn, task_id=task_id,
+                        org_slug=expected_org_slug, targeted=True)
+                    if relation != 'legacy':
+                        return page.pending(conn, layout, metadata, relation, owner)
         # Even an orphan selected mark must refuse rather than become empty.
         read_sequential_owner(conn, task_id=task_id, org_slug=expected_org_slug)
         data = _graph(conn, metadata, task_id, budget)
@@ -338,6 +351,8 @@ def read_task_history(conn: sqlite3.Connection, *, expected_org_slug: str,
             return SequentialHistory(layout, 'storage readable', (), ())
         definitions = _replay(conn, metadata, data, expected_org_slug=expected_org_slug,
                               budget=budget, schema_budget=observed)
+        if page is not None:
+            page.classic(conn, data, definitions)
         runs = {row['id']: row for row in data['workflow_seq_runs']}
         budget.check()
         return SequentialHistory(layout, 'storage readable', tuple(sorted(definitions)), tuple(sorted(runs)))

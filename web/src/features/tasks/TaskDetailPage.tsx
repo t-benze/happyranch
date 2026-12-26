@@ -33,7 +33,6 @@ import { useTranslation } from '@/hooks/i18n';
 import type { Locale, MessageKey, MessageParams } from '@/lib/i18n';
 // eslint-disable-next-line no-restricted-imports -- no @/hooks accessor exposes getTask (useTask deliberately drops active_chain); routed direct per THR-011 founder ruling (option 3), pending a future hook
 import { getTask } from '@/lib/api/tasks';
-import { isProjectionUnavailable } from '@/shared/workflows/SequentialTaskBanner';
 import { useTaskRunGroups } from '@/hooks/workflows';
 import { hiddenStepNodes, placeSubtaskSlots, presentTaskTree, type PlaceableRun } from '@/lib/taskRunPresentation';
 import { formatDateShapeFor } from '@/lib/i18n/format';
@@ -274,23 +273,25 @@ function ExecutionSubtasks({ recall }: { recall: TaskRecallNode }): JSX.Element 
  * it failed, an inline row takes the runs' place and ordinary rows stay visible; a zero is never claimed.
  */
 type RunsState = 'ok' | 'loading' | 'fail' | 'stale';
-type SequentialRunLinkV2 = Parameters<typeof runEntrySummary>[0];
+type SummaryEntry = Parameters<typeof runEntrySummary>[0];
 function TaskSubtasks({
-  scope, base, rawChildren, shownChildren, carrierIds, runs, runsState, staleAt, retryRuns, paused, fallbackSteps, linkedRun, restoring, rowsPending,
+  scope, base, rawChildren, shownChildren, carrierIds, groups, runs, runsState, staleAt, retryRuns, paused, fallbackSteps, linkedRun, restoring, rowsPending,
 }: {
   scope: string; base: string; rawChildren: TaskRecallNode[]; shownChildren: TaskRecallNode[]; carrierIds: string[];
-  runs: SequentialRunLinkV2[]; runsState: RunsState; staleAt: string | null; retryRuns: () => unknown; paused: boolean;
+  groups: ReturnType<typeof useTaskRunGroups>; runs: SummaryEntry[]; runsState: RunsState; staleAt: string | null; retryRuns: () => unknown; paused: boolean;
   fallbackSteps: TaskRecallNode[]; linkedRun: string | null; restoring: boolean; rowsPending: boolean;
 }): JSX.Element {
   const { t } = useTranslation();
   const summaries = runs.map(runEntrySummary);
-  const rows = useTaskRunRows(scope, summaries.map((r) => r.id));
+  const rows = useTaskRunRows(scope, summaries.map((r) => r.id), groups);
+  const refused = summaries.some(r => groups.histories.get(r.id)?.refused);
   const showRuns = runsState === 'ok' || runsState === 'stale';
   // Deep link: `?run=RUN-88` opens that run, scrolls it into view and focuses its toggle once it has loaded.
   const linked = showRuns && linkedRun ? summaries.find((r) => r.display_id === linkedRun || r.id === linkedRun) ?? null : null;
-  const linkedReady = !!linked && !!rows.expandable[linked.id];
+  const linkedReady = !!linked && rows.openable.includes(linked.id);
   const consumed = useRef<string | null>(null);
   useEffect(() => {
+    if (!linkedRun) consumed.current = null;
     if (!linked || !linkedReady || restoring || consumed.current === `${scope}:${linked.id}`) return;
     consumed.current = `${scope}:${linked.id}`;
     if (!rows.isOpen(linked.id)) rows.set([linked.id], true);
@@ -303,8 +304,8 @@ function TaskSubtasks({
       if (scroller) scroller.scrollTop += toggle.getBoundingClientRect().top - scroller.getBoundingClientRect().top - 12;
       toggle.focus({ preventScroll: true });
     });
-  }, [linked, linkedReady, restoring, scope, rows]);
-  const placeable: PlaceableRun<SequentialRunLinkV2 | null>[] = showRuns
+  }, [linked, linkedRun, linkedReady, restoring, scope, rows]);
+  const placeable: PlaceableRun<SummaryEntry | null>[] = showRuns
     ? runs.map((entry, i) => ({ id: summaries[i]!.id, runNumber: summaries[i]!.run_number, entry,
       carrierIds: summaries[i]!.tasks.filter((link) => link.relationship === 'carrier').map((link) => link.task_id) }))
     // Runs unknown yet: hold the first carrier's place for the inline loading/unavailable row.
@@ -321,7 +322,7 @@ function TaskSubtasks({
     if (!entry) continue;
     const id = slot.run.id;
     items.push({ key: `run:${id}`, element: <WorkflowRunRow key={`run:${id}`} entry={entry} base={base} open={rows.isOpen(id)}
-      onToggle={() => rows.set([id], !rows.isOpen(id))} onExpandable={rows.reportExpandable} fallbackSteps={fallbackSteps}
+      onToggle={() => rows.set([id], !rows.isOpen(id))} groups={groups} fallbackSteps={fallbackSteps}
       staleAt={runsState === 'stale' ? staleAt : null} /> });
   }
   if (!noted) items.push(note('runs-note'));
@@ -331,7 +332,7 @@ function TaskSubtasks({
     plain ? t('tasks.detail.subtasks.countTasks', { count: plain }) : '',
     tracks ? t('tasks.detail.tracks.countTracks', { count: tracks }) : '',
     runsState === 'loading' ? t('tasks.detail.subtasks.runsLoading')
-      : runsState === 'fail' ? t('tasks.detail.subtasks.runsUnavailable')
+      : runsState === 'fail' || refused ? t('tasks.detail.subtasks.runsUnavailable')
         : runsState === 'stale' ? t('tasks.detail.subtasks.countRunsStale', { count: runs.length })
           : runs.length ? t('tasks.detail.subtasks.countRuns', { count: runs.length }) : '',
   ].filter(Boolean).join(' · ');
@@ -998,12 +999,13 @@ export function TaskDetailPage(): JSX.Element {
   const chainQuery = useChainWithBlock(slug, taskId);
   const workflowQuery = useTaskRunGroups(taskId);
   const presentation = !chainQuery.isError ? chainQuery.data?.presentation : null;
-  const workflowData = !workflowQuery.isError && workflowQuery.data && !isProjectionUnavailable(workflowQuery.data) ? workflowQuery.data : null;
-  const entries = workflowData?.runs ?? [];
-  const sourceRuns = entries.filter(e => (e.abi === '@1' ? e.run : e).tasks.some(link => link.relationship === 'source' && link.task_id === taskId));
-  const stepRun = entries.find(e => (e.abi === '@1' ? e.run : e).tasks.some(link => link.relationship === 'visit' && link.task_id === taskId));
-  const stepRunId = stepRun ? stepRun.abi === '@1' ? stepRun.run.id : stepRun.id : null;
-  const heldRuns = sourceRuns.filter(e => (e.abi === '@1' ? e.run : e).state === 'held').length;
+  const workflowData = workflowQuery.list.value;
+  const entries = workflowData ?? [];
+  const sourceRuns = entries.filter(e => e.binding.direct.relationship === 'source')
+    .sort((a, b) => a.binding.run_number - b.binding.run_number);
+  const stepRuns = entries.filter(e => e.binding.direct.relationship === 'visit');
+  const stepRun = stepRuns.length === 1 ? stepRuns[0] : undefined;
+  const heldRuns = sourceRuns.filter(e => e.presentation.state === 'held' && !workflowQuery.histories.get(e.binding.run_id)?.refused).length;
   const [dialog, setDialog] = useState<
     null | 'cancel' | 'revisit' | 'resolve-continue' | 'discuss'
   >(null);
@@ -1065,13 +1067,13 @@ export function TaskDetailPage(): JSX.Element {
     ? projectedEscalation.secondary
     : null;
   const rawRecall = !recall.isError ? selectedRecall(recall.data, taskId) : null;
-  const runsFailed = workflowQuery.isError || isProjectionUnavailable(workflowQuery.data);
+  const runsFailed = !!workflowQuery.list.refused;
   const validRecall = rawRecall && presentation ? presentTaskTree(rawRecall, presentation, runsFailed) : null;
   // The Subtasks list never promotes node tasks to loose rows: with the run list unavailable they are grouped
   // under its Unavailable row (and stay in the execution tree below), out of the top-level count.
   const subtaskRecall = rawRecall && presentation ? presentTaskTree(rawRecall, presentation, false) : null;
   // A failed refresh keeps the last loaded runs as stale; an empty retained list is unavailable, never zero.
-  const runsState: RunsState = workflowData ? workflowQuery.refreshFailed ? sourceRuns.length ? 'stale' : 'fail' : 'ok'
+  const runsState: RunsState = workflowData ? workflowQuery.list.stale ? sourceRuns.length ? 'stale' : 'fail' : 'ok'
     : runsFailed ? 'fail' : 'loading';
   const subtasksWithRuns = !(runsState === 'ok' && sourceRuns.length === 0);
   // The ordinary rows come from recall (and the presentation that classifies them): while either is still
@@ -1239,7 +1241,7 @@ export function TaskDetailPage(): JSX.Element {
             <div className="min-w-0 flex-1">
           {/* Header — identity card */}
           <header className="border-border-default border-b pb-4">
-            {presentation.is_step && stepRunId && <WorkflowStepContext runId={stepRunId} taskId={taskId} base={`/orgs/${slug}`} />}
+            {presentation.is_step && stepRun && <WorkflowStepContext groups={workflowQuery} entry={stepRun} taskId={taskId} base={`/orgs/${slug}`} />}
             <h1 className="flex flex-wrap items-center gap-2">
               <span className="font-display text-h1 text-text-primary min-w-0 max-w-full font-medium break-all">
                 {taskId}
@@ -1307,7 +1309,7 @@ export function TaskDetailPage(): JSX.Element {
                 )}
               </div>
             )}
-            {presentation.is_step && !stepRunId && !workflowData && (workflowQuery.isError || isProjectionUnavailable(workflowQuery.data) ? <WorkflowUnavailable retry={() => workflowQuery.refetch()} /> : <WorkflowSkeleton />)}
+            {presentation.is_step && !stepRun && (runsFailed || workflowData ? <WorkflowUnavailable retry={workflowQuery.page.refresh} /> : <WorkflowSkeleton />)}
             {failureNote && (
               <div
                 role="alert"
@@ -1390,10 +1392,11 @@ export function TaskDetailPage(): JSX.Element {
                   rawChildren={subtaskRecall && rawRecall ? rawRecall.children : []}
                   shownChildren={subtaskRecall?.children ?? []}
                   carrierIds={presentation.carrier_task_ids}
+                  groups={workflowQuery}
                   runs={sourceRuns}
                   runsState={runsState}
-                  staleAt={runsState === 'stale' ? formatDateShapeFor(locale, workflowQuery.dataUpdatedAt, 'clock24') : null}
-                  retryRuns={() => workflowQuery.refetch()}
+                  staleAt={runsState === 'stale' ? formatDateShapeFor(locale, workflowQuery.list.at!, 'clock24') : null}
+                  retryRuns={workflowQuery.page.refresh}
                   paused={!!task.data?.pause?.effective_hold}
                   fallbackSteps={rawRecall ? presentTaskTree(rawRecall, presentation, true).children : []}
                   linkedRun={new URLSearchParams(location.search).get('run')}

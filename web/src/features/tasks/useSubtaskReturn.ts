@@ -63,9 +63,12 @@ export function useSubtaskReturn(scope: string): {
       const list = root.querySelector('[data-subtasks]');
       const link = list ? [...list.querySelectorAll<HTMLAnchorElement>('a[href]')].find((a) => a.getAttribute('href') === saved.href) : undefined;
       // `data-subtasks-loading` on the list itself marks rows that are still pending (recall, classification).
-      if (!list || !link || list.matches('[data-subtasks-loading]') || list.querySelector('[data-run-state="loading"], [data-subtasks-loading]')) return;
+      if (!list || list.matches('[data-subtasks-loading]') || list.querySelector('[data-run-state="loading"], [data-subtasks-loading]')) return;
       stop();
       cancelled.current = true; // restored: never restore again for this Back
+      // A refused or removed visit may be replaced by a plain native link.
+      // Settle without moving focus, even if a subsequent Retry succeeds.
+      if (!link || link.closest('[data-run-state="unavailable"], [data-runs-note]')) return;
       root.scrollTop = saved.top;
       link.focus({ preventScroll: true });
     };

@@ -1,3 +1,4 @@
+import { taskResponse } from './task-run-read-fixture.mjs';
 /** THR-424 P8 (workflow runs in the task's Subtasks list) in the existing ordinary-build CDP venue.
  * Synthetic HTTP responses shaped like the merged run-view@2 / recall reads; controlled stimuli only.
  * Scenario follows the design request frames: TASK-21679 with an ordinary subtask, a Track and two runs. */
@@ -28,7 +29,7 @@ export function createSubtasksFixture(seed, org) {
       tasks.set(taskId, task(taskId, carrier, agents[index], status, `${roles[index]} visit`));
       const revision = returns[nodes[index]] ?? 0;
       if (destination?.kind === 'node' && destination.is_return && result) returns[destination.node_id] = (returns[destination.node_id] ?? 0) + 1;
-      return { id, node_id: nodes[index], ordinal: ordinal + 1, state: active ? 'running' : hold && ordinal === steps.length - 1 ? 'held' : 'completed', selected: true,
+      return { id, node_id: nodes[index], ordinal: ordinal + 1, state: active ? 'running' : hold && ordinal === steps.length - 1 ? 'held' : 'completed', selected: active,
         assignment_id: `p8-assignment-${number}-${index}`, assignment_generation: 1, accepted_result_id: null, outcome: result, findings,
         content_provenance: 'agent_reported', destination, revision,
         native: { kind: 'engine_authenticated', task_id: taskId, principal: agents[index], session_id: null, result_id: null, terminal_digest: null, outer_digest: null } };
@@ -146,20 +147,20 @@ export function createSubtasksFixture(seed, org) {
     setParentDelay(ms) { parentDelay = ms; },
     /** Delays only the initiating task's /recall read (its ordinary rows and Tracks) by `ms`. */
     setRecallDelay(ms) { recallDelay = ms; },
-    /** Drives only RUN-88's own history read ('ok' | 'network'); the run list stays readable. */
+    /** Drive task history independently of the summary response. */
     setDetailRead(value) { detailMode = value; },
     release() { mode = 'ok'; heldReplies.splice(0).forEach(f => f()); },
     /** The initiating task's classification ('task') and '/recall' reads in the order they were answered. */
     served: [],
-    handle(req, res, leaf) {
+    handle(req, res, leaf, slug) {
       if (parentDelay && leaf === 'tasks/TASK-21679') {
         const ms = parentDelay;
-        setTimeout(() => { const keep = parentDelay; parentDelay = 0; try { fixture.handle(req, res, leaf); } finally { parentDelay = keep; } }, ms);
+        setTimeout(() => { const keep = parentDelay; parentDelay = 0; try { fixture.handle(req, res, leaf, slug); } finally { parentDelay = keep; } }, ms);
         return true;
       }
       if (recallDelay && leaf === 'tasks/TASK-21679/recall') {
         const ms = recallDelay;
-        setTimeout(() => { const keep = recallDelay; recallDelay = 0; try { fixture.handle(req, res, leaf); } finally { recallDelay = keep; } }, ms);
+        setTimeout(() => { const keep = recallDelay; recallDelay = 0; try { fixture.handle(req, res, leaf, slug); } finally { recallDelay = keep; } }, ms);
         return true;
       }
       const json = (status, body) => { res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' }); res.end(JSON.stringify(body)); };
@@ -172,10 +173,33 @@ export function createSubtasksFixture(seed, org) {
       if (!match) return false;
       const id = decodeURIComponent(match[1]), suffix = match[2], record = tasks.get(id);
       if (!record) return false;
-      if (suffix === '/sequential-workflows') {
-        const body = { format: 'workflow-sequential-task-runs@2', org_slug: org, task_id: id, storage: 'readable', runs: runList(id), next_cursor: null };
+      if ((suffix === '/sequential-workflows/summaries' && mode === 'denied') ||
+          (suffix.startsWith('/sequential-workflows/runs/') && detailMode === 'denied')) {
+        json(403, { detail: { format: 'workflow-sequential-unavailable@2', org_slug: slug, state: 'unavailable', code: 'authority_denied' } });
+        return true;
+      }
+      if (suffix.startsWith('/sequential-workflows/runs/')) {
+        const body = clone(taskResponse(details, slug, id, suffix));
+        if (!body) return false;
+        if (detailMode === 'crossed') body.binding.revision = 'f'.repeat(64);
+        if (detailMode === 'wrong-hold') body.history.run.hold.visit_id = body.history.visits[0].id;
+        if (detailMode === 'wrong-selection') body.history.visits[0].selected = true;
+        if (body.binding.run_number === 88 && detailMode === 'network') req.socket.destroy();
+        else if (detailMode === 'loading') heldReplies.push(() => json(200, body));
+        else json(200, body);
+        return true;
+      }
+      if (suffix === '/sequential-workflows' || suffix === '/sequential-workflows/summaries') {
+        const body = suffix.endsWith('/summaries') ? taskResponse(details, slug, id, suffix) : { format: 'workflow-sequential-task-runs@2', org_slug: org, task_id: id, storage: 'readable', runs: runList(id), next_cursor: null };
         // Only the initiating task's list is driven by the read mode; node/visit lookups stay readable.
         const initiator = !record.parent_task_id;
+        if (initiator && body.entries && id === 'TASK-21679') {
+          const first = body.entries[0]?.presentation;
+          const held = body.entries[1]?.presentation;
+          if (mode === 'finished-progress') first.progress = 'executing';
+          if (mode === 'bad-chip') first.path[0].state = 'unrecognized';
+          if (mode === 'missing-stop') held.stopped = null;
+        }
         if (initiator && mode === 'loading') { heldReplies.push(() => json(200, body)); return true; }
         if (initiator && mode === 'unavailable') { json(409, { detail: { format: 'workflow-sequential-unavailable@2', org_slug: org, state: 'unavailable', code: 'history_unverified' } }); return true; }
         if (initiator && mode === 'network') { req.socket.destroy(); return true; }
@@ -209,7 +233,7 @@ export async function runSubtasksCases(h, { org, fixture: f, selected }) {
   const locale = selected.includes('zh-CN') ? 'zh-CN' : 'en';
   const width = Number(selected.match(/-(\d{3,4})(?=-|$)/)?.[1] ?? 1440) || 1440;
   const L = (key, params) => tr(locale, key, params);
-  const open = async route => openPage(`${base}/orgs/${org}/${route}`, { width, height: 900,
+  const open = async (route, height = 900) => openPage(`${base}/orgs/${org}/${route}`, { width, height,
     init: `${seedLocale(locale)}\nlocalStorage.setItem('happyranch.theme','light');sessionStorage.clear();` });
   const shot = async (page, name) => capture(page, `p8-${name}-${locale}-${width}`, { locale, width, theme: 'light', scope: 'synthetic HTTP / shipping ordinary bundle' });
   const main = `document.querySelector('main')`;
@@ -226,6 +250,198 @@ export async function runSubtasksCases(h, { org, fixture: f, selected }) {
   const countText = `${list}.querySelector('h3 + span')?.textContent`;
   const scrollTop = `(()=>{const sc=document.querySelector('main .overflow-y-auto'),h=${list}.querySelector('h3');sc.scrollTop+=h.getBoundingClientRect().top-sc.getBoundingClientRect().top-12;return true;})()`;
   const step = async (id, what, body) => { beginCase(`${selected}-${id}`, what); await body(); endCase(); };
+
+  if (selected.endsWith('-access')) {
+    await step('access', 'Late replies cannot restore revoked or superseded workflow rows', async () => {
+      f.set();
+      const page = await open('tasks/TASK-21679', width === 390 ? 844 : 900);
+      const state = (id, value) => `${toggle(id)}?.closest('[data-run-state]')?.dataset.runState === '${value}'`;
+      const held = state('RUN-89', 'held');
+      const cancelled = state('RUN-89', 'cancelled');
+      const unavailable = `${list}?.textContent.includes(${quote(L('taskRuns.unavailableTask'))}) && !${toggle('RUN-88')} && !${toggle('RUN-89')}
+        && !${contains('Editor recovery')} && !document.querySelector('a[href*="/workflows/runs/"]')`;
+      const focus = () => evaluate(page, "window.dispatchEvent(new Event('visibilitychange'))");
+      const navigate = path => evaluate(page, `history.pushState({}, '', ${quote(path)}); window.dispatchEvent(new PopStateEvent('popstate'))`);
+      // Hold complete HTTP bytes across abort. A closed socket alone cannot
+      // exercise delivery of an already received, superseded response.
+      check('held before refresh', await waitTrue(page, held, 'held before refresh'), true);
+      await evaluate(page, `(() => {
+        const fetch = window.fetch.bind(window);
+        window.fetch = async (...args) => {
+          const response = await fetch(...args);
+          if (!window.delayRead || !response.url.endsWith(window.delayRead)) return response;
+          window.delayRead = null;
+          const bytes = await response.arrayBuffer();
+          window.oldSignal = args[1].signal;
+          await new Promise(resolve => { window.releaseRead = resolve; });
+          window.delivered = response.status;
+          return new Response(bytes, { status: response.status, headers: response.headers });
+        };
+      })()`);
+      const hold = suffix => evaluate(page, `window.releaseRead = null; window.delivered = 0; window.delayRead = ${quote(suffix)}`);
+      const pending = async () => check('HTTP reply held', await waitTrue(page, '!!window.releaseRead', 'HTTP reply held'), true);
+      const release = async status => {
+        check('previous request aborted', await evaluate(page, 'window.oldSignal.aborted'), true);
+        await evaluate(page, 'window.releaseRead()');
+        await pause(250);
+        check('obsolete reply delivered', await evaluate(page, 'window.delivered'), status);
+      };
+      f.set({ run89: 'cancelled' });
+      await focus();
+      check('same count replaces held with cancelled', await waitTrue(page, cancelled, 'cancel replaces hold'), true);
+      check('cancelled disclosure label replaces held', await evaluate(page,
+        `${toggle('RUN-89')}.textContent.includes(${quote(L('taskRuns.cancelled'))}) && !${toggle('RUN-89')}.textContent.includes(${quote(L('taskRuns.held'))})`), true);
+      await hold('/runs/p8-run-88');
+      await clickSrc(page, toggle('RUN-88'));
+      await pending();
+      f.setDetailRead('denied');
+      await clickSrc(page, toggle('RUN-89'));
+      check('403 removes both rows and links', await waitTrue(page, unavailable, 'access loss'), true);
+      await release(200);
+      check('late sibling does not restore content', await evaluate(page, unavailable), true);
+      await evaluate(page, scrollTop); await shot(page, 'access-refused');
+      f.set();
+      await hold('/summaries');
+      await clickSrc(page, `[...${list}.querySelectorAll('button')].find(b=>b.textContent===${quote(L('taskRuns.retry'))})`);
+      await pending();
+      check('Retry still unavailable while pending', await evaluate(page, unavailable), true);
+      await navigate(`/orgs/${org}/tasks/TASK-21695`);
+      const next = `${state('RUN-90', 'held')} && !${toggle('RUN-89')}`;
+      check('new task verified', await waitTrue(page, next, 'other task'), true);
+      await release(200);
+      check('old task success ignored', await evaluate(page, next), true);
+      await navigate(`/orgs/${org}/tasks/TASK-21679`);
+      check('original rows restored by fresh request', await waitTrue(page, held, 'original rows restored'), true);
+      f.setRead('denied');
+      await hold('/summaries');
+      await focus();
+      await pending();
+      f.set({ run89: 'cancelled' });
+      await navigate('/orgs/workflow-other/tasks/TASK-21679');
+      check('other org with same IDs verified', await waitTrue(page, cancelled, 'other org'), true);
+      await release(403);
+      check('late denial leaves new org intact', await evaluate(page, cancelled), true);
+      await closePage(page);
+    });
+    return;
+  }
+
+  if (selected.endsWith('-invalid')) {
+    for (const fault of ['finished-progress', 'bad-chip', 'missing-stop']) {
+      await step(fault, 'Contradictory summary must not expose either row', async () => {
+        f.set({ run88: 'fixed' }, fault);
+        const page = await open('tasks/TASK-21679');
+        const refused = `${list}?.textContent.includes(${quote(L('taskRuns.unavailableTask'))})`;
+        await waitTrue(page, `Boolean(${refused} || ${toggle('RUN-88')})`, 'summary settled');
+        check(fault + ' refuses the whole list', await evaluate(page,
+          `${refused} && !${toggle('RUN-88')} && !${toggle('RUN-89')} && !document.querySelector('a[href*="/workflows/runs/"]')`), true);
+        await closePage(page);
+      });
+    }
+    for (const fault of ['wrong-hold', 'wrong-selection']) {
+      await step(fault, 'Contradictory nested identity with unchanged envelope', async () => {
+        f.set();
+        f.setDetailRead(fault);
+        const page = await open('tasks/TASK-21679');
+        await waitTrue(page, `Boolean(${toggle('RUN-89')})`, 'valid list');
+        await clickSrc(page, toggle('RUN-89'));
+        const refused = `document.querySelector('[data-run-state="unavailable"]')`;
+        await waitTrue(page, `Boolean(${refused} || document.querySelector('a[href$="/tasks/TASK-8904"]'))`, 'history settled');
+        check(fault + ' removes only the affected row', await evaluate(page,
+          `!!${refused} && !${toggle('RUN-89')} && !!${toggle('RUN-88')} && !document.querySelector('a[href$="/runs/p8-run-89"]')`), true);
+        await closePage(page);
+      });
+    }
+    return;
+  }
+
+  await step('demand', 'Only the second row requests history, once, across real closed focus cycles', async () => {
+    f.set();
+    f.setDetailRead('loading');
+    let from = ledger.length;
+    const page = await open('tasks/TASK-21679');
+    const root = '/api/v1/orgs/' + org;
+    const summary = '/tasks/TASK-21679/sequential-workflows/summaries';
+    const second = '/tasks/TASK-21679/sequential-workflows/runs/p8-run-89';
+    const closed = `${expanded('RUN-88')}==='false' && ${expanded('RUN-89')}==='false'`;
+    const traffic = async (label, expected) => {
+      await pause(350);
+      const requests = ledger.slice(from);
+      check(label + ' workflow reads', requests.filter(r => r.path.includes('sequential')).map(r => r.path.slice(root.length) + r.search), expected);
+      check(label + ' no writes or other task lookups', requests.filter(r => r.method !== 'GET' ||
+        /\/tasks\/[^/]+$/.test(r.path) && r.path !== root + '/tasks/TASK-21679'), []);
+      check(label + ' at most native task and chain lookups', requests.filter(r => r.path === root + '/tasks/TASK-21679').length <= (expected.includes(summary) ? 2 : 0), true);
+      from = ledger.length;
+    };
+    const focus = async label => {
+      const other = await openPage('about:blank');
+      check(label + ' background', await waitTrue(page, 'document.hidden', 'hidden'), true);
+      await h.cdp.send('Page.bringToFront', {}, page.sessionId);
+      check(label + ' foreground', await waitTrue(page, '!document.hidden', 'visible'), true);
+      await closePage(other);
+      await traffic(label, [summary]);
+      check(label + ' still closed', await evaluate(page, closed), true);
+    };
+    check('both rows usable before history', await waitTrue(page, closed, 'closed rows'), true);
+    for (const run of ['RUN-88', 'RUN-89']) {
+      const coords = await evaluate(page, `(b => { b.focus(); const r=b.getBoundingClientRect(); return {x:r.x+5,y:r.y+5}; })(${toggle(run)})`);
+      await h.cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...coords }, page.sessionId);
+    }
+    await traffic('entry', [summary]);
+    await focus('first focus');
+    await focus('second focus');
+    await clickSrc(page, toggle('RUN-89'));
+    await traffic('open second', [second]);
+    check('one pending open', await evaluate(page, `${expanded('RUN-88')}==='false' && ${expanded('RUN-89')}==='true' && !!${runBox('RUN-89')}.querySelector('[data-subtasks-loading]')`), true);
+    f.setDetailRead('ok');
+    f.release();
+    const links = `[...${runBox('RUN-89')}.querySelectorAll('a')].map(a=>a.pathname).filter(p=>p.includes('/tasks/'))`;
+    check('six task links', await waitTrue(page, `${links}.length===6`, 'six links'), true);
+    check('exact visit destinations', await evaluate(page, links), Array.from({ length: 6 }, (_, i) => '/orgs/' + org + '/tasks/TASK-890' + (i + 1)));
+    // Only the no-outcome visit needs a separate native status while expanded.
+    const status = L('taskRuns.nativeStatus', { status: L('taskRuns.completed') });
+    check('held visit native status', await waitTrue(page, `${runBox('RUN-89')}.textContent.includes(${quote(status)})`, 'native status'), true);
+    check('only the held visit read after history release', ledger.slice(from).map(r => [r.method, r.path, r.search]),
+      [['GET', root + '/tasks/TASK-8906', '']]);
+    from = ledger.length;
+    await clickSrc(page, toggle('RUN-89'));
+    check('history removed', await waitTrue(page, `${closed} && !${links}.length`, 'closed again'), true);
+    await traffic('closed', []);
+    await focus('focus after close');
+    await closePage(page);
+  });
+  if (selected.endsWith('-demand')) return;
+
+  await step('crossed', 'A crossed revision stays unavailable until Retry rebinds and verifies its open history', async () => {
+    f.set();
+    f.setDetailRead('crossed');
+    const page = await open('tasks/TASK-21679');
+    await waitTrue(page, `Boolean(${toggle('RUN-89')})`, 'second summary');
+    await evaluate(page, `${toggle('RUN-89')}.focus(); true`);
+    for (const type of ['keyDown', 'keyUp']) await h.cdp.send('Input.dispatchKeyEvent',
+      { type, key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13, ...(type === 'keyDown' ? { text: '\r' } : {}) }, page.sessionId);
+    const failed = `document.querySelector('[data-run-state="unavailable"]')`;
+    const hidden = `!!${failed} && !${toggle('RUN-89')} && !document.querySelector('a[href$="/runs/p8-run-89"]') && !!${toggle('RUN-88')}`;
+    check('crossed revision removes affected summary and link', await waitTrue(page, hidden, 'crossed refusal'), true);
+    const retry = `[...${failed}.querySelectorAll('button')].find(b=>b.textContent===${quote(L('taskRuns.retry'))})`;
+    const from = ledger.length;
+    f.setRead('loading');
+    f.setDetailRead('loading');
+    await clickSrc(page, retry);
+    await pause(250);
+    const reads = () => ledger.slice(from).filter(r => r.path.includes('sequential')).map(r => r.path.split('sequential-workflows/').at(-1));
+    check('rebind list first', reads(), ['summaries']);
+    check('no success while summary pending', await evaluate(page, hidden), true);
+    f.release();
+    await pause(350);
+    check('only the failed open history after rebind', reads(), ['summaries', 'runs/p8-run-89']);
+    check('no success while history pending', await evaluate(page, hidden), true);
+    f.setDetailRead('ok');
+    f.release();
+    check('bound history recovered', await waitTrue(page, `!${failed} && ${expanded('RUN-89')}==='true' && !!document.querySelector('a[href$="/tasks/TASK-8904"]')`, 'verified recovery'), true);
+    await closePage(page);
+  });
+  if (selected.endsWith('-crossed')) return;
 
   await step('mixed-deeplink', 'Four-item list in recorded order, deep-linked RUN-88 open with focus, counts, Back restores rows/scroll/focus', async () => {
     f.set(); const page = await open('tasks/TASK-21679?run=RUN-88');
@@ -261,6 +477,7 @@ export async function runSubtasksCases(h, { org, fixture: f, selected }) {
     await clickSrc(page, `document.querySelector('[aria-controls="track-steps-TASK-21745"]')`);
     await waitTrue(page, `${trackOpen}==='false'`, 'Track collapsed');
     const visitLink = `[...${runBox('RUN-89')}.querySelectorAll('a')].find(a=>a.textContent.includes('TASK-8904'))`;
+    await waitTrue(page, `Boolean(${visitLink})`, 'expanded visit link');
     await evaluate(page, `${visitLink}.scrollIntoView({block:'center'})`);
     const scrolled = await evaluate(page, `document.querySelector('main .overflow-y-auto').scrollTop`);
     const linkY = await evaluate(page, `${visitLink}.getBoundingClientRect().top`);
@@ -403,7 +620,7 @@ export async function runSubtasksCases(h, { org, fixture: f, selected }) {
     check('inline stale message', await evaluate(page, `${list}.textContent.includes(${quote(L('taskRuns.unavailableStale'))})`), true);
     // Finding 4: every run title keeps a visible width and the stale chip overlaps neither the title nor the WORKFLOW label.
     check('titles visible, stale chip overlaps nothing (finding 4)', await evaluate(page, `[...document.querySelectorAll('[data-run-state] h3 button')].every(b=>{
-      const row=b.closest('[data-run-state]'),chip=row.querySelector('.border-dashed').getBoundingClientRect(),title=b.querySelector('.truncate'),label=b.querySelector('.rounded-full').getBoundingClientRect(),tr=title.getBoundingClientRect();
+      const row=b.closest('[data-run-state]'),chip=row.querySelector('.border-dashed').getBoundingClientRect(),title=b.querySelector('.text-nav'),label=b.querySelector('.rounded-full').getBoundingClientRect(),tr=title.getBoundingClientRect();
       const hit=r=>!(chip.right<=r.left||chip.left>=r.right||chip.bottom<=r.top||chip.top>=r.bottom);
       return title.clientWidth>=40 && !hit(label) && !hit(tr);})`), true);
     await evaluate(page, scrollTop); await pause(150); await shot(page, 'stale');
@@ -413,6 +630,7 @@ export async function runSubtasksCases(h, { org, fixture: f, selected }) {
   await step('detail-stale', "Only RUN-88's history refresh fails: that row is stale with its own last load time; Retry is scoped to it", async () => {
     f.set(); const page = await open('tasks/TASK-21679?run=RUN-88');
     await waitTrue(page, `${expanded('RUN-88')}==='true'`, 'loaded');
+    await waitTrue(page, contains('Revision 1 of the editor save fix.'), 'verified history before refresh');
     f.setDetailRead('network');
     await evaluate(page, `window.dispatchEvent(new Event('visibilitychange')); true`);
     await waitTrue(page, `${runBox('RUN-88')}.textContent.includes(${quote(L('taskRuns.unavailableRunStale'))})`, 'run stale message');
@@ -483,6 +701,7 @@ export async function runSubtasksCases(h, { org, fixture: f, selected }) {
     await waitTrue(page, `${expanded('RUN-89')}==='true'`, 'RUN-89 open');
     await pause(300);
     const visitLink = `[...(${runBox('RUN-89')}?.querySelectorAll('a') ?? [])].find(a=>a.textContent.includes('TASK-8904'))`;
+    await waitTrue(page, `Boolean(${visitLink})`, 'expanded visit link');
     await evaluate(page, `${visitLink}.scrollIntoView({block:'center'}); true`);
     const scrolled = await evaluate(page, `document.querySelector('main .overflow-y-auto').scrollTop`);
     await clickSrc(page, visitLink);
@@ -519,6 +738,7 @@ export async function runSubtasksCases(h, { org, fixture: f, selected }) {
     await waitTrue(page, `${expanded('RUN-89')}==='true'`, 'RUN-89 open');
     await pause(300);
     const visitLink = `[...(${runBox('RUN-89')}?.querySelectorAll('a') ?? [])].find(a=>a.textContent.includes('TASK-8904'))`;
+    await waitTrue(page, `Boolean(${visitLink})`, 'expanded visit link');
     await evaluate(page, `${visitLink}.scrollIntoView({block:'center'}); true`);
     await pause(150);
     const scrolled = await evaluate(page, `document.querySelector('main .overflow-y-auto').scrollTop`);
@@ -700,5 +920,4 @@ export async function runSubtasksCases(h, { org, fixture: f, selected }) {
     await evaluate(page, scrollTop); await pause(150); await shot(page, 'cancelling-paused');
     await closePage(page);
   });
-  void ledger;
 }
