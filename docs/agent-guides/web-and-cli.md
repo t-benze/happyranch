@@ -4944,8 +4944,10 @@ The CLI and browser discover supported naming operations before
 dispatching bracketed, ambiguous bare or enhanced To addressing. Browser
 mutations carry the captured org and generation beside the payload. The
 receiver checks raw To and the original body. The browser retains its draft
-on Not sent or Delivery unknown. The CLI keeps the source input and exits
-nonzero on refusal or uncertain acknowledgment. Deliberate edits can
+on Not sent or Delivery unknown. A missing naming inventory route, including
+HTTP 404 with code `not_found`, means Not sent before resolution or upload.
+The CLI keeps the source input and exits nonzero on refusal or uncertain
+acknowledgment. Deliberate edits can
 disambiguate a short ID with brackets or a comma.
 
 On an enhanced text-only send, New thread and follow-up require resolve, text
@@ -4953,7 +4955,15 @@ and references support on the captured receiver generation. They preflight the
 frozen draft with empty attachment references and submit the resulting comparison
 with the final POST. A final POST carrying a comparison that receives HTTP 409
 `naming_comparison_required` leaves Delivery unknown. The browser keeps the draft
-and blocks an unchanged Send. A Ready send keeps its original custody pending
+and blocks an unchanged Send. For follow-ups, Send and Enter stay blocked on
+that draft revision after switching threads, losing file chips or reloading.
+The existing origin, org and thread key holds one body with its revision and
+uncertainty flag. Legacy plaintext loads as usual. Edits save after 300 ms
+up to 65,536 characters. An unknown result immediately marks only the
+submitted revision. A text change starts a new revision, and clearing the
+text or confirming delivery removes the matching draft. Storage failure
+leaves in-memory protection only while the page lives.
+A Ready send keeps its original custody pending
 attributable status. The same 409 at shared upload is a definite upload refusal
 and stops the submission before the final POST.
 

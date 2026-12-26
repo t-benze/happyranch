@@ -145,7 +145,7 @@ export interface SendSnapshot {
 
 /** The complete frozen message payload (data only; kept in custody). */
 export type FrozenPayload = (
-  | { readonly kind: 'thread'; readonly slug: string; readonly threadId: string; readonly body_markdown: string }
+  | { readonly kind: 'thread'; readonly slug: string; readonly threadId: string; readonly body_markdown: string; readonly draftRevision: string }
   | {
     readonly kind: 'compose'; readonly slug: string; readonly subject: string;
     readonly recipients: readonly string[]; readonly body_markdown: string;
@@ -1149,7 +1149,7 @@ export class ThreadUploadController {
     const { payload } = frozen;
     if (payload) {
       draftSettlement.publish(this.opts.slug, this.opts.scope, payload.body_markdown,
-        payload.kind === 'compose' ? payload.subject : null);
+        payload.kind === 'compose' ? payload.subject : null, payload.kind === 'thread' ? payload.draftRevision : undefined);
     }
     if (frozen.onCommitted) {
       try { frozen.onCommitted(receipt); } catch { /* continuation owns its errors */ }

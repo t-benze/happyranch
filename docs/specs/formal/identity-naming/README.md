@@ -26,3 +26,13 @@ allows only Ready status reconciliation against the original generation
 and send ID. Terminal states can stutter. The model checks final request
 count and settlement evidence. HTTP classification, generation pinning,
 receipt contents and actual storage effects need direct checks.
+
+## Follow-up draft after an ambiguous final reply
+
+Run the pinned recipe with module ReplyDraft and config reply.cfg. Two threads
+can each submit, replace a draft once and receive a late response. A pending
+save writes the current revision. The lost set is an observer for the
+invariants only. Reload reads successfully saved drafts. The model checks
+retention and refusal of repeat submission after an observed ambiguous result.
+It abstracts one outstanding final per thread, with no crash during dispatch,
+storage failure, concurrent tabs, file custody, or HTTP behavior.

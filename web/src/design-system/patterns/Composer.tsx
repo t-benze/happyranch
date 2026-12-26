@@ -24,7 +24,7 @@
  * are in flight and is owned entirely by props (the parent holds the
  * thread-level abort mutation).
  */
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useSyncExternalStore, type ReactNode } from 'react';
 import { ArrowRight, Paperclip, Square, X } from 'lucide-react';
 import {
   MAX_THREAD_ATTACHMENTS,
@@ -38,12 +38,9 @@ import type { AddressOption } from './MentionAutocomplete';
 const DRAFT_CAP_CHARS = 65_536;
 const DRAFT_DEBOUNCE_MS = 300;
 
-interface DraftHandle {
-  draft: string;
-  setDraft: (next: string) => void;
-  clearDraft: () => void;
-  /** True once `draft` holds the text loaded for the current key. */
-  loaded: boolean;
+export interface SubmittedDraft {
+  revision: string;
+  markUnknown: () => void;
 }
 
 /**
@@ -60,6 +57,7 @@ export interface ComposerLabels {
   textareaAria?: string;
   send?: string;
   sendTitle?: string;
+  deliveryUnknown?: string;
   /** Visible text on the abort-replies button (accessible name). */
   stop?: string;
   /** Tooltip on the abort-replies button. */
@@ -75,47 +73,77 @@ export interface PendingAttachment {
   file: File;
 }
 
-function useThreadDraft(orgSlug: string, threadId: string): DraftHandle {
-  const key = `happyranch:draft:${orgSlug}:${threadId}`;
-  // The text is tagged with the key it was loaded for, so a draft settlement
-  // (THR-413 R2-F2) never compares against a previous thread's text.
-  const [draftState, setDraftEntry] = useState<{ key: string; text: string }>(() => {
-    try { return { key, text: localStorage.getItem(key) ?? '' }; } catch { return { key, text: '' }; }
-  });
-  const draft = draftState.text;
-  const timer = useRef<number | null>(null);
+// Textarea values normalize CR to LF, so this header cannot be mistaken
+// for a legacy plaintext draft. The existing key still contains one body.
+const draftHeader = /^\rhr1:([0-9a-f-]{36}):([01])\n/;
+const draftKey = (slug: string, thread: string) => `happyranch:draft:${slug}:${thread}`;
+const drafts = new Map<string, { value: string; unsaved: boolean }>();
+const timers = new Map<string, number>();
+const listeners = new Set<() => void>();
 
-  // Re-read when key changes (org/thread switch).
-  useEffect(() => {
-    try { setDraftEntry({ key, text: localStorage.getItem(key) ?? '' }); } catch { setDraftEntry({ key, text: '' }); }
-  }, [key]);
+function subscribeDraft(listener: () => void) {
+  listeners.add(listener);
+  window.addEventListener('storage', listener);
+  return () => {
+    listeners.delete(listener);
+    window.removeEventListener('storage', listener);
+  };
+}
 
-  // Cancel any pending debounce write on unmount.
-  useEffect(() => () => {
-    if (timer.current !== null) window.clearTimeout(timer.current);
-  }, []);
+function readDraft(key: string): string {
+  const cached = drafts.get(key);
+  if (cached?.unsaved) return cached.value;
+  try {
+    const value = localStorage.getItem(key) ?? '';
+    if (!value) drafts.delete(key);
+    else if (value !== cached?.value) drafts.set(key, { value, unsaved: false });
+    return value;
+  } catch { return cached?.value ?? ''; }
+}
 
-  const setDraft = useCallback((next: string) => {
-    setDraftEntry({ key, text: next });
-    if (timer.current !== null) window.clearTimeout(timer.current);
-    timer.current = window.setTimeout(() => {
-      try {
-        if (next.length > DRAFT_CAP_CHARS) { console.debug('draft cap exceeded; skipping persist'); return; }
-        if (next === '') localStorage.removeItem(key);
-        else localStorage.setItem(key, next);
-      } catch (e) {
-        console.debug('draft persist failed', e);
-      }
-    }, DRAFT_DEBOUNCE_MS);
-  }, [key]);
+function decodeDraft(value: string) {
+  const header = draftHeader.exec(value);
+  return {
+    text: header ? value.slice(header[0].length) : value,
+    revision: header?.[1] ?? '',
+    unknown: header?.[2] === '1',
+  };
+}
 
-  const clearDraft = useCallback(() => {
-    if (timer.current !== null) window.clearTimeout(timer.current);
-    try { localStorage.removeItem(key); } catch { /* ignore */ }
-    setDraftEntry({ key, text: '' });
-  }, [key]);
+// The debounce belongs to the draft, not the mounted view. Settlement
+// replaces any pending save synchronously, even after navigation.
+function writeDraft(key: string, value: string, debounce = false) {
+  window.clearTimeout(timers.get(key));
+  const entry = { value, unsaved: true };
+  drafts.set(key, entry);
+  const persist = () => {
+    timers.delete(key);
+    try {
+      if (!value) localStorage.removeItem(key);
+      else if (decodeDraft(value).text.length <= DRAFT_CAP_CHARS) localStorage.setItem(key, value);
+      else return;
+      entry.unsaved = false;
+      if (!value) drafts.delete(key);
+    } catch { /* Keep this revision in memory if storage is unavailable. */ }
+  };
+  if (debounce) timers.set(key, window.setTimeout(persist, DRAFT_DEBOUNCE_MS));
+  else persist();
+  for (const notify of listeners) notify();
+}
 
-  return { draft, setDraft, clearDraft, loaded: draftState.key === key };
+function useThreadDraft(orgSlug: string, threadId: string) {
+  const key = draftKey(orgSlug, threadId);
+  const read = () => readDraft(key);
+  const value = useSyncExternalStore(subscribeDraft, read, read);
+  const { text: draft, revision, unknown } = decodeDraft(value);
+  const setDraft = (next: string) => {
+    if (next === draft) return;
+    writeDraft(key, next ? `\rhr1:${crypto.randomUUID()}:0\n${next}` : '', true);
+  };
+  const markUnknown = () => {
+    if (read() === value) writeDraft(key, `\rhr1:${revision || crypto.randomUUID()}:1\n${draft}`);
+  };
+  return { draft, setDraft, unknown, revision, markUnknown, unchanged: () => read() === value };
 }
 
 /**
@@ -134,27 +162,18 @@ export interface ComposerUploads {
   frozen: boolean;
 }
 
-/**
- * THR-413 R2-F2: committed sends to settle against the mounted draft. The
- * draft is cleared only if it still equals one of the submitted `texts`
- * (later edits are kept); the caller is then told the settlement through
- * `seq` was applied.
- */
+/** Ready commits settle the shared draft before the mounted owner acknowledges them. */
 export interface ComposerDraftSettlement {
   seq: number;
   threadKey: string;
-  texts: readonly string[];
 }
 
-/**
- * Clear a thread's persisted draft only if it still equals `text` (the
- * submitted revision). Used when a send commits after its composer left.
- */
-export function clearStoredThreadDraftIfUnchanged(orgSlug: string, threadId: string, text: string): void {
-  const key = `happyranch:draft:${orgSlug}:${threadId}`;
-  try {
-    if ((localStorage.getItem(key) ?? '') === text) localStorage.removeItem(key);
-  } catch { /* ignore */ }
+export function clearStoredThreadDraftIfUnchanged(
+  orgSlug: string, threadId: string, text: string, revision: string,
+): void {
+  const key = draftKey(orgSlug, threadId);
+  const current = decodeDraft(readDraft(key));
+  if (current.revision === revision && current.text === text) writeDraft(key, '');
 }
 
 interface ComposerProps {
@@ -196,7 +215,7 @@ interface ComposerProps {
    * Broadcast model: the send is always delivered to all thread participants;
    * no per-message addressing is needed.
    */
-  onSend: (markdown: string, attachments: PendingAttachment[], isDraftCurrent: () => boolean) => unknown | Promise<unknown>;
+  onSend: (markdown: string, attachments: PendingAttachment[], isDraftCurrent: () => boolean, submitted: SubmittedDraft) => unknown | Promise<unknown>;
   attachments?: PendingAttachment[];
   onAttachmentsChange?: (attachments: PendingAttachment[]) => void;
 
@@ -267,24 +286,16 @@ export function Composer({
     aborting: labels?.aborting ?? 'Aborting…',
     removeAttachment: labels?.removeAttachment ?? REMOVE_ATTACHMENT_LABEL,
   };
-  const { draft, setDraft, clearDraft, loaded: draftLoaded } = useThreadDraft(orgSlug, threadId);
-  const canSend = Boolean(draft.trim() || (uploads ? uploads.hasFiles : attachments.length))
+  const { draft, setDraft, unknown, revision, markUnknown, unchanged } = useThreadDraft(orgSlug, threadId);
+  const canSend = !unknown && Boolean(draft.trim() || (uploads ? uploads.hasFiles : attachments.length))
     && !uploads?.sendBlocked && !sendBlocked;
   const frozen = Boolean(uploads?.frozen);
   const draftEdits = useRef(0);
-  const draftRef = useRef(draft);
-  draftRef.current = draft;
-  const settlementSeq = draftSettlement?.seq ?? null;
-  const settlementKey = draftSettlement?.threadKey ?? null;
   useEffect(() => {
-    // R2-F2: apply once the draft for this thread is loaded; clear only an
-    // unchanged draft, then acknowledge (Send stays blocked until then).
-    if (!draftSettlement || !draftLoaded || draftSettlement.threadKey !== `${orgSlug}:${threadId}`) return;
-    if (draftSettlement.texts.includes(draftRef.current)) clearDraft();
-    onDraftSettlementApplied?.(draftSettlement.seq);
-    // One application per settlement sequence and loaded thread.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [settlementSeq, settlementKey, draftLoaded, orgSlug, threadId]);
+    if (draftSettlement?.threadKey === `${orgSlug}:${threadId}`) {
+      onDraftSettlementApplied?.(draftSettlement.seq);
+    }
+  }, [draftSettlement, onDraftSettlementApplied, orgSlug, threadId]);
 
   // Synchronous in-flight latch — blocks a second same-tick submit (double
   // click, Enter+Send race) before the async `onSend` can set a re-render
@@ -324,16 +335,17 @@ export function Composer({
   };
 
   const submit = async () => {
-    if (!canSend || disabled || pending || submittingRef.current) return;
+    if (!canSend || !unchanged() || disabled || pending || submittingRef.current) return;
     submittingRef.current = true;
     const submitGen = destGenRef.current;
     const edit = draftEdits.current;
-    const isDraftCurrent = () => destGenRef.current === submitGen && draftEdits.current === edit;
+    const isDraftCurrent = () => destGenRef.current === submitGen && draftEdits.current === edit && unchanged();
     submittingGenRef.current = submitGen;
     try {
-      await onSend(draft, attachments, isDraftCurrent);
-      if (isDraftCurrent()) {
-        clearDraft();
+      await onSend(draft, attachments, isDraftCurrent, { revision, markUnknown });
+      const stillMounted = isDraftCurrent();
+      clearStoredThreadDraftIfUnchanged(orgSlug, threadId, draft, revision);
+      if (stillMounted) {
         onAttachmentsChange?.([]);
       }
     } catch {
@@ -345,6 +357,8 @@ export function Composer({
       }
     }
   };
+
+  const feedback = unknown ? labels?.deliveryUnknown : errorMessage;
 
   // Broadcast copy rides in the placeholder (a-thread-detail): the helper prop
   // is used as the placeholder when the caller gave no explicit one, so the
@@ -499,8 +513,8 @@ export function Composer({
           so a raw diagnostic that is the empty string still owns its slot.
           `wrap-anywhere` lets long unbroken tokens (e.g. a raw quota JSON body)
           wrap inside the composer width instead of widening the thread pane. */}
-      {errorMessage != null && (
-        <span className="text-caption text-feedback-danger wrap-anywhere">{errorMessage}</span>
+      {feedback != null && (
+        <span className="text-caption text-feedback-danger wrap-anywhere">{feedback}</span>
       )}
       {/* THR-376 .composer-hint (11.5px ink-2 → text-caption text-secondary);
           the mockup hides it on narrow layouts. */}

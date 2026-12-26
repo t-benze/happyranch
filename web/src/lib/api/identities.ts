@@ -38,7 +38,13 @@ export async function preflightNamingDelivery({
 }): Promise<{ generation: string; pinnedTarget: string; comparison?: string; recipients?: string[] }> {
   try {
     const pinnedTarget = await pinTarget(true);
-    const inventory = await listNamingDelivery(slug, undefined, pinnedTarget);
+    const inventory = await listNamingDelivery(slug, undefined, pinnedTarget).catch((error: unknown) => {
+      // This route has no thread or draft. Its absence says nothing about either.
+      if (error instanceof ApiError && error.status === 404 && error.code === 'not_found') {
+        throw new NamingDeliveryError('notSent');
+      }
+      throw error;
+    });
     const operations = inventory.naming_delivery?.operations;
     const action = threadId ? 'send' : 'compose';
     const operation = action + (privateFiles ? '-ready' : references ? '-references' : '-text');

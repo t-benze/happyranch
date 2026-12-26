@@ -48,7 +48,7 @@ import type {
   ThreadMessage,
 } from '@/lib/api/types';
 import { allocateArtifactName, attachmentContentType } from '@/lib/threadAttachments';
-import type { PendingAttachment } from '@/design-system/patterns/Composer';
+import type { PendingAttachment, SubmittedDraft } from '@/design-system/patterns/Composer';
 import { useAgentsList } from '@/hooks/agents';
 import { useThreadFreshTokens } from '@/hooks/tokens';
 import {
@@ -752,7 +752,6 @@ export function ThreadsPage(): JSX.Element {
   const preflight = usePreflightAddresses();
   const namingPreflight = usePreflightNamingDelivery();
   const bodyPicker = useNamingDeliveryOptions(composerAgents, !!threadId, JSON.stringify([slug, threadId]));
-  const unknownText = useRef<string | null>(null);
   const abortReplies = useAbortReplies(threadId ?? '');
   // THR-209 rename + pin mutations live at the page level; the detail toolbar
   // controls drive them.
@@ -860,7 +859,6 @@ export function ThreadsPage(): JSX.Element {
   const composerSettlement = settlements.length > 0 && slug && threadId ? {
     seq: settlements[settlements.length - 1].seq,
     threadKey: `${slug}:${threadId}`,
-    texts: settlements.map((x) => x.body),
   } : null;
 
   const onAttachmentsChange = useCallback((next: PendingAttachment[]) => {
@@ -884,7 +882,7 @@ export function ThreadsPage(): JSX.Element {
     setShowNew(true);
   };
 
-  const onSendFollowUpQueued = async (markdown: string, isDraftCurrent: () => boolean) => {
+  const onSendFollowUpQueued = async (markdown: string, isDraftCurrent: () => boolean, draftRevision: string) => {
     const controller = uploadController;
     if (!threadId || !slug || !controller) return;
     const capturedSlug = slug;
@@ -918,13 +916,13 @@ export function ThreadsPage(): JSX.Element {
     // U17: the controller freezes one send ID over this exact payload. The
     // same continuation runs for a direct receipt and a recovered commit (F1).
     // U20 + F1 + R2-F2: on commit (direct or recovered) the controller
-    // publishes a draft settlement; the mounted composer clears its draft only
-    // if it still equals the submitted text. R2-F3: the captured generation
+    // publishes a settlement for the submitted revision. The mounted composer
+    // acknowledges it. R2-F3: the captured generation
     // rides through the mutation into the request fence.
     const outcome = await controller.send({
       destination: { kind: 'thread', draft_id: controller.draftId, thread_id: capturedThreadId },
       sendId: privateAttempt?.commit.send_id,
-      payload: { kind: 'thread', slug: capturedSlug, threadId: capturedThreadId, body_markdown: markdown, naming },
+      payload: { kind: 'thread', slug: capturedSlug, threadId: capturedThreadId, body_markdown: markdown, naming, draftRevision },
       perform: async (payload, fileCommit, pinnedTarget) => {
         const result = await sendFollowUp.mutateAsync({
           body_markdown: payload.body_markdown,
@@ -944,20 +942,14 @@ export function ThreadsPage(): JSX.Element {
     throw new Error(`send_${outcome.outcome}`);
   };
 
-  const onSendFollowUp = async (markdown: string, attachments: PendingAttachment[], isDraftCurrent: () => boolean) => {
+  const onSendFollowUp = async (markdown: string, attachments: PendingAttachment[], isDraftCurrent: () => boolean, submitted: SubmittedDraft) => {
     // R2-F1: refuse at the submission boundary (legacy path included) while
     // unresolved custody or a pending settlement blocks this thread.
     if (custodyBlocksSendNow(slug, uploadScope)) throw new Error('send_blocked');
-    const attempt = JSON.stringify([slug, threadId, markdown]);
     const hasFiles = !!uploadController?.readyRows().length || attachments.length > 0;
-    if (unknownText.current === attempt) {
-      const error = new NamingDeliveryError('unknown');
-      setComposerError({ detail: namingAddressError(error)! });
-      throw error;
-    }
     // F7: only a message with Ready files uses file_commit/send_id custody;
     // a text-only send keeps the existing legacy path.
-    if (uploadController && uploadController.readyRows().length > 0) return onSendFollowUpQueued(markdown, isDraftCurrent);
+    if (uploadController && uploadController.readyRows().length > 0) return onSendFollowUpQueued(markdown, isDraftCurrent, submitted.revision);
     if (!threadId || !slug) return;
     // Capture the destination + payload at first submit. A later thread/org
     // switch must not retarget this submission, and its late results must not
@@ -1053,8 +1045,9 @@ export function ThreadsPage(): JSX.Element {
         setPendingAttachments([]);
       }
     } catch (err) {
-      if (err instanceof NamingDeliveryError && err.outcome === 'unknown') unknownText.current = attempt;
-      if (isCurrent()) {
+      if (err instanceof NamingDeliveryError && err.outcome === 'unknown') {
+        submitted.markUnknown();
+      } else if (isCurrent()) {
         setComposerError({
           ...(failedUpload
             ? {
@@ -1328,6 +1321,7 @@ export function ThreadsPage(): JSX.Element {
                 textareaAria: t('threads.page.composer.textareaAria'),
                 send: t('threads.page.composer.send'),
                 sendTitle: t('threads.page.composer.sendTitle'),
+                deliveryUnknown: t('identity.deliveryUnknown'),
                 stop: t('threads.page.composer.stop'),
                 abortReply: t('threads.page.composer.abort'),
                 aborting: t('threads.page.composer.aborting'),

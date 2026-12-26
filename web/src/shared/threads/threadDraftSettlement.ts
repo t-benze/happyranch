@@ -5,9 +5,9 @@
  * status) is delivered to whichever Composer / New thread dialog is mounted
  * for that org + scope now, or the next one that mounts.
  *
- * A settlement carries the submitted text. The mounted owner clears its draft
- * only if the current draft still equals that text (later edits and a
- * replacement draft are kept), then acknowledges it. Until acknowledged, Send
+ * A commit clears the matching reply revision even while detached. The
+ * mounted owner acknowledges it. New thread still matches the submitted
+ * subject and body in the dialog. Until acknowledged, Send
  * stays blocked in that scope (see `unresolvedCustody.blocksSend`).
  *
  * Keyed by org + scope (`thread:<id>` or `new`). Page-lifetime module state.
@@ -35,13 +35,15 @@ function emit(): void {
 }
 
 export const draftSettlement = {
-  publish(slug: string, scope: string, body: string, subject: string | null): void {
+  publish(slug: string, scope: string, body: string, subject: string | null, draftRevision?: string): void {
     seq += 1;
     const key = keyOf(slug, scope);
     pending.set(key, [...(pending.get(key) ?? EMPTY), { seq, body, subject }]);
     // Persisted reply draft: clear it now if unchanged, so a reload (which
     // loses this module state) cannot resurrect already-sent text.
-    if (scope.startsWith('thread:')) clearStoredThreadDraftIfUnchanged(slug, scope.slice('thread:'.length), body);
+    if (scope.startsWith('thread:') && draftRevision !== undefined) {
+      clearStoredThreadDraftIfUnchanged(slug, scope.slice('thread:'.length), body, draftRevision);
+    }
     emit();
   },
   /** Pending settlements for this org + scope (stable reference until changed). */
