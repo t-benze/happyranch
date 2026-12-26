@@ -335,12 +335,39 @@ class ScopeAttempt:
         return (unit.result == "ok" and unit.invocation == target.invocation_id
                 and unit.cgroup == target.expected_cgroup)
 
-    def verify_generation(self):
+    def verify_generation(self) -> None:
         cutoff = self.gate.deadline
         if (self.process.poll() is not None or not self.owns_unit(cutoff)
                 or self.target != self.backend._capture_cleanup_target(self.running, self.state, cutoff=cutoff)
                 or time.monotonic() >= cutoff
                 or not self.target.boot_id or self.target.invocation_id != self.state.invocation_id):
+            raise BackendLaunchError("Codex task scope changed")
+
+    def _verify_transferred_root(self) -> None:
+        """After exec, helpers can appear and exit during a membership scan."""
+        target, running, state = self.target, self.running, self.state
+        cutoff = self.gate.deadline
+        if (not self.gate.sent or not self.dispatch.submitted
+                or running.process is not self.process or running.root_pid != self.process.pid
+                or running.root_pid != state.root_pid or running.token != target.unit
+                or state.unit != target.unit or state.cgroup != target.expected_cgroup
+                or state.invocation_id != target.invocation_id):
+            raise BackendLaunchError("Codex task binding changed")
+        # Only the single waiting process may make this transition. Keep the
+        # original exact check for any other launch snapshot.
+        if len(target.original_processes) != 1:
+            self.verify_generation()
+            return
+        root = target.original_processes[0]
+        # Bracket the live PID/start and membership probes with the original
+        # unit generation and cgroup inode checks. Cleanup still owns the
+        # original target and independently observes the whole hierarchy.
+        if (root.pid != running.root_pid or root.start_identity != running.start_identity
+                or self.process.poll() is not None or not self.owns_unit(cutoff)
+                or self.backend._check_cleanup_process(root, cutoff).result != "live"
+                or self.backend._proc_cgroup(root.pid) != target.expected_cgroup
+                or not self.owns_unit(cutoff) or self.process.poll() is not None
+                or time.monotonic() >= cutoff):
             raise BackendLaunchError("Codex task scope changed")
 
     def revalidate(self):
@@ -359,7 +386,7 @@ class ScopeAttempt:
             self.gate.stage(self.revalidate)
             self.verify_generation()
             self.gate.transfer(self.authorize)
-            self.verify_generation()
+            self._verify_transferred_root()
             self.release()
             return True
         except Exception:
