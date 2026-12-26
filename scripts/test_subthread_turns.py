@@ -3,23 +3,40 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import stat
 import sqlite3
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
-from dataclasses import replace
+from dataclasses import astuple, replace
+from pathlib import Path
+from tempfile import gettempdir, mkdtemp
 from threading import Barrier, Event, Lock, local
-from time import sleep, time
+from time import monotonic, sleep, time
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
 from uuid import uuid4
 
 import pytest
 
+from runtime.daemon.lifetime_lock import acquire_daemon_lock
+from runtime.daemon.thread_queue import ThreadJob, ThreadQueue
+from runtime.infrastructure.artifact_store import ArtifactStore
+from runtime.infrastructure.audit_logger import AuditLogger
 from runtime.infrastructure.database import Database
-from runtime.infrastructure.subthread_intent import IntentStore, Lost, Unavailable, new_key
-from runtime.infrastructure.subthread_turns import Turns
-from runtime.org_secrets.store import store_for
-from scripts.test_subthread_input import LATE, QUESTION, SID, compose, parent_run, post, seed, venue
+from runtime.infrastructure.org_access_fence import org_access
+from runtime.infrastructure.shared_artifact_service import SharedArtifactService
+from runtime.infrastructure.subthread_history import _content
+from runtime.infrastructure.subthread_intent import Authority, IntentStore, Lost, Scope, Scratch, Unavailable, new_key
+from runtime.infrastructure.subthread_turns import Turns, _SelectedTurns, _Selection
+from runtime.infrastructure.workflow_schema import initialize_fresh_org_database
+from runtime.models import ThreadMessageKind, ThreadRecord
+from runtime.org_secrets.output import published_snapshot
+from runtime.org_secrets.store import OrgSecrets, _STORES, _STORES_LOCK, store_for
+from runtime.runtime import RuntimeDir
+from scripts.test_subthread_input import LATE, QUESTION, SID, compose, parent_run, post, rights, seed, venue
 from scripts.test_subthread_intent import (
     PAIR, Owner, compact, decisions, denied, digest, links, original, query, reopen,
 )
@@ -626,3 +643,231 @@ async def test_races(venue: Any, race: str) -> None:
         assert turn.read() == reading
     assert store.start(review, turn.key, QUESTION, (A,)).child == turn.child
     assert original(org) == before
+
+
+def typed(row: tuple) -> tuple:
+    return tuple((type(value), value) for value in row)
+
+
+def selected_image(main: Path, outside: Path) -> tuple[tuple, dict[str, Counter]]:
+    """Observe a quiescent store from an external copy under continuous exclusion."""
+    assert outside.resolve(strict=True) == outside and not outside.is_relative_to(main.parents[2])
+    wal, shm, journal = (main.with_name(main.name + suffix) for suffix in ("-wal", "-shm", "-journal"))
+
+    def inputs() -> dict:
+        files = {}
+        for source in (main, wal, shm):
+            if source == main or source.exists() or source.is_symlink():
+                info = source.lstat()
+                assert stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+                assert info.st_size < 16 * 1024 * 1024
+                files[source] = ((info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns), source.read_bytes())
+        assert not journal.exists() and not journal.is_symlink()
+        assert (wal in files) == (shm in files)
+        return files
+
+    before = inputs()
+    snapshot = Path(mkdtemp(prefix="image-", dir=outside)) / main.name
+    for source in (main, wal):
+        if source in before:
+            (snapshot.parent / source.name).write_bytes(before[source][1])
+    mode = "?mode=rw" if wal in before else "?immutable=1"
+    with closing(sqlite3.connect(snapshot.as_uri() + mode, uri=True, timeout=0.25)) as db:
+        def rows(sql: str) -> tuple:
+            with closing(db.execute(sql)) as cursor:
+                return tuple(cursor)
+        rows("PRAGMA query_only=ON")
+        assert rows("PRAGMA quick_check") == (("ok",),) and not rows("PRAGMA foreign_key_check")
+        catalog = rows("SELECT type,name,tbl_name,sql FROM sqlite_schema ORDER BY name")
+        tables = {"schema_version": Counter(map(typed, rows("PRAGMA schema_version")))}
+        for kind, name, _, _ in catalog:
+            if kind == "table":
+                quoted = '"' + name.replace('"', '""') + '"'
+                tables[name] = Counter(map(typed, rows(f"SELECT * FROM {quoted}")))
+    assert inputs() == before
+    return catalog, tables
+
+
+async def test_selected_stop(monkeypatch: Any) -> None:
+    # Only this disconnected fixture uses the actual empty, unprobed secret store.
+    # The daemon lifetime lock is retained through the test process's waited exit.
+    scratch = Path(mkdtemp(prefix="selected-stop-", dir=gettempdir())).resolve()
+    home, outside = scratch / "daemon", scratch / "outside"
+    home.mkdir(mode=0o700)
+    outside.mkdir(mode=0o700)
+    monkeypatch.setenv("HAPPYRANCH_DAEMON_HOME", str(home))
+    home_lock = acquire_daemon_lock(home)
+    runtime = RuntimeDir.init(scratch / "runtime")
+    root = runtime.orgs_dir / "alpha"
+    (root / "org").mkdir(mode=0o700, parents=True)
+    (root / "org" / "teams.yaml").write_text(
+        "default_team: fixture\ntask_default_team: fixture\nteams:\n  fixture:\n"
+        "    manager: {kind: human, principal: founder}\n"
+        f"    workers: [{L}, {A}, {B}]\n")
+    for agent in (L, A, B):
+        (root / "workspaces" / agent).mkdir(mode=0o700, parents=True)
+    main = root / "happyranch.db"
+    queue = ThreadQueue()
+    texts = ("First ordinary message", "Second ordinary message", "Third ordinary message")
+
+    async def settle(jobs: list, seq: int) -> None:
+        (arrival,) = jobs
+        assert arrival.agent_name == L
+        job = ThreadJob("alpha", arrival.invocation_token)
+        await queue.put(job)
+        assert queue.size == 1 and await queue.get() == job
+        settled = org.db.settle_conversational_reply(token=job.invocation_token, outcome="decline",
+                                                    decline_reason="disposable_setup")
+        assert settled and settled.outcome == "decline"
+        assert settled.acknowledged_through_seq == settled.required_through_seq == seq
+        assert settled.follow_on_token is None and not settled.retry_required
+        queue.acknowledge_once(job)
+        queue._q.task_done()
+
+    async def arrive(seq: int) -> None:
+        got, jobs = org.db.record_conversational_arrival(thread_id=parent, speaker="founder",
+            kind=ThreadMessageKind.MESSAGE, body_markdown=texts[seq - 1], recipients=[L])
+        assert got == seq
+        org.db.increment_thread_turns_used(parent, by=1)
+        AuditLogger(org.db).log_thread_message_sent(parent, seq=seq, speaker="founder", kind="message")
+        await settle(jobs, seq)
+
+    def values(rows: Counter) -> list[tuple]:
+        return [tuple(value for _, value in row) for row in rows.elements()]
+
+    def observe() -> tuple[tuple, dict[str, Counter]]:
+        fence.assert_held()
+        assert tuple(runtime.iter_org_roots()) == (("alpha", root),)
+        assert not main.is_symlink() and main.stat().st_nlink == 1
+        assert (root.stat().st_ino, main.stat().st_ino) == store_inodes
+        assert os.path.samestat(os.fstat(home_lock.fd), (home / "daemon.lock").lstat())
+        assert os.path.samestat(companion, lease.lstat()) and set(lease.parent.iterdir()) == {lease}
+        assert queue.size == 0 and not queue._published_once_tokens and queue._q._unfinished_tasks == 0
+        return selected_image(main, outside)
+
+    invitees = (A,)
+    with org_access(root, exclusive=True) as fence:
+        with closing(initialize_fresh_org_database(main, expected_org_slug="alpha")):
+            pass
+        store_inodes = root.stat().st_ino, main.stat().st_ino
+        secrets = OrgSecrets(root, probe=False)
+        with _STORES_LOCK:
+            assert root not in _STORES
+            _STORES[root] = secrets
+        ready_by = monotonic() + 3
+        assert store_for(root, deadline=ready_by) is secrets and secrets.current_values(deadline=ready_by) == {}
+        empty = published_snapshot(root)
+        assert (empty.revision, empty.availability, empty.values) == (0, "available", ())
+        lease = root / "secrets" / "store.lock"
+        companion = lease.lstat()
+        assert stat.S_ISREG(companion.st_mode) and companion.st_nlink == 1
+
+        schema, pristine = observe()
+        layout = Scratch(main, schema, True, values(pristine["schema_version"])[0][0])
+        with closing(Database(main, acquisition_timeout=.25)) as db:
+            org = SimpleNamespace(root=root, slug="alpha", db=db)
+            service = SharedArtifactService(db, ArtifactStore(root / "artifacts"), known_agents={L, A, B})
+            parent, seq, jobs = db.compose_shared_thread(thread=ThreadRecord(id="", subject="Before"),
+                speaker="founder", participants=[L], recipients=[L], initial_recipients=[L],
+                body_markdown=texts[0], attachments=[], service=service)
+            assert seq == 1
+            await settle(jobs, seq)
+            await arrive(2)
+            scope = Scope("local", "alpha", "founder", parent)
+            live = Authority(scope, replace(rights(parent), generation=17), "policy",
+                             int(time()) + 120, 1, monotonic() + 30)
+            gate = Lock()
+            IntentStore(org, layout, gate, lambda: live).initialize()
+            layout = replace(layout, fresh=False)
+            store = IntentStore(org, layout, gate, lambda: live)
+            keys = tuple(new_key(scope) for _ in range(2))
+            refs = tuple(map(digest, keys))
+            assert refs[0] != refs[1]
+            review = store.review()
+            frozen_rows = tuple((i, "founder", body) for i, body in enumerate(texts[:2], 1))
+            assert review.projection.cutoff == 2 and review.projection.rows == frozen_rows
+            assert monotonic() < _content(org, review.projection, QUESTION)
+            first = store.start(review, keys[0], QUESTION, invitees)
+        _, one = observe()
+        assert first.status == "started" and first.child
+        (first_event,) = values(one["st_event"])
+        assert first_event[:2] == (refs[0], "started")
+        assert values(one["st_child"])[0][:3] == (refs[0], first.child, parent)
+
+        with closing(Database(main, acquisition_timeout=.25)) as db:
+            org = reopen(org, db)
+            store = IntentStore(org, layout, gate, lambda: live)
+            second = store.start(review, keys[1], QUESTION, invitees)
+            assert second.status == "started" and second.child and second.child != first.child
+            assert db.rename_thread_with_audit(parent, subject="After")
+            await arrive(3)
+            preview = store.review().projection
+            assert preview.cutoff == 3 and preview.rows == (*frozen_rows, (3, "founder", texts[2]))
+        catalog, baseline = observe()
+        events = {ref: seal for ref, kind, seal in values(baseline["st_event"]) if kind == "started"}
+        assert events[refs[0]] == first_event[2] and len(set(events.values())) == 2
+        roles = (L, A)
+        budget = (A, 1, 2, L, 1)
+        binding_bytes = compact(astuple(scope))
+        members = review.projection.members
+        frozen_digest = hashlib.sha256(compact([astuple(live.rights), [2, members, frozen_rows]])).hexdigest()
+        for ref, child in zip(refs, (first.child, second.child), strict=True):
+            family = (child, parent, QUESTION, 2, 17, "policy", live.deadline,
+                      compact(astuple(live.rights)).decode(), compact(members).decode(),
+                      frozen_digest, "[]", "discussing", 1)
+            assert baseline["st_receipt"][typed((ref, binding_bytes, "started"))] == 1
+            assert baseline["st_child"][typed((ref, *family))] == 1
+            expected_event = hashlib.sha256(compact([ref, astuple(scope), ["started", child],
+                                                     family, budget, roles])).hexdigest()
+            assert events[ref] == expected_event
+        assert baseline["st_budget"] == Counter(typed((ref, *budget)) for ref in refs)
+        assert baseline["st_role"] == Counter(typed((ref, i, agent)) for ref in refs for i, agent in enumerate(roles))
+        assert baseline["st_text"] == Counter(typed((ref, *row)) for ref in refs for row in frozen_rows)
+        opening = (1, "opening", 1, A, 2, 0)
+        ref = refs[0]
+        stopped = (2, "stopped", 1, "", 2, 0)
+        step = (2, "stop", 1, A, "", "", "", "")
+        opening_rows = [(key, *opening, hashlib.sha256(compact([events[key], opening, [], []])).hexdigest())
+                        for key in refs]
+        assert baseline["st_progress"] == Counter(map(typed, opening_rows))
+        assert not baseline["st_step"] and not baseline["st_final"]
+        assert sum(baseline["thread_invocations"].values()) == 3
+        expected = dict(baseline)
+        seal = hashlib.sha256(compact([events[ref], stopped, [step], []])).hexdigest()
+        expected["st_progress"] = Counter(map(typed, [opening_rows[1], (ref, *stopped, seal)]))
+        expected["st_step"] = Counter([typed((ref, *step))])
+        selected_child = first.child
+
+        def selection(db: Database, action: str, version: int | None = None) -> _SelectedTurns:
+            proof = replace(live, expires=monotonic() + 10)
+            tab = IntentStore(reopen(org, db), layout, gate, lambda: proof)
+            binding = _Selection(tab, proof, ref, selected_child, events[ref], action, version)
+            return _SelectedTurns(tab, scope, lambda: binding)
+
+        def result(reading: Any) -> tuple:
+            return reading.child, reading.phase, reading.version
+
+        with closing(Database(main, acquisition_timeout=.25)) as db:
+            reading = selection(db, "read")
+            denied(reading.read, second.child)
+            assert observe() == (catalog, baseline)
+            assert result(reading.read(selected_child)) == (selected_child, "opening", 1)
+        assert observe() == (catalog, baseline)
+
+        with (outside / "pending").open("x") as pending:
+            pending.write("One Stop of the first assignment at version 1\n")
+        with closing(Database(main, acquisition_timeout=.25)) as db:
+            stopping = selection(db, "stop", 1)
+            returned = stopping.stop(selected_child, 1)
+        assert result(returned) == (selected_child, "stopped", 2)
+        assert observe() == (catalog, expected)
+        stop_binding = stopping.current()
+        assert stopping.store.current() is stop_binding.authority
+        assert monotonic() < stop_binding.authority.expires
+        with (outside / "disposition").open("x") as disposition:
+            disposition.write("Committed and independently observed first assignment at stopped version 2\n")
+        del returned  # Withhold the real return after outside disposition.
+        for _ in range(2):
+            with closing(Database(main, acquisition_timeout=.25)) as db:
+                assert result(selection(db, "read").read(selected_child)) == (selected_child, "stopped", 2)
+            assert observe() == (catalog, expected)

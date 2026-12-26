@@ -145,7 +145,7 @@ def _sql(c: sqlite3.Connection, query: str, *args: Any) -> list:
         return cursor.fetchall()
 
 
-def _layout(c: sqlite3.Connection, scratch: Scratch, scope: Scope, install: bool) -> None:
+def _layout(c: sqlite3.Connection, scratch: Scratch, scope: Scope, install: bool) -> tuple[str, ...]:
     def catalog() -> tuple:
         with closing(c.cursor()) as rows:
             rows.execute("SELECT type,name,tbl_name,sql FROM sqlite_schema ORDER BY name LIMIT 2049")
@@ -183,8 +183,7 @@ def _layout(c: sqlite3.Connection, scratch: Scratch, scope: Scope, install: bool
     require(_sql(c, "SELECT * FROM st_version LIMIT 2") == [(1, scope.target, scope.org)])
 
     # Anchors are structural. Never reconstruct them from surviving receipts.
-    for prefix in _PREFIXES:
-        _successor(c, prefix)
+    return tuple(_successor(c, prefix) for prefix in _PREFIXES)
 
 
 def _successor(c: sqlite3.Connection, source: str) -> str:
@@ -439,12 +438,15 @@ class IntentStore:
         self.gate, self.current = gate, current
 
     @contextmanager
-    def _owner(self, scope: Scope | None = None) -> Iterator[Authority]:
+    def _owner(self, scope: Scope | None = None, *,
+               selected: Callable[[Authority], None] | None = None) -> Iterator[Authority]:
         try:
             require(self.gate.acquire(timeout=1))
             try:
                 proof = self.current()
                 _authorized(proof, proof.scope if scope is None else scope)
+                if selected is not None:
+                    selected(proof)
                 path = self.scratch.path
                 require(self.org.db is self.db and self.org.slug == proof.scope.org
                         and path == self.db.path == self.org.root / "happyranch.db"
@@ -454,6 +456,8 @@ class IntentStore:
                 yield proof
                 require(self.current() == proof)
                 _authorized(proof, proof.scope)
+                if selected is not None:
+                    selected(proof)
             finally:
                 self.gate.release()
         except Lost:
@@ -462,12 +466,16 @@ class IntentStore:
             raise Unavailable() from None
 
     @contextmanager
-    def _transaction(self, proof: Authority, *, install: bool = False) -> Iterator[tuple[sqlite3.Connection, float]]:
+    def _transaction(self, proof: Authority, *, install: bool = False,
+                     selected: Callable[[], None] | None = None
+                     ) -> Iterator[tuple[sqlite3.Connection, float] | tuple[sqlite3.Connection, float, tuple[str, ...]]]:
         end = min(monotonic() + 1, proof.expires)
         require(self.db._lock.acquire(timeout=max(0, end - monotonic())))
         uncertain = False
         try:
             require(not self.db.in_transaction and monotonic() < end)
+            if selected is not None:
+                selected()
             # A one-use handle cannot replace or outlive another owner's
             # progress, busy or trace settings. Never create a missing file.
             with closing(sqlite3.connect(self.db.path.as_uri() + "?mode=rw", uri=True,
@@ -475,14 +483,20 @@ class IntentStore:
                 c.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, 2 * 1024 * 1024)
                 c.set_progress_handler(lambda: int(monotonic() >= end), 1000)
                 try:
+                    if selected is not None:
+                        selected()
                     _sql(c, "PRAGMA foreign_keys=ON")
                     require(_sql(c, "PRAGMA foreign_keys") == [(1,)])
                     _sql(c, "BEGIN IMMEDIATE")
                     _authorized(proof, proof.scope)
                     require(monotonic() < end)
-                    _layout(c, self.scratch, proof.scope, install)
-                    yield c, end
+                    if selected is not None:
+                        selected()
+                    anchors = _layout(c, self.scratch, proof.scope, install)
+                    yield (c, end) if selected is None else (c, end, anchors)
                     require(monotonic() < end)
+                    if selected is not None:
+                        selected()
                     # Keep this set through cursor, meter and handle disposal.
                     uncertain = True
                     try:
@@ -496,6 +510,10 @@ class IntentStore:
                     try:
                         c.set_progress_handler(None, 0)
                         if c.in_transaction:
+                            if selected is not None:
+                                # If the selected grant fails, only connection
+                                # disposal may retire its pending transaction.
+                                selected()
                             c.rollback()
                             if c.in_transaction:
                                 raise Lost()

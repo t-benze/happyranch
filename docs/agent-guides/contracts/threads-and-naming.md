@@ -21,6 +21,14 @@ count. Stop freezes that prefix. Recheck the exact owner and generation,
 including on reopen. A pending slot or returned result grants no execution,
 cleanup or parent access.
 
+A private selected read or exact-version Stop requires an owner binding to
+the current store and the original assignment before index access. Recheck
+that binding before either protected layout and index lookup, compare both
+complete sealed views, and return only the confirmed loaded identity, phase
+and version after disposal. Stop uses separate live control. After an
+uncertain outcome, keep outside pending state and inspect with fresh
+authorization. A lost response does not authorize a resend.
+
 A damaged link blocks operations that depend on it. An open owner can
 still use intact intervals. Orphaned rows prevent a fresh database open
 at the shared foreign-key check. Neither refusal settles a pending key.
