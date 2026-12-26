@@ -4946,9 +4946,21 @@ on Not sent or Delivery unknown. The CLI keeps the source input and exits
 nonzero on refusal or uncertain acknowledgment. Deliberate edits can
 disambiguate a short ID with brackets or a comma.
 
+On an enhanced text-only send, New thread and follow-up require resolve, text
+and references support on the captured receiver generation. They preflight the
+frozen draft with empty attachment references and submit the resulting comparison
+with the final POST. A final POST carrying a comparison that receives HTTP 409
+`naming_comparison_required` leaves Delivery unknown. The browser keeps the draft
+and blocks an unchanged Send. A Ready send keeps its original custody pending
+attributable status. The same 409 at shared upload is a definite upload refusal
+and stops the submission before the final POST.
+
 For compatible file delivery, the CLI and browser preflight the frozen draft
 before upload or queue admission. They retain the original comparison and carry
 the actual attachment IDs or shared artifact generations into the writer.
+When the compatible receiver advertises a naming generation, the New thread
+and follow-up pickers insert `@[Current Name]` after a name or permanent ID
+lookup, including when a pending or Ready file is already selected.
 A separately Ready file can be sent with a new preflight for the same owner
 and destination without another Begin. Use the receipt’s naming generation
 with `threads message-status` to check an uncertain private-file send.

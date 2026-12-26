@@ -323,7 +323,7 @@ export function NewThreadDialog({ open, onClose, prefill, onCreated, agents = []
             subject: subject.trim(),
             attachments: pendingAttachments.flatMap(a => runRefs.has(a.id) ? [runRefs.get(a.id)!] : []),
             upload: pendingAttachments.some(a => !runRefs.has(a.id)),
-          } : undefined,
+          } : { subject: subject.trim(), attachments: [], upload: false, requireText: true },
         })
         : undefined;
       const resolved = receiver ? { recipients }
@@ -530,7 +530,7 @@ export function NewThreadDialog({ open, onClose, prefill, onCreated, agents = []
               value={body}
               onChange={(next) => { draftEdits.current += 1; setBody(next); }}
               agents={bodyPicker.options}
-              namingDelivery={!!bodyPicker.generation && !pendingAttachments.length && !uploadController?.readyRows().length}
+              namingDelivery={!!bodyPicker.generation}
               onMentionSelected={bodyPicker.select}
               mentionListLabel={t('threads.newThread.mentionList')}
               onSubmit={() => { if (!submittingRef.current && !sendBlocked) submit(); }}

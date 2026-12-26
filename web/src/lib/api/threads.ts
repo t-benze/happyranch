@@ -110,6 +110,11 @@ async function postNamingText<T>(slug: string, suffix: string, body: unknown, op
     });
   } catch (error) {
     if (error instanceof NotSentError) throw new NamingDeliveryError('notSent');
+    if (opts.namingComparison && error instanceof ApiError && error.status === 409
+        && error.code === 'naming_comparison_required') {
+      // The receiver may have consumed the comparison before the reply was lost.
+      throw new NamingDeliveryError('unknown');
+    }
     if (error instanceof ApiError && error.status >= 400 && error.status < 500) {
       if (error.code) throw error;
       throw new NamingDeliveryError('notSent');

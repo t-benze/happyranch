@@ -33,15 +33,17 @@ export async function preflightNamingDelivery({
   slug, body, recipients, threadId, selection, references, privateFiles,
 }: {
   slug: string; body: string; recipients: string[]; threadId?: string; selection?: NamingSelection;
-  references?: { subject?: string; attachments: ThreadAttachmentRef[]; upload: boolean };
+  references?: { subject?: string; attachments: ThreadAttachmentRef[]; upload: boolean; requireText?: boolean };
   privateFiles?: { subject?: string; draftId: string; commit?: FileCommit; sources?: Record<string, string> };
 }): Promise<{ generation: string; pinnedTarget: string; comparison?: string; recipients?: string[] }> {
   try {
     const pinnedTarget = await pinTarget(true);
     const inventory = await listNamingDelivery(slug, undefined, pinnedTarget);
     const operations = inventory.naming_delivery?.operations;
-    const operation = (threadId ? 'send' : 'compose') + (privateFiles ? '-ready' : references ? '-references' : '-text');
+    const action = threadId ? 'send' : 'compose';
+    const operation = action + (privateFiles ? '-ready' : references ? '-references' : '-text');
     if (!Array.isArray(operations) || !operations.includes('resolve') || !operations.includes(operation)
+        || (references?.requireText && !operations.includes(action + '-text'))
         || (references?.upload && !operations.includes('upload-shared'))
         || (privateFiles && !operations.includes(privateFiles.commit ? 'ready-status' : 'upload-private'))) {
       throw new NamingDeliveryError('notSent');

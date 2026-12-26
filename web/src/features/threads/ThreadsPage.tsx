@@ -988,7 +988,7 @@ export function ThreadsPage(): JSX.Element {
           references: hasFiles ? {
             attachments: attachments.flatMap(a => runRefs.has(a.id) ? [runRefs.get(a.id)!] : []),
             upload: attachments.some(a => !runRefs.has(a.id)),
-          } : undefined,
+          } : { attachments: [], upload: false, requireText: true },
         })
         : undefined;
       if (receiver) {
@@ -1313,7 +1313,7 @@ export function ThreadsPage(): JSX.Element {
           composer={
             <Composer
               agents={bodyPicker.options}
-              namingDelivery={!!bodyPicker.generation && !pendingAttachments.length && !uploadController?.readyRows().length}
+              namingDelivery={!!bodyPicker.generation}
               onMentionSelected={bodyPicker.select}
               threadId={threadId ?? ''}
               orgSlug={slug ?? ''}
