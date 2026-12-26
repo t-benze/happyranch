@@ -9,6 +9,8 @@
  * Reload latest. A lost response is unknown until "Refresh to check"
  * proves the outcome (archived at expected+1 with all five fields unchanged).
  */
+import { NotSentError } from '@/lib/api';
+import type { SettingsScope } from '../useSettingsScope';
 import { useEffect, useRef, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { Button } from '@/design-system/primitives/Button';
@@ -35,18 +37,21 @@ type Status =
 
 export function ArchiveDefinitionDialog({
   definitionId,
+  scope,
   onClose,
   onArchived,
 }: {
   definitionId: string;
+  scope?: SettingsScope;
   onClose: () => void;
   onArchived: (notice: ListNotice) => void;
 }): JSX.Element {
   const { slug = '' } = useParams<{ slug: string }>();
   const { t, locale, render } = useTranslation();
-  const { label } = useIdentityPresentation();
+  const active = !scope || !!scope.label;
+  const { label } = useIdentityPresentation(scope?.generation, scope ? (active ? scope.readVisit : null) : undefined);
   const actions = useTaskAttributeActions();
-  const read = useDefinition(definitionId);
+  const read = useDefinition(active ? definitionId : null);
   const openedAt = useRef(Date.now());
   const [base, setBase] = useState<AttributeDefinitionRead | null>(null);
   const [observedAt, setObservedAt] = useState<number>(0);
@@ -79,7 +84,7 @@ export function ArchiveDefinitionDialog({
     org: slug || null,
     dirty: false,
     draft: null,
-    checkResult: () => reconcileRef.current(),
+    checkResult: scope ? undefined : () => reconcileRef.current(),
   });
   const { requestOwnerTransition } = useOwnerGate();
   const requestClose = (): void => {
@@ -87,15 +92,17 @@ export function ArchiveDefinitionDialog({
   };
 
   const send = async (expected: number): Promise<void> => {
+    if (scope?.canAct() === false) return;
     if (!actions.isDefinitionCurrent(definitionId) && !retry) return;
     if (owner.isBusy() || owner.saveRefused) return;
     setStatus({ s: 'archiving' });
     const result = await owner.track(
       () => {
+        if (scope?.canAct() === false) throw new NotSentError();
         sentVersion.current = expected;
         return actions.archive(definitionId, expected);
       },
-      (error) => (classifyWriteError(error, 'archive').kind === 'unknown' ? 'unknown' : 'failed'),
+      (error) => (error instanceof NotSentError || classifyWriteError(error, 'archive').kind !== 'unknown' ? 'failed' : 'unknown'),
     );
     if (result.ok) {
       void actions.refreshList();
@@ -104,7 +111,7 @@ export function ArchiveDefinitionDialog({
     }
     if (result.refused) return setStatus(owner.saveRefused ? { s: 'unknown', checking: false, refreshFailed: false } : { s: 'idle' });
     // Desktop admission refused: nothing was sent.
-    if ((result.error as Error | null)?.name === 'OwnersReceiptError') return setStatus({ s: 'failed' });
+    if (result.error instanceof NotSentError || (result.error as Error | null)?.name === 'OwnersReceiptError') return setStatus({ s: 'failed' });
     const failure = classifyWriteError(result.error, 'archive');
     if (failure.kind === 'unknown') return setStatus({ s: 'unknown', checking: false, refreshFailed: false });
     const current = currentDefinitionRead(failure.detail);
@@ -124,7 +131,7 @@ export function ArchiveDefinitionDialog({
   };
 
   const reconcileUnknown = async (): Promise<'saved' | 'not_saved' | 'unknown'> => {
-    if (!def || sentVersion.current === null) return 'unknown';
+    if (scope || !def || sentVersion.current === null) return 'unknown';
     setStatus({ s: 'unknown', checking: true, refreshFailed: false });
     try {
       const latest = await actions.readDefinition(definitionId);
@@ -168,7 +175,7 @@ export function ArchiveDefinitionDialog({
   const lastObserved = t('settings.taskAttributes.archive.lastObserved', { time: formatWhen(locale, observedAt ? new Date(observedAt).toISOString() : null) });
 
   return (
-    <Dialog open onOpenChange={(next) => { if (!next) requestClose(); }}>
+    <Dialog open={active} onOpenChange={(next) => { if (!next) requestClose(); }}>
       <DialogContent
         className="flex max-w-md min-w-0 flex-col gap-0 overflow-hidden p-0"
         closeLabel={t('settings.taskAttributes.archive.close')}
@@ -182,7 +189,7 @@ export function ArchiveDefinitionDialog({
           <DialogTitle className="font-display text-lg break-words">
             {def ? t('settings.taskAttributes.archive.title', { name: def.name }) : t('settings.taskAttributes.detail.loading')}
           </DialogTitle>
-          <DialogDescription id="ta-archive-sub" className="mt-1 font-mono text-xs break-all">{def?.key ?? ''}</DialogDescription>
+          <DialogDescription id="ta-archive-sub" className="mt-1 font-mono text-xs break-all">{def?.key ?? ''}{scope?.label && <span className="mt-1 block">{t('settings.taskAttributes.actionScope', { scope: scope.label })}</span>}</DialogDescription>
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto px-6 pb-4">
           {!def ? (
@@ -201,9 +208,9 @@ export function ArchiveDefinitionDialog({
                   tone="attention"
                   role="alert"
                   title={t('settings.taskAttributes.editor.unknownTitle')}
-                  actions={<Button variant="outline" className="bg-surface-raised" size="sm" loading={status.checking} disabled={status.checking} onClick={() => void refreshToCheck()}>{t('settings.taskAttributes.editor.refresh')}</Button>}
+                  actions={!scope && <Button variant="outline" className="bg-surface-raised" size="sm" loading={status.checking} disabled={status.checking} onClick={() => void refreshToCheck()}>{t('settings.taskAttributes.editor.refresh')}</Button>}
                 >
-                  {t('settings.taskAttributes.editor.unknownBody')}
+                  {t(scope ? 'settings.page.originalUnavailable' : 'settings.taskAttributes.editor.unknownBody')}
                   {status.refreshFailed && <> {t('settings.taskAttributes.editor.refreshFailed')}</>}
                 </Callout>
               )}

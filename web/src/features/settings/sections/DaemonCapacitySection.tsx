@@ -15,24 +15,17 @@
  * `base`: rebase-onto-latest and discard-and-accept-latest. Neither sends a
  * request; the following manual save does.
  */
+import type { SettingsScope } from '../useSettingsScope';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useParams } from 'react-router-dom';
-import { ownerContextParams, useConfigOwner, useOwnNavigationBlocker } from '@/shared/owners';
+import { ownerContextParams, useConfigOwner } from '@/shared/owners';
 import { RotateCcw } from 'lucide-react';
 import { Button } from '@/design-system/primitives/Button';
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/design-system/primitives/Dialog';
 import { Input } from '@/design-system/primitives/Input';
 import { Textarea } from '@/design-system/primitives/Textarea';
 import { useDaemonCapacity, useUpdateDaemonCapacity } from '@/hooks/settings';
 import { useTranslation } from '@/hooks/i18n';
-import { ApiError } from '@/lib/api';
+import { ApiError, NotSentError } from '@/lib/api';
 import type { DaemonCapacitySnapshot, DaemonCapacityWrite } from '@/lib/api/types';
 import { translate, type Locale, type MessageKey, type MessageParams } from '@/lib/i18n';
 import { isOrgSecretContentRefused, ORG_SECRET_CONTENT_REFUSED_KEY } from '@/lib/orgSecretRefusal';
@@ -89,39 +82,6 @@ function fieldLabels(locale: Locale): { workersLabel: string; capLabel: string }
 const FOCUS_RING = 'focus-visible:ring-accent-default';
 /** Same ring for a bare element that has no design-system primitive under it. */
 const FOCUS_RING_RAW = 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-default';
-
-/**
- * The same capacity-local ring, reaching the PORTALLED leave dialog.
- *
- * The leave-confirmation dialog renders through a Radix portal, so it sits
- * outside this panel's wrapper and never inherited `FOCUS_RING` above. Its two
- * footer buttons are ours and take `FOCUS_RING` directly. Its Close control is
- * NOT: `DialogContent` renders that button itself, as a direct child of the
- * portalled content element, with the shared translucent `focus:ring-ring`.
- *
- * `DialogContent` forwards `className` onto exactly that content element, so
- * the call site can still reach its own dialog's Close through a child
- * selector — no shared primitive, token or variant is touched, and no other
- * consumer of `Dialog` is affected. `> button` is the Close alone: this
- * dialog's other buttons live inside `DialogFooter`'s div.
- *
- * Two properties are needed, not one:
- *  - the ring COLOUR, for the same reason as `FOCUS_RING` — measured 1.45:1
- *    light / 2.98:1 dark against the dialog surface, below the accepted 3:1;
- *  - the element OPACITY. The Close carries `opacity-70`, which composites the
- *    whole control — its box-shadow ring included — at 70% over the dialog
- *    surface. A full-opacity ring token still lands at ~2.43:1 light while that
- *    is in force, so restoring full opacity for the focused state is part of
- *    the fix rather than a cosmetic extra.
- *
- * The specificity works out in our favour: this compiles to
- * `.<class> > button:focus-visible` (0,2,1), which outranks the primitive's own
- * `.focus\:ring-ring:focus` (0,2,0). Pointer focus keeps the primitive's
- * behaviour untouched. `scripts/screenshot-harness/capacity-states.mjs` walks
- * and GATES all three dialog controls in a real browser at both widths in both
- * themes, so this comment cannot drift from the shipped result.
- */
-const DIALOG_FOCUS_RING = '[&>button:focus-visible]:ring-accent-default [&>button:focus-visible]:opacity-100';
 
 /**
  * Capacity-local primary-action tone (accepted 16.10 control-label contrast).
@@ -322,10 +282,11 @@ function Pill({ tone, children }: { tone: 'accent' | 'neutral'; children: React.
   );
 }
 
-export function DaemonCapacitySection(): JSX.Element {
+export function DaemonCapacitySection({ scope }: { scope?: SettingsScope } = {}): JSX.Element {
   const { t, render, locale } = useTranslation();
   const { workersLabel, capLabel } = fieldLabels(locale);
-  const query = useDaemonCapacity();
+  const scopeLabel = scope?.label;
+  const query = useDaemonCapacity(scope && { generation: scope.generation, visit: scopeLabel ? scope.readVisit : null });
   const save = useUpdateDaemonCapacity();
 
   const [base, setBase] = useState<CapacityBase | null>(null);
@@ -381,7 +342,6 @@ export function DaemonCapacitySection(): JSX.Element {
   const reasonRef = useRef<HTMLTextAreaElement>(null);
   const ackRef = useRef<HTMLInputElement>(null);
   const reconciledRef = useRef<HTMLDivElement>(null);
-  const restoreFocusRef = useRef<HTMLElement | null>(null);
 
   const classification = useMemo(
     () => (query.data === undefined ? null : classifySnapshot(query.data)),
@@ -550,13 +510,7 @@ export function DaemonCapacitySection(): JSX.Element {
   // explicit reconciliation clears it, no PUT is issued under any circumstance.
   const writeLocked = unresolved;
 
-  const blocker = useOwnNavigationBlocker(dirty);
-
-  // THR-387 S6-W2a: config owner `settings.capacity`. Its documented leave
-  // dialog stays the router guard only while Capacity is the only unsaved
-  // owner AND has unsent edits (dirty/failed). A sent pending/unknown save
-  // goes to the shared hold (no Discard); the shared owner gate also covers
-  // dialog close/switch, page and org changes (`sharedRouterGuardNeeded`).
+  // Shared owner consent covers a sole Capacity draft and joint transitions.
   const { slug: ownerOrg } = useParams<{ slug: string }>();
   const owner = useConfigOwner({
     page: 'settings.capacity',
@@ -565,7 +519,6 @@ export function DaemonCapacitySection(): JSX.Element {
     draft: { workersText, capText, reason, ack },
     // Shared-gate Discard consent resets the editor like "Discard draft".
     onDiscard: () => discardDraft(),
-    ownNavigationGuard: true,
   });
   const ownerRef = useRef(owner);
   ownerRef.current = owner;
@@ -575,20 +528,13 @@ export function DaemonCapacitySection(): JSX.Element {
   // fields, Save and Discard are disabled while native has not answered.
   const saveLatchRef = useRef(false);
   const [admitting, setAdmitting] = useState(false);
-  // Only an operator reconciliation (or an accepted write) clears an
-  // unresolved publication; mirror that into the owner.
-  const wasUnresolved = useRef(false);
-  useEffect(() => {
-    if (wasUnresolved.current && unresolvedPublication === null) ownerRef.current.reconcile('saved');
-    wasUnresolved.current = unresolvedPublication !== null;
-  }, [unresolvedPublication]);
 
   // "Latest value" refs so the read-acceptance effect can consult the CURRENT
   // dirty/lock state without re-running whenever the operator types.
   const baseRef = useRef<CapacityBase | null>(null);
   baseRef.current = base;
-  const guardRef = useRef({ dirty: false, writeLocked: false });
-  guardRef.current = { dirty, writeLocked };
+  const guardRef = useRef({ dirty: false, writeLocked: false, readable: false });
+  guardRef.current = { dirty, writeLocked, readable: !readBlocked && snapshot !== null };
   const latestRef = useRef<LatestObservation | null>(null);
   latestRef.current = latest;
 
@@ -697,12 +643,6 @@ export function DaemonCapacitySection(): JSX.Element {
     return () => window.removeEventListener('beforeunload', warn);
   }, [dirty]);
 
-  useEffect(() => {
-    if (blocker.state === 'blocked' && restoreFocusRef.current === null) {
-      restoreFocusRef.current = document.activeElement as HTMLElement | null;
-    }
-  }, [blocker.state]);
-
   const consequence = useMemo(() => {
     if (snapshot === null || draftPair === null) return null;
     if (inconsistentRead) return { status: 'inconsistent' as const };
@@ -724,16 +664,14 @@ export function DaemonCapacitySection(): JSX.Element {
   }, []);
 
   /**
-   * The ONLY operator-explicit exit from an unresolved state. Clearing the
-   * publication flag here — and nowhere else except an accepted write — is what
-   * makes R2 hold: a banner change or an ordinary Discard cannot reach it.
+   * Reconcile a rejected revision or an external change. A later snapshot
+   * cannot attribute an ambiguous publication to this request.
    */
   const clearReconciliation = useCallback(() => {
     setLatest(null);
     setConflictSeen(false);
     setExternalSeen(false);
     setConflictUnusable(null);
-    setUnresolvedPublication(null);
     setSubmission(null);
     setOutcome({ kind: 'idle' });
     setAckResetNotice(null);
@@ -742,21 +680,21 @@ export function DaemonCapacitySection(): JSX.Element {
 
   /** Keep my draft, rebase onto latest. Sends NO request. */
   const rebaseOntoLatest = useCallback(() => {
-    if (latest === null) return;
+    if (latest === null || unresolvedPublication !== null) return;
     // Only `base` moves: the draft text is kept verbatim, and `baseText` keeps
     // tracking the ORIGINAL seeded text so a rebased draft still reads dirty.
     setBase(latest.base);
     clearReconciliation();
-  }, [latest, clearReconciliation]);
+  }, [latest, clearReconciliation, unresolvedPublication]);
 
   /** Discard draft, accept latest. Sends NO request. */
   const acceptLatest = useCallback(() => {
-    if (latest === null) return;
+    if (latest === null || unresolvedPublication !== null) return;
     acceptBase(latest.base);
     setReason('');
     setAck(false);
     clearReconciliation();
-  }, [latest, acceptBase, clearReconciliation]);
+  }, [latest, acceptBase, clearReconciliation, unresolvedPublication]);
 
   /**
    * Ordinary "Discard draft": reset the EDITOR only.
@@ -804,7 +742,7 @@ export function DaemonCapacitySection(): JSX.Element {
   async function submit(event: React.FormEvent): Promise<void> {
     event.preventDefault();
     // R1: one submission at a time, including while it awaits admission.
-    if (saveLatchRef.current) return;
+    if (scope?.canAct() === false || saveLatchRef.current) return;
     if (base === null) return;
     // R1: refusal happens at the HANDLER as well as the control. A disabled
     // attribute is a render-time property, not a write guard — an unverified
@@ -918,6 +856,7 @@ export function DaemonCapacitySection(): JSX.Element {
       current = ownerRef.current.settle(ticket, outcome).current;
     };
     try {
+      if (scope && (!scope.canAct() || !guardRef.current.readable)) throw new NotSentError();
       const result = await save.mutateAsync(request);
       const classified = classifySnapshot(result);
       settle(classified.status === 'usable' ? 'saved' : 'unknown');
@@ -966,6 +905,12 @@ export function DaemonCapacitySection(): JSX.Element {
         else setBase(newer);
       }
     } catch (error) {
+      if (error instanceof NotSentError) {
+        settle('failed');
+        setSubmission(null);
+        setOutcome({ kind: 'rejected', message: copy('settings.capacity.notSent') });
+        return;
+      }
       if (error instanceof ApiError && error.code === 'stale_revision') {
         settle('failed');
         const conflictBody = (error.detail as { latest?: unknown } | null)?.latest;
@@ -1046,7 +991,7 @@ export function DaemonCapacitySection(): JSX.Element {
       </div>
     );
   }
-  if ((query.isError || query.data === undefined) && base === null) {
+  if ((query.isError || query.data === undefined) && (base === null || (!!scope && query.data === undefined))) {
     return (
       <div className="space-y-2">
         {header}
@@ -1092,7 +1037,7 @@ export function DaemonCapacitySection(): JSX.Element {
   // R3: reconciliation may only be offered against an observation that was
   // actually read successfully and classified usable. A failed or unusable
   // read promotes nothing.
-  const canReconcile = latest !== null && !readBlocked;
+  const canReconcile = latest !== null && unresolvedPublication === null && !readBlocked;
   /**
    * The values to display. When the current read is unusable or failed, the
    * last USABLE observation is still shown — labelled, with its own receipt —
@@ -1483,6 +1428,7 @@ export function DaemonCapacitySection(): JSX.Element {
         )}
 
         <div className="border-border-default mt-6 flex flex-wrap items-center gap-3 border-t pt-6">
+          {scopeLabel && <p className="text-text-secondary w-full break-words text-sm">{t('settings.capacity.actionScope', { scope: scopeLabel })}</p>}
           <Button
             type="submit"
             className={`${PRIMARY_TONE} ${FOCUS_RING}`}
@@ -1689,50 +1635,6 @@ export function DaemonCapacitySection(): JSX.Element {
         )}
       </details>
 
-      <Dialog
-        open={blocker.state === 'blocked'}
-        onOpenChange={(open) => {
-          if (!open && blocker.state === 'blocked') blocker.reset();
-        }}
-      >
-        <DialogContent className={DIALOG_FOCUS_RING} closeLabel={t('common.close')}>
-          <DialogHeader>
-            <DialogTitle>{t('settings.capacity.dialog.title')}</DialogTitle>
-            <DialogDescription>
-              {t('settings.capacity.dialog.description')}
-            </DialogDescription>
-          </DialogHeader>
-          <DialogFooter>
-            <Button
-              size="sm"
-              variant="ghost"
-              className={FOCUS_RING}
-              onClick={() => {
-                if (blocker.state === 'blocked') blocker.reset();
-                const restore = restoreFocusRef.current;
-                restoreFocusRef.current = null;
-                queueMicrotask(() => restore?.focus());
-              }}
-            >
-              {t('settings.capacity.dialog.stay')}
-            </Button>
-            {/* A sent save whose result is pending/unknown is never
-                discardable (shared owner rule); only Stay is offered. */}
-            {owner.record?.status !== 'pending' && owner.record?.status !== 'unknown' && (
-              <Button
-                size="sm"
-                className={`${PRIMARY_TONE} ${FOCUS_RING}`}
-                onClick={() => {
-                  restoreFocusRef.current = null;
-                  if (blocker.state === 'blocked') blocker.proceed();
-                }}
-              >
-                {t('settings.capacity.dialog.discardContinue')}
-              </Button>
-            )}
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
     </div>
   );
 }

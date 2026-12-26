@@ -5,8 +5,8 @@
  */
 import { useData } from '@/design-system/providers/DataContext';
 
-export const useAgentsList: ReturnType<typeof useData>['agents']['useAgentsList'] = () =>
-  useData().agents.useAgentsList();
+export const useAgentsList: ReturnType<typeof useData>['agents']['useAgentsList'] = (options) =>
+  useData().agents.useAgentsList(options);
 
 export const useEnrollmentsList: ReturnType<typeof useData>['agents']['useEnrollmentsList'] = (
   params,

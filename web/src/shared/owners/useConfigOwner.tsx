@@ -42,7 +42,8 @@ import {
   type SaveTicket,
 } from '@/lib/owners/ownerRegistry';
 import { awaitOwnersReceipt, OwnersReceiptError } from '@/lib/native/owners';
-import { getAppStatus } from '@/lib/native/target';
+import { NotSentError } from '@/lib/api/client';
+import { isNativeTarget, getAppStatus } from '@/lib/native/target';
 import { remoteRefusalFor, shownRemoteRefusal, type RemoteRefusal } from '@/lib/remotePolicy';
 import { useOwnerGateContext, useOwnerRecords } from './OwnerGate';
 
@@ -59,15 +60,17 @@ const OwnerScopeContext = createContext<OwnerScopeValue>({ scope: 'main', sectio
 export function OwnerScope({
   scope,
   section = null,
+  computer,
   children,
 }: {
   scope: OwnerScopeKind;
   section?: string | null;
+  computer?: string | null;
   children: ReactNode;
 }): JSX.Element {
   const parent = useContext(OwnerScopeContext);
   return (
-    <OwnerScopeContext.Provider value={{ scope, section, computer: parent.computer }}>
+    <OwnerScopeContext.Provider value={{ scope, section, computer: computer ?? parent.computer }}>
       {children}
     </OwnerScopeContext.Provider>
   );
@@ -78,6 +81,7 @@ export interface ConfigOwnerOptions {
   /** Verbatim agent/skill name shown with the page, if any. */
   subject?: string | null;
   org: string | null;
+  computer?: string | null;
   dirty: boolean;
   /** Snapshot of the unsent draft; each change is a new draft revision. */
   draft: unknown;
@@ -198,7 +202,7 @@ export function useConfigOwner(options: ConfigOwnerOptions): ConfigOwner {
     page,
     subject,
     org,
-    computer: scope.computer,
+    computer: options.computer ?? scope.computer ?? (isNativeTarget() ? null : window.location.origin),
     section: scope.section,
     ownNavigationGuard,
   };
@@ -331,7 +335,7 @@ export function useConfigOwner(options: ConfigOwnerOptions): ConfigOwner {
           const { current, known } = settle(ticket, 'saved');
           return { ok: true as const, value, current, known };
         } catch (error) {
-          const outcome = classify(error);
+          const outcome = error instanceof NotSentError ? 'failed' : classify(error);
           const { current } = settle(ticket, outcome, error);
           return { ok: false as const, error, outcome, current, refused: false };
         }

@@ -6,6 +6,7 @@
  * document; nothing here spawns a window. This module has no React or DOM
  * imports so its rules can be checked by a plain Node test.
  */
+import type { SettingsIntent } from '../../lib/settingsIntent';
 
 /**
  * Settings dialog pages, in nav order (v2.4 §2: This app, This computer,
@@ -31,8 +32,8 @@ export type DesktopSettingsSection = (typeof DESKTOP_SETTINGS_SECTIONS)[number];
 /** Pages that exist only when enabled by the caller (build-time UI flags). */
 export const OPTIONAL_SETTINGS_SECTIONS: readonly DesktopSettingsSection[] = ['task-attributes'];
 
-/** Page used when a request names no page or an unknown/legacy page. */
-export const DEFAULT_ORG_SETTINGS_SECTION: DesktopSettingsSection = 'daemon-capacity';
+/** Fresh generic opens in an organization start at General. */
+export const DEFAULT_ORG_SETTINGS_SECTION: DesktopSettingsSection = 'organization';
 export const DEFAULT_RECOVERY_SETTINGS_SECTION: DesktopSettingsSection = 'preferences';
 
 export type DesktopDialogRequest =
@@ -41,12 +42,13 @@ export type DesktopDialogRequest =
       section?: DesktopSettingsSection;
       /** Page for a fresh Settings open when `section` is absent. */
       fallbackSection?: DesktopSettingsSection;
+      intent?: SettingsIntent;
     }
   | { dialog: 'connection' };
 
 export type DesktopDialogState =
   | { dialog: null }
-  | { dialog: 'settings'; section: DesktopSettingsSection }
+  | { dialog: 'settings'; section: DesktopSettingsSection; intent?: SettingsIntent }
   | { dialog: 'connection' };
 
 export const CLOSED: DesktopDialogState = { dialog: null };
@@ -67,7 +69,11 @@ export function applyOpenRequest(
   request: DesktopDialogRequest,
 ): DesktopDialogState {
   if (request.dialog === 'connection') return { dialog: 'connection' };
-  if (request.section) return { dialog: 'settings', section: request.section };
+  if (request.section) return {
+    dialog: 'settings',
+    section: request.section,
+    ...(request.intent && { intent: request.intent }),
+  };
   if (current.dialog === 'settings') return current;
   return { dialog: 'settings', section: request.fallbackSection ?? DEFAULT_ORG_SETTINGS_SECTION };
 }
@@ -75,23 +81,28 @@ export function applyOpenRequest(
 /**
  * Map a Main Settings route to the exact dialog page it names.
  *
- * `/orgs/:slug/settings/<page>` selects that page. The page route's own
- * redirects are mirrored: the legacy `coding` page selects Organization (which
- * hosts workflow Setup, THR-424 v4); no page, the legacy `assistant`/`system`/
- * `agents` pages and unknown pages select Capacity. The org-less recovery route
- * `/settings/<page>` defaults to Language (Preferences), as its page does.
- * An optional page not in `enabledOptional` is unknown (it selects the
- * default page). Returns null for any other path.
+ * Bare Settings retains a shown pane. Explicit destinations carry their
+ * search and fragment into the dialog. Retired, disabled and unknown pages
+ * carry their own unavailable state. Main's URL is independent of this intent.
  */
 export function settingsRequestFromPath(
   pathname: string,
   enabledOptional: readonly DesktopSettingsSection[] = [],
+  search = '',
+  hash = '',
 ): DesktopDialogRequest | null {
+  if (isWorkflowSetupPath(pathname)) {
+    return { dialog: 'settings', section: 'organization', intent: { search, hash: '#workflow-setup' } };
+  }
   const org = /^\/orgs\/[^/]+\/settings(?:\/([^/]*))?(?:\/|$)/.exec(pathname);
   if (org) {
     const page = org[1] ?? '';
-    if (page === 'coding') return { dialog: 'settings', section: 'organization' };
-    return { dialog: 'settings', section: isSection(page, enabledOptional) ? page : DEFAULT_ORG_SETTINGS_SECTION };
+    if (!page && !search && !hash) return { dialog: 'settings' };
+    if (page === 'coding') return { dialog: 'settings', section: 'organization', intent: { search, hash: '#workflow-setup' } };
+    const intent = search || hash ? { search, hash } : undefined;
+    if (!page) return { dialog: 'settings', section: DEFAULT_ORG_SETTINGS_SECTION, ...(intent && { intent }) };
+    if (page !== 'local' && isSection(page, enabledOptional)) return { dialog: 'settings', section: page, ...(intent && { intent }) };
+    return { dialog: 'settings', section: DEFAULT_ORG_SETTINGS_SECTION, intent: { search, hash, unavailable: page } };
   }
   const recovery = /^\/settings(?:\/([^/]*))?(?:\/|$)/.exec(pathname);
   if (recovery) {
@@ -111,7 +122,7 @@ export function isWorkflowSetupPath(pathname: string): boolean {
 
 /** True for a Main Settings route (org or org-less recovery). */
 export function isSettingsPath(pathname: string): boolean {
-  return settingsRequestFromPath(pathname) !== null;
+  return !isWorkflowSetupPath(pathname) && settingsRequestFromPath(pathname) !== null;
 }
 
 /**
@@ -140,7 +151,7 @@ export function parseDialogRequested(data: unknown): 'settings' | 'connection' |
 
 /**
  * The Settings request for a native entry (no page named): keep the page
- * already shown, otherwise Capacity when Main shows an organization and
+ * already shown, otherwise General when Main shows an organization and
  * Language when it does not (as the org-less Settings route does).
  */
 export function nativeDialogRequest(

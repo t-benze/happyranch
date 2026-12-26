@@ -625,6 +625,13 @@ pending (no Mac work this wave). The v1 file, facade and deployed admission
 remain unchanged. The proposed Main-view bridge/cutover supersedes the earlier
 separate-view placement only when its separately owned implementation lands.
 
+Settings uses the committed app status for runtime identity and a fresh
+membership and resource read for each visit. Draft custody survives temporary
+read refusal. The owner gate checks the exact pending destination and shown
+draft revisions before Discard. Coding rechecks the original grant before
+forwarding and can verify a held operation only with authoritative evidence for
+its original runtime. A native journal claim without that evidence stays held.
+
 ### v2 status payload
 
 [`native-connection-bridge.v2.json`](../../protocol/native-connection-bridge.v2.json)
@@ -1887,6 +1894,22 @@ retry/forget, and schedules PATCH. Executor validation, skill validation and
 eligibility preview POSTs, KB content writes/reindex, agent enrollment
 approve/reject, and schedule pause/cancel/renew remain operations. Local app
 preferences and `local.*` retain their existing this-computer scope.
+
+The single desktop Settings editor opens in Main's document. Generic open
+starts at verified Organization → General and re-entry preserves the active
+pane. Settings links carry explicit searches and anchors into the editor.
+Organization and Runtime show the exact registered org slug alongside the
+committed runtime name. This app hosts Language, and This computer hosts
+local service controls. A cold Settings link keeps its intent while the
+registered organization is checked; Main defers organization queries until
+that check succeeds. Admission has a separate resource read. A sent Coding
+Allow/Disable holds owner-hiding navigation, Connection, close and managed
+Quit through original-operation settlement.
+
+Settings requires a ready local target for manual executor path entry,
+Validate, Register and Settings Connect actions. It rechecks the captured native generation before a
+probe or registration. Executor Validate retains its existing native
+classification and managed Home route policy.
 
 The daemon allowlist and its security/auth behavior are unchanged;
 `runtime/remote_access/route_policy.json` is read-only input and is never edited

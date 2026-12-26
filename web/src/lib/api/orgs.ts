@@ -14,6 +14,9 @@ export interface BrokenOrg {
 export const listOrgs = (): Promise<{ orgs: OrgSummary[]; broken: BrokenOrg[] }> =>
   request('/orgs');
 
+export const listOrgsAtTarget = (generation: string, signal: AbortSignal): ReturnType<typeof listOrgs> =>
+  request('/orgs', { pinnedRead: generation, signal });
+
 export const createOrg = (body: {
   slug: string;
   from_example?: string;

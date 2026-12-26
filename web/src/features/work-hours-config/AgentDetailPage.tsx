@@ -150,7 +150,7 @@ export function AgentDetailPage(): JSX.Element {
                 {t('workHours.detail.editAgent')}
               </Button>
               <Link
-                to={`/orgs/${slug}/settings/organization`}
+                to={`/orgs/${slug}/settings/organization#settings-work-hours`}
                 className="text-accent-text text-xs hover:underline self-center"
               >
                 {t('workHours.manageOperatingControl')}

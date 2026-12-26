@@ -5,7 +5,7 @@ import { getSequentialRunV2, getTaskSequentialWorkflows, listSequentialRunsV2 } 
 import { useData } from '@/design-system/providers/DataContext';
 import { admittedSequentialRead, isNetworkFailure } from '@/design-system/providers/_real-workflows';
 export type { SetupPin, GenericDefinitionPin, DefinitionPin, SequentialLimits, GenericSequentialLimits, SetupCommand } from '@/lib/api/workflowSequential';
-export const useWorkflowSetupStatus: ReturnType<typeof useData>['workflows']['useWorkflowSetupStatus'] = () => useData().workflows.useWorkflowSetupStatus();
+export const useWorkflowSetupStatus: ReturnType<typeof useData>['workflows']['useWorkflowSetupStatus'] = (scope) => useData().workflows.useWorkflowSetupStatus(scope);
 export const useSequentialDefinitions: ReturnType<typeof useData>['workflows']['useSequentialDefinitions'] = () => useData().workflows.useSequentialDefinitions();
 export const useSequentialDefinition: ReturnType<typeof useData>['workflows']['useSequentialDefinition'] = (id) => useData().workflows.useSequentialDefinition(id);
 export const useSequentialSettings: ReturnType<typeof useData>['workflows']['useSequentialSettings'] = (id) => useData().workflows.useSequentialSettings(id);
@@ -78,8 +78,8 @@ export const useSequentialRunsV2 = () => useSequentialPage('runs', 'all', listSe
 export const useSequentialRunV2 = (id: string) => useSequentialProjection('run', id, (slug, signal) => getSequentialRunV2(slug, id, signal));
 export const useTaskSequentialWorkflows = (id: string) => useSequentialPage('task', id, (slug, signal, cursor) => getTaskSequentialWorkflows(slug, id, signal, cursor));
 
-export const useSequentialSetupDefinitions: ReturnType<typeof useData>['workflows']['useSequentialSetupDefinitions'] = () => useData().workflows.useSequentialSetupDefinitions();
-export const useSequentialSetupSettings: ReturnType<typeof useData>['workflows']['useSequentialSetupSettings'] = (id) => useData().workflows.useSequentialSetupSettings(id);
+export const useSequentialSetupDefinitions: ReturnType<typeof useData>['workflows']['useSequentialSetupDefinitions'] = (enabled, scope) => useData().workflows.useSequentialSetupDefinitions(enabled, scope);
+export const useSequentialSetupSettings: ReturnType<typeof useData>['workflows']['useSequentialSetupSettings'] = (id, scope) => useData().workflows.useSequentialSetupSettings(id, scope);
 
 /** Task detail groups all cursor pages before sorting by the existing run number.
  * A refused later page discards the whole projection; no partial empty claim. */

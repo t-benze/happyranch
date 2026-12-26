@@ -6,16 +6,17 @@
  */
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useParams } from 'react-router-dom';
-import { settings as settingsApi } from '@/lib/api';
+import { ApiError, settings as settingsApi } from '@/lib/api';
 import { sharedArtifactLifecycleRoot } from '@/lib/sharedArtifactLifecycleKeys';
+import { useTargetGeneration } from '@/lib/native/hooks';
+import { currentGeneration, isStaleTarget } from '@/lib/native/target';
 import type {
   DaemonCapacitySnapshot,
   NextWakesResponse,
   OrgSettingsPatch,
-  SettingsSnapshot,
   DaemonCapacityWrite,
 } from '@/lib/api/types';
-import type { SettingsApi, QueryLike } from './DataContext';
+import type { SettingsApi, SettingsReadScope, QueryLike } from './DataContext';
 import {
   acceptCapacityWrite,
   capacityObservation,
@@ -37,38 +38,64 @@ function useRealOrgSlug(): string {
   return slug ?? '';
 }
 
-function useSettings(): QueryLike<SettingsSnapshot> {
+function useSettings(scope?: SettingsReadScope) {
   const slug = useRealOrgSlug();
-  return useQuery({
-    queryKey: ['settings', slug],
-    queryFn: () => settingsApi.getSettings(slug),
-    enabled: !!slug,
+  const query = useQuery({
+    queryKey: scope ? ['settings', slug, scope.generation, scope.visit] : ['settings', slug],
+    queryFn: ({ signal }) => settingsApi.getSettings(slug, scope?.generation ?? undefined, signal),
+    enabled: !!slug && (scope === undefined || (scope.visit !== null && scope.generation !== null)),
+    refetchOnMount: scope === undefined ? undefined : 'always',
     staleTime: 30_000,
-  }) as QueryLike<SettingsSnapshot>;
+  });
+  if (scope === undefined) return query;
+  return {
+    ...query,
+    data: query.isFetchedAfterMount ? query.data : undefined,
+    isLoading: query.isPending,
+    accessRefused: query.error instanceof ApiError && [401, 403, 404].includes(query.error.status),
+  };
 }
 
-function useUpdateOrgSettings() {
+function useUpdateOrgSettings(generation?: string | null) {
   const slug = useRealOrgSlug();
   const qc = useQueryClient();
-  return useMutation({
-    mutationFn: (patch: OrgSettingsPatch) =>
-      settingsApi.putOrgSettings(slug, patch),
+  const mutation = useMutation({
+    mutationFn: (input: { slug: string; patch: OrgSettingsPatch; generation?: string | null; cacheTarget: string | null }) =>
+      settingsApi.putOrgSettings(input.slug, input.patch, input.generation),
     // Bind the cache owner when the write starts: TanStack refreshes callback
     // options on every render, so a response settling after an org switch
     // must still land in the org it was written to, never the current one.
-    onMutate: () => ({ slug }),
-    onSuccess: (data: SettingsSnapshot, _patch: OrgSettingsPatch, context: { slug: string } | undefined) => {
-      qc.setQueryData(['settings', context?.slug ?? slug], data);
+    onSuccess: async (data, input) => {
+      if (input.cacheTarget === null || isStaleTarget(input.cacheTarget)) return;
+      const orgKey = ['settings', input.slug];
+      const scopedKey = [...orgKey, input.cacheTarget];
+      const admittedVisits = qc.getQueryCache().findAll({
+        queryKey: scopedKey,
+        predicate: (query) => query.isActive() && query.state.status === 'success',
+      });
+      await Promise.all([
+        qc.cancelQueries({ queryKey: orgKey, exact: true }),
+        ...admittedVisits.map(({ queryKey }) => qc.cancelQueries({ queryKey, exact: true })),
+      ]);
+      if (isStaleTarget(input.cacheTarget)) return;
+      qc.setQueryData(orgKey, data);
+      for (const visit of admittedVisits) {
+        if (visit.isActive() && visit.state.status === 'success') qc.setQueryData(visit.queryKey, data);
+      }
     },
     // A cleanup-setting write (THR-417) changes every lifecycle entry's
     // automatic_cleanup copy. Refresh the org's per-name and whole-list
     // lifecycle reads after success, and after a failed or unknown outcome
     // too (the write may have applied), so thread chips never keep the
     // opposite mode.
-    onSettled: (_data: SettingsSnapshot | undefined, _error: unknown, patch: OrgSettingsPatch, context: { slug: string } | undefined) => {
-      if (patch.shared_artifacts) void qc.invalidateQueries({ queryKey: sharedArtifactLifecycleRoot(context?.slug ?? slug) });
+    onSettled: (_data, _error, input) => {
+      if (input.patch.shared_artifacts) void qc.invalidateQueries({ queryKey: sharedArtifactLifecycleRoot(input.slug) });
     },
   });
+  return {
+    isPending: mutation.isPending,
+    mutateAsync: (patch: OrgSettingsPatch) => mutation.mutateAsync({ slug, patch, generation, cacheTarget: currentGeneration() }),
+  };
 }
 
 /**
@@ -82,10 +109,11 @@ function useUpdateOrgSettings() {
  * structural sharing returns a reference-identical object for an identical
  * successful refetch.
  */
-function useDaemonCapacity(): CapacityQueryLike<DaemonCapacitySnapshot> {
+function useDaemonCapacity(scope?: SettingsReadScope): CapacityQueryLike<DaemonCapacitySnapshot> {
   const slug = useRealOrgSlug();
   const qc = useQueryClient();
-  const key = capacityQueryKey(slug);
+  const cacheKey = capacityQueryKey(slug);
+  const key = scope ? [...cacheKey, scope.generation, scope.visit] : cacheKey;
   const query = useQuery({
     queryKey: key,
     queryFn: async (): Promise<DaemonCapacitySnapshot> => {
@@ -96,7 +124,7 @@ function useDaemonCapacity(): CapacityQueryLike<DaemonCapacitySnapshot> {
       // exact revert this rule exists to prevent.
       const acceptedNow = () => qc.getQueryData<DaemonCapacitySnapshot>(key);
       try {
-        const data = await settingsApi.getDaemonCapacity(slug);
+        const data = await settingsApi.getDaemonCapacity(slug, scope?.generation ?? undefined);
         const settledSeq = nextCapacitySeq();
         if (isDroppedCapacityRead(slug, issuedSeq)) {
           // S5-R1/R2/R8: never publishes, never moves base, never advances the
@@ -111,7 +139,8 @@ function useDaemonCapacity(): CapacityQueryLike<DaemonCapacitySnapshot> {
       } catch (error) {
         const settledSeq = nextCapacitySeq();
         const accepted = acceptedNow();
-        if (isDroppedCapacityRead(slug, issuedSeq) && accepted !== undefined) {
+        if (!(error instanceof ApiError && [401, 403, 404].includes(error.status))
+          && isDroppedCapacityRead(slug, issuedSeq) && accepted !== undefined) {
           // S5-R3/R8: an obsolete failure grants no ordering privilege and must
           // not downgrade a state a newer usable result already established.
           return accepted;
@@ -120,11 +149,14 @@ function useDaemonCapacity(): CapacityQueryLike<DaemonCapacitySnapshot> {
         throw error;
       }
     },
-    enabled: !!slug,
+    enabled: !!slug && (!scope || (scope.generation !== null && scope.visit !== null)),
+    refetchOnMount: scope ? 'always' : undefined,
+    retry: scope ? false : undefined,
   });
+  const denied = query.error instanceof ApiError && [401, 403, 404].includes(query.error.status);
   return {
-    data: query.data,
-    isLoading: query.isLoading,
+    data: !scope || (query.isFetchedAfterMount && !denied) ? query.data : undefined,
+    isLoading: query.isLoading || (!!scope && !query.isFetchedAfterMount && query.isFetching),
     isError: query.isError,
     error: query.error,
     refetch: () => query.refetch(),
@@ -135,12 +167,13 @@ function useDaemonCapacity(): CapacityQueryLike<DaemonCapacitySnapshot> {
 
 function useUpdateDaemonCapacity(): CapacityMutationLike<DaemonCapacityWrite, DaemonCapacitySnapshot> {
   const slug = useRealOrgSlug();
+  const generation = useTargetGeneration();
   const qc = useQueryClient();
   const key = capacityQueryKey(slug);
   const mutation = useMutation({
     mutationFn: async (body: DaemonCapacityWrite) => {
       await qc.cancelQueries({ queryKey: key });
-      const data = await settingsApi.putDaemonCapacity(slug, body);
+      const data = await settingsApi.putDaemonCapacity(slug, body, generation);
       const settledSeq = nextCapacitySeq();
       // Keyed on the write's SETTLEMENT seq: a read issued during the write
       // carries a higher ISSUE seq and would survive an issue-keyed filter.
@@ -169,7 +202,14 @@ function useUpdateDaemonCapacity(): CapacityMutationLike<DaemonCapacityWrite, Da
     },
     onSuccess: (data) => {
       // Only a usable snapshot may enter the capacity cache (accepted 15.5).
-      if (isUsableCapacitySnapshot(data)) qc.setQueryData(key, data);
+      if (isUsableCapacitySnapshot(data)) {
+        qc.setQueryData(key, data);
+        // Do not seed a new visit or publish into a refused read.
+        qc.setQueriesData<DaemonCapacitySnapshot>({
+          queryKey: [...key, generation],
+          predicate: (query) => query.state.status === 'success' && query.state.data !== undefined,
+        }, data);
+      }
     },
   });
   return {

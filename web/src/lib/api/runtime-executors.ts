@@ -16,6 +16,7 @@
  *   DELETE /api/v1/executors/runtime/profiles/{name} — remove a custom profile
  */
 import { request } from './client';
+import { requireLocalSettingsTarget } from './settings';
 
 /** Request to register a binary path via scoped token.
  *
@@ -94,8 +95,8 @@ export interface RemoveRuntimeProfileResponse {
 
 /** List custom executor profiles from the machine-global runtime store.
  *  Standard session bearer — NOT the scoped-token flow above. */
-export const listRuntimeProfiles = (): Promise<RuntimeProfileList> =>
-  request('/executors/runtime/profiles');
+export const listRuntimeProfiles = (generation?: string, signal?: AbortSignal): Promise<RuntimeProfileList> =>
+  request('/executors/runtime/profiles', { pinnedRead: generation, signal });
 
 /** Remove a custom executor profile (durable store + in-memory registry).
  *  Standard session bearer — NOT the scoped-token flow above.
@@ -104,9 +105,14 @@ export const listRuntimeProfiles = (): Promise<RuntimeProfileList> =>
  *  - 404: no custom profile with that name in the runtime store
  *  - 422: name collides with a built-in executor (never removable)
  */
-export const removeRuntimeProfile = (
+export const removeRuntimeProfile = async (
   name: string,
-): Promise<RemoveRuntimeProfileResponse> =>
-  request(`/executors/runtime/profiles/${encodeURIComponent(name)}`, {
+  generation: string | null,
+): Promise<RemoveRuntimeProfileResponse> => {
+  requireLocalSettingsTarget(generation);
+  return request(`/executors/runtime/profiles/${encodeURIComponent(name)}`, {
     method: 'DELETE',
+    pinnedTarget: generation,
+    replayOnUnauthorized: false,
   });
+};

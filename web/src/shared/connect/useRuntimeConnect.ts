@@ -10,15 +10,17 @@
  * This module is CHROME-FREE: no step eyebrow, no wizard headings, no
  * Continue/Skip navigation. Consumers inject that chrome via ConnectFlow slots.
  */
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   directConnect,
+  NotSentError,
   executorBinaries,
   health as healthApi,
   settings as settingsApi,
 } from '@/lib/api';
 import type { DirectConnectStatus, ForgetWrapperStatus } from '@/lib/api/directConnect';
+import { currentTargetIdentity, verifiedRepin } from '@/lib/native/target';
 import { translate, type Locale, type MessageKey } from '@/lib/i18n';
 
 /** The built-in executor kinds, derived from the api client's canonical list. */
@@ -178,14 +180,28 @@ export function buildConnectPrompt(
  *  gates the match on `p.present`: both built-in and custom profiles derive
  *  `present`/`path` from the machine-local binary registry (executors.json)
  *  keyed by the profile name (THR-107 seq155). */
+export interface ConnectSettingsScope {
+  label: string | null;
+  generation: string | null;
+  visit: number | null;
+  blocked: boolean;
+  canAct: () => boolean;
+  nameDraft: string;
+  setNameDraft: (name: string) => void;
+  changeMode: (mode: ConnectMode, proceed: () => void) => void;
+  run: <T>(action: (generation: string) => Promise<T>) => Promise<T>;
+}
+
 export function useRuntimeConnect({
   requirePresent,
   via,
   onConnected,
+  settingsScope,
 }: {
   requirePresent: boolean;
   via: ConnectMode;
   onConnected: (c: Connected) => void;
+  settingsScope?: ConnectSettingsScope;
 }) {
   const [state, setState] = useState<'form' | 'waiting'>('form');
   const [name, setName] = useState('');
@@ -194,8 +210,10 @@ export function useRuntimeConnect({
   const [expired, setExpired] = useState(false);
 
   const mint = useMutation({
-    mutationFn: (n: string) =>
-      settingsApi.mintRuntimeRegistrationToken({ name: n, purpose: 'binary' }),
+    mutationFn: (n: string) => {
+      const mintToken = (generation?: string) => settingsApi.mintRuntimeRegistrationToken({ name: n, purpose: 'binary' }, generation);
+      return settingsScope ? settingsScope.run(mintToken) : mintToken();
+    },
     onSuccess: (resp, n) => {
       setName(n);
       setToken(resp.token);
@@ -224,28 +242,31 @@ export function useRuntimeConnect({
   // `requirePresent` is false (ProfileStage), name-only appearance permits
   // advancing to the next stage.  The binary registry (executors.json) is the
   // sole availability source (THR-107 seq155).
+  const pollGeneration = settingsScope?.generation;
+  const polling = state === 'waiting' && !expired && (!settingsScope || !!settingsScope.label && !!pollGeneration);
   const poll = useQuery({
-    queryKey: ['health', 'prereqs'],
-    queryFn: healthApi.getPrereqs,
-    enabled: state === 'waiting' && !expired,
-    refetchInterval: state === 'waiting' && !expired ? 2500 : false,
+    queryKey: settingsScope ? ['health', 'prereqs', 'settings-connect', pollGeneration] : ['health', 'prereqs'],
+    queryFn: ({ signal }) => pollGeneration ? healthApi.getPrereqsAtTarget(pollGeneration, signal) : healthApi.getPrereqs(),
+    enabled: polling,
+    refetchInterval: polling ? 2500 : false,
   });
 
   useEffect(() => {
-    if (state !== 'waiting') return;
+    if (state !== 'waiting' || !polling) return;
     const hit = poll.data?.prereqs.find(
       (p) => p.tool === name && (!requirePresent || p.present),
     );
     if (hit) onConnected({ name, path: hit.path, via });
-  }, [poll.data, state, name, requirePresent, via, onConnected]);
+  }, [poll.data, state, name, requirePresent, via, onConnected, polling]);
 
   const start = (n: string): void => {
-    if (n && !mint.isPending) mint.mutate(n);
+    if (n && !mint.isPending && !settingsScope?.blocked) mint.mutate(n);
   };
   const regenerate = (): void => {
-    if (name && !mint.isPending) mint.mutate(name);
+    if (name && !mint.isPending && !settingsScope?.blocked) mint.mutate(name);
   };
   const back = (): void => {
+    if (settingsScope?.blocked) return;
     setState('form');
     setToken('');
     setExpiresAt(0);
@@ -420,8 +441,10 @@ const MINT_ACTIVATION_TRIGGER: WorkspaceAdapterId = 'pi';
  *  terminal committed or failed status and updates the UI. */
 export function useDirectConnect({
   onConnected,
+  settingsScope,
 }: {
   onConnected: (c: Connected) => void;
+  settingsScope?: ConnectSettingsScope;
 }) {
   const [state, setState] = useState<DirectConnectState>({ stage: 'form' });
   const [expiresAt, setExpiresAt] = useState(0);
@@ -432,32 +455,50 @@ export function useDirectConnect({
   const queryClient = useQueryClient();
   const directCommitPending = useRef(false);
 
-  const mint = useMutation({
-    mutationFn: async (name: string) => {
-      const resp = await settingsApi.mintRuntimeRegistrationToken({
-        name,
-        purpose: 'adapter',
-        intended_profile_name: name,
-        workspace_adapter_id: MINT_ACTIVATION_TRIGGER,
-      });
-      const status = await directConnect.getStatus(name);
-      return { ...resp, wrapperDestination: status.wrapper_destination };
-    },
-    onSuccess: (resp, name) => {
-      // A fresh token starts a new lifecycle for this name. Drop any cached
-      // status from an earlier connect/reconnect of the SAME name (#701) so the
-      // observer cannot read that old `connected` state as this one's result.
+  const observerId = useId();
+  const issued = useRef<{ target: string; priorOperation: string | null; revision: number } | null>(null);
+  const revision = useRef(0);
+  const starting = useRef(false);
+
+  const issue = async (name: string, generation?: string) => {
+    const target = generation ? currentTargetIdentity() : null;
+    let preflight: DirectConnectStatus | undefined;
+    if (generation) {
+      if (!target || verifiedRepin(target) !== generation) throw new NotSentError();
+      try {
+        preflight = await directConnect.getStatus(name, generation);
+      } catch {
+        throw new NotSentError();
+      }
+      if (settingsScope?.canAct() === false) throw new NotSentError();
+    }
+    const resp = await settingsApi.mintRuntimeRegistrationToken({
+      name,
+      purpose: 'adapter',
+      intended_profile_name: name,
+      workspace_adapter_id: MINT_ACTIVATION_TRIGGER,
+    }, generation);
+    if (target && preflight && (typeof resp?.token !== 'string' || !resp.token || !Number.isFinite(resp.expires_at))) {
+      throw new Error('Unconfirmed registration prompt issuance');
+    }
+    originalTokenRef.current = resp.token;
+    setExpiresAt(resp.expires_at);
+    if (target && preflight) {
+      // The successful mint response settles issuance. The preflight supplies
+      // only the wrapper path and context for the separate shared observation.
+      issued.current = { target, priorOperation: preflight.operation_id, revision: ++revision.current };
+      setState({ stage: 'waiting', name, token: resp.token, expired: resp.expires_at * 1000 <= Date.now(),
+        wrapperDestination: preflight.wrapper_destination });
+    } else {
       queryClient.removeQueries({ queryKey: ['direct-connect', 'status', name] });
-      originalTokenRef.current = resp.token;
-      setExpiresAt(resp.expires_at);
-      setState({
-        stage: 'waiting',
-        name,
-        token: resp.token,
-        expired: false,
-        wrapperDestination: resp.wrapperDestination,
-      });
-    },
+      const status = await directConnect.getStatus(name);
+      queryClient.removeQueries({ queryKey: ['direct-connect', 'status', name] });
+      setState({ stage: 'waiting', name, token: resp.token, expired: false, wrapperDestination: status.wrapper_destination });
+    }
+  };
+  const mint = useMutation({
+    mutationFn: ({ name, operation }: { name: string; operation?: Promise<void> }) => operation ?? issue(name),
+    onSettled: () => { starting.current = false; },
   });
 
   // Time-based expiry
@@ -481,12 +522,29 @@ export function useDirectConnect({
     state.stage === 'failed_retryable'
       ? state.name
       : '';
-  const { data: statusData } = useQuery({
-    queryKey: ['direct-connect', 'status', pollName],
-    queryFn: () => directConnect.getStatus(pollName),
-    enabled: pollName !== '',
-    refetchInterval: pollName !== '' ? 2500 : false,
+  const original = issued.current;
+  const pollGeneration = settingsScope?.generation ?? undefined;
+  const admittedObservation = !!settingsScope?.label && !!original && !!pollGeneration
+    && verifiedRepin(original.target) === pollGeneration;
+  const observationName = settingsScope && state.stage === 'waiting' ? state.name : pollName;
+  const polling = pollName !== '' && (!settingsScope || admittedObservation);
+  const isTerminal = (data: DirectConnectStatus | undefined) => !!data?.operation_id
+    && data.operation_id !== original?.priorOperation
+    && (data.state === 'connected' || data.state === 'expired' || data.state === 'exhausted'
+      || data.state === 'failed_nonretryable');
+  const status = useQuery({
+    queryKey: settingsScope
+      ? ['direct-connect', 'settings-status', observerId, original?.revision, observationName, pollGeneration, settingsScope.visit]
+      : ['direct-connect', 'status', pollName],
+    queryFn: ({ signal }) => directConnect.getStatus(observationName, pollGeneration, signal),
+    enabled: polling,
+    refetchInterval: (query) => polling &&
+      (!settingsScope || (query.state.status !== 'error' && !isTerminal(query.state.data))) ? 2500 : false,
+    retry: settingsScope ? false : undefined,
+    refetchOnWindowFocus: settingsScope ? false : undefined,
+    refetchOnReconnect: settingsScope ? false : undefined,
   });
+  const sharedStatus = admittedObservation && status.isSuccess && status.isFetchedAfterMount ? status.data : undefined;
 
   const retryMutation = useMutation({
     mutationFn: (operationId: string) => directConnect.retry(operationId),
@@ -498,9 +556,12 @@ export function useDirectConnect({
   // Observe the server-authoritative lifecycle state. The daemon owns
   // projection and retry eligibility; this hook never computes retryability.
   useEffect(() => {
-    if (!statusData?.operation_id) return;
-    if (state.stage === 'form' || state.stage === 'cleared') return;
-    const { name, wrapperDestination } = state;
+    const statusData = status.isSuccess && polling ? status.data : undefined;
+    if (settingsScope || !statusData || state.stage === 'form' || state.stage === 'cleared') return;
+    const { name } = state;
+    const { wrapperDestination } = state;
+
+    if (!statusData.operation_id) return;
 
     const transitionToConnected = (): void => {
       setState({ stage: 'connected', name, wrapperDestination });
@@ -551,21 +612,23 @@ export function useDirectConnect({
       if (state.stage === 'committing') return;
       setState({ stage: 'committing', name, wrapperDestination });
     }
-  }, [onConnected, state, statusData]);
+  }, [onConnected, state, status.isSuccess, status.data, polling, settingsScope]);
 
   const start = (name: string): void => {
-    if (name && !mint.isPending) mint.mutate(name);
+    if (!name || starting.current || mint.isPending || settingsScope?.blocked) return;
+    starting.current = true;
+    // Open the Settings owner before yielding to the mutation observer.
+    const operation = settingsScope?.run(generation => issue(name, generation));
+    mint.mutate({ name, operation });
   };
   const regenerate = (): void => {
-    if (state.stage === 'waiting' && !mint.isPending) {
-      mint.mutate(state.name);
-    }
+    if (state.stage === 'waiting' && state.expired) start(state.name);
   };
   /** The historical immutable-snapshot validation path. Only available from a
    *  terminal nonretryable failed state; textually distinct from the
    *  corrected-artifact retry path. */
   const retryValidation = (): void => {
-    if (state.stage !== 'failed') return;
+    if (state.stage !== 'failed' || settingsScope || directCommitPending.current) return;
     const { name, wrapperDestination, operationId } = state;
     directCommitPending.current = true;
     setState({ stage: 'committing', name, wrapperDestination });
@@ -621,13 +684,16 @@ export function useDirectConnect({
     setState({ stage: 'committing', name, wrapperDestination });
   };
   const clearFailed = (): void => {
-    if ((state.stage !== 'failed' && state.stage !== 'failed_retryable') || forgetMutation.isPending) return;
+    if ((state.stage !== 'failed' && state.stage !== 'failed_retryable') || forgetMutation.isPending || settingsScope) return;
     const { name, operationId } = state;
     forgetMutation.mutate(operationId, {
       onSuccess: (resp) => setState({ stage: 'cleared', name, wrapperStatus: resp.wrapper_status }),
     });
   };
   const back = (): void => {
+    if (settingsScope?.blocked || settingsScope && starting.current) return;
+    issued.current = null;
+    originalTokenRef.current = '';
     setState({ stage: 'form' });
     setExpiresAt(0);
     mint.reset();
@@ -635,6 +701,10 @@ export function useDirectConnect({
 
   return {
     state, mint, start, regenerate, retryValidation, rerunExistingPrompt, back, clearFailed,
+    isNameLocked: () => !!settingsScope && (starting.current || settingsScope.blocked),
+    sharedStatus, sharedTerminal: isTerminal(sharedStatus),
+    statusFailed: admittedObservation && status.isError,
+    checkStatus: () => { if (admittedObservation && settingsScope?.canAct()) void status.refetch(); },
     forgetError: forgetMutation.error, isClearing: forgetMutation.isPending,
   };
 }

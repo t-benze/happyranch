@@ -33,7 +33,6 @@ import { identityInitials, useFounderName, useHasIdentityProvider } from '@/hook
 import { Avatar } from '@/design-system/primitives/Avatar';
 
 import { useOrgsList } from '@/hooks/orgs';
-import { useNativeRecovery } from '@/hooks/nativeRecovery';
 import { useThreadRoutes } from '@/hooks/threads';
 import { useOrgSlugOptional } from '@/lib/orgSlug';
 import { features } from '@/config/features';
@@ -60,7 +59,7 @@ import { features } from '@/config/features';
 
 const ADD_ORG_VALUE = '__add_org__';
 
-export function Sidebar(): JSX.Element {
+export function Sidebar({ orgAdmitted = true }: { orgAdmitted?: boolean }): JSX.Element {
   const { slug: urlSlug } = useParams<{ slug: string }>();
   const contextSlug = useOrgSlugOptional();
   const activeSlug = urlSlug ?? contextSlug ?? null;
@@ -71,18 +70,12 @@ export function Sidebar(): JSX.Element {
   const orgsQuery = useOrgsList();
   const [addOrgOpen, setAddOrgOpen] = useState(false);
   const routes = useThreadRoutes();
-  // THR-387 S1b: a native recovery state met before any org is known (startup
-  // on `/`) would leave Settings disabled. Only then, Settings opens the
-  // org-less recovery Settings so client-only Preferences stays reachable.
-  // Ordinary browser mode never has a recovery state, so it is unchanged.
-  const recovery = useNativeRecovery();
-
   // BUG-08: Day-N comes from the SAME dashboard-summary query DashboardPage
   // consumes — React Query dedupes by key, so this is not a new data path.
   // The hook self-gates on the active org slug, so non-org routes issue no
   // fetch.
-  const summary = useDashboardSummary().data;
-  const orgAgeDays = summary?.org_age_days;
+  const summary = useDashboardSummary(orgAdmitted).data;
+  const orgAgeDays = orgAdmitted ? summary?.org_age_days : undefined;
 
   const switchEnabled = !orgsQuery.isLoading && (orgsQuery.data?.orgs.length ?? 0) > 0;
 
@@ -247,7 +240,7 @@ export function Sidebar(): JSX.Element {
           Pasture `.side-foot`: 10px 12px padding from md up, gap 4px. */}
       <div className="border-border-default mt-auto flex shrink-0 flex-col gap-1 border-t px-0 py-2.5 md:px-3">
         <SidebarNavItem
-          {...(!activeSlug && recovery
+          {...(!activeSlug
             ? { to: '/settings', enabled: !isPrototype }
             : sidebarLink('settings', true))}
           icon={Settings}
@@ -255,7 +248,7 @@ export function Sidebar(): JSX.Element {
           {t('shell.nav.settings')}
         </SidebarNavItem>
         {/* Account row — avatar + the human Founder's current name. */}
-        <AccountRow />
+        {orgAdmitted ? <AccountRow /> : <AccountRowView name="founder" />}
       </div>
 
       {!isPrototype && <AddOrgDialog open={addOrgOpen} onOpenChange={setAddOrgOpen} />}

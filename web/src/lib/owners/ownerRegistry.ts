@@ -66,6 +66,7 @@ export type SaveOutcome = 'saved' | 'failed' | 'unknown';
 /** Stable page ids (copy key suffixes). */
 export type OwnerPage =
   | 'settings.organization'
+  | 'settings.workflowSetup'
   | 'settings.workHours'
   | 'settings.capacity'
   | 'settings.executors'
@@ -199,7 +200,7 @@ export function selectOwnerBlocking(
 /**
  * Whether the shared router blocker must be mounted. React Router consults
  * only the LAST registered blocker, so editors with their own leave guard
- * (`ownNavigationGuard`: Capacity, the team escalation policy page) keep
+ * (`ownNavigationGuard`, as used by the team escalation policy page) keep
  * theirs only while exactly one such editor is mounted, it is the only
  * non-clean owner and its state is dirty/failed. In every other case the
  * shared blocker mounts (re-registered last) and evaluates every owner:

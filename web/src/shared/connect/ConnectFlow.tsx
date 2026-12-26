@@ -15,6 +15,7 @@
  * for the honesty-fence rationale (scoped tokens only, no invented status, the
  * connected card shows only register-real data).
  */
+import type { ConnectSettingsScope } from './useRuntimeConnect';
 import { useState } from 'react';
 import type { ReactNode } from 'react';
 import { AlertTriangle, ArrowLeft, Check, ChevronRight, RefreshCw } from 'lucide-react';
@@ -62,6 +63,7 @@ interface ConnectFlowProps {
    *  profile name fixed. Same mint route and same connect flow as a first
    *  connect; only the name is pre-filled and read-only. */
   reconnectName?: string;
+  settingsScope?: ConnectSettingsScope;
 }
 
 export function ConnectFlow({
@@ -73,12 +75,19 @@ export function ConnectFlow({
   connectedSubtitle,
   connectedPrimaryAction,
   reconnectName,
+  settingsScope,
 }: ConnectFlowProps): JSX.Element {
   const [mode, setMode] = useState<ConnectMode>(reconnectName ? 'custom' : 'builtin');
   const [connected, setConnected] = useState<Connected | null>(null);
 
-  const switchToCustom = (): void => {
-    setMode('custom');
+  const changeMode = (next: ConnectMode): void => {
+    if (settingsScope) settingsScope.changeMode(next, () => setMode(next));
+    else setMode(next);
+  };
+
+  const finishConnect = (value: Connected) => {
+    settingsScope?.setNameDraft('');
+    setConnected(value);
   };
 
   return (
@@ -96,18 +105,20 @@ export function ConnectFlow({
           {formHeading}
           {mode === 'builtin' ? (
             <BuiltinConnect
-              onConnected={setConnected}
-              onUseCustom={switchToCustom}
+              onConnected={finishConnect}
+              onUseCustom={() => changeMode('custom')}
               skipSlot={formSkipSlot}
               waitingSkipSlot={waitingSkipSlot}
+              settingsScope={settingsScope}
             />
           ) : (
             <AdapterConnect
-              onConnected={setConnected}
-              onUseBuiltin={reconnectName ? undefined : () => setMode('builtin')}
+              onConnected={finishConnect}
+              onUseBuiltin={reconnectName ? undefined : () => changeMode('builtin')}
               fixedName={reconnectName}
               skipSlot={formSkipSlot}
               waitingSkipSlot={waitingSkipSlot}
+              settingsScope={settingsScope}
             />
           )}
         </>
@@ -147,11 +158,13 @@ export function BuiltinConnect({
   onUseCustom,
   skipSlot,
   waitingSkipSlot,
+  settingsScope,
 }: {
   onConnected: (c: Connected) => void;
   onUseCustom: () => void;
   skipSlot?: ReactNode;
   waitingSkipSlot?: ReactNode;
+  settingsScope?: ConnectSettingsScope;
 }): JSX.Element {
   const { t, locale } = useTranslation();
   const [kind, setKind] = useState<Kind | ''>('');
@@ -161,6 +174,7 @@ export function BuiltinConnect({
     requirePresent: true,
     via: 'builtin',
     onConnected,
+    settingsScope,
   });
 
   if (apiBase === null) return <PromptUnavailable skipSlot={skipSlot} />;
@@ -190,7 +204,9 @@ export function BuiltinConnect({
         <select
           id="builtin-kind"
           value={kind}
+          disabled={!!settingsScope && (flow.mint.isPending || settingsScope.blocked)}
           onChange={(e) => {
+            if (settingsScope && (flow.mint.isPending || settingsScope.blocked)) return;
             setKind(e.target.value as Kind | '');
             flow.mint.reset();
           }}
@@ -226,6 +242,7 @@ export function BuiltinConnect({
         <Button
           type="button"
           onClick={onUseCustom}
+          disabled={!!settingsScope && (flow.mint.isPending || settingsScope.blocked)}
         >
           {t('onboarding.connect.useCustom')}
         </Button>
@@ -248,19 +265,23 @@ export function AdapterConnect({
   skipSlot,
   waitingSkipSlot,
   fixedName,
+  settingsScope,
 }: {
   onConnected: (c: Connected) => void;
   onUseBuiltin?: () => void;
   skipSlot?: ReactNode;
   waitingSkipSlot?: ReactNode;
+  settingsScope?: ConnectSettingsScope;
   /** Existing profile name for a reconnect; the name field is read-only. */
   fixedName?: string;
 }): JSX.Element {
   const { t, render, locale } = useTranslation();
-  const [nameInput, setNameInput] = useState(fixedName ?? '');
+  const [localName, setLocalName] = useState('');
+  const nameInput = fixedName ?? settingsScope?.nameDraft ?? localName;
+  const setNameInput = settingsScope?.setNameDraft ?? setLocalName;
   const apiBase = usePromptBaseUrl();
 
-  const flow = useDirectConnect({ onConnected });
+  const flow = useDirectConnect({ onConnected, settingsScope });
 
   const nameIsBuiltin = BUILTINS.has(nameInput.trim());
   const nameValid = NAME_RE.test(nameInput.trim()) && !nameIsBuiltin;
@@ -272,19 +293,42 @@ export function AdapterConnect({
 
   if (apiBase === null) return <PromptUnavailable skipSlot={skipSlot} />;
 
+  const statusFailure = flow.statusFailed ? (
+    <div role="status" className="mt-4 space-y-2">
+      <p>{t('settings.executors.connectStatusUnavailable')}</p>
+      <Button type="button" variant="outline" onClick={flow.checkStatus}>
+        {t('settings.executors.checkConnectStatus')}
+      </Button>
+    </div>
+  ) : null;
+
   // Waiting state — the candidate CLI creates the wrapper and POSTs /connect
   if (flow.state.stage === 'waiting') {
     const s = flow.state;
+    const shared = flow.sharedStatus?.state;
     return (
-      <AdapterWaitingBody
-        name={s.name}
-        prompt={buildDirectConnectPrompt(s.name, s.token, apiBase, s.wrapperDestination, locale)}
-        expired={s.expired}
-        regenerating={flow.mint.isPending}
-        onRegenerate={flow.regenerate}
-        onBack={flow.back}
-        skipSlot={waitingSkipSlot}
-      />
+      <>
+        {settingsScope && <div className="mt-4 space-y-2 text-sm" role="status">
+          <p>{t('settings.executors.promptIssued')}</p>
+          {shared && <p>{t('settings.executors.sharedConnectStatus', {
+            name: s.name,
+            status: t(`settings.executors.sharedStatus.${shared}`),
+          })}</p>}
+          {shared === 'failed_retryable' && flow.sharedStatus?.retry_eligible && !s.expired &&
+            <p>{t('settings.executors.correctExistingPrompt')}</p>}
+        </div>}
+        {statusFailure}
+        <AdapterWaitingBody
+          name={s.name}
+          prompt={buildDirectConnectPrompt(s.name, s.token, apiBase, s.wrapperDestination, locale)}
+          expired={s.expired}
+          regenerating={flow.mint.isPending}
+          onRegenerate={flow.regenerate}
+          onBack={flow.back}
+          skipSlot={waitingSkipSlot}
+          showWaiting={!settingsScope || (!flow.sharedTerminal && !statusFailure && !shared)}
+        />
+      </>
     );
   }
 
@@ -292,6 +336,7 @@ export function AdapterConnect({
   if (flow.state.stage === 'committing') {
     return (
       <div className="mt-8 max-w-lg">
+        {statusFailure}
         <div className="border-accent-default/30 bg-accent-default/5 rounded-lg border p-4">
           <div className="flex items-center gap-2">
             <Spinner className="text-accent-default h-4 w-4" />
@@ -340,6 +385,7 @@ export function AdapterConnect({
         onClear={flow.clearFailed}
         isClearing={flow.isClearing}
         clearError={flow.forgetError}
+        settingsScope={settingsScope}
       />
     );
   }
@@ -392,11 +438,12 @@ export function AdapterConnect({
           id="adapter-name"
           value={nameInput}
           onChange={(e) => {
+            if (flow.isNameLocked()) return;
             setNameInput(e.target.value);
             flow.mint.reset();
           }}
           placeholder={t('onboarding.connect.adapter.namePlaceholder')}
-          readOnly={fixedName !== undefined}
+          readOnly={fixedName !== undefined || flow.isNameLocked()}
           autoFocus={fixedName === undefined}
           autoComplete="off"
           spellCheck={false}
@@ -594,6 +641,7 @@ export function AdapterWaitingBody({
   onRegenerate,
   onBack,
   skipSlot,
+  showWaiting = true,
 }: {
   name: string;
   prompt: string;
@@ -602,6 +650,7 @@ export function AdapterWaitingBody({
   onRegenerate: () => void;
   onBack: () => void;
   skipSlot?: ReactNode;
+  showWaiting?: boolean;
 }): JSX.Element {
   const { t } = useTranslation();
   const [copied, setCopied] = useState(false);
@@ -668,7 +717,7 @@ export function AdapterWaitingBody({
             </Button>
           </div>
         </div>
-      ) : (
+      ) : showWaiting ? (
         <div
           aria-label={t('onboarding.connect.adapter.waiting.aria')}
           className="border-border-default bg-surface-raised mt-8 rounded-lg border p-4"
@@ -683,7 +732,7 @@ export function AdapterWaitingBody({
             {t('onboarding.connect.adapter.waiting.body')}
           </p>
         </div>
-      )}
+      ) : null}
 
       <div className="mt-6 flex items-center gap-4">
         <button
@@ -812,6 +861,7 @@ export function AdapterBindFailedBody({
   onClear,
   isClearing,
   clearError,
+  settingsScope,
 }: {
   name: string;
   /** The direct-connect operation id (not an adapter id, despite the prop
@@ -824,6 +874,7 @@ export function AdapterBindFailedBody({
   onClear: () => void;
   isClearing: boolean;
   clearError: unknown;
+  settingsScope?: ConnectSettingsScope;
 }): JSX.Element {
   const { t, render } = useTranslation();
   const [confirmingClear, setConfirmingClear] = useState(false);
@@ -862,18 +913,21 @@ export function AdapterBindFailedBody({
             {t('onboarding.connect.error.label', { detail: error })}
           </p>
         </div>
+        {settingsScope?.label && <p className="text-text-secondary mt-3 text-xs break-words">
+          {t('settings.executors.failedAttemptScope', { scope: settingsScope.label, name })}
+        </p>}
         <div className="mt-4 flex flex-wrap items-center gap-3">
-          <Button onClick={onRetry} disabled={isClearing || remoteHost !== null}>
+          <Button onClick={onRetry} disabled={isClearing || remoteHost !== null || settingsScope?.blocked}>
             <RefreshCw aria-hidden="true" size={15} />
             {t('onboarding.connect.validate')}
           </Button>
-          <Button variant="outline" onClick={onBack}>
+          <Button variant="outline" onClick={onBack} disabled={settingsScope?.blocked}>
             <ArrowLeft aria-hidden="true" size={14} />
             {t('onboarding.connect.backShort')}
           </Button>
           {confirmingClear ? (
             <>
-              <Button variant="destructive" onClick={onClear} disabled={isClearing || remoteHost !== null}>
+              <Button variant="destructive" onClick={onClear} disabled={isClearing || remoteHost !== null || settingsScope?.blocked}>
                 {isClearing
                   ? t('onboarding.connect.clearing')
                   : t('onboarding.connect.clear.confirm')}

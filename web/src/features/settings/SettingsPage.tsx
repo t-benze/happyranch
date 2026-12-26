@@ -1,37 +1,7 @@
-/**
- * SettingsPage — full page (not dialog) with left sub-nav + field panel.
- *
- * Sub-nav: Capacity · Organization · Secrets · Task attributes · Executors ·
- * Preferences. (Org secrets v1 Slice C: Secrets follows Organization as a flat
- * sibling; like Task attributes it has its own metadata query and
- * `NativeRecoveryFence`, not the useSettings gate.)
- * (THR-390 PR6: Task attributes sits between Organization and Executors and
- * is shown only when the build-time flag `task_attributes_ui` is on; it has
- * its own definitions query and `NativeRecoveryFence`, not the useSettings
- * gate. With the flag off its URL falls through to Capacity.)
- * (THR-061 seq79: the Usage sub-tab was removed — token usage now lives on
- * the standalone /usage page.)
- * Each sub-nav item routes to /orgs/:slug/settings/:section.
- * The Organization section has real saves via PUT /settings/org.
- *
- * Interaction acceptance (per PRD §4.11):
- * - iAC1: real bookmarkable route, sub-nav switches panels
- * - iAC2: per-field live-vs-restart badges match daemon behavior
- * - iAC3: agent-name inputs autocomplete from real roster
- * - iAC4: no field implies @mention routing (§A.2)
- *
- * THR-118 W2c: the shell copy is translated, and a client-only Preferences
- * (language) panel is mounted OUTSIDE the settings-API gate so it renders and
- * works while `useSettings` is loading, has failed or has no data. The other
- * panels keep the existing loading/error/data gate unchanged. THR-118 W3b-2
- * enabled Preferences in ordinary production builds; W5 now uses full-mode
- * browser-language fallback when a saved preference is absent or invalid.
- *
- * THR-336: the Coding section was removed. THR-424 v4: workflow Setup (admission and
- * ceilings) lives in the Organization section; `coding` and Workflows → Setup redirect there.
- */
-import { useEffect, useRef, useState } from 'react';
+/** Shared Settings panels, with a full-page shell in browser mode. */
+import { useEffect, useRef } from 'react';
 import {
+  Link,
   Navigate,
   NavLink,
   Route,
@@ -49,10 +19,12 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import type { ReactNode } from 'react';
+import type { SettingsReadScope } from '@/design-system/providers/DataContext';
 import { useSettings } from '@/hooks/settings';
 import { useI18n, useTranslation } from '@/hooks/i18n';
 import type { MessageKey } from '@/lib/i18n';
 import { PageTitle } from '@/design-system/patterns/PageTitle';
+import { Button } from '@/design-system/primitives/Button';
 import { ContentWrap } from '@/design-system/layouts/ContentWrap/ContentWrap';
 import { useNativeRecovery } from '@/hooks/nativeRecovery';
 import { NativeRecoveryFence } from '@/shared/connection/NativeRecoveryPanel';
@@ -61,12 +33,13 @@ import { RemoteUnavailablePage } from '@/shared/remotePolicy/RemoteReadOnlyNote'
 import { features } from '@/config/features';
 import { TaskAttributesSection } from './task-attributes/TaskAttributesSection';
 import { SecretsSection } from './secrets/SecretsSection';
+import { useSettingsScope, type SettingsScope } from './useSettingsScope';
 
 const SECTIONS = [
-  { key: 'daemon-capacity', labelKey: 'settings.nav.daemonCapacity', icon: Gauge },
-  { key: 'organization', labelKey: 'settings.nav.organization', icon: HomeIcon },
+  { key: 'organization', labelKey: 'settings.nav.general', icon: HomeIcon },
   { key: 'secrets', labelKey: 'settings.nav.secrets', icon: KeyRound },
   { key: 'task-attributes', labelKey: 'settings.nav.taskAttributes', icon: Tag },
+  { key: 'daemon-capacity', labelKey: 'settings.nav.daemonCapacity', icon: Gauge },
   { key: 'executors', labelKey: 'settings.nav.executors', icon: Terminal },
 ] as const satisfies ReadonlyArray<{
   key: string;
@@ -77,7 +50,7 @@ const SECTIONS = [
 /** Client-only section; listed last (W3b-2: always mounted). */
 const PREFERENCES_SECTION = {
   key: 'preferences',
-  labelKey: 'settings.nav.preferences',
+  labelKey: 'desktopDialogs.settings.nav.language',
   icon: Languages,
 } as const satisfies { key: string; labelKey: MessageKey; icon: LucideIcon };
 
@@ -99,32 +72,14 @@ const VISIBLE_SECTIONS = SECTIONS.filter((s) => s.key !== 'task-attributes' || f
  * /orgs/:slug/settings/:section.
  */
 export function SettingsPage(): JSX.Element {
-  const { slug } = useParams<{ slug: string }>();
-  const { search } = useLocation();
-  const settingsQuery = useSettings();
+  const { slug, '*': path } = useParams();
+  const { search, hash, key } = useLocation();
   const { t } = useTranslation();
-
-  const recovery = useNativeRecovery();
-
-  // THR-387 S1b: during a native recovery state the target-backed sections
-  // show the recovery panel inside Settings (panels stay mounted but hidden,
-  // so drafts survive), while the sub-nav and the client-only Preferences
-  // section stay usable. Without a recovery state the gate is unchanged.
-  const gated = (panel: ReactNode): JSX.Element => (
-    <>
-      {!recovery && settingsQuery.isLoading && <div className="text-text-secondary flex-1 p-8 text-sm">{t('settings.page.loading')}</div>}
-      {!recovery && settingsQuery.isError && (
-        <div className="text-feedback-danger flex-1 p-8 text-sm">
-          {t('settings.page.loadError')}
-          {settingsQuery.error?.message && <> {settingsQuery.error.message}</>}
-        </div>
-      )}
-      {(settingsQuery.data || recovery) && (
-        <SettingsContent>
-          <NativeRecoveryFence>{settingsQuery.data && panel}</NativeRecoveryFence>
-        </SettingsContent>
-      )}
-    </>
+  const scope = useSettingsScope(slug, key, VISIBLE_SECTIONS.some(({ key }) => path === key || path?.startsWith(`${key}/`)));
+  const panel = (section: SettingsSection): JSX.Element => (
+    <SettingsContent scopeLabel={scope.label}>
+      <SettingsPane key={scope.key} section={section} scope={scope} />
+    </SettingsContent>
   );
 
   return (
@@ -136,85 +91,53 @@ export function SettingsPage(): JSX.Element {
             change after Discard consent never carries a draft into another org. */}
         <Routes>
           {/* Default, legacy and unknown routes resolve before the API gate. */}
-          <Route index element={<Navigate to={`/orgs/${slug}/settings/daemon-capacity`} replace />} />
-          <Route path="assistant" element={<Navigate to={`/orgs/${slug}/settings/daemon-capacity`} replace />} />
-          <Route path="system" element={<Navigate to={`/orgs/${slug}/settings/daemon-capacity`} replace />} />
-          <Route path="agents" element={<Navigate to={`/orgs/${slug}/settings/daemon-capacity`} replace />} />
-          {/* Client-only Preferences: outside the settings-API gate. */}
-          <Route
-            path="preferences"
-            element={
-              <SettingsContent>
-                <PreferencesPanel />
-              </SettingsContent>
-            }
-          />
-          {/* THR-336: the removed Coding tab's old URL goes to Workflows → Setup, keeping its query. */}
+          <Route index element={<Navigate to={`/orgs/${slug}/settings/organization${search}${hash}`} replace />} />
+          <Route path="preferences" element={panel('preferences')} />
           <Route path="coding" element={<Navigate to={`/orgs/${slug}/settings/organization${search}#workflow-setup`} replace />} />
-          <Route path="daemon-capacity" element={gated(<DaemonCapacityPanel key={slug} />)} />
-          <Route path="organization" element={gated(settingsQuery.data && <OrganizationPanel key={slug} org={settingsQuery.data.org} />)} />
-          <Route path="executors" element={gated(<ExecutorsPanel key={slug} />)} />
-          {/* Org secrets v1: own metadata query + recovery fence (no useSettings gate). */}
-          <Route
-            path="secrets"
-            element={
-              <SettingsContent>
-                <NativeRecoveryFence>
-                  <SecretsSection key={slug} />
-                </NativeRecoveryFence>
-              </SettingsContent>
-            }
-          />
-          {/* Own definitions query + recovery fence; absent (→ Capacity) with the flag off. */}
-          {features.task_attributes_ui && (
-            <Route
-              path="task-attributes"
-              element={
-                <SettingsContent>
-                  <NativeRecoveryFence>
-                    <TaskAttributesSection key={slug} />
-                  </NativeRecoveryFence>
-                </SettingsContent>
-              }
-            />
-          )}
-          <Route path="*" element={<Navigate to={`/orgs/${slug}/settings/daemon-capacity`} replace />} />
+          <Route path="daemon-capacity" element={panel('daemon-capacity')} />
+          <Route path="organization" element={panel('organization')} />
+          <Route path="executors" element={panel('executors')} />
+          <Route path="secrets" element={panel('secrets')} />
+          {features.task_attributes_ui && <Route path="task-attributes" element={panel('task-attributes')} />}
+          <Route path="*" element={<UnavailableSettingsRoute />} />
         </Routes>
       </ContentWrap>
     </div>
   );
 }
 
-/**
- * THR-387 S1b: org-less Settings at /settings/* for a native recovery state
- * met before any org is known (startup on `/`). It exists only during
- * recovery: Preferences is client-only (no API request), and the
- * target-backed sections show the recovery panel and mount nothing. Reached
- * without a recovery state (ordinary browser mode, direct URL) it renders the
- * caller's not-found page, exactly as the unmatched URL did before. When an
- * explicit Retry/Recheck clears the state it returns to `/`, which routes to
- * the first org or shows the recovery panel again.
- */
-export function RecoverySettingsPage({ notFound }: { notFound: ReactNode }): JSX.Element {
+function UnavailableSettingsRoute(): JSX.Element {
+  const params = useParams();
+  return <SettingsContent><UnavailableSettings page={params['*'] ?? ''} slug={params.slug} /></SettingsContent>;
+}
+
+export function UnavailableSettings({ page, slug }: { page: string; slug?: string }): JSX.Element {
+  const { t } = useTranslation();
+  const heading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => { heading.current?.focus(); }, [page]);
+  return (
+    <section className="max-w-2xl p-4 break-words sm:p-8">
+      <h2 ref={heading} tabIndex={-1} className="font-display mb-2 text-lg font-semibold">{t('settings.page.unavailable', { page })}</h2>
+      {slug && <Link className="text-accent-text underline" to={`/orgs/${slug}/${page === 'agents' ? 'agents' : 'settings/organization'}`}>
+        {t(page === 'agents' ? 'shell.nav.agents' : 'settings.page.openGeneral')}
+      </Link>}
+    </section>
+  );
+}
+
+/** Personal Settings remain available while no organization is selected. */
+export function RecoverySettingsPage(): JSX.Element {
   const recovery = useNativeRecovery();
   const { t } = useTranslation();
-  // Latched once a recovery state is observed while mounted, at mount or
-  // later. On a cold start, reload or direct URL the startup bootstrap meets
-  // the native answer only after the first render, so a mount-time latch
-  // would stay not-found for good. Updating state during render (not in an
-  // effect) switches in the same commit. Observing nothing here (no query
-  // observer) keeps Preferences entry free of requests.
-  const [seenRecovery, setSeenRecovery] = useState(() => recovery !== null);
-  if (recovery && !seenRecovery) setSeenRecovery(true);
-  // Without a state it renders exactly as before: not found, fenced like any
-  // other routed page (the AppShell fence is bypassed here).
-  if (!seenRecovery) return <NativeRecoveryFence>{notFound}</NativeRecoveryFence>;
-  if (!recovery) return <Navigate to="/" replace />;
-
   const base = '/settings';
   const fenced = (
     <SettingsContent base={base}>
-      <NativeRecoveryFence>{null}</NativeRecoveryFence>
+      {recovery ? <NativeRecoveryFence>{null}</NativeRecoveryFence> : (
+        <div className="space-y-2 p-4 sm:p-8" role="status">
+          <p>{t('desktopDialogs.settings.noOrg')}</p>
+          <Link className="text-accent-text underline" to="/">{t('settings.page.chooseOrg')}</Link>
+        </div>
+      )}
     </SettingsContent>
   );
   return (
@@ -244,14 +167,14 @@ export function RecoverySettingsPage({ notFound }: { notFound: ReactNode }): JSX
 }
 
 /** a-settings set-wrap: nav + content column capped at 1000, centered. */
-function SettingsContent({ children, base }: { children: ReactNode; base?: string }): JSX.Element {
+function SettingsContent({ children, base, scopeLabel }: { children: ReactNode; base?: string; scopeLabel?: string | null }): JSX.Element {
   const { slug } = useParams<{ slug: string }>();
   return (
     <div
       className="mx-auto flex min-w-0 w-full flex-col sm:flex-row"
       data-testid="settings-content"
     >
-      <SettingsSubNav base={base ?? `/orgs/${slug}/settings`} />
+      <SettingsSubNav base={base ?? `/orgs/${slug}/settings`} scopeLabel={scopeLabel} />
       <main className="min-w-0 flex-1">{children}</main>
     </div>
   );
@@ -264,16 +187,22 @@ function SettingsContent({ children, base }: { children: ReactNode; base?: strin
  * Each link carries a leading icon (per design ref `a-settings`).
  * Active link uses Pasture rounded-full pill style.
  */
-function SettingsSubNav({ base }: { base: string }): JSX.Element {
+function SettingsSubNav({ base, scopeLabel }: { base: string; scopeLabel?: string | null }): JSX.Element {
   const { t } = useTranslation();
-  const sections = [...VISIBLE_SECTIONS, PREFERENCES_SECTION];
+  const groups = [
+    { label: 'settings.nav.organization', sections: VISIBLE_SECTIONS.filter(({ key }) => key !== 'daemon-capacity' && key !== 'executors') },
+    { label: 'desktopDialogs.settings.nav.runtime', sections: VISIBLE_SECTIONS.filter(({ key }) => key === 'daemon-capacity' || key === 'executors') },
+    { label: 'settings.nav.thisBrowser', sections: [PREFERENCES_SECTION] },
+  ] as const;
 
   return (
     <aside className="border-border-default bg-surface-sunken w-full min-w-0 shrink-0 border-b p-3 sm:w-50 sm:border-r sm:border-b-0">
-      <h3 className="text-overline text-text-secondary mb-2 tracking-wider uppercase">
-        {t('settings.nav.heading')}
-      </h3>
-      <ul className="flex flex-wrap gap-0.5 sm:block sm:space-y-0.5">
+      {groups.map(({ label, sections }) => <section key={label} className="mb-3 last:mb-0">
+        <h3 className="text-overline text-text-secondary mb-2 tracking-wider uppercase">{t(label)}</h3>
+        {label !== 'settings.nav.thisBrowser' && scopeLabel && (
+          <p className="text-text-muted mb-2 break-words text-xs">{scopeLabel}</p>
+        )}
+        <ul className="flex flex-wrap gap-0.5 sm:block sm:space-y-0.5">
         {sections.map((s) => (
           <li key={s.key} className="min-w-0">
             <NavLink
@@ -291,7 +220,8 @@ function SettingsSubNav({ base }: { base: string }): JSX.Element {
             </NavLink>
           </li>
         ))}
-      </ul>
+        </ul>
+      </section>)}
     </aside>
   );
 }
@@ -304,34 +234,74 @@ function SettingsSubNav({ base }: { base: string }): JSX.Element {
  * route with an `OrgProvider` (the sections read the org from the route);
  * Language (`preferences`) needs no org.
  */
-export function SettingsPane({ section }: { section: SettingsSection }): JSX.Element {
-  const settingsQuery = useSettings();
+export function SettingsPane({ section, scope }: { section: SettingsSection; scope: SettingsScope }): JSX.Element {
+  const { t } = useTranslation();
   const recovery = useNativeRecovery();
+  const admitted = useRef<string | null>(null);
+  if (scope.label) admitted.current = scope.key;
+  if (section === 'preferences') return <PreferencesPanel />;
+  const retained = admitted.current === scope.key;
+  return (
+    <>
+      {!scope.label && (recovery ? <NativeRecoveryFence>{null}</NativeRecoveryFence> : (
+        <div className="space-y-2 p-4 sm:p-8" role="status">
+          <p>{t(scope.error ?? 'settings.page.loading')}</p>
+          {(scope.error === 'settings.page.orgLookupError' || scope.error === 'settings.page.orgUnavailable') && (
+            <Button variant="secondary" onClick={() => void scope.retry()}>{t('recovery.recheck')}</Button>
+          )}
+        </div>
+      ))}
+      {retained && (
+        <div hidden={!scope.label}>
+          <p className="text-text-secondary px-4 pt-4 text-sm break-words sm:px-8">{scope.label}</p>
+          <TargetSettingsPane section={section} scope={scope} />
+        </div>
+      )}
+    </>
+  );
+}
+
+function TargetSettingsPane({ section, scope }: { section: Exclude<SettingsSection, 'preferences'>; scope: SettingsScope }): JSX.Element {
   const { t } = useTranslation();
   const remoteHost = useRemoteHost();
 
-  if (section === 'preferences') return <PreferencesPanel />;
-  // THR-390 PR6: its own definitions query and recovery fence (no useSettings gate).
-  if (section === 'task-attributes') {
-    return features.task_attributes_ui ? <NativeRecoveryFence><TaskAttributesSection /></NativeRecoveryFence> : <PreferencesPanel />;
-  }
-  // Org secrets v1: own metadata query and recovery fence; the section
-  // itself names remote unavailability (no Secrets request on a remote Host).
-  if (section === 'secrets') return <NativeRecoveryFence><SecretsSection /></NativeRecoveryFence>;
-  // S8-2b (v2.4 §4): the remote Host shares no Capacity reads with a
-  // connected app, so that page is named unavailable, never fake values.
-  if (remoteHost && section === 'daemon-capacity') {
+  const unavailableLabel = section === 'daemon-capacity' ? 'settings.nav.daemonCapacity'
+    : section === 'task-attributes' ? 'settings.nav.taskAttributes' : null;
+  if (remoteHost && unavailableLabel) {
     return (
       <RemoteUnavailablePage
         host={remoteHost}
-        page={t('settings.nav.daemonCapacity')}
-        scope={t('remotePolicy.capacityScope', { host: remoteHost })}
+        page={t(unavailableLabel)}
+        scope={section === 'daemon-capacity' ? t('remotePolicy.capacityScope', { host: remoteHost }) : undefined}
       />
     );
   }
-  if (!recovery && settingsQuery.isLoading) {
-    return <div className="text-text-secondary p-8 text-sm">{t('settings.page.loading')}</div>;
+  if (section === 'task-attributes') {
+    return features.task_attributes_ui ? <NativeRecoveryFence><TaskAttributesSection scope={scope} /></NativeRecoveryFence> : <PreferencesPanel />;
   }
+  if (section === 'secrets') return <NativeRecoveryFence><SecretsSection scope={scope} /></NativeRecoveryFence>;
+  if (section === 'daemon-capacity') return <NativeRecoveryFence><DaemonCapacityPanel scope={scope} /></NativeRecoveryFence>;
+  if (section === 'executors') return <NativeRecoveryFence><ExecutorsPanel scope={scope} /></NativeRecoveryFence>;
+  return <OrgSettingsProjection scope={scope} />;
+}
+
+function OrgSettingsProjection({ scope }: { scope: SettingsScope }): JSX.Element {
+  const settingsQuery = useSettings({ generation: scope.generation, visit: scope.readVisit });
+  const retained = useRef(settingsQuery.data);
+  const canActRef = useRef(false);
+  const admitted = settingsQuery.data !== undefined && !settingsQuery.isError && !!scope.label;
+  if (admitted) retained.current = settingsQuery.data;
+  canActRef.current = admitted;
+  const sectionScope = {
+    ...scope,
+    label: admitted ? scope.label : null,
+    canAct: () => canActRef.current && scope.canAct(),
+  };
+  const recovery = useNativeRecovery();
+  const { t } = useTranslation();
+  const loading = !recovery && settingsQuery.isLoading && (
+    <div className="text-text-secondary p-8 text-sm" role="status">{t('settings.page.loading')}</div>
+  );
   // A failed REREAD (e.g. a Check result read) keeps the previously read
   // data, so the editors stay mounted with the error shown above them, as on
   // the full page (S6-W2a: an editor's draft and unresolved save result must
@@ -342,14 +312,12 @@ export function SettingsPane({ section }: { section: SettingsSection }): JSX.Ele
       {settingsQuery.error?.message && <> {settingsQuery.error.message}</>}
     </div>
   );
-  if (loadError && !settingsQuery.data) return loadError;
-  const data = settingsQuery.data;
+  const data = retained.current;
   return (
     <NativeRecoveryFence>
+      {loading}
       {loadError}
-      {section === 'daemon-capacity' && data && <DaemonCapacityPanel />}
-      {section === 'organization' && data && <OrganizationPanel org={data.org} />}
-      {section === 'executors' && data && <ExecutorsPanel />}
+      {data && <div hidden={!admitted}><OrganizationPanel org={data.org} globalTimeout={data.system?.session_timeout_seconds?.value} scope={sectionScope} /></div>}
     </NativeRecoveryFence>
   );
 }
@@ -369,57 +337,87 @@ import { DaemonCapacitySection } from './sections/DaemonCapacitySection';
 import { PreferencesSection } from './sections/PreferencesSection';
 import type { OrgSettings } from '@/lib/api/types';
 
-function DaemonCapacityPanel(): JSX.Element {
+function DaemonCapacityPanel({ scope }: { scope: SettingsScope }): JSX.Element {
   // The capacity section owns its own heading and description, matching the
   // approved desktop target. Repeating them here produced two stacked headers.
-  return <div className="max-w-3xl p-4 sm:p-8"><DaemonCapacitySection /></div>;
+  return <div className="max-w-3xl p-4 sm:p-8"><DaemonCapacitySection scope={scope} /></div>;
 }
 
-function OrganizationPanel({ org }: { org: OrgSettings }): JSX.Element {
+function OrganizationPanel({ org, globalTimeout, scope }: { org: OrgSettings; globalTimeout?: number | string; scope: SettingsScope }): JSX.Element {
   const { t } = useTranslation();
+  const scopeLabel = scope.label;
   const scopedSlug = useOrgSlugOptional();
   const { slug: routeSlug } = useParams<{ slug: string }>();
   const slug = scopedSlug ?? routeSlug ?? null;
+  const remoteHost = useRemoteHost();
+  const pane = useRef<HTMLDivElement>(null);
+  const { hash, search } = useLocation();
+  const active = scopeLabel !== null;
+  const lastScopeLabel = useRef(scopeLabel);
+  if (scopeLabel) lastScopeLabel.current = scopeLabel;
+  const retainedLabel = lastScopeLabel.current;
+  useEffect(() => {
+    if (!active || !['#workflow-setup', '#settings-guest-apps', '#settings-work-hours', '#settings-storage', '#settings-dreaming'].includes(hash)) return;
+    const target = pane.current?.querySelector<HTMLElement>(hash);
+    if (!target) return;
+    target.tabIndex = -1;
+    target.focus({ preventScroll: true });
+    target.scrollIntoView({ block: 'start' });
+  }, [active, hash, search]);
   return (
-    <div className="max-w-2xl p-4 sm:p-8">
-      <h2 className="font-display mb-4 text-lg font-semibold">{t('settings.panel.organization.title')}</h2>
+    <div ref={pane} className="max-w-2xl p-4 sm:p-8">
+      <h2 className="font-display mb-4 text-lg font-semibold">{t('settings.nav.general')}</h2>
       <p className="text-text-secondary mb-4 text-sm">
         {t('settings.panel.organization.description')}
       </p>
-      <OrganizationSection org={org} />
+      {hash === '#settings-work-hours' && !features.work_hours_ui && (
+        <section id="settings-work-hours">
+          <UnavailableSettings page={t('settings.organization.operating.workHours')} slug={slug ?? undefined} />
+        </section>
+      )}
+      <OrganizationSection org={org} globalTimeout={globalTimeout} scopeLabel={scopeLabel} canAct={scope.canAct}
+        readScope={{ generation: scope.generation, visit: active ? scope.readVisit : null }} />
       {/* THR-362: read-only desktop-app guest setup text; calls no route. */}
-      {slug && <GuestAppsSection slug={slug} />}
+      {slug && !remoteHost && <GuestAppsSection slug={slug} />}
+      {hash === '#settings-guest-apps' && remoteHost && (
+        <section id="settings-guest-apps">
+          <RemoteUnavailablePage host={remoteHost} page={t('settings.guests.title')} />
+          {slug && <Link className="text-accent-text underline" to={`/orgs/${slug}/settings/organization`}>{t('settings.page.openGeneral')}</Link>}
+        </section>
+      )}
       {/* THR-424 v4: workflow admission (Allow/Disable) and ceilings moved here from Workflows.
           Its reads and fences take the slug from the route. The desktop Settings dialog renders
           outside Main's routes, so there it mounts under a matching /orgs/:slug route. */}
-      {routeSlug ? <WorkflowSetupSection slug={routeSlug} />
-        : <Routes><Route path="/orgs/:slug/*" element={<RoutedWorkflowSetupSection />} /></Routes>}
+      {remoteHost ? (
+        <section id="workflow-setup"><RemoteUnavailablePage host={remoteHost} page={t('settings.workflowSetup.title')} /></section>
+      ) : retainedLabel && routeSlug ? (
+        <WorkflowSetupSection slug={routeSlug} scopeLabel={retainedLabel} runtime={scope.runtime ?? null} active={active} readScope={{ generation: scope.generation, visit: active ? scope.readVisit : null }} canAct={scope.canAct} />
+      ) : retainedLabel && (
+        <Routes><Route path="/orgs/:slug/*" element={<RoutedWorkflowSetupSection scopeLabel={retainedLabel} runtime={scope.runtime ?? null} active={active} readScope={{ generation: scope.generation, visit: active ? scope.readVisit : null }} canAct={scope.canAct} />} /></Routes>
+      )}
     </div>
   );
 }
 
-function RoutedWorkflowSetupSection(): JSX.Element {
+function RoutedWorkflowSetupSection({ scopeLabel, runtime, active, readScope, canAct }: { scopeLabel: string; runtime: string | null; active: boolean; readScope: SettingsReadScope; canAct: SettingsScope['canAct'] }): JSX.Element {
   const { slug = '' } = useParams<{ slug: string }>();
-  return <WorkflowSetupSection key={slug} slug={slug} />;
+  return <WorkflowSetupSection key={slug} slug={slug} scopeLabel={scopeLabel} runtime={runtime} active={active} readScope={readScope} canAct={canAct} />;
 }
 
-function WorkflowSetupSection({ slug }: { slug: string }): JSX.Element {
+function WorkflowSetupSection({ slug, scopeLabel, runtime, active, readScope, canAct }: { slug: string; scopeLabel: string; runtime: string | null; active: boolean; readScope: SettingsReadScope; canAct: SettingsScope['canAct'] }): JSX.Element {
   const { t } = useTranslation();
-  const ref = useRef<HTMLElement>(null);
-  const { hash } = useLocation();
-  useEffect(() => { if (hash === '#workflow-setup') ref.current?.scrollIntoView({ block: 'start' }); }, [hash]);
   return (
-    <section ref={ref} id="workflow-setup" aria-labelledby="workflow-setup-title" className="border-border-default mt-8 scroll-mt-4 border-t pt-6">
+    <section id="workflow-setup" aria-labelledby="workflow-setup-title" className="border-border-default mt-8 scroll-mt-4 border-t pt-6">
       <h3 id="workflow-setup-title" className="font-display mb-1 text-base font-semibold">{t('settings.workflowSetup.title')}</h3>
       <p className="text-text-secondary mb-3 text-sm">{t('settings.workflowSetup.description')}</p>
-      <WorkflowSetupStatusCard key={slug} />
+      {active && <WorkflowSetupStatusCard scope={readScope} />}
       <p className="bg-info-soft text-text-primary my-3 rounded-md px-3 py-2 text-sm">{t('seqwf.setup.note')}</p>
-      <SequentialSetup key={slug} slug={slug} />
+      <SequentialSetup key={slug} slug={slug} scopeLabel={scopeLabel} runtime={runtime} active={active} readScope={readScope} canAct={canAct} />
     </section>
   );
 }
 
-function ExecutorsPanel(): JSX.Element {
+function ExecutorsPanel({ scope }: { scope: SettingsScope }): JSX.Element {
   const { t } = useTranslation();
   return (
     <div className="max-w-2xl p-4 sm:p-8">
@@ -427,7 +425,7 @@ function ExecutorsPanel(): JSX.Element {
       <p className="text-text-secondary mb-8 text-sm">
         {t('settings.panel.executors.description')}
       </p>
-      <ExecutorsSection />
+      <ExecutorsSection scope={scope} />
     </div>
   );
 }

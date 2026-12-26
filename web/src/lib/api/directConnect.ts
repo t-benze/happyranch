@@ -11,6 +11,7 @@ curl script), authenticated with the scoped registration token, never by
 the browser. See tests/contract/route-classification.json.
  */
 import { request } from './client';
+import { requireLocalSettingsTarget } from './settings';
 
 export type ProfileState = 'planned' | 'committed' | 'failed' | null;
 
@@ -41,9 +42,9 @@ export interface DirectConnectStatus {
   retry_state?: 'succeeded' | null;
 }
 
-export function getStatus(intendedProfileName: string): Promise<DirectConnectStatus> {
+export function getStatus(intendedProfileName: string, generation?: string, signal?: AbortSignal): Promise<DirectConnectStatus> {
   return request<DirectConnectStatus>('/runtime/custom-cli/status', {
-    params: { intended_profile_name: intendedProfileName },
+    params: { intended_profile_name: intendedProfileName }, pinnedRead: generation, signal,
   });
 }
 
@@ -60,9 +61,10 @@ export function commit(operationId: string): Promise<CommitResponse> {
   });
 }
 
-export function retry(operationId: string): Promise<CommitResponse> {
+export function retry(operationId: string, generation?: string): Promise<CommitResponse> {
+  if (generation !== undefined) requireLocalSettingsTarget(generation);
   return request<CommitResponse>(`/runtime/custom-cli/${operationId}/retry`, {
-    method: 'POST',
+    method: 'POST', pinnedTarget: generation, replayOnUnauthorized: generation === undefined ? undefined : false,
   });
 }
 
@@ -75,8 +77,9 @@ export interface ForgetResponse {
 }
 
 /** Clear only a server-authorized terminal failed direct-connect operation. */
-export function forget(operationId: string): Promise<ForgetResponse> {
+export function forget(operationId: string, generation?: string): Promise<ForgetResponse> {
+  if (generation !== undefined) requireLocalSettingsTarget(generation);
   return request<ForgetResponse>(`/runtime/custom-cli/${operationId}/forget`, {
-    method: 'POST',
+    method: 'POST', pinnedTarget: generation, replayOnUnauthorized: generation === undefined ? undefined : false,
   });
 }

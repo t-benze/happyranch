@@ -160,8 +160,8 @@ export interface RejectAdapterResponse {
 }
 
 /** List all registered custom adapters (bearer-authenticated management endpoint). */
-export const listAdapters = (): Promise<AdapterEntry[]> =>
-  request('/runtime/adapters');
+export const listAdapters = (generation?: string, signal?: AbortSignal): Promise<AdapterEntry[]> =>
+  request('/runtime/adapters', { pinnedRead: generation, signal });
 
 export const getAdapter = (adapterId: string): Promise<AdapterEntry> =>
   request(`/runtime/adapters/${adapterId}`);

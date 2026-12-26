@@ -3017,6 +3017,12 @@ Built-in tokens follow the shared grammar above; approved custom input-v2 declar
 2. **Org override**: `org_settings` DB table, section `session_timeout_seconds` (THR-095 single-store).
 3. Code default: `Settings.session_timeout_seconds`.
 
+Settings → General shows the saved organization override, the readable global
+default and the effective default for the next session. Thread invocations
+use their own organization override or the global default. Dreaming schedule
+changes are evaluated by the scheduler, and startup catch-up applies on service
+startup.
+
 Positive integers only. `<= 0` or non-int raises at parse time. The `agent_name` argument is unused but kept for call-site symmetry. Legacy `session_timeout_seconds` in agent frontmatter is silently ignored.
 
 ## Thread upload file settings (P4 B1, P10)
@@ -3104,6 +3110,8 @@ later parsing for validation and org timezone inheritance cannot override
 the effective dreaming settings.  The seed also
 **strips the 5 writable keys from config.yaml** (one-time mutation, atomic
 write) so the file remains clean thereafter.  Subsequent settings writes target only the DB (#408).
+Turning Work Hours off stops subsequent Work Hours wake scheduling. Its
+eligibility and tier configuration are retained, and work already running continues.
 
 ### Schema
 

@@ -11,6 +11,7 @@
  * The list has its own definitions query (not the `useSettings` gate); the
  * route wraps it in `NativeRecoveryFence`.
  */
+import type { SettingsScope } from '../useSettingsScope';
 import { Plus, Search, Tag } from 'lucide-react';
 import { useMemo, useRef, useState } from 'react';
 import { useParams } from 'react-router-dom';
@@ -52,10 +53,11 @@ export interface ListNotice {
   name?: string;
 }
 
-export function TaskAttributesSection(): JSX.Element {
+export function TaskAttributesSection({ scope }: { scope?: SettingsScope } = {}): JSX.Element {
   const { slug = '' } = useParams<{ slug: string }>();
   const { t, locale } = useTranslation();
-  const list = useDefinitionList();
+  const active = !scope || !!scope.label;
+  const list = useDefinitionList(active, scope?.readVisit);
   const [tab, setTab] = useState<TabKey>('active');
   const [q, setQ] = useState('');
   const [dialog, setDialog] = useState<DialogState>(null);
@@ -63,9 +65,19 @@ export function TaskAttributesSection(): JSX.Element {
   const opener = useRef<HTMLElement | null>(null);
   const createRef = useRef<HTMLButtonElement>(null);
 
-  const data = list.data;
-  const top = data?.editability;
-  const stale = !!data && list.isError;
+  const admitted = active && !!list.data && list.isSuccess;
+  const latest = useRef(list.data);
+  if (admitted) latest.current = list.data;
+  const data = admitted ? list.data : latest.current;
+  const top = admitted ? data?.editability : undefined;
+  const stale = !admitted && !!data;
+  const admittedRef = useRef(admitted);
+  admittedRef.current = admitted;
+  const dialogScope = scope && {
+    ...scope,
+    label: admitted ? scope.label : null,
+    canAct: () => admittedRef.current && scope.canAct(),
+  };
   const offerEdit = !!top && anyEditAllowed(top);
   const offerArchive = !!top && top.can_archive;
   const offerRowActions = offerEdit || offerArchive;
@@ -81,10 +93,11 @@ export function TaskAttributesSection(): JSX.Element {
   const shown = needle
     ? tabRows.filter((d) => d.name.toLowerCase().includes(needle) || d.key.toLowerCase().includes(needle))
     : tabRows;
-  const rowReads = useDefinitionReads(tabIds, offerRowActions && list.isSuccess);
+  const rowReads = useDefinitionReads(tabIds, active && offerRowActions && list.isSuccess, scope?.readVisit);
   const duplicates = useMemo(() => duplicateNames(definitions), [definitions]);
 
   const open = (next: DialogState, from: HTMLElement | null): void => {
+    if (!admittedRef.current) return;
     opener.current = from;
     setNotice(null);
     setDialog(next);
@@ -118,7 +131,7 @@ export function TaskAttributesSection(): JSX.Element {
     </div>
   );
 
-  if (list.isLoading || (!data && !list.isError)) {
+  if (!data && !list.isError) {
     return (
       <div className="max-w-3xl min-w-0 p-4 sm:p-8">
         {header}
@@ -173,6 +186,7 @@ export function TaskAttributesSection(): JSX.Element {
           </Callout>
         </div>
       )}
+      <div hidden={!admitted}>
       {refusalNote && (
         <div className="mb-3">
           {refusalNote === 'human_only' ? (
@@ -241,7 +255,9 @@ export function TaskAttributesSection(): JSX.Element {
           )}
         </>
       )}
+      </div>
       <Dialogs
+        scope={dialogScope}
         dialog={dialog}
         setDialog={setDialog}
         onClose={closeDialog}
@@ -253,12 +269,14 @@ export function TaskAttributesSection(): JSX.Element {
 }
 
 function Dialogs({
+  scope,
   dialog,
   setDialog,
   onClose,
   onNotice,
   listEditability,
 }: {
+  scope?: SettingsScope;
   dialog: DialogState;
   setDialog: (next: DialogState) => void;
   onClose: () => void;
@@ -267,16 +285,17 @@ function Dialogs({
 }): JSX.Element | null {
   if (!dialog) return null;
   if (dialog.kind === 'create') {
-    return <DefinitionEditorDialog mode="create" onClose={onClose} onSaved={(n) => { onNotice(n); onClose(); }} />;
+    return <DefinitionEditorDialog scope={scope} mode="create" onClose={onClose} onSaved={(n) => { onNotice(n); onClose(); }} />;
   }
   if (dialog.kind === 'edit') {
-    return <DefinitionEditorDialog key={dialog.id} mode="edit" definitionId={dialog.id} onClose={onClose} onSaved={(n) => { onNotice(n); onClose(); }} />;
+    return <DefinitionEditorDialog scope={scope} key={dialog.id} mode="edit" definitionId={dialog.id} onClose={onClose} onSaved={(n) => { onNotice(n); onClose(); }} />;
   }
   if (dialog.kind === 'archive') {
-    return <ArchiveDefinitionDialog key={dialog.id} definitionId={dialog.id} onClose={onClose} onArchived={(n) => { onNotice(n); onClose(); }} />;
+    return <ArchiveDefinitionDialog scope={scope} key={dialog.id} definitionId={dialog.id} onClose={onClose} onArchived={(n) => { onNotice(n); onClose(); }} />;
   }
   return (
     <DefinitionDetailDialog
+      scope={scope}
       key={dialog.id}
       definitionId={dialog.id}
       offerEdit={!!listEditability && anyEditAllowed(listEditability)}

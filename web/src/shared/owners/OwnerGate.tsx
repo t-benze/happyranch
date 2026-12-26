@@ -67,6 +67,9 @@ export { navigationTransition, orgOfPath, type OwnerGateEffect } from '@/lib/own
 
 export interface OwnerTransition {
   effect: OwnerGateEffect;
+  destination?: string;
+  destinationKey?: string;
+  isCurrent?: () => boolean;
   /** Owners this transition would hide or retire. */
   affects: (owner: OwnerRecord) => boolean;
   /** Run the transition (after consent, or at once when nothing blocks). */
@@ -92,7 +95,7 @@ interface OwnerGateContextValue {
   registry: OwnerRegistry;
   handlers: Map<string, OwnerHandlers>;
   /** Ask the gate; returns true when the transition ran immediately. */
-  requestOwnerTransition: (transition: OwnerTransition) => boolean;
+  requestOwnerTransition: (transition: OwnerTransition, replacing?: OwnerTransition) => boolean;
   setNavigationInterceptor: (interceptor: NavigationInterceptor | null) => void;
 }
 
@@ -126,7 +129,7 @@ export function useOwnerGate(): Pick<OwnerGateContextValue, 'requestOwnerTransit
 }
 
 /** Long actions wrap at compact sizes / 200% text instead of overflowing. */
-const WRAP = 'h-auto max-w-full whitespace-normal text-left break-words';
+const WRAP = 'h-auto max-w-full whitespace-normal text-left wrap-anywhere focus-visible:ring-accent-default';
 
 export function OwnerGateProvider({ children }: { children: ReactNode }): JSX.Element {
   const [registry] = useState(createOwnerRegistry);
@@ -142,8 +145,8 @@ export function OwnerGateProvider({ children }: { children: ReactNode }): JSX.El
   }, []);
 
   const requestOwnerTransition = useCallback(
-    (transition: OwnerTransition): boolean => {
-      if (activeRef.current) {
+    (transition: OwnerTransition, replacing?: OwnerTransition): boolean => {
+      if (activeRef.current && activeRef.current !== replacing) {
         // One gate at a time: a repeated request focuses the open gate.
         transition.cancel?.();
         focusGate();
@@ -151,7 +154,11 @@ export function OwnerGateProvider({ children }: { children: ReactNode }): JSX.El
       }
       const blocking = selectOwnerBlocking(registry.getSnapshot(), transition.affects);
       if (blocking.level === 'none') {
-        transition.proceed();
+        if (activeRef.current === replacing) {
+          activeRef.current = null;
+          setActive(null);
+        }
+        if (transition.isCurrent?.() !== false) transition.proceed();
         return true;
       }
       activeRef.current = transition;
@@ -161,11 +168,10 @@ export function OwnerGateProvider({ children }: { children: ReactNode }): JSX.El
     [registry, focusGate],
   );
 
-  const finish = useCallback((run: boolean) => {
-    const transition = activeRef.current;
+  const finish = useCallback((transition: OwnerTransition, run: boolean) => {
+    if (activeRef.current !== transition || transition.isCurrent?.() === false) return;
     activeRef.current = null;
     setActive(null);
-    if (!transition) return;
     if (run) transition.proceed();
     else transition.cancel?.();
   }, []);
@@ -196,6 +202,7 @@ export function OwnerGateProvider({ children }: { children: ReactNode }): JSX.El
       <NativeOwnersBridge registry={registry} requestOwnerTransition={requestOwnerTransition} />
       {active && (
         <OwnerGatePrompt
+          key={active.destinationKey}
           transition={active}
           registry={registry}
           handlers={handlers}
@@ -260,18 +267,15 @@ export function useOwnNavigationBlocker(dirty: boolean): ReturnType<typeof useBl
 
 function OwnerRouterBlocker({ interceptor }: { interceptor: { current: NavigationInterceptor | null } }): null {
   const { registry, requestOwnerTransition } = useOwnerGateContext();
-  const pending = useRef<ReturnType<typeof navigationTransition> | null>(null);
-  const intercepted = useRef(false);
+  const pending = useRef<{ location: Location; transition: ReturnType<typeof navigationTransition>; intercepted: boolean } | null>(null);
+  const offered = useRef<OwnerTransition | undefined>(undefined);
   const shouldBlock = useCallback(
     ({ currentLocation, nextLocation }: { currentLocation: Location; nextLocation: Location }) => {
-      intercepted.current = false;
-      if (interceptor.current?.(nextLocation)) {
-        intercepted.current = true;
-        return true;
-      }
       const transition = navigationTransition(currentLocation, nextLocation);
-      if (selectOwnerBlocking(registry.getSnapshot(), transition.affects).level === 'none') return false;
-      pending.current = transition;
+      const intercepted = interceptor.current?.(nextLocation) ?? false;
+      if (!intercepted && !offered.current
+        && selectOwnerBlocking(registry.getSnapshot(), transition.affects).level === 'none') return false;
+      pending.current = { location: nextLocation, transition, intercepted };
       return true;
     },
     [registry, interceptor],
@@ -279,28 +283,32 @@ function OwnerRouterBlocker({ interceptor }: { interceptor: { current: Navigatio
   const blocker = useBlocker(shouldBlock);
   const blockerRef = useRef(blocker);
   blockerRef.current = blocker;
+  const blockedLocation = blocker.state === 'blocked' ? blocker.location : null;
 
-  // Once per blocked navigation (keyed on the blocker state, not its object).
   useEffect(() => {
-    if (blocker.state !== 'blocked') return;
-    const current = blockerRef.current;
-    if (intercepted.current) {
-      intercepted.current = false;
-      current.reset?.();
+    if (!blockedLocation) {
+      offered.current = undefined;
       return;
     }
-    const transition = pending.current;
-    pending.current = null;
-    if (!transition) {
-      current.reset?.();
-      return;
-    }
-    requestOwnerTransition({
-      ...transition,
-      proceed: () => blockerRef.current.proceed?.(),
+    const attempt = pending.current;
+    if (!attempt || attempt.location !== blockedLocation) return;
+    const isCurrent = () => pending.current === attempt && blockerRef.current.location === blockedLocation;
+    const previous = offered.current;
+    const next: OwnerTransition = {
+      ...attempt.transition,
+      destination: blockedLocation.pathname + blockedLocation.search + blockedLocation.hash,
+      destinationKey: blockedLocation.key,
+      isCurrent,
+      affects: attempt.intercepted ? () => false : attempt.transition.affects,
+      proceed: () => {
+        if (attempt.intercepted) blockerRef.current.reset?.();
+        else blockerRef.current.proceed?.();
+      },
       cancel: () => blockerRef.current.reset?.(),
-    });
-  }, [blocker.state, requestOwnerTransition]);
+    };
+    offered.current = next;
+    requestOwnerTransition(next, previous);
+  }, [blockedLocation, requestOwnerTransition]);
 
   return null;
 }
@@ -316,7 +324,7 @@ function OwnerGatePrompt({
   registry: OwnerRegistry;
   handlers: Map<string, OwnerHandlers>;
   gateRef: { current: HTMLDivElement | null };
-  onFinish: (run: boolean) => void;
+  onFinish: (transition: OwnerTransition, run: boolean) => void;
 }): JSX.Element {
   const { t } = useTranslation();
   const owners = useSyncExternalStore(registry.subscribe, registry.getSnapshot, registry.getSnapshot);
@@ -325,18 +333,15 @@ function OwnerGatePrompt({
     typeof document !== 'undefined' && document.activeElement instanceof HTMLElement ? document.activeElement : null,
   );
   // Revisions the user saw when consenting; a later edit invalidates consent.
-  const seen = useRef(new Map<string, number>());
+  const seen = useRef(new Map(blocking.owners.map(owner => [owner.id, owner.draftRevision])));
+  const [draftChanged, setDraftChanged] = useState(false);
   const [checking, setChecking] = useState<Record<string, 'running' | 'failed' | undefined>>({});
-
-  useEffect(() => {
-    for (const owner of blocking.owners) seen.current.set(owner.id, owner.draftRevision);
-  }, [blocking.owners]);
 
   // Re-evaluate whenever an owner changes: every result arrived and nothing
   // unsent is left → run the transition.
   useEffect(() => {
-    if (blocking.level === 'none') onFinish(true);
-  }, [blocking.level, onFinish]);
+    if (blocking.level === 'none') onFinish(transition, true);
+  }, [blocking.level, onFinish, transition]);
 
   // Focus the default control when the gate opens or changes mode.
   useEffect(() => {
@@ -349,20 +354,28 @@ function OwnerGatePrompt({
   }, [blocking.level, gateRef]);
 
   const cancel = (): void => {
+    if (transition.isCurrent?.() === false) return;
     const target = returnFocus.current;
-    onFinish(false);
+    onFinish(transition, false);
     if (target?.isConnected) queueMicrotask(() => target.focus());
   };
 
   const discard = (): void => {
+    if (transition.isCurrent?.() === false) return;
     const current = selectOwnerBlocking(registry.getSnapshot(), transition.affects);
     if (current.level !== 'prompt') return;
-    const changed = current.owners.some((owner) => seen.current.get(owner.id) !== owner.draftRevision);
-    if (changed) return; // the prompt now shows the newer state; ask again
+    const changed = current.owners.length !== seen.current.size
+      || current.owners.some((owner) => seen.current.get(owner.id) !== owner.draftRevision);
+    if (changed) {
+      seen.current = new Map(current.owners.map(owner => [owner.id, owner.draftRevision]));
+      setDraftChanged(true);
+      gateRef.current?.querySelector<HTMLElement>('[data-owner-gate-default]')?.focus();
+      return;
+    }
     for (const owner of current.owners) {
       if (registry.discard(owner.id)) handlers.get(owner.id)?.discard?.();
     }
-    if (selectOwnerBlocking(registry.getSnapshot(), transition.affects).level === 'none') onFinish(true);
+    if (selectOwnerBlocking(registry.getSnapshot(), transition.affects).level === 'none') onFinish(transition, true);
   };
 
   const check = async (owner: OwnerRecord): Promise<void> => {
@@ -394,7 +407,7 @@ function OwnerGatePrompt({
         role="alertdialog"
         data-owner-gate={hold ? 'hold' : 'prompt'}
         closeLabel={t('owners.gate.keepEditing')}
-        className={`max-w-lg ${hold ? '[&>button:last-child]:hidden' : ''}`}
+        className={`max-w-lg [&>button:focus-visible]:ring-accent-default [&>button:focus-visible]:opacity-100 ${hold ? '[&>button:last-child]:hidden' : ''}`}
         onOpenAutoFocus={(event) => event.preventDefault()}
         onCloseAutoFocus={(event) => event.preventDefault()}
         onEscapeKeyDown={(event) => {
@@ -413,6 +426,7 @@ function OwnerGatePrompt({
             {t(hold ? 'owners.gate.holdBody' : 'owners.gate.promptBody')}
           </DialogDescription>
         </DialogHeader>
+        {!hold && draftChanged && <p role="status" className="text-text-secondary text-sm">{t('owners.gate.draftChanged')}</p>}
         <ul className="min-w-0 space-y-2" data-testid="owner-gate-owners">
           {blocking.owners.map((owner) => {
             const params = ownerContextParams(owner, t);
@@ -479,7 +493,9 @@ function OwnerGatePrompt({
                 {t('owners.gate.keepEditing')}
               </Button>
               <Button size="sm" variant="destructiveOutline" className={WRAP} onClick={discard}>
-                {t(`owners.gate.discard.${transition.effect}`)}
+                {transition.destination
+                  ? t('owners.gate.discardTo', { ...firstParams, destination: transition.destination })
+                  : t(`owners.gate.discard.${transition.effect}`)}
               </Button>
             </>
           )}

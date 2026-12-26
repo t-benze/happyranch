@@ -253,7 +253,8 @@ export function ConnectionDialogBody({ headingRef, onOpenSettings }: ConnectionD
     if (committing.current || pending !== null) return;
     setCommit(null);
     // Bind the choice to the candidate/target the user saw (newest native state).
-    const chosen = intentFor(kind, getAppStatus());
+    const status = getAppStatus();
+    const chosen = intentFor(kind, status);
     if (!chosen) {
       intent.current = null;
       setCommit({ kind, running: false, failure: { code: kind === 'switch' ? 'target_starting' : 'intent_changed', effect: 'none', recovery: 'refresh' } });
@@ -263,6 +264,7 @@ export function ConnectionDialogBody({ headingRef, onOpenSettings }: ConnectionD
     intent.current = chosen;
     requestOwnerTransition({
       effect: kind === 'switch' ? 'switchTarget' : 'disconnect',
+      ...(kind === 'switch' && status?.candidate ? { destination: appEntryName(status.candidate, localName) } : {}),
       // A target commit affects every Main and Settings owner.
       affects: () => true,
       proceed: () => void runCommit(chosen),

@@ -37,11 +37,12 @@ export type {
 export const listAgents = (
   slug: string,
   fresh = false,
+  read?: { pinnedRead?: string; signal: AbortSignal },
 ): Promise<{ agents: AgentSummary[] }> =>
   request(`/orgs/${slug}/agents`, fresh ? {
     headers: { 'Cache-Control': 'no-cache, no-store' },
     params: { _prompt_readback: crypto.randomUUID() },
-  } : undefined);
+  } : read);
 
 export const getCleanupActivity = (slug: string, agentName: string): Promise<{ activities: CleanupActivity[] }> =>
   request(`/orgs/${slug}/agents/${agentName}/cleanup-activity`);
@@ -140,6 +141,7 @@ export const setAgentExecutor = (
   request(`/orgs/${slug}/agents/${agentName}/executor`, {
     method: 'PUT',
     body,
+    replayOnUnauthorized: false,
   });
 
 /** Set or clear the per-agent model (THR-067). Mirrors setAgentExecutor shape. */
@@ -157,6 +159,7 @@ export const setAgentModel = (
   request(`/orgs/${slug}/agents/${agentName}/model`, {
     method: 'PUT',
     body,
+    replayOnUnauthorized: false,
   });
 
 /** Add, remove, or update an agent's repo binding. */

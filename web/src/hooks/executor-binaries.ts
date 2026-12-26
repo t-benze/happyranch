@@ -29,20 +29,25 @@ export {
 const REGISTRY_KEY = ['executor-binaries'] as const;
 
 /** The current registry: which kinds have a stored path + whether it's valid. */
-export function useExecutorBinaries(): QueryLike<BinaryRegistryList> {
-  return useQuery({
-    queryKey: REGISTRY_KEY,
-    queryFn: () => api.listExecutorBinaries(),
+export function useExecutorBinaries(generation?: string | null, visit?: number | null, enabled = true): QueryLike<BinaryRegistryList> {
+  const query = useQuery({
+    queryKey: generation === undefined ? REGISTRY_KEY : [...REGISTRY_KEY, 'settings', generation, visit],
+    enabled: generation !== null && enabled,
+    refetchOnMount: generation === undefined ? undefined : 'always',
+    queryFn: ({ signal }) => api.listExecutorBinaries(generation ?? undefined, signal),
     staleTime: 10_000,
-  }) as QueryLike<BinaryRegistryList>;
+  });
+  return generation === undefined || query.isFetchedAfterMount ? query : {
+    ...query, data: undefined, isLoading: query.isFetching,
+  };
 }
 
 /** Register (or update) an absolute path for a kind. Refetches the registry on
  *  success so the row reflects the new stored path + validity immediately. */
 export function useRegisterExecutorBinary() {
   const qc = useQueryClient();
-  return useMutation<RegisterBinaryResponse, unknown, RegisterBinaryRequest>({
-    mutationFn: (body) => api.registerExecutorBinary(body),
+  return useMutation<RegisterBinaryResponse, unknown, { body: RegisterBinaryRequest; generation: string }>({
+    mutationFn: ({ body, generation }) => api.registerExecutorBinary(body, generation),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: REGISTRY_KEY });
     },
@@ -51,7 +56,7 @@ export function useRegisterExecutorBinary() {
 
 /** Validate a path without storing it — for a pre-commit UI check. */
 export function useValidateExecutorBinary() {
-  return useMutation<ValidateBinaryResponse, unknown, ValidateBinaryRequest>({
-    mutationFn: (body) => api.validateExecutorBinary(body),
+  return useMutation<ValidateBinaryResponse, unknown, { body: ValidateBinaryRequest; generation: string }>({
+    mutationFn: ({ body, generation }) => api.validateExecutorBinary(body, generation),
   });
 }

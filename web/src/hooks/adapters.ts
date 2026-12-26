@@ -29,12 +29,17 @@ const ADAPTERS_KEY = ['runtime-adapters'] as const;
 
 /** The custom adapters registered in the machine-global durable store,
  *  each with server-authoritative eligibility for recovery actions. */
-export function useAdapters(): QueryLike<AdapterEntry[]> {
-  return useQuery({
-    queryKey: ADAPTERS_KEY,
-    queryFn: () => adaptersApi.listAdapters(),
+export function useAdapters(generation?: string | null, visit?: number | null, enabled = true): QueryLike<AdapterEntry[]> {
+  const query = useQuery({
+    queryKey: generation === undefined ? ADAPTERS_KEY : [...ADAPTERS_KEY, 'settings', generation, visit],
+    enabled: generation !== null && enabled,
+    refetchOnMount: generation === undefined ? undefined : 'always',
+    queryFn: ({ signal }) => adaptersApi.listAdapters(generation ?? undefined, signal),
     staleTime: 10_000,
-  }) as QueryLike<AdapterEntry[]>;
+  });
+  return generation === undefined || query.isFetchedAfterMount ? query : {
+    ...query, data: undefined, isLoading: query.isFetching,
+  };
 }
 
 /** Remove an APPROVED adapter by id with an exact snapshot body.

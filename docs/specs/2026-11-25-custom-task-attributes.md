@@ -127,6 +127,11 @@ from valid empty history. These are internal contracts, not HTTP status mappings
 
 ## Provenance and history (A7)
 
+Settings definition detail rereads historical versions when reopened. Each
+history page becomes visible after all its requested version reads succeed.
+A pending or refused page withholds previously displayed rows until a
+successful read. Version reads share the existing cancellable FIFO.
+
 `get_task_attribute` returns current definition metadata, current presence,
 immutable initial meaning/version, admission, provenance and history. Historical
 versions in initial/events resolve old names, types, descriptions and constraints.

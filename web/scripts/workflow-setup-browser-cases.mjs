@@ -16,15 +16,19 @@ export const CODING = 'release/happyranch/coding';
 /** Withdrawn from Setup and authoring (THR-436 PR 3). The fixture still serves it the way an
  * older (three-pin) server does, so each case can prove the web never offers it. */
 export const DRAFT = 'release/happyranch/draft-review';
+const CONNECT_PROFILE = 'a'.repeat(40);
 const CUSTOM = org => `org/${org}/${'c'.repeat(32)}`;
 
-export function createWorkflowSetupFixture(seed, baseAgent, org) {
+export function createWorkflowSetupFixture(seed, baseAgent, org, orgSettings) {
   // Independent baseline databases reuse IDs; namespace only the browser copy.
   seed = copy(seed);
   seed.history?.forEach((detail, index) => { detail.run.id += `-history-${index + 1}`; });
   // Settings are keyed by org AND workflow identity. `active` is the workflow a
   // case drives; view/setCurrent/current default to it.
   let current, definitionMode, readMode, mutationMode, lookupMode, authoringMode, active = CODING;
+  let general, manualTools, validations, secretsMode, secretReads;
+  let binaryMode, binaryReads, registrations, registeredBinary, connect, mintMode, mints, candidate, statusMode;
+  let founderMode, founderReads, capacityMode, capacityReads, secretWriteMode, secretWrites;
   let held = [], heldLookups = [], heldReads = [], originals = new Map();
   const json = (res, status, body) => {
     res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' });
@@ -106,6 +110,11 @@ export function createWorkflowSetupFixture(seed, baseAgent, org) {
     authoring,
     reset({ state = 'Disabled', definitions = 'current', read = 'ok', workflow = CODING, other = 'Disabled', authoringList = 'three-pin' } = {}) {
       history.active = false; authoringMode = authoringList;
+      general = null; manualTools = false; validations = []; secretsMode = null; secretReads = [];
+      binaryMode = 'ok'; binaryReads = []; registrations = []; registeredBinary = null;
+      connect = false; mintMode = 'ok'; mints = []; candidate = null; statusMode = 'ok';
+      founderMode = null; founderReads = []; capacityMode = null; capacityReads = [];
+      secretWriteMode = null; secretWrites = [];
       held = []; heldLookups = []; heldReads = []; originals = new Map(); active = workflow;
       const otherId = workflow === CODING ? DRAFT : CODING;
       // `other` seeds the same org's other workflow; OTHER org starts Disabled for both.
@@ -130,7 +139,151 @@ export function createWorkflowSetupFixture(seed, baseAgent, org) {
     releaseReads() { const values = heldReads.splice(0); values.forEach(f => f()); },
     heldCount: () => held.length,
     heldReadCount: () => heldReads.length,
+    enableManualTools() { manualTools = true; },
+    releaseValidation() { validations.shift()?.(); },
+    setBinaries(mode) { binaryMode = mode; },
+    releaseBinaryRead() { binaryReads.shift()?.(); },
+    releaseRegistration() { registrations.shift()?.(); },
+    enableConnect() { connect = true; },
+    setMint(mode) { mintMode = mode; },
+    releaseMint() { mints.shift()?.(); },
+    setCandidate(id, state) {
+      candidate = { operation_id: id, state, retry_eligible: state === 'failed_retryable',
+        profile_state: state === 'connected' ? 'committed' : null, reason: null };
+    },
+    setConnectStatus(mode) { statusMode = mode; },
+    setFounderRead(mode) { founderMode = mode; },
+    releaseFounderRead() { founderReads.shift()?.(); },
+    setCapacityRead(mode) { capacityMode = mode; },
+    releaseCapacityRead() { capacityReads.shift()?.(); },
+    setSecretWrite(mode) { secretWriteMode = mode; },
+    releaseSecretWrite() { secretWrites.shift()?.(); },
+    setSecrets(mode) { secretsMode = mode; },
+    releaseSecretRead() { secretReads.shift()?.(); },
+    seedGeneral(cleanup) {
+      if (!general) {
+        general = copy(orgSettings);
+        general.org.working_hours.enabled = false;
+      }
+      general.org.shared_artifacts.automatic_cleanup = cleanup;
+      general.org.shared_artifacts.effective_status = cleanup ? 'enabled' : 'off';
+    },
     handle(req, res, path, row) {
+      if (connect && path === '/api/v1/auth/registration-token/runtime' && req.method === 'POST') {
+        const mode = mintMode;
+        if (row.delivery) Object.assign(row.delivery, { handlerInvoked: true, bodyComplete: false });
+        let raw = '';
+        req.on('data', chunk => { raw += chunk; });
+        req.on('end', () => {
+          if (row.delivery) row.delivery.bodyComplete = req.complete;
+          try {
+            const { name, purpose } = JSON.parse(raw);
+            if (!['codex', 'claude', CONNECT_PROFILE].includes(name) || !['binary', 'adapter'].includes(purpose)) {
+              fail(res, 422, 'synthetic_invalid_mint');
+              return;
+            }
+            row.mint = { name, purpose };
+          } catch {
+            fail(res, 422, 'synthetic_invalid_mint');
+            return;
+          }
+          const reply = () => json(res, 200, { token: 'fixture-only', expires_at: Math.floor(Date.now() / 1000) + 60 });
+          if (mode === 'hold') mints.push(reply);
+          else if (mode === 'drop') req.socket.destroy();
+          else if (mode === 'unknown') fail(res, 502, 'incomplete_body');
+          else reply();
+        });
+        return true;
+      }
+      if (connect && path === '/api/v1/health/prereqs' && req.method === 'GET') {
+        json(res, 200, { prereqs: [] });
+        return true;
+      }
+      if (connect && path === '/api/v1/runtime/custom-cli/status' && req.method === 'GET') {
+        row.statusStimulus = statusMode;
+        if (statusMode === 'denied') fail(res, 403, 'synthetic_status_denied');
+        else json(res, 200, { wrapper_destination: '/private/connect-wrapper',
+          operation_id: null, state: null, retry_eligible: false, profile_state: null, reason: null, ...candidate });
+        return true;
+      }
+      if (connect && path === '/api/v1/executors/runtime/profiles' && req.method === 'GET') {
+        json(res, 200, { profiles: [{ name: CONNECT_PROFILE, path: '/private/connect-wrapper', present: true }] });
+        return true;
+      }
+      if (secretWriteMode && ['POST', 'PUT', 'DELETE'].includes(req.method)
+        && [`/api/v1/orgs/${org}/secrets`, `/api/v1/orgs/${org}/secrets/SYNTHETIC_ONLY`].includes(path)) {
+        const mode = secretWriteMode;
+        req.resume();
+        req.on('end', () => secretWrites.push(() => mode === 'unknown'
+          ? fail(res, 502, 'incomplete_body') : fail(res, 422, 'invalid_request')));
+        return true;
+      }
+      if (founderMode && path === `/api/v1/orgs/${org}/identities` && req.method === 'GET') {
+        row.identityStimulus = founderMode;
+        if (founderMode === 'hold') founderReads.push(() => fail(res, 403, 'synthetic_identity_denied'));
+        else json(res, 200, { identities: [{ kind: 'founder', canonical_id: 'founder', lifecycle: 'founder',
+          naming_status: 'ready', addressable_name: 'SyntheticFounder', name_revision: 7, canonical_definition_revision: null }] });
+        return true;
+      }
+      if (capacityMode && path === `/api/v1/orgs/${org}/settings/daemon-capacity` && req.method === 'GET') {
+        row.capacityStimulus = capacityMode;
+        const values = { queue_workers: 3, host_global_session_cap: 10 };
+        if (capacityMode === 'hold') capacityReads.push(() => fail(res, 403, 'synthetic_capacity_denied'));
+        else json(res, 200, {
+          running_at_daemon_start: values, persisted_yaml: values, next_start: values,
+          running_provenance: 'Synthetic running limit', environment_shadowed: [], environment_warning: null,
+          producer_envelope: 10, effective_admission_cap: 10, effective_admission_reason: 'Synthetic limit',
+          producer_components: { task_workers: 3, thread_workers: 4, dream_workers: 1, wake_workers: 1, schedule_workers: 1 },
+          warnings: [], revision: `sha256:${'a'.repeat(64)}`, restart_required: false, restart_pending: false,
+          guidance: { queue_workers: '', host_global_session_cap: '', enforced: false }, authorization: 'synthetic',
+        });
+        return true;
+      }
+      if (secretsMode && path === `/api/v1/orgs/${org}/secrets` && req.method === 'GET') {
+        if (secretsMode === 'hold') secretReads.push(() => fail(res, 401, 'synthetic_refusal'));
+        else if (secretsMode === 'denied') fail(res, 401, 'synthetic_refusal');
+        else json(res, 200, { key_state: 'available', revision: 1,
+          secrets: [{ name: 'SYNTHETIC_ONLY', revision: 1, updated_at: '2026-12-01T00:00:00Z' }] });
+        return true;
+      }
+      if (manualTools && path === '/api/v1/executor-binaries') {
+        row.binaryStimulus = binaryMode;
+        if (binaryMode === 'denied') fail(res, 403, 'synthetic_registry_denied');
+        else if (binaryMode === 'hold') binaryReads.push(() => fail(res, 403, 'synthetic_registry_denied'));
+        else json(res, 200, { entries: registeredBinary ? [registeredBinary] : [] });
+        return true;
+      }
+      if (manualTools && path === '/api/v1/executor-binaries/register' && req.method === 'POST') {
+        req.resume();
+        req.on('end', () => registrations.push(() => {
+          registeredBinary = { kind: 'codex', path: '/synthetic/path-b', valid: true, error: null };
+          json(res, 200, registeredBinary);
+        }));
+        return true;
+      }
+      if (manualTools && path === '/api/v1/executor-binaries/validate' && req.method === 'POST') {
+        let raw = '';
+        req.on('data', chunk => { raw += chunk; });
+        req.on('end', () => {
+          row.body = JSON.parse(raw);
+          validations.push(() => json(res, 200, { valid: true, error: null }));
+        });
+        return true;
+      }
+      if (general && path === `/api/v1/orgs/${org}/settings` && req.method === 'GET') {
+        json(res, 200, general); return true;
+      }
+      if (general && path === `/api/v1/orgs/${org}/settings/org` && req.method === 'PUT') {
+        let raw = '';
+        req.on('data', chunk => { raw += chunk; });
+        req.on('end', () => {
+          row.body = JSON.parse(raw);
+          if ('session_timeout_seconds' in row.body) general.org.session_timeout_seconds = row.body.session_timeout_seconds;
+          if (row.body.working_hours?.enabled) general.org.working_hours.enabled = true;
+          json(res, 200, general);
+        });
+        return true;
+      }
       if (path === '/api/v1/orgs') { json(res, 200, { orgs: [org, OTHER].map(slug => ({ slug, root: `/private/${slug}` })), broken: [] }); return true; }
       if (/\/runtime\/workflow-setup\/orgs\//.test(path)) {
         json(res, 200, { format: 'workflow-setup-status@1', org_slug: org, state: 'installed_verified', reason: 'registered',
@@ -288,7 +441,7 @@ const BUTTON = label => `[...document.querySelectorAll('button')].find(b => b.te
 const section = id => `document.querySelector('[aria-labelledby="seqwf-setup-${id}"]')`;
 
 export async function runWorkflowSetupCases(h, { org, fixture: f, selected = 'all' }) {
-  const { openPage, closePage, evaluate, waitTrue, clickSrc, capture, check, endCase, cdp, ledger, base, tr, seedLocale, crossTabSwitch } = h;
+  const { openPage, closePage, evaluate, waitTrue, clickSrc, capture, check, endCase, cdp, ledger, mintEvents, base, tr, seedLocale, crossTabSwitch } = h;
   // THR-436 PR 3: Draft → Review left Setup. A00.2/W01–W05 run for Coding only; the
   // retired DR-A00.2/DR-W01–W05 IDs have no alias (D01–D08 and W13 are their successors).
   if (selected.split(',').some(id => id.trim().startsWith('DR-'))) {
@@ -377,6 +530,58 @@ export async function runWorkflowSetupCases(h, { org, fixture: f, selected = 'al
 
   /** THR-436 PR 3: successors of the retired Draft → Review choice cases (old D01–D08 and DR-*). */
   async function runPresetWithdrawalCases() {
+    if (want('D01') || want('D01-versions')) {
+      const definition = version => JSON.parse(f.seed.definitions.definitions.find(d => d.pin.identity === CODING && d.pin.version === version).definition_json);
+      const ceiling = (version, locale) => {
+        const { limits, nodes } = definition(version);
+        const { max_visits: visits, max_events: events } = limits;
+        if (version === 2) return tr(locale, 'seqwf.limits', { visits, events, returns: limits.content_returns, epochs: limits.max_content_epochs });
+        const revisions = limits.node_revisions ?? Object.fromEntries(nodes.map(n => [n.id, n.limits.revisions]));
+        return tr(locale, 'seqwf.setup.genericLimits', {
+          visits, events, recoveries: limits.max_recoveries,
+          revisions: Object.entries(revisions).map(([id, count]) => `${id}: ${count}`).join(', ') || '—',
+        });
+      };
+      const selected = (locale, version) => `${section('selected')}?.textContent.includes(${quote(tr(locale, 'settings.workflowSetup.selectedVersion', { version }))})`;
+      for (const arm of [
+        { route: 'settings/coding?version=2', version: 2, locale: 'en', width: 390 },
+        { route: 'workflows/setup?version=3', version: 3, locale: 'zh-CN', width: 1440 },
+        { route: 'settings/organization?version=2#workflow-setup', version: 2, locale: 'zh-CN', width: 390, desktop: true },
+        { route: 'settings/organization?workflow=draft-review#workflow-setup', version: 3, locale: 'en', width: 1440 },
+      ]) {
+        const { route, version, locale, width, desktop } = arm;
+        beginCase(`D01-version-${locale}-${width}-${desktop ? 'desktop' : 'web'}-${version}`, 'exact Coding version and definition ceilings');
+        const from = ledger.length;
+        const page = await open({ route, definitions: 'two-pin',
+          init: desktop ? '\nwindow.happyranchConnection = {call: async () => "{}", on: () => () => {}};' : '' }, { locale, width });
+        check('requested definition heading', await evaluate(page, selected(locale, version)), true);
+        check('selected definition ceilings', await evaluate(page, `${section('selected')}?.textContent.includes(${quote(ceiling(version, locale))})`), true);
+        check('saved v3 shown separately', await evaluate(page, `${section('current')}.textContent.includes(${quote(tr(locale, 'seqwf.versionLink', { identity: CODING, version: 3 }))})`), true);
+        if (desktop) {
+          check('same-document dialog, Main route preserved', await evaluate(page,
+            `Boolean(${section('selected')}?.closest('[data-testid="desktop-settings-pane"]')) && !location.search && !location.hash && !location.pathname.includes('/settings')`), true);
+        }
+        check('no horizontal overflow', await evaluate(page, 'document.documentElement.scrollWidth <= innerWidth + 1'), true);
+        check('view never writes', writes(from), []);
+        check('no Draft-specific request', draftRequests(from), []);
+        await evaluate(page, `${section('selected')}?.scrollIntoView({block:'center'})`);
+        await shot(page, `coding-exact-${locale}-${width}-${desktop ? 'desktop' : 'web'}-${version}`, { locale, viewport: viewportOf(width), state: `Coding v${version}` });
+        await closePage(page); endCase();
+      }
+      for (const [route, version] of [['settings/coding?version=1', 1], ['workflows/setup/?version=99&keep=1', 99]]) {
+        beginCase(`D01-unavailable-${version}`, 'named unavailable pin requires deliberate recovery');
+        const from = ledger.length, page = await open({ route, definitions: 'two-pin', noForm: true });
+        check('requested version identified', await waitTrue(page, text(tr('en', 'settings.workflowSetup.versionUnavailable', { version })), 'unavailable'), true);
+        check('no substitute form', await evaluate(page, `!${section('admission')}`), true);
+        check('no admission read for unavailable selection', featureReads(from).filter(r => r.path.endsWith('/views/v2/settings')), []);
+        const recovery = `[...document.querySelectorAll('a')].find(a => a.textContent.trim() === ${quote(tr('en', 'settings.workflowSetup.openCurrent'))})`;
+        await clickSrc(page, recovery);
+        check('explicit recovery chooses v3', await waitTrue(page, selected('en', 3), 'default Coding version'), true);
+        check('recovery removes only the version selector', await evaluate(page, 'location.search + location.hash'), version === 99 ? '?keep=1#workflow-setup' : '#workflow-setup');
+        check('recovery never writes', writes(from), []);
+        await closePage(page); endCase();
+      }
+    }
     if (want('D01')) {
       for (const locale of ['en','zh-CN']) for (const width of [1440,390]) {
         beginCase(`D01-landing-${locale}-${width}`, '?workflow=draft-review lands on default Coding Setup with no write and no Draft fetch');
@@ -426,7 +631,7 @@ export async function runWorkflowSetupCases(h, { org, fixture: f, selected = 'al
         page = await open({ route: 'workflows/setup?workflow=draft-review', noForm: true, init: `\nwindow.happyranchConnection = {call: async () => '{}', on: () => () => {}};` }, { locale, width });
         check('desktop Settings pane open', await waitTrue(page, `Boolean(document.querySelector('[data-testid="desktop-settings-pane"]'))`, 'pane'), true);
         check('Setup in the dialog', await waitTrue(page, `Boolean(${section('admission')}) && !(${text(tr(locale,'seqwf.loading'))})`, 'dialog setup'), true);
-        check('Main lands on Workflows with carried query and anchor', await evaluate(page, 'location.pathname + location.search + location.hash'), `/orgs/${org}/workflows?workflow=draft-review#workflow-setup`);
+        check('Main uses the Workflows background with Settings intent kept inside the dialog', await evaluate(page, 'location.pathname + location.search + location.hash'), `/orgs/${org}/workflows`);
         check('no Draft label in Setup', await evaluate(page, noDraftIn(setupBox, locale)), true);
         await pause(300);
         check('zero writes', writes(from), []);
@@ -1029,7 +1234,7 @@ export async function runWorkflowSetupCases(h, { org, fixture: f, selected = 'al
     const allow = await mutation(page, 'allow', locale);
     check('one first admission', allow.length, 1);
     check('closed action-only keys', Object.keys(allow[0]?.body || {}).sort(), ['admission','definition','expected_generation','format','operation_key']);
-    check('no Save prerequisite', [allow[0]?.body.expected_generation,allow[0]?.body.admission], [0,'Allowed']);
+    check('first admission uses the installed generic v3 pin without a Save', [allow[0]?.body.expected_generation,allow[0]?.body.admission,allow[0]?.body.definition.version,allow[0]?.body.definition.compiler], [0,'Allowed',3,'workflow-sequential-compiler@2']);
     check('confirmed first generation rendered', await waitTrue(page,text(tr(locale,'seqwf.setup.admissionConfirmed',{generation:1})),'first receipt'),true);
     await evaluate(page, `document.getElementById('seqwf-setup-receipt')?.scrollIntoView({block:'center'})`);
     await shot(page,`setup-first-allow-${locale}-${width}`,{locale,viewport:`${width}x${width===390?844:900}`,state:'first Allow confirmed'});
@@ -1038,18 +1243,558 @@ export async function runWorkflowSetupCases(h, { org, fixture: f, selected = 'al
     check('Setup Allow/Disable add no agent roster read', ledger.slice(mounted).filter(r=>r.path.endsWith('/agents')), []);
     await closePage(page); endCase();
     }
-    {
+  }
+  if (want('W01') || want('W01-legacy')) {
     beginCase('W01-legacy','different saved definition requires cap review');
     const legacy = await open({state:'legacy'}), before = ledger.length;
     await fire(legacy,'allow');
     check('different pin stays blocked', [await evaluate(legacy,locked('allow')),puts(before).length], [true,0]);
     check('old release distinguished',await evaluate(legacy,text(tr('en','seqwf.setup.versionMismatch',{version:2}))),true);
     await closePage(legacy); endCase();
+
+    beginCase('W01-legacy-exact', 'a saved v2 pin can change admission without saving caps');
+    const exact = await open({state: 'legacy', definitions: 'two-pin', route: 'settings/coding?version=2'});
+    const { limits: caps, definition: savedPin } = f.current(org, CODING).snapshot;
+    const [allow] = await mutation(exact, 'allow');
+    check('deliberate v2 admission uses generation 1', [allow?.body.definition.version, allow?.body.expected_generation], [2, 1]);
+    check('v2 admission is the closed action-only wire command', allow?.body, {
+      admission: 'Allowed',
+      definition: savedPin,
+      expected_generation: 1,
+      format: 'workflow-sequential-admission@1',
+      operation_key: allow?.body.operation_key,
+    });
+    check('v2 operation has its own admission key', /^sequential-admission:[0-9a-f-]{36}$/.test(allow?.body?.operation_key ?? ''), true);
+    check('receipt renders the prior caps separately from definition ceilings', await evaluate(exact,
+      `${section('receipt')}.textContent.includes(${quote(tr('en', 'seqwf.limits', {
+        returns: caps.content_returns, epochs: caps.max_content_epochs, visits: caps.max_visits, events: caps.max_events,
+      }))})`), true);
+    await closePage(exact); endCase();
+
+    beginCase('W01-legacy-unconfigured', 'no admission can initialize v2');
+    const absent = await open({state: 'none', definitions: 'two-pin', route: 'settings/coding?version=2'}), absentFrom = ledger.length;
+    await fire(absent, 'allow');
+    await fire(absent, 'disable');
+    check('v2 controls and handlers stay blocked', [await evaluate(absent, locked('allow')), await evaluate(absent, locked('disable')), puts(absentFrom).length], [true, true, 0]);
+    await closePage(absent); endCase();
+  }
+  if (want('D01')) {
+    for (const route of ['settings/organization', 'workflows/setup']) {
+      beginCase(`D01-unregistered-${route.split('/')[0]}`, 'cold unregistered org retains recovery without background requests');
+      const from = ledger.length;
+      const slug = 'synthetic-unregistered';
+      const page = await openPage(`${base}/orgs/${slug}/${route}`, { init: seedLocale('en') });
+      const unavailable = text(tr('en', 'settings.page.orgUnavailable'));
+      check('unregistered org recovery appears', await waitTrue(page, unavailable, 'unregistered org recovery'), true);
+      check('unregistered slug starts no background paths', ledger.slice(from).filter(row =>
+        row.path.startsWith(`/api/v1/orgs/${slug}/`)), []);
+      await closePage(page); endCase();
+    }
+  }
+  if (want('settings-revision')) {
+    const fill = async (page, field, value) => {
+      await evaluate(page, `(() => {
+        const input = ${field};
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, ${quote(value)});
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      })()`);
+    };
+    beginCase('settings-timeout-cleanup', 'timeout-only edit preserves a concurrent cleanup change');
+    f.reset(); f.seedGeneral(true);
+    const general = await openPage(`${base}/orgs/${org}/settings/organization`, { init: seedLocale('en') });
+    const timeout = `document.querySelector('[data-testid="organization-fields"] input[type="number"]')`;
+    const cleanup = `document.querySelector('[data-testid="storage-controls"] [role="switch"]')`;
+    await waitTrue(general, `${cleanup}?.getAttribute('aria-checked') === 'true'`, 'stored cleanup ON');
+    await fill(general, timeout, '731');
+    f.seedGeneral(false);
+    await clickSrc(general, 'document.querySelector("[data-testid=operating-controls] [role=switch]")');
+    await waitTrue(general, `document.querySelector('[data-testid=operating-controls] [role=switch]')?.getAttribute('aria-checked') === 'true'`, 'Work Hours acknowledgement');
+    check('new OFF merges and private timeout draft remains', await waitTrue(general,
+      `${cleanup}?.getAttribute('aria-checked') === 'false' && ${timeout}?.value === '731'`, 'merged draft', 3000), true);
+    const before = ledger.length;
+    const save = BUTTON(tr('en', 'settings.organization.saveBar.save'));
+    await clickSrc(general, save);
+    await waitTrue(general, text(tr('en','settings.organization.saved')), 'timeout receipt', 3000);
+    check('timeout save sends one PUT with no cleanup field', ledger.slice(before)
+      .filter(r => r.method === 'PUT' && r.path.endsWith('/settings/org')).map(r => r.body), [{ session_timeout_seconds: 731 }]);
+    await closePage(general); endCase();
+
+    beginCase('settings-secrets-fresh-authority', 'a warm metadata cache stays private until a fresh resource read succeeds');
+    f.reset();
+    f.setSecrets('ok');
+    const secretsPage = await openPage(`${base}/orgs/${org}/settings/secrets`, { init: seedLocale('en') });
+    const secret = 'document.querySelector("[data-secret-row=SYNTHETIC_ONLY]")';
+    check('positive control shows admitted metadata', await waitTrue(secretsPage, `Boolean(${secret})`, 'secret metadata'), true);
+    const preferencesLink = `document.querySelector('a[href="/orgs/${org}/settings/preferences"]')`;
+    await clickSrc(secretsPage, preferencesLink);
+    check('preferences route reached', await waitTrue(secretsPage, `location.pathname.endsWith('/preferences')`, 'preferences'), true);
+    f.setSecrets('hold');
+    const warmFrom = ledger.length;
+    await evaluate(secretsPage, `document.querySelector('a[href="/orgs/${org}/settings/secrets"]').click()`);
+    check('same-document return reaches Secrets', await waitTrue(secretsPage,
+      `location.pathname.endsWith('/settings/secrets')`, 'Secrets route', 2000), true);
+    const deadline = Date.now() + 3000;
+    while (!ledger.slice(warmFrom).some(r => r.path.endsWith('/secrets')) && Date.now() < deadline) await pause(20);
+    check('return issues a new metadata GET', ledger.slice(warmFrom).some(r => r.method === 'GET' && r.path.endsWith('/secrets')), true);
+    check('pending read cannot reuse cached metadata', await evaluate(secretsPage, `!${secret}`), true);
+    f.setSecrets('denied');
+    f.releaseSecretRead();
+    check('401 refusal stays visible with zero old rows', await waitTrue(secretsPage,
+      `Boolean(document.querySelector('[data-testid=secrets-load-error]')) && !${secret}`, 'denied metadata'), true);
+    await closePage(secretsPage); endCase();
+
+    beginCase('settings-cli-own-path', 'manual Validate cannot mark a newer path and Connect asks before hiding it');
+    f.reset(); f.enableManualTools();
+    const executors = await openPage(`${base}/orgs/${org}/settings/executors`, { init: seedLocale('en'), width: 390, height: 844 });
+    const path = 'document.getElementById("binary-path-codex")';
+    const row = 'document.querySelector("[data-testid=binary-row-codex]")';
+    await waitTrue(executors, `Boolean(${row})`, 'registry read');
+    await clickSrc(executors, `${row}.querySelector('summary')`);
+    await fill(executors, path, '/synthetic/path-a');
+    const from = ledger.length;
+    await clickSrc(executors, `${row}.querySelectorAll('button')[0]`);
+    const until = Date.now() + 3000;
+    while (!ledger.slice(from).some(r => r.path.endsWith('/validate') && r.body) && Date.now() < until) await pause(20);
+    check('one local probe for A', ledger.slice(from).filter(r => r.path.endsWith('/validate')).map(r => r.body), [{ path: '/synthetic/path-a' }]);
+    await fill(executors, path, '/synthetic/path-b');
+    f.releaseValidation();
+    await pause(150);
+    check('A feedback does not mark B', await evaluate(executors, `[${path}.value, ${row}.textContent.includes(${quote(tr('en','settings.executors.binaries.checkValid'))})]`), ['/synthetic/path-b', false]);
+    await clickSrc(executors, 'document.querySelector("[data-testid=connect-a-cli]")');
+    const keepFocused = await waitTrue(executors,
+      `Boolean(document.activeElement?.closest('[data-owner-gate="prompt"]') && document.activeElement.hasAttribute('data-owner-gate-default'))`, 'Keep editing focus', 2000);
+    check('Connect names its dirty owner and defaults to Keep editing', keepFocused, true);
+    if (keepFocused) await clickSrc(executors, 'document.querySelector("[data-owner-gate-default]")');
+    check('Keep editing retains B in the original row', await evaluate(executors, `${path}?.value ?? null`), '/synthetic/path-b');
+    check('no register or Connect request left the editor', ledger.slice(from).filter(r =>
+      r.method === 'POST' && !r.path.endsWith('/validate')), []);
+    await closePage(executors); endCase();
+  }
+  if (want('settings-r3') || want('settings-r3-fresh') || want('settings-r3-mint')) {
+    const executorsHref = `/orgs/${org}/settings/executors`;
+    const preferencesLink = `document.querySelector('a[href="/orgs/${org}/settings/preferences"]')`;
+    const selectLink = href => `document.querySelector('a[href=${quote(href)}]')`;
+    const connectButton = 'document.querySelector("[data-testid=connect-a-cli]")';
+    const binaryRow = 'document.querySelector("[data-testid=binary-row-codex]")';
+    const binaryPath = 'document.getElementById("binary-path-codex")';
+    const visibleRow = `Boolean(${binaryRow}?.getClientRects().length)`;
+    const registerPath = '/api/v1/executor-binaries/register';
+    const mintPath = '/api/v1/auth/registration-token/runtime';
+    const statusPath = '/api/v1/runtime/custom-cli/status';
+    const loc = key => BUTTON(tr('en', key));
+    const connected = name => tr('en', 'settings.executors.sharedConnectStatus', {
+      name: CONNECT_PROFILE, status: tr('en', `settings.executors.sharedStatus.${name}`),
+    });
+    const fills = async (page, input, value) => evaluate(page, `(() => {
+      const el = ${input};
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, ${quote(value)});
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      return true;
+    })()`);
+    const requests = (since, method, path, document) => ledger.slice(since).filter(row =>
+      row.method === method && row.path === path && (!document || row.document === document));
+    const saw = async (test, ms = 3000) => {
+      const until = Date.now() + ms;
+      while (!test() && Date.now() < until) await pause(25);
+      return Boolean(test());
+    };
+    const adapter = async (document, origin = base) => {
+      const page = await openPage(`${origin}${executorsHref}?settingsDocument=${document}`, { init: seedLocale('en') });
+      await waitTrue(page, `Boolean(${connectButton})`, 'Settings Connect');
+      await clickSrc(page, connectButton);
+      await clickSrc(page, loc('onboarding.connect.useCustom'));
+      await fills(page, 'document.getElementById("adapter-name")', CONNECT_PROFILE);
+      return page;
+    };
+    const assertNoCandidateWrite = from => check('no retry, forget or candidate submission', ledger.slice(from)
+      .filter(row => row.method !== 'GET' && row.path.startsWith('/api/v1/runtime/custom-cli/'))
+      .map(({method, path}) => [method, path]), []);
+
+    if (want('settings-r3')) {
+      beginCase('R3-F1-executor-revisit', 'same link and registry denial preserve the Advanced draft and exact pending Register');
+      f.reset(); f.enableManualTools();
+      const binary = await openPage(`${base}${executorsHref}`, { init: seedLocale('en'), width: 390, height: 844 });
+      check('initial registry is rendered', await waitTrue(binary, visibleRow, 'registry'), true);
+      await clickSrc(binary, `${binaryRow}.querySelector('summary')`);
+      await fills(binary, binaryPath, '/synthetic/path-b');
+      f.setBinaries('hold');
+      const binaryFrom = ledger.length;
+      await clickSrc(binary, selectLink(executorsHref));
+      check('same-link starts a fresh registry read', await saw(() => requests(binaryFrom, 'GET', '/api/v1/executor-binaries').some(row => row.binaryStimulus === 'hold')), true);
+      check('pending read hides the row', await evaluate(binary, `!${visibleRow}`), true);
+      f.releaseBinaryRead();
+      check('denial hides the row', await waitTrue(binary,
+        `!${visibleRow} && Boolean(document.querySelector('[data-testid="executor-binaries-section"] [role="alert"]'))`, 'denied registry'), true);
+      f.setBinaries('ok');
+      await clickSrc(binary, selectLink(executorsHref));
+      check('same row and draft are usable after fresh return', await waitTrue(binary,
+        `${visibleRow} && ${binaryPath}?.value === '/synthetic/path-b' && ${binaryRow}.querySelector('details').open`, 'usable unchanged Advanced draft'), true);
+      await clickSrc(binary, preferencesLink);
+      check('real leave prompts and focuses Keep', await waitTrue(binary,
+        "Boolean(document.activeElement?.closest('[data-owner-gate=prompt]') && document.activeElement.hasAttribute('data-owner-gate-default'))", 'named Keep'), true);
+      await clickSrc(binary, 'document.querySelector("[data-owner-gate-default]")');
+      const register = `${binaryRow}.querySelectorAll('button')[1]`;
+      await clickSrc(binary, register);
+      check('Register reached transport once', await saw(() => requests(binaryFrom, 'POST', registerPath).length === 1), true);
+      await clickSrc(binary, selectLink(executorsHref));
+      check('same-link keeps the pending original ticket', await waitTrue(binary,
+        `${visibleRow} && ${register}?.disabled && ${binaryPath}?.value === '/synthetic/path-b'`, 'pending original Register'), true);
+      await clickSrc(binary, preferencesLink);
+      check('real leave is held while Register is pending', await waitTrue(binary, "Boolean(document.querySelector('[data-owner-gate=hold]'))", 'pending navigation'), true);
+      check('exactly one Register left Settings', requests(binaryFrom, 'POST', registerPath).length, 1);
+      f.releaseRegistration();
+      check('matched Register permits the held leave', await waitTrue(binary,
+        "location.pathname.endsWith('/preferences')", 'acknowledged leave'), true);
+      await closePage(binary); endCase();
+
+      beginCase('R3-F2-builtin-kind', 'delayed built-in mint freezes kind through the matching response');
+      f.reset(); f.enableManualTools(); f.enableConnect(); f.setMint('hold');
+      const builtin = await openPage(`${base}${executorsHref}`, { init: seedLocale('en') });
+      await waitTrue(builtin, `Boolean(${connectButton})`, 'built-in Connect');
+      await clickSrc(builtin, connectButton);
+      const kind = 'document.getElementById("builtin-kind")';
+      await evaluate(builtin, `(() => { ${kind}.value = 'codex'; ${kind}.dispatchEvent(new Event('change', {bubbles:true})); return true; })()`);
+      const builtinFrom = ledger.length;
+      await clickSrc(builtin, loc('onboarding.connect.generate'));
+      check('mint holds the selected kind', await saw(() => requests(builtinFrom, 'POST', mintPath).some(r => r.mint?.name === 'codex')), true);
+      check('kind and mode controls are disabled', await evaluate(builtin,
+        `${kind}?.disabled && ${loc('onboarding.connect.useCustom')}?.disabled`), true);
+      await evaluate(builtin, `${loc('onboarding.connect.useCustom')}?.click(); true`);
+      f.releaseMint();
+      check('matching response enters built-in waiting', await waitTrue(builtin,
+        `Boolean(${loc('onboarding.connect.copyPrompt')}) && !${kind}`, 'built-in prompt controls'), true);
+      check('one built-in mint, original kind', requests(builtinFrom, 'POST', mintPath).map(row => row.mint),
+        [{name:'codex',purpose:'binary'}]);
+      await closePage(builtin); endCase();
+
+      for (const terminal of ['connected', 'expired']) {
+        beginCase(`R3-F2-custom-${terminal}`, 'confirmed issuance is independent of shared status, including corrected candidate');
+        f.reset(); f.enableManualTools(); f.enableConnect(); f.setMint('hold');
+        const custom = await adapter('a');
+        const from = ledger.length;
+        await clickSrc(custom, loc('onboarding.connect.generate'));
+        check('preflight precedes the mint in the same document', await saw(() => requests(from, 'POST', mintPath, 'a').some(r => r.mint)), true);
+        check('initial preflight has not issued a prompt', await evaluate(custom, `!${loc('onboarding.connect.copyPrompt')}`), true);
+        check('preflight and mint order', ledger.slice(from).filter(row => row.path === statusPath || row.path === mintPath)
+          .map(row => [row.document, row.method, row.path]), [['a','GET',statusPath],['a','POST',mintPath]]);
+        f.setConnectStatus('denied'); f.releaseMint();
+        check('confirmed mint and denied shared read are distinct UI facts', await waitTrue(custom,
+          `${text(tr('en','settings.executors.promptIssued'))} && ${text(tr('en','settings.executors.connectStatusUnavailable'))}`, 'issued prompt and denied status'), true);
+        f.setCandidate('synthetic-a', 'failed_retryable'); f.setConnectStatus('ok');
+        await clickSrc(custom, loc('settings.executors.checkConnectStatus'));
+        check('candidate A can give a conditional correction with the existing prompt', await waitTrue(custom,
+          `${text(connected('failed_retryable'))} && ${text(tr('en','settings.executors.correctExistingPrompt'))} && Boolean(${loc('onboarding.connect.copyPrompt')})`,
+          'shared retryable status'), true);
+        f.setCandidate('synthetic-b', terminal);
+        check('new candidate B can reach a truthful shared terminal result', await waitTrue(custom,
+          text(connected(terminal)), 'shared terminal result', 4700), true);
+        const stop = ledger.length;
+        await pause(2650);
+        check('terminal stops polling', requests(stop, 'GET', statusPath, 'a').length, 0);
+        check('no late mint or guessed personal completion', [
+          requests(from, 'POST', mintPath).length,
+          await evaluate(custom, text(tr('en','settings.executors.connected.custom'))),
+        ], [1,false]);
+        assertNoCandidateWrite(from);
+        await closePage(custom); endCase();
+      }
+
+      beginCase('R3-F2-overlap-unknown', 'a second document can supply shared success before the first observation without settling unknown mint');
+      f.reset(); f.enableManualTools(); f.enableConnect();
+      const first = await adapter('a');
+      const second = await adapter('b');
+      const overlapFrom = ledger.length;
+      f.setMint('hold'); await clickSrc(first, loc('onboarding.connect.generate'));
+      check('first mint is still pending', await saw(() => requests(overlapFrom, 'POST', mintPath, 'a').some(r => r.mint)), true);
+      f.setMint('unknown'); await clickSrc(second, loc('onboarding.connect.generate'));
+      check('second document sent its own mint', await saw(() => requests(overlapFrom, 'POST', mintPath, 'b').some(r => r.mint)), true);
+      f.setCandidate('synthetic-other', 'connected'); f.releaseMint();
+      check('first post-mint observation describes shared success only', await waitTrue(first,
+        `${text(connected('connected'))} && !${text(tr('en','settings.executors.connected.custom'))}`, 'shared success in first document'), true);
+      await clickSrc(second, preferencesLink);
+      check('unknown mint holds the second document despite shared success', await waitTrue(second,
+        "Boolean(document.querySelector('[data-owner-gate=hold]'))", 'unknown second mint remains held'), true);
+      check('one mint in each document', requests(overlapFrom, 'POST', mintPath).map(row => row.document), ['a','b']);
+      assertNoCandidateWrite(overlapFrom);
+      await closePage(second); await closePage(first); endCase();
+    }
+
+    if (selected === 'settings-r3-mint') {
+      for (const control of ['abrupt-close', 'primed-abrupt-close', 'primed-502', 'fresh-abrupt-close']) {
+        beginCase(`R3-F2-overlap-${control}`, 'observe the one trusted mint action at browser and synthetic HTTP boundaries');
+        f.reset(); f.enableManualTools(); f.enableConnect();
+        const first = await adapter('a');
+        const origin = new URL(base);
+        if (control === 'fresh-abrupt-close') origin.hostname = 'fresh-mint.localhost';
+        const second = await adapter('b', origin.origin);
+        const overlapFrom = ledger.length;
+        const eventFrom = mintEvents.length;
+        const generate = loc('onboarding.connect.generate');
+        const clickMint = async page => {
+          await evaluate(page, `(() => {
+            window.mintClicks = [];
+            (${generate}).addEventListener('click', event => window.mintClicks.push(event.isTrusted));
+          })()`);
+          await clickSrc(page, generate);
+          return evaluate(page, 'window.mintClicks');
+        };
+        f.setMint('hold');
+        check('one trusted click in document a', await clickMint(first), [true]);
+        check('first mint is still pending', await saw(() => requests(overlapFrom, 'POST', mintPath, 'a').some(r => r.mint)), true);
+        await cdp.send('Page.bringToFront', {}, second.sessionId);
+        if (control.startsWith('primed-')) {
+          const from = ledger.length;
+          await evaluate(second, `Promise.all([0, 1, 2].map(i => fetch('/api/v1/synthetic-mint-prime?slot=' + i))).then(() => true)`);
+          const sockets = requests(from, 'GET', '/api/v1/synthetic-mint-prime', 'b').map(row => row.delivery.socket);
+          check('three parallel GETs completed on distinct sockets', new Set(sockets).size, 3);
+        }
+        f.setMint(control === 'primed-502' ? 'unknown' : 'drop');
+        check('one trusted click in document b', await clickMint(second), [true]);
+        check('second document sent its own mint', await saw(() => requests(overlapFrom, 'POST', mintPath, 'b').some(r => r.mint)), true);
+        f.setCandidate('synthetic-other', 'connected'); f.releaseMint();
+        check('first post-mint observation describes shared success only', await waitTrue(first,
+          `${text(connected('connected'))} && !${text(tr('en','settings.executors.connected.custom'))}`, 'shared success in first document'), true);
+        await clickSrc(second, preferencesLink);
+        check('unknown mint holds the second document despite shared success', await waitTrue(second,
+          "Boolean(document.querySelector('[data-owner-gate=hold]'))", 'unknown second mint remains held'), true);
+        const receipts = requests(overlapFrom, 'POST', mintPath);
+        const documentB = receipts.filter(row => row.document === 'b');
+        const events = mintEvents.slice(eventFrom);
+        const bEvents = events.filter(row => row.sessionId === second.sessionId);
+        check('one DevTools request in each document', events.filter(row => row.event === 'request')
+          .map(row => row.sessionId === first.sessionId ? 'a' : row.sessionId === second.sessionId ? 'b' : 'other'), ['a','b']);
+        const bRequest = bEvents.find(row => row.event === 'request');
+        check('CDP failure on the original b request only for abrupt close', bEvents.filter(row => row.event === 'failed')
+          .map(row => row.id), control === 'primed-502' ? [] : [bRequest?.id]);
+        if (control === 'fresh-abrupt-close') check('fresh control never used an already used socket',
+          documentB.map(row => row.delivery.reused), [false]);
+        if (control.startsWith('primed-')) {
+          check('first mint on a reused socket', documentB[0]?.delivery.reused, true);
+        }
+        check('all mint headers reached the fixture handler', receipts.every(row => row.delivery.handlerInvoked), true);
+        check('all mint bodies completed before reply or drop', receipts.every(row => row.delivery.bodyComplete), true);
+        check('one mint in each document', receipts.map(row => row.document), ['a','b']);
+        assertNoCandidateWrite(overlapFrom);
+        await closePage(second); await closePage(first); endCase();
+      }
+    }
+
+    for (const arm of selected === 'settings-r3-mint' ? [] : ['capacity', 'founder']) {
+      beginCase(`R3-fresh-${arm}`, 'warm visit must read current resource before showing metadata');
+      f.reset(); f.seedGeneral(true);
+      const capacity = arm === 'capacity';
+      const setMode = capacity ? f.setCapacityRead : f.setFounderRead;
+      const release = capacity ? f.releaseCapacityRead : f.releaseFounderRead;
+      setMode('ok');
+      const href = `/orgs/${org}/settings/${capacity ? 'daemon-capacity' : 'organization'}`;
+      const resource = `/api/v1/orgs/${org}/${capacity ? 'settings/daemon-capacity' : 'identities'}`;
+      const pane = await openPage(`${base}${href}`, { init: seedLocale('en') });
+      const field = capacity ? 'document.getElementById("capacity-workers")' :
+        `document.querySelector('section[aria-label=${quote(tr('en','identity.founderHeading'))}] input')`;
+      const previous = capacity ? '3' : 'SyntheticFounder';
+      const current = `${field}?.value === ${quote(previous)}`;
+      check('positive control read in the original visit', await waitTrue(pane, current, 'original metadata'), true);
+      await clickSrc(pane, preferencesLink);
+      check('Preferences reached', await waitTrue(pane, "location.pathname.endsWith('/preferences')", 'Preferences'), true);
+      const from = ledger.length;
+      setMode('hold');
+      await evaluate(pane, `${selectLink(href)}.click(); true`);
+      check('warm return issues new resource GET', await saw(() => requests(from, 'GET', resource).length > 0), true);
+      check('prior metadata absent while pending', await evaluate(pane, `!(${current})`), true);
+      setMode('ok'); release();
+      const error = capacity ? tr('en', 'settings.capacity.loadError', { detail: '' }).trim() : tr('en','identity.loadError');
+      check('refusal displayed without old metadata', await waitTrue(pane, `!(${current}) && ${text(error)}`, 'read denied'), true);
+      const retryFrom = ledger.length;
+      await clickSrc(pane, selectLink(href));
+      check('fresh authorized read makes resource usable again', await waitTrue(pane, current, 'fresh metadata'), true);
+      check('same-link retry actually reads', requests(retryFrom, 'GET', resource).length > 0, true);
+      check('no incidental writes', ledger.slice(from).filter(row => row.method !== 'GET' && row.path !== '/api/v1/auth/bootstrap')
+        .map(({method, path}) => [method,path]), []);
+      await closePage(pane); endCase();
+    }
+
+    for (const arm of want('settings-r3') ? ['create', 'replace', 'delete', 'unknown'] : []) {
+      beginCase(`R3-F5-secret-${arm}`, 'pending transition follows the exact save result without exposing value');
+      f.reset(); f.setSecrets('ok'); f.setSecretWrite(arm === 'unknown' ? 'unknown' : 'refused');
+      const page = await openPage(`${base}/orgs/${org}/settings/secrets`, { init: seedLocale('en') });
+      const ownerName = 'SYNTHETIC_ONLY';
+      const stored = `document.querySelector('[data-secret-row=${ownerName}]')`;
+      const creating = arm === 'create';
+      const deleting = arm === 'delete';
+      const action = creating ? loc('settings.secrets.new') : deleting
+        ? `${stored}.querySelector('button:last-child')` : `${stored}.querySelector('[data-secret-replace]')`;
+      await waitTrue(page, `Boolean(${stored})`, 'admitted Secret metadata');
+      await clickSrc(page, action);
+      const form = 'document.querySelector("[data-testid=secrets-form]")';
+      const value = `${form}?.querySelector('[data-secret-value]')`;
+      if (!deleting) {
+        if (creating) await fills(page, `${form}.querySelector('input')`, 'SYNTHETIC_NEW');
+        await evaluate(page, `(() => {
+          const el = ${value};
+          Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(el, 'x'.repeat(24));
+          el.dispatchEvent(new Event('input', { bubbles: true }));
+          return Boolean(el.value.length);
+        })()`);
+      }
+      const from = ledger.length;
+      await clickSrc(page, deleting ? 'document.querySelector("[data-testid=secrets-delete] button:last-child")'
+        : `${form}.querySelector('button[type=submit]')`);
+      const route = `/api/v1/orgs/${org}/secrets${creating ? '' : `/${ownerName}`}`;
+      const method = creating ? 'POST' : deleting ? 'DELETE' : 'PUT';
+      check('only one request enters the held response', await saw(() => requests(from, method, route).length === 1), true);
+      if (!deleting) {
+        await clickSrc(page, preferencesLink);
+        check('navigation waits on the pending receipt', await waitTrue(page,
+          "Boolean(document.querySelector('[data-owner-gate=hold]'))", 'pending Secrets owner'), true);
+      }
+      f.releaseSecretWrite();
+      if (deleting) {
+        check('Delete refusal gives deliberate retry', await waitTrue(page,
+          `Boolean(${loc('settings.secrets.delete.retry')})`, 'Delete retry'), true);
+        await clickSrc(page, loc('settings.secrets.delete.retry'));
+        check('Delete retry reopens confirmation with no second write', requests(from, method, route).length, 1);
+      } else if (arm === 'unknown') {
+        check('post-send uncertainty stays held', await waitTrue(page,
+          `Boolean(document.querySelector('[data-owner-gate=hold]') && !${form}.querySelector('button[type=submit]'))`,
+          'unknown Secrets hold'), true);
+      } else {
+        check('refused pending request becomes named Keep prompt', await waitTrue(page,
+          `Boolean(document.activeElement?.closest('[data-owner-gate=prompt]') && document.activeElement.hasAttribute('data-owner-gate-default')) && location.pathname.endsWith('/secrets')`,
+          'refused Secret Keep'), true);
+        await clickSrc(page, 'document.querySelector("[data-owner-gate-default]")');
+        check('Keep restores an editable nonempty value', await evaluate(page,
+          `Boolean(${value} && !${value}.readOnly && ${value}.value.length === 24)`), true);
+      }
+      check('no mutation replay', requests(from, method, route).length, 1);
+      await closePage(page); endCase();
+    }
+  }
+  if (want('settings-r3-layout')) {
+    const local = new URL(base);
+    local.hostname = `${'syntheticruntime'.repeat(3)}.localhost`;
+    const path = 'document.getElementById("binary-path-codex")';
+    const binary = 'document.querySelector("[data-testid=binary-row-codex]")';
+    const profile = `document.querySelector('[data-testid=profile-row-${CONNECT_PROFILE}]')`;
+    for (const locale of ['en', 'zh-CN']) for (const [width, height] of [[390, 844], [1440, 900]]) for (const scale of [1, 2]) {
+      beginCase(`R3-F8-${locale}-${width}-${scale * 100}`, 'long scope and profile remain visible and Register stays reachable at enlarged layout');
+      f.reset(); f.enableManualTools(); f.enableConnect();
+      const page = await openPage(`${local.origin}/orgs/${org}/settings/executors`, { init: seedLocale(locale), width, height });
+      if (scale === 2) await cdp.send('Emulation.setDeviceMetricsOverride', {
+        width: width / scale, height: height / scale, deviceScaleFactor: scale, mobile: false,
+      }, page.sessionId);
+      check('registry and 40-character profile are visible', await waitTrue(page,
+        `Boolean(${binary}?.getClientRects().length && ${profile}?.getClientRects().length)`, 'long profile and registry', 3000), true);
+      const from = ledger.length;
+      const summary = `${binary}.querySelector('summary')`;
+      const validate = `${binary}.querySelector('button')`;
+      const register = `${binary}.querySelectorAll('button')[1]`;
+      const registerLabel = tr(locale, 'settings.executors.binaries.registerOn', { runtime: local.origin });
+      const key = async (key, code, windowsVirtualKeyCode, modifiers = 0) => {
+        for (const type of ['keyDown', 'keyUp']) await cdp.send('Input.dispatchKeyEvent', {
+          type, key, code, windowsVirtualKeyCode, nativeVirtualKeyCode: windowsVirtualKeyCode, modifiers,
+        }, page.sessionId);
+      };
+      const focus = () => evaluate(page, `(() => {
+        const active = document.activeElement;
+        const action = ${register};
+        const style = getComputedStyle(active);
+        const rect = active.getBoundingClientRect();
+        const ringOutset = style.boxShadow.includes('inset') ? 0 : 4;
+        const clipped = (box, x = true, y = true) =>
+          (x && (rect.left - ringOutset < box.left || rect.right + ringOutset > box.right)) ||
+          (y && (rect.top - ringOutset < box.top || rect.bottom + ringOutset > box.bottom));
+        let ringClipped = clipped({left: 0, top: 0, right: innerWidth, bottom: innerHeight});
+        for (let parent = active.parentElement; parent && !ringClipped; parent = parent.parentElement) {
+          const overflow = getComputedStyle(parent);
+          ringClipped = clipped(parent.getBoundingClientRect(), overflow.overflowX !== 'visible', overflow.overflowY !== 'visible');
+        }
+        return {
+          documentFocused: document.hasFocus(),
+          active: active === ${path} ? 'input' : active === ${summary} ? 'summary'
+            : active === ${validate} ? 'validate' : active === action ? 'register' : active.tagName,
+          enabled: Boolean(action && !action.disabled && action.getClientRects().length),
+          focusVisible: active.matches(':focus-visible'),
+          indicator: style.boxShadow !== 'none' || (style.outlineStyle !== 'none' && parseFloat(style.outlineWidth) > 0),
+          ringClipped,
+        };
+      })()`);
+      await clickSrc(page, summary);
+      await cdp.send('Page.bringToFront', {}, page.sessionId);
+      await key('Tab', 'Tab', 9);
+      check('trusted Tab starts on the Advanced path input', (await focus()).active, 'input');
+      await cdp.send('Input.insertText', { text: '/synthetic/path-b' }, page.sessionId);
+      await key('Tab', 'Tab', 9);
+      check('next trusted Tab reaches Validate', (await focus()).active, 'validate');
+      await key('Tab', 'Tab', 9);
+      await key('Tab', 'Tab', 9, 8);
+      check('trusted Shift-Tab returns to Validate', (await focus()).active, 'validate');
+      await key('Tab', 'Tab', 9);
+      const before = await focus();
+      check('keyboard reaches the complete Register and displays focus for this origin', before,
+        { documentFocused: true, active: 'register', enabled: true, focusVisible: true, indicator: true, ringClipped: false });
+      check('full translated Register label and long origin', await evaluate(page,
+        `${register}?.textContent.trim() === ${quote(registerLabel)}`), true);
+      check('Register announces the verified slug and long origin before action', await evaluate(page, `(() => {
+        const action = ${register};
+        const scope = document.getElementById(action?.getAttribute('aria-describedby'));
+        return Boolean(scope?.textContent.includes(${quote(local.origin)}) && scope.textContent.includes(${quote(org)}));
+      })()`), true);
+      const widths = await evaluate(page, `(() => {
+        const profile = ${profile};
+        const status = profile?.querySelector('[data-testid=profile-health]');
+        return [profile, status, ${register}].map(el => el && ({
+          internalOverflow: el.scrollWidth - el.clientWidth,
+          rightOverflow: Math.round(el.getBoundingClientRect().right - innerWidth),
+        }));
+      })()`);
+      check('profile, status and Register fit the content width',
+        widths.map(size => Boolean(size && size.internalOverflow <= 1 && size.rightOverflow <= 1)), [true, true, true]);
+      if (widths.some(size => !size || size.internalOverflow > 1 || size.rightOverflow > 1)) {
+        console.log('  layout overflow in CSS pixels (profile, status, Register):', JSON.stringify(widths));
+      }
+      const timing = tr(locale, 'settings.executors.binaries.intro').split('{connect}')[0].trim();
+      check('visible scope copy explains when binary changes take effect', await evaluate(page, `(() => {
+        const intro = ${binary}.closest('section').querySelector('p');
+        return Boolean(intro?.getClientRects().length && intro.textContent.includes(${quote(timing)}));
+      })()`), true);
+      check('focus alone never registers', ledger.slice(from).filter(row => row.path.endsWith('/register')).length, 0);
+      await evaluate(page, `(() => {
+        window.registerClicks = [];
+        const action = ${register};
+        action.addEventListener('click', event => window.registerClicks.push([event.isTrusted, event.detail]));
+      })()`);
+      await key(' ', 'Space', 32);
+      const until = Date.now() + 2500;
+      const registered = () => ledger.slice(from).filter(row => row.method === 'POST' && row.path === '/api/v1/executor-binaries/register');
+      while (!registered().length && Date.now() < until) await pause(25);
+      check('one trusted keyboard click', await evaluate(page, 'window.registerClicks'), [[true, 0]]);
+      check('keyboard Register sends one deliberate action', registered().length, 1);
+      const pending = await focus();
+      check('pending Register keeps a visible keyboard position on the path input', pending,
+        { documentFocused: true, active: 'input', enabled: false, focusVisible: true, indicator: true, ringClipped: false });
+      const moveDuringPending = locale === 'en' && width === 1440 && scale === 1;
+      if (moveDuringPending) {
+        await key('Tab', 'Tab', 9, 8);
+        check('operator can leave the path input while Register is pending', (await focus()).active, 'summary');
+      }
+      f.releaseRegistration();
+      check('the registered path and status settle in this row', await waitTrue(page,
+        `Boolean(${binary}?.querySelector('code') && ${path}?.value === '' && ${register}?.disabled)`,
+        'settled Register', 3000), true);
+      const settled = await focus();
+      if (moveDuringPending) {
+        check('settlement leaves focus where the operator moved it', settled.active, 'summary');
+      } else {
+        check('settled Register preserves the visible keyboard position', settled,
+          { documentFocused: true, active: 'input', enabled: false, focusVisible: true, indicator: true, ringClipped: false });
+      }
+      check('settlement did not replay Register', registered().length, 1);
+      await closePage(page); endCase();
     }
   }
   if (want('W02')) {
     for (const first of ['allow','disable']) {
-      beginCase(`W02-${first}`, 'same-turn shared fence survives unmount and isolates org completion');
+      beginCase(`W02-${first}`, 'same-turn admission holds navigation and isolates separately admitted orgs');
       const page = await open({ state: first === 'disable' ? 'Allowed' : 'Disabled' }); f.setMutation('hold');
       const from = ledger.length;
       await evaluate(page, `(() => { const first=${button(first)}, allow=${button('allow')}, disable=${button('disable')}; first.click(); first.click(); allow.click(); disable.click(); first.dispatchEvent(new KeyboardEvent('keydown', { key:'Enter', bubbles:true })); first.dispatchEvent(new KeyboardEvent('keyup', { key:'Enter', bubbles:true })); })()`);
@@ -1062,20 +1807,34 @@ export async function runWorkflowSetupCases(h, { org, fixture: f, selected = 'al
       await evaluate(page, `${button('allow')}.focus()`);
       for (const type of ['keyDown','keyUp']) await cdp.send('Input.dispatchKeyEvent', { type, key:'Enter', code:'Enter', windowsVirtualKeyCode:13, nativeVirtualKeyCode:13, ...(type==='keyDown'?{text:'\r'}:{}) },page.sessionId);
       check('trusted keyboard activation also stays fenced',puts(from).length,1);
-      await navigate(page, org, 'runs'); await navigate(page, org);
-      check('pending original survives pane unmount', await waitTrue(page, text(original.body.operation_key), 'original key'), true);
-      await navigate(page, OTHER);
-      await fire(page, 'allow'); await pause(150);
+      const preferences = `/orgs/${org}/settings/preferences`;
+      const sameDocumentLink = `document.querySelector('a[href="${preferences}"]')`;
+      await clickSrc(page, sameDocumentLink);
+      const hold = `document.querySelector('[data-owner-gate="hold"] [data-owner-status="pending"]')`;
+      const heldNavigation = await waitTrue(page, `Boolean(${hold})`, 'pending owner hold', 2000);
+      check('same-document navigation stays with the pending owner', [heldNavigation,
+        await evaluate(page, `location.pathname.endsWith('/settings/organization')`)], [true, true]);
+      check('one request during the hold', puts(from).length, 1);
+
+      const other = await openPage(`${base}/orgs/${OTHER}/settings/organization`, { init: seedLocale('en') });
+      await waitTrue(other, `!(${locked('allow')})`, 'independently admitted other org');
+      const [otherRequest] = await mutation(other, 'allow');
       check('other org has its own pending action', puts(from).filter(r => r.path.includes(`/${OTHER}/`)).length, 1);
-      // Release A only while B remains pending; the fixture captures requests in order.
-      f.releaseOne(); await pause(250);
-      check('A key never appears in B', await evaluate(page, `!(${text(original.body.operation_key)})`), true);
-      check('A completion cannot release B fence',await evaluate(page,locked('allow')),true);
-      f.release(); await pause(100);
-      await navigate(page, org);
+      f.releaseOne();
+      check('settlement opens the original destination', await waitTrue(page,
+        `location.pathname === ${quote(preferences)}`, 'held navigation proceeds'), true);
+      check('A key never appears in B', await evaluate(other, `!(${text(original.body.operation_key)})`), true);
+      check('A completion cannot release B fence',await evaluate(other,locked('allow')),true);
+      f.release();
+      check('B settles its own original key', await waitTrue(other, text(otherRequest.body.operation_key), 'other receipt'), true);
+      await evaluate(page, `document.querySelector('a[href="/orgs/${org}/settings/organization"]').click()`);
+      check('same-document return reaches the actual Setup route', await waitTrue(page,
+        `location.pathname === ${quote(`/orgs/${org}/settings/organization`)}`, 'history return', 2000), true);
       check('A completion returns to its own org', await waitTrue(page, text(tr('en','seqwf.setup.admissionConfirmed',{generation:2})), 'own receipt'), true);
+      check('same original key survives pane unmount and return', await evaluate(page,text(original.body.operation_key)),true);
       check('one mutation in originating org', puts(from).filter(r => r.path.includes(`/${org}/`)).length, 1);
       check('original kind/body/key unchanged', puts(from)[0].body, original.body);
+      await closePage(other);
       await closePage(page); endCase();
     }
   }
@@ -1353,7 +2112,16 @@ export async function runWorkflowSetupCases(h, { org, fixture: f, selected = 'al
   }
   beginCase('P01-browser-boundary','setup never sends a Start or domain registration mutation');
   check('no workflow Start/Draft registration request',ledger.filter(r => r.method !== 'GET' && /\/workflows\//.test(r.path) && !/\/settings(?:\/v2|\/admission)?$/.test(r.path)),[]);
-  if (selected === 'W07') check('real cancel POST exercised', ledger.some(r => r.method === 'POST' && r.path.endsWith('/cancel')), true);
+  if (selected === 'settings-r3-layout') check('real keyboard Register paths exercised', ledger.some(row =>
+    row.method === 'POST' && row.path === '/api/v1/executor-binaries/register'), true);
+  else if (selected === 'settings-r3-mint') check('real Settings mint exercised', ledger.some(row =>
+    row.method === 'POST' && row.path === '/api/v1/auth/registration-token/runtime'), true);
+  else if (selected === 'settings-r3-fresh') check('real Capacity and Founder reads exercised', ledger.some(row =>
+    row.capacityStimulus) && ledger.some(row => row.identityStimulus), true);
+  else if (selected === 'settings-r3') check('real mounted executor requests exercised', ledger.some(row =>
+    row.method === 'POST' && row.path === '/api/v1/auth/registration-token/runtime') && ledger.some(row =>
+    row.method === 'POST' && row.path === '/api/v1/executor-binaries/register'), true);
+  else if (selected === 'W07') check('real cancel POST exercised', ledger.some(r => r.method === 'POST' && r.path.endsWith('/cancel')), true);
   else if (selected === 'W06') check('real run detail GET exercised',ledger.some(r=>r.method==='GET'&&r.path.includes('/views/v2/runs/')),true);
   else if (selected.startsWith('W08')) check('real task paged reads and no workflow mutations',ledger.some(r=>r.path.endsWith('/sequential-workflows')&&r.search.includes('cursor='))&&!ledger.some(r=>r.method!=='GET'&&r.path.includes('/workflows/')),true);
   // Read-only selections (landing, absence, authoring) assert reads and zero writes; action cases still require a PUT.

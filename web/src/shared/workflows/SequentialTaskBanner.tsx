@@ -179,9 +179,9 @@ function GenericLinkedRun({ run, taskId, base, relationships }: { run: GenericSe
 }
 
 /** Advisory evidence remains visible alongside a failed workflow read. */
-export function WorkflowSetupStatusCard(): JSX.Element {
+export function WorkflowSetupStatusCard({ scope }: { scope?: import('@/design-system/providers/DataContext').SettingsReadScope } = {}): JSX.Element {
   const { t } = useTranslation();
-  const q = useWorkflowSetupStatus();
+  const q = useWorkflowSetupStatus(scope);
   const data = q.data;
   const report = data?.integrity_report;
   const states: Record<string, MessageKey> = {

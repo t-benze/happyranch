@@ -136,7 +136,7 @@ export function OverviewPage(): JSX.Element {
           <span className="flex-1" />
 
           <Link
-            to={`/orgs/${slug}/settings/organization`}
+            to={`/orgs/${slug}/settings/organization#settings-work-hours`}
             className="text-accent-text text-xs hover:underline"
           >
             {t('workHours.manageOperatingControl')}

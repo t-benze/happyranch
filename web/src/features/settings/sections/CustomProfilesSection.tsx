@@ -20,13 +20,14 @@
  * registry (executors.json) keyed by the profile name — the same gating as
  * built-ins (THR-107 seq155). No PATH-based fallback is used.
  */
+import type { SettingsScope } from '../useSettingsScope';
 import { useParams } from 'react-router-dom';
 import { OwnerSaveNotice, useConfigOwner } from '@/shared/owners';
 import { REMOTE_OPS, isRemoteReadOnlyError, useRemoteHost, useRemoteReadOnly } from '@/lib/remotePolicy';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { CheckCircle2, RefreshCw, Terminal, Trash2, XCircle } from 'lucide-react';
 import { Button } from '@/design-system/primitives/Button';
-import { ApiError } from '@/lib/api';
+import { ApiError, NotSentError } from '@/lib/api';
 import { useAdapters, type AdapterEntry } from '@/hooks/adapters';
 import {
   RUNTIME_PROFILES_KEY,
@@ -36,6 +37,7 @@ import {
 } from '@/hooks/runtime-executors';
 import { useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from '@/hooks/i18n';
+import { useTargetGeneration } from '@/lib/native/hooks';
 import type { MessageKey } from '@/lib/i18n';
 import { isOrgSecretContentRefused, ORG_SECRET_CONTENT_REFUSED_KEY } from '@/lib/orgSecretRefusal';
 
@@ -97,7 +99,7 @@ function HealthPill({ present }: { present: boolean }): JSX.Element {
   const { t } = useTranslation();
   return (
     <span
-      className={`text-mono-sm inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 font-semibold tabular-nums ${
+      className={`text-mono-sm inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-full px-2.5 py-0.5 font-semibold wrap-anywhere tabular-nums ${
         present
           ? 'text-status-open bg-tier-green-tint'
           : 'text-status-archived border-border-default border bg-transparent'
@@ -105,7 +107,7 @@ function HealthPill({ present }: { present: boolean }): JSX.Element {
       data-testid="profile-health"
       data-present={present}
     >
-      <span className="inline-block h-1.5 w-1.5 rounded-full bg-current opacity-70" aria-hidden />
+      <span className="inline-block h-1.5 w-1.5 rounded-full bg-current opacity-70 shrink-0" aria-hidden />
       {present
         ? t('settings.executors.profiles.onMachine')
         : t('settings.executors.profiles.notOnMachine')}
@@ -116,14 +118,19 @@ function HealthPill({ present }: { present: boolean }): JSX.Element {
 function ProfileRow({
   profile,
   adapters,
+  scope,
   onReconnect,
 }: {
   profile: RuntimeProfileEntry;
   adapters: AdapterEntry[];
+  scope?: SettingsScope;
   onReconnect?: (name: string) => void;
 }): JSX.Element {
   const { t, render } = useTranslation();
+  const scopeLabel = scope?.label;
   const [confirming, setConfirming] = useState(false);
+  const generation = useTargetGeneration();
+  const [confirmGeneration, setConfirmGeneration] = useState<string | null>(null);
   const [error, setError] = useState<HeldError | null>(null);
   const remove = useRemoveRuntimeProfile();
   const qc = useQueryClient();
@@ -136,6 +143,7 @@ function ProfileRow({
     page: 'settings.executors',
     subject: profile.name,
     org: slug ?? null,
+    computer: scope?.runtime,
     dirty: false,
     draft: null,
   });
@@ -148,19 +156,17 @@ function ProfileRow({
   const reconnectReadOnly = useRemoteHost() !== null;
 
   const onConfirmRemove = async (): Promise<void> => {
-    if (removeReadOnly) return;
+    if (scope?.canAct() === false || removeReadOnly || confirmGeneration === null || confirmGeneration !== generation) return;
     setError(null);
     const result = await owner.track(async () => {
+      if (scope?.canAct() === false) throw new NotSentError();
       try {
-        await remove.mutateAsync(profile.name);
+        await remove.mutateAsync({ name: profile.name, generation: confirmGeneration });
       } catch (err) {
-        // 404 = the name is no longer a custom profile (removed out from under
-        // us). The end state we wanted — profile gone — already holds, so treat
-        // it as success: force a refetch (the mutation's onSuccess didn't run)
-        // and collapse.
+        // A fresh list can show the current state after a 404. The refusal
+        // does not acknowledge a removal by this action.
         if (err instanceof ApiError && err.status === 404) {
           void qc.invalidateQueries({ queryKey: RUNTIME_PROFILES_KEY });
-          return;
         }
         throw err;
       }
@@ -176,14 +182,14 @@ function ProfileRow({
 
   return (
     <div
-      className="border-border-default bg-surface-raised rounded-lg border p-4"
+      className="border-border-default bg-surface-raised min-w-0 rounded-lg border p-4 wrap-anywhere"
       data-testid={`profile-row-${profile.name}`}
       data-present={profile.present}
     >
-      <div className="flex items-center justify-between gap-3">
-        <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex min-w-0 items-start gap-2">
           <Terminal size={16} aria-hidden className="text-text-secondary shrink-0" />
-          <span className="text-text-primary font-mono text-sm font-medium">{profile.name}</span>
+          <span className="text-text-primary font-mono text-sm font-medium wrap-anywhere">{profile.name}</span>
         </div>
         <HealthPill present={profile.present} />
       </div>
@@ -222,19 +228,23 @@ function ProfileRow({
 
       {/* Guarded remove: first click arms a confirm/cancel step (S3 has no
           confirm-before-destructive primitive to reuse). */}
-      <div className="mt-3 flex items-center gap-2">
+      <div className="mt-3 flex flex-wrap items-center gap-2">
         {confirming ? (
           <>
+            {scopeLabel && <p className="text-text-secondary w-full break-words text-sm">{scopeLabel}</p>}
+            <p className="text-feedback-danger w-full text-sm">{t('settings.executors.profiles.removeImpact')}</p>
             <Button
               type="button"
               variant="destructive"
+              className="h-auto max-w-full whitespace-normal text-left wrap-anywhere"
               onClick={() => void onConfirmRemove()}
-              disabled={removing || removeReadOnly}
+              disabled={removing || removeReadOnly || owner.saveRefused || confirmGeneration !== generation}
               data-testid={`profile-confirm-remove-${profile.name}`}
             >
               {removing
                 ? t('settings.executors.profiles.removing')
-                : t('settings.executors.profiles.confirmRemove')}
+                : scope?.runtime ? t('settings.executors.profiles.confirmRemoveOn', { name: profile.name, runtime: scope.runtime })
+                  : t('settings.executors.profiles.confirmRemove')}
             </Button>
             <Button
               type="button"
@@ -254,6 +264,7 @@ function ProfileRow({
               <Button
                 type="button"
                 variant="secondary"
+                className="max-w-full whitespace-normal wrap-anywhere"
                 onClick={() => onReconnect(profile.name)}
                 disabled={reconnectReadOnly}
                 data-testid={`profile-reconnect-${profile.name}`}
@@ -265,8 +276,12 @@ function ProfileRow({
             <Button
               type="button"
               variant="secondary"
-              onClick={() => setConfirming(true)}
-              disabled={removeReadOnly}
+              className="max-w-full whitespace-normal wrap-anywhere"
+              onClick={() => {
+                setConfirmGeneration(generation);
+                setConfirming(true);
+              }}
+              disabled={removeReadOnly || owner.saveRefused || generation === null}
               data-testid={`profile-remove-${profile.name}`}
             >
               <Trash2 aria-hidden="true" size={14} />
@@ -293,15 +308,23 @@ function ProfileRow({
 
 export function CustomProfilesSection({
   onReconnect,
+  scope,
 }: {
   /** Reopen the shared ConnectFlow for this existing profile name (#701). */
   onReconnect?: (name: string) => void;
+  scope?: SettingsScope;
 } = {}): JSX.Element {
   const { t, render } = useTranslation();
-  const query = useRuntimeProfiles();
+  const readGeneration = scope?.generation;
+  const admitted = !scope || !!scope.label;
+  const query = useRuntimeProfiles(readGeneration, scope?.readVisit, admitted);
   const profiles = query.data?.profiles ?? [];
-  const adaptersQuery = useAdapters();
-  const adapters = adaptersQuery.data ?? [];
+  const adaptersQuery = useAdapters(readGeneration, scope?.readVisit, admitted);
+  const adapters = adaptersQuery.isError ? [] : adaptersQuery.data ?? [];
+  const available = !!query.data && !query.isError && (!scope || !!scope.label);
+  const availableRef = useRef(available);
+  availableRef.current = available;
+  const rowScope = scope && { ...scope, canAct: () => availableRef.current && scope.canAct() };
 
   return (
     <section className="space-y-3" data-testid="custom-profiles-section">
@@ -330,8 +353,8 @@ export function CustomProfilesSection({
         </p>
       )}
 
-      {query.data &&
-        (profiles.length === 0 ? (
+      {query.data && <div hidden={!available}>
+        {profiles.length === 0 ? (
           <p
             className="text-text-muted flex items-center gap-1.5 text-sm"
             data-testid="custom-profiles-empty"
@@ -350,11 +373,13 @@ export function CustomProfilesSection({
                 key={profile.name}
                 profile={profile}
                 adapters={adapters}
+                scope={rowScope}
                 onReconnect={onReconnect}
               />
             ))}
           </div>
-        ))}
+        )}
+      </div>}
     </section>
   );
 }

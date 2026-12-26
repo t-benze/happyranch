@@ -9,5 +9,5 @@ import { useData } from '@/design-system/providers/DataContext';
 
 export const useDashboardSummary: ReturnType<
   typeof useData
->['dashboard']['useDashboardSummary'] = () =>
-  useData().dashboard.useDashboardSummary();
+>['dashboard']['useDashboardSummary'] = (enabled) =>
+  useData().dashboard.useDashboardSummary(enabled);

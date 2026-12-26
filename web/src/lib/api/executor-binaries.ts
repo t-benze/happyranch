@@ -16,6 +16,7 @@
  * No invented fields.
  */
 import { request } from './client';
+import { requireLocalSettingsTarget } from './settings';
 
 /** The four built-in executor kinds. The list route returns only kinds that
  *  have a stored path, so the client infers the never-registered ones from
@@ -80,22 +81,30 @@ export interface RemoveBinaryResponse {
 }
 
 /** List all executor kinds with a stored path plus their current validity. */
-export const listExecutorBinaries = (): Promise<BinaryRegistryList> =>
-  request('/executor-binaries');
+export const listExecutorBinaries = (generation?: string, signal?: AbortSignal): Promise<BinaryRegistryList> =>
+  request('/executor-binaries', { pinnedRead: generation, signal });
 
-/** Register (or update) the absolute binary path for an executor kind. The
- *  daemon validates BEFORE storing — a bad path throws ApiError (422). */
-export const registerExecutorBinary = (
+/** Register or update an absolute path after the daemon validates it. */
+export async function registerExecutorBinary(
   body: RegisterBinaryRequest,
-): Promise<RegisterBinaryResponse> =>
-  request('/executor-binaries/register', { method: 'POST', body });
+  generation: string,
+): Promise<RegisterBinaryResponse> {
+  requireLocalSettingsTarget(generation);
+  return request('/executor-binaries/register', {
+    method: 'POST', body, pinnedTarget: generation, replayOnUnauthorized: false,
+  });
+}
 
-/** Validate a path (absolute + exists + executable) WITHOUT storing it. Never
- *  throws for a bad path — returns `{ valid: false, error }` instead. */
-export const validateExecutorBinary = (
+/** Check an absolute path without storing it. */
+export async function validateExecutorBinary(
   body: ValidateBinaryRequest,
-): Promise<ValidateBinaryResponse> =>
-  request('/executor-binaries/validate', { method: 'POST', body });
+  generation: string,
+): Promise<ValidateBinaryResponse> {
+  requireLocalSettingsTarget(generation);
+  return request('/executor-binaries/validate', {
+    method: 'POST', body, pinnedTarget: generation, replayOnUnauthorized: false,
+  });
+}
 
 /** Atomically remove a stored binary path from the machine-local registry.
  *  ``expected_name`` must equal the URL kind exactly and ``expected_path``

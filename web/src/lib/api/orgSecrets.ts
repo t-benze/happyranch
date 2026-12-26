@@ -6,8 +6,8 @@ export interface SecretMutation { name: string; updated_at?: string; deleted?: t
 export type SecretOutcome = { operation_id: string; outcome: 'unknown' } |
   (SecretMutation & { outcome: 'committed'; action: 'create' | 'replace' | 'delete' });
 const path = (slug: string) => `/orgs/${encodeURIComponent(slug)}/secrets`;
-export const listOrgSecrets = (slug: string): Promise<{ key_state: 'available' | 'locked'; revision: number; secrets: SecretMetadata[] }> =>
-  request(path(slug));
+export const listOrgSecrets = (slug: string, generation?: string, signal?: AbortSignal): Promise<{ key_state: 'available' | 'locked'; revision: number; secrets: SecretMetadata[] }> =>
+  request(path(slug), { pinnedRead: generation, signal });
 export const checkOrgSecretKey = (slug: string): Promise<{ key_state: 'available' | 'locked'; hold_reason: 'org_secrets_locked' | null }> =>
   request(`${path(slug)}/key-status`, { method: 'POST', replayOnUnauthorized: false });
 export const getOrgSecretOutcome = (slug: string, operationId: string): Promise<SecretOutcome> =>

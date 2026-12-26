@@ -27,19 +27,24 @@
  * custom profiles today — that lands in S4. This surface does NOT synthesise a
  * throwaway custom-profiles list.
  */
+import { Link } from 'react-router-dom';
 import { useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft, Plug } from 'lucide-react';
 import { Button } from '@/design-system/primitives/Button';
 import { ConnectFlow } from '@/shared/connect/ConnectFlow';
-import type { ConnectMode } from '@/shared/connect/useRuntimeConnect';
+import type { ConnectMode, ConnectSettingsScope } from '@/shared/connect/useRuntimeConnect';
 import { RUNTIME_PROFILES_KEY } from '@/hooks/runtime-executors';
+import { NotSentError } from '@/lib/api';
+import { OwnerSaveNotice, useConfigOwner, useOwnerGate } from '@/shared/owners';
+import { classifySaveError } from '@/lib/owners/ownerRegistry';
 import { useTranslation } from '@/hooks/i18n';
 import { useOrgSlugOptional } from '@/lib/orgSlug';
 import { useRemoteHost } from '@/lib/remotePolicy';
 import { RemoteReadOnlyNote } from '@/shared/remotePolicy/RemoteReadOnlyNote';
 import { ExecutorBinariesSection } from './ExecutorBinariesSection';
 import { CustomProfilesSection } from './CustomProfilesSection';
+import type { SettingsScope } from '../useSettingsScope';
 
 /** Connected-card subtitle for the Settings mount, keyed on the originating
  *  mode. The onboarding "manage your CLIs anytime from Settings" clause is
@@ -52,20 +57,66 @@ function connectedSubtitleKey(
     : 'settings.executors.connected.builtin';
 }
 
-export function ExecutorsSection(): JSX.Element {
+export function ExecutorsSection({ scope }: { scope?: SettingsScope } = {}): JSX.Element {
   const { t, render } = useTranslation();
+  const scopeLabel = scope?.label;
   // Absolute, so the link also resolves inside the desktop Settings dialog,
   // whose document URL is the Main page, not this Settings route.
   const orgSlug = useOrgSlugOptional();
   // null = list; '' = new connect; a profile name = reconnect that existing
   // custom CLI (#701) through the same ConnectFlow.
   const [connecting, setConnecting] = useState<string | null>(null);
+  const [nameDraft, setNameDraft] = useState('');
+  const { requestOwnerTransition } = useOwnerGate();
+  const transition = (destination: string, proceed: () => void) => {
+    requestOwnerTransition({
+      effect: 'changePage',
+      destination,
+      affects: owner => owner.org === (orgSlug ?? null) && owner.page === 'settings.executors',
+      proceed,
+    });
+  };
+  const openConnect = (name: string) => {
+    if (scope?.canAct() === false) return;
+    transition(name ? t('settings.executors.reconnect.heading', { name }) : t('settings.executors.connectCli'), () => {
+      if (scope?.canAct() !== false) setConnecting(name);
+    });
+  };
   const connectedSubtitle = (via: ConnectMode): string => t(connectedSubtitleKey(via));
   const qc = useQueryClient();
   // S8-2b: on a remote Host the lists stay readable; register, remove and
   // Connect a CLI (registration + custom CLI commit/retry/forget) are
-  // read-only. Validate stays available.
+  // unavailable. Manual path probes also require a ready local target.
   const remoteHost = useRemoteHost();
+  const connectOwner = useConfigOwner({
+    page: 'settings.executors',
+    subject: connecting || nameDraft || null,
+    org: orgSlug ?? null,
+    computer: scope?.runtime,
+    dirty: nameDraft.trim() !== '',
+    draft: nameDraft,
+    onDiscard: () => setNameDraft(''),
+  });
+  const connectScope: ConnectSettingsScope | undefined = scope && {
+    label: scope.label,
+    generation: scope.generation,
+    visit: scope.readVisit,
+    canAct: scope.canAct,
+    blocked: connectOwner.busy || connectOwner.saveRefused,
+    nameDraft,
+    setNameDraft,
+    changeMode: (mode, proceed) => transition(t(mode === 'builtin' ? 'settings.executors.builtinMode' : 'settings.executors.customMode'), proceed),
+    run: async (action) => {
+      const generation = scope.generation;
+      if (!generation || !scope.canAct() || connectOwner.isBusy() || connectOwner.saveRefused) throw new NotSentError();
+      const result = await connectOwner.track(async () => {
+        if (!scope.canAct()) throw new NotSentError();
+        return action(generation);
+      }, (error) => error instanceof NotSentError ? 'failed' : classifySaveError(error));
+      if (!result.ok) throw result.error;
+      return result.value;
+    },
+  };
 
   /** Collapse back to the list. Invalidate BOTH management queries so a connect
    *  (which registers via the runtime route, bypassing either mutation's own
@@ -75,18 +126,23 @@ export function ExecutorsSection(): JSX.Element {
    *  stale window and reuses the pre-connect (often empty) payload — a custom
    *  CLI just connected would stay invisible until the cache lapsed. */
   const backToList = (): void => {
-    void qc.invalidateQueries({ queryKey: ['executor-binaries'] });
-    void qc.invalidateQueries({ queryKey: RUNTIME_PROFILES_KEY });
-    setConnecting(null);
+    transition(t('settings.executors.back'), () => {
+      void qc.invalidateQueries({ queryKey: ['executor-binaries'] });
+      void qc.invalidateQueries({ queryKey: RUNTIME_PROFILES_KEY });
+      setConnecting(null);
+    });
   };
 
   return (
     <section className="space-y-8" data-testid="executors-section">
       {remoteHost && <RemoteReadOnlyNote host={remoteHost} className="" />}
-      {connecting !== null ? (
+      {connecting !== null && remoteHost === null ? (
         <div data-testid="executors-connect">
+        {scopeLabel && <p className="text-text-secondary mb-3 break-words text-sm">{t('settings.executors.actionScope', { scope: scopeLabel })}</p>}
+        <OwnerSaveNotice owner={connectOwner} />
         <ConnectFlow
           key={connecting}
+          settingsScope={connectScope}
           reconnectName={connecting === '' ? undefined : connecting}
           connectedSubtitle={connectedSubtitle}
           formHeading={
@@ -120,26 +176,26 @@ export function ExecutorsSection(): JSX.Element {
         </div>
       ) : (
         <div className="space-y-8" data-testid="executors-list">
+          {scopeLabel && <p className="text-text-secondary break-words text-sm">{t('settings.executors.actionScope', { scope: scopeLabel })}</p>}
           {/* Registered list — the primary management view (Step-0 §6-1). */}
-          <ExecutorBinariesSection />
+          <ExecutorBinariesSection scope={scope} />
 
           {/* Custom CLIs connected via the shared custom flow — list + remove
               (THR-107 S4b), consuming the S4a list/remove backend. Adapter-backed
               CLIs join the approved adapter executable here, and approved-unbound
               recovery affordances live in this area rather than a separate list. */}
-          <CustomProfilesSection onReconnect={(name) => setConnecting(name)} />
+          <CustomProfilesSection scope={scope} onReconnect={openConnect} />
 
           {/* The single "Connect a CLI" entry into the shared connect flow. */}
-          <Button
+          {remoteHost === null && <Button
             type="button"
             variant="secondary"
-            onClick={() => setConnecting('')}
-            disabled={remoteHost !== null}
+            onClick={() => openConnect('')}
             data-testid="connect-a-cli"
           >
             <Plug aria-hidden="true" size={16} />
             {t('settings.executors.connectCli')}
-          </Button>
+          </Button>}
         </div>
       )}
 
@@ -151,9 +207,10 @@ export function ExecutorsSection(): JSX.Element {
         <p className="text-text-secondary mt-1 text-sm">
           {render('settings.executors.assignment.body', {
             link: (
-              <a href={orgSlug ? `/orgs/${orgSlug}/agents` : '../agents'} className="text-accent-default hover:underline">
-                {t('settings.executors.assignment.agentsPage')}
-              </a>
+              <Link to={orgSlug ? `/orgs/${orgSlug}/agents` : '../agents'} className="text-accent-default hover:underline">
+                {orgSlug ? t('settings.executors.assignment.agentsForOrg', { org: orgSlug })
+                  : t('settings.executors.assignment.agentsPage')}
+              </Link>
             ),
           })}
         </p>

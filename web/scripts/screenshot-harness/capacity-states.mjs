@@ -501,7 +501,11 @@ const H_LABEL = 'Overall supervised-session limit';
 const pairText = (w, h) => `${W_LABEL} ${w}, ${H_LABEL} ${h}`;
 const UNKNOWN_COPY = 'HappyRanch could not confirm whether the save finished. Your edits are still here. Reconnect, then check the saved values before trying again.';
 const RECONCILE_FIRST = 'Review the latest saved values before saving again. Keep your edits using the latest version, or discard your edits and use the latest saved values.';
-const LEAVE_DIALOG = '[role="dialog"][aria-labelledby]';
+const LEAVE_DIALOG = '[role="alertdialog"][data-owner-gate]';
+const capacityDiscard = (origin) =>
+  `Discard Capacity changes for ${SLUG} on ${origin} and open /orgs/${SLUG}/settings/organization`;
+const isCapacityDiscard = (text) =>
+  /^Discard Capacity changes for alpha on http:\/\/127\.0\.0\.1:\d+ and open \/orgs\/alpha\/settings\/organization$/.test(text);
 
 const countRequests = (method) => requestLog.filter((r) => r.method === method).length;
 
@@ -563,7 +567,7 @@ const READ_EDITOR = () => {
     },
     focusedId: document.activeElement?.id || null,
     focusedTag: document.activeElement?.tagName ?? null,
-    dialogOpen: document.querySelector('[role="dialog"][aria-labelledby]') !== null,
+    dialogOpen: document.querySelector('[role="alertdialog"][data-owner-gate]') !== null,
     url: location.pathname,
   };
 };
@@ -929,7 +933,7 @@ const KEYBOARD_SCENARIOS = [
       const final = await page.evaluate(READ_EDITOR);
       // The guard is clean after the save: a real keyboard navigation departs
       // without the leave dialog.
-      const link = page.getByRole('link', { name: 'Organization', exact: true });
+      const link = page.getByRole('link', { name: 'General', exact: true });
       await link.focus();
       await page.keyboard.press('Enter');
       let departed = false;
@@ -962,7 +966,7 @@ const KEYBOARD_SCENARIOS = [
     },
   },
   {
-    // The PORTALLED leave-confirmation dialog. It is a capacity-owned surface
+    // The shared portalled leave-confirmation dialog
     // that lives outside the panel wrapper, which is exactly why its focus
     // rings were never in these rollups. Reached the way an operator reaches
     // it: a real draft — values, reason AND a checked acknowledgment — then a
@@ -974,7 +978,7 @@ const KEYBOARD_SCENARIOS = [
       await page.fill('#capacity-cap', '12');
       await page.fill('#capacity-reason', 'retained exact draft');
       await page.check('#capacity-override input[type=checkbox]');
-      const link = page.getByRole('link', { name: 'Organization', exact: true });
+      const link = page.getByRole('link', { name: 'General', exact: true });
       await link.focus();
       await page.keyboard.press('Enter');
       await page.locator(LEAVE_DIALOG).waitFor({ timeout: 15000 });
@@ -982,9 +986,9 @@ const KEYBOARD_SCENARIOS = [
     },
     start: `${LEAVE_DIALOG} button`,
     required: [
-      { key: 'stay', text: 'Stay on page' },
-      { key: 'discard-continue', text: 'Discard and continue' },
-      { key: 'dialog-close', ariaLabel: 'Close' },
+      { key: 'stay', text: 'Keep editing' },
+      { key: 'discard-continue', match: isCapacityDiscard },
+      { key: 'dialog-close', ariaLabel: 'Keep editing' },
     ],
     screenshot: true,
     operate: async (page) => {
@@ -992,14 +996,13 @@ const KEYBOARD_SCENARIOS = [
       // navigation trigger that opened the dialog (16.7).
       const records = [];
       const urlBefore = page.url();
-      const stay = await tabTo(page, { text: 'Stay on page' });
+      const defaultKeep = await page.evaluate(() => document.activeElement?.hasAttribute('data-owner-gate-default'));
+      const stay = await tabTo(page, { text: 'Keep editing' });
       if (!stay) {
-        records.push({ op: 'stay', ok: false, detail: 'Stay never reached' });
+        records.push({ op: 'stay', ok: false, detail: 'Keep editing never reached' });
       } else {
         await page.keyboard.press('Enter');
         await page.waitForTimeout(400);
-        // dock also carries `role="dialog"`, so a bare `[role="dialog"][aria-labelledby]` query
-        // is never false and would report the leave dialog as still open.
         const afterStay = await page.evaluate(() => ({
           activeTag: document.activeElement?.tagName ?? null,
           activeText: (document.activeElement?.textContent ?? '').trim(),
@@ -1008,14 +1011,14 @@ const KEYBOARD_SCENARIOS = [
           cap: document.querySelector('#capacity-cap')?.value ?? null,
           reason: document.querySelector('#capacity-reason')?.value ?? null,
           ack: document.querySelector('#capacity-override input[type=checkbox]')?.checked ?? null,
-          dialogOpen: document.querySelector('[role="dialog"][aria-labelledby]') !== null,
+          dialogOpen: document.querySelector('[role="alertdialog"][data-owner-gate]') !== null,
           url: location.href,
         }));
         records.push({
           op: 'stay',
           urlBefore,
           ...afterStay,
-          ok: afterStay.dialogOpen === false
+          ok: defaultKeep && afterStay.dialogOpen === false
             // Route unchanged by Stay.
             && urlBefore.endsWith('/settings/daemon-capacity')
             && afterStay.url.endsWith('/settings/daemon-capacity')
@@ -1026,18 +1029,18 @@ const KEYBOARD_SCENARIOS = [
             && afterStay.ack === true
             // Focus returned to the navigation trigger, not lost to <body>.
             && afterStay.activeTag === 'A'
-            && afterStay.activeText === 'Organization',
+            && afterStay.activeText === 'General',
         });
       }
       // Reopen and confirm departure really completes.
-      const link = page.getByRole('link', { name: 'Organization', exact: true });
+      const link = page.getByRole('link', { name: 'General', exact: true });
       await link.focus();
       await page.keyboard.press('Enter');
       await page.locator(LEAVE_DIALOG).waitFor({ timeout: 15000 });
       await page.waitForTimeout(200);
-      const leave = await tabTo(page, { text: 'Discard and continue' });
+      const leave = await tabTo(page, { text: capacityDiscard(new URL(page.url()).origin) });
       if (!leave) {
-        records.push({ op: 'confirmed-departure', ok: false, detail: 'Discard and continue never reached' });
+        records.push({ op: 'confirmed-departure', ok: false, detail: 'named Discard never reached' });
         return records;
       }
       await page.keyboard.press('Enter');
@@ -1087,10 +1090,10 @@ const REQUIRED_SCENARIOS = [...new Set([
 ])];
 /** The leave dialog's text that MUST be contrast-sampled while it is open. */
 const REQUIRED_DIALOG_SAMPLES = [
-  { key: 'title', match: (t) => t === 'Discard unsaved capacity changes?' },
-  { key: 'description', match: (t) => t.startsWith('Your draft has not been saved.') },
-  { key: 'stay', match: (t) => t === 'Stay on page', control: true },
-  { key: 'discard', match: (t) => t === 'Discard and continue', control: true },
+  { key: 'title', match: (t) => t === 'Unsaved changes' },
+  { key: 'description', match: (t) => t === 'These changes have not been sent and will be lost:' },
+  { key: 'stay', match: (t) => t === 'Keep editing', control: true },
+  { key: 'discard', match: isCapacityDiscard, control: true },
 ];
 const TONE_PHASES = ['rest', 'hover', 'active'];
 
@@ -1210,10 +1213,10 @@ function evaluateGate(manifest, scope = {}) {
         dialogSampleGaps.push({ ...c, sample: `tone:${phase}`, reason: 'phase not measured' });
         continue;
       }
-      // The measured sibling must be the ENABLED "Discard and continue" — an
+      // The measured sibling must be the ENABLED "named Discard" — an
       // inactive or mis-selected control is not evidence for it.
       if (got.present !== true || got.disabled !== false
-        || got.text !== 'Discard and continue'
+        || !isCapacityDiscard(got.text)
         || got.unmeasurable !== undefined || got.passesAA !== true
         || typeof got.ratio !== 'number') {
         dialogToneFindings.push({
@@ -1441,12 +1444,12 @@ function runGateSelftest(path) {
       },
     },
     {
-      name: 'a missing dialog text sample (Discard and continue)',
+      name: 'a missing dialog text sample (named Discard)',
       expect: 'leave-dialog samples missing',
       mutate: (m) => {
         m.dialogMeasurements[0].samples = drop(
           m.dialogMeasurements[0].samples,
-          (s) => (s.text ?? '').trim() === 'Discard and continue',
+          (s) => isCapacityDiscard((s.text ?? '').trim()),
         );
         return m;
       },
@@ -1466,7 +1469,7 @@ function runGateSelftest(path) {
       expect: 'low-contrast leave-dialog text',
       mutate: (m) => {
         const sample = m.dialogMeasurements[0].samples
-          .find((s) => (s.text ?? '').trim() === 'Stay on page');
+          .find((s) => (s.text ?? '').trim() === 'Keep editing');
         sample.passesAA = false;
         return m;
       },
@@ -1669,7 +1672,7 @@ const CONTRAST_FN = () => {
   // capacity-owned surface, so it is measured with the rest of the panel.
   const roots = [
     document.querySelector('#capacity-panel-heading')?.closest('div'),
-    document.querySelector('[role="dialog"][aria-labelledby]'),
+    document.querySelector('[role="alertdialog"][data-owner-gate]'),
   ].filter((node) => node !== null && node !== undefined);
   const candidates = roots.flatMap((panel) => [...panel.querySelectorAll('*')].filter((node) => {
     if (node.matches('script, style, svg, path, canvas')) return false;
@@ -1743,7 +1746,7 @@ const CONTRAST_FN = () => {
     // Which capacity-owned root this sample belongs to. The leave dialog is
     // PORTALLED, so its samples need their own identity in the rollups rather
     // than being indistinguishable from panel text.
-    const inDialog = el.closest('[role="dialog"][aria-labelledby]') !== null;
+    const inDialog = el.closest('[role="alertdialog"][data-owner-gate]') !== null;
     const fg = parse(style.color);
     const bg = effectiveBackground(el);
     if (!fg || !bg) {
@@ -1981,7 +1984,7 @@ const RING_PROBE = () => {
   // same split the contrast rollups already use. The capacity panel and its
   // PORTALLED dialog are both in scope.
   const capacityRoot = document.querySelector('#capacity-panel-heading')?.closest('div') ?? null;
-  const dialogRoot = document.querySelector('[role="dialog"][aria-labelledby]');
+  const dialogRoot = document.querySelector('[role="alertdialog"][data-owner-gate]');
   const inScope = Boolean((capacityRoot && capacityRoot.contains(el))
     || (dialogRoot && dialogRoot.contains(el)));
   let surround = el.parentElement;
@@ -2077,6 +2080,7 @@ function matchesControl(probe, want) {
   if (want.id) return probe.id === want.id;
   if (want.ariaLabel) return probe.ariaLabel === want.ariaLabel;
   if (want.type) return probe.tag === 'INPUT' && probe.type === want.type;
+  if (want.match) return want.match(probe.text);
   return (probe.text ?? '').startsWith(want.text);
 }
 
@@ -2567,7 +2571,7 @@ try {
   // it there: the 17 capture states never open the dialog and the keyboard
   // scenarios never sampled. This pass opens the dialog exactly the way an
   // operator does, samples EVERY dialog string with the same `CONTRAST_FN` the
-  // panel uses, and measures the genuinely enabled `Discard and continue`
+  // panel uses, and measures the genuinely enabled `named Discard`
   // through real rest / hover / active pointer phases.
   //
   // It is deliberately ISOLATED from the keyboard operations, in its own
@@ -2603,7 +2607,7 @@ try {
       await dlgPage.fill('#capacity-cap', '12');
       await dlgPage.fill('#capacity-reason', 'retained exact draft');
       await dlgPage.check('#capacity-override input[type=checkbox]');
-      const navLink = dlgPage.getByRole('link', { name: 'Organization', exact: true });
+      const navLink = dlgPage.getByRole('link', { name: 'General', exact: true });
       await navLink.focus();
       await dlgPage.keyboard.press('Enter');
       await dlgPage.locator(LEAVE_DIALOG).waitFor({ timeout: 15000 });

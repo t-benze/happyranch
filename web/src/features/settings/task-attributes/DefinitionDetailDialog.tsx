@@ -12,7 +12,8 @@
  *   canonical founder identity, so every version's actor is rendered with
  *   `useIdentityPresentation().label('founder')` — never a literal name.
  */
-import { useCallback, useEffect, useState } from 'react';
+import type { SettingsScope } from '../useSettingsScope';
+import { useCallback, useLayoutEffect, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { Button } from '@/design-system/primitives/Button';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/design-system/primitives/Dialog';
@@ -34,8 +35,15 @@ function pageBelow(version: number, size: number): number[] {
   return versions;
 }
 
-export function DefinitionDetailDialog({
+type DetailProps = Parameters<typeof DefinitionDetail>[0];
+
+export function DefinitionDetailDialog(props: DetailProps): JSX.Element {
+  return <DefinitionDetail key={props.scope?.readVisit ?? 'unscoped'} {...props} />;
+}
+
+function DefinitionDetail({
   definitionId,
+  scope,
   offerEdit,
   offerArchive,
   onClose,
@@ -43,6 +51,7 @@ export function DefinitionDetailDialog({
   onArchive,
 }: {
   definitionId: string;
+  scope?: SettingsScope;
   offerEdit: boolean;
   offerArchive: boolean;
   onClose: () => void;
@@ -51,9 +60,10 @@ export function DefinitionDetailDialog({
 }): JSX.Element {
   const { slug = '' } = useParams<{ slug: string }>();
   const { t, locale } = useTranslation();
-  const { label } = useIdentityPresentation();
-  const read = useDefinition(definitionId);
-  const current = read.data?.definition ?? null;
+  const active = !scope || !!scope.label;
+  const { label } = useIdentityPresentation(scope?.generation, scope ? (active ? scope.readVisit : null) : undefined);
+  const read = useDefinition(active ? definitionId : null);
+  const current = read.isSuccess && !read.isFetching ? read.data?.definition ?? null : null;
   const editability = read.data?.editability ?? null;
   const settled = read.isSuccess && !read.isFetching;
   const actor = label('founder');
@@ -61,15 +71,17 @@ export function DefinitionDetailDialog({
   const [pages, setPages] = useState<number[][]>([]);
   const [loaded, setLoaded] = useState<Map<number, AttributeDefinition>>(new Map());
   const currentVersion = current?.version ?? 0;
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (currentVersion > 1) setPages([pageBelow(currentVersion, FIRST_PAGE)]);
     else setPages([]);
     setLoaded(new Map());
   }, [currentVersion]);
-  const onLoaded = useCallback((defs: AttributeDefinition[]) => {
+  const onLoaded = useCallback((versions: number[], defs?: AttributeDefinition[]) => {
     setLoaded((prev) => {
+      if (!defs && !versions.some((version) => prev.has(version))) return prev;
       const next = new Map(prev);
-      for (const d of defs) next.set(d.version, d);
+      for (const version of versions) next.delete(version);
+      for (const d of defs ?? []) next.set(d.version, d);
       return next;
     });
   }, []);
@@ -82,7 +94,7 @@ export function DefinitionDetailDialog({
   const readonlyCode = editability?.refusal_reason?.code;
 
   return (
-    <Dialog open onOpenChange={(next) => { if (!next) onClose(); }}>
+    <Dialog open={active} onOpenChange={(next) => { if (!next) onClose(); }}>
       <DialogContent className="flex max-w-xl min-w-0 flex-col gap-0 overflow-hidden p-0" closeLabel={t('settings.taskAttributes.detail.close')} aria-describedby="ta-detail-sub">
         <div className="px-6 pt-6 pb-3 pr-12">
           <DialogTitle className="font-display text-lg break-words">{current?.name ?? t('settings.taskAttributes.detail.loading')}</DialogTitle>
@@ -188,13 +200,13 @@ function HistoryPage({
 }: {
   definitionId: string;
   versions: number[];
-  onLoaded: (defs: AttributeDefinition[]) => void;
+  onLoaded: (versions: number[], defs?: AttributeDefinition[]) => void;
 }): JSX.Element | null {
   const { t } = useTranslation();
   const page = useDefinitionVersions(definitionId, versions, true);
-  useEffect(() => {
-    if (page.isSuccess && page.data) onLoaded(page.data.map((r) => r.definition));
-  }, [page.isSuccess, page.data, onLoaded]);
+  useLayoutEffect(() => {
+    onLoaded(versions, page.data?.map((r) => r.definition));
+  }, [versions, page.data, onLoaded]);
   if (page.isSuccess) return null;
   if (page.isError && !page.isFetching) {
     return (

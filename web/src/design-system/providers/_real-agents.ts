@@ -64,14 +64,16 @@ export const realAgentsApi: AgentsApi = {
     });
   },
 
-  useAgentsList: () => {
+  useAgentsList: (options) => {
     const slug = useRealOrgSlug();
-    return useQuery({
-      queryKey: ['agents', slug],
-      queryFn: () => agentsApi.listAgents(slug),
-      enabled: !!slug,
+    const scope = options?.scope;
+    const query = useQuery({
+      queryKey: scope ? ['agents', slug, scope.generation, scope.visit] : ['agents', slug],
+      queryFn: (context) => agentsApi.listAgents(slug, false, scope ? { signal: context.signal, pinnedRead: scope.generation ?? undefined } : undefined),
+      enabled: !!slug && options?.enabled !== false && (!scope || (scope.generation !== null && scope.visit !== null)),
       staleTime: 5 * 60 * 1000,
     });
+    return scope ? { ...query, data: query.isSuccess ? query.data : undefined } : query;
   },
 
   useEnrollmentsList: (params) => {

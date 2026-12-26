@@ -451,7 +451,7 @@ export interface AgentsApi {
   useReadAgentSystemPrompt: () => MutationLike<
     { slug: string; agentName: string }, import('@/lib/api/types').AgentSummary | undefined
   >;
-  useAgentsList: () => QueryLike<{ agents: import('@/lib/api/agents').AgentSummary[] }> & {
+  useAgentsList: (options?: { enabled?: boolean; scope?: SettingsReadScope }) => QueryLike<{ agents: import('@/lib/api/agents').AgentSummary[] }> & {
     fetchStatus: 'idle' | 'fetching' | 'paused';
     /** Resolves with the settled read: `isError` is true when this read failed. */
     refetch: () => Promise<{
@@ -665,7 +665,7 @@ export interface SkillsApi {
 // ---------------------------------------------------------------------------
 
 export interface DashboardApi {
-  useDashboardSummary: () => QueryLike<DashboardSummaryResponse>;
+  useDashboardSummary: (enabled?: boolean) => QueryLike<DashboardSummaryResponse>;
 }
 
 // ---------------------------------------------------------------------------
@@ -673,15 +673,20 @@ export interface DashboardApi {
 // Phase 2 adds useUpdateOrgSettings (mutation) for editable Org fields.
 // ---------------------------------------------------------------------------
 
+export interface SettingsReadScope {
+  generation: string | null;
+  visit: number | null;
+}
+
 export interface SettingsApi {
-  useSettings: () => QueryLike<SettingsSnapshot>;
-  useUpdateOrgSettings: () => MutationLike<
+  useSettings: (scope?: SettingsReadScope) => QueryLike<SettingsSnapshot> & { accessRefused?: boolean };
+  useUpdateOrgSettings: (generation?: string | null) => MutationLike<
     import('@/lib/api/types').OrgSettingsPatch,
     import('@/lib/api/types').SettingsSnapshot
   >;
   /** Capacity slot only: `QueryLike` plus refresh/receipt/ordering metadata
    *  (TASK-8537 G1). `QueryLike` itself is deliberately NOT widened. */
-  useDaemonCapacity: () => import('./_capacity-ordering').CapacityQueryLike<
+  useDaemonCapacity: (scope?: SettingsReadScope) => import('./_capacity-ordering').CapacityQueryLike<
     import('@/lib/api/types').DaemonCapacitySnapshot
   >;
   /** Capacity slot only: `MutationLike` plus the settlement each request
@@ -732,11 +737,14 @@ export interface ThreadRoutes {
 }
 
 export interface IdentitiesApi {
-  useIdentities: () => QueryLike<import('@/lib/api/types').IdentityList>;
+  useIdentities: (generation?: string | null, visit?: number | null) => QueryLike<import('@/lib/api/types').IdentityList> & {
+    refetch?: () => Promise<Pick<QueryLike<import('@/lib/api/types').IdentityList>, 'data' | 'isError'>>;
+  };
   useReadIdentities: () => MutationLike<{ slug: string }, import('@/lib/api/types').IdentityList>;
   useRenameIdentity: () => MutationLike<{
     slug: string; kind: 'agent' | 'founder'; canonicalId: string;
     body: import('@/lib/api/types').RenameBody;
+    generation?: string;
   }, import('@/lib/api/types').IdentityView>;
   usePreflightAddresses: () => MutationLike<import('@/lib/api/identities').AddressPreflight, { recipients: string[] }>;
 }
@@ -751,20 +759,26 @@ export interface WorkflowQuery<T> extends QueryLike<T> {
 export interface SequentialSettingsFence {
   command: Sequential.SetupCommand;
   phase: 'sending' | 'uncertain' | 'conflict';
+  verificationUnavailable?: boolean;
 }
 export interface SequentialSettingsActions {
   save: (command: Sequential.SetupSaveCommand) => Promise<Sequential.SetupReceipt>;
-  admission: (command: Sequential.SequentialAdmissionCommand) => Promise<Sequential.SetupReceipt>;
+  captureAdmission: (command: Sequential.SequentialAdmissionCommand, scope: SettingsReadScope,
+    committed: Sequential.SetupSettings | null) => () => boolean;
+  admission: (command: Sequential.SequentialAdmissionCommand, owner?: {
+    generation: string;
+    canAct: () => boolean;
+  }) => Promise<Sequential.SetupReceipt>;
   /** Resolves true once the conflict is released (after a journal reconcile), false if it is kept. */
   adoptConflict: (key: string) => Promise<boolean>;
   readOperation: (key: string) => Promise<Sequential.SetupReceipt>;
 }
 
 export interface WorkflowsApi {
-  useWorkflowSetupStatus: () => WorkflowQuery<WorkflowSetupStatus>;
+  useWorkflowSetupStatus: (scope?: SettingsReadScope) => WorkflowQuery<WorkflowSetupStatus>;
   useSequentialSettingsActions: () => SequentialSettingsActions;
-  useSequentialSetupDefinitions: () => WorkflowQuery<Sequential.SetupDefinitions>;
-  useSequentialSetupSettings: (identity: string) => WorkflowQuery<Sequential.SetupSettings>;
+  useSequentialSetupDefinitions: (enabled?: boolean, scope?: SettingsReadScope) => WorkflowQuery<Sequential.SetupDefinitions>;
+  useSequentialSetupSettings: (identity: string, scope?: SettingsReadScope) => WorkflowQuery<Sequential.SetupSettings>;
   useSequentialSettingsFence: () => SequentialSettingsFence | null;
   useSequentialDefinitions: () => WorkflowQuery<Sequential.SequentialDefinitions>;
   useSequentialDefinition: (id: string) => WorkflowQuery<Sequential.SequentialDefinition>;
@@ -807,11 +821,12 @@ export interface TaskAttributeActions {
 
 export interface TaskAttributesApi {
   /** The definitions list, archived included (one GET). */
-  useDefinitionList: () => TaskAttributesQuery<TaskAttributeTypes.AttributeDefinitionsRead>;
+  useDefinitionList: (enabled?: boolean, visit?: number | null) => TaskAttributesQuery<TaskAttributeTypes.AttributeDefinitionsRead>;
   /** Row-authority reads for `ids` (at most 4 in flight); none while disabled. */
   useDefinitionReads: (
     ids: readonly string[],
     enabled: boolean,
+    visit?: number | null,
   ) => Record<string, TaskAttributesQuery<TaskAttributeTypes.AttributeDefinitionRead>>;
   /** One definition, always re-read when a dialog mounts (never cache-only authority). */
   useDefinition: (definitionId: string | null) => TaskAttributesQuery<TaskAttributeTypes.AttributeDefinitionRead>;

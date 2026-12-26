@@ -20,12 +20,12 @@ function useRealOrgSlug(): string {
   return slug ?? '';
 }
 
-function useDashboardSummary(): QueryLike<DashboardSummaryResponse> {
+function useDashboardSummary(enabled = true): QueryLike<DashboardSummaryResponse> {
   const slug = useRealOrgSlug();
   return useQuery({
     queryKey: ['dashboard-summary', slug],
     queryFn: () => dashboardApi.getDashboardSummary(slug),
-    enabled: !!slug,
+    enabled: enabled && !!slug,
     staleTime: 30_000,
   }) as QueryLike<DashboardSummaryResponse>;
 }

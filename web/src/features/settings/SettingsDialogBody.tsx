@@ -29,9 +29,9 @@ import {
   Terminal,
   type LucideIcon,
 } from 'lucide-react';
-import { useRef, type RefObject } from 'react';
+import { useEffect, useRef, type RefObject } from 'react';
 import { features } from '@/config/features';
-import { Route, Routes, useMatch } from 'react-router-dom';
+import { Route, Routes, useLocation, useMatch } from 'react-router-dom';
 import { DialogTitle } from '@/design-system/primitives/Dialog';
 import { useTranslation } from '@/hooks/i18n';
 import type { MessageKey } from '@/lib/i18n';
@@ -40,7 +40,9 @@ import { NativeRecoveryFence } from '@/shared/connection/NativeRecoveryPanel';
 import { useNativeRecovery } from '@/hooks/nativeRecovery';
 import { useNativeAppStatus } from '@/lib/native/hooks';
 import { OwnerScope } from '@/shared/owners';
-import { SettingsPane, type SettingsSection } from './SettingsPage';
+import { SettingsPane, UnavailableSettings, type SettingsSection } from './SettingsPage';
+import type { SettingsIntent } from '@/lib/settingsIntent';
+import { useSettingsScope } from './useSettingsScope';
 import { LocalServicePage, useLocalCommandsAdmitted } from './local/LocalServicePage';
 
 /** Dialog pages: the Settings page sections plus desktop-only `local`. */
@@ -63,7 +65,10 @@ const COMPUTER_ITEMS: readonly NavItem[] = [
 const RUNTIME_ITEMS: readonly NavItem[] = [
   { section: 'daemon-capacity', labelKey: 'settings.nav.daemonCapacity', icon: Gauge },
   { section: 'executors', labelKey: 'settings.nav.executors', icon: Terminal },
-  { section: 'organization', labelKey: 'settings.nav.organization', icon: HomeIcon },
+];
+
+const ORG_ITEMS: readonly NavItem[] = [
+  { section: 'organization', labelKey: 'settings.nav.general', icon: HomeIcon },
   { section: 'secrets', labelKey: 'settings.nav.secrets', icon: KeyRound },
   // THR-390 PR6: right after Organization, only with the build-time flag on.
   ...(features.task_attributes_ui
@@ -74,6 +79,7 @@ const RUNTIME_ITEMS: readonly NavItem[] = [
 export interface SettingsDialogBodyProps {
   headingRef: RefObject<HTMLHeadingElement>;
   section: SettingsDialogSection;
+  intent?: SettingsIntent;
   onSelectSection: (section: SettingsDialogSection) => void;
   onOpenConnection: () => void;
 }
@@ -81,6 +87,7 @@ export interface SettingsDialogBodyProps {
 export function SettingsDialogBody({
   headingRef,
   section,
+  intent,
   onSelectSection,
   onOpenConnection,
 }: SettingsDialogBodyProps): JSX.Element {
@@ -90,14 +97,16 @@ export function SettingsDialogBody({
   const remoteHostName = app?.target?.kind === 'remote' ? app.target.name : null;
   const localAdmitted = useLocalCommandsAdmitted();
   const orgMatch = useMatch('/orgs/:slug/*');
+  const mainLocation = useLocation();
   const slug = orgMatch?.params.slug ?? null;
+  const scope = useSettingsScope(slug ?? undefined, JSON.stringify([mainLocation.key, section, intent?.search, intent?.hash]), section !== 'preferences' && section !== 'local' && !intent?.unavailable);
   const paneRef = useRef<HTMLDivElement>(null);
-  // Compact layout stacks nav above the page: bring the chosen page into view.
-  const select = (next: SettingsDialogSection): void => {
-    onSelectSection(next);
-    if (window.matchMedia('(min-width: 48rem)').matches) return;
-    requestAnimationFrame(() => paneRef.current?.scrollIntoView({ block: 'start' }));
-  };
+  // Scroll after the owner gate commits the pane. Explicit anchors handle
+  // their own focus, including when a target-backed pane finishes loading.
+  useEffect(() => {
+    if (intent?.hash || window.matchMedia('(min-width: 48rem)').matches) return;
+    paneRef.current?.scrollIntoView({ block: 'start' });
+  }, [section, intent?.hash]);
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -119,7 +128,7 @@ export function SettingsDialogBody({
             heading={t('desktopDialogs.settings.nav.thisApp')}
             items={APP_ITEMS}
             active={section}
-            onSelect={select}
+            onSelect={onSelectSection}
           />
           {localAdmitted !== false && (
             <NavGroup
@@ -129,16 +138,24 @@ export function SettingsDialogBody({
               contextTestId="local-scope-nav-note"
               items={COMPUTER_ITEMS}
               active={section}
-              onSelect={select}
+              onSelect={onSelectSection}
             />
           )}
           <NavGroup
             className="mt-3"
+            heading={t('settings.nav.organization')}
+            context={scope.label ?? undefined}
+            items={ORG_ITEMS}
+            active={section}
+            onSelect={onSelectSection}
+          />
+          <NavGroup
+            className="mt-3"
             heading={t('desktopDialogs.settings.nav.runtime')}
-            context={slug ? t('desktopDialogs.settings.nav.org', { org: slug }) : undefined}
+            context={scope.label ?? undefined}
             items={RUNTIME_ITEMS}
             active={section}
-            onSelect={select}
+            onSelect={onSelectSection}
           />
           <div className="border-border-default mt-3 border-t pt-3">
             <button
@@ -152,8 +169,10 @@ export function SettingsDialogBody({
           </div>
         </nav>
         <div ref={paneRef} className="min-w-0 md:flex-1 md:overflow-y-auto" data-testid="desktop-settings-pane">
-          {section === 'preferences' ? (
-            <SettingsPane section="preferences" />
+          {intent?.unavailable ? (
+            <UnavailableSettings page={intent.unavailable} slug={slug ?? undefined} />
+          ) : section === 'preferences' ? (
+            <SettingsPane section="preferences" scope={scope} />
           ) : section === 'local' ? (
             localAdmitted === false ? (
               <p className="text-text-secondary p-8 text-sm">{t('settings.local.notAvailable')}</p>
@@ -161,7 +180,7 @@ export function SettingsDialogBody({
               <LocalServicePage />
             )
           ) : (
-            <Routes>
+            <Routes location={{ ...mainLocation, search: intent?.search ?? '', hash: intent?.hash ?? '' }}>
               <Route
                 path="/orgs/:slug/*"
                 element={
@@ -169,8 +188,8 @@ export function SettingsDialogBody({
                     {/* S6-W2a: these editors are Settings-dialog owners of
                         this page; keyed by org so an old-org draft is never
                         shown under another org. */}
-                    <OwnerScope scope="settings" section={section}>
-                      <SettingsPane key={slug ?? ''} section={section} />
+                    <OwnerScope scope="settings" section={section} computer={scope.runtime}>
+                      <SettingsPane key={scope.key} section={section} scope={scope} />
                     </OwnerScope>
                   </OrgProvider>
                 }

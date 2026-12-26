@@ -58,6 +58,7 @@ import {
   type DesktopDialogState,
   type DesktopSettingsSection,
 } from './dialogModel';
+import type { SettingsIntent } from '@/lib/settingsIntent';
 import { isDesktopShell } from './desktopShell';
 import { OpenConnectionProvider, type OpenConnection } from '@/shared/connection/openConnection';
 import { features } from '@/config/features';
@@ -105,6 +106,7 @@ interface DialogEventFacade {
 export interface DesktopSettingsBodySlot {
   headingRef: RefObject<HTMLHeadingElement>;
   section: DesktopSettingsSection;
+  intent?: SettingsIntent;
   onSelectSection: (section: DesktopSettingsSection) => void;
   onOpenConnection: () => void;
 }
@@ -147,6 +149,7 @@ export function DesktopDialogsProvider({
   /** The Connection dialog body (features/connection), composed by routes.tsx. */
   renderConnectionBody: (slot: DesktopConnectionBodySlot) => ReactNode;
 }): JSX.Element {
+  const { t } = useTranslation();
   const [state, setState] = useState<DesktopDialogState>(CLOSED);
   const returnTarget = useRef<HTMLElement | null>(null);
   const focusMainOnClose = useRef(false);
@@ -160,19 +163,6 @@ export function DesktopDialogsProvider({
     // The retired Workflows → Setup URL is a Settings request too: never a page to return to.
     if (!isSettingsPath(location.pathname) && !isWorkflowSetupPath(location.pathname)) lastMainLocation.current = location;
   }, [location]);
-
-  // Remember the Main link a click (mouse or keyboard) activates, so a
-  // Settings route it leads to can return focus to it. Capture phase runs
-  // before the router handles the click.
-  useEffect(() => {
-    const onClick = (event: MouseEvent): void => {
-      const link = event.target instanceof Element ? event.target.closest('a[href]') : null;
-      lastLinkActivation.current =
-        link instanceof HTMLAnchorElement && !link.closest('[data-desktop-dialog]') ? link : null;
-    };
-    document.addEventListener('click', onClick, true);
-    return () => document.removeEventListener('click', onClick, true);
-  }, []);
 
   const takeLinkInvoker = useCallback((pathname: string): HTMLElement | null => {
     const link = lastLinkActivation.current;
@@ -203,18 +193,62 @@ export function DesktopDialogsProvider({
       // page being left for a page change.
       let affects: ((owner: OwnerRecord) => boolean) | null = null;
       let effect: OwnerGateEffect = 'changePage';
+      let destination: string | undefined;
       if (current.dialog === 'settings' && next.dialog === 'connection') {
         affects = (owner) => owner.scope === 'settings';
         effect = 'openConnection';
-      } else if (current.dialog === 'settings' && next.dialog === 'settings' && next.section !== current.section) {
+        destination = t('desktopDialogs.settings.openConnection');
+      } else if (current.dialog === 'settings' && next.dialog === 'settings' && (
+        next.section !== current.section
+        || next.intent?.search !== current.intent?.search
+        || next.intent?.unavailable !== current.intent?.unavailable
+      )) {
         const left = current.section;
+        const sections = {
+          organization: 'settings.nav.general',
+          'daemon-capacity': 'settings.nav.daemonCapacity',
+          executors: 'settings.nav.executors',
+          secrets: 'settings.nav.secrets',
+          'task-attributes': 'settings.nav.taskAttributes',
+          preferences: 'desktopDialogs.settings.nav.language',
+          local: 'desktopDialogs.settings.nav.local',
+        } as const;
+        destination = next.intent?.unavailable ?? t(sections[next.section]);
         affects = (owner) => owner.scope === 'settings' && owner.section === left;
       }
       if (affects === null) run();
-      else requestOwnerTransition({ effect, affects, proceed: run });
+      else requestOwnerTransition({ effect, destination, affects, proceed: run });
     },
-    [requestOwnerTransition],
+    [requestOwnerTransition, t],
   );
+
+  // Same-org Settings links open over Main; they do not add history entries.
+  // The cold/direct route and owner-gate interceptor still handle navigation
+  // that did not originate from an ordinary Main link activation.
+  useEffect(() => {
+    if (!isDesktopShell()) return;
+    const onClick = (event: MouseEvent): void => {
+      const link = event.target instanceof Element ? event.target.closest('a[href]') : null;
+      if (!(link instanceof HTMLAnchorElement) || link.closest('[data-desktop-dialog]')) return;
+      lastLinkActivation.current = link;
+      const path = dialogLinkTarget(
+        { href: link.href, target: link.target, hasDownload: link.hasAttribute('download') },
+        { button: event.button, modified: event.altKey || event.ctrlKey || event.metaKey || event.shiftKey },
+        window.location,
+      );
+      if (!path) return;
+      const next = new URL(path, window.location.href);
+      const org = orgOfPath(next.pathname);
+      if (org !== null && org !== orgOfPath(window.location.pathname)) return;
+      const request = settingsRequestFromPath(next.pathname, ENABLED_OPTIONAL_SECTIONS, next.search, next.hash);
+      if (!request) return;
+      event.preventDefault();
+      lastLinkActivation.current = null;
+      openDesktopDialog(request, link);
+    };
+    document.addEventListener('click', onClick, true);
+    return () => document.removeEventListener('click', onClick, true);
+  }, [openDesktopDialog]);
 
   const requestDesktopDialogClose = useCallback(
     (options?: { navigateTo?: string }) => {
@@ -230,6 +264,7 @@ export function DesktopDialogsProvider({
       }
       requestOwnerTransition({
         effect,
+        destination: navigateTo && (orgOfPath(new URL(navigateTo, window.location.href).pathname) ?? navigateTo),
         affects: (owner) => owner.scope === 'settings' || (mainAffected && owner.scope === 'main'),
         proceed: () => {
           isOpen.current = false;
@@ -250,7 +285,7 @@ export function DesktopDialogsProvider({
   useEffect(() => {
     if (!isDesktopShell()) return;
     setNavigationInterceptor((next) => {
-      const request = settingsRequestFromPath(next.pathname, ENABLED_OPTIONAL_SECTIONS);
+      const request = settingsRequestFromPath(next.pathname, ENABLED_OPTIONAL_SECTIONS, next.search, next.hash);
       if (!request) return false;
       const org = orgOfPath(next.pathname);
       if (org !== null && org !== orgOfPath(window.location.pathname)) return false;
@@ -387,6 +422,15 @@ function DesktopDialogHost({
           );
           if (path === null) return;
           event.preventDefault();
+          const next = new URL(path, window.location.href);
+          const org = orgOfPath(next.pathname);
+          if (org === null || org === orgOfPath(window.location.pathname)) {
+            const request = settingsRequestFromPath(next.pathname, ENABLED_OPTIONAL_SECTIONS, next.search, next.hash);
+            if (request) {
+              onSwitch(request);
+              return;
+            }
+          }
           onCloseRequest({ navigateTo: path });
         }}
         onPointerDownOutside={(event) => event.preventDefault()}
@@ -403,6 +447,7 @@ function DesktopDialogHost({
           renderSettingsBody({
             headingRef,
             section: state.section,
+            intent: state.intent,
             onSelectSection: (section) => onSwitch({ dialog: 'settings', section }),
             onOpenConnection: () => onSwitch({ dialog: 'connection' }),
           })}
@@ -432,7 +477,7 @@ export function DesktopSettingsRoute(): JSX.Element {
   const slug = orgMatch?.params.slug;
 
   useEffect(() => {
-    const request = settingsRequestFromPath(location.pathname, ENABLED_OPTIONAL_SECTIONS);
+    const request = settingsRequestFromPath(location.pathname, ENABLED_OPTIONAL_SECTIONS, location.search, location.hash);
     // The Main link that led here (Sidebar Settings) is the invoker; a cold
     // deep link has none and uses the Main fallback on close.
     if (request) openDesktopDialog(request, takeLinkInvoker(location.pathname));
@@ -452,9 +497,8 @@ export function DesktopSettingsRoute(): JSX.Element {
 /**
  * Desktop element for the retired `/orgs/:slug/workflows/setup[?workflow=…]`: open the
  * Settings dialog at Organization (which hosts workflow Setup) over a stable Main page,
- * the Workflows list. The Main URL preserves the query and the Setup anchor.
- * Setup ignores the old preset query. Main never lands back on this URL, so the
- * Settings route cannot bounce between the two.
+ * the previous Main page, or the Workflows list for a cold deep link. The
+ * Settings intent retains the original query and Setup anchor.
  */
 export function DesktopWorkflowSetupRoute(): JSX.Element {
   const location = useLocation();
@@ -462,12 +506,14 @@ export function DesktopWorkflowSetupRoute(): JSX.Element {
   const orgMatch = useMatch('/orgs/:slug/*');
   const context = useContext(DesktopDialogsContext);
   if (!context) throw new Error('DesktopWorkflowSetupRoute must be used inside <DesktopDialogsProvider>');
-  const { openDesktopDialog, takeLinkInvoker } = context;
+  const { openDesktopDialog, lastMainLocation, takeLinkInvoker } = context;
   const slug = orgMatch?.params.slug ?? '';
 
   useEffect(() => {
-    openDesktopDialog({ dialog: 'settings', section: 'organization' }, takeLinkInvoker(location.pathname));
-    navigate(`/orgs/${slug}/workflows${location.search}#workflow-setup`, { replace: true });
+    const request = settingsRequestFromPath(location.pathname, ENABLED_OPTIONAL_SECTIONS, location.search, location.hash);
+    if (request) openDesktopDialog(request, takeLinkInvoker(location.pathname));
+    const background = lastMainLocation.current;
+    navigate(background?.pathname.startsWith(`/orgs/${slug}/`) ? background : `/orgs/${slug}/workflows`, { replace: true });
     // Once per navigation entry, as DesktopSettingsRoute.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [location.key]);

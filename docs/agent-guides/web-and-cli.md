@@ -868,11 +868,13 @@ Native mode is `isDesktopShell()`: the `happyranch-app:` scheme or a
 `window.happyranchConnection` `call`/`on` facade. This is presentation only
 and grants no bridge capability. In native mode, Main `/orgs/:slug/settings/*`
 and the org-less `/settings/*` render `DesktopSettingsRoute`: it opens the
-Settings dialog at exactly the requested page (bare, legacy
-`assistant`/`system`/`agents` and unknown org pages select Capacity, as the
-page route redirects; org-less defaults to Language), then replaces the URL
-with the previous Main page of the same org, else `/orgs/:slug/dashboard`
-(or `/`). Browser mode keeps both full-page routes unchanged.
+Settings dialog at the requested page, then restores the previous Main
+location when it belongs to the same org. A cold link uses
+`/orgs/:slug/dashboard` (or `/`). Bare org Settings opens General and keeps
+the current desktop pane on re-entry. Retired `assistant`, `system` and
+`agents` paths and unrecognized or disabled pages show named unavailability.
+The browser opens the same panes as full-page routes. The org-less recovery
+entry defaults to Language.
 
 Native entry: in native mode the provider subscribes once, at the Main shell
 (including recovery states), to `app.dialogRequested` through the existing
@@ -883,15 +885,15 @@ spec “v2 dialog request event”); malformed JSON, missing or extra keys, anot
 schema or an unknown dialog are ignored without changing the current dialog.
 A valid event opens the named dialog through `openDesktopDialog` with no
 invoker (focus returns to the Main fallback). Settings keeps the page already
-shown, else opens Capacity when Main shows an org and Language when it does
+shown, else opens General when Main shows an org and Language when it does
 not. A shell whose `on()` refuses the event name simply has no native entry.
 
 The Settings dialog body is `features/settings/SettingsDialogBody.tsx`,
-composed by `routes.tsx` so neither feature imports the other. Its nav follows
-v2.4 §2: This app → Language; This computer → HappyRanch on this computer;
-Runtime settings (with the current org named in full) → Capacity, Executors,
-Organization, Secrets, then Task attributes only with the `task_attributes_ui`
-build flag on (there is no Coding page); Open Connection. Panes are
+composed by `routes.tsx`. Its navigation groups Organization (General,
+Secrets and Task attributes when the `task_attributes_ui` flag is on) and
+Runtime settings (Capacity and Executors) separately. This app contains
+Language, and This computer contains supported local controls. Open Connection
+uses the same dialog host. Browser Language appears under This browser. Panes are
 the existing sections through `SettingsPane` (same loading/error/recovery
 gates as the page), so there is one Settings editor. Runtime pages with no
 org in Main show the recovery panel during a recovery state, otherwise an
@@ -1114,9 +1116,10 @@ hold unsent edits or a sent save registers an owner through
 `useConfigOwner()` (`web/src/shared/owners/`) while it is mounted, with
 `{scope: main|settings, page, subject?, org, computer, section?}`. `settings`
 owners are panes of the desktop Settings dialog (`<OwnerScope>` in
-`SettingsDialogBody`); everything else is `main`. `computer` is null for This
-computer (localized at render) until the S5 native status store supplies a
-selected remote name. Status is derived: `pending` (a sent save has no result)
+`SettingsDialogBody`); everything else is `main`. Browser Settings names the
+verified deployment origin. Desktop names the committed runtime with
+`appEntryName`. The verified registry slug identifies the organization in
+both. Labels alone confer no authority. Status is derived: `pending` (a sent save has no result)
 > `unknown` (transport/authority lost, 5xx, 408, `409 target_changed`,
 `499 cancelled` / `ResultUnknownError` (a forwarded save interrupted by a
 target switch), an unreadable answer) > `failed` (a 4xx refusal, draft still unsaved) > `dirty` >
@@ -1135,17 +1138,21 @@ Organization binds the save to the submitted draft revision so edits made
 during the request stay unsaved. While an owner's result
 is unknown it gets no new save ticket (`beginSave` returns null, callers
 disable Save): only same-owner **Check result** can clear it, and only a
-confirmed failure (`not_saved`) permits an ordinary retry. Check result
-compares the complete submitted payload. Organization compares every sent
-field. Custom-skill create needs a catalog row whose name, sent description and
-current `content_hash` (SHA-256 of the sent SKILL.md) all match — an existing
+confirmed failure (`not_saved`) permits an ordinary retry. Check result uses
+the owner-specific evidence. Custom-skill create needs a catalog row whose
+name, sent description and current `content_hash` (SHA-256 of the sent SKILL.md) all match — an existing
 slug alone keeps the result unknown; a new version needs a newly listed
 version with the sent content hash; metadata, eligibility and
 retire/restore/purge reread the skill. Editor teardown releases its owner, but
 an owner with a pending/unknown save stays registered (detached) and keeps
 holding until that save settles or is reconciled; the desktop Settings pane
 keeps its editors mounted (error shown above) when a reread fails after data
-was loaded.
+was loaded. Organization's combined General/Storage save and Work Hours toggle
+have no original-operation receipt lookup. An unknown result holds its owner.
+A settings snapshot can show current values, but cannot establish which
+operation published them or account for a partially published save. General
+and Capacity writes refresh the bearer on HTTP 401 without resending the
+original request.
 
 `selectOwnerBlocking(owners, affects?)` is the pure aggregate S6-W2b pushes to
 native (`app.ownersChanged`) and S6-L/S7-L3 use for close/Quit/target commit: `level`
@@ -1164,11 +1171,8 @@ is current that is the System health panel's background page
 (`lib/healthPanelLocation.ts`, THR-408), so opening or closing the panel over
 an editor (button, Esc/close/overlay, Back/Forward) and Health-only `?evidence=`
 replacements affect no owner and never prompt or hold, while a link out of the
-panel or Back/Forward to a different page still asks the gate. The editors'
-own leave guards (`useOwnNavigationBlocker`: Capacity, the team escalation
-policy page) use the same comparison (`mainPageChanged` in
-`lib/owners/ownerTransitions.ts`), so their private dialog never opens for
-the panel either; every router blocker goes through it.
+panel or Back/Forward to a different page still asks the gate. The team
+escalation policy's own blocker uses the same `mainPageChanged` comparison.
 Opening a dialog over a Main editor is not consent: while an owner is not
 clean, desktop Main navigation to a Settings route opens the dialog in place
 instead of unmounting Main's page. Outcomes: nothing affected → the
@@ -1181,7 +1185,9 @@ discarded (no close button, Escape does nothing), naming each owner, with
 **Check result** for unknown owners that can reconcile (a fresh same-context
 read) and **Back to {page}** to cancel the transition; when the results arrive
 the gate re-evaluates and runs the transition or shows the prompt. A repeated
-request while the gate is open focuses it; there is never a second prompt. An
+request for the same transition focuses the gate. A replacement browser history
+destination replaces the prompt and rechecks the affected owners. Discard
+applies to the named destination and the unsent revisions shown there. An
 old-org draft is never shown or saved under another org, which each editor
 proves individually rather than by assuming an unmount: the desktop Settings
 dialog panes and the browser Settings page panels (Capacity, Organization,
@@ -1201,17 +1207,12 @@ lifecycle, a save's refresh) moves an editor's saved baseline but never
 overwrites a newer unsent draft: custom-skill metadata adopts the reread
 values only while its draft still equals the previous baseline, so a newer
 draft stays dirty and leaving still prompts. React Router honours only the last registered blocker:
-editors with their own leave dialog (Capacity, the team escalation policy
-page, both registered with `ownNavigationGuard`) keep it only while exactly
-one such editor is mounted, it is the only unsaved owner and it has unsent
-edits (`sharedRouterGuardNeeded`). Otherwise the shared blocker mounts,
-re-registers last and covers them too, so a sent pending/unknown Capacity
-save gets the non-discardable hold (Capacity's own dialog also offers no
-Discard then) and the policy draft is never shadowed. A mounted shared
-blocker stays mounted while its gate is open, so the gate's proceed/reset
-always reaches the blocker that blocked the navigation. The Work Hours tier
-and eligibility dialogs ask the gate before their close button, Escape and
-Cancel.
+the team escalation policy page keeps its own prompt when it is the sole
+dirty owner. Capacity uses the shared gate even when it is the only dirty
+owner. Pending and unknown results remain held. The shared blocker stays
+mounted while its gate is open and uses the exact blocked location when
+proceeding or resetting. The Work Hours tier and eligibility dialogs ask
+the gate before their close button, Escape and Cancel.
 
 Registered editors: Settings Organization form (`settings.organization`) and
 its Work Hours toggle and eligibility editor (`settings.workHours`, all
@@ -1234,8 +1235,12 @@ failure with the draft kept), Skills assignment, custom-skill
 create, and custom-skill metadata/version/eligibility/lifecycle writes, the
 team escalation policy page draft (`agents.escalationPolicy`), and the Main
 Work Hours tier editor (`work-hours-config/TierEditorDialog`, behind
-`work_hours_ui`). Coding has no writer on main (read-only original-save
-lookup). Not registered inside Agents detail: the addressable-name editor
+`work_hours_ui`). Settings → Organization → Workflow setup owns Coding Allow/Disable and original-operation lookup. Pending or unresolved admission holds navigation and desktop transitions. The
+write checks the original catalog, exact pin, revision and grant across owner
+receipt and journal admission. An imported desktop claim without verifiable
+original runtime has an unavailable verification state and continues to hold
+new changes. A verified original operation is checked only on its original
+runtime. Browser claims use their original deployment origin. Not registered inside Agents detail: the addressable-name editor
 (`shared/identities/AddressableNameEditor`, its own drafts keyed by
 org/kind/agent, so a draft is never sent to another org, but leaving does not
 prompt for it), the one-shot Retire confirmation dialog and knowledge instill
@@ -1247,7 +1252,23 @@ existing per-cause save copy and reconciliation. Browser mode: the only change
 is that genuine unsaved edits and outstanding saves are now gated on in-app
 navigation (previously only Capacity and the team escalation policy page
 prompted), the C3 copy replaces the Organization failure line, and a changed
-read no longer overwrites unsent Organization edits. Focused checks:
+read no longer overwrites unsent Organization edits. Each Settings visit
+admits organization membership and then reads its resource again. General,
+Secrets, executor catalogs, task attributes and the Setup advisory report
+withhold earlier rows while that read is pending or refused. A temporary
+refusal preserves private drafts and unresolved results. A new route key can
+trigger a fresh Executors read without remounting the Advanced path editor or
+its save ticket. Keyboard activation of Register moves focus to the Advanced
+path input before the button disables. When the request settles, it leaves
+focus where the operator has moved it. Capacity and Founder naming require
+fresh reads on return, including a return within the cache's freshness window. Historical
+attribute pages come from each newly admitted version read. A refused Founder
+owner receipt or known pre-send failure keeps the unchanged rename available
+after validation. A conflict requires reconciliation and an unknown send
+retains its hold. Work Hours eligibility
+requires a fresh roster for Review and Save. Off stops subsequent Work Hours
+wakes and preserves eligibility, tier configuration and work already running.
+The browser Work Hours and Agents links use the same owner gate. Focused checks:
 `node --experimental-transform-types --test web/scripts/owner-registry.test.mjs`.
 
 ### Native owner summary push and lifecycle gate (THR-387 S6-W2b)
@@ -1322,9 +1343,11 @@ native is the enforcement.
 On a remote target the config controls stay visible but read-only with
 “Read-only on this connection. Change this on {Host}.” / “此连接仅可查看。请在
 {Host} 上更改。” (`shared/remotePolicy/RemoteReadOnlyNote`): Settings →
-Organization (all fields incl. Work Hours, Save disabled; Discard stays),
-Settings → Executors (binary register, Connect a CLI, custom-profile
-Reconnect/Remove; Validate stays available), Main Agents detail model/effort
+Organization (admitted General and Work Hours values are read-only; Founder
+name and Workflow setup do not request unavailable reads),
+Settings → Executors (built-in and custom profile lists; manual path entry,
+Validate, Register, Connect a CLI, and custom-profile Reconnect/Remove require
+a local target), Main Agents detail model/effort
 and CLI (a CLI change also resets the model), Add agent, skill assignment,
 custom-skill create (incl. deep links) and detail metadata/new
 version/retire/restore/eligibility Save (Preview stays), Main Work Hours tier
@@ -1336,7 +1359,19 @@ organization, onboarding) and custom-CLI failed-connection Validate
 {Host}.” Settings → Capacity is named unavailable (the Host shares
 no reads): “{page} is unavailable on this connection”, with recovery to change
 it on the Host or switch to This computer; Capacity adds “Affects all
-organizations on {Host}”. Language and HappyRanch on this computer are local
+organizations on {Host}”. Settings checks the admitted org and committed
+native epoch before mounting target panels. A captured epoch also binds
+manual Validate/Register and Settings Connect mint, Retry and Clear. Settings
+opts those mutations out of automatic replay. Failed-attempt Clear names one
+attempt and preserves historical information, any present wrapper and
+working tooling.
+
+A Settings Founder rename uses its own draft and save owner. Its confirmed
+receipt alone settles the rename. Settings Task attributes Edit and Archive
+keep an uncertain operation held when the writer provides no original
+receipt lookup. A matching current definition cannot attribute the write.
+The existing keyless Create list inspection still reports the result as
+unknown and retains its explicit acknowledgement. Language and HappyRanch on this computer are local
 and unchanged (C5).
 
 A `403 remote_read_only` (e.g. native committed a remote target before
@@ -3496,7 +3531,7 @@ fidelity.
 
 ### Settings
 
-The Settings surface ships as a full page (`web/src/features/settings/SettingsPage.tsx`) at the `/orgs/:slug/settings/*` route, entered from the footer-pinned **Settings** item in the Sidebar, with four sub-nav links, in this order: Capacity · Organization · Executors · Preferences. Below640px these links wrap above the panel; at640px and wider the existing left rail remains. Preferences keeps full readable copy and a locally bounded panel. The Settings root, retired `assistant`, `system` and `agents` subroutes, and unknown subroutes resolve to Capacity with replace navigation outside the settings data gate. (`SettingsDialog` is retained unmounted for direct tests; it is not an application or prototype entry point.) It shows:
+Browser Settings is a full page at `/orgs/:slug/settings/*`, entered from the Sidebar. Generic entry opens Organization → General. Organization and Runtime show the verified organization and committed runtime. Preferences stays browser-local. Retired and unknown destinations explain what is unavailable and offer a supported route. The desktop opens the same panels in one dialog over Main. It shows:
 
 - **Capacity** — stages the paired daemon-wide `queue_workers` and
   `host_global_session_cap` values for a future operator-controlled restart.
@@ -3576,25 +3611,20 @@ The Settings surface ships as a full page (`web/src/features/settings/SettingsPa
   Draft consequence arithmetic uses the RESOLVED per-key next-start values, so
   an environment-shadowed key contributes the environment's value rather than
   the draft the environment will shadow.
-  Leaving the panel with an unsaved draft — or with an unresolved publication
-  outcome — is intercepted by a confirmation dialog. **Stay on page** keeps the
-  route, keeps the values, reason and acknowledgment byte-identical, and
-  returns focus to the control that had it before the dialog opened;
-  **Discard and continue** completes the navigation. The panel carries its own
-  focus-ring and primary-action tone treatment, selected from existing tokens at
-  the call site rather than by changing a shared primitive or token definition,
-  because the shared ring token is translucent enough to fall below the accepted
-  3:1 ring threshold on this screen's surfaces. That treatment covers the
-  confirmation dialog too, including the dialog Close control the shared
-  primitive renders: the dialog is PORTALLED, so it inherits nothing from the
-  panel wrapper and is styled and measured explicitly.
+  The shared owner gate opens for an unsaved Capacity draft. **Keep editing**
+  has default focus, preserves the route and exact draft, and returns focus to
+  the navigation control. The Discard action names the org, runtime and
+  requested destination. An unresolved publication holds navigation until its
+  result is established. The panel and portalled prompt use explicit focus-ring
+  treatment from existing tokens. The keeper measures both surfaces, including
+  the prompt's Close control.
   `scripts/screenshot-harness/capacity-states.mjs` gates both, at both desktop
   widths in both themes. It declares the finite set of keyboard OPERATIONS it
   requires — the details disclosure; the acknowledgment that enables Save;
   Check saved values after a real uncertain write, with its deliberate rebase
   and the separate manual save that follows; conflict rebase; conflict
   accept-latest and the separate manual save that follows it; the leave
-  dialog's Stay and its confirmed departure — independently of what any run
+  dialog's Keep editing and its confirmed departure — independently of what any run
   records, so a required operation that is missing fails the run exactly like
   one that failed. An unfiltered run is judged against that complete inventory
   at every viewport and theme whatever scenario list it executed, so deleting a
@@ -3629,6 +3659,9 @@ The Settings surface ships as a full page (`web/src/features/settings/SettingsPa
   recovery that advances it.
 - **Org** (editable, Phase 2) — org-level settings: session timeout override, dreaming schedule (enabled, schedule time/timezone, catch-up-on-startup), browser-managed threads config (invocation timeout only; threads are always on, so the UI shows no Enabled toggle — `threads.enabled` is an inert legacy key that old config files may still carry and the settings route still tolerates and round-trips, but the web UI neither shows nor sends it and nothing gates on it), and **working_hours** (THR-035: the Work-Hours Config UI — feature on/off switch, org-level eligibility selector, and the raw per-tier schedule blocks `default` / `teams` / `overrides`), and **Storage** (THR-417: the `shared_artifacts.automatic_cleanup` toggle, sent only when changed — every Organization save sends only the sections the user changed (session timeout, dreaming, threads, shared_artifacts), never unchanged ones — plus read-only effective status and legacy inventory/deadline visibility; see the [Shared Artifacts contract](contracts/shared-artifacts.md#automatic-cleanup-thr-417-seq1317-amendment)).
 - **Executors** — effective machine executor registry, custom CLI lifecycle, and recovery.
+  Settings holds the submitted CLI name and owner while mint and the original
+  connection are unresolved. A failed status read after mint leaves status
+  recovery available for that name and runtime.
 
 **Reviewer agents (B3, 2026-11-14; UI removed THR-336).** Since THR-336 the web
 app has no `reviewer_agents` control: Settings ▸ Organization never sends the key
@@ -4824,9 +4857,8 @@ cd web
 node scripts/w4a-browser-evidence.mjs --dist "$PWD/dist" --out <evidence-dir> --head <exact-head> --slice assistant-retirement
 ```
 
-Default/legacy/unknown Settings paths resolve to Capacity before its data gate;
-the four remaining sections, Preferences, header language and theme controls
-remain usable. These browser fixtures supply no real backend route, daemon or
+The Settings root opens Organization → General. Retired and unknown paths show
+a named recovery. Preferences, header language and theme controls remain usable. These browser fixtures supply no real backend route, daemon or
 installed/frozen readiness proof. The browser driver bounds CDP commands and
 writes an explicitly incomplete receipt on failure.
 
@@ -6869,14 +6901,19 @@ admission generation/abort set: a 403/404 other than its exact 404 operation_not
 fences the whole org with the original key/body still held, and a late receipt after a
 sibling refusal is dropped without releasing custody. A committed generation is a
 hydration floor: an older current read never replaces the saved editor values or lowers
-expected_generation, and the receipt panel compares generations ordinally. Drafts/lookup outcomes are per QueryClient
+expected_generation. After a fresh same-visit read, an in-flight background
+refresh can coexist with a deliberate write using that admitted basis or a
+newer exact-pin committed receipt. Actual read, grant, catalog or target drift
+before forwarding invalidates that capture. The receipt panel compares
+generations ordinally. Drafts/lookup outcomes are per QueryClient
 per org (never persisted), so navigation, org A→B→A and locale changes keep them with no
 request. The settings GET's 404 `sequential_settings_not_found` means "nothing saved
 yet" and does not fence the org; every other 403/404 keeps the U8a org-wide fence and F6
-applies to the settings read. `/orgs/:slug/settings/coding` no longer edits. Since
-THR-336 the Settings → Coding tab is removed; since THR-424 v4 that URL redirects to
-Settings → Organization (the desktop dialog host also maps the legacy `coding` page to
-Organization; other unknown Settings pages open Capacity). Cleanup B retires the old settings transport and original-key lookup;
+applies to the settings read. `/orgs/:slug/settings/coding`, `workflows/setup`,
+and `settings/organization#workflow-setup` open the same Coding admission editor.
+An explicit installed version stays selected and shows the saved identity-wide pin separately.
+An eligible exact pin can change admission through the current action and original-operation
+lookup. Cleanup B retires the old settings transport and its old original-key lookup;
 historical saved rows remain dormant. No historical command is converted or resent. See the
 [U8 specification](../specs/2026-11-12-sequential-coding-u8.md).
 
@@ -7605,19 +7642,24 @@ section.
 | `/orgs/:slug/workflows/w/:definitionId` | Read-only view: numbered nodes, responsibilities, next paths and the built-in "Can't proceed" row. Delete / Remove from organization when `actions` include `retire`. |
 | `/orgs/:slug/workflows/w/:definitionId/edit` | Editor (org documents with `edit` in `actions`); anything else redirects to the view. |
 | `/orgs/:slug/workflows/new`, `workflows/new/:draftKey` | Create; the draft key keeps the same local draft on reopen. Both routes mount only when creating is permitted (below); otherwise a "Creating workflows isn't available" panel, with Retry after a failed list read. |
-| `/orgs/:slug/workflows/setup` | Redirects to `/orgs/:slug/settings/organization#workflow-setup`, keeping the query. Setup no longer reads `?workflow=` (THR-436 PR 3); an old `?workflow=draft-review` lands on the default Coding view. |
+| `/orgs/:slug/workflows/setup` | Opens Workflow setup under Settings → Organization. The browser redirects to `/orgs/:slug/settings/organization#workflow-setup`, carrying the query. Desktop carries that intent into the dialog. |
 | `/orgs/:slug/workflows/runs` | Redirects to `/orgs/:slug/workflows`. Run detail `workflows/runs/:runId` and `workflows/definitions/:definitionId` stay. |
 
 `/orgs/:slug/settings/coding` also redirects to Settings → Organization, keeping the query.
 Setup (Coding Allow/Disable new runs, read-only limits, the setup status card
 and the read-only original-operation panel) renders in Settings → Organization
-under "Workflow setup". There is no workflow choice since THR-436 PR 3.
-In the desktop app both old URLs are Settings dialog requests for the
-Organization page: `/settings/coding` maps to Organization, and
-`/workflows/setup` opens that page over the Workflows list as a stable Main
-page, carrying its query (unread by Setup) and the `#workflow-setup`
-anchor. Main never returns to the redirect URL itself. Inside the dialog,
-Setup mounts under the Main `/orgs/:slug` route it reads its slug from.
+under "Workflow setup". The optional `version` query selects that Coding
+version from the admitted definition list. The selected version's definition
+ceilings appear separately from the single saved org/Coding generation and its
+version. Coding v1 is retired. An unavailable version offers a link that
+removes `version`, retains other query parameters and opens current Setup.
+Without a version query, Setup uses the latest installed Coding definition.
+First admission requires installed generic Coding v3. An existing v2 or v3
+record can change admission only from its exact pin. The old
+`workflow=draft-review` preset query is ignored.
+The desktop dialog carries search and `#workflow-setup` inside its
+Organization pane. A cold `/workflows/setup` link uses the Workflows list as
+Main's background.
 
 Browser authoring and authoring reads require the Founder bearer.
 The separate manager-create endpoint is CLI-only. Read-only rendering is driven by
