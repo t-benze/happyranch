@@ -26,14 +26,17 @@ const RUNTIME_PROFILES_KEY = ['runtime-profiles'] as const;
 
 /** The custom executor profiles registered in the machine-global runtime
  *  store, each with its executable, adapter, and present/path health signal. */
-export function useRuntimeProfiles(generation?: string | null): QueryLike<RuntimeProfileList> {
-  return useQuery({
-    queryKey: generation === undefined ? RUNTIME_PROFILES_KEY : [...RUNTIME_PROFILES_KEY, 'settings', generation],
-    enabled: generation !== null,
+export function useRuntimeProfiles(generation?: string | null, ownerKey?: string, enabled = true): QueryLike<RuntimeProfileList> {
+  const query = useQuery({
+    queryKey: generation === undefined ? RUNTIME_PROFILES_KEY : [...RUNTIME_PROFILES_KEY, 'settings', generation, ownerKey],
+    enabled: generation !== null && enabled,
     refetchOnMount: generation === undefined ? undefined : 'always',
     queryFn: ({ signal }) => api.listRuntimeProfiles(generation ?? undefined, signal),
     staleTime: 10_000,
-  }) as QueryLike<RuntimeProfileList>;
+  });
+  return generation === undefined || query.isFetchedAfterMount ? query : {
+    ...query, data: undefined, isLoading: query.isFetching,
+  };
 }
 
 /** Remove a custom profile by name. Invalidates the profiles query on success

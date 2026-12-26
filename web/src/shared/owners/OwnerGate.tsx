@@ -67,6 +67,7 @@ export { navigationTransition, orgOfPath, type OwnerGateEffect } from '@/lib/own
 
 export interface OwnerTransition {
   effect: OwnerGateEffect;
+  destination?: string;
   /** Owners this transition would hide or retire. */
   affects: (owner: OwnerRecord) => boolean;
   /** Run the transition (after consent, or at once when nothing blocks). */
@@ -483,7 +484,9 @@ function OwnerGatePrompt({
                 {t('owners.gate.keepEditing')}
               </Button>
               <Button size="sm" variant="destructiveOutline" className={WRAP} onClick={discard}>
-                {t(`owners.gate.discard.${transition.effect}`)}
+                {transition.destination
+                  ? t('owners.gate.discardTo', { ...firstParams, destination: transition.destination })
+                  : t(`owners.gate.discard.${transition.effect}`)}
               </Button>
             </>
           )}

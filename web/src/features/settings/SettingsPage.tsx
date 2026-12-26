@@ -1,5 +1,5 @@
 /** Shared Settings panels, with a full-page shell in browser mode. */
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef } from 'react';
 import {
   Link,
   Navigate,
@@ -77,7 +77,7 @@ export function SettingsPage(): JSX.Element {
   const scope = useSettingsScope(slug, key, VISIBLE_SECTIONS.some(({ key }) => path === key || path?.startsWith(`${key}/`)));
   const panel = (section: SettingsSection): JSX.Element => (
     <SettingsContent scopeLabel={scope.label}>
-      <SettingsPane key={slug} section={section} scope={scope} />
+      <SettingsPane key={scope.key} section={section} scope={scope} />
     </SettingsContent>
   );
 
@@ -112,44 +112,31 @@ function UnavailableSettingsRoute(): JSX.Element {
 
 export function UnavailableSettings({ page, slug }: { page: string; slug?: string }): JSX.Element {
   const { t } = useTranslation();
+  const heading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => { heading.current?.focus(); }, [page]);
   return (
     <section className="max-w-2xl p-4 break-words sm:p-8">
-      <h2 tabIndex={-1} className="font-display mb-2 text-lg font-semibold">{t('settings.page.unavailable', { page })}</h2>
-      {slug && page === 'agents' && <Link className="text-accent-text underline" to={`/orgs/${slug}/agents`}>{t('shell.nav.agents')}</Link>}
+      <h2 ref={heading} tabIndex={-1} className="font-display mb-2 text-lg font-semibold">{t('settings.page.unavailable', { page })}</h2>
+      {slug && <Link className="text-accent-text underline" to={`/orgs/${slug}/${page === 'agents' ? 'agents' : 'settings/organization'}`}>
+        {t(page === 'agents' ? 'shell.nav.agents' : 'settings.page.openGeneral')}
+      </Link>}
     </section>
   );
 }
 
-/**
- * THR-387 S1b: org-less Settings at /settings/* for a native recovery state
- * met before any org is known (startup on `/`). It exists only during
- * recovery: Preferences is client-only (no API request), and the
- * target-backed sections show the recovery panel and mount nothing. Reached
- * without a recovery state (ordinary browser mode, direct URL) it renders the
- * caller's not-found page, exactly as the unmatched URL did before. When an
- * explicit Retry/Recheck clears the state it returns to `/`, which routes to
- * the first org or shows the recovery panel again.
- */
-export function RecoverySettingsPage({ notFound }: { notFound: ReactNode }): JSX.Element {
+/** Personal Settings remain available while no organization is selected. */
+export function RecoverySettingsPage(): JSX.Element {
   const recovery = useNativeRecovery();
   const { t } = useTranslation();
-  // Latched once a recovery state is observed while mounted, at mount or
-  // later. On a cold start, reload or direct URL the startup bootstrap meets
-  // the native answer only after the first render, so a mount-time latch
-  // would stay not-found for good. Updating state during render (not in an
-  // effect) switches in the same commit. Observing nothing here (no query
-  // observer) keeps Preferences entry free of requests.
-  const [seenRecovery, setSeenRecovery] = useState(() => recovery !== null);
-  if (recovery && !seenRecovery) setSeenRecovery(true);
-  // Without a state it renders exactly as before: not found, fenced like any
-  // other routed page (the AppShell fence is bypassed here).
-  if (!seenRecovery) return <NativeRecoveryFence>{notFound}</NativeRecoveryFence>;
-  if (!recovery) return <Navigate to="/" replace />;
-
   const base = '/settings';
   const fenced = (
     <SettingsContent base={base}>
-      <NativeRecoveryFence>{null}</NativeRecoveryFence>
+      {recovery ? <NativeRecoveryFence>{null}</NativeRecoveryFence> : (
+        <div className="space-y-2 p-4 sm:p-8" role="status">
+          <p>{t('desktopDialogs.settings.noOrg')}</p>
+          <Link className="text-accent-text underline" to="/">{t('settings.page.chooseOrg')}</Link>
+        </div>
+      )}
     </SettingsContent>
   );
   return (
@@ -299,6 +286,14 @@ function TargetSettingsPane({ section, scope }: { section: Exclude<SettingsSecti
 
 function OrgSettingsProjection({ scope }: { scope: SettingsScope }): JSX.Element {
   const settingsQuery = useSettings({ generation: scope.generation, active: !!scope.label });
+  const canActRef = useRef(false);
+  const admitted = settingsQuery.data !== undefined && !settingsQuery.isError && !!scope.label;
+  canActRef.current = admitted;
+  const sectionScope = {
+    ...scope,
+    label: admitted ? scope.label : null,
+    canAct: () => canActRef.current && scope.canAct(),
+  };
   const recovery = useNativeRecovery();
   const { t } = useTranslation();
   if (!recovery && settingsQuery.isLoading) {
@@ -316,13 +311,10 @@ function OrgSettingsProjection({ scope }: { scope: SettingsScope }): JSX.Element
   );
   if (loadError && !settingsQuery.data) return loadError;
   const data = settingsQuery.data;
-  const sectionScope = settingsQuery.accessRefused
-    ? { ...scope, label: null, canAct: () => false }
-    : scope;
   return (
     <NativeRecoveryFence>
       {loadError}
-      {data && <div hidden={settingsQuery.accessRefused === true}><OrganizationPanel org={data.org} scope={sectionScope} /></div>}
+      {data && <div hidden={!admitted}><OrganizationPanel org={data.org} globalTimeout={data.system?.session_timeout_seconds?.value} scope={sectionScope} /></div>}
     </NativeRecoveryFence>
   );
 }
@@ -348,7 +340,7 @@ function DaemonCapacityPanel({ scope }: { scope: SettingsScope }): JSX.Element {
   return <div className="max-w-3xl p-4 sm:p-8"><DaemonCapacitySection scope={scope} /></div>;
 }
 
-function OrganizationPanel({ org, scope }: { org: OrgSettings; scope: SettingsScope }): JSX.Element {
+function OrganizationPanel({ org, globalTimeout, scope }: { org: OrgSettings; globalTimeout?: number | string; scope: SettingsScope }): JSX.Element {
   const { t } = useTranslation();
   const scopeLabel = scope.label;
   const scopedSlug = useOrgSlugOptional();
@@ -358,8 +350,11 @@ function OrganizationPanel({ org, scope }: { org: OrgSettings; scope: SettingsSc
   const pane = useRef<HTMLDivElement>(null);
   const { hash, search } = useLocation();
   const active = scopeLabel !== null;
+  const lastScopeLabel = useRef(scopeLabel);
+  if (scopeLabel) lastScopeLabel.current = scopeLabel;
+  const retainedLabel = lastScopeLabel.current;
   useEffect(() => {
-    if (!active || !['#workflow-setup', '#settings-guest-apps', '#settings-work-hours', '#settings-storage'].includes(hash)) return;
+    if (!active || !['#workflow-setup', '#settings-guest-apps', '#settings-work-hours', '#settings-storage', '#settings-dreaming'].includes(hash)) return;
     const target = pane.current?.querySelector<HTMLElement>(hash);
     if (!target) return;
     target.tabIndex = -1;
@@ -372,37 +367,48 @@ function OrganizationPanel({ org, scope }: { org: OrgSettings; scope: SettingsSc
       <p className="text-text-secondary mb-4 text-sm">
         {t('settings.panel.organization.description')}
       </p>
-      <OrganizationSection org={org} scopeLabel={scopeLabel} canAct={scope.canAct} />
+      {hash === '#settings-work-hours' && !features.work_hours_ui && (
+        <section id="settings-work-hours">
+          <UnavailableSettings page={t('settings.organization.operating.workHours')} slug={slug ?? undefined} />
+        </section>
+      )}
+      <OrganizationSection org={org} globalTimeout={globalTimeout} scopeLabel={scopeLabel} canAct={scope.canAct} />
       {/* THR-362: read-only desktop-app guest setup text; calls no route. */}
       {slug && !remoteHost && <GuestAppsSection slug={slug} />}
+      {hash === '#settings-guest-apps' && remoteHost && (
+        <section id="settings-guest-apps">
+          <RemoteUnavailablePage host={remoteHost} page={t('settings.guests.title')} />
+          {slug && <Link className="text-accent-text underline" to={`/orgs/${slug}/settings/organization`}>{t('settings.page.openGeneral')}</Link>}
+        </section>
+      )}
       {/* THR-424 v4: workflow admission (Allow/Disable) and ceilings moved here from Workflows.
           Its reads and fences take the slug from the route. The desktop Settings dialog renders
           outside Main's routes, so there it mounts under a matching /orgs/:slug route. */}
       {remoteHost ? (
         <section id="workflow-setup"><RemoteUnavailablePage host={remoteHost} page={t('settings.workflowSetup.title')} /></section>
-      ) : scopeLabel && routeSlug ? (
-        <WorkflowSetupSection slug={routeSlug} scopeLabel={scopeLabel} canAct={scope.canAct} />
-      ) : scopeLabel && (
-        <Routes><Route path="/orgs/:slug/*" element={<RoutedWorkflowSetupSection scopeLabel={scopeLabel} canAct={scope.canAct} />} /></Routes>
+      ) : retainedLabel && routeSlug ? (
+        <WorkflowSetupSection slug={routeSlug} scopeLabel={retainedLabel} runtime={scope.runtime ?? null} active={active} canAct={scope.canAct} />
+      ) : retainedLabel && (
+        <Routes><Route path="/orgs/:slug/*" element={<RoutedWorkflowSetupSection scopeLabel={retainedLabel} runtime={scope.runtime ?? null} active={active} canAct={scope.canAct} />} /></Routes>
       )}
     </div>
   );
 }
 
-function RoutedWorkflowSetupSection({ scopeLabel, canAct }: { scopeLabel: string; canAct: SettingsScope['canAct'] }): JSX.Element {
+function RoutedWorkflowSetupSection({ scopeLabel, runtime, active, canAct }: { scopeLabel: string; runtime: string | null; active: boolean; canAct: SettingsScope['canAct'] }): JSX.Element {
   const { slug = '' } = useParams<{ slug: string }>();
-  return <WorkflowSetupSection key={slug} slug={slug} scopeLabel={scopeLabel} canAct={canAct} />;
+  return <WorkflowSetupSection key={slug} slug={slug} scopeLabel={scopeLabel} runtime={runtime} active={active} canAct={canAct} />;
 }
 
-function WorkflowSetupSection({ slug, scopeLabel, canAct }: { slug: string; scopeLabel: string; canAct: SettingsScope['canAct'] }): JSX.Element {
+function WorkflowSetupSection({ slug, scopeLabel, runtime, active, canAct }: { slug: string; scopeLabel: string; runtime: string | null; active: boolean; canAct: SettingsScope['canAct'] }): JSX.Element {
   const { t } = useTranslation();
   return (
     <section id="workflow-setup" aria-labelledby="workflow-setup-title" className="border-border-default mt-8 scroll-mt-4 border-t pt-6">
       <h3 id="workflow-setup-title" className="font-display mb-1 text-base font-semibold">{t('settings.workflowSetup.title')}</h3>
       <p className="text-text-secondary mb-3 text-sm">{t('settings.workflowSetup.description')}</p>
-      <WorkflowSetupStatusCard key={slug} />
+      {active && <WorkflowSetupStatusCard key={slug} />}
       <p className="bg-info-soft text-text-primary my-3 rounded-md px-3 py-2 text-sm">{t('seqwf.setup.note')}</p>
-      <SequentialSetup key={slug} slug={slug} scopeLabel={scopeLabel} canAct={canAct} />
+      <SequentialSetup key={slug} slug={slug} scopeLabel={scopeLabel} runtime={runtime} active={active} canAct={canAct} />
     </section>
   );
 }

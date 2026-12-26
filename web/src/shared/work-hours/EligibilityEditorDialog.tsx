@@ -29,6 +29,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/design-system/primitives/Select';
+import { NotSentError } from '@/lib/api/client';
 import { useUpdateOrgSettings } from '@/hooks/settings';
 import { useTranslation } from '@/hooks/i18n';
 import type { WorkingHoursSettings } from '@/lib/api/types';
@@ -116,11 +117,12 @@ export function EligibilityEditorDialog({
   async function doSave() {
     if (settingsCanAct?.() === false || readOnlyHost !== null) return;
     setErrors([]);
-    const result = await owner.track(() =>
-      mutation.mutateAsync({
+    const result = await owner.track(async () => {
+      if (settingsCanAct?.() === false) throw new NotSentError();
+      return mutation.mutateAsync({
         working_hours: { agents: { mode, include, exclude } },
-      }),
-    );
+      });
+    });
     setConfirming(false);
     if (result.ok) {
       onSaved();

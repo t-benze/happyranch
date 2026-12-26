@@ -29,14 +29,17 @@ export {
 const REGISTRY_KEY = ['executor-binaries'] as const;
 
 /** The current registry: which kinds have a stored path + whether it's valid. */
-export function useExecutorBinaries(generation?: string | null): QueryLike<BinaryRegistryList> {
-  return useQuery({
-    queryKey: generation === undefined ? REGISTRY_KEY : [...REGISTRY_KEY, 'settings', generation],
-    enabled: generation !== null,
+export function useExecutorBinaries(generation?: string | null, ownerKey?: string, enabled = true): QueryLike<BinaryRegistryList> {
+  const query = useQuery({
+    queryKey: generation === undefined ? REGISTRY_KEY : [...REGISTRY_KEY, 'settings', generation, ownerKey],
+    enabled: generation !== null && enabled,
     refetchOnMount: generation === undefined ? undefined : 'always',
     queryFn: ({ signal }) => api.listExecutorBinaries(generation ?? undefined, signal),
     staleTime: 10_000,
-  }) as QueryLike<BinaryRegistryList>;
+  });
+  return generation === undefined || query.isFetchedAfterMount ? query : {
+    ...query, data: undefined, isLoading: query.isFetching,
+  };
 }
 
 /** Register (or update) an absolute path for a kind. Refetches the registry on

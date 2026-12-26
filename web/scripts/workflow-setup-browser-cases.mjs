@@ -18,13 +18,14 @@ export const CODING = 'release/happyranch/coding';
 export const DRAFT = 'release/happyranch/draft-review';
 const CUSTOM = org => `org/${org}/${'c'.repeat(32)}`;
 
-export function createWorkflowSetupFixture(seed, baseAgent, org) {
+export function createWorkflowSetupFixture(seed, baseAgent, org, orgSettings) {
   // Independent baseline databases reuse IDs; namespace only the browser copy.
   seed = copy(seed);
   seed.history?.forEach((detail, index) => { detail.run.id += `-history-${index + 1}`; });
   // Settings are keyed by org AND workflow identity. `active` is the workflow a
   // case drives; view/setCurrent/current default to it.
   let current, definitionMode, readMode, mutationMode, lookupMode, authoringMode, active = CODING;
+  let general, manualTools, validations, secretsMode, secretReads;
   let held = [], heldLookups = [], heldReads = [], originals = new Map();
   const json = (res, status, body) => {
     res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' });
@@ -106,6 +107,7 @@ export function createWorkflowSetupFixture(seed, baseAgent, org) {
     authoring,
     reset({ state = 'Disabled', definitions = 'current', read = 'ok', workflow = CODING, other = 'Disabled', authoringList = 'three-pin' } = {}) {
       history.active = false; authoringMode = authoringList;
+      general = null; manualTools = false; validations = []; secretsMode = null; secretReads = [];
       held = []; heldLookups = []; heldReads = []; originals = new Map(); active = workflow;
       const otherId = workflow === CODING ? DRAFT : CODING;
       // `other` seeds the same org's other workflow; OTHER org starts Disabled for both.
@@ -130,7 +132,52 @@ export function createWorkflowSetupFixture(seed, baseAgent, org) {
     releaseReads() { const values = heldReads.splice(0); values.forEach(f => f()); },
     heldCount: () => held.length,
     heldReadCount: () => heldReads.length,
+    enableManualTools() { manualTools = true; },
+    releaseValidation() { validations.shift()?.(); },
+    setSecrets(mode) { secretsMode = mode; },
+    releaseSecretRead() { secretReads.shift()?.(); },
+    seedGeneral(cleanup) {
+      if (!general) {
+        general = copy(orgSettings);
+        general.org.working_hours.enabled = false;
+      }
+      general.org.shared_artifacts.automatic_cleanup = cleanup;
+      general.org.shared_artifacts.effective_status = cleanup ? 'enabled' : 'off';
+    },
     handle(req, res, path, row) {
+      if (secretsMode && path === `/api/v1/orgs/${org}/secrets` && req.method === 'GET') {
+        if (secretsMode === 'hold') secretReads.push(() => fail(res, 401, 'synthetic_refusal'));
+        else if (secretsMode === 'denied') fail(res, 401, 'synthetic_refusal');
+        else json(res, 200, { key_state: 'available', revision: 1,
+          secrets: [{ name: 'SYNTHETIC_ONLY', revision: 1, updated_at: '2026-12-01T00:00:00Z' }] });
+        return true;
+      }
+      if (manualTools && path === '/api/v1/executor-binaries') {
+        json(res, 200, { entries: [] }); return true;
+      }
+      if (manualTools && path === '/api/v1/executor-binaries/validate' && req.method === 'POST') {
+        let raw = '';
+        req.on('data', chunk => { raw += chunk; });
+        req.on('end', () => {
+          row.body = JSON.parse(raw);
+          validations.push(() => json(res, 200, { valid: true, error: null }));
+        });
+        return true;
+      }
+      if (general && path === `/api/v1/orgs/${org}/settings` && req.method === 'GET') {
+        json(res, 200, general); return true;
+      }
+      if (general && path === `/api/v1/orgs/${org}/settings/org` && req.method === 'PUT') {
+        let raw = '';
+        req.on('data', chunk => { raw += chunk; });
+        req.on('end', () => {
+          row.body = JSON.parse(raw);
+          if ('session_timeout_seconds' in row.body) general.org.session_timeout_seconds = row.body.session_timeout_seconds;
+          if (row.body.working_hours?.enabled) general.org.working_hours.enabled = true;
+          json(res, 200, general);
+        });
+        return true;
+      }
       if (path === '/api/v1/orgs') { json(res, 200, { orgs: [org, OTHER].map(slug => ({ slug, root: `/private/${slug}` })), broken: [] }); return true; }
       if (/\/runtime\/workflow-setup\/orgs\//.test(path)) {
         json(res, 200, { format: 'workflow-setup-status@1', org_slug: org, state: 'installed_verified', reason: 'registered',
@@ -1101,10 +1148,21 @@ export async function runWorkflowSetupCases(h, { org, fixture: f, selected = 'al
 
     beginCase('W01-legacy-exact', 'a saved v2 pin can change admission without saving caps');
     const exact = await open({state: 'legacy', definitions: 'two-pin', route: 'settings/coding?version=2'});
-    const caps = f.current(org, CODING).snapshot.limits;
+    const { limits: caps, definition: savedPin } = f.current(org, CODING).snapshot;
     const [allow] = await mutation(exact, 'allow');
     check('deliberate v2 admission uses generation 1', [allow?.body.definition.version, allow?.body.expected_generation], [2, 1]);
-    check('existing caps remain', f.current(org, CODING).snapshot.limits, caps);
+    check('v2 admission is the closed action-only wire command', allow?.body, {
+      admission: 'Allowed',
+      definition: savedPin,
+      expected_generation: 1,
+      format: 'workflow-sequential-admission@1',
+      operation_key: allow?.body.operation_key,
+    });
+    check('v2 operation has its own admission key', /^sequential-admission:[0-9a-f-]{36}$/.test(allow?.body?.operation_key ?? ''), true);
+    check('receipt renders the prior caps separately from definition ceilings', await evaluate(exact,
+      `${section('receipt')}.textContent.includes(${quote(tr('en', 'seqwf.limits', {
+        returns: caps.content_returns, epochs: caps.max_content_epochs, visits: caps.max_visits, events: caps.max_events,
+      }))})`), true);
     await closePage(exact); endCase();
 
     beginCase('W01-legacy-unconfigured', 'no admission can initialize v2');
@@ -1114,9 +1172,101 @@ export async function runWorkflowSetupCases(h, { org, fixture: f, selected = 'al
     check('v2 controls and handlers stay blocked', [await evaluate(absent, locked('allow')), await evaluate(absent, locked('disable')), puts(absentFrom).length], [true, true, 0]);
     await closePage(absent); endCase();
   }
+  if (want('D01')) {
+    for (const route of ['settings/organization', 'workflows/setup']) {
+      beginCase(`D01-unregistered-${route.split('/')[0]}`, 'cold unregistered org retains recovery without background requests');
+      const from = ledger.length;
+      const slug = 'synthetic-unregistered';
+      const page = await openPage(`${base}/orgs/${slug}/${route}`, { init: seedLocale('en') });
+      const unavailable = text(tr('en', 'settings.page.orgUnavailable'));
+      check('unregistered org recovery appears', await waitTrue(page, unavailable, 'unregistered org recovery'), true);
+      check('unregistered slug starts no background paths', ledger.slice(from).filter(row =>
+        row.path.startsWith(`/api/v1/orgs/${slug}/`)), []);
+      await closePage(page); endCase();
+    }
+  }
+  if (want('settings-revision')) {
+    const fill = async (page, field, value) => {
+      await evaluate(page, `(() => {
+        const input = ${field};
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, ${quote(value)});
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      })()`);
+    };
+    beginCase('settings-timeout-cleanup', 'timeout-only edit preserves a concurrent cleanup change');
+    f.reset(); f.seedGeneral(true);
+    const general = await openPage(`${base}/orgs/${org}/settings/organization`, { init: seedLocale('en') });
+    const timeout = `document.querySelector('[data-testid="organization-fields"] input[type="number"]')`;
+    const cleanup = `document.querySelector('[data-testid="storage-controls"] [role="switch"]')`;
+    await waitTrue(general, `${cleanup}?.getAttribute('aria-checked') === 'true'`, 'stored cleanup ON');
+    await fill(general, timeout, '731');
+    f.seedGeneral(false);
+    await clickSrc(general, 'document.querySelector("[data-testid=operating-controls] [role=switch]")');
+    await waitTrue(general, `document.querySelector('[data-testid=operating-controls] [role=switch]')?.getAttribute('aria-checked') === 'true'`, 'Work Hours acknowledgement');
+    check('new OFF merges and private timeout draft remains', await waitTrue(general,
+      `${cleanup}?.getAttribute('aria-checked') === 'false' && ${timeout}?.value === '731'`, 'merged draft', 3000), true);
+    const before = ledger.length;
+    const save = BUTTON(tr('en', 'settings.organization.saveBar.save'));
+    await clickSrc(general, save);
+    await waitTrue(general, text(tr('en','settings.organization.saved')), 'timeout receipt', 3000);
+    check('timeout save sends one PUT with no cleanup field', ledger.slice(before)
+      .filter(r => r.method === 'PUT' && r.path.endsWith('/settings/org')).map(r => r.body), [{ session_timeout_seconds: 731 }]);
+    await closePage(general); endCase();
+
+    beginCase('settings-secrets-fresh-authority', 'a warm metadata cache stays private until a fresh resource read succeeds');
+    f.reset();
+    f.setSecrets('ok');
+    const secretsPage = await openPage(`${base}/orgs/${org}/settings/secrets`, { init: seedLocale('en') });
+    const secret = 'document.querySelector("[data-secret-row=SYNTHETIC_ONLY]")';
+    check('positive control shows admitted metadata', await waitTrue(secretsPage, `Boolean(${secret})`, 'secret metadata'), true);
+    const preferencesLink = `document.querySelector('a[href="/orgs/${org}/settings/preferences"]')`;
+    await clickSrc(secretsPage, preferencesLink);
+    check('preferences route reached', await waitTrue(secretsPage, `location.pathname.endsWith('/preferences')`, 'preferences'), true);
+    f.setSecrets('hold');
+    const warmFrom = ledger.length;
+    await evaluate(secretsPage, `document.querySelector('a[href="/orgs/${org}/settings/secrets"]').click()`);
+    check('same-document return reaches Secrets', await waitTrue(secretsPage,
+      `location.pathname.endsWith('/settings/secrets')`, 'Secrets route', 2000), true);
+    const deadline = Date.now() + 3000;
+    while (!ledger.slice(warmFrom).some(r => r.path.endsWith('/secrets')) && Date.now() < deadline) await pause(20);
+    check('return issues a new metadata GET', ledger.slice(warmFrom).some(r => r.method === 'GET' && r.path.endsWith('/secrets')), true);
+    check('pending read cannot reuse cached metadata', await evaluate(secretsPage, `!${secret}`), true);
+    f.setSecrets('denied');
+    f.releaseSecretRead();
+    check('401 refusal stays visible with zero old rows', await waitTrue(secretsPage,
+      `Boolean(document.querySelector('[data-testid=secrets-load-error]')) && !${secret}`, 'denied metadata'), true);
+    await closePage(secretsPage); endCase();
+
+    beginCase('settings-cli-own-path', 'manual Validate cannot mark a newer path and Connect asks before hiding it');
+    f.reset(); f.enableManualTools();
+    const executors = await openPage(`${base}/orgs/${org}/settings/executors`, { init: seedLocale('en'), width: 390, height: 844 });
+    const path = 'document.getElementById("binary-path-codex")';
+    const row = 'document.querySelector("[data-testid=binary-row-codex]")';
+    await waitTrue(executors, `Boolean(${row})`, 'registry read');
+    await clickSrc(executors, `${row}.querySelector('summary')`);
+    await fill(executors, path, '/synthetic/path-a');
+    const from = ledger.length;
+    await clickSrc(executors, `${row}.querySelectorAll('button')[0]`);
+    const until = Date.now() + 3000;
+    while (!ledger.slice(from).some(r => r.path.endsWith('/validate') && r.body) && Date.now() < until) await pause(20);
+    check('one local probe for A', ledger.slice(from).filter(r => r.path.endsWith('/validate')).map(r => r.body), [{ path: '/synthetic/path-a' }]);
+    await fill(executors, path, '/synthetic/path-b');
+    f.releaseValidation();
+    await pause(150);
+    check('A feedback does not mark B', await evaluate(executors, `[${path}.value, ${row}.textContent.includes(${quote(tr('en','settings.executors.binaries.checkValid'))})]`), ['/synthetic/path-b', false]);
+    await clickSrc(executors, 'document.querySelector("[data-testid=connect-a-cli]")');
+    const keepFocused = await waitTrue(executors,
+      `Boolean(document.activeElement?.closest('[data-owner-gate="prompt"]') && document.activeElement.hasAttribute('data-owner-gate-default'))`, 'Keep editing focus', 2000);
+    check('Connect names its dirty owner and defaults to Keep editing', keepFocused, true);
+    if (keepFocused) await clickSrc(executors, 'document.querySelector("[data-owner-gate-default]")');
+    check('Keep editing retains B in the original row', await evaluate(executors, `${path}?.value ?? null`), '/synthetic/path-b');
+    check('no register or Connect request left the editor', ledger.slice(from).filter(r =>
+      r.method === 'POST' && !r.path.endsWith('/validate')), []);
+    await closePage(executors); endCase();
+  }
   if (want('W02')) {
     for (const first of ['allow','disable']) {
-      beginCase(`W02-${first}`, 'same-turn shared fence survives unmount and isolates org completion');
+      beginCase(`W02-${first}`, 'same-turn admission holds navigation and isolates separately admitted orgs');
       const page = await open({ state: first === 'disable' ? 'Allowed' : 'Disabled' }); f.setMutation('hold');
       const from = ledger.length;
       await evaluate(page, `(() => { const first=${button(first)}, allow=${button('allow')}, disable=${button('disable')}; first.click(); first.click(); allow.click(); disable.click(); first.dispatchEvent(new KeyboardEvent('keydown', { key:'Enter', bubbles:true })); first.dispatchEvent(new KeyboardEvent('keyup', { key:'Enter', bubbles:true })); })()`);
@@ -1129,20 +1279,34 @@ export async function runWorkflowSetupCases(h, { org, fixture: f, selected = 'al
       await evaluate(page, `${button('allow')}.focus()`);
       for (const type of ['keyDown','keyUp']) await cdp.send('Input.dispatchKeyEvent', { type, key:'Enter', code:'Enter', windowsVirtualKeyCode:13, nativeVirtualKeyCode:13, ...(type==='keyDown'?{text:'\r'}:{}) },page.sessionId);
       check('trusted keyboard activation also stays fenced',puts(from).length,1);
-      await navigate(page, org, 'runs'); await navigate(page, org);
-      check('pending original survives pane unmount', await waitTrue(page, text(original.body.operation_key), 'original key'), true);
-      await navigate(page, OTHER);
-      await fire(page, 'allow'); await pause(150);
+      const preferences = `/orgs/${org}/settings/preferences`;
+      const sameDocumentLink = `document.querySelector('a[href="${preferences}"]')`;
+      await clickSrc(page, sameDocumentLink);
+      const hold = `document.querySelector('[data-owner-gate="hold"] [data-owner-status="pending"]')`;
+      const heldNavigation = await waitTrue(page, `Boolean(${hold})`, 'pending owner hold', 2000);
+      check('same-document navigation stays with the pending owner', [heldNavigation,
+        await evaluate(page, `location.pathname.endsWith('/settings/organization')`)], [true, true]);
+      check('one request during the hold', puts(from).length, 1);
+
+      const other = await openPage(`${base}/orgs/${OTHER}/settings/organization`, { init: seedLocale('en') });
+      await waitTrue(other, `!(${locked('allow')})`, 'independently admitted other org');
+      const [otherRequest] = await mutation(other, 'allow');
       check('other org has its own pending action', puts(from).filter(r => r.path.includes(`/${OTHER}/`)).length, 1);
-      // Release A only while B remains pending; the fixture captures requests in order.
-      f.releaseOne(); await pause(250);
-      check('A key never appears in B', await evaluate(page, `!(${text(original.body.operation_key)})`), true);
-      check('A completion cannot release B fence',await evaluate(page,locked('allow')),true);
-      f.release(); await pause(100);
-      await navigate(page, org);
+      f.releaseOne();
+      check('settlement opens the original destination', await waitTrue(page,
+        `location.pathname === ${quote(preferences)}`, 'held navigation proceeds'), true);
+      check('A key never appears in B', await evaluate(other, `!(${text(original.body.operation_key)})`), true);
+      check('A completion cannot release B fence',await evaluate(other,locked('allow')),true);
+      f.release();
+      check('B settles its own original key', await waitTrue(other, text(otherRequest.body.operation_key), 'other receipt'), true);
+      await evaluate(page, `document.querySelector('a[href="/orgs/${org}/settings/organization"]').click()`);
+      check('same-document return reaches the actual Setup route', await waitTrue(page,
+        `location.pathname === ${quote(`/orgs/${org}/settings/organization`)}`, 'history return', 2000), true);
       check('A completion returns to its own org', await waitTrue(page, text(tr('en','seqwf.setup.admissionConfirmed',{generation:2})), 'own receipt'), true);
+      check('same original key survives pane unmount and return', await evaluate(page,text(original.body.operation_key)),true);
       check('one mutation in originating org', puts(from).filter(r => r.path.includes(`/${org}/`)).length, 1);
       check('original kind/body/key unchanged', puts(from)[0].body, original.body);
+      await closePage(other);
       await closePage(page); endCase();
     }
   }

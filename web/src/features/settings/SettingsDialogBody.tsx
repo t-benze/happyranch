@@ -99,7 +99,7 @@ export function SettingsDialogBody({
   const orgMatch = useMatch('/orgs/:slug/*');
   const mainLocation = useLocation();
   const slug = orgMatch?.params.slug ?? null;
-  const scope = useSettingsScope(slug ?? undefined, JSON.stringify([mainLocation.key, intent?.search, intent?.hash]), section !== 'preferences' && section !== 'local' && !intent?.unavailable);
+  const scope = useSettingsScope(slug ?? undefined, JSON.stringify([mainLocation.key, section, intent?.search, intent?.hash]), section !== 'preferences' && section !== 'local' && !intent?.unavailable);
   const paneRef = useRef<HTMLDivElement>(null);
   // Scroll after the owner gate commits the pane. Explicit anchors handle
   // their own focus, including when a target-backed pane finishes loading.
@@ -188,8 +188,8 @@ export function SettingsDialogBody({
                     {/* S6-W2a: these editors are Settings-dialog owners of
                         this page; keyed by org so an old-org draft is never
                         shown under another org. */}
-                    <OwnerScope scope="settings" section={section}>
-                      <SettingsPane key={slug ?? ''} section={section} scope={scope} />
+                    <OwnerScope scope="settings" section={section} computer={scope.runtime}>
+                      <SettingsPane key={scope.key} section={section} scope={scope} />
                     </OwnerScope>
                   </OrgProvider>
                 }

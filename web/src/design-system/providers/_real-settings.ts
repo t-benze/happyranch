@@ -9,6 +9,7 @@ import { useParams } from 'react-router-dom';
 import { ApiError, settings as settingsApi } from '@/lib/api';
 import { sharedArtifactLifecycleRoot } from '@/lib/sharedArtifactLifecycleKeys';
 import { useTargetGeneration } from '@/lib/native/hooks';
+import { currentGeneration, isStaleTarget } from '@/lib/native/target';
 import type {
   DaemonCapacitySnapshot,
   NextWakesResponse,
@@ -40,8 +41,8 @@ function useRealOrgSlug(): string {
 function useSettings(scope?: { generation: string | null; active: boolean }) {
   const slug = useRealOrgSlug();
   const query = useQuery({
-    queryKey: ['settings', slug],
-    queryFn: () => settingsApi.getSettings(slug, scope?.generation ?? undefined),
+    queryKey: scope ? ['settings', slug, scope.generation] : ['settings', slug],
+    queryFn: ({ signal }) => settingsApi.getSettings(slug, scope?.generation ?? undefined, signal),
     enabled: !!slug && (scope === undefined || (scope.active && scope.generation !== null)),
     refetchOnMount: scope === undefined ? undefined : 'always',
     staleTime: 30_000,
@@ -59,13 +60,23 @@ function useUpdateOrgSettings(generation?: string | null) {
   const slug = useRealOrgSlug();
   const qc = useQueryClient();
   const mutation = useMutation({
-    mutationFn: (input: { slug: string; patch: OrgSettingsPatch; generation?: string | null }) =>
+    mutationFn: (input: { slug: string; patch: OrgSettingsPatch; generation?: string | null; cacheTarget: string | null }) =>
       settingsApi.putOrgSettings(input.slug, input.patch, input.generation),
     // Bind the cache owner when the write starts: TanStack refreshes callback
     // options on every render, so a response settling after an org switch
     // must still land in the org it was written to, never the current one.
-    onSuccess: (data, input) => {
-      qc.setQueryData(['settings', input.slug], data);
+    onSuccess: async (data, input) => {
+      if (input.cacheTarget === null || isStaleTarget(input.cacheTarget)) return;
+      const orgKey = ['settings', input.slug];
+      const scopedKey = [...orgKey, input.cacheTarget];
+      await Promise.all([
+        qc.cancelQueries({ queryKey: orgKey, exact: true }),
+        qc.cancelQueries({ queryKey: scopedKey, exact: true }),
+      ]);
+      if (isStaleTarget(input.cacheTarget)) return;
+      qc.setQueryData(orgKey, data);
+      if (qc.getQueryState(scopedKey)?.status === 'success') qc.setQueryData(scopedKey, data);
+      else void qc.invalidateQueries({ queryKey: scopedKey, exact: true });
     },
     // A cleanup-setting write (THR-417) changes every lifecycle entry's
     // automatic_cleanup copy. Refresh the org's per-name and whole-list
@@ -78,7 +89,7 @@ function useUpdateOrgSettings(generation?: string | null) {
   });
   return {
     isPending: mutation.isPending,
-    mutateAsync: (patch: OrgSettingsPatch) => mutation.mutateAsync({ slug, patch, generation }),
+    mutateAsync: (patch: OrgSettingsPatch) => mutation.mutateAsync({ slug, patch, generation, cacheTarget: currentGeneration() }),
   };
 }
 

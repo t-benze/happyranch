@@ -65,13 +65,14 @@ export function mainPageChanged(currentLocation: PathLike, nextLocation: PathLik
 export function navigationTransition(
   currentLocation: PathLike,
   nextLocation: PathLike,
-): { effect: OwnerGateEffect; affects: (owner: OwnerRecord) => boolean } {
+): { effect: OwnerGateEffect; destination?: string; affects: (owner: OwnerRecord) => boolean } {
   const current = mainPageLocation(currentLocation);
   const next = mainPageLocation(nextLocation);
   const orgChange = orgOfPath(current.pathname) !== orgOfPath(next.pathname);
   const pageChange = mainPageChanged(currentLocation, nextLocation);
   return {
     effect: orgChange ? 'changeOrg' : 'leave',
+    destination: (orgChange && orgOfPath(next.pathname)) || next.pathname,
     affects: (owner) => (owner.scope === 'main' ? pageChange : orgChange),
   };
 }

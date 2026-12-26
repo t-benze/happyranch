@@ -139,8 +139,10 @@ export function SecretsSection({ scope }: { scope?: SettingsScope } = {}): JSX.E
     concealSupported,
     ownerBusy,
   });
-  const list = useOrgSecretsList(slug, remoteOrPending.read && (!scope || !!scope.label));
-  const data = list.data;
+  const list = useOrgSecretsList(slug, remoteOrPending.read && (!scope || !!scope.label), scope?.generation ?? undefined);
+  const data = list.isFetchedAfterMount && list.isSuccess && (!scope || !!scope.label) ? list.data : undefined;
+  const readAdmitted = useRef(false);
+  readAdmitted.current = data !== undefined;
   const access = secretsAccess({
     remoteHost,
     targetGeneration: generation,
@@ -229,11 +231,11 @@ export function SecretsSection({ scope }: { scope?: SettingsScope } = {}): JSX.E
     name: string,
     run: (operationId: string) => Promise<unknown>,
   ): Promise<{ ok: true } | { ok: false; unknown: true } | { ok: false; unknown: false; failure: SecretFailureKind; field: 'name' | 'value' | null } | null> => {
-    if (scope?.canAct() === false || owner.isBusy() || owner.saveRefused || generation === null) return null;
+    if (scope?.canAct() === false || !readAdmitted.current || owner.isBusy() || owner.saveRefused || generation === null) return null;
     const attempt: SecretAttempt = { org: slug, target: generation, action, name, operationId: crypto.randomUUID() };
     const result = await owner.track(
       async () => {
-        if (scope?.canAct() === false) throw new NotSentError();
+        if (scope?.canAct() === false || !readAdmitted.current) throw new NotSentError();
         attemptRef.current = attempt;
         const reply = await run(attempt.operationId);
         if (!matchesDirectReply(attempt, reply)) throw new UnmatchedReplyError();

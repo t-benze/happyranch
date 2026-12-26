@@ -182,6 +182,9 @@ export interface ConnectSettingsScope {
   label: string | null;
   generation: string | null;
   blocked: boolean;
+  nameDraft: string;
+  setNameDraft: (name: string) => void;
+  changeMode: (mode: ConnectMode, proceed: () => void) => void;
   run: <T>(action: (generation: string) => Promise<T>) => Promise<T>;
 }
 

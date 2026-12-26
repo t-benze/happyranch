@@ -80,8 +80,14 @@ export function ConnectFlow({
   const [mode, setMode] = useState<ConnectMode>(reconnectName ? 'custom' : 'builtin');
   const [connected, setConnected] = useState<Connected | null>(null);
 
-  const switchToCustom = (): void => {
-    if (!settingsScope?.blocked) setMode('custom');
+  const changeMode = (next: ConnectMode): void => {
+    if (settingsScope) settingsScope.changeMode(next, () => setMode(next));
+    else setMode(next);
+  };
+
+  const finishConnect = (value: Connected) => {
+    settingsScope?.setNameDraft('');
+    setConnected(value);
   };
 
   return (
@@ -99,16 +105,16 @@ export function ConnectFlow({
           {formHeading}
           {mode === 'builtin' ? (
             <BuiltinConnect
-              onConnected={setConnected}
-              onUseCustom={switchToCustom}
+              onConnected={finishConnect}
+              onUseCustom={() => changeMode('custom')}
               skipSlot={formSkipSlot}
               waitingSkipSlot={waitingSkipSlot}
               settingsScope={settingsScope}
             />
           ) : (
             <AdapterConnect
-              onConnected={setConnected}
-              onUseBuiltin={reconnectName ? undefined : () => { if (!settingsScope?.blocked) setMode('builtin'); }}
+              onConnected={finishConnect}
+              onUseBuiltin={reconnectName ? undefined : () => changeMode('builtin')}
               fixedName={reconnectName}
               skipSlot={formSkipSlot}
               waitingSkipSlot={waitingSkipSlot}
@@ -267,7 +273,9 @@ export function AdapterConnect({
   fixedName?: string;
 }): JSX.Element {
   const { t, render, locale } = useTranslation();
-  const [nameInput, setNameInput] = useState(fixedName ?? '');
+  const [localName, setLocalName] = useState('');
+  const nameInput = fixedName ?? settingsScope?.nameDraft ?? localName;
+  const setNameInput = settingsScope?.setNameDraft ?? setLocalName;
   const apiBase = usePromptBaseUrl();
 
   const flow = useDirectConnect({ onConnected, settingsScope });

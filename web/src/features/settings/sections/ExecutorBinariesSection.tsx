@@ -22,7 +22,7 @@ import { OwnerSaveNotice, useConfigOwner } from '@/shared/owners';
 import { isRemoteReadOnlyError, useRemoteHost } from '@/lib/remotePolicy';
 import { useNativeAppStatus, useTargetGeneration } from '@/lib/native/hooks';
 import { isNativeTarget } from '@/lib/native/target';
-import { useMemo, useState } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, CheckCircle2, ChevronRight, Terminal, XCircle } from 'lucide-react';
 import { Button } from '@/design-system/primitives/Button';
 import { Input } from '@/design-system/primitives/Input';
@@ -109,6 +109,8 @@ function KindRow({ kind, entry, scope }: KindRowProps): JSX.Element {
       : 'invalid';
 
   const [path, setPath] = useState('');
+  const pathRevision = useRef(0);
+  useLayoutEffect(() => () => { pathRevision.current += 1; }, []);
   const [check, setCheck] = useState<{ valid: boolean; error: HeldError | null } | null>(null);
   const [registerError, setRegisterError] = useState<HeldError | null>(null);
 
@@ -123,9 +125,11 @@ function KindRow({ kind, entry, scope }: KindRowProps): JSX.Element {
     page: 'settings.executors',
     subject: kind,
     org: slug ?? null,
+    computer: scope?.runtime,
     dirty: trimmed !== '',
     draft: path,
     onDiscard: () => {
+      pathRevision.current += 1;
       setPath('');
       setCheck(null);
       setRegisterError(null);
@@ -143,11 +147,13 @@ function KindRow({ kind, entry, scope }: KindRowProps): JSX.Element {
     if (scope?.canAct() === false || !pathActionsAvailable || !generation || busy || !trimmed) return;
     setRegisterError(null);
     setCheck(null);
+    const revision = pathRevision.current;
+    const current = () => revision === pathRevision.current && scope?.canAct() !== false;
     try {
       const res = await validate.mutateAsync({ body: { path: trimmed }, generation });
-      setCheck({ valid: res.valid, error: res.error === null ? null : { raw: res.error } });
+      if (current()) setCheck({ valid: res.valid, error: res.error === null ? null : { raw: res.error } });
     } catch (err) {
-      setCheck({ valid: false, error: errMessage(err, 'settings.executors.binaries.validationFailed') });
+      if (current()) setCheck({ valid: false, error: errMessage(err, 'settings.executors.binaries.validationFailed') });
     }
   };
 
@@ -157,7 +163,10 @@ function KindRow({ kind, entry, scope }: KindRowProps): JSX.Element {
     setCheck(null);
     const sent = path;
     const result = await owner.track(
-      () => register.mutateAsync({ body: { kind, path: trimmed }, generation }),
+      async () => {
+        if (scope?.canAct() === false) throw new NotSentError();
+        return register.mutateAsync({ body: { kind, path: trimmed }, generation });
+      },
       (error) => error instanceof NotSentError ? 'failed' : classifySaveError(error),
     );
     if (result.ok) {
@@ -227,11 +236,15 @@ function KindRow({ kind, entry, scope }: KindRowProps): JSX.Element {
             ? t('settings.executors.binaries.updatePath')
             : t('settings.executors.binaries.registerPath')}
         </label>
-        <div className="flex items-start gap-2">
+        {scope?.label && <p id={`${inputId}-scope`} className="text-text-secondary text-xs break-words">
+          {t('settings.executors.actionScope', { scope: scope.label })}
+        </p>}
+        <div className="flex flex-wrap items-start gap-2">
           <Input
             id={inputId}
             value={path}
             onChange={(e) => {
+              pathRevision.current += 1;
               setPath(e.target.value);
               setCheck(null);
               setRegisterError(null);
@@ -254,11 +267,12 @@ function KindRow({ kind, entry, scope }: KindRowProps): JSX.Element {
           <Button
             type="button"
             onClick={onRegister}
+            aria-describedby={scope?.label ? `${inputId}-scope` : undefined}
             disabled={!trimmed || busy || !pathActionsAvailable}
           >
             {registering
               ? t('settings.executors.binaries.registering')
-              : t('settings.executors.binaries.register')}
+              : scope?.runtime ? t('settings.executors.binaries.registerOn', { runtime: scope.runtime }) : t('settings.executors.binaries.register')}
           </Button>
         </div>
 
@@ -305,8 +319,12 @@ function KindRow({ kind, entry, scope }: KindRowProps): JSX.Element {
 
 export function ExecutorBinariesSection({ scope }: { scope?: SettingsScope } = {}): JSX.Element {
   const { t, render } = useTranslation();
-  const query = useExecutorBinaries(scope ? (scope.label ? scope.generation : null) : undefined);
+  const query = useExecutorBinaries(scope ? scope.generation : undefined, scope?.key, !scope || !!scope.label);
   const remoteHost = useRemoteHost();
+  const available = !!query.data && !query.isError && (!scope || !!scope.label);
+  const availableRef = useRef(available);
+  availableRef.current = available;
+  const rowScope = scope && { ...scope, canAct: () => availableRef.current && scope.canAct() };
 
   const byKind = useMemo(() => {
     const map = new Map<string, BinaryRegistryEntry>();
@@ -345,7 +363,7 @@ export function ExecutorBinariesSection({ scope }: { scope?: SettingsScope } = {
       )}
 
       {query.data && (
-        <>
+        <div hidden={!available}>
           {/* Actionable fresh-env "register your CLI" blocked banner. Never an
               opaque failure — it names the remediation (Connect a CLI below, or
               the per-row Advanced manual-entry disclosure). */}
@@ -383,10 +401,10 @@ export function ExecutorBinariesSection({ scope }: { scope?: SettingsScope } = {
 
           <div className="space-y-3" data-testid="binary-rows">
             {EXECUTOR_BINARY_KINDS.map((kind) => (
-              <KindRow key={kind} kind={kind} entry={byKind.get(kind)} scope={scope} />
+              <KindRow key={kind} kind={kind} entry={byKind.get(kind)} scope={rowScope} />
             ))}
           </div>
-        </>
+        </div>
       )}
     </section>
   );

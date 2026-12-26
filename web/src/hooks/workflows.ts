@@ -78,7 +78,7 @@ export const useSequentialRunsV2 = () => useSequentialPage('runs', 'all', listSe
 export const useSequentialRunV2 = (id: string) => useSequentialProjection('run', id, (slug, signal) => getSequentialRunV2(slug, id, signal));
 export const useTaskSequentialWorkflows = (id: string) => useSequentialPage('task', id, (slug, signal, cursor) => getTaskSequentialWorkflows(slug, id, signal, cursor));
 
-export const useSequentialSetupDefinitions: ReturnType<typeof useData>['workflows']['useSequentialSetupDefinitions'] = () => useData().workflows.useSequentialSetupDefinitions();
+export const useSequentialSetupDefinitions: ReturnType<typeof useData>['workflows']['useSequentialSetupDefinitions'] = (enabled) => useData().workflows.useSequentialSetupDefinitions(enabled);
 export const useSequentialSetupSettings: ReturnType<typeof useData>['workflows']['useSequentialSetupSettings'] = (id) => useData().workflows.useSequentialSetupSettings(id);
 
 /** Task detail groups all cursor pages before sorting by the existing run number.

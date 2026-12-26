@@ -35,7 +35,7 @@ import { ConnectFlow } from '@/shared/connect/ConnectFlow';
 import type { ConnectMode, ConnectSettingsScope } from '@/shared/connect/useRuntimeConnect';
 import { RUNTIME_PROFILES_KEY } from '@/hooks/runtime-executors';
 import { NotSentError } from '@/lib/api';
-import { OwnerSaveNotice, useConfigOwner } from '@/shared/owners';
+import { OwnerSaveNotice, useConfigOwner, useOwnerGate } from '@/shared/owners';
 import { classifySaveError } from '@/lib/owners/ownerRegistry';
 import { useTranslation } from '@/hooks/i18n';
 import { useOrgSlugOptional } from '@/lib/orgSlug';
@@ -65,6 +65,22 @@ export function ExecutorsSection({ scope }: { scope?: SettingsScope } = {}): JSX
   // null = list; '' = new connect; a profile name = reconnect that existing
   // custom CLI (#701) through the same ConnectFlow.
   const [connecting, setConnecting] = useState<string | null>(null);
+  const [nameDraft, setNameDraft] = useState('');
+  const { requestOwnerTransition } = useOwnerGate();
+  const transition = (destination: string, proceed: () => void) => {
+    requestOwnerTransition({
+      effect: 'changePage',
+      destination,
+      affects: owner => owner.org === (orgSlug ?? null) && owner.page === 'settings.executors',
+      proceed,
+    });
+  };
+  const openConnect = (name: string) => {
+    if (scope?.canAct() === false) return;
+    transition(name ? t('settings.executors.reconnect.heading', { name }) : t('settings.executors.connectCli'), () => {
+      if (scope?.canAct() !== false) setConnecting(name);
+    });
+  };
   const connectedSubtitle = (via: ConnectMode): string => t(connectedSubtitleKey(via));
   const qc = useQueryClient();
   // S8-2b: on a remote Host the lists stay readable; register, remove and
@@ -73,15 +89,20 @@ export function ExecutorsSection({ scope }: { scope?: SettingsScope } = {}): JSX
   const remoteHost = useRemoteHost();
   const connectOwner = useConfigOwner({
     page: 'settings.executors',
-    subject: connecting || null,
+    subject: connecting || nameDraft || null,
     org: orgSlug ?? null,
-    dirty: false,
-    draft: null,
+    computer: scope?.runtime,
+    dirty: nameDraft.trim() !== '',
+    draft: nameDraft,
+    onDiscard: () => setNameDraft(''),
   });
   const connectScope: ConnectSettingsScope | undefined = scope && {
     label: scope.label,
     generation: scope.generation,
     blocked: connectOwner.busy || connectOwner.saveRefused,
+    nameDraft,
+    setNameDraft,
+    changeMode: (mode, proceed) => transition(t(mode === 'builtin' ? 'settings.executors.builtinMode' : 'settings.executors.customMode'), proceed),
     run: async (action) => {
       const generation = scope.generation;
       if (!generation || !scope.canAct() || connectOwner.isBusy() || connectOwner.saveRefused) throw new NotSentError();
@@ -102,10 +123,11 @@ export function ExecutorsSection({ scope }: { scope?: SettingsScope } = {}): JSX
    *  stale window and reuses the pre-connect (often empty) payload — a custom
    *  CLI just connected would stay invisible until the cache lapsed. */
   const backToList = (): void => {
-    if (connectOwner.isBusy() || connectOwner.saveRefused) return;
-    void qc.invalidateQueries({ queryKey: ['executor-binaries'] });
-    void qc.invalidateQueries({ queryKey: RUNTIME_PROFILES_KEY });
-    setConnecting(null);
+    transition(t('settings.executors.back'), () => {
+      void qc.invalidateQueries({ queryKey: ['executor-binaries'] });
+      void qc.invalidateQueries({ queryKey: RUNTIME_PROFILES_KEY });
+      setConnecting(null);
+    });
   };
 
   return (
@@ -159,13 +181,13 @@ export function ExecutorsSection({ scope }: { scope?: SettingsScope } = {}): JSX
               (THR-107 S4b), consuming the S4a list/remove backend. Adapter-backed
               CLIs join the approved adapter executable here, and approved-unbound
               recovery affordances live in this area rather than a separate list. */}
-          <CustomProfilesSection scope={scope} onReconnect={(name) => { if (scope?.canAct() !== false) setConnecting(name); }} />
+          <CustomProfilesSection scope={scope} onReconnect={openConnect} />
 
           {/* The single "Connect a CLI" entry into the shared connect flow. */}
           {remoteHost === null && <Button
             type="button"
             variant="secondary"
-            onClick={() => { if (scope?.canAct() !== false) setConnecting(''); }}
+            onClick={() => openConnect('')}
             data-testid="connect-a-cli"
           >
             <Plug aria-hidden="true" size={16} />
@@ -183,7 +205,8 @@ export function ExecutorsSection({ scope }: { scope?: SettingsScope } = {}): JSX
           {render('settings.executors.assignment.body', {
             link: (
               <a href={orgSlug ? `/orgs/${orgSlug}/agents` : '../agents'} className="text-accent-default hover:underline">
-                {t('settings.executors.assignment.agentsPage')}
+                {orgSlug ? t('settings.executors.assignment.agentsForOrg', { org: orgSlug })
+                  : t('settings.executors.assignment.agentsPage')}
               </a>
             ),
           })}

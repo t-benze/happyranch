@@ -1337,7 +1337,7 @@ const tadFixture = createTaskAttributeDefinitionFixture(ORG);
 const acFixture = createAgentsCreateFixture(ORG);
 const htFixture = createHealthTrendsFixture();
 const wfFixture = selectedSlice === 'workflow-setup'
-  ? createWorkflowSetupFixture(JSON.parse(readFileSync(arg('workflow-fixture'), 'utf8')), W4C_LEAD, ORG) : null;
+  ? createWorkflowSetupFixture(JSON.parse(readFileSync(arg('workflow-fixture'), 'utf8')), W4C_LEAD, ORG, WH_SETTINGS) : null;
 // F1 repair: reuse the real populated and switch cases with only malformed
 // response metadata. Keep the independent raw-string oracle out of formatters.
 const emptyZoneChecks = () => [['both Usage sections retain raw Data-through and Generated timestamps', `(() => { const sections = [...document.querySelectorAll('section[aria-labelledby^="usage-"]')]; return sections.length === 2 && sections.every(s => s.textContent.split('2026-09-29T06:03:00Z').length - 1 === 2); })()`, true]];

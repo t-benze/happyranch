@@ -149,6 +149,7 @@ export function DesktopDialogsProvider({
   /** The Connection dialog body (features/connection), composed by routes.tsx. */
   renderConnectionBody: (slot: DesktopConnectionBodySlot) => ReactNode;
 }): JSX.Element {
+  const { t } = useTranslation();
   const [state, setState] = useState<DesktopDialogState>(CLOSED);
   const returnTarget = useRef<HTMLElement | null>(null);
   const focusMainOnClose = useRef(false);
@@ -192,21 +193,33 @@ export function DesktopDialogsProvider({
       // page being left for a page change.
       let affects: ((owner: OwnerRecord) => boolean) | null = null;
       let effect: OwnerGateEffect = 'changePage';
+      let destination: string | undefined;
       if (current.dialog === 'settings' && next.dialog === 'connection') {
         affects = (owner) => owner.scope === 'settings';
         effect = 'openConnection';
+        destination = t('desktopDialogs.settings.openConnection');
       } else if (current.dialog === 'settings' && next.dialog === 'settings' && (
         next.section !== current.section
         || next.intent?.search !== current.intent?.search
         || next.intent?.unavailable !== current.intent?.unavailable
       )) {
         const left = current.section;
+        const sections = {
+          organization: 'settings.nav.general',
+          'daemon-capacity': 'settings.nav.daemonCapacity',
+          executors: 'settings.nav.executors',
+          secrets: 'settings.nav.secrets',
+          'task-attributes': 'settings.nav.taskAttributes',
+          preferences: 'desktopDialogs.settings.nav.language',
+          local: 'desktopDialogs.settings.nav.local',
+        } as const;
+        destination = next.intent?.unavailable ?? t(sections[next.section]);
         affects = (owner) => owner.scope === 'settings' && owner.section === left;
       }
       if (affects === null) run();
-      else requestOwnerTransition({ effect, affects, proceed: run });
+      else requestOwnerTransition({ effect, destination, affects, proceed: run });
     },
-    [requestOwnerTransition],
+    [requestOwnerTransition, t],
   );
 
   // Same-org Settings links open over Main; they do not add history entries.
@@ -251,6 +264,7 @@ export function DesktopDialogsProvider({
       }
       requestOwnerTransition({
         effect,
+        destination: navigateTo && (orgOfPath(new URL(navigateTo, window.location.href).pathname) ?? navigateTo),
         affects: (owner) => owner.scope === 'settings' || (mainAffected && owner.scope === 'main'),
         proceed: () => {
           isOpen.current = false;

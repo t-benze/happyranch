@@ -20,7 +20,10 @@ import {
   useSequentialSettingsFence,
   type SetupPin, type SequentialLimits, type GenericSequentialLimits,
 } from '@/hooks/workflows';
-import { ApiError } from '@/lib/api';
+import { ApiError, NotSentError } from '@/lib/api';
+import { OwnersReceiptError } from '@/lib/native/owners';
+import { useTargetGeneration, useTargetIdentity } from '@/lib/native/hooks';
+import { useConfigOwner, type ConfigOwner } from '@/shared/owners';
 import { exactSetupPin } from '@/lib/api/workflowSequential';
 import type { MessageKey } from '@/lib/i18n';
 import { parseSetupDefinition } from '@/lib/workflowSequentialView';
@@ -71,7 +74,7 @@ function memoryCell(qc: QueryClient, slug: string, identity: string) {
 /** `update` is bound to this identity's cell, so a late result of a command is filed
  * under the identity it was sent for, never under the workflow on screen. */
 export function useSetupMemory(slug: string, identity: string): [Memory, (change: (m: Memory) => Memory) => void] {
-  const cell = memoryCell(useQueryClient(), slug, identity);
+  const cell = memoryCell(useQueryClient(), JSON.stringify([useTargetIdentity(), slug]), identity);
   const [, rerender] = useReducer((n: number) => n + 1, 0);
   useEffect(() => { cell.listeners.add(rerender); return () => { cell.listeners.delete(rerender); }; }, [cell]);
   const update = (change: (m: Memory) => Memory) => {
@@ -89,7 +92,7 @@ const shortDigest = (digest: string): string => `${digest.slice(0, 12)}…`;
 /** The one release workflow this page sets up; any other listed identity is not shown. */
 const CODING = { identity: 'release/happyranch/coding', label: 'seqwf.setup.workflowCoding' } as const;
 
-export function SequentialSetup({ slug, scopeLabel, canAct }: { slug: string; scopeLabel: string; canAct: () => boolean }): JSX.Element {
+export function SequentialSetup({ slug, scopeLabel, runtime, active, canAct }: { slug: string; scopeLabel: string; runtime: string | null; active: boolean; canAct: () => boolean }): JSX.Element {
   const { t } = useTranslation();
   const { search } = useLocation();
   const query = new URLSearchParams(search);
@@ -97,8 +100,25 @@ export function SequentialSetup({ slug, scopeLabel, canAct }: { slug: string; sc
   query.delete('version');
   const remainingQuery = query.toString();
   const currentSetup = `/orgs/${encodeURIComponent(slug)}/settings/organization${remainingQuery ? `?${remainingQuery}` : ''}#workflow-setup`;
-  const defs = useSequentialSetupDefinitions();
+  const defs = useSequentialSetupDefinitions(active);
   const orgFence = useSequentialSettingsFence();
+  const actions = useSequentialSettingsActions();
+  const [memory, update] = useSetupMemory(slug, CODING.identity);
+  const owner = useConfigOwner({
+    page: 'settings.workflowSetup',
+    org: slug,
+    computer: runtime,
+    dirty: false,
+    draft: null,
+    checkResult: async () => {
+      if (!canAct() || orgFence?.command.definition.identity !== CODING.identity) return 'unknown';
+      let confirmed = false;
+      const lookup = memory.lookup?.key === orgFence.command.operation_key ? memory.lookup.state : null;
+      await checkOriginal(actions, orgFence, lookup, update, CODING.identity, () => { confirmed = true; });
+      return confirmed ? 'saved' : 'unknown';
+    },
+  });
+  if (!active) return <></>;
   return <div className="flex flex-col gap-4">
     <ReadState q={defs}>{() => {
       const data = defs.data!;
@@ -134,6 +154,7 @@ export function SequentialSetup({ slug, scopeLabel, canAct }: { slug: string; sc
           definitionLimits={def.limits}
           scopeLabel={scopeLabel}
           canAct={canAct}
+          owner={owner}
           catalogStale={defs.isFetching || defs.refreshFailed === true}
         />}
       </>;
@@ -271,15 +292,16 @@ export async function checkOriginal(actions: Actions, fence: Fence | null, looku
   }
 }
 
-function SetupForm({ slug, pin, definitionLimits, scopeLabel, canAct, catalogStale }: {
+function SetupForm({ slug, pin, definitionLimits, scopeLabel, canAct, catalogStale, owner }: {
   slug: string; pin: Pin; definitionLimits: Limits; scopeLabel: string;
-  canAct: () => boolean; catalogStale: boolean;
+  canAct: () => boolean; catalogStale: boolean; owner: ConfigOwner;
 }): JSX.Element {
   const { t } = useTranslation();
   const settings = useSequentialSetupSettings(pin.identity);
   const actions = useSequentialSettingsActions();
   const orgFence = useSequentialSettingsFence();
   const [memory, update] = useSetupMemory(slug, pin.identity);
+  const generation = useTargetGeneration();
   // The send lock stays one per org. A fence held by another identity's command only
   // locks this form; its read-only original lookup is shown above the form.
   const fence = orgFence && exactSetupPin(orgFence.command.definition, pin) ? orgFence : null;
@@ -318,10 +340,10 @@ function SetupForm({ slug, pin, definitionLimits, scopeLabel, canAct, catalogSta
   };
   const savedMismatch = baseline !== null && !exactSetupPin(baseline.snapshot.definition, pin);
   const firstAdmissionUnavailable = baseline === null && pin.compiler !== 'workflow-sequential-compiler@2';
-  const controlBlocked = !!otherFence || locked || conflictPending || !currentKnown || settings.isError && !notSaved
+  const controlBlocked = owner.busy || owner.saveRefused || !!otherFence || locked || conflictPending || !currentKnown || settings.isError && !notSaved
     || settings.isFetching || settings.refreshFailed || catalogStale || savedMismatch || firstAdmissionUnavailable;
   const control = async (admission: 'Allowed' | 'Disabled') => {
-    if (controlBlocked || baseline?.snapshot.admission === admission || !canAct()) return;
+    if (controlBlocked || owner.isBusy() || baseline?.snapshot.admission === admission || !canAct()) return;
     await send({ format: 'workflow-sequential-admission@1', operation_key: `sequential-admission:${crypto.randomUUID()}`,
       expected_generation: baseline?.generation ?? 0, definition: pin, admission });
   };
@@ -331,26 +353,41 @@ function SetupForm({ slug, pin, definitionLimits, scopeLabel, canAct, catalogSta
     // The provider takes the org fence synchronously before its first await; the
     // continuation writes to provider-lifetime memory, so it lands even after unmount.
     try {
-      const receipt = await actions.admission(command);
-      update(m => withCommit(m, pin.identity, { kind: 'saved', receipt }));
+      const result = await owner.track(async () => {
+        if (!generation || !canAct()) throw new NotSentError();
+        const receipt = await actions.admission(command, { generation, canAct });
+        update(m => withCommit(m, pin.identity, { kind: 'saved', receipt }));
+      }, error => {
+        const code = errCode(error) ?? '';
+        return CONFLICT.has(code) || actionsReleased(code)
+          || (error instanceof ApiError && (error.status === 401 || error.status === 403))
+          || (error instanceof Error && ['sequential_settings_send_in_progress', 'sequential_settings_not_sent'].includes(error.message)) ? 'failed' : 'unknown';
+      });
+      if (!result.ok) {
+        if (result.refused) return;
+        throw result.error;
+      }
     } catch (error) {
       // The provider refused a second send synchronously: nothing was sent.
       if (error instanceof Error && error.message === 'sequential_settings_send_in_progress') return;
       const code = errCode(error) ?? '';
-      if (error instanceof Error && error.message === 'sequential_settings_not_sent') {
+      if (error instanceof NotSentError || error instanceof OwnersReceiptError || error instanceof Error && error.message === 'sequential_settings_not_sent') {
         // Keep the provider's not-sent reason (for example the shell's pre-forward too_many_requests).
         const reason = (error as { code?: unknown }).code;
         update(m => ({ ...m, outcome: typeof reason === 'string' ? { kind: 'notSent', code: reason } : { kind: 'notSent' } }));
       } else if (CONFLICT.has(code)) {
         update(m => ({ ...m, lookup: null, outcome: { kind: 'conflict', code, rejected } }));
         void settings.refetch();
-      } else if (error instanceof ApiError && actionsReleased(code)) {
+      } else if (error instanceof ApiError && (actionsReleased(code) || error.status === 401 || error.status === 403)) {
         update(m => ({ ...m, outcome: { kind: 'refused', status: error.status, code } }));
       }
       // Anything else: the provider kept the fence as `uncertain`.
     }
   };
-  const check = () => checkOriginal(actions, fence, lookup, update, pin.identity);
+  const check = () => {
+    if (!canAct()) return;
+    return checkOriginal(actions, fence, lookup, update, pin.identity, () => owner.reconcile('saved'));
+  };
 
   return <div className="flex flex-col gap-4">
     {settings.refreshFailed && <StaleNotice error={settings.refreshError} refetch={settings.refetch} />}

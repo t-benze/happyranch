@@ -21,10 +21,11 @@ export type OrgSecretsList = Awaited<ReturnType<typeof listOrgSecrets>>;
 
 export const orgSecretsKey = (slug: string): readonly unknown[] => ['orgSecrets', slug];
 
-export function useOrgSecretsList(slug: string, enabled: boolean): UseQueryResult<OrgSecretsList> {
+export function useOrgSecretsList(slug: string, enabled: boolean, generation?: string): UseQueryResult<OrgSecretsList> {
   return useQuery({
-    queryKey: orgSecretsKey(slug),
-    queryFn: () => listOrgSecrets(slug),
+    queryKey: [...orgSecretsKey(slug), generation],
+    queryFn: ({ signal }) => listOrgSecrets(slug, generation, signal),
+    refetchOnMount: 'always',
     enabled: enabled && slug !== '',
     // Metadata only; a refetch on focus is harmless and keeps state current.
     retry: false,
@@ -45,8 +46,10 @@ export function useOrgSecretActions(): OrgSecretActions {
   const queryClient = useQueryClient();
   const refresh = useCallback(
     async (slug: string): Promise<boolean> => {
-      await queryClient.refetchQueries({ queryKey: orgSecretsKey(slug), exact: true });
-      return queryClient.getQueryState(orgSecretsKey(slug))?.status === 'success';
+      const queryKey = orgSecretsKey(slug);
+      await queryClient.refetchQueries({ queryKey, type: 'active' });
+      return queryClient.getQueriesData({ queryKey, type: 'active' }).some(([key]) =>
+        queryClient.getQueryState(key)?.status === 'success');
     },
     [queryClient],
   );

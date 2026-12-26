@@ -1244,6 +1244,14 @@ for (const [action, path, submit] of [
     assert.deepEqual(PATHS(), [path], 'positive local control reaches the request boundary');
     assert.equal(calls[0].target, local);
 
+    // Admission can wait while readiness changes without any generation change.
+    bridge.emit(state('g1', { state: 'busy' }));
+    assert.equal(await target.captureTarget(), local, 'busy remains the same target epoch');
+    queue.push(json(200, { valid: true }));
+    await assert.rejects(submit(local), NotSentError);
+    assert.deepEqual(PATHS(), [path], 'readiness loss refuses before the request boundary');
+    bridge.emit(state('g1'));
+
     // Keep a successful response queued so an accidental probe can't pass by failing in the stub.
     queue.push(json(200, { valid: true }));
     bridge.emit(REMOTE_STATE());

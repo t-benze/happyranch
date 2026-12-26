@@ -66,6 +66,7 @@ export type SaveOutcome = 'saved' | 'failed' | 'unknown';
 /** Stable page ids (copy key suffixes). */
 export type OwnerPage =
   | 'settings.organization'
+  | 'settings.workflowSetup'
   | 'settings.workHours'
   | 'settings.capacity'
   | 'settings.executors'

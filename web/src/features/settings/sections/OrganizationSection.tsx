@@ -9,13 +9,8 @@ import { AddressableNameEditor } from '@/shared/identities/AddressableNameEditor
  * - Save success → Saved feedback, form re-syncs from response
  * - Save error → inline error message
  *
- * Live-vs-restart (derived from daemon config-loading code — see KB
- * org-config-reload-semantics):
- * - session_timeout_seconds: re-read per session spawn → LIVE ✓
- * - dreaming.*: re-read per scheduler evaluation
- * - threads.*: re-read per request/invocation → LIVE ✓
- *
- * ALL org fields are live-apply. None require restart.
+ * Session and thread defaults are resolved at the next session or invocation.
+ * Dreaming settings apply at scheduler evaluation or service startup.
  *
  * Unsaved-changes guard: prompts on nav-away via beforeunload.
  *
@@ -52,7 +47,7 @@ import { useTranslation } from '@/hooks/i18n';
 import { useTargetGeneration } from '@/lib/native/hooks';
 import { features } from '@/config/features';
 import { isOrgSecretContentRefused, ORG_SECRET_CONTENT_REFUSED_KEY } from '@/lib/orgSecretRefusal';
-import { ApiError } from '@/lib/api';
+import { ApiError, NotSentError } from '@/lib/api';
 import { SharedArtifactsCleanupStatus } from './SharedArtifactsCleanupStatus';
 
 interface FieldState {
@@ -64,6 +59,15 @@ interface FieldState {
   threadsTimeout: string;
   /** Shared Artifacts automatic cleanup (THR-417); sent only when changed. */
   sharedCleanup: boolean;
+}
+
+const FIELD_KEYS = ['timeout', 'dreamEnabled', 'dreamTime', 'dreamTz',
+  'dreamCatchUp', 'threadsTimeout', 'sharedCleanup'] as const satisfies readonly (keyof FieldState)[];
+
+function mergeFieldEdits(fresh: FieldState, draft: FieldState, keys: readonly (keyof FieldState)[]): FieldState {
+  let merged = fresh;
+  for (const key of keys) merged = { ...merged, [key]: draft[key] };
+  return merged;
 }
 
 type SaveState =
@@ -90,12 +94,14 @@ function buildFieldState(org: OrgSettings): FieldState {
 interface Props {
   org: OrgSettings;
   scopeLabel?: string | null;
+  globalTimeout?: number | string;
   canAct?: () => boolean;
 }
 
-export function OrganizationSection({ org, scopeLabel, canAct }: Props): JSX.Element {
+export function OrganizationSection({ org, scopeLabel, globalTimeout, canAct }: Props): JSX.Element {
   const [fields, setFields] = useState<FieldState>(() => buildFieldState(org));
   const [lastSaved, setLastSaved] = useState<FieldState>(() => buildFieldState(org));
+  const [overlaps, setOverlaps] = useState<readonly (keyof FieldState)[]>([]);
   const [saveState, setSaveState] = useState<SaveState>({ phase: 'idle' });
   const { t, render } = useTranslation();
   const generation = useTargetGeneration();
@@ -115,6 +121,13 @@ export function OrganizationSection({ org, scopeLabel, canAct }: Props): JSX.Ele
   const orgGeneration = useRef(0);
   useEffect(() => { orgGeneration.current += 1; return () => { orgGeneration.current += 1; }; }, [orgSlug]);
   const wh = org.working_hours;
+  const inherited = globalTimeout === undefined ? t('settings.organization.timeoutUnavailable') : String(globalTimeout);
+  const unset = t('settings.organization.timeoutInherited');
+  const timeoutValues = (stored: number | null) => t('settings.organization.timeoutValues', {
+    stored: stored ?? unset,
+    inherited,
+    effective: stored ?? inherited,
+  });
   const allAgentNames = useMemo(
     () => agentsList.map((a) => a.name),
     [agentsList],
@@ -135,33 +148,32 @@ export function OrganizationSection({ org, scopeLabel, canAct }: Props): JSX.Ele
   async function setEnabled(next: boolean) {
     if (canAct?.() === false || workHoursOwner.isBusy() || workHoursOwner.saveRefused || readOnlyHost !== null) return;
     setWhError(null);
-    const result = await workHoursOwner.track(() => mutation.mutateAsync({ working_hours: { enabled: next } }));
+    const result = await workHoursOwner.track(async () => {
+      if (canAct?.() === false) throw new NotSentError();
+      return mutation.mutateAsync({ working_hours: { enabled: next } });
+    });
     if (result.ok) setWhSaved(true);
     // An unknown result is held and shown by the owner notice.
     // A remote_read_only refusal is shown by the owner notice (S8-2b).
     else if (result.outcome === 'failed' && !isRemoteReadOnlyError(result.error)) setWhError(extractServerErrors(result.error).join('; '));
   }
 
-  // Reset fields when org data changes externally
-  // A changed read (another org, or a fresh read of this one) re-bases the
-  // form. Unsent edits of the SAME org are kept (S6-W2a: a reread never
-  // overwrites a draft); another org always starts from its own values.
   const prevOrgRef = useRef(org);
-  const prevSlugRef = useRef(orgSlug);
   const lastSavedRef = useRef(lastSaved);
   lastSavedRef.current = lastSaved;
   useEffect(() => {
-    if (prevOrgRef.current !== org) {
-      prevOrgRef.current = org;
-      const sameOrg = prevSlugRef.current === orgSlug;
-      prevSlugRef.current = orgSlug;
-      const fresh = buildFieldState(org);
-      const hasDraft = JSON.stringify(fieldsRef.current) !== JSON.stringify(lastSavedRef.current);
-      if (!sameOrg || !hasDraft) setFields(fresh);
-      setLastSaved(fresh);
-      if (!sameOrg || !hasDraft) setSaveState({ phase: 'idle' });
-    }
-  }, [org, orgSlug]);
+    if (prevOrgRef.current === org || savingLatch.current) return;
+    prevOrgRef.current = org;
+    const fresh = buildFieldState(org);
+    const previous = lastSavedRef.current;
+    const draft = fieldsRef.current;
+    const changed = FIELD_KEYS.filter(key => draft[key] !== previous[key]);
+    setFields(mergeFieldEdits(fresh, draft, changed));
+    setOverlaps(existing => changed.filter(key =>
+      draft[key] !== fresh[key] && (existing.includes(key) || fresh[key] !== previous[key])));
+    setLastSaved(fresh);
+    if (!changed.length) setSaveState({ phase: 'idle' });
+  }, [org, saveState.phase]);
 
   const dirty = useMemo(() => {
     return (
@@ -182,6 +194,7 @@ export function OrganizationSection({ org, scopeLabel, canAct }: Props): JSX.Ele
     draft: fields,
     onDiscard: () => {
       setFields({ ...lastSavedRef.current });
+      setOverlaps([]);
       setSaveState({ phase: 'idle' });
     },
   });
@@ -202,6 +215,7 @@ export function OrganizationSection({ org, scopeLabel, canAct }: Props): JSX.Ele
   const handleDiscard = useCallback(() => {
     if (owner.isBusy() || owner.saveRefused) return;
     setFields({ ...lastSaved });
+    setOverlaps([]);
     setSaveState({ phase: 'idle' });
   }, [lastSaved, owner]);
 
@@ -216,16 +230,16 @@ export function OrganizationSection({ org, scopeLabel, canAct }: Props): JSX.Ele
       patch.session_timeout_seconds = fields.timeout.trim() ? Number(fields.timeout) : null;
     }
 
-    const dreamingChanged =
-      fields.dreamEnabled !== lastSaved.dreamEnabled ||
-      fields.dreamTime !== lastSaved.dreamTime ||
-      fields.dreamTz !== lastSaved.dreamTz ||
-      fields.dreamCatchUp !== lastSaved.dreamCatchUp;
-    if (dreamingChanged) patch.dreaming = {
-      enabled: fields.dreamEnabled,
-      schedule: { time: fields.dreamTime, timezone: fields.dreamTz },
-      catch_up_on_startup: fields.dreamCatchUp,
+    const schedule = {
+      ...(fields.dreamTime !== lastSaved.dreamTime ? { time: fields.dreamTime } : {}),
+      ...(fields.dreamTz !== lastSaved.dreamTz ? { timezone: fields.dreamTz } : {}),
     };
+    const dreaming = {
+      ...(fields.dreamEnabled !== lastSaved.dreamEnabled ? { enabled: fields.dreamEnabled } : {}),
+      ...(fields.dreamCatchUp !== lastSaved.dreamCatchUp ? { catch_up_on_startup: fields.dreamCatchUp } : {}),
+      ...(Object.keys(schedule).length ? { schedule } : {}),
+    };
+    if (Object.keys(dreaming).length) patch.dreaming = dreaming;
 
     if (fields.threadsTimeout !== lastSaved.threadsTimeout) {
       patch.threads = {
@@ -244,21 +258,27 @@ export function OrganizationSection({ org, scopeLabel, canAct }: Props): JSX.Ele
   const handleSave = useCallback(async () => {
     if (canAct?.() === false || savingLatch.current || !orgSlug || readOnlyHost !== null) return;
     // Hold an unresolved save, including a possible partial publication.
-    if (owner.saveRefused) return;
+    if (owner.saveRefused || overlaps.length || !dirty) return;
     const generation = orgGeneration.current;
     savingLatch.current = true;
     setSaveState({ phase: 'saving' });
     try {
       const patch = buildPatch();
+      const submitted = fieldsRef.current;
       const ticket = owner.begin(owner.draftRevision);
       if (ticket === null) { setSaveState({ phase: 'idle' }); return; }
-      const result = await owner.track(() => mutation.mutateAsync(patch), undefined, ticket);
+      const result = await owner.track(async () => {
+        if (canAct?.() === false) throw new NotSentError();
+        return mutation.mutateAsync(patch);
+      }, undefined, ticket);
       if (orgGeneration.current !== generation) return;
       if (!result.ok) throw result.error;
       const fresh = buildFieldState(result.value.org);
       // Saved applies only to the revision that was sent: a newer draft
       // entered during the save stays in the form, unsaved.
-      if (result.current) setFields(fresh);
+      prevOrgRef.current = result.value.org;
+      setFields(draft => mergeFieldEdits(fresh, draft, FIELD_KEYS.filter(key => draft[key] !== submitted[key])));
+      setOverlaps([]);
       setLastSaved(fresh);
       setSaveState(result.current ? { phase: 'saved' } : { phase: 'idle' });
     } catch (err: unknown) {
@@ -271,7 +291,7 @@ export function OrganizationSection({ org, scopeLabel, canAct }: Props): JSX.Ele
       if (isOrgSecretContentRefused(err)) setSaveState({ phase: 'error', message: '', refused: true });
       else setSaveState({ phase: 'error', message: isRemoteReadOnlyError(err) ? '' : msg });
     } finally { savingLatch.current = false; }
-  }, [buildPatch, canAct, mutation, orgSlug, owner, readOnlyHost]);
+  }, [buildPatch, canAct, dirty, mutation, orgSlug, overlaps.length, owner, readOnlyHost]);
 
   // Unsaved-changes guard on nav-away
   useEffect(() => {
@@ -299,10 +319,19 @@ export function OrganizationSection({ org, scopeLabel, canAct }: Props): JSX.Ele
           Hours) stays visible but read-only; native refuses the writes. */}
       {readOnlyHost && owner.remoteRefusal === null && <RemoteReadOnlyNote host={readOnlyHost} />}
       <fieldset disabled={readOnlyHost !== null} className="m-0 min-w-0 border-0 p-0" data-testid="organization-fields">
+      {overlaps.length > 0 && (
+        <div role="alert" className="mb-4 space-y-2 break-words text-sm">
+          <p>{t('settings.organization.concurrentEdit')}</p>
+          <Button type="button" variant="outline" onClick={() => setOverlaps([])}>
+            {t('settings.organization.keepEdits')}
+          </Button>
+        </div>
+      )}
       {/* session timeout */}
       <h4 className="mb-2 text-sm font-medium">{t('settings.organization.session.heading')}</h4>
       <div className="border-border-default divide-border-default mb-4 divide-y rounded-md border">
-        <EditableRow label={t('settings.organization.session.timeout')} badge={t('settings.organization.badge.live')}>
+        <p className="text-text-secondary px-3 py-2 text-xs">{timeoutValues(org.session_timeout_seconds)} {t('settings.organization.session.precedence')}</p>
+        <EditableRow label={t('settings.organization.session.timeout')} badge={t('settings.organization.badge.nextSession')}>
           <input
             type="number"
             min={1}
@@ -315,12 +344,12 @@ export function OrganizationSection({ org, scopeLabel, canAct }: Props): JSX.Ele
       </div>
 
       {/* dreaming */}
-      <h4 className="mb-2 text-sm font-medium">{t('settings.organization.dreaming.heading')}</h4>
+      <h4 id="settings-dreaming" className="mb-2 text-sm font-medium">{t('settings.organization.dreaming.heading')}</h4>
       <div className="border-border-default divide-border-default mb-4 divide-y rounded-md border">
-        <EditableRow label={t('settings.organization.enabled')} badge={t('settings.organization.badge.live')}>
+        <EditableRow label={t('settings.organization.enabled')} badge={t('settings.organization.badge.schedulerEvaluation')}>
           <BooleanToggle value={fields.dreamEnabled} onChange={(v) => update('dreamEnabled', v)} />
         </EditableRow>
-        <EditableRow label={t('settings.organization.dreaming.scheduleTime')} badge={t('settings.organization.badge.live')}>
+        <EditableRow label={t('settings.organization.dreaming.scheduleTime')} badge={t('settings.organization.badge.schedulerEvaluation')}>
           <input
             type="text"
             value={fields.dreamTime}
@@ -329,7 +358,7 @@ export function OrganizationSection({ org, scopeLabel, canAct }: Props): JSX.Ele
             className="bg-surface-raised border-border-default text-text-primary w-24 rounded-sm border px-2 py-0.5 text-sm"
           />
         </EditableRow>
-        <EditableRow label={t('settings.organization.dreaming.scheduleTimezone')} badge={t('settings.organization.badge.live')}>
+        <EditableRow label={t('settings.organization.dreaming.scheduleTimezone')} badge={t('settings.organization.badge.schedulerEvaluation')}>
           <input
             type="text"
             value={fields.dreamTz}
@@ -338,7 +367,7 @@ export function OrganizationSection({ org, scopeLabel, canAct }: Props): JSX.Ele
             className="bg-surface-raised border-border-default text-text-primary w-48 rounded-sm border px-2 py-0.5 text-sm"
           />
         </EditableRow>
-        <EditableRow label={t('settings.organization.dreaming.catchUp')} badge={t('settings.organization.badge.live')}>
+        <EditableRow label={t('settings.organization.dreaming.catchUp')} badge={t('settings.organization.badge.onStartup')}>
           <BooleanToggle
             value={fields.dreamCatchUp}
             onChange={(v) => update('dreamCatchUp', v)}
@@ -349,7 +378,8 @@ export function OrganizationSection({ org, scopeLabel, canAct }: Props): JSX.Ele
       {/* threads */}
       <h4 className="mb-2 text-sm font-medium">{t('settings.organization.threads.heading')}</h4>
       <div className="border-border-default divide-border-default mb-4 divide-y rounded-md border">
-        <EditableRow label={t('settings.organization.threads.invocationTimeout')} badge={t('settings.organization.badge.live')}>
+        <p className="text-text-secondary px-3 py-2 text-xs">{timeoutValues(org.threads.invocation_timeout_seconds)} {t('settings.organization.threads.fallback')}</p>
+        <EditableRow label={t('settings.organization.threads.invocationTimeout')} badge={t('settings.organization.badge.nextInvocation')}>
           <input
             type="number"
             min={1}
@@ -364,7 +394,7 @@ export function OrganizationSection({ org, scopeLabel, canAct }: Props): JSX.Ele
       {/* Storage: Shared Artifacts automatic cleanup (THR-417 seq13–17). */}
       <h4 id="settings-storage" className="mb-2 text-sm font-medium">{t('settings.organization.storage.heading')}</h4>
       <div className="border-border-default divide-border-default mb-4 divide-y rounded-md border" data-testid="storage-controls">
-        <EditableRow label={t('settings.organization.storage.cleanup')} labelId="shared-artifacts-cleanup-label" badge={t('settings.organization.badge.live')}>
+        <EditableRow label={t('settings.organization.storage.cleanup')} labelId="shared-artifacts-cleanup-label" badge={t('settings.organization.badge.cleanupEvaluation')}>
           <BooleanToggle
             aria-labelledby="shared-artifacts-cleanup-label"
             value={fields.sharedCleanup}
@@ -407,13 +437,17 @@ export function OrganizationSection({ org, scopeLabel, canAct }: Props): JSX.Ele
           )}
 
           <div className="border-border-default divide-border-default mb-4 divide-y rounded-md border" data-testid="operating-controls">
-            <EditableRow label={t('settings.organization.operating.workHours')} labelId="work-hours-switch-label" badge={t('settings.organization.badge.live')}>
+            {scopeLabel && <p id="work-hours-switch-scope" className="text-text-secondary px-3 py-2 text-xs break-words">
+              {t('settings.organization.operating.changeScope', { scope: scopeLabel })}
+            </p>}
+            <EditableRow label={t('settings.organization.operating.workHours')} labelId="work-hours-switch-label" badge={t('settings.organization.badge.immediate')}>
               <div className="flex items-center gap-2">
                 <BooleanToggle
                   ref={workHoursToggleRef}
                   aria-labelledby="work-hours-switch-label"
+                  aria-describedby={scopeLabel ? 'work-hours-switch-scope' : undefined}
                   value={wh?.enabled ?? false}
-                  disabled={workHoursOwner.busy || workHoursOwner.saveRefused}
+                  disabled={workHoursOwner.busy || workHoursOwner.saveRefused || canAct?.() === false}
                   onChange={(v) => {
                     if (canAct?.() === false || workHoursOwner.isBusy() || workHoursOwner.saveRefused || readOnlyHost !== null) return;
                     if (v) {
@@ -460,7 +494,7 @@ export function OrganizationSection({ org, scopeLabel, canAct }: Props): JSX.Ele
           <button
             type="button"
             onClick={handleSave}
-            disabled={saveState.phase === 'saving' || owner.saveRefused || readOnlyHost !== null}
+            disabled={saveState.phase === 'saving' || owner.saveRefused || overlaps.length > 0 || readOnlyHost !== null || canAct?.() === false}
             className="bg-accent-default text-text-inverse hover:bg-accent-hover rounded-sm px-4 py-1.5 text-sm font-medium transition-colors disabled:opacity-50"
           >
             {saveState.phase === 'saving' ? t('settings.organization.saveBar.saving') : t('settings.organization.saveBar.save')}
@@ -494,7 +528,7 @@ export function OrganizationSection({ org, scopeLabel, canAct }: Props): JSX.Ele
               <DialogHeader>
                 <DialogTitle>{t('settings.organization.disableDialog.title')}</DialogTitle>
                 <DialogDescription>
-                  {scopeLabel && <span className="mb-1 block break-words">{scopeLabel}</span>}
+                  {scopeLabel && <span className="mb-1 block break-words">{t('settings.organization.operating.changeScope', { scope: scopeLabel })}</span>}
                   {t('settings.organization.disableDialog.description')}
                 </DialogDescription>
               </DialogHeader>
@@ -509,7 +543,7 @@ export function OrganizationSection({ org, scopeLabel, canAct }: Props): JSX.Ele
                     void setEnabled(false);
                   }}
                 >
-                  {t('settings.organization.disableDialog.confirm')}
+                  {scopeLabel ? t('settings.organization.disableDialog.confirmScoped', { scope: scopeLabel }) : t('settings.organization.disableDialog.confirm')}
                 </Button>
               </DialogFooter>
             </DialogContent>
@@ -553,9 +587,9 @@ function EditableRow({
   children: React.ReactNode;
 }): JSX.Element {
   return (
-    <div className="flex items-center justify-between px-3 py-2 text-sm">
+    <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-sm">
       <span id={labelId} className="text-text-secondary">{label}</span>
-      <span className="flex items-center gap-2">
+      <span className="flex min-w-0 flex-wrap items-center gap-2">
         {children}
         {badge && (
           <span className="bg-surface-raised text-tier-green rounded-sm px-1.5 py-0.5 text-xs font-medium">

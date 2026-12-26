@@ -65,9 +65,19 @@ export function TaskAttributesSection({ scope }: { scope?: SettingsScope } = {})
   const opener = useRef<HTMLElement | null>(null);
   const createRef = useRef<HTMLButtonElement>(null);
 
-  const data = list.data;
-  const top = data?.editability;
-  const stale = !!data && list.isError;
+  const admitted = active && !!list.data && list.isSuccess;
+  const latest = useRef(list.data);
+  if (admitted) latest.current = list.data;
+  const data = admitted ? list.data : latest.current;
+  const top = admitted ? data?.editability : undefined;
+  const stale = !admitted && !!data;
+  const admittedRef = useRef(admitted);
+  admittedRef.current = admitted;
+  const dialogScope = scope && {
+    ...scope,
+    label: admitted ? scope.label : null,
+    canAct: () => admittedRef.current && scope.canAct(),
+  };
   const offerEdit = !!top && anyEditAllowed(top);
   const offerArchive = !!top && top.can_archive;
   const offerRowActions = offerEdit || offerArchive;
@@ -87,6 +97,7 @@ export function TaskAttributesSection({ scope }: { scope?: SettingsScope } = {})
   const duplicates = useMemo(() => duplicateNames(definitions), [definitions]);
 
   const open = (next: DialogState, from: HTMLElement | null): void => {
+    if (!admittedRef.current) return;
     opener.current = from;
     setNotice(null);
     setDialog(next);
@@ -120,7 +131,7 @@ export function TaskAttributesSection({ scope }: { scope?: SettingsScope } = {})
     </div>
   );
 
-  if (list.isLoading || (!data && !list.isError)) {
+  if (!data && !list.isError) {
     return (
       <div className="max-w-3xl min-w-0 p-4 sm:p-8">
         {header}
@@ -175,6 +186,7 @@ export function TaskAttributesSection({ scope }: { scope?: SettingsScope } = {})
           </Callout>
         </div>
       )}
+      <div hidden={!admitted}>
       {refusalNote && (
         <div className="mb-3">
           {refusalNote === 'human_only' ? (
@@ -243,8 +255,9 @@ export function TaskAttributesSection({ scope }: { scope?: SettingsScope } = {})
           )}
         </>
       )}
+      </div>
       <Dialogs
-        scope={scope}
+        scope={dialogScope}
         dialog={dialog}
         setDialog={setDialog}
         onClose={closeDialog}

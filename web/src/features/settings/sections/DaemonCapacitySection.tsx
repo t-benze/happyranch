@@ -33,7 +33,7 @@ import { Input } from '@/design-system/primitives/Input';
 import { Textarea } from '@/design-system/primitives/Textarea';
 import { useDaemonCapacity, useUpdateDaemonCapacity } from '@/hooks/settings';
 import { useTranslation } from '@/hooks/i18n';
-import { ApiError } from '@/lib/api';
+import { ApiError, NotSentError } from '@/lib/api';
 import type { DaemonCapacitySnapshot, DaemonCapacityWrite } from '@/lib/api/types';
 import { translate, type Locale, type MessageKey, type MessageParams } from '@/lib/i18n';
 import { isOrgSecretContentRefused, ORG_SECRET_CONTENT_REFUSED_KEY } from '@/lib/orgSecretRefusal';
@@ -577,13 +577,6 @@ export function DaemonCapacitySection({ scope }: { scope?: SettingsScope } = {})
   // fields, Save and Discard are disabled while native has not answered.
   const saveLatchRef = useRef(false);
   const [admitting, setAdmitting] = useState(false);
-  // Only an operator reconciliation (or an accepted write) clears an
-  // unresolved publication; mirror that into the owner.
-  const wasUnresolved = useRef(false);
-  useEffect(() => {
-    if (wasUnresolved.current && unresolvedPublication === null) ownerRef.current.reconcile('saved');
-    wasUnresolved.current = unresolvedPublication !== null;
-  }, [unresolvedPublication]);
 
   // "Latest value" refs so the read-acceptance effect can consult the CURRENT
   // dirty/lock state without re-running whenever the operator types.
@@ -726,16 +719,14 @@ export function DaemonCapacitySection({ scope }: { scope?: SettingsScope } = {})
   }, []);
 
   /**
-   * The ONLY operator-explicit exit from an unresolved state. Clearing the
-   * publication flag here — and nowhere else except an accepted write — is what
-   * makes R2 hold: a banner change or an ordinary Discard cannot reach it.
+   * Reconcile a rejected revision or an external change. A later snapshot
+   * cannot attribute an ambiguous publication to this request.
    */
   const clearReconciliation = useCallback(() => {
     setLatest(null);
     setConflictSeen(false);
     setExternalSeen(false);
     setConflictUnusable(null);
-    setUnresolvedPublication(null);
     setSubmission(null);
     setOutcome({ kind: 'idle' });
     setAckResetNotice(null);
@@ -744,21 +735,21 @@ export function DaemonCapacitySection({ scope }: { scope?: SettingsScope } = {})
 
   /** Keep my draft, rebase onto latest. Sends NO request. */
   const rebaseOntoLatest = useCallback(() => {
-    if (latest === null) return;
+    if (latest === null || unresolvedPublication !== null) return;
     // Only `base` moves: the draft text is kept verbatim, and `baseText` keeps
     // tracking the ORIGINAL seeded text so a rebased draft still reads dirty.
     setBase(latest.base);
     clearReconciliation();
-  }, [latest, clearReconciliation]);
+  }, [latest, clearReconciliation, unresolvedPublication]);
 
   /** Discard draft, accept latest. Sends NO request. */
   const acceptLatest = useCallback(() => {
-    if (latest === null) return;
+    if (latest === null || unresolvedPublication !== null) return;
     acceptBase(latest.base);
     setReason('');
     setAck(false);
     clearReconciliation();
-  }, [latest, acceptBase, clearReconciliation]);
+  }, [latest, acceptBase, clearReconciliation, unresolvedPublication]);
 
   /**
    * Ordinary "Discard draft": reset the EDITOR only.
@@ -920,6 +911,7 @@ export function DaemonCapacitySection({ scope }: { scope?: SettingsScope } = {})
       current = ownerRef.current.settle(ticket, outcome).current;
     };
     try {
+      if (scope?.canAct() === false) throw new NotSentError();
       const result = await save.mutateAsync(request);
       const classified = classifySnapshot(result);
       settle(classified.status === 'usable' ? 'saved' : 'unknown');
@@ -968,6 +960,12 @@ export function DaemonCapacitySection({ scope }: { scope?: SettingsScope } = {})
         else setBase(newer);
       }
     } catch (error) {
+      if (error instanceof NotSentError) {
+        settle('failed');
+        setSubmission(null);
+        setOutcome({ kind: 'rejected', message: copy('settings.capacity.notSent') });
+        return;
+      }
       if (error instanceof ApiError && error.code === 'stale_revision') {
         settle('failed');
         const conflictBody = (error.detail as { latest?: unknown } | null)?.latest;
@@ -1094,7 +1092,7 @@ export function DaemonCapacitySection({ scope }: { scope?: SettingsScope } = {})
   // R3: reconciliation may only be offered against an observation that was
   // actually read successfully and classified usable. A failed or unusable
   // read promotes nothing.
-  const canReconcile = latest !== null && !readBlocked;
+  const canReconcile = latest !== null && unresolvedPublication === null && !readBlocked;
   /**
    * The values to display. When the current read is unusable or failed, the
    * last USABLE observation is still shown — labelled, with its own receipt —

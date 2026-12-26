@@ -24,10 +24,10 @@ import type { SettingsScope } from '../useSettingsScope';
 import { useParams } from 'react-router-dom';
 import { OwnerSaveNotice, useConfigOwner } from '@/shared/owners';
 import { REMOTE_OPS, isRemoteReadOnlyError, useRemoteHost, useRemoteReadOnly } from '@/lib/remotePolicy';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { CheckCircle2, RefreshCw, Terminal, Trash2, XCircle } from 'lucide-react';
 import { Button } from '@/design-system/primitives/Button';
-import { ApiError } from '@/lib/api';
+import { ApiError, NotSentError } from '@/lib/api';
 import { useAdapters, type AdapterEntry } from '@/hooks/adapters';
 import {
   RUNTIME_PROFILES_KEY,
@@ -143,6 +143,7 @@ function ProfileRow({
     page: 'settings.executors',
     subject: profile.name,
     org: slug ?? null,
+    computer: scope?.runtime,
     dirty: false,
     draft: null,
   });
@@ -158,6 +159,7 @@ function ProfileRow({
     if (scope?.canAct() === false || removeReadOnly || confirmGeneration === null || confirmGeneration !== generation) return;
     setError(null);
     const result = await owner.track(async () => {
+      if (scope?.canAct() === false) throw new NotSentError();
       try {
         await remove.mutateAsync({ name: profile.name, generation: confirmGeneration });
       } catch (err) {
@@ -240,7 +242,8 @@ function ProfileRow({
             >
               {removing
                 ? t('settings.executors.profiles.removing')
-                : t('settings.executors.profiles.confirmRemove')}
+                : scope?.runtime ? t('settings.executors.profiles.confirmRemoveOn', { name: profile.name, runtime: scope.runtime })
+                  : t('settings.executors.profiles.confirmRemove')}
             </Button>
             <Button
               type="button"
@@ -309,11 +312,16 @@ export function CustomProfilesSection({
   scope?: SettingsScope;
 } = {}): JSX.Element {
   const { t, render } = useTranslation();
-  const readGeneration = scope ? (scope.label ? scope.generation : null) : undefined;
-  const query = useRuntimeProfiles(readGeneration);
+  const readGeneration = scope?.generation;
+  const admitted = !scope || !!scope.label;
+  const query = useRuntimeProfiles(readGeneration, scope?.key, admitted);
   const profiles = query.data?.profiles ?? [];
-  const adaptersQuery = useAdapters(readGeneration);
-  const adapters = adaptersQuery.data ?? [];
+  const adaptersQuery = useAdapters(readGeneration, scope?.key, admitted);
+  const adapters = adaptersQuery.isError ? [] : adaptersQuery.data ?? [];
+  const available = !!query.data && !query.isError && (!scope || !!scope.label);
+  const availableRef = useRef(available);
+  availableRef.current = available;
+  const rowScope = scope && { ...scope, canAct: () => availableRef.current && scope.canAct() };
 
   return (
     <section className="space-y-3" data-testid="custom-profiles-section">
@@ -342,8 +350,8 @@ export function CustomProfilesSection({
         </p>
       )}
 
-      {query.data &&
-        (profiles.length === 0 ? (
+      {query.data && <div hidden={!available}>
+        {profiles.length === 0 ? (
           <p
             className="text-text-muted flex items-center gap-1.5 text-sm"
             data-testid="custom-profiles-empty"
@@ -362,12 +370,13 @@ export function CustomProfilesSection({
                 key={profile.name}
                 profile={profile}
                 adapters={adapters}
-                scope={scope}
+                scope={rowScope}
                 onReconnect={onReconnect}
               />
             ))}
           </div>
-        ))}
+        )}
+      </div>}
     </section>
   );
 }

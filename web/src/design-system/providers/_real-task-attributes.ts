@@ -21,6 +21,7 @@ import { useParams } from 'react-router-dom';
 import { taskAttributes } from '@/lib/api';
 import type { AttributeDefinitionRead, AttributeDefinitionsRead } from '@/lib/api/taskAttributeTypes';
 import { getNativeRecoveryState, subscribeNativeRecovery } from '@/lib/nativeRecovery';
+import { useTargetGeneration } from '@/lib/native/hooks';
 import { useOrgSlugOptional } from '@/lib/orgSlug';
 import type { TaskAttributeActions, TaskAttributesApi, TaskAttributesQuery } from './DataContext';
 
@@ -92,11 +93,18 @@ export const realTaskAttributesApi: TaskAttributesApi = {
   useDefinitionList: (enabled = true) => {
     const slug = useSlug();
     const recovery = useSyncExternalStore(subscribeNativeRecovery, getNativeRecoveryState, getNativeRecoveryState);
-    return shape(useQuery({
-      queryKey: taskAttributeKeys.list(slug),
+    const target = useTargetGeneration();
+    const query = useQuery({
+      queryKey: [...taskAttributeKeys.list(slug), target],
       queryFn: () => taskAttributes.listDefinitions(slug, { include_archived: true }),
-      enabled: enabled && !!slug && recovery === null,
-    }));
+      enabled: enabled && !!slug && target !== null && recovery === null,
+      refetchOnMount: 'always',
+    });
+    return shape({
+      ...query,
+      data: query.isFetchedAfterMount && query.isSuccess ? query.data : undefined,
+      isSuccess: query.isFetchedAfterMount && query.isSuccess,
+    });
   },
   useDefinitionReads: (ids, enabled) => {
     const slug = useSlug();
@@ -113,18 +121,27 @@ export const realTaskAttributesApi: TaskAttributesApi = {
     const byId: Record<string, TaskAttributesQuery<AttributeDefinitionRead>> = {};
     ids.forEach((id, index) => {
       const result = results[index];
-      if (result) byId[id] = shape(result);
+      if (result) byId[id] = shape({
+        ...result,
+        data: result.isFetchedAfterMount && result.isSuccess ? result.data : undefined,
+        isSuccess: result.isFetchedAfterMount && result.isSuccess,
+      });
     });
     return byId;
   },
   useDefinition: (definitionId) => {
     const slug = useSlug();
-    return shape(useQuery({
+    const query = useQuery({
       queryKey: taskAttributeKeys.definition(slug, definitionId ?? ''),
       queryFn: () => taskAttributes.getDefinition(slug, definitionId ?? ''),
       enabled: !!slug && !!definitionId,
       refetchOnMount: 'always',
-    }));
+    });
+    return shape({
+      ...query,
+      data: query.isFetchedAfterMount && query.isSuccess ? query.data : undefined,
+      isSuccess: query.isFetchedAfterMount && query.isSuccess,
+    });
   },
   useDefinitionVersions: (definitionId, versions, enabled) => {
     const slug = useSlug();

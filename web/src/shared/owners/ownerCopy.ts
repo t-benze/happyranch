@@ -9,6 +9,7 @@ type Translate = (key: MessageKey, params?: MessageParams) => string;
 
 const PAGE_KEYS: Record<OwnerRecord['page'], MessageKey> = {
   'settings.organization': 'owners.page.settings.organization',
+  'settings.workflowSetup': 'settings.workflowSetup.title',
   'settings.workHours': 'owners.page.settings.workHours',
   'settings.capacity': 'owners.page.settings.capacity',
   'settings.executors': 'owners.page.settings.executors',
@@ -31,7 +32,9 @@ export function ownerContextParams(
   t: Translate,
 ): MessageParams {
   return {
-    page: t(PAGE_KEYS[owner.page], { subject: owner.subject ?? '' }),
+    page: owner.page === 'settings.executors' && owner.subject
+      ? t('owners.page.settings.executorResource', { subject: owner.subject })
+      : t(PAGE_KEYS[owner.page], { subject: owner.subject ?? '' }),
     computer: owner.computer ?? t('owners.computer.thisComputer'),
     org: owner.org ?? t('owners.org.none'),
   };

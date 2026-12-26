@@ -1240,8 +1240,7 @@ failure with the draft kept), Skills assignment, custom-skill
 create, and custom-skill metadata/version/eligibility/lifecycle writes, the
 team escalation policy page draft (`agents.escalationPolicy`), and the Main
 Work Hours tier editor (`work-hours-config/TierEditorDialog`, behind
-`work_hours_ui`). Coding has no writer on main (read-only original-save
-lookup). Not registered inside Agents detail: the addressable-name editor
+`work_hours_ui`). Settings → Organization → Workflow setup owns Coding Allow/Disable and original-operation lookup. Pending or unresolved admission holds navigation and desktop transitions. Not registered inside Agents detail: the addressable-name editor
 (`shared/identities/AddressableNameEditor`, its own drafts keyed by
 org/kind/agent, so a draft is never sent to another org, but leaving does not
 prompt for it), the one-shot Retire confirmation dialog and knowledge instill
@@ -3516,7 +3515,7 @@ fidelity.
 
 ### Settings
 
-The Settings surface ships as a full page (`web/src/features/settings/SettingsPage.tsx`) at the `/orgs/:slug/settings/*` route, entered from the footer-pinned **Settings** item in the Sidebar, with four sub-nav links, in this order: Capacity · Organization · Executors · Preferences. Below640px these links wrap above the panel; at640px and wider the existing left rail remains. Preferences keeps full readable copy and a locally bounded panel. The Settings root, retired `assistant`, `system` and `agents` subroutes, and unknown subroutes resolve to Capacity with replace navigation outside the settings data gate. (`SettingsDialog` is retained unmounted for direct tests; it is not an application or prototype entry point.) It shows:
+Browser Settings is a full page at `/orgs/:slug/settings/*`, entered from the Sidebar. Generic entry opens Organization → General. Organization and Runtime show the verified organization and committed runtime. Preferences stays browser-local. Retired and unknown destinations explain what is unavailable and offer a supported route. The desktop opens the same panels in one dialog over Main. It shows:
 
 - **Capacity** — stages the paired daemon-wide `queue_workers` and
   `host_global_session_cap` values for a future operator-controlled restart.
@@ -4844,9 +4843,8 @@ cd web
 node scripts/w4a-browser-evidence.mjs --dist "$PWD/dist" --out <evidence-dir> --head <exact-head> --slice assistant-retirement
 ```
 
-Default/legacy/unknown Settings paths resolve to Capacity before its data gate;
-the four remaining sections, Preferences, header language and theme controls
-remain usable. These browser fixtures supply no real backend route, daemon or
+The Settings root opens Organization → General. Retired and unknown paths show
+a named recovery. Preferences, header language and theme controls remain usable. These browser fixtures supply no real backend route, daemon or
 installed/frozen readiness proof. The browser driver bounds CDP commands and
 writes an explicitly incomplete receipt on failure.
 
@@ -6893,10 +6891,11 @@ expected_generation, and the receipt panel compares generations ordinally. Draft
 per org (never persisted), so navigation, org A→B→A and locale changes keep them with no
 request. The settings GET's 404 `sequential_settings_not_found` means "nothing saved
 yet" and does not fence the org; every other 403/404 keeps the U8a org-wide fence and F6
-applies to the settings read. `/orgs/:slug/settings/coding` no longer edits. Since
-THR-336 the Settings → Coding tab is removed; since THR-424 v4 that URL redirects to
-Settings → Organization (the desktop dialog host also maps the legacy `coding` page to
-Organization; other unknown Settings pages open Capacity). Cleanup B retires the old settings transport and original-key lookup;
+applies to the settings read. `/orgs/:slug/settings/coding`, `workflows/setup`,
+and `settings/organization#workflow-setup` open the same Coding admission editor.
+An explicit installed version stays selected and shows the saved identity-wide pin separately.
+An eligible exact pin can change admission through the current action and original-operation
+lookup. Cleanup B retires the old settings transport and its old original-key lookup;
 historical saved rows remain dormant. No historical command is converted or resent. See the
 [U8 specification](../specs/2026-11-12-sequential-coding-u8.md).
 

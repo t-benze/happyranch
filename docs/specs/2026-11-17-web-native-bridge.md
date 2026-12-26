@@ -1893,7 +1893,11 @@ starts at verified Organization → General and re-entry preserves the active
 pane. Settings links carry explicit searches and anchors into the editor.
 Organization and Runtime show the exact registered org slug alongside the
 committed runtime name. This app hosts Language, and This computer hosts
-local service controls.
+local service controls. A cold Settings link keeps its intent while the
+registered organization is checked; Main defers organization queries until
+that check succeeds. Admission has a separate resource read. A sent Coding
+Allow/Disable holds owner-hiding navigation, Connection, close and managed
+Quit through original-operation settlement.
 
 Settings requires a ready local target for manual executor path entry,
 Validate, Register and Settings Connect actions. It rechecks the captured native generation before a

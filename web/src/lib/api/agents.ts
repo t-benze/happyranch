@@ -140,6 +140,7 @@ export const setAgentExecutor = (
   request(`/orgs/${slug}/agents/${agentName}/executor`, {
     method: 'PUT',
     body,
+    replayOnUnauthorized: false,
   });
 
 /** Set or clear the per-agent model (THR-067). Mirrors setAgentExecutor shape. */
@@ -157,6 +158,7 @@ export const setAgentModel = (
   request(`/orgs/${slug}/agents/${agentName}/model`, {
     method: 'PUT',
     body,
+    replayOnUnauthorized: false,
   });
 
 /** Add, remove, or update an agent's repo binding. */

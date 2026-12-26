@@ -48,6 +48,7 @@ const client = await import('../src/lib/api/client.ts');
 const artifacts = await import('../src/lib/api/artifacts.ts');
 const tasks = await import('../src/lib/api/tasks.ts');
 const settings = await import('../src/lib/api/settings.ts');
+const agents = await import('../src/lib/api/agents.ts');
 const { subscribeSSE } = await import('../src/lib/api/sse.ts');
 
 const { ApiError, NativeRecoveryError, request } = client;
@@ -237,6 +238,10 @@ test('request: 401 still clears, re-bootstraps and replays once (unchanged)', as
 
 for (const [section, submit, path] of [
   ['General', () => settings.putOrgSettings('willow', { session_timeout_seconds: 120 }, 'browser'), '/api/v1/orgs/willow/settings/org'],
+  ['Main agent executor', () => agents.setAgentExecutor('willow', 'worker', { executor: 'codex' }), '/api/v1/orgs/willow/agents/worker/executor'],
+  ['Main agent model', () => agents.setAgentModel('willow', 'worker', { model: 'synthetic-model' }), '/api/v1/orgs/willow/agents/worker/model'],
+  ['Main Work Hours tier', () => settings.putOrgSettings('willow', { working_hours: { enabled: true } }), '/api/v1/orgs/willow/settings/org'],
+  ['Settings Work Hours', () => settings.putOrgSettings('willow', { working_hours: { enabled: true } }, 'browser'), '/api/v1/orgs/willow/settings/org'],
   ['Capacity', () => settings.putDaemonCapacity('willow', { revision: 'old', queue_workers: 4, host_global_session_cap: 11, rationale: 'Synthetic capacity check', confirm_environment_shadow: false }), '/api/v1/orgs/willow/settings/daemon-capacity'],
 ]) {
   test(`Settings ${section}: a 401 refreshes the bearer without resending the write`, async () => {

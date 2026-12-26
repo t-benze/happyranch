@@ -1,4 +1,4 @@
-import { Fragment, useMemo, type ReactNode } from 'react';
+import { Fragment, useMemo, useRef, type ReactNode } from 'react';
 import {
   Navigate,
   Outlet,
@@ -46,6 +46,7 @@ import { OverviewPage as WorkHoursOverviewPage } from '@/features/work-hours-con
 import { WakesView as WorkHoursWakesView } from '@/features/work-hours-config/WakesView';
 import { AgentDetailPage as WorkHoursAgentDetailPage } from '@/features/work-hours-config/AgentDetailPage';
 import { RecoverySettingsPage, SettingsPage } from '@/features/settings/SettingsPage';
+import { useSettingsScope } from '@/features/settings/useSettingsScope';
 import { SettingsDialogBody } from '@/features/settings/SettingsDialogBody';
 import { ConnectionDialogBody } from '@/features/connection/ConnectionDialogBody';
 import {
@@ -149,7 +150,14 @@ function AppShell(): JSX.Element {
   const location = useLocation();
   // Settings fences only its target-backed sections itself, so local
   // Settings -> Preferences stays usable during a recovery state. The
-  // org-less /settings/* is the recovery-only Settings for startup on `/`.
+  // org-less /settings/* keeps personal Settings and recovery reachable.
+  const { t } = useTranslation();
+  const orgSlug = useMatch('/orgs/:slug/*')?.params.slug;
+  const scope = useSettingsScope(orgSlug, 'main', !!orgSlug);
+  const orgAdmitted = !orgSlug || scope.label !== null;
+  const lastAdmitted = useRef<string | null>(null);
+  if (orgAdmitted) lastAdmitted.current = scope.key;
+  const setupAlias = useMatch('/orgs/:slug/workflows/setup') !== null;
   const orgSettingsRoute = useMatch('/orgs/:slug/settings/*') !== null;
   const recoverySettingsRoute = useMatch('/settings/*') !== null;
   const settingsRoute = orgSettingsRoute || recoverySettingsRoute;
@@ -162,7 +170,7 @@ function AppShell(): JSX.Element {
           mode renders nothing here. */}
       <DesktopHeader />
     <div className="flex min-h-0 flex-1 flex-row">
-      <Sidebar />
+      <Sidebar orgAdmitted={orgAdmitted} />
       {/* THR-376 r2 PR-S1: pages portal their status chip / primary action
           into the AppBar through TopbarStatus / TopbarActions. */}
       <TopbarSlotsProvider>
@@ -175,7 +183,15 @@ function AppShell(): JSX.Element {
                 but keeps it mounted (hidden) so drafts and page state survive. */}
             <NativeRecoveryFence bypass={settingsRoute}>
               <AppShellErrorBoundary resetKey={location.pathname}>
-                <Outlet />
+                {(orgAdmitted || settingsRoute || setupAlias || lastAdmitted.current === scope.key) && (
+                  <div className="h-full" hidden={!orgAdmitted && !settingsRoute && !setupAlias}><Outlet /></div>
+                )}
+                {!orgAdmitted && !settingsRoute && !setupAlias && (
+                  <div className="text-text-secondary space-y-2 p-4 sm:p-8" role="status">
+                    <p>{t(scope.error ?? 'settings.page.loading')}</p>
+                    {scope.error && <button type="button" onClick={() => void scope.retry()}>{t('recovery.recheck')}</button>}
+                  </div>
+                )}
               </AppShellErrorBoundary>
             </NativeRecoveryFence>
           </main>
@@ -293,12 +309,10 @@ export function AppRoutes(): JSX.Element {
             <Route path="artifacts" element={<Navigate to="../threads" replace />} />
             <Route path="settings/*" element={desktop ? <DesktopSettingsRoute /> : <SettingsPage />} />
           </Route>
-          {/* THR-387 S1b: recovery-only org-less Settings (Preferences reachable
-              during a startup recovery state with no known org). Outside
-              recovery it renders NotFound, as this URL did before. */}
+          {/* Personal Settings and named recovery when no organization is selected. */}
           <Route
             path="settings/*"
-            element={desktop ? <DesktopSettingsRoute /> : <RecoverySettingsPage notFound={<NotFound />} />}
+            element={desktop ? <DesktopSettingsRoute /> : <RecoverySettingsPage />}
           />
           <Route path="*" element={<NotFound />} />
         </Route>

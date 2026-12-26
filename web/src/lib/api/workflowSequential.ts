@@ -230,16 +230,16 @@ function setupPath(command: SetupCommand): string {
     : command.format === 'workflow-sequential-settings-put@2' ? 'settings/v2' : 'settings';
 }
 /** Exactly one send, with frozen kind/body before token acquisition. */
-export const putSequentialSetup = async (slug: string, command: SetupCommand): Promise<SetupReceipt> => {
+export const putSequentialSetup = async (slug: string, command: SetupCommand, generation?: string): Promise<SetupReceipt> => {
   const body = freezeSequentialSettingsCommand(command);
   return setupReceipt(await request(`/orgs/${slug}/workflows/sequential/${setupPath(body)}`, {
-    method: 'PUT', body, auth: { token: getToken }, replayOnUnauthorized: false,
+    method: 'PUT', body, auth: { token: getToken }, replayOnUnauthorized: false, pinnedTarget: generation,
   }), slug, body);
 };
 /** Original lookup validates against the entire original command, including its action. */
-export const getSequentialSetupOperation = async (slug: string, command: SetupCommand, signal?: AbortSignal): Promise<SetupReceipt> =>
+export const getSequentialSetupOperation = async (slug: string, command: SetupCommand, signal?: AbortSignal, generation?: string): Promise<SetupReceipt> =>
   setupReceipt(await request(`/orgs/${slug}/workflows/sequential/${setupPath(command)}/operations`, {
-    params: { operation_key: command.operation_key }, signal,
+    params: { operation_key: command.operation_key }, signal, pinnedRead: generation,
   }), slug, command);
 
 /** Additive S7a reads. @1 types and clients above retain their original ABI. */

@@ -48,8 +48,8 @@ export const mintRuntimeRegistrationToken = (
   });
 };
 
-export const getSettings = (slug: string, generation?: string): Promise<SettingsSnapshot> =>
-  request(`/orgs/${slug}/settings`, { pinnedRead: generation });
+export const getSettings = (slug: string, generation?: string, signal?: AbortSignal): Promise<SettingsSnapshot> =>
+  request(`/orgs/${slug}/settings`, { pinnedRead: generation, signal });
 
 /** Client-side admission for a Settings action bound to one target epoch. */
 export function requireLocalSettingsTarget(generation: string | null): asserts generation is string {
@@ -67,7 +67,7 @@ export const putOrgSettings = async (
 ): Promise<SettingsSnapshot> => {
   if (generation !== undefined) requireLocalSettingsTarget(generation);
   return request(`/orgs/${slug}/settings/org`, {
-    method: 'PUT', body: patch, pinnedTarget: generation, replayOnUnauthorized: generation === undefined ? undefined : false,
+    method: 'PUT', body: patch, pinnedTarget: generation, replayOnUnauthorized: false,
   });
 };
 

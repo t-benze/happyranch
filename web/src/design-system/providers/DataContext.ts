@@ -665,7 +665,7 @@ export interface SkillsApi {
 // ---------------------------------------------------------------------------
 
 export interface DashboardApi {
-  useDashboardSummary: () => QueryLike<DashboardSummaryResponse>;
+  useDashboardSummary: (enabled?: boolean) => QueryLike<DashboardSummaryResponse>;
 }
 
 // ---------------------------------------------------------------------------
@@ -755,7 +755,10 @@ export interface SequentialSettingsFence {
 }
 export interface SequentialSettingsActions {
   save: (command: Sequential.SetupSaveCommand) => Promise<Sequential.SetupReceipt>;
-  admission: (command: Sequential.SequentialAdmissionCommand) => Promise<Sequential.SetupReceipt>;
+  admission: (command: Sequential.SequentialAdmissionCommand, owner?: {
+    generation: string;
+    canAct: () => boolean;
+  }) => Promise<Sequential.SetupReceipt>;
   /** Resolves true once the conflict is released (after a journal reconcile), false if it is kept. */
   adoptConflict: (key: string) => Promise<boolean>;
   readOperation: (key: string) => Promise<Sequential.SetupReceipt>;
@@ -764,7 +767,7 @@ export interface SequentialSettingsActions {
 export interface WorkflowsApi {
   useWorkflowSetupStatus: () => WorkflowQuery<WorkflowSetupStatus>;
   useSequentialSettingsActions: () => SequentialSettingsActions;
-  useSequentialSetupDefinitions: () => WorkflowQuery<Sequential.SetupDefinitions>;
+  useSequentialSetupDefinitions: (enabled?: boolean) => WorkflowQuery<Sequential.SetupDefinitions>;
   useSequentialSetupSettings: (identity: string) => WorkflowQuery<Sequential.SetupSettings>;
   useSequentialSettingsFence: () => SequentialSettingsFence | null;
   useSequentialDefinitions: () => WorkflowQuery<Sequential.SequentialDefinitions>;

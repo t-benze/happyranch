@@ -163,7 +163,7 @@ QA and genuine live Final duties remain agent-owned. @1 bytes remain frozen.
 
 ## R2 unit (a): saved defaults and new-run admission
 
-In Settings → Organization, the Founder can Allow or Disable Coding v3 without
+In Settings → Organization, the Founder can Allow or Disable Coding for the eligible pin without
 picking roles or saving first ([Draft → Review was withdrawn](reusable-workflows.md#withdrawn-preset-history).
 An older browser's unresolved Draft Setup claim retains read-only original-operation
 lookup. Fresh Draft Save@2, Allow and Disable return 409
@@ -181,9 +181,12 @@ definition ceilings. The single org/Coding generation spans versions. An
 existing exact-pin admission preserves the saved caps. A mismatched pin holds
 both the control and its handler. Optional role-free API Save sets caps and
 preserves admission.
-Disable affects only new starts. Pending/uncertain operations retain original
-action/key/body; original lookup, explicit conflict adoption and committed-generation
-floors preserve custody across navigation and locale changes. Run detail retains
+Disable affects only new starts. Settings retains pending or uncertain operations
+with their original action, key, body and target. The owner gate holds navigation,
+dialog transitions and managed lifecycle actions until the original result is
+resolved. Confirmed conflicts allow explicit adoption after a fresh read.
+Committed-generation floors and original receipts remain separate from current
+settings reads. Run detail retains
 actual pinned assignments. Historical @1 reads remain; Save@1 PUT refuses409
 `sequential_settings_format_retired`.
 
