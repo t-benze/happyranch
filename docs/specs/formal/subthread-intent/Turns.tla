@@ -249,4 +249,140 @@ SelectionSafety ==
 SelectionCurrent == ~s.stale
 SelectionWitness ==
     ~(s.refused /\ s.opened /\ s.lost /\ s.reads = 2 /\ s.work = s.bound.deadline)
+
+\* One possible A opening and summary, with an independently live B opening.
+\* Each packet is identified by its own assignment and reservation version.
+Origins == {"A", "B"}
+NoReceipt == << "", 0 >>
+OriginGuard == TRUE
+WorkGuard == TRUE
+SecondWindowGuard == TRUE
+HandoffInit ==
+    /\ KeyedInit
+    /\ selection =
+        [versions |-> [a \in Origins |-> 1], custody |-> [a \in Origins |-> 0],
+         held |-> [a \in Origins |-> NoReceipt], sent |-> [a \in Origins |-> 0],
+         retired |-> [a \in Origins |-> 0], finals |-> [a \in Origins |-> <<>>],
+         status |-> [a \in Origins |-> "open"], prefix |-> <<>>, support |-> <<>>,
+         stage |-> "idle", recipient |-> "", receipt |-> NoReceipt, anchor |-> 0,
+         crossed |-> FALSE, denied |-> FALSE, returned |-> FALSE,
+         staleWork |-> FALSE, work |-> TRUE, control |-> TRUE, generation |-> 0,
+         uncertainty |-> FALSE, rollback |-> FALSE, lost |-> FALSE, reads |-> 0,
+         lateStopped |-> FALSE]
+
+h == selection
+HandoffLive == h.work /\ h.control /\ h.generation = 0
+HandoffPending(a) ==
+    /\ h.versions[a] = h.custody[a]
+    /\ h.versions[a] \in {2, 4}
+    /\ h.status[a] = "open"
+
+HandoffReserve(a) ==
+    /\ HandoffLive /\ h.stage = "idle" /\ h.status[a] = "open"
+    /\ (h.versions[a] = 1 \/ (a = "A" /\ h.versions[a] = 3 /\ h.retired[a] = 2))
+    /\ selection' = [h EXCEPT !.versions[a] = @ + 1, !.custody[a] = h.versions[a] + 1]
+WireRelease(a) ==
+    /\ HandoffLive /\ HandoffPending(a) /\ h.sent[a] # h.custody[a]
+    /\ selection' = [h EXCEPT !.sent[a] = h.custody[a]]
+ReceiveReceipt(a) ==
+    /\ HandoffLive /\ HandoffPending(a) /\ h.sent[a] = h.custody[a]
+    /\ h.held[a] = NoReceipt /\ h.receipt # <<a, h.custody[a]>>
+    /\ (~h.denied \/ a = "A")
+    /\ selection' = [h EXCEPT !.held[a] = <<a, h.custody[a]>>]
+ConsumeReceipt(a, origin) ==
+    /\ HandoffLive /\ h.stage = "idle" /\ HandoffPending(a)
+    /\ h.held[origin] # NoReceipt /\ (origin = a \/ a = "A")
+    /\ IF OriginGuard /\ h.held[origin] # <<a, h.custody[a]>>
+          THEN /\ ~h.denied
+               /\ selection' = [h EXCEPT !.denied = TRUE, !.held[origin] = NoReceipt]
+          ELSE selection' = [h EXCEPT !.stage = "first_wait", !.receipt = h.held[origin],
+                             !.recipient = a, !.held[origin] = NoReceipt, !.returned = FALSE]
+
+HandoffLayout ==
+    /\ h.stage \in {"first_wait", "second_wait"}
+    /\ HandoffLive \/ IF h.stage = "first_wait" THEN ~WorkGuard ELSE ~SecondWindowGuard
+    /\ selection' = [h EXCEPT !.stage = IF h.stage = "first_wait" THEN "load" ELSE "compare",
+                             !.staleWork = @ \/ ~HandoffLive]
+HandoffLoad ==
+    /\ h.stage = "load" /\ HandoffLive /\ HandoffPending(h.recipient)
+    /\ selection' = [h EXCEPT !.stage = "second_wait", !.anchor = h.versions[h.recipient]]
+HandoffCompare ==
+    /\ h.stage = "compare" /\ HandoffLive /\ HandoffPending(h.recipient)
+    /\ h.anchor = h.versions[h.recipient]
+    /\ selection' = [h EXCEPT !.stage = "tentative"]
+HandoffCommit ==
+    LET a == h.recipient IN
+        /\ h.stage = "tentative" /\ HandoffLive
+        /\ selection' = [h EXCEPT !.stage = "dispose", !.versions[a] = @ + 1,
+            !.finals[a] = Append(@, h.receipt), !.crossed = @ \/ h.receipt # <<a, h.custody[a]>>,
+            !.prefix = IF a = "A" /\ h.custody[a] = 2 THEN <<3>> ELSE @,
+            !.support = IF a = "A" /\ h.custody[a] = 4 THEN h.prefix ELSE @,
+            !.status[a] = IF h.custody[a] = 4 THEN "finished" ELSE @]
+HandoffDispose ==
+    /\ h.stage = "dispose" /\ HandoffLive
+    /\ selection' = [h EXCEPT !.stage = "return"]
+HandoffReturn ==
+    /\ h.stage = "return" /\ HandoffLive
+    /\ selection' = [h EXCEPT !.stage = "idle", !.returned = TRUE]
+OutsideRetirement(a) ==
+    /\ HandoffLive /\ h.stage = "idle" /\ h.recipient = a /\ h.returned
+    /\ h.versions[a] = h.custody[a] + 1 /\ h.retired[a] # h.custody[a]
+    /\ selection' = [h EXCEPT !.retired[a] = h.custody[a]]
+LossOfReturn ==
+    /\ HandoffLive /\ h.stage = "idle" /\ h.status.A = "finished" /\ h.returned /\ h.retired.A = 4
+    /\ selection' = [h EXCEPT !.returned = FALSE, !.lost = TRUE]
+UsefulRead ==
+    /\ h.lost /\ h.control /\ h.reads < 2 /\ h.versions.A = 5
+    /\ selection' = [h EXCEPT !.reads = @ + 1]
+
+HandoffStop ==
+    /\ h.control /\ h.stage = "idle" /\ HandoffPending("A") /\ h.versions.A = 2
+    /\ selection' = [h EXCEPT !.status.A = "stopped", !.versions.A = 3]
+StoppedDelivery ==
+    /\ h.stage = "idle" /\ h.status.A = "stopped" /\ h.held.A # NoReceipt
+    /\ selection' = [h EXCEPT !.held.A = NoReceipt, !.lateStopped = TRUE]
+HandoffRollback ==
+    /\ HandoffLive /\ h.stage = "tentative" /\ ~h.rollback
+    /\ selection' = [h EXCEPT !.stage = "held", !.rollback = TRUE]
+HandoffUnknown ==
+    /\ h.stage \in {"tentative", "dispose", "return"} /\ ~HandoffLive
+    /\ selection' = [h EXCEPT !.stage = "held", !.uncertainty = TRUE, !.returned = FALSE]
+WorkExpiry ==
+    /\ h.work /\ selection' = [h EXCEPT !.work = FALSE]
+ControlExpiry ==
+    /\ h.control /\ selection' = [h EXCEPT !.control = FALSE]
+HandoffRevoke ==
+    /\ h.generation = 0 /\ selection' = [h EXCEPT !.generation = 1, !.control = FALSE]
+HandoffRegrant ==
+    /\ h.generation = 1 /\ selection' = [h EXCEPT !.generation = 2, !.control = TRUE]
+
+HandoffNext ==
+    /\ ((\E a \in Origins : HandoffReserve(a) \/ WireRelease(a) \/ ReceiveReceipt(a)
+                         \/ OutsideRetirement(a) \/ (\E o \in Origins : ConsumeReceipt(a,o)))
+        \/ HandoffLayout \/ HandoffLoad \/ HandoffCompare \/ HandoffCommit
+        \/ HandoffDispose \/ HandoffReturn \/ LossOfReturn \/ UsefulRead
+        \/ HandoffStop \/ StoppedDelivery \/ HandoffRollback \/ HandoffUnknown
+        \/ WorkExpiry \/ ControlExpiry \/ HandoffRevoke \/ HandoffRegrant
+        \/ UNCHANGED selection)
+    /\ UNCHANGED <<disk,audit,env,wire>>
+
+HandoffSafety ==
+    /\ ~h.crossed /\ ~h.staleWork /\ parent = 0 /\ budget = 2
+    /\ h.finals.A \in {<<>>, << <<"A",2>> >>, << <<"A",2>>, <<"A",4>> >>}
+    /\ h.finals.B \in {<<>>, << <<"B",2>> >>}
+    /\ (h.status.A = "stopped" => h.custody.A = 2 /\ h.versions.A = 3 /\ h.finals.A = <<>>)
+    /\ (h.status.A = "finished" => h.versions.A = 5 /\ h.retired.A >= 2 /\ h.support = <<3>>)
+    /\ (h.uncertainty => h.stage = "held" /\ ~h.returned /\ h.custody[h.recipient] # 0)
+    /\ (h.lost => h.retired.A = 4)
+HandoffWitness ==
+    ~(h.denied /\ h.status.A = "finished" /\ h.lost /\ h.reads = 2)
+StopReceiptWitness ==
+    ~(h.lateStopped /\ h.status.A = "stopped" /\ HandoffPending("B"))
+RollbackReceiptWitness ==
+    ~(h.rollback /\ h.recipient = "A" /\ h.versions.A = 2 /\ h.finals.A = <<>> /\ h.custody.A = 2)
+UncertainReceiptWitness ==
+    ~(h.uncertainty /\ h.recipient = "A" /\ h.versions.A = 3 /\ h.finals.A = << <<"A",2>> >>
+      /\ h.custody.A = 2 /\ ~h.returned)
+RegrantReceiptWitness ==
+    ~(h.generation = 2 /\ h.stage = "first_wait" /\ h.receipt = <<"A",2>> /\ ~h.staleWork)
 =============================================================================

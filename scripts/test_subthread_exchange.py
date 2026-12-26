@@ -192,15 +192,16 @@ class Peer:
         turn.update(changes)
         self.event(method="turn/completed", params=dict(threadId=self.sid, turn=turn))
 
-    def run(self, script, *, expect_close=False):
-        prepared = Prepared(self.owner.history, self.owner)
+    def run(self, script, *, expect_close=False, exchange=None):
+        if exchange is None:
+            exchange = Prepared(self.owner.history, self.owner).exchange
         r, i = pipe()
         o, self.out = pipe()
         e, self.err = pipe()
         self.reader = os.fdopen(r.fileno(), "rb", closefd=False)
         process = self.owner.process = SimpleNamespace(stdin=i, stdout=o, stderr=e)
         with ThreadPoolExecutor(1) as pool, r, self.reader:
-            future = pool.submit(prepared.exchange, process)
+            future = pool.submit(exchange, process)
             try:
                 script(self)
                 if expect_close:

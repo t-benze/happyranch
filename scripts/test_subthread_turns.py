@@ -1,9 +1,11 @@
 """Real disconnected Starts and logical turns. No process or execution permit."""
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
+import re
 import stat
 import sqlite3
 from collections import Counter
@@ -30,7 +32,7 @@ from runtime.infrastructure.org_access_fence import org_access
 from runtime.infrastructure.shared_artifact_service import SharedArtifactService
 from runtime.infrastructure.subthread_history import _content
 from runtime.infrastructure.subthread_intent import Authority, IntentStore, Lost, Scope, Scratch, Unavailable, new_key
-from runtime.infrastructure.subthread_turns import Turns, _SelectedTurns, _Selection
+from runtime.infrastructure.subthread_turns import Reservation, Turns, _SelectedTurns, _Selection
 from runtime.infrastructure.workflow_schema import initialize_fresh_org_database
 from runtime.models import ThreadMessageKind, ThreadRecord
 from runtime.org_secrets.output import published_snapshot
@@ -677,7 +679,7 @@ def selected_image(main: Path, outside: Path) -> tuple[tuple, dict[str, Counter]
             with closing(db.execute(sql)) as cursor:
                 return tuple(cursor)
         rows("PRAGMA query_only=ON")
-        assert rows("PRAGMA quick_check") == (("ok",),) and not rows("PRAGMA foreign_key_check")
+        assert rows("PRAGMA integrity_check") == (("ok",),) and not rows("PRAGMA foreign_key_check")
         catalog = rows("SELECT type,name,tbl_name,sql FROM sqlite_schema ORDER BY name")
         tables = {"schema_version": Counter(map(typed, rows("PRAGMA schema_version")))}
         for kind, name, _, _ in catalog:
@@ -685,6 +687,8 @@ def selected_image(main: Path, outside: Path) -> tuple[tuple, dict[str, Counter]
                 quoted = '"' + name.replace('"', '""') + '"'
                 tables[name] = Counter(map(typed, rows(f"SELECT * FROM {quoted}")))
     assert inputs() == before
+    for source, (facts, data) in before.items():
+        print(f"snapshot source {source.name}: stat={facts} sha256={hashlib.sha256(data).hexdigest()}", flush=True)
     return catalog, tables
 
 
@@ -871,3 +875,563 @@ async def test_selected_stop(monkeypatch: Any) -> None:
             with closing(Database(main, acquisition_timeout=.25)) as db:
                 assert result(selection(db, "read").read(selected_child)) == (selected_child, "stopped", 2)
             assert observe() == (catalog, expected)
+
+
+_RECEIVED_ANSWER = "  答え — e\u0301  "
+_RECEIVED_SUMMARY = "Résolu — réponse vérifiée 雪"
+
+
+def _retired_pipes(identities: tuple) -> None:
+    for entry in Path("/proc/self/fd").iterdir():
+        try:
+            info = os.fstat(int(entry.name))
+        except OSError as error:
+            # Enumerating /proc/self/fd includes the directory descriptor
+            # itself, which can already be closed when fstat is attempted.
+            assert error.errno == errno.EBADF and not entry.is_symlink()
+        else:
+            assert (info.st_dev, info.st_ino) not in identities
+
+
+def _received_packet(reserved, store, cwd, child, rows, prefix=(), *, cut=None):
+    from scripts.test_subthread_exchange import Owner as PipeOwner, Peer, wire
+
+    class RecordingPeer(Peer):
+        def launch(self):
+            self.event(id=self.negotiate(), result=self.start)
+            self.event(method="thread/started", params=dict(thread=self.thread))
+            ack = self.hooks()
+            self.quiet()
+            self.event(id=ack, result={"data": [self.inventory]})
+
+        def send(self, data, target=None):
+            super().send(data, target)
+            if target is None:
+                frame = json.loads(data)
+                if frame.get("method") == "item/completed":
+                    item = frame["params"]["item"]
+                    if item.get("phase") == "final_answer":
+                        info = os.fstat(self.out.fileno())
+                        sent.append((frame["params"]["threadId"], frame["params"]["turnId"],
+                                     (info.st_dev, info.st_ino), item["text"].encode()))
+
+    claim = reserved.progress.pending
+    binding = reserved._binding
+    owner = PipeOwner(SimpleNamespace(digest=reserved.admission.digest), claim.attempt)
+    owner.grant = reserved.admission
+    owner.lock = store.gate
+    proof = store.current()
+    owner.evidence = replace(owner.evidence, generation=proof.rights.generation,
+                             deadline=proof.expires, cwd=str(cwd), roots=(str(cwd),))
+    peer = RecordingPeer(owner)
+    peer.thread["cwd"] = peer.start["cwd"] = peer.inventory["cwd"] = str(cwd)
+    peer.start["runtimeWorkspaceRoots"] = [str(cwd)]
+    binding.prepare(owner)
+    sent, pipes = [], []
+
+    def reply(p):
+        for stream in (p.reader, p.out, p.err):
+            info = os.fstat(stream.fileno())
+            pipes.append((info.st_dev, info.st_ino))
+        prompt = p.begin()
+        assert len(set(pipes)) == 3
+        opening = claim.phase == "opening"
+        assert prompt == wire(dict(question=QUESTION, discussion=child, lead=L, invitees=[A],
+                   speaker=A if opening else L, phase=claim.phase, remaining=2, replies=list(prefix),
+                   history=[dict(seq=seq, speaker=speaker, text=text) for seq, speaker, text in rows],
+                   omitted=0))
+        assert not any(marker.encode() in wire(p.trace[:4]) for marker in (QUESTION, child, rows[0][2]))
+        if cut is not None:
+            _cut_buffered_page(p, rows, cut)
+            return
+        cursor = None
+        found = {}
+        for index in range(128):
+            argument = dict(cursor=cursor)
+            namespace = {"namespace": None} if opening else {}
+            call = dict(type="dynamicToolCall", id=f"call_{index}", tool="history_page", arguments=argument,
+                        **namespace)
+            p.notify("item/started", item=dict(call, status="inProgress"))
+            p.call(index, arguments=argument, **namespace)
+            page = json.loads(p.response(index))
+            p.notify("item/completed", item=dict(call, status="completed", success=True))
+            for part in page["rows"]:
+                seq, speaker = part["seq"], part["speaker"]
+                known, previous = found.get(seq, (speaker, b""))
+                assert seq >= max(found, default=0) and speaker == known and part["offset"] == len(previous), (
+                    "Received history fragments out of order")
+                found[seq] = (speaker, previous + part["text"].encode())
+            cursor = page["next"]
+            if page["end"]:
+                assert cursor is None
+                break
+        else:
+            pytest.fail("No end to the received history")
+        assert tuple((seq, speaker, data.decode()) for seq, (speaker, data) in found.items()) == rows
+        total = 13 if opening else 14
+        usage = dict(inputTokens=10, outputTokens=total - 10, totalTokens=total,
+                     cachedInputTokens=0, reasoningOutputTokens=0)
+        p.notify("thread/tokenUsage/updated", tokenUsage=dict(last=usage, total=usage))
+        raw = '{ "target":null, "reason" : null, "answer": ' + wire(_RECEIVED_ANSWER).decode() + ' }'
+        if not opening:
+            received, = json.loads(prompt)["replies"]
+            raw = '{ "unresolved":[], "supporting" : ' + wire([received["id"]]).decode()
+            raw += ', "takeaway": ' + wire(_RECEIVED_SUMMARY).decode() + ', "disposition":"resolved" }'
+        p.final(raw)
+        p.complete(items=[])
+
+    outcome, packet = peer.run(reply, exchange=binding.exchange)
+    if cut is not None:
+        assert outcome.candidate is None and outcome.uncertain and packet is None and not peer.extra
+        assert not sent
+        _retired_pipes(tuple(pipes))
+        return
+    assert outcome.candidate is not None and not outcome.uncertain and not peer.extra and packet is not None
+    assert outcome.usage == (13 if claim.phase == "opening" else 14)
+    thread, turn, sender, raw = sent.pop()
+    assert not sent and (thread, turn, sender) == (peer.sid, peer.turn, pipes[1])
+    _retired_pipes(tuple(pipes))
+    print(f"received {claim.phase}: frames={len(peer.trace) + len(peer.sent)} "
+          f"calls={sum(frame.get('method') == 'item/tool/call' for frame in peer.sent)} "
+          f"wire={sum(len(wire(frame)) + 1 for frame in peer.trace + peer.sent)} "
+          f"usage={outcome.usage} final={hashlib.sha256(raw).hexdigest()}")
+    return packet, raw, tuple(pipes)
+
+
+def _cut_buffered_page(peer, rows, cut):
+    import array
+    import fcntl
+    import select
+    import termios
+
+    from scripts.test_subthread_exchange import wire
+
+    peer.announce(cursor=None)
+    peer.call(namespace=None)
+    fd = peer.reader.fileno()
+    capacity = fcntl.fcntl(fd, fcntl.F_GETPIPE_SZ)
+    filled = array.array("i", [0])
+    until = monotonic() + 2
+    while monotonic() < until:
+        fcntl.ioctl(fd, termios.FIONREAD, filled, True)
+        if filled[0] == capacity:
+            break
+        sleep(.005)
+    assert filled[0] == capacity
+    # The first two complete rows and part of the long third row fill the
+    # pipe. Neither its continuation token nor the frame trailer fits.
+    parts = [wire(dict(seq=seq, speaker=speaker, offset=0, text=text)) for seq, speaker, text in rows[:3]]
+    page_start = b'{"rows":[' + b",".join(parts)[:-2]
+    expected = wire(dict(id=0, result=dict(success=True, contentItems=[
+        dict(type="inputText", text=page_start.decode())])))
+    assert len(expected) > capacity * 2
+    cut()
+    observed = bytearray()
+    until = monotonic() + 3
+    while monotonic() < until:
+        assert select.select([fd], [], [], max(0, until - monotonic()))[0]
+        more = os.read(fd, 131072)
+        if not more:
+            break
+        observed.extend(more)
+        assert len(observed) <= capacity, "Private bytes reached the pipe after the authority cut"
+    else:
+        pytest.fail("Pipe did not retire after the authority cut")
+    assert observed == expected[:capacity] and b"\n" not in observed
+    print(f"authority cut: {capacity} already-buffered disclosure bytes, zero later bytes, no complete page")
+
+
+def _untyped(rows):
+    return [tuple(value for _, value in row) for row in rows.elements()]
+
+
+def _received_effect(before, after, turn, state, step, raw=None):
+    catalog, old = before
+    assert after[0] == catalog and set(after[1]) == set(old)
+    ref = digest(turn.key)
+    (intent, _, original_seal), = [row for row in _untyped(old["st_event"]) if row[0] == ref]
+    assert intent == ref
+    expected = dict(old)
+    expected["st_step"] = old["st_step"] + Counter([typed((ref, *step))])
+    if raw is not None:
+        expected["st_final"] = old["st_final"] + Counter([typed((ref, step[0], raw))])
+        assert after[1]["st_final"] == expected["st_final"], "Received final BLOB differs from the send buffer"
+    steps = sorted(row[1:] for row in _untyped(expected["st_step"]) if row[0] == ref)
+    finals = sorted((v, hashlib.sha256(body).hexdigest())
+                    for key, v, body in _untyped(expected["st_final"]) if key == ref)
+    (previous,) = [row for row in _untyped(old["st_progress"]) if row[0] == ref]
+    seal = hashlib.sha256(compact([original_seal, state, steps, finals])).hexdigest()
+    expected["st_progress"] = (old["st_progress"] - Counter([typed(previous)])
+                               + Counter([typed((ref, *state, seal))]))
+    assert after == (catalog, expected)
+
+
+@pytest.mark.parametrize(("excluded", "case"), [(4, "roundtrip"), (12, "roundtrip"), (12, "sibling"),
+    (12, "stop"), (12, "buffer-live"), (12, "buffer-loss"), (12, "buffer-expiry"),
+    (12, "expired-receipt"), (12, "control-expiry"), (12, "busy-abort")])
+async def test_received_final(monkeypatch, excluded, case):
+    """Observe actual guarded receipt delivery against independently captured pipe and SQLite data."""
+    from runtime.models import TaskRecord, ThreadInvocationPurpose
+
+    scratch = Path(mkdtemp(prefix="received-final-", dir=gettempdir())).resolve()
+    home, outside = scratch / "daemon", scratch / "outside"
+    home.mkdir(mode=0o700)
+    outside.mkdir(mode=0o700)
+    outside_identity = outside.stat()
+    monkeypatch.setenv("HAPPYRANCH_DAEMON_HOME", str(home))
+    home_lock = acquire_daemon_lock(home)
+    runtime = RuntimeDir.init(scratch / "runtime")
+    root = runtime.orgs_dir / "alpha"
+    (root / "org").mkdir(mode=0o700, parents=True)
+    (root / "org" / "teams.yaml").write_text(
+        "default_team: fixture\ntask_default_team: fixture\nteams:\n  fixture:\n"
+        f"    manager: {{kind: human, principal: founder}}\n    workers: [{L}, {A}]\n")
+    for agent in (L, A):
+        (root / "workspaces" / agent).mkdir(mode=0o700, parents=True)
+    main = root / "happyranch.db"
+    gate, queue = Lock(), ThreadQueue()
+    task = TaskRecord(id="TASK-23957001", assigned_agent=L, team="fixture", brief="Synthetic attribution")
+    texts = tuple('雪"' * 23000 if case.startswith("buffer-") and i == 3 else
+                  f" Private message {i:02} — 雪 e\u0301 " for i in range(1, 20))
+    rows = tuple((i, L if i == 2 else "founder", texts[i - 1])
+                 for i in range(1, 19) if i != excluded)
+
+    async def take(jobs):
+        arrival, = jobs
+        assert arrival.agent_name == L
+        job = ThreadJob("alpha", arrival.invocation_token)
+        await queue.put(job)
+        assert await queue.get() == job and queue.size == 0
+        return job
+
+    def settle(job, result, outcome, seq):
+        assert result.outcome == outcome and not result.retry_required and result.follow_on_token is None
+        assert result.required_through_seq == result.acknowledged_through_seq == seq
+        queue.acknowledge_once(job)
+        queue._q.task_done()
+
+    with org_access(root, exclusive=True) as fence:
+        with closing(initialize_fresh_org_database(main, expected_org_slug="alpha")) as db:
+            with gate, db._lock:
+                fence.assert_held()
+                schema, pristine = selected_image(main, outside)
+                assert not pristine["tasks"] and not pristine["workflow_task_ownership"]
+            db.insert_task(task)
+        main_identity, root_identity = main.lstat(), root.lstat()
+        secret_store = OrgSecrets(root, probe=False)
+        with _STORES_LOCK:
+            assert root not in _STORES
+            _STORES[root] = secret_store
+        bound = monotonic() + 3
+        assert store_for(root, deadline=bound) is secret_store and secret_store.current_values(deadline=bound) == {}
+        secret_view = published_snapshot(root)
+        assert (secret_view.revision, secret_view.availability, secret_view.values) == (0, "available", ())
+        lease = root / "secrets" / "store.lock"
+        lease_identity = lease.lstat()
+
+        def verify_custody():
+            fence.assert_held()
+            assert tuple(runtime.iter_org_roots()) == (("alpha", root),)
+            assert os.path.samestat(main_identity, main.lstat()) and main.lstat().st_nlink == 1
+            assert stat.S_ISREG(main.lstat().st_mode) and os.path.samestat(root_identity, root.lstat())
+            assert os.path.samestat(os.fstat(home_lock.fd), (home / "daemon.lock").lstat())
+            assert outside == outside.resolve(strict=True) and os.path.samestat(outside_identity, outside.lstat())
+            assert stat.S_IMODE(outside.lstat().st_mode) == 0o700 and outside.lstat().st_uid == os.getuid()
+            assert os.path.samestat(lease_identity, lease.lstat()) and set(lease.parent.iterdir()) == {lease}
+
+        def observe(db=None):
+            with gate:
+                verify_custody()
+                assert queue.size == 0 and not queue._published_once_tokens and not queue._q._unfinished_tasks
+                if db is None:
+                    names = [main.with_name(main.name + suffix) for suffix in ("", "-wal", "-shm")]
+                    assert not names[1].exists() and not names[2].exists()
+                    _retired_pipes(((main_identity.st_dev, main_identity.st_ino),))
+                    image = selected_image(main, outside)
+                else:
+                    with db._lock:
+                        assert not db.in_transaction
+                        image = selected_image(main, outside)
+                verify_custody()
+                return image
+
+        seeded_schema, seeded = observe()
+        assert seeded_schema == schema and set(seeded) == set(pristine)
+        assert {table for table in seeded if seeded[table] != pristine[table]} == {"tasks", "workflow_task_ownership"}
+        assert _untyped(seeded["workflow_task_ownership"]) == [(task.id, "alpha", 1, "legacy", None)]
+        ((cookie,),) = _untyped(seeded["schema_version"])
+        layout = Scratch(main, schema, True, cookie)
+        with closing(Database(main, acquisition_timeout=.25)) as db:
+            org = SimpleNamespace(root=root, slug="alpha", db=db)
+            service = SharedArtifactService(db, ArtifactStore(root / "artifacts"), known_agents={L, A})
+            parent, seq, jobs = db.compose_shared_thread(thread=ThreadRecord(id="", subject="Received"),
+                speaker="founder", participants=[L], recipients=[L], initial_recipients=[L],
+                body_markdown=texts[0], attachments=[], service=service)
+            assert seq == 1
+            opening = await take(jobs)
+            claim = db.claim_conversational_reply(opening.invocation_token)
+            assert (claim.thread_id, claim.agent_name, claim.running_from_seq, claim.running_through_seq) == (
+                parent, L, 1, 1)
+            addresses = db.prepare_thread_message(texts[1])
+            with db._lock:
+                seq, result, follow = db.reply_conversational(thread_id=parent, speaker=L, body_markdown=texts[1],
+                    attachments=[], token=opening.invocation_token, token_purpose=ThreadInvocationPurpose.REPLY,
+                    _addresses=addresses)
+            assert seq == 2 and not follow
+            db.increment_thread_turns_used(parent, by=1)
+            AuditLogger(db).log_thread_message_sent(parent, seq=2, speaker=L, kind="message")
+            settle(opening, result, "reply", 1)
+
+            async def add(seq):
+                sender, task_id = (L, task.id) if seq == excluded else ("founder", None)
+                addresses = db.prepare_thread_message(texts[seq - 1])
+                with db._lock:
+                    actual, jobs = db.record_conversational_arrival(thread_id=parent, speaker=sender,
+                        kind=ThreadMessageKind.MESSAGE, body_markdown=texts[seq - 1], sent_from_task_id=task_id,
+                        recipients=[] if task_id else [L], _addresses=addresses)
+                assert actual == seq
+                db.increment_thread_turns_used(parent, by=1)
+                AuditLogger(db).log_thread_message_sent(parent, seq=seq, speaker=sender, kind="message")
+                if task_id:
+                    assert not jobs
+                else:
+                    job = await take(jobs)
+                    result = db.settle_conversational_reply(token=job.invocation_token, outcome="decline",
+                                                            decline_reason="private_fixture")
+                    settle(job, result, "decline", seq)
+
+            for seq in range(3, 19):
+                await add(seq)
+            scope = Scope("local", "alpha", "founder", parent)
+            short_work = case in ("buffer-expiry", "expired-receipt")
+            proof = Authority(scope, replace(rights(parent), common=(A,), eligible=(A,), generation=17),
+                              "policy", int(time()) + (6 if short_work else 120), 1,
+                              monotonic() + (6 if case == "control-expiry" else 45))
+            live = [proof]
+            IntentStore(org, layout, gate, lambda: proof).initialize()
+            layout = replace(layout, fresh=False)
+            store = IntentStore(org, layout, gate, lambda: live[0])
+            review = store.review()
+            assert review.projection.cutoff == 18 and review.projection.rows == rows
+            await add(19)
+            fresh = store.review()
+            assert fresh.projection.cutoff == 19 and fresh.projection.rows == (*rows, (19, "founder", texts[18]))
+            baseline = observe(db)
+            committed = baseline[1]
+            assert committed["tasks"] == seeded["tasks"] and committed["workflow_task_ownership"] == seeded["workflow_task_ownership"]
+            messages = sorted(_untyped(committed["thread_messages"]), key=lambda row: row[2])
+            assert [(r[1], r[2], r[3], r[4], r[5], r[9]) for r in messages] == [
+                (parent, n, L if n in (2, excluded) else "founder", "message", texts[n - 1],
+                 task.id if n == excluded else None) for n in range(1, 20)]
+            invocations = _untyped(committed["thread_invocations"])
+            assert Counter(row[6] for row in invocations) == {"consumed": 1, "declined": 16}
+            consumed, = [row for row in invocations if row[6] == "consumed"]
+            assert consumed[13] == 2
+            assert json.loads(review.replies)[0][:2] == [2, consumed[0]]
+            sends = sorted((json.loads(r[4])["seq"], r[2], r[1]) for r in _untyped(committed["audit_log"])
+                           if r[3] == "thread_message_sent")
+            assert sends == [(n, L if n in (2, excluded) else "founder", parent) for n in range(1, 20)]
+
+            def reserve():
+                _, ordinary = observe(db)
+                key = new_key(scope)
+                started = store.start(review, key, QUESTION, (A,))
+                assert started.status == "started"
+                turn = Turns(store, scope, key, started.child, lambda: None)
+                v1 = observe(db)
+                image = v1[1]
+                added = {name: image[name] - ordinary[name] for name in image}
+                assert {name for name in image if image[name] != ordinary[name]} == {
+                    "st_receipt", "st_child", "st_event", "st_role", "st_budget", "st_text", "st_progress",
+                    "st_occupancy",
+                }
+                ref = digest(key)
+                assert _untyped(added["st_receipt"]) == [(ref, compact(astuple(scope)), "started")]
+                assert _untyped(added["st_budget"]) == [(ref, A, 1, 2, L, 1)]
+                assert added["st_text"] == Counter(typed((ref, *row)) for row in rows)
+                assert added["st_role"] == Counter([typed((ref, 0, L)), typed((ref, 1, A))])
+                (family,) = _untyped(added["st_child"])
+                assert family[:8] == (ref, started.child, parent, QUESTION, 18, 17, "policy", proof.deadline)
+                identifier_seal = hashlib.sha256(compact([ref, astuple(scope), ["started", started.child],
+                                                           family[1:], [A, 1, 2, L, 1], [L, A]])).hexdigest()
+                assert _untyped(added["st_event"]) == [(ref, "started", identifier_seal)]
+                initial = (1, "opening", 1, A, 2, 0)
+                seal = hashlib.sha256(compact([identifier_seal, initial, [], []])).hexdigest()
+                assert _untyped(added["st_progress"]) == [(ref, *initial, seal)]
+                pending = turn.reserve(1)
+                claim = pending.progress.pending
+                _received_effect(v1, observe(db), turn, (2, "opening", 1, A, 2, 0),
+                                 (2, "reserve", 1, A, claim.preparation, claim.session, claim.attempt, ""))
+                return turn, pending
+
+            first, opening = reserve()
+            if case in ("sibling", "stop"):
+                sibling, other = reserve()
+            before = observe(db)
+            if case in ("buffer-loss", "buffer-expiry"):
+                def cut():
+                    if case == "buffer-loss":
+                        with gate:
+                            live[0] = replace(proof, allowed=False)
+                            live[0] = replace(proof, rights=replace(proof.rights, generation=18))
+                    else:
+                        sleep(max(0, proof.deadline - time()) + .01)
+                        assert time() >= proof.deadline and monotonic() < proof.expires
+
+                _received_packet(opening, store, root / "workspaces" / A, first.child, rows, cut=cut)
+                assert observe(db) == before
+                if case == "buffer-loss":
+                    denied(first.read)
+                else:
+                    control = replace(proof, expires=monotonic() + 10)
+                    ref = digest(first.key)
+                    tab = IntentStore(org, layout, gate, lambda: control)
+                    selection = _Selection(tab, control, ref, first.child, opening.progress.pending.original, "read")
+                    current = _SelectedTurns(tab, scope, lambda: selection).read(first.child)
+                    assert (current.phase, current.version) == ("opening", 2)
+                    assert observe(db) == before
+            elif case == "busy-abort":
+                packet, _, retired = _received_packet(opening, store, root / "workspaces" / A, first.child, rows)
+                with closing(sqlite3.connect(main.as_uri() + "?mode=rw", uri=True, timeout=.25,
+                                             isolation_level=None)) as holder:
+                    with gate:
+                        verify_custody()
+                        with closing(holder.execute("BEGIN IMMEDIATE")):
+                            pass
+                    denied(opening._binding.deliver, packet)
+                    with gate:
+                        assert holder.in_transaction and store.current() is proof and monotonic() < proof.expires
+                        verify_custody()
+                        holder.rollback()
+                _retired_pipes(retired)
+                assert observe(db) == before and first.read().progress == opening.progress
+            else:
+                packet, body, first_pipes = _received_packet(opening, store, root / "workspaces" / A, first.child, rows)
+                if case == "sibling":
+                    foreign, _, other_pipes = _received_packet(other, store, root / "workspaces" / A, sibling.child, rows)
+                    assert not set(first_pipes) & set(other_pipes)
+                    refused = False
+                    try:
+                        opening._binding.deliver(foreign)
+                    except Unavailable:
+                        refused = True
+                    assert observe(db) == before, "Foreign receipt changed the committed image"
+                    assert refused and first.read().progress == opening.progress
+                    assert sibling.read().progress == other.progress
+                if case == "control-expiry":
+                    sleep(max(0, proof.expires - monotonic()) + .01)
+                    assert time() < proof.deadline
+                    denied(opening._binding.deliver, packet)
+                    selection = _Selection(store, proof, digest(first.key), first.child,
+                                           opening.progress.pending.original, "read")
+                    denied(_SelectedTurns(store, scope, lambda: selection).read, first.child)
+                    control = replace(proof, expires=monotonic() + 10)
+                    tab = IntentStore(org, layout, gate, lambda: control)
+                    fresh_read = replace(selection, store=tab, authority=control)
+                    visible = _SelectedTurns(tab, scope, lambda: fresh_read).read(first.child)
+                    assert (visible.child, visible.phase, visible.version) == (first.child, "opening", 2)
+                    assert observe(db) == before
+                elif case in ("stop", "expired-receipt"):
+                    if case == "expired-receipt":
+                        sleep(max(0, proof.deadline - time()) + .01)
+                        assert monotonic() < proof.expires
+                        denied(opening._binding.deliver, packet)
+                        assert observe(db) == before
+                    intent = digest(first.key)
+                    other_control = replace(proof, expires=monotonic() + 10)
+                    control_store = IntentStore(org, layout, gate, lambda: other_control)
+                    binding = _Selection(control_store, other_control, intent, first.child, opening.progress.pending.original, "stop", 2)
+                    stopped = _SelectedTurns(control_store, scope, lambda: binding).stop(first.child, 2)
+                    assert (stopped.child, stopped.phase, stopped.version) == (first.child, "stopped", 3)
+                    cut = observe(db)
+                    _received_effect(before, cut, first, (3, "stopped", 1, "", 2, 0), (3, "stop", 1, A, "", "", "", ""))
+                    if case == "stop":
+                        denied(opening._binding.deliver, packet)
+                        assert sibling.read().progress == other.progress
+                    assert observe(db) == cut
+                    saved = first.read().progress
+                    assert saved.custody == opening.progress.pending and saved.replies == () and saved.summary is None
+                else:
+                    accepted = opening._binding.deliver(packet)
+                    accepted_image = observe(db)
+                    fields, = [row for row in _untyped(accepted_image[1]["st_step"])
+                               if row[:2] == (digest(first.key), 3)]
+                    reply_id = fields[-1]
+                    assert re.fullmatch("[0-9a-f]{64}", reply_id)
+                    _received_effect(before, accepted_image, first, (3, "summary", 2, L, 2, 1),
+                                     (3, "final", 1, A, "", "", "", reply_id), body)
+                    answer, = accepted.progress.replies
+                    assert (answer.id, answer.speaker, answer.text) == (reply_id, A, _RECEIVED_ANSWER)
+                    assert accepted.progress.custody == opening.progress.pending and accepted.progress.pending is None
+                    if case == "sibling":
+                        assert sibling.read().progress == other.progress
+                        fresh_sibling, control = reserve()
+                        matching, raw, _ = _received_packet(control, store, root / "workspaces" / A, fresh_sibling.child, rows)
+                        control_before = observe(db)
+                        applied = control._binding.deliver(matching)
+                        rid = applied.progress.replies[0].id
+                        _received_effect(control_before, observe(db), fresh_sibling, (3, "summary", 2, L, 2, 1),
+                                         (3, "final", 1, A, "", "", "", rid), raw)
+                        assert sibling.read().progress == other.progress
+            closed_prefix = observe(db)
+
+        assert observe() == closed_prefix
+        if case == "roundtrip":
+            _retired_pipes(first_pipes)
+            ref = digest(first.key)
+            original = opening.progress.pending.original
+            retired, = [row for row in _untyped(closed_prefix[1]["st_step"]) if row[:3] == (ref, 2, "reserve")]
+            assert monotonic() < proof.expires and time() < proof.deadline
+            with (outside / "opening-disposition").open("x") as disposition:
+                disposition.write(hashlib.sha256(compact((retired, first_pipes, reply_id))).hexdigest())
+            closure = Reservation(original, 2, retired[3], "opening", *retired[4:8])
+            with closing(Database(main, acquisition_timeout=.25)) as db:
+                owner_store = IntentStore(reopen(org, db), layout, gate, lambda: proof)
+                successor = Turns(owner_store, scope, first.key, first.child, lambda: closure)
+                reserved = successor.reserve(3)
+                claim = reserved.progress.pending
+                assert len({closure.preparation, closure.session, closure.attempt,
+                            claim.preparation, claim.session, claim.attempt}) == 6
+                v4 = observe(db)
+                _received_effect(closed_prefix, v4, first, (4, "summary", 2, L, 2, 1),
+                                 (4, "reserve", 2, L, claim.preparation, claim.session, claim.attempt, ""))
+                lead_input = (dict(id=reply_id, speaker=A, text=_RECEIVED_ANSWER),)
+                received, raw, summary_pipes = _received_packet(reserved, owner_store, root / "workspaces" / L,
+                                                               first.child, rows, lead_input)
+                assert not set(first_pipes) & set(summary_pipes)
+                outer = reserved._binding.deliver(received)
+                finished = observe(db)
+                _received_effect(v4, finished, first, (5, "finished", 2, "", 2, 1),
+                                 (5, "final", 2, L, "", "", "", ""), raw)
+                assert outer.progress.replies == (answer,) and outer.progress.custody == claim
+                assert outer.progress.summary.supporting == (reply_id,)
+                assert outer.progress.summary.takeaway == _RECEIVED_SUMMARY
+            assert observe() == finished
+            _retired_pipes(summary_pipes)
+            assert monotonic() < proof.expires and time() < proof.deadline
+            with (outside / "summary-disposition").open("x") as disposition:
+                event = astuple(claim), summary_pipes, hashlib.sha256(raw).hexdigest()
+                disposition.write(hashlib.sha256(compact(event)).hexdigest())
+            del outer
+            for _ in range(2):
+                with closing(Database(main, acquisition_timeout=.25)) as db:
+                    fresh_control = replace(proof, expires=monotonic() + 10)
+                    tab = IntentStore(reopen(org, db), layout, gate, lambda: fresh_control)
+                    readback = Turns(tab, scope, first.key, first.child, lambda: None).read()
+                    assert readback.progress.row() == (5, "finished", 2, "", 2, 1)
+                    assert readback.progress.replies == (answer,) and readback.progress.custody == claim
+                    assert readback.progress.summary.supporting == (reply_id,)
+                    assert readback.progress.summary.takeaway == _RECEIVED_SUMMARY
+                assert observe() == finished
+            assert len(_untyped(finished[1]["st_step"])) == 4 and len(_untyped(finished[1]["st_final"])) == 2
+        if case in ("stop", "expired-receipt"):
+            with closing(Database(main, acquisition_timeout=.25)) as db:
+                fresh_control = replace(proof, expires=monotonic() + 10)
+                tab = IntentStore(reopen(org, db), layout, gate, lambda: fresh_control)
+                assert Turns(tab, scope, first.key, first.child, lambda: None).read().progress == saved
+                if case == "stop":
+                    assert Turns(tab, scope, sibling.key, sibling.child, lambda: None).read().progress == other.progress
+            assert observe() == closed_prefix
+        verify_custody()
+        with _STORES_LOCK:
+            assert _STORES.pop(root) is secret_store

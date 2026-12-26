@@ -7711,6 +7711,24 @@ contention, selective loss and repeated physical reopens.
 env -i HOME="$TMPDIR" TMPDIR="$TMPDIR" PATH="$PWD/.venv/bin:/usr/bin:/bin" .venv/bin/python -B -m pytest scripts/test_subthread_turns.py -q --tb=short -p no:cacheprovider
 ```
 
+For the disconnected received-final handoff, select the guarded standalone
+case and the separate selected Stop control. Use Linux anonymous pipes,
+frozen offline dependencies, fresh task-private temporary and HOME paths,
+and no provider, route, shared connection tracing or global fault patch.
+
+```sh
+env -i HOME="$TMPDIR" TMPDIR="$TMPDIR" PATH="$PWD/.venv/bin:/usr/bin:/bin" PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 .venv/bin/python -B -m pytest -p pytest_asyncio.plugin -p no:cacheprovider --assert=plain -s -q --tb=short scripts/test_subthread_turns.py -k 'received_final or selected_stop'
+```
+
+The fixture checks both exclusion positions and the ordered incoming
+pages, byte-exact stored finals, cited writer ID, independent logical
+retirement, two keyed reads and typed store complements. A held sibling
+receipt and a held result delivered after selected Stop have independent
+controls. The backpressure cut accounts for bytes already buffered at the
+receiver. An unchanged committed image only establishes the observed
+durable boundary. The first protected statement in either SQL window is
+source-reviewed with the statement-level discriminator **PROOF NOT RUN**.
+
 For the private duplex exchange and ordinary prompt controls, use the same
 isolated environment. These commands are focused developer checks only.
 

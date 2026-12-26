@@ -179,3 +179,39 @@ observes real SQLite returns and coherent typed images before and after
 operations. The model abstracts SQL, contents, custody, fresh handles and
 authority. Connected authentication, current storage across restore, browser
 receipt, physical issue and retirement have separate evidence requirements.
+
+### Disconnected received final
+
+The handoff schedule starts with separate A and B assignments. The two
+reservations can be pending at the same version. `WireRelease` and
+`ReceiveReceipt` require original live authority. `ConsumeReceipt` checks
+independent receipt origin against the recipient's pending reservation.
+The post-wait layout guards hold in both SQL windows. The comparison uses
+a detached first-window version and the original recipient. Effect,
+commit, disposal, return and independently authorized outside retirement
+are distinct. The v4 summary cites A's committed v3 answer before v5
+readback. Stop freezes the pending prefix and keeps original custody.
+
+The model represents one deliberate opening per assignment and one lead
+summary for A. The existing turn and selected schedules retain their
+nomination, debit, terminal-version and control checks. A release models
+the authority check on a private fragment and abstracts the actual pipe
+buffer. The model abstracts bytes, parser validity, detached seals and
+anchors, real clocks, lock budgets, SQL, handle retirement and outside
+authority. Proved rollback preserves the prior durable state. Uncertainty
+withholds the return and retains custody. Fresh readback is represented
+by two separately authorized read steps.
+
+Use the Turns SANY and TLC commands above with fresh state paths.
+
+| Configuration | Expected result |
+| --- | --- |
+| handoff | Original receipt and authority, custody, committed prefix and summary constraints hold. |
+| handoffPath | The negated witness fails after live B-to-A refusal, matched A through v5, outside retirement, loss and two useful reads. |
+| handoffStop | The negated witness fails after selected Stop on A and refusal of its previously held receipt, with live B pending. |
+| handoffAbort | The negated witness fails after valid rollback with no committed final and original custody. |
+| handoffUncertain | The negated witness fails after a committed final whose return is uncertain, with original custody. |
+| handoffRegrant | The negated witness fails with the old receipt held at its first wait after regrant. |
+| handoffOrigin | Removing attribution admits a live sibling packet under A and violates handoff safety. |
+| handoffCurrent | Removing the first post-wait work check admits stale protected layout. |
+| handoffCurrentSecond | Removing the second post-wait work check admits stale protected layout after a legitimate first view. |

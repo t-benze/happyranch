@@ -7,7 +7,7 @@ import secrets
 import sqlite3
 from collections.abc import Callable
 from contextlib import closing
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from time import monotonic, time
 from typing import TYPE_CHECKING
 
@@ -20,6 +20,7 @@ from runtime.infrastructure.subthread_intent import (
 )
 
 if TYPE_CHECKING:
+    from runtime.daemon.subthread_exchange import Evidence, Outcome, Owner, Prepared, _FinalReceipt
     from runtime.daemon.subthread_input import Admission, Reply
     from runtime.daemon.subthread_protocol import Summary
 
@@ -62,6 +63,7 @@ class Reading:
     admission: Admission | None = None
     prompt: bytes | None = None
     overflow: bool = False
+    _binding: _TurnBinding | None = field(default=None, compare=False, repr=False)
 
 
 class _ReviewedHistory(SubthreadHistory):
@@ -224,20 +226,49 @@ class Turns:
         return self._apply(reason, claim=claim)
 
     def _apply(self, kind: str, version: int | None = None,
-               claim: Reservation | None = None, raw: bytes | None = None) -> Reading:
+               claim: Reservation | None = None, raw: bytes | None = None,
+               delivery: _TurnBinding | None = None) -> Reading:
         from runtime.daemon.subthread_protocol import Answer, candidate, decode
 
         store = self.store
         committed = False
+        checked = None if delivery is None else delivery._check_delivery
+        if delivery is not None:
+            require(kind == "final" and delivery.turns is self and claim is delivery.claim)
         try:
-            with store._owner(self.scope) as proof:
+            with store._owner(self.scope, selected=checked) as proof:
                 require(type(self.key) is str and re.fullmatch("[0-9a-f]{128}", self.key)
                         and self.key == _correlation(self.scope, self.key[:64]) and identifier(self.child))
                 key = hashlib.sha256(self.key.encode()).hexdigest()
-                with store._transaction(proof) as (c, end):
-                    discussion = _load(c, key, proof, end, self.child)
+                def original() -> None:
+                    if checked is not None:
+                        checked(proof)
+                        require(time() < proof.deadline)
+
+                def family(c, end):
+                    original()
+                    require(delivery is not None and key == delivery.original.assignment)
+                    neighbors = _neighbors(c, key)
+                    original()
+                    receipt, projection, question, _, ledger = _existing(c, key, proof, end, None)
+                    require(receipt.status == "started" and ledger is not None
+                            and receipt.child == self.child and projection is not None
+                            and ledger.original == delivery.claim.original and projection.cutoff == delivery.original.cutoff
+                            and ledger.generation == proof.rights.generation and ledger.deadline == proof.deadline)
+                    original()
+                    return neighbors, _Discussion(self.child, question, projection,
+                                                   _digest(proof.rights, projection), ledger)
+
+                if checked is None:
+                    with store._transaction(proof) as (c, end):
+                        discussion = _load(c, key, proof, end, self.child)
+                else:
+                    with store._transaction(proof, selected=original) as (c, end, anchors):
+                        neighbors, discussion = family(c, end)
+                    original()
                 ledger = discussion.ledger
                 state = discussion.replay()
+                original()
                 require(store.current() == proof)
                 _authorized(proof, self.scope)
                 values = None
@@ -252,8 +283,12 @@ class Turns:
                         require(len({prep, sid, attempt} - prior) == 3)
                 elif kind != "read":
                     require(state.pending is not None and _matches(claim, state.pending))
+                    original()
                     current = discussion.reading(store, state)
                     require(current.overflow == (kind == "prompt_too_large"))
+                    if delivery is not None:
+                        original()
+                        require(current == delivery.original.reserved)
                     if kind == "final":
                         require(type(raw) is bytes and 0 < len(raw) <= 131072)
                         data = decode(raw)
@@ -270,25 +305,129 @@ class Turns:
                 # Preflight can touch files. Reprove every stored fact on the
                 # one-use writer after it, without crossing another owner.
                 def valid() -> None:
+                    original()
                     require(store.current() == proof and monotonic() < limit)
                     _authorized(proof, self.scope)
                     if kind not in ("read", "stop"):
                         require(time() < ledger.deadline)
 
                 valid()
-                with store._transaction(proof) as (c, end):
-                    valid()
-                    require(_load(c, key, proof, end, self.child) == discussion)
-                    if kind != "read":
+                if checked is None:
+                    with store._transaction(proof) as (c, end):
+                        valid()
+                        require(_load(c, key, proof, end, self.child) == discussion)
+                        if kind != "read":
+                            _commit(c, key, ledger, step, raw, after)
+                        valid()
+                else:
+                    with store._transaction(proof, selected=valid) as (c, end, again):
+                        require(again == anchors and family(c, end) == (neighbors, discussion))
+                        valid()
                         _commit(c, key, ledger, step, raw, after)
-                    valid()
+                        valid()
                 committed = kind != "read"
                 valid()
-            return reading
+                if kind == "reserve" and not reading.overflow:
+                    reading = replace(reading, _binding=_TurnBinding(
+                        self, proof, key, discussion.projection.cutoff, reading))
+                return reading
         except Unavailable:
             if committed:
                 raise Lost() from None
             raise
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class _BoundReservation:
+    proof: Authority
+    store: IntentStore
+    scope: Scope
+    db: object
+    key: str
+    child: str
+    assignment: str
+    cutoff: int
+    reserved: Reading
+
+
+class _TurnBinding:
+    """One disconnected exchange for the committed reservation that produced this binding."""
+
+    def __init__(self, turns: Turns, proof: Authority, assignment: str, cutoff: int,
+                 reserved: Reading) -> None:
+        require(reserved.progress.pending is not None and reserved.admission is not None
+                and reserved.prompt is not None)
+        self.turns, self.lock = turns, turns.store.gate
+        self.original = _BoundReservation(proof, turns.store, turns.scope, turns.store.db,
+                                          turns.key, turns.child, assignment, cutoff, reserved)
+        self.claim = reserved.progress.pending
+        self._transport: Owner | None = None
+        self._prepared: Prepared | None = None
+
+    def _check(self, proof: Authority) -> None:
+        original = self.original
+        require(self.turns.store is original.store and original.store.db is original.db
+                and original.store.org.db is original.db and original.store.gate is self.lock
+                and proof is original.proof and original.store.current() is proof
+                and self.turns.scope == original.scope and self.turns.key == original.key
+                and self.turns.child == original.child and time() < proof.deadline)
+        _authorized(proof, original.scope)
+
+    def current(self, process: object | None) -> Evidence | None:
+        proof = self.original.proof
+        self._check(proof)
+        require(self._transport is not None and self._transport.lock is self.lock)
+        evidence = self._transport.current(process)
+        require(evidence is not None and evidence.generation == proof.rights.generation
+                and evidence.attempt == self.claim.attempt)
+        return evidence
+
+    def admission(self) -> Admission:
+        grant = self.original.reserved.admission
+        require(self._transport is not None and self._transport.admission() == grant)
+        return grant
+
+    def reserve(self, identity: str) -> bool:
+        require(self._transport is not None)
+        # Prepared independently binds the attempt before reserving it.
+        # Its conversation also reserves the matching thread and turn IDs.
+        return self._transport.reserve(identity) is True
+
+    def prepare(self, owner: Owner) -> None:
+        from runtime.daemon.subthread_exchange import Prepared
+
+        require(self.lock.acquire(timeout=1))
+        try:
+            original = self.original
+            self._check(original.proof)
+            require(self._transport is None and owner.lock is self.lock)
+            self._transport = owner
+            history = _ReviewedHistory(original.store, original.cutoff)
+            require(history.digest == original.reserved.admission.digest)
+        finally:
+            self.lock.release()
+        prepared = Prepared(history, self)
+        with prepared._gate():
+            prepared._live()
+            require(prepared.prompt == original.reserved.prompt)
+            self._prepared = prepared
+
+    def exchange(self, process: object) -> tuple[Outcome, _FinalReceipt | None]:
+        prompt = self.original.reserved.prompt
+        require(self._prepared is not None and prompt is not None)
+        return self._prepared._exchange(process, expected_prompt=prompt)
+
+    def _check_delivery(self, proof: Authority) -> None:
+        self._check(proof)
+        require(self._prepared is not None)
+        self._prepared._live()
+
+    def deliver(self, receipt: _FinalReceipt) -> Reading:
+        require(self._prepared is not None)
+        raw = self._prepared._consume(receipt)
+        # The writer reacquires the same owner gate. It independently reloads
+        # the original destination and checks it before using the receipt.
+        return self.turns._apply("final", claim=self.claim, raw=raw, delivery=self)
 
 
 @dataclass(frozen=True, repr=False)

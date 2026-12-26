@@ -21,6 +21,14 @@ count. Stop freezes that prefix. Recheck the exact owner and generation,
 including on reopen. A pending slot or returned result grants no execution,
 cleanup or parent access.
 
+The [private received-final handoff](../../specs/2026-12-22-subthreads.md#received-final-handoff)
+binds exact received bytes to the original pending reservation. The owner
+checks current authority through release and both checked SQL windows.
+The writer assigns the reply ID and stores the received bytes. An
+independent retirement of the original operation is required before
+succession or outside disposition. A fresh authorized keyed read can
+recover the committed answer and lead summary after a lost return.
+
 A private selected read or exact-version Stop requires an owner binding to
 the current store and the original assignment before index access. Recheck
 that binding before either protected layout and index lookup, compare both
