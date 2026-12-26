@@ -5,20 +5,22 @@ Actors == {1,2}
 Start == [id |-> 7, first |-> "A", budget |-> 2, summary |-> "L"]
 VARIABLES original, parent, slot, speaker, pending, budget, winner, prefix,
           terminal, version, custody, history, claims, frozen, epoch, boots,
-          packet, delivered, stale, aborted, dropped
+          packet, delivered, stale, aborted, dropped, selection
 disk == <<original,parent,slot,speaker,pending,budget,winner,prefix,
           terminal,version,custody>>
 audit == <<history,claims,frozen>>
 env == <<epoch,boots>>
 wire == <<packet,delivered,stale,aborted,dropped>>
-vars == <<disk,audit,env,wire>>
+vars == <<disk,audit,env,wire,selection>>
 
-Init == /\ original = Start /\ parent = 0
+KeyedInit == /\ original = Start /\ parent = 0
         /\ slot = 1 /\ speaker = "A" /\ pending = 0 /\ budget = 2
         /\ winner = "" /\ prefix = <<>> /\ terminal = "" /\ version = 1
         /\ custody = 0 /\ history = <<>> /\ claims = <<>> /\ frozen = 0
         /\ epoch = 0 /\ boots = 0 /\ packet = 0 /\ delivered = 0
         /\ stale = FALSE /\ aborted = FALSE /\ dropped = FALSE
+
+Init == KeyedInit /\ selection = 0
 
 Allowed == epoch # 1 /\ (CheckEpoch => epoch = 0)
 Open == terminal = "" /\ packet = 0 /\ Allowed
@@ -73,9 +75,13 @@ Readback == /\ Allowed /\ packet = 0 /\ delivered # version
             /\ packet' = version
             /\ UNCHANGED <<disk,audit,env,delivered,stale,aborted,dropped>>
 Advance == \E a \in Actors : Reserve(a) \/ (\E ok \in BOOLEAN : Result(a,ok))
-Next == Advance \/ Stop \/ Release \/ Lose \/ Reopen \/ Change \/ Rollback
-        \/ Readback \/ UNCHANGED vars
-Spec == Init /\ [][Next]_vars /\ SF_vars(Advance) /\ WF_vars(Readback) /\ SF_vars(Release)
+Next == /\ (Advance \/ Stop \/ Release \/ Lose \/ Reopen \/ Change \/ Rollback \/ Readback
+             \/ UNCHANGED <<disk,audit,env,wire>>)
+        /\ UNCHANGED selection
+Spec == /\ Init /\ [][Next]_vars
+        /\ SF_vars(Advance /\ UNCHANGED selection)
+        /\ WF_vars(Readback /\ UNCHANGED selection)
+        /\ SF_vars(Release /\ UNCHANGED selection)
 
 \* Oracle enumerates permitted paths from committed outcomes alone.
 Success(i) == IF Len(history) >= i THEN history[i][2] ELSE FALSE
@@ -104,4 +110,143 @@ Available == (Open => ENABLED Advance)
 Progress == <>(terminal # "" /\ delivered = version)
 Witness == ~(boots = 2 /\ dropped /\ aborted /\ Len(prefix)=4 /\ terminal="finished"
              /\ delivered=version)
+
+\* Separate disconnected selection search. Decisions have the same initial
+\* phase and version. Assignment and child identity are distinct domains.
+Assignments == [A |-> [intent |-> 7, child |-> "A", generation |-> 0, deadline |-> 1],
+                B |-> [intent |-> 8, child |-> "B", generation |-> 0, deadline |-> 1]]
+SelectionGuard == TRUE
+CurrentGuard == TRUE
+Disabled == FALSE
+NoPacket == [id |-> "", version |-> 0, phase |-> ""]
+SelectedInit == /\ KeyedInit
+                /\ selection =
+                    [stage |-> "idle", action |-> "", bound |-> Assignments.A,
+                     requested |-> "", indexed |-> 0, loaded |-> 0, first |-> 0,
+                     version |-> [A |-> 1, B |-> 1], steps |-> [A |-> 0, B |-> 0],
+                     epoch |-> 0, control |-> TRUE, work |-> 0, window |-> 1,
+                     expected |-> 0, response |-> NoPacket, wrong |-> FALSE, stale |-> FALSE,
+                     refused |-> FALSE, opened |-> FALSE, pending |-> FALSE,
+                     outcome |-> "", disposed |-> FALSE,
+                     disposition |-> FALSE, lost |-> FALSE, reopens |-> 0, reads |-> 0]
+
+s == selection
+Live == s.control /\ s.epoch = s.bound.generation
+CurrentSelection == Live \/ (~CurrentGuard /\ s.epoch = 2)
+CorrectSelection == s.bound.child = s.requested
+Phase(v) == IF v = 1 THEN "opening" ELSE "stopped"
+Packet(id, v) == [id |-> id, version |-> v, phase |-> Phase(v)]
+Move(stage) == [s EXCEPT !.stage = stage, !.stale = @ \/ ~Live]
+
+\* The bound assignment comes from the owner, independently of the request.
+Choose(action, request, expected) ==
+    /\ s.stage = "idle" /\ Live
+    /\ IF action = "stop"
+          THEN s.opened /\ ~s.pending /\ s.outcome = "" /\ request = "A"
+          ELSE IF s.lost THEN s.reopens = s.reads + 1 /\ request = "A"
+               ELSE ~s.opened /\ (request = "A" \/ ~s.refused)
+    /\ selection' = [s EXCEPT !.stage = "entry", !.action = action, !.requested = request,
+             !.expected = expected, !.window = 1, !.first = 0, !.indexed = 0,
+             !.loaded = 0, !.response = NoPacket, !.disposed = FALSE,
+             !.pending = @ \/ action = "stop"]
+
+Enter ==
+    /\ s.stage = "entry" /\ Live
+    /\ IF SelectionGuard /\ ~CorrectSelection
+          THEN selection' = [s EXCEPT !.stage = "idle", !.refused = TRUE]
+          ELSE selection' = Move("waiting")
+
+\* A separate step after connection/BEGIN allows loss during either wait.
+Layout == /\ s.stage = "waiting" /\ CurrentSelection
+          /\ selection' = Move("layout")
+Lookup ==
+    /\ s.stage = "layout" /\ CurrentSelection
+    /\ LET found == Assignments[s.requested].intent
+       IN /\ (SelectionGuard => found = s.bound.intent)
+          /\ selection' = [Move("indexed") EXCEPT !.indexed = found]
+Load ==
+    /\ s.stage = "indexed" /\ CurrentSelection
+    /\ LET identity == CHOOSE child \in {"A", "B"} : Assignments[child].intent = s.indexed
+           loaded == [identity |-> identity, intent |-> s.indexed, version |-> s.version[identity],
+                      bounds |-> <<0, 9>>, anchors |-> <<7, 8>>, seal |-> s.indexed]
+       IN /\ (SelectionGuard => loaded.identity = s.bound.child /\ loaded.seal = s.bound.intent)
+          /\ IF s.window = 1
+                THEN selection' = [Move("commit") EXCEPT !.loaded = loaded,
+                             !.wrong = @ \/ loaded.identity # s.bound.child]
+                ELSE /\ loaded = s.first
+                     /\ selection' = [Move("effect") EXCEPT !.loaded = loaded]
+Effect ==
+    /\ s.stage = "effect" /\ CurrentSelection
+    /\ s.action # "stop" \/ (s.expected = s.first.version /\ s.first.version = 1)
+    /\ selection' = Move("commit")
+CommitSelection ==
+    /\ s.stage = "commit" /\ CurrentSelection
+    /\ LET changing == s.action = "stop" /\ s.window = 2
+           id == s.loaded.identity
+       IN selection' = [Move("dispose") EXCEPT
+                 !.version[id] = IF changing THEN @ + 1 ELSE @,
+                 !.steps[id] = IF changing THEN @ + 1 ELSE @,
+                 !.outcome = IF changing THEN "committed" ELSE @]
+DisposeSelection ==
+    /\ s.stage = "dispose" /\ CurrentSelection
+    /\ IF s.window = 1
+          THEN selection' = [Move("between") EXCEPT !.first = s.loaded]
+          ELSE selection' = [Move("release") EXCEPT !.disposed = TRUE]
+Between ==
+    /\ s.stage = "between" /\ CurrentSelection
+    /\ s.action # "stop" \/ s.expected = s.first.version
+    /\ selection' = [Move("entry") EXCEPT !.window = 2, !.indexed = 0, !.loaded = 0]
+ReturnSelection ==
+    /\ s.stage = "release" /\ CurrentSelection /\ s.disposed
+    /\ LET id == s.loaded.identity
+           answer == Packet(id, s.version[id])
+       IN selection' = [Move(IF s.action = "stop" THEN "returned" ELSE "idle") EXCEPT
+                 !.response = answer,
+                 !.opened = @ \/ (s.action = "read" /\ ~s.lost),
+                 !.reads = IF s.lost THEN @ + 1 ELSE @]
+Disposition ==
+    /\ s.stage = "returned" /\ CurrentSelection
+    /\ selection' = [Move("disposition") EXCEPT !.disposition = TRUE, !.pending = FALSE]
+Withhold ==
+    /\ s.stage = "disposition" /\ CurrentSelection
+    /\ selection' = [Move("idle") EXCEPT !.response = NoPacket, !.lost = TRUE]
+SelectionReopen ==
+    /\ s.stage = "idle" /\ s.lost /\ s.reopens = s.reads /\ s.reopens < 2
+    /\ CurrentSelection
+    /\ selection' = [s EXCEPT !.reopens = @ + 1, !.response = NoPacket]
+
+\* Work time and live control expire independently. Neither permits old
+\* authority to revive after first loss, even if the live gate is regranted.
+WorkExpires == /\ s.work < s.bound.deadline /\ selection' = [s EXCEPT !.work = @ + 1]
+ControlExpires == /\ s.control /\ selection' = [s EXCEPT !.control = FALSE]
+Revoke == /\ s.epoch = 0 /\ selection' = [s EXCEPT !.epoch = 1, !.control = FALSE]
+Regrant == /\ s.epoch = 1 /\ selection' = [s EXCEPT !.epoch = 2, !.control = TRUE]
+AbortSelection ==
+    /\ s.action = "stop" /\ s.pending /\ s.outcome = "" /\ Live
+    /\ s.stage = "commit" /\ s.window = 2
+    /\ selection' = [s EXCEPT !.stage = "held", !.pending = FALSE, !.outcome = "aborted"]
+UnknownSelection ==
+    /\ s.action = "stop" /\ s.pending
+    /\ s.stage \in {"commit", "dispose", "release", "returned"} /\ s.window = 2
+    /\ selection' = [s EXCEPT !.stage = "held", !.response = NoPacket, !.outcome = "unknown"]
+SelectionNext ==
+    /\ (Choose("read", "B", 0) \/ Choose("read", "A", 0) \/ Choose("stop", "A", 1)
+        \/ Enter \/ Layout \/ Lookup \/ Load \/ Effect \/ CommitSelection \/ DisposeSelection
+        \/ Between \/ ReturnSelection \/ Disposition \/ Withhold \/ SelectionReopen
+        \/ WorkExpires \/ ControlExpires \/ Revoke \/ Regrant \/ AbortSelection \/ UnknownSelection
+        \/ UNCHANGED selection)
+    /\ UNCHANGED <<disk,audit,env,wire>>
+SelectionSafety ==
+    /\ ~s.wrong
+    /\ s.version.B = 1 /\ s.steps.B = 0
+    /\ s.version.A = 1 + s.steps.A /\ s.steps.A <= 1
+    /\ (s.response # NoPacket => s.disposed /\ s.response = Packet("A", s.version.A))
+    /\ (s.disposition => s.steps.A = 1 /\ ~s.pending)
+    /\ (s.lost => s.disposition)
+    /\ (s.outcome = "aborted" => ~s.pending /\ s.steps.A = 0)
+    /\ (s.outcome = "unknown" => s.pending /\ s.response = NoPacket /\ ~s.disposition)
+    /\ s.reads <= s.reopens
+SelectionCurrent == ~s.stale
+SelectionWitness ==
+    ~(s.refused /\ s.opened /\ s.lost /\ s.reads = 2 /\ s.work = s.bound.deadline)
 =============================================================================

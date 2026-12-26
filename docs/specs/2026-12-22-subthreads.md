@@ -420,5 +420,37 @@ authority in the effect transaction and through release. An uncertain
 commit, disposal or release requires readback. Expiry withholds new work
 and results. It never establishes failure, cleanup or a new attempt.
 
+### Selected read and exact-version Stop
+
+A disconnected private owner may admit a read or one deliberate Stop by
+child identity. Independently bind the current store, org, permanent Founder,
+parent, child, operation, original assignment reference and Start seal. A
+child ID only addresses the index. Bind Stop to its own authorization and
+the exact integer version. Match the original generation and work deadline
+while checking the separate live control expiry. The selected context carries
+no raw Start key.
+
+Under the existing owner gate, recheck authorization before both SQL windows,
+after acquisition and connection/BEGIN waits before protected layout, and
+before each bounded exact child index lookup and family load. Require the
+indexed assignment to equal the independently bound assignment. Compare both
+verified views, including the two detached neighbors, validated edges,
+structural anchors, and sealed original and current family. Replay and
+perform real bounded content checks outside SQL. The second window can
+append only the selected Stop and update its progress seal by the current
+version and old seal. A read makes no durable change. The private response
+contains only confirmed loaded child identity, phase and version.
+
+Keep authority current through effect, commit, disposal and release. An
+invalidated grant permits no application SQL, sync, reversal, disposition or
+handover. Safe handle retirement still applies. An uncertain write, disposal
+or release leaves outside pending state for fresh authorized inspection.
+Only a real return with independently confirmed committed visibility may
+be disposed of by the outside owner while authority and custody still hold.
+If transport then loses that return, use fresh selected reads with fresh
+authorized contexts. An earlier grant cannot revive and uncertainty never
+authorizes resend. This disconnected entry grants no work or execution and
+has no authenticated serving producer.
+
 See the [finite schedules](formal/subthread-intent/README.md#logical-turns).
 No installed compatibility, startup, settlement or product access follows.

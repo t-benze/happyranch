@@ -289,3 +289,116 @@ class Turns:
             if committed:
                 raise Lost() from None
             raise
+
+
+@dataclass(frozen=True, repr=False)
+class _Selection:
+    """Independent, in-memory admission held by the synthetic owner."""
+    store: IntentStore
+    authority: Authority
+    assignment: str
+    child: str
+    original_seal: str
+    action: str
+    version: int | None = None
+
+
+@dataclass(frozen=True, repr=False)
+class _SelectedReading:
+    child: str
+    phase: str
+    version: int
+
+
+def _selected_family(c: sqlite3.Connection, end: float, binding: _Selection,
+                     requested: str, valid: Callable[[], None]
+                     ) -> tuple[_Discussion, str, tuple[str, str]]:
+    valid()
+    matches = _sql(c, "SELECT intent FROM st_child INDEXED BY st_identity WHERE child=? LIMIT 2", requested)
+    require(matches == [(binding.assignment,)])
+    key = matches[0][0]
+    valid()
+    bounds = _neighbors(c, key)
+    valid()
+    proof = binding.authority
+    receipt, projection, question, _, ledger = _existing(c, key, proof, end, None)
+    require(receipt.status == "started" and receipt.child == binding.child
+            and projection is not None and ledger is not None
+            and ledger.original == binding.original_seal
+            and ledger.generation == proof.rights.generation and ledger.deadline == proof.deadline)
+    return _Discussion(receipt.child, question, projection, _digest(proof.rights, projection), ledger), key, bounds
+
+
+class _SelectedTurns:
+    """Read or deliberately Stop one assignment through the private owner."""
+
+    def __init__(self, store: IntentStore, scope: Scope, current: Callable[[], _Selection]) -> None:
+        self.store, self.scope, self.current = store, scope, current
+
+    def read(self, child: str) -> _SelectedReading:
+        return self._apply("read", child, None)
+
+    def stop(self, child: str, version: int) -> _SelectedReading:
+        return self._apply("stop", child, version)
+
+    def _apply(self, action: str, child: str, version: int | None) -> _SelectedReading:
+        store = self.store
+        binding = None
+        committed = False
+        limit = float("inf")
+
+        def checked(proof: Authority) -> None:
+            nonlocal binding
+            current = self.current()
+            if binding is None:
+                binding = current
+            require(type(binding) is _Selection and current is binding
+                    and binding.store is store and store.org.db is store.db
+                    and binding.authority is proof and store.current() is proof
+                    and type(binding.action) is str and binding.action == action
+                    and type(child) is str and type(binding.child) is str
+                    and child == binding.child and re.fullmatch("[0-9a-f]{64}", child)
+                    and type(binding.assignment) is str and re.fullmatch("[0-9a-f]{64}", binding.assignment)
+                    and type(binding.original_seal) is str and re.fullmatch("[0-9a-f]{64}", binding.original_seal)
+                    and monotonic() < limit)
+            _authorized(proof, self.scope)
+            if action == "stop":
+                require(type(version) is int and type(binding.version) is int
+                        and version == binding.version)
+            else:
+                require(action == "read" and version is None and binding.version is None)
+
+        try:
+            with store._owner(self.scope, selected=checked) as proof:
+                def valid() -> None:
+                    checked(proof)
+
+                valid()
+                with store._transaction(proof, selected=valid) as (c, end, anchors):
+                    first = _selected_family(c, end, binding, child, valid)
+                valid()
+                discussion, _, _ = first
+                state = discussion.replay()
+                if action == "stop":
+                    require(version == state.version)
+                step = (state.version + 1, action, state.slot, state.speaker, "", "", "", "")
+                after = discussion.advance(state, step, None) if action == "stop" else state
+                limit = _content(store.org, discussion.projection,
+                                 (discussion.question, discussion.ledger.content(), None, step, None))
+
+                valid()
+                with store._transaction(proof, selected=valid) as (c, end, latest_anchors):
+                    second = _selected_family(c, end, binding, child, valid)
+                    require(second == first and latest_anchors == anchors)
+                    confirmed, key, _ = second
+                    valid()
+                    if action == "stop":
+                        _commit(c, key, confirmed.ledger, step, None, after)
+                committed = action == "stop"
+                valid()
+                reading = _SelectedReading(confirmed.child, after.phase, after.version)
+            return reading
+        except Unavailable:
+            if committed:
+                raise Lost() from None
+            raise

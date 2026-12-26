@@ -143,3 +143,39 @@ paths. Run SANY once and use each name below for the TLC invocation.
   fail after loss and restoration.
 - turnsPath negates reachability. Expect Witness to fail after rollback,
   lost return, two reopens, four answers and delivered terminal summary.
+
+### Disconnected selected read and Stop
+
+The separate selected schedule begins with two distinct committed assignments
+at opening version 1. The owner binds A independently of the requested child.
+The modeled intent index yields its own assignment reference, and the load
+supplies the identity and version carried through the detached view and into
+the packet. Enter and the post-wait Layout check guard both windows. Lookup
+and Load verify the association before the stored view is used. Between models
+first disposal, replay, exact Stop version and bounded content validation.
+The second window compares the complete abstract view before Effect. Commit
+and Dispose precede Return, and outside Disposition precedes Withhold.
+
+Original generation, work deadline and live control are distinct. Work
+expiry allows read and Stop under live control. Revocation and regrant leave
+the old grant invalid. A proved abort preserves A's opening and clears modeled
+pending state. An unknown write, disposal or release keeps pending state and
+withholds the packet. Once a real Stop return is disposed of outside and then
+withheld, two useful fresh reopens can independently read A/stopped-v2. B
+keeps its original obligation throughout.
+
+Run the same SANY and TLC commands with fresh external Java temporary and TLC
+state directories for each invocation.
+
+| Configuration | Expected result |
+| --- | --- |
+| selected | SelectionSafety and SelectionCurrent hold. |
+| selectedPath | SelectionWitness fails on a reachable opaque B refusal, A read, committed/disposed A-only Stop, disposition, withheld return and two fresh reads. |
+| selectedIdentity | Removing the association checks admits B under A's binding and violates SelectionSafety. |
+| selectedCurrent | Accepting the regranted control for the old selection violates SelectionCurrent at protected layout after a wait. |
+
+This is a finite check of identity, effects and ordering. The focus check
+observes real SQLite returns and coherent typed images before and after
+operations. The model abstracts SQL, contents, custody, fresh handles and
+authority. Connected authentication, current storage across restore, browser
+receipt, physical issue and retirement have separate evidence requirements.
