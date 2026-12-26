@@ -95,14 +95,29 @@ The stateful Coding setup cases also use the existing ordinary-build CDP runner:
 `node scripts/w4a-browser-evidence.mjs --slice workflow-setup --dist dist
 --workflow-fixture /absolute/fixture.json --out /absolute/evidence`. Produce the
 synthetic fixture by setting `WORKFLOW_SETUP_BROWSER_FIXTURE=/absolute/fixture.json`
-on the repository's `bash scripts/test-workflow-schema-load.sh
---setup-admission=first_save` command. `--workflow-case A00.2,W01,W02,W03,W04,W05`
+on `bash scripts/test-workflow-schema-load.sh --setup-admission=first_save`.
+Run the same script with `--setup-admission=first_admission` and
+`WORKFLOW_SETUP_ADMISSION_FIXTURE=/absolute/admission.json`. Add that exported
+response to the main fixture's `first_admission` member as described in
+[local CI](../../../docs/operations/local-ci.md). `--workflow-case A00.2,W01,W02,W03,W04,W05`
 selects cases; `--workflow-case W05-switch` isolates locale preservation. Locale
 changes use a real background-tab storage event with zero visibility transitions;
 a separate same-locale foreground control observes normal focus refresh. These
 browser cases observe the shipping provider and request
 ledger; the private schema/ASGI fixture separately owns persistence and auth.
 They add no required CI execution or trigger.
+
+`--workflow-case settings-r3-layout` checks trusted keyboard focus before,
+during, and after Register on the compiled page. Its enlarged arm halves both
+CSS viewport dimensions and doubles the device scale factor. Browser zoom and
+packaged desktop focus require separate evidence.
+`--workflow-case settings-r3-mint` preserves the abrupt-close Settings case and
+records browser request IDs separately from all HTTP receipts, completed bodies
+and fixture-handler entries. The primed 502 and fresh-socket arms are controls.
+A duplicate receipt remains a failure even if the browser emits one request
+event and Settings keeps the write held. The diagnostic exports paths without
+query values, body content, or request headers. It exercises synthetic HTTP
+delivery only.
 
 ## Composing each mode in your own task script
 

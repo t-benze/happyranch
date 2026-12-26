@@ -204,7 +204,9 @@ export function BuiltinConnect({
         <select
           id="builtin-kind"
           value={kind}
+          disabled={!!settingsScope && (flow.mint.isPending || settingsScope.blocked)}
           onChange={(e) => {
+            if (settingsScope && (flow.mint.isPending || settingsScope.blocked)) return;
             setKind(e.target.value as Kind | '');
             flow.mint.reset();
           }}
@@ -240,6 +242,7 @@ export function BuiltinConnect({
         <Button
           type="button"
           onClick={onUseCustom}
+          disabled={!!settingsScope && (flow.mint.isPending || settingsScope.blocked)}
         >
           {t('onboarding.connect.useCustom')}
         </Button>
@@ -299,15 +302,21 @@ export function AdapterConnect({
     </div>
   ) : null;
 
-  if (flow.state.stage === 'reading_status') {
-    return statusFailure ?? <p role="status" className="mt-4">{t('settings.executors.checkingConnectStatus')}</p>;
-  }
-
   // Waiting state — the candidate CLI creates the wrapper and POSTs /connect
   if (flow.state.stage === 'waiting') {
     const s = flow.state;
+    const shared = flow.sharedStatus?.state;
     return (
       <>
+        {settingsScope && <div className="mt-4 space-y-2 text-sm" role="status">
+          <p>{t('settings.executors.promptIssued')}</p>
+          {shared && <p>{t('settings.executors.sharedConnectStatus', {
+            name: s.name,
+            status: t(`settings.executors.sharedStatus.${shared}`),
+          })}</p>}
+          {shared === 'failed_retryable' && flow.sharedStatus?.retry_eligible && !s.expired &&
+            <p>{t('settings.executors.correctExistingPrompt')}</p>}
+        </div>}
         {statusFailure}
         <AdapterWaitingBody
           name={s.name}
@@ -317,6 +326,7 @@ export function AdapterConnect({
           onRegenerate={flow.regenerate}
           onBack={flow.back}
           skipSlot={waitingSkipSlot}
+          showWaiting={!settingsScope || (!flow.sharedTerminal && !statusFailure && !shared)}
         />
       </>
     );
@@ -631,6 +641,7 @@ export function AdapterWaitingBody({
   onRegenerate,
   onBack,
   skipSlot,
+  showWaiting = true,
 }: {
   name: string;
   prompt: string;
@@ -639,6 +650,7 @@ export function AdapterWaitingBody({
   onRegenerate: () => void;
   onBack: () => void;
   skipSlot?: ReactNode;
+  showWaiting?: boolean;
 }): JSX.Element {
   const { t } = useTranslation();
   const [copied, setCopied] = useState(false);
@@ -705,7 +717,7 @@ export function AdapterWaitingBody({
             </Button>
           </div>
         </div>
-      ) : (
+      ) : showWaiting ? (
         <div
           aria-label={t('onboarding.connect.adapter.waiting.aria')}
           className="border-border-default bg-surface-raised mt-8 rounded-lg border p-4"
@@ -720,7 +732,7 @@ export function AdapterWaitingBody({
             {t('onboarding.connect.adapter.waiting.body')}
           </p>
         </div>
-      )}
+      ) : null}
 
       <div className="mt-6 flex items-center gap-4">
         <button

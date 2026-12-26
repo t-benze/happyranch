@@ -49,7 +49,7 @@ export function ArchiveDefinitionDialog({
   const { slug = '' } = useParams<{ slug: string }>();
   const { t, locale, render } = useTranslation();
   const active = !scope || !!scope.label;
-  const { label } = useIdentityPresentation(scope ? (active ? scope.generation : null) : undefined);
+  const { label } = useIdentityPresentation(scope?.generation, scope ? (active ? scope.readVisit : null) : undefined);
   const actions = useTaskAttributeActions();
   const read = useDefinition(active ? definitionId : null);
   const openedAt = useRef(Date.now());

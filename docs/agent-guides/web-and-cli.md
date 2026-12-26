@@ -1256,7 +1256,16 @@ read no longer overwrites unsent Organization edits. Each Settings visit
 admits organization membership and then reads its resource again. General,
 Secrets, executor catalogs, task attributes and the Setup advisory report
 withhold earlier rows while that read is pending or refused. A temporary
-refusal preserves private drafts and unresolved results. Work Hours eligibility
+refusal preserves private drafts and unresolved results. A new route key can
+trigger a fresh Executors read without remounting the Advanced path editor or
+its save ticket. Keyboard activation of Register moves focus to the Advanced
+path input before the button disables. When the request settles, it leaves
+focus where the operator has moved it. Capacity and Founder naming require
+fresh reads on return, including a return within the cache's freshness window. Historical
+attribute pages come from each newly admitted version read. A refused Founder
+owner receipt or known pre-send failure keeps the unchanged rename available
+after validation. A conflict requires reconciliation and an unknown send
+retains its hold. Work Hours eligibility
 requires a fresh roster for Review and Save. Off stops subsequent Work Hours
 wakes and preserves eligibility, tier configuration and work already running.
 The browser Work Hours and Agents links use the same owner gate. Focused checks:
@@ -6892,7 +6901,11 @@ admission generation/abort set: a 403/404 other than its exact 404 operation_not
 fences the whole org with the original key/body still held, and a late receipt after a
 sibling refusal is dropped without releasing custody. A committed generation is a
 hydration floor: an older current read never replaces the saved editor values or lowers
-expected_generation, and the receipt panel compares generations ordinally. Drafts/lookup outcomes are per QueryClient
+expected_generation. After a fresh same-visit read, an in-flight background
+refresh can coexist with a deliberate write using that admitted basis or a
+newer exact-pin committed receipt. Actual read, grant, catalog or target drift
+before forwarding invalidates that capture. The receipt panel compares
+generations ordinally. Drafts/lookup outcomes are per QueryClient
 per org (never persisted), so navigation, org A→B→A and locale changes keep them with no
 request. The settings GET's 404 `sequential_settings_not_found` means "nothing saved
 yet" and does not fence the org; every other 403/404 keeps the U8a org-wide fence and F6

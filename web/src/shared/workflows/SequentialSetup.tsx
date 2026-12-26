@@ -345,7 +345,7 @@ function SetupForm({ slug, pin, definitionLimits, scopeLabel, canAct, readScope,
   const savedMismatch = baseline !== null && !exactSetupPin(baseline.snapshot.definition, pin);
   const firstAdmissionUnavailable = baseline === null && pin.compiler !== 'workflow-sequential-compiler@2';
   const controlBlocked = owner.busy || owner.saveRefused || !!otherFence || locked || conflictPending || !currentKnown || settings.isError && !notSaved
-    || settings.isFetching || settings.refreshFailed || catalogStale || savedMismatch || firstAdmissionUnavailable;
+    || (settings.isFetching && current === null) || settings.refreshFailed || catalogStale || savedMismatch || firstAdmissionUnavailable;
   const control = async (admission: 'Allowed' | 'Disabled') => {
     if (controlBlocked || owner.isBusy() || baseline?.snapshot.admission === admission || !canAct()) return;
     await send({ format: 'workflow-sequential-admission@1', operation_key: `sequential-admission:${crypto.randomUUID()}`,
@@ -353,7 +353,7 @@ function SetupForm({ slug, pin, definitionLimits, scopeLabel, canAct, readScope,
   };
   const send = async (command: Parameters<Actions['admission']>[0]) => {
     if (!generation) return;
-    const originalGrant = actions.captureAdmission(command, readScope);
+    const originalGrant = actions.captureAdmission(command, readScope, committed);
     const admitted = () => canAct() && originalGrant();
     if (!admitted()) return;
     const ticket = owner.begin(owner.draftRevision);

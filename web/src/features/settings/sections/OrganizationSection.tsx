@@ -311,7 +311,7 @@ export function OrganizationSection({ org, scopeLabel, globalTimeout, canAct, re
 
   return (
     <section>
-      {readOnlyHost === null && <div className="mb-4"><AddressableNameEditor kind="founder" canonicalId="founder" settingsScope={canAct ? { label: scopeLabel ?? null, generation, canAct } : undefined} /></div>}
+      {readOnlyHost === null && <div className="mb-4"><AddressableNameEditor kind="founder" canonicalId="founder" settingsScope={canAct ? { label: scopeLabel ?? null, generation, visit: readScope?.visit ?? null, canAct } : undefined} /></div>}
       {/* Failures and unresolved publications keep their original owner. */}
       <OwnerSaveNotice owner={owner} checkUnavailable={t('settings.organization.outcomeUnverifiable')} detail={saveState.phase === 'error' ? (saveState.refused ? t(ORG_SECRET_CONTENT_REFUSED_KEY) : saveState.message) : null} />
       {saveState.phase === 'saved' && (

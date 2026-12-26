@@ -286,7 +286,7 @@ export function DaemonCapacitySection({ scope }: { scope?: SettingsScope } = {})
   const { t, render, locale } = useTranslation();
   const { workersLabel, capLabel } = fieldLabels(locale);
   const scopeLabel = scope?.label;
-  const query = useDaemonCapacity(scope ? (scopeLabel ? scope.generation : null) : undefined);
+  const query = useDaemonCapacity(scope && { generation: scope.generation, visit: scopeLabel ? scope.readVisit : null });
   const save = useUpdateDaemonCapacity();
 
   const [base, setBase] = useState<CapacityBase | null>(null);
@@ -533,8 +533,8 @@ export function DaemonCapacitySection({ scope }: { scope?: SettingsScope } = {})
   // dirty/lock state without re-running whenever the operator types.
   const baseRef = useRef<CapacityBase | null>(null);
   baseRef.current = base;
-  const guardRef = useRef({ dirty: false, writeLocked: false });
-  guardRef.current = { dirty, writeLocked };
+  const guardRef = useRef({ dirty: false, writeLocked: false, readable: false });
+  guardRef.current = { dirty, writeLocked, readable: !readBlocked && snapshot !== null };
   const latestRef = useRef<LatestObservation | null>(null);
   latestRef.current = latest;
 
@@ -856,7 +856,7 @@ export function DaemonCapacitySection({ scope }: { scope?: SettingsScope } = {})
       current = ownerRef.current.settle(ticket, outcome).current;
     };
     try {
-      if (scope?.canAct() === false) throw new NotSentError();
+      if (scope && (!scope.canAct() || !guardRef.current.readable)) throw new NotSentError();
       const result = await save.mutateAsync(request);
       const classified = classifySnapshot(result);
       settle(classified.status === 'usable' ? 'saved' : 'unknown');
@@ -991,7 +991,7 @@ export function DaemonCapacitySection({ scope }: { scope?: SettingsScope } = {})
       </div>
     );
   }
-  if ((query.isError || query.data === undefined) && base === null) {
+  if ((query.isError || query.data === undefined) && (base === null || (!!scope && query.data === undefined))) {
     return (
       <div className="space-y-2">
         {header}

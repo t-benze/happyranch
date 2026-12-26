@@ -99,7 +99,7 @@ function HealthPill({ present }: { present: boolean }): JSX.Element {
   const { t } = useTranslation();
   return (
     <span
-      className={`text-mono-sm inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 font-semibold tabular-nums ${
+      className={`text-mono-sm inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-full px-2.5 py-0.5 font-semibold wrap-anywhere tabular-nums ${
         present
           ? 'text-status-open bg-tier-green-tint'
           : 'text-status-archived border-border-default border bg-transparent'
@@ -107,7 +107,7 @@ function HealthPill({ present }: { present: boolean }): JSX.Element {
       data-testid="profile-health"
       data-present={present}
     >
-      <span className="inline-block h-1.5 w-1.5 rounded-full bg-current opacity-70" aria-hidden />
+      <span className="inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-current opacity-70" aria-hidden />
       {present
         ? t('settings.executors.profiles.onMachine')
         : t('settings.executors.profiles.notOnMachine')}
@@ -182,14 +182,14 @@ function ProfileRow({
 
   return (
     <div
-      className="border-border-default bg-surface-raised rounded-lg border p-4"
+      className="border-border-default bg-surface-raised min-w-0 rounded-lg border p-4 wrap-anywhere"
       data-testid={`profile-row-${profile.name}`}
       data-present={profile.present}
     >
-      <div className="flex items-center justify-between gap-3">
-        <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex min-w-0 items-start gap-2">
           <Terminal size={16} aria-hidden className="text-text-secondary shrink-0" />
-          <span className="text-text-primary font-mono text-sm font-medium">{profile.name}</span>
+          <span className="text-text-primary font-mono text-sm font-medium wrap-anywhere">{profile.name}</span>
         </div>
         <HealthPill present={profile.present} />
       </div>
@@ -264,6 +264,7 @@ function ProfileRow({
               <Button
                 type="button"
                 variant="secondary"
+                className="max-w-full whitespace-normal wrap-anywhere"
                 onClick={() => onReconnect(profile.name)}
                 disabled={reconnectReadOnly}
                 data-testid={`profile-reconnect-${profile.name}`}
@@ -275,6 +276,7 @@ function ProfileRow({
             <Button
               type="button"
               variant="secondary"
+              className="max-w-full whitespace-normal wrap-anywhere"
               onClick={() => {
                 setConfirmGeneration(generation);
                 setConfirming(true);

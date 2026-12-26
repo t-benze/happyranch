@@ -139,9 +139,10 @@ export function RunAdmission({ d, journal }: { d: AuthorDetail; journal: Pending
   const otherNote = otherFence?.phase === 'conflict' ? 'wfa.runs.otherConflict' : otherFence?.phase === 'sending' ? 'wfa.runs.otherSending' : 'wfa.runs.otherPending';
 
   return <>
-    {uncertain && <Banner tone="warn" role="alert" stack action={<Button size="sm" variant="outline" onClick={() => void check()} aria-disabled={lookup?.kind === 'reading'} className="aria-disabled:opacity-50">{t(lookup?.kind === 'reading' ? 'seqwf.setup.checking' : 'seqwf.setup.check')}</Button>}>
+    {uncertain && <Banner tone="warn" role="alert" stack action={uncertain.verificationUnavailable ? undefined : <Button size="sm" variant="outline" onClick={() => void check()} aria-disabled={lookup?.kind === 'reading'} className="aria-disabled:opacity-50">{t(lookup?.kind === 'reading' ? 'seqwf.setup.checking' : 'seqwf.setup.check')}</Button>}>
       <strong>{t('wfa.runs.uncertainTitle')}</strong> {t('wfa.runs.uncertainBody')}
       <span className="text-text-muted mt-1 block font-mono text-xs break-all">{uncertain.command.operation_key}</span>
+      {uncertain.verificationUnavailable && <p className="mt-2">{t('seqwf.setup.originalTargetUnavailable')}</p>}
       {lookup?.kind === 'absent' && <span className="mt-1 block">{t('seqwf.setup.lookupAbsent')}</span>}
       {lookup?.kind === 'error' && <span className="mt-1 block">{t('seqwf.setup.lookupError')} <span className="text-text-muted font-mono text-xs wrap-anywhere">{lookup.detail}</span></span>}
     </Banner>}

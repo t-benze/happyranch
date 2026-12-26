@@ -109,10 +109,11 @@ function useUpdateOrgSettings(generation?: string | null) {
  * structural sharing returns a reference-identical object for an identical
  * successful refetch.
  */
-function useDaemonCapacity(generation?: string | null): CapacityQueryLike<DaemonCapacitySnapshot> {
+function useDaemonCapacity(scope?: SettingsReadScope): CapacityQueryLike<DaemonCapacitySnapshot> {
   const slug = useRealOrgSlug();
   const qc = useQueryClient();
-  const key = capacityQueryKey(slug);
+  const cacheKey = capacityQueryKey(slug);
+  const key = scope ? [...cacheKey, scope.generation, scope.visit] : cacheKey;
   const query = useQuery({
     queryKey: key,
     queryFn: async (): Promise<DaemonCapacitySnapshot> => {
@@ -123,7 +124,7 @@ function useDaemonCapacity(generation?: string | null): CapacityQueryLike<Daemon
       // exact revert this rule exists to prevent.
       const acceptedNow = () => qc.getQueryData<DaemonCapacitySnapshot>(key);
       try {
-        const data = await settingsApi.getDaemonCapacity(slug, generation ?? undefined);
+        const data = await settingsApi.getDaemonCapacity(slug, scope?.generation ?? undefined);
         const settledSeq = nextCapacitySeq();
         if (isDroppedCapacityRead(slug, issuedSeq)) {
           // S5-R1/R2/R8: never publishes, never moves base, never advances the
@@ -138,7 +139,8 @@ function useDaemonCapacity(generation?: string | null): CapacityQueryLike<Daemon
       } catch (error) {
         const settledSeq = nextCapacitySeq();
         const accepted = acceptedNow();
-        if (isDroppedCapacityRead(slug, issuedSeq) && accepted !== undefined) {
+        if (!(error instanceof ApiError && [401, 403, 404].includes(error.status))
+          && isDroppedCapacityRead(slug, issuedSeq) && accepted !== undefined) {
           // S5-R3/R8: an obsolete failure grants no ordering privilege and must
           // not downgrade a state a newer usable result already established.
           return accepted;
@@ -147,12 +149,14 @@ function useDaemonCapacity(generation?: string | null): CapacityQueryLike<Daemon
         throw error;
       }
     },
-    enabled: !!slug && generation !== null,
-    refetchOnMount: generation === undefined ? undefined : 'always',
+    enabled: !!slug && (!scope || (scope.generation !== null && scope.visit !== null)),
+    refetchOnMount: scope ? 'always' : undefined,
+    retry: scope ? false : undefined,
   });
+  const denied = query.error instanceof ApiError && [401, 403, 404].includes(query.error.status);
   return {
-    data: generation === undefined || query.isFetchedAfterMount ? query.data : undefined,
-    isLoading: query.isLoading || (generation !== undefined && !query.isFetchedAfterMount && query.isFetching),
+    data: !scope || (query.isFetchedAfterMount && !denied) ? query.data : undefined,
+    isLoading: query.isLoading || (!!scope && !query.isFetchedAfterMount && query.isFetching),
     isError: query.isError,
     error: query.error,
     refetch: () => query.refetch(),
@@ -198,7 +202,14 @@ function useUpdateDaemonCapacity(): CapacityMutationLike<DaemonCapacityWrite, Da
     },
     onSuccess: (data) => {
       // Only a usable snapshot may enter the capacity cache (accepted 15.5).
-      if (isUsableCapacitySnapshot(data)) qc.setQueryData(key, data);
+      if (isUsableCapacitySnapshot(data)) {
+        qc.setQueryData(key, data);
+        // Do not seed a new visit or publish into a refused read.
+        qc.setQueriesData<DaemonCapacitySnapshot>({
+          queryKey: [...key, generation],
+          predicate: (query) => query.state.status === 'success' && query.state.data !== undefined,
+        }, data);
+      }
     },
   });
   return {

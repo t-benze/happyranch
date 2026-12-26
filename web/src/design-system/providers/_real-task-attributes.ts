@@ -163,14 +163,17 @@ export const realTaskAttributesApi: TaskAttributesApi = {
     const qc = useQueryClient();
     const limit = limiterFor(qc);
     const target = useTargetGeneration();
-    return shape(useQuery({
+    const query = useQuery({
       queryKey: [...taskAttributeKeys.versions(slug, definitionId, versions), target],
       // All-or-nothing: one failed version GET fails the whole page.
       queryFn: ({ signal }) => Promise.all(versions.map((version) =>
         limit(() => taskAttributes.getDefinition(slug, definitionId, { version }, readAtTarget(target, signal))))),
       enabled: enabled && !!slug && target !== null && versions.length > 0,
+      refetchOnMount: 'always',
       staleTime: 0,
-    }));
+    });
+    const admitted = query.isFetchedAfterMount && query.isSuccess && !query.isFetching;
+    return shape({ ...query, data: admitted ? query.data : undefined, isSuccess: admitted });
   },
   useTaskAttributeActions: () => {
     const slug = useSlug();

@@ -22,7 +22,7 @@ import { OwnerSaveNotice, useConfigOwner } from '@/shared/owners';
 import { isRemoteReadOnlyError, useRemoteHost } from '@/lib/remotePolicy';
 import { useNativeAppStatus, useTargetGeneration } from '@/lib/native/hooks';
 import { isNativeTarget } from '@/lib/native/target';
-import { useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState, type FocusEvent, type MouseEvent } from 'react';
 import { AlertTriangle, CheckCircle2, ChevronRight, Terminal, XCircle } from 'lucide-react';
 import { Button } from '@/design-system/primitives/Button';
 import { Input } from '@/design-system/primitives/Input';
@@ -95,11 +95,12 @@ interface KindRowProps {
   kind: ExecutorBinaryKind;
   entry: BinaryRegistryEntry | undefined;
   scope?: SettingsScope;
+  available: boolean;
 }
 
 /** One kind's row: current path + validity, plus the manual-entry remediation
  *  (input → Validate → Register). */
-function KindRow({ kind, entry, scope }: KindRowProps): JSX.Element {
+function KindRow({ kind, entry, scope, available }: KindRowProps): JSX.Element {
   const { t, render } = useTranslation();
   const registered = entry?.path != null;
   const validity: Validity = !registered
@@ -117,6 +118,7 @@ function KindRow({ kind, entry, scope }: KindRowProps): JSX.Element {
   const validate = useValidateExecutorBinary();
   const register = useRegisterExecutorBinary();
   const inputId = `binary-path-${kind}`;
+  const pathInput = useRef<HTMLInputElement>(null);
 
   const trimmed = path.trim();
   // THR-387 S6-W2a: a typed, unregistered path is an unsent Executors edit.
@@ -139,7 +141,7 @@ function KindRow({ kind, entry, scope }: KindRowProps): JSX.Element {
   const registering = register.isPending || owner.busy;
   const app = useNativeAppStatus();
   const generation = useTargetGeneration();
-  const pathActionsAvailable = generation !== null &&
+  const pathActionsAvailable = available && generation !== null &&
     (!isNativeTarget() || (app?.target?.kind === 'local' && app.state === 'ready'));
   const busy = validate.isPending || registering;
 
@@ -157,8 +159,20 @@ function KindRow({ kind, entry, scope }: KindRowProps): JSX.Element {
     }
   };
 
-  const onRegister = async () => {
+  const revealKeyboardFocus = (event: FocusEvent<HTMLInputElement | HTMLButtonElement>) => {
+    const control = event.currentTarget;
+    if (control.matches(':focus-visible')) {
+      control.scrollIntoView({ block: 'center', inline: 'nearest' });
+    }
+  };
+
+  const onRegister = async (event: MouseEvent<HTMLButtonElement>) => {
     if (scope?.canAct() === false || !pathActionsAvailable || !generation || busy || !trimmed) return;
+    // Native disabled drops button focus. Move it before admission starts, only
+    // for keyboard activation on this button, and leave later navigation alone.
+    if (event.detail === 0 && event.currentTarget === event.currentTarget.ownerDocument.activeElement) {
+      pathInput.current?.focus();
+    }
     setRegisterError(null);
     setCheck(null);
     const sent = path;
@@ -242,6 +256,8 @@ function KindRow({ kind, entry, scope }: KindRowProps): JSX.Element {
         <div className="flex flex-wrap items-start gap-2">
           <Input
             id={inputId}
+            ref={pathInput}
+            onFocus={revealKeyboardFocus}
             value={path}
             onChange={(e) => {
               pathRevision.current += 1;
@@ -250,7 +266,7 @@ function KindRow({ kind, entry, scope }: KindRowProps): JSX.Element {
               setRegisterError(null);
             }}
             placeholder={`/absolute/path/to/${kind}`}
-            className="font-mono"
+            className="font-mono focus-visible:ring-inset"
             spellCheck={false}
             autoComplete="off"
           />
@@ -267,6 +283,8 @@ function KindRow({ kind, entry, scope }: KindRowProps): JSX.Element {
           <Button
             type="button"
             onClick={onRegister}
+            onFocus={revealKeyboardFocus}
+            className="min-w-0 max-w-full whitespace-normal wrap-anywhere focus-visible:ring-inset focus-visible:ring-offset-0"
             aria-describedby={scope?.label ? `${inputId}-scope` : undefined}
             disabled={!trimmed || busy || !pathActionsAvailable}
           >
@@ -328,9 +346,9 @@ export function ExecutorBinariesSection({ scope }: { scope?: SettingsScope } = {
 
   const byKind = useMemo(() => {
     const map = new Map<string, BinaryRegistryEntry>();
-    for (const e of query.data?.entries ?? []) map.set(e.kind, e);
+    for (const e of (available ? query.data?.entries : undefined) ?? []) map.set(e.kind, e);
     return map;
-  }, [query.data]);
+  }, [available, query.data]);
 
   // Fresh-env blocked state: nothing registered across ANY known kind.
   const anyRegistered = EXECUTOR_BINARY_KINDS.some((k) => byKind.get(k)?.path != null);
@@ -362,50 +380,48 @@ export function ExecutorBinariesSection({ scope }: { scope?: SettingsScope } = {
         </p>
       )}
 
-      {query.data && (
-        <div hidden={!available}>
-          {/* Actionable fresh-env "register your CLI" blocked banner. Never an
-              opaque failure — it names the remediation (Connect a CLI below, or
-              the per-row Advanced manual-entry disclosure). */}
-          {!anyRegistered && !remoteHost && (
-            <div
-              className="border-tier-red-tint bg-tier-red-tint/40 flex items-start gap-3 rounded-lg border p-4"
-              role="alert"
-              data-testid="fresh-env-blocked"
-            >
-              <AlertTriangle size={18} aria-hidden className="text-status-abandoned mt-0.5 shrink-0" />
-              <div className="space-y-1">
-                <h3 className="text-text-primary text-sm font-semibold">
-                  {t('settings.executors.binaries.fresh.title')}
-                </h3>
-                <p className="text-text-secondary text-sm">
-                  {render('settings.executors.binaries.fresh.body', {
-                    connect: (
-                      <span className="font-medium">{t('settings.executors.connectCli')}</span>
-                    ),
-                    advanced: (
-                      <span className="font-medium">
-                        {t('settings.executors.binaries.advanced')}
-                      </span>
-                    ),
-                    command: (
-                      <code className="text-text-primary bg-surface-sunken rounded-sm px-1 font-mono text-xs">
-                        which claude
-                      </code>
-                    ),
-                  })}
-                </p>
-              </div>
+      <div hidden={!available}>
+        {/* Actionable fresh-env "register your CLI" blocked banner. Never an
+            opaque failure — it names the remediation (Connect a CLI below, or
+            the per-row Advanced manual-entry disclosure). */}
+        {available && !anyRegistered && !remoteHost && (
+          <div
+            className="border-tier-red-tint bg-tier-red-tint/40 flex items-start gap-3 rounded-lg border p-4"
+            role="alert"
+            data-testid="fresh-env-blocked"
+          >
+            <AlertTriangle size={18} aria-hidden className="text-status-abandoned mt-0.5 shrink-0" />
+            <div className="space-y-1">
+              <h3 className="text-text-primary text-sm font-semibold">
+                {t('settings.executors.binaries.fresh.title')}
+              </h3>
+              <p className="text-text-secondary text-sm">
+                {render('settings.executors.binaries.fresh.body', {
+                  connect: (
+                    <span className="font-medium">{t('settings.executors.connectCli')}</span>
+                  ),
+                  advanced: (
+                    <span className="font-medium">
+                      {t('settings.executors.binaries.advanced')}
+                    </span>
+                  ),
+                  command: (
+                    <code className="text-text-primary bg-surface-sunken rounded-sm px-1 font-mono text-xs">
+                      which claude
+                    </code>
+                  ),
+                })}
+              </p>
             </div>
-          )}
-
-          <div className="space-y-3" data-testid="binary-rows">
-            {EXECUTOR_BINARY_KINDS.map((kind) => (
-              <KindRow key={kind} kind={kind} entry={byKind.get(kind)} scope={rowScope} />
-            ))}
           </div>
+        )}
+
+        <div className="space-y-3" data-testid="binary-rows">
+          {EXECUTOR_BINARY_KINDS.map((kind) => (
+            <KindRow key={kind} kind={kind} entry={byKind.get(kind)} scope={rowScope} available={available} />
+          ))}
         </div>
-      )}
+      </div>
     </section>
   );
 }

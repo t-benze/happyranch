@@ -190,7 +190,7 @@ export function DefinitionEditorDialog(props: {
   const { slug = '' } = useParams<{ slug: string }>();
   const { t, locale } = useTranslation();
   const active = !scope || !!scope.label;
-  const { label } = useIdentityPresentation(scope ? (active ? scope.generation : null) : undefined);
+  const { label } = useIdentityPresentation(scope?.generation, scope ? (active ? scope.readVisit : null) : undefined);
   const actions = useTaskAttributeActions();
   const read = useDefinition(active && mode === 'edit' ? definitionId : null);
   const openedAt = useRef(Date.now());

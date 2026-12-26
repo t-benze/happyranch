@@ -82,6 +82,9 @@ function arg(name, fallback) {
 const dist = arg('dist') && resolve(arg('dist'));
 const outDir = resolve(arg('out', '.w4a-evidence'));
 const head = arg('head', 'unknown');
+const mintRoute = '/api/v1/auth/registration-token/runtime';
+const mintDiagnostic = arg('workflow-case', '') === 'settings-r3-mint';
+const settingsR3 = arg('workflow-case', 'all').split(',').some(id => id.startsWith('settings-r3') || id === 'all');
 const chromeBin = arg('chrome', process.env.CHROME_BIN || 'google-chrome');
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -553,14 +556,38 @@ function api(pathname, search) {
 
 function startServer(root) {
   return new Promise((ok, fail) => {
+    const socketRequests = new WeakMap();
+    let nextSocket = 0;
     const server = createServer((request, response) => {
       try {
         const url = new URL(request.url, 'http://127.0.0.1');
         const p = url.pathname;
+        let delivery;
+        if (mintDiagnostic) {
+          const socket = socketRequests.get(request.socket) ?? { ordinal: ++nextSocket, requests: 0 };
+          socketRequests.set(request.socket, socket);
+          delivery = { socket: socket.ordinal, reused: socket.requests++ > 0 };
+          // Only the separate fresh-socket control closes its prior responses.
+          if (request.headers.host?.startsWith('fresh-mint.localhost:') && p !== mintRoute) {
+            response.shouldKeepAlive = false;
+          }
+        }
         if (p.startsWith('/api/')) {
           // The row is captured before any body read; handlers attach to THIS row.
           const row = { method: request.method, path: p, search: url.search, t: Date.now() };
+          if (selectedSlice === 'workflow-setup' && settingsR3) {
+            const document = new URL(request.headers.referer || 'http://127.0.0.1').searchParams.get('settingsDocument');
+            if (document === 'a' || document === 'b') row.document = document;
+          }
           LEDGER.push(row);
+          if (mintDiagnostic && (p === mintRoute || p === '/api/v1/synthetic-mint-prime')) {
+            row.delivery = delivery;
+            if (p !== mintRoute) {
+              // Overlap distinct GETs so each occupies its own connection.
+              setTimeout(() => response.writeHead(204, { 'cache-control': 'no-store' }).end(), 150);
+              return;
+            }
+          }
           if ((p.endsWith('/events') || p.includes('/stream') || p.endsWith('/tail'))
               && !(selectedSlice === 'workflow-setup' && wfFixture.grouping.active && /\/tasks\/[^/]+\/events$/.test(p))) {
             response.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store' });
@@ -1395,7 +1422,10 @@ async function main() {
   let chrome;
   let cdp;
   let chromeVersion = null;
+  const mintEvents = [];
   const browserObservations = { console: [], exceptions: [], failedRequests: [], responses: [] };
+  const evidenceLedger = () => mintDiagnostic ? LEDGER.map(({ method, path, t, document, delivery }) =>
+    ({ method, path, t, document, delivery })) : LEDGER;
   try {
     // Keep singleton paths short while allocating
     // anonymous font mappings on an available task-owned temp filesystem.
@@ -1411,14 +1441,32 @@ async function main() {
     await cdp.ready;
     if (['workflow-setup', 'kb-publication', 'kb', 'all'].includes(selectedSlice)) {
       const urls = new Map();
-      cdp.handlers.set('Network.requestWillBeSent', [message => urls.set(message.params.requestId, message.params.request.url)]);
+      cdp.handlers.set('Network.requestWillBeSent', [({ params, sessionId }) => {
+        const path = new URL(params.request.url).pathname;
+        const key = `${sessionId}:${params.requestId}`;
+        urls.set(key, mintDiagnostic ? path : params.request.url);
+        if (mintDiagnostic && path === mintRoute) mintEvents.push({
+          event: 'request', sessionId, id: params.requestId, method: params.request.method, path, t: Date.now(),
+        });
+      }]);
+      if (mintDiagnostic) cdp.handlers.set('Network.loadingFailed', [({ params, sessionId }) => {
+        if (urls.get(`${sessionId}:${params.requestId}`) === mintRoute) mintEvents.push({
+          event: 'failed', sessionId, id: params.requestId, error: params.errorText, path: mintRoute, t: Date.now(),
+        });
+      }]);
       for (const [event, key, fields] of [
-        ['Runtime.consoleAPICalled', 'console', p => ({ type: p.type, args: p.args.map(a => a.value ?? a.description) })],
-        ['Runtime.exceptionThrown', 'exceptions', p => ({ text: p.exceptionDetails.text, description: p.exceptionDetails.exception?.description })],
-        ['Network.loadingFailed', 'failedRequests', p => ({ url: urls.get(p.requestId), error: p.errorText, canceled: p.canceled, blocked: p.blockedReason })],
-        ['Network.responseReceived', 'responses', p => ({ url: p.response.url, status: p.response.status, mimeType: p.response.mimeType })],
+        ['Runtime.consoleAPICalled', 'console', p => selectedSlice === 'workflow-setup' && settingsR3
+          ? { type: p.type, argumentCount: p.args.length } : { type: p.type, args: p.args.map(a => a.value ?? a.description) }],
+        ['Runtime.exceptionThrown', 'exceptions', p => selectedSlice === 'workflow-setup' && settingsR3
+          ? { exception: true } : { text: p.exceptionDetails.text, description: p.exceptionDetails.exception?.description }],
+        ['Network.loadingFailed', 'failedRequests', (p, sessionId) => ({ url: urls.get(`${sessionId}:${p.requestId}`), error: p.errorText, canceled: p.canceled, blocked: p.blockedReason })],
+        ['Network.responseReceived', 'responses', p => ({ url: mintDiagnostic ? new URL(p.response.url).pathname : p.response.url, status: p.response.status, mimeType: p.response.mimeType })],
       ]) {
-        cdp.handlers.set(event, [message => browserObservations[key].push({ sessionId: message.sessionId, ...fields(message.params) })]);
+        const handlers = cdp.handlers.get(event) ?? [];
+        handlers.push(message => browserObservations[key].push({
+          sessionId: message.sessionId, ...fields(message.params, message.sessionId),
+        }));
+        cdp.handlers.set(event, handlers);
       }
     }
 
@@ -1983,7 +2031,7 @@ async function main() {
     } else if (selectedSlice === 'locale-activation') {
       await runLocaleActivationCases({ ...h, openPage, closePage, capture, check, beginCase, endCase, cdp, ledger: LEDGER, base, tr, startupOnly: arg('locale-case', 'all') === 'startup', geometryOnly: arg('locale-case', 'all') === 'geometry' });
     } else if (selectedSlice === 'workflow-setup') {
-      await runWorkflowSetupCases({ ...h, openPage, closePage, capture, check, beginCase, endCase, crossTabSwitch, cdp, ledger: LEDGER, base, tr, seedLocale }, { org: ORG, fixture: wfFixture, selected: arg('workflow-case', 'all') });
+      await runWorkflowSetupCases({ ...h, openPage, closePage, capture, check, beginCase, endCase, crossTabSwitch, cdp, ledger: LEDGER, mintEvents, base, tr, seedLocale }, { org: ORG, fixture: wfFixture, selected: arg('workflow-case', 'all') });
     } else if (selectedSlice === 'task-attr-list') {
       await runTaskAttrListCases({ ...h, openPage, closePage, capture, check, beginCase, endCase, crossTabSwitch, cdp, ledger: LEDGER, base, tr, seedLocale, chineseNavigator: CHINESE_NAVIGATOR, fixture: talFixture }, { org: ORG, only: arg('tal-case', '') });
     } else if (selectedSlice === 'task-attr-definitions') {
@@ -2128,7 +2176,7 @@ async function main() {
     endCase();
     }
   } catch (error) {
-    writeFileSync(join(outDir, 'incomplete-receipt.json'), JSON.stringify({ head, incomplete: true, error: String(error), cases, screenshots, ledger: LEDGER }, null, 2) + '\n');
+    writeFileSync(join(outDir, 'incomplete-receipt.json'), JSON.stringify({ head, incomplete: true, error: String(error), cases, screenshots, ledger: evidenceLedger(), ...(mintDiagnostic ? { mintEvents } : {}) }, null, 2) + '\n');
     throw error;
   } finally {
     for (const response of HUNG) { try { response.destroy(); } catch { /* gone */ } }
@@ -2154,7 +2202,8 @@ async function main() {
     dist: fingerprint,
     routes: { view: ACTIVE_VIEWS.map((r) => r.id), switch: ACTIVE_SWITCHES.map((r) => r.id), api: Object.keys(API_ROUTES) },
     summary: cases.map((c) => ({ id: c.id, title: c.title, pass: c.pass, checks: c.checks.length, failedChecks: c.checks.filter((x) => !x.ok).map((x) => x.name) })),
-    cases, screenshots, ledger: LEDGER, ...(selectedSlice === 'workflow-setup' ? { browserObservations } : {}),
+    cases, screenshots, ledger: evidenceLedger(), ...(mintDiagnostic ? { mintEvents } : {}),
+    ...(selectedSlice === 'workflow-setup' ? { browserObservations } : {}),
     passed: cases.length - failed.length, failed: failed.length,
   };
   writeFileSync(join(outDir, 'receipt.json'), `${JSON.stringify(receipt, null, 2)}\n`);

@@ -100,6 +100,7 @@ export function ExecutorsSection({ scope }: { scope?: SettingsScope } = {}): JSX
   const connectScope: ConnectSettingsScope | undefined = scope && {
     label: scope.label,
     generation: scope.generation,
+    visit: scope.readVisit,
     canAct: scope.canAct,
     blocked: connectOwner.busy || connectOwner.saveRefused,
     nameDraft,

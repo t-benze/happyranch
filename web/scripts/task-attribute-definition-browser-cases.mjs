@@ -16,10 +16,11 @@ export function createTaskAttributeDefinitionFixture(org) {
   const reset = (mode = 'success', empty = false) => {
     state.rows = empty ? [] : [definition('unused', 'synthetic_unused', 'Synthetic unused'), definition('used', 'synthetic_used', 'Synthetic used', true), definition('long', 'a'.repeat(64), 'Long synthetic name '.repeat(4))];
     state.posts = []; state.patches = []; state.mode = mode; state.listFailure = false; state.delayed = null;
+    state.history = 'normal'; state.holdRead = [];
   };
   const commit = (body) => { const d = { ...definition(`created-${state.rows.length}`, 'server_chosen_2', body.name.trim()), ...body }; delete d.expected_version; state.rows.push(d); return d; };
   reset();
-  function handle(req, res, p, _url, row) {
+  function handle(req, res, p, url, row) {
     if (p === path && req.method === 'GET') {
       if (state.mode === 'listError') { send(res, 503, { detail: { code: 'attribute_storage_unavailable' } }); return true; }
       if (state.mode === 'listLoading') { state.holdRead.push(() => send(res, 200, { definitions: state.rows, editability: allowed })); return true; }
@@ -54,7 +55,15 @@ export function createTaskAttributeDefinitionFixture(org) {
     }
     const id = p.startsWith(`${path}/`) ? p.slice(path.length + 1) : null;
     const d = state.rows.find((item) => item.definition_id === id);
-    if (d && req.method === 'GET') { send(res, 200, read(d)); return true; }
+    if (d && req.method === 'GET') {
+      const version = Number(url.searchParams.get('version'));
+      if (state.history !== 'normal' && id === 'used' && version > 0 && version < d.version) {
+        row.syntheticVersion = version;
+        if (state.history === 'hold') state.holdRead.push(() => send(res, 403, { detail: { code: 'synthetic_denied' } }));
+        else send(res, 200, read({ ...d, version, name: `Synthetic historical ${version}` }));
+      } else send(res, 200, read(d));
+      return true;
+    }
     if (d && req.method === 'PATCH') {
       let raw = '';
       req.on('data', (part) => { raw += part; });
@@ -81,7 +90,7 @@ export async function runTaskAttributeDefinitionCases(h, { org, only = '', conte
   const { openPage, closePage, evaluate, waitTrue, clickSrc, cdp, capture, check, beginCase, endCase, fixture, base, tr, seedLocale, crossTabSwitch, tabReturnControl, ledger } = h;
   const validCases = ['W01', 'W02', 'W03', 'W04', 'W05', 'W06', 'W07'];
   const selected = new Set(only ? only.split(',') : validCases);
-  if ([...selected].some((id) => !validCases.includes(id))) throw new Error('unknown --tad-case (W08 has no Settings prototype renderer)');
+  if ([...selected].some((id) => !validCases.includes(id) && id !== 'R3-history')) throw new Error('unknown --tad-case (W08 has no Settings prototype renderer)');
   if (context && !/^(en|zh-CN)-(390|1440)-(web|desktop)$/.test(context)) throw new Error('unknown --tad-context');
   if (outcome && !['unknownCommit', 'unknownNoCommit', 'unknownOther', 'unknownMetadata', 'unknownDelayed', 'unknownShape', 'unknown502', 'unknown502Gate'].includes(outcome)) throw new Error('unknown --tad-outcome');
   const editor = `document.querySelector('[data-testid="ta-editor-body"]')?.closest('[role="dialog"]')`;
@@ -122,6 +131,37 @@ export async function runTaskAttributeDefinitionCases(h, { org, only = '', conte
   for (const locale of ['en', 'zh-CN']) for (const width of [390, 1440]) for (const desktop of [false, true]) {
     const tag = `${locale}-${width}-${desktop ? 'desktop' : 'web'}`;
     if (context && context !== tag) continue;
+    if (selected.has('R3-history')) {
+      beginCase(`R3-F4-history-${tag}`, 'warm history is withheld until fresh authorization for each page');
+      const page = await open(locale, width, desktop);
+      fixture.state.rows.find(row => row.definition_id === 'used').version = 3;
+      fixture.state.history = 'allowed';
+      const dialog = 'document.querySelector("[role=dialog]")';
+      const row = 'document.querySelector("[data-testid=ta-row-synthetic_used]")';
+      const openDetail = `${row}.querySelector('button')`;
+      const old = [1, 2].map(v => tr(locale, 'settings.taskAttributes.detail.versionRow', { v, name: `Synthetic historical ${v}` }));
+      const visible = old.map(name => `${dialog}?.textContent.includes(${JSON.stringify(name)})`);
+      await clickSrc(page, openDetail);
+      check('initial admitted history includes both versions', await waitTrue(page,
+        visible.join(' && '), 'admitted historical rows'), true);
+      await clickSrc(page, button('settings.taskAttributes.detail.close', locale, dialog));
+      await waitTrue(page, `!${dialog}`, 'detail closed');
+      fixture.state.history = 'hold';
+      const from = ledger.length;
+      await clickSrc(page, openDetail);
+      const deadline = Date.now() + 3000;
+      while (fixture.state.holdRead.length < 2 && Date.now() < deadline) await pause(20);
+      check('both old versions requested again', ledger.slice(from).flatMap(row => row.syntheticVersion ? [row.syntheticVersion] : []).sort(), [1, 2]);
+      check('pending read has no copied historical rows', await evaluate(page, `!((${visible.join(') || (')}))`), true);
+      fixture.state.holdRead.splice(0).forEach(release => release());
+      check('refusal is visible without the copied history', await waitTrue(page,
+        `${text('settings.taskAttributes.detail.historyUnavailable', locale)} && !((${visible.join(') || (')}))`, 'denied historical rows'), true);
+      fixture.state.history = 'allowed';
+      await clickSrc(page, button('settings.taskAttributes.list.retry', locale, dialog));
+      check('authorized retry shows both earlier versions', await waitTrue(page, visible.join(' && '), 'fresh page'), true);
+      check('history recovery is read only', ledger.slice(from).filter(row => row.method !== 'GET').map(({method, path}) => [method, path]), []);
+      await closePage(page); endCase();
+    }
     if (selected.has('W01') || selected.has('W06')) {
       beginCase(`W01-W06-${tag}`, 'keyless create, authoritative key, locale/layout/keyboard');
       const page = await open(locale, width, desktop, 'success', true);

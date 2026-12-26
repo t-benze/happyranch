@@ -19,7 +19,11 @@ export function useSettingsScope(slug: string | undefined, visit: string, enable
     ? target?.target && appEntryName(target.target, t('desktopHeader.thisComputer'))
     : window.location.origin;
   const ownerTarget = useRef({ slug, identity, runtime });
-  if (ownerTarget.current.slug !== slug || identity !== null) ownerTarget.current = { slug, identity, runtime };
+  if (ownerTarget.current.slug !== slug || (identity !== null && identity !== ownerTarget.current.identity)) {
+    ownerTarget.current = { slug, identity, runtime };
+  } else if (identity !== null && runtime) {
+    ownerTarget.current.runtime = runtime;
+  }
   const ready = !native || target?.state === 'ready' || target?.state === 'busy';
   const queryClient = useQueryClient();
   // A history POP can revisit the same location key. Assign the read a new

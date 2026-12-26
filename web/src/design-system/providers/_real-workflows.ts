@@ -310,19 +310,27 @@ function useSequentialSettingsActions(): ReturnType<WorkflowsApi['useSequentialS
       };
     return {
       save: mutate,
-      captureAdmission: (command, scope) => {
+      captureAdmission: (command, scope, committed) => {
         const grant = admissionStore(qc).generation.get(slug) ?? 0;
         const catalogKey = sequentialReadKey(slug, 'setup-definitions', 'catalog', scope);
         const settingsKey = sequentialReadKey(slug, 'setup-settings', command.definition.identity, scope);
         const catalog = qc.getQueryState<workflowSequential.SetupDefinitions>(catalogKey);
         const settings = qc.getQueryState<workflowSequential.SetupSettings>(settingsKey);
         const selected = catalog?.data?.definitions.some(({ pin }) => workflowSequential.exactSetupPin(pin, command.definition));
-        const current = settings?.data?.generation
-          ?? (isSettingsNotSaved('setup-settings', settings?.error) ? 0 : null);
+        const current = settings?.status === 'success' ? settings.data
+          : settings?.fetchStatus === 'idle' && isSettingsNotSaved('setup-settings', settings.error) ? null : undefined;
+        // The visit must already have a usable observation. A background read
+        // may run alongside it, but any drift before dispatch invalidates this
+        // capture. An own exact-pin receipt can only raise the generation.
+        const floor = committed && workflowSequential.exactSetupPin(committed.snapshot.definition, command.definition)
+          ? committed : null;
+        const basis = current === undefined ? undefined
+          : floor && (!current || current.generation < floor.generation) ? floor : current;
         return () => scope.visit !== null && scope.generation === currentGeneration()
           && (admissionStore(qc).generation.get(slug) ?? 0) === grant
           && catalog?.status === 'success' && catalog.fetchStatus === 'idle' && !!selected
-          && settings?.fetchStatus === 'idle' && current === command.expected_generation
+          && basis !== undefined && (basis?.generation ?? 0) === command.expected_generation
+          && (basis === null || workflowSequential.exactSetupPin(basis.snapshot.definition, command.definition))
           && catalog === qc.getQueryState(catalogKey) && settings === qc.getQueryState(settingsKey);
       },
       admission: mutate,

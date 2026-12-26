@@ -181,6 +181,12 @@ is a not-sent refusal: keep drafts,
 show no failed-save copy and never automatically retry.
 No new peer/header-based trust mechanism or listener/bearer change is introduced.
 
+Create and Replace retain the unsent draft revision while a pending save
+holds navigation. A known no-send or definitive refusal changes the hold
+directly to the named Keep editing or Discard prompt. Keep restores the form.
+The owner registry tracks the value's edit count and excludes its contents.
+Delete has its own confirmation recovery. An unknown sent result stays held.
+
 | Method / path | Input | Success |
 | --- | --- | --- |
 | GET `/secrets` | none | 200 `{key_state, revision, secrets:[{name,updated_at,revision}]}` |

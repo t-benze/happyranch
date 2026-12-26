@@ -1082,9 +1082,15 @@ a workspace convention) → read the daemon-issued wrapper path from
 ``workspace_adapter_id`` in the manifest and both proves wrapper integrity
 and creates the receipt-only connection record (it starts zero subprocesses)
 → trusted daemon commit/projection runs the bounded probe →
-Connected, no PENDING wait, no founder click. The browser polls status and does
-not call commit automatically. Founders can check the same
-terminal outcome from the CLI with
+Connected, no PENDING wait, no founder click. Settings confirms prompt issuance
+from the mint reply and shows the profile's latest shared status separately.
+That status can come from another prompt for the same profile. A retryable shared
+result gives conditional instructions to correct the submitted artifacts with
+the existing unexpired prompt. A status refusal can be checked by reading again.
+An unknown mint stays held until its own outcome can be established. Settings
+leaves shared profile removal and dependency checks in the profile list.
+A status read by name cannot authorize retrying or clearing a failed receipt.
+Founders can check shared status from the CLI with
 ``happyranch custom-cli status <profile-name> [--wait]``.
 The custom CLI routes and conformance tests define the projection and launch
 fences, including the wrapper-declared `workspace_adapter_id`. The PENDING/approve/reject/bind-profile routes below remain operator-only

@@ -161,7 +161,9 @@ export function SecretsSection({ scope }: { scope?: SettingsScope } = {}): JSX.E
     page: 'settings.secrets',
     subject: form?.name || del?.name || null,
     org: slug || null,
-    dirty: form !== null && form.phase === 'edit' && formDirty(form),
+    // Keep the unsent draft represented while the ticket holds navigation.
+    // A definitive failure must become a prompt in the same registry update.
+    dirty: formDirty(form),
     draft: ownerDraft(form),
     onDiscard: () => closeAll(),
     checkResult: () => checkRef.current(),

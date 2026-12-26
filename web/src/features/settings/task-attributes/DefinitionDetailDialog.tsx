@@ -13,7 +13,7 @@
  *   `useIdentityPresentation().label('founder')` — never a literal name.
  */
 import type { SettingsScope } from '../useSettingsScope';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useLayoutEffect, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { Button } from '@/design-system/primitives/Button';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/design-system/primitives/Dialog';
@@ -35,7 +35,13 @@ function pageBelow(version: number, size: number): number[] {
   return versions;
 }
 
-export function DefinitionDetailDialog({
+type DetailProps = Parameters<typeof DefinitionDetail>[0];
+
+export function DefinitionDetailDialog(props: DetailProps): JSX.Element {
+  return <DefinitionDetail key={props.scope?.readVisit ?? 'unscoped'} {...props} />;
+}
+
+function DefinitionDetail({
   definitionId,
   scope,
   offerEdit,
@@ -55,9 +61,9 @@ export function DefinitionDetailDialog({
   const { slug = '' } = useParams<{ slug: string }>();
   const { t, locale } = useTranslation();
   const active = !scope || !!scope.label;
-  const { label } = useIdentityPresentation(scope ? (active ? scope.generation : null) : undefined);
+  const { label } = useIdentityPresentation(scope?.generation, scope ? (active ? scope.readVisit : null) : undefined);
   const read = useDefinition(active ? definitionId : null);
-  const current = read.data?.definition ?? null;
+  const current = read.isSuccess && !read.isFetching ? read.data?.definition ?? null : null;
   const editability = read.data?.editability ?? null;
   const settled = read.isSuccess && !read.isFetching;
   const actor = label('founder');
@@ -65,15 +71,17 @@ export function DefinitionDetailDialog({
   const [pages, setPages] = useState<number[][]>([]);
   const [loaded, setLoaded] = useState<Map<number, AttributeDefinition>>(new Map());
   const currentVersion = current?.version ?? 0;
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (currentVersion > 1) setPages([pageBelow(currentVersion, FIRST_PAGE)]);
     else setPages([]);
     setLoaded(new Map());
   }, [currentVersion]);
-  const onLoaded = useCallback((defs: AttributeDefinition[]) => {
+  const onLoaded = useCallback((versions: number[], defs?: AttributeDefinition[]) => {
     setLoaded((prev) => {
+      if (!defs && !versions.some((version) => prev.has(version))) return prev;
       const next = new Map(prev);
-      for (const d of defs) next.set(d.version, d);
+      for (const version of versions) next.delete(version);
+      for (const d of defs ?? []) next.set(d.version, d);
       return next;
     });
   }, []);
@@ -192,13 +200,13 @@ function HistoryPage({
 }: {
   definitionId: string;
   versions: number[];
-  onLoaded: (defs: AttributeDefinition[]) => void;
+  onLoaded: (versions: number[], defs?: AttributeDefinition[]) => void;
 }): JSX.Element | null {
   const { t } = useTranslation();
   const page = useDefinitionVersions(definitionId, versions, true);
-  useEffect(() => {
-    if (page.isSuccess && page.data) onLoaded(page.data.map((r) => r.definition));
-  }, [page.isSuccess, page.data, onLoaded]);
+  useLayoutEffect(() => {
+    onLoaded(versions, page.data?.map((r) => r.definition));
+  }, [versions, page.data, onLoaded]);
   if (page.isSuccess) return null;
   if (page.isError && !page.isFetching) {
     return (

@@ -22,7 +22,7 @@ export const useUpdateOrgSettings: ReturnType<
 >['settings']['useUpdateOrgSettings'] = (generation) =>
   useData().settings.useUpdateOrgSettings(generation);
 
-export const useDaemonCapacity: ReturnType<typeof useData>['settings']['useDaemonCapacity'] = (generation) => useData().settings.useDaemonCapacity(generation);
+export const useDaemonCapacity: ReturnType<typeof useData>['settings']['useDaemonCapacity'] = (scope) => useData().settings.useDaemonCapacity(scope);
 export const useUpdateDaemonCapacity = () => useData().settings.useUpdateDaemonCapacity();
 
 export const useNextWakes:ReturnType<

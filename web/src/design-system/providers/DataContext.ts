@@ -686,7 +686,7 @@ export interface SettingsApi {
   >;
   /** Capacity slot only: `QueryLike` plus refresh/receipt/ordering metadata
    *  (TASK-8537 G1). `QueryLike` itself is deliberately NOT widened. */
-  useDaemonCapacity: (generation?: string | null) => import('./_capacity-ordering').CapacityQueryLike<
+  useDaemonCapacity: (scope?: SettingsReadScope) => import('./_capacity-ordering').CapacityQueryLike<
     import('@/lib/api/types').DaemonCapacitySnapshot
   >;
   /** Capacity slot only: `MutationLike` plus the settlement each request
@@ -737,7 +737,9 @@ export interface ThreadRoutes {
 }
 
 export interface IdentitiesApi {
-  useIdentities: (generation?: string | null) => QueryLike<import('@/lib/api/types').IdentityList>;
+  useIdentities: (generation?: string | null, visit?: number | null) => QueryLike<import('@/lib/api/types').IdentityList> & {
+    refetch?: () => Promise<Pick<QueryLike<import('@/lib/api/types').IdentityList>, 'data' | 'isError'>>;
+  };
   useReadIdentities: () => MutationLike<{ slug: string }, import('@/lib/api/types').IdentityList>;
   useRenameIdentity: () => MutationLike<{
     slug: string; kind: 'agent' | 'founder'; canonicalId: string;
@@ -761,7 +763,8 @@ export interface SequentialSettingsFence {
 }
 export interface SequentialSettingsActions {
   save: (command: Sequential.SetupSaveCommand) => Promise<Sequential.SetupReceipt>;
-  captureAdmission: (command: Sequential.SequentialAdmissionCommand, scope: SettingsReadScope) => () => boolean;
+  captureAdmission: (command: Sequential.SequentialAdmissionCommand, scope: SettingsReadScope,
+    committed: Sequential.SetupSettings | null) => () => boolean;
   admission: (command: Sequential.SequentialAdmissionCommand, owner?: {
     generation: string;
     canAct: () => boolean;

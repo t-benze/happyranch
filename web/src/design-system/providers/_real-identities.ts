@@ -27,15 +27,18 @@ function refreshSummaryMetadata(qc: ReturnType<typeof useQueryClient>, slug: str
 }
 
 export const realIdentitiesApi: IdentitiesApi = {
-  useIdentities: (generation) => {
+  useIdentities: (generation, visit) => {
     const slug = useSlug();
+    const key = identityKey(slug);
     const query = useQuery({
-      queryKey: identityKey(slug), queryFn: ({ signal }) => identities.listIdentities(slug, signal, generation ?? undefined),
-      enabled: !!slug && generation !== null, staleTime: 30_000, refetchInterval: 30_000,
+      queryKey: visit === undefined ? key : [...key, generation, visit],
+      queryFn: ({ signal }) => identities.listIdentities(slug, signal, generation ?? undefined),
+      enabled: !!slug && generation !== null && visit !== null, staleTime: 30_000, refetchInterval: 30_000,
       refetchOnMount: generation === undefined ? undefined : 'always',
+      retry: visit === undefined ? undefined : false,
     });
     if (generation === undefined) return query;
-    return { ...query, data: query.isFetchedAfterMount ? query.data : undefined };
+    return { ...query, data: query.isFetchedAfterMount && query.isSuccess ? query.data : undefined };
 
   },
   useReadIdentities: () => {
