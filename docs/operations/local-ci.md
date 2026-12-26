@@ -7614,16 +7614,106 @@ be skipped), branch, event SHA, workflow revision, runner and job IDs against
 `admission.json`. Stop on selector refusal or drift. Keep the original run ID.
 The manual job does not change required checks or authorize a product rollout.
 
-From a clean support checkout with uv available, the finite command below
-runs the parent's interpreter probe offline in a temporary directory. It checks
+From a clean Linux support checkout with uv and Node available, the finite command below
+checks the dispatch fields and the eight source pins, including an independent
+bundled-skill comparison and an actual nested tree change. It verifies the
+recursive Git manifest outside the dedicated support owners against
+`42c3d7e59c5ee6d3388b5979d632253a4112de44`. Review the complete diff inside
+those owners separately. Both workspace inventories pin the updated todos
+package. Count 689,056 bytes per standard store or 695,944 with reflection,
+including the additional 1,129 bytes in every physical copy. Both managed
+link roots still resolve to one store. Keep the same copy and seal limits.
+The command reads the three synthetic pending-name cuts from
+`legacy-pending-v1.json.xz` and the four selected workflow histories on private
+copies. It compares typed rows, rowids, schema and closure before any preparation.
+These checks establish input identity only. Keep both history families out of
+the delivery daemon. The offline interpreter probe checks
 sorted and reordered JSON amid other output and rejects missing, duplicate,
 malformed or mismatched observations. It also exercises synthetic stop, digest,
 combined error, listing and authenticated partial disposal cuts with file
 stand-ins. It starts no daemon and cannot prove hosted cleanup.
+Distinguish the synthetic driver comparator, simulated transport, independent
+download checks and actual acquisition. Check the entire chronological record,
+including the initial absence and ownership, holder PID and start, payload
+waits and closure, verified export, removals and absence by ID and name.
+An authenticated failure preserves the first exit, later errors, original
+expiry and residual uncertainty. A malformed prefix proves neither cause
+nor disposal. Match a command or workload failure to its stage before the
+exit event. For init and prepare, require the subsequent assertion on normal
+nonzero return. An interruption before return records the signal and
+InterruptedError instead. A persistence failure can also prevent return.
+Keep the first status and require closure and authenticated inventory in
+every case. Distinguish a failed container listing from confirmed absence.
+Neither path decodes JSON. Once absence is recorded there is no command
+until create intent. Only work checks the creation deadline here, strictly
+after job start plus 720 seconds. Reject command and timeout errors after
+work exits, including class names disguised as generic failures. Match each
+interrupt to its signal and each validation, closure, export or listing
+failure to its phase.
+
+For a lost create response, check the original command, text decoding or ID
+failure before accepting recovery. JSON inspection happens later. Require
+one full ID from the owner-filtered all-state lookup and matching configuration
+and created state. An uncertain lookup or inspection blocks removal. Recovered
+ownership normally ends in RuntimeError without start intent. Persistence
+failure or interruption can prevent that return.
+
+Distinguish ownership, start intent, work admission and the actual start
+attempt. A signal and its adjacent InterruptedError must belong to the same
+phase. They can interrupt ownership, intent or the first stopped inspection.
+Keep a preceding command failure even if reporting or inspection fails.
+When that inspection returns created, require the stopped-state assertion.
+A start timeout stands alone. At adoption, closure and again immediately
+before removal, require a fresh inspection of the same container. For a
+never-started payload record created status, boolean false for Running and
+integer zero for Pid at each cut. Reject incomplete or contradictory state.
+Keep exited payloads and the running holder distinct. On a late failure
+retain the current and remaining resources. Count removal only after both
+ID and name listings establish absence, even if the command succeeded.
+
+Keep the holder live through the pre-removal export check. On download,
+require an intentional holder stop before accepting even its ID absence.
+Verify integer PID zero, boolean false for running and OOM, and integer
+exit 0 or 143. If stop or inspection fails before proof, accept only the
+failure at that point and leave the holder and both volumes unconfirmed.
+ID absence alone still leaves all three unconfirmed. Require the holder
+name absence before proceeding to scratch, then evidence. A later listing
+or final checkout failure preserves earlier confirmations and the first
+error. Cleanup can fail even when no resources remain unconfirmed.
+
+For every prefix without executed work, including refusal before work
+creation, have the live holder enumerate the scratch root twice without
+following links. Require a stable directory and no naming-tests entry,
+even an empty directory or dangling link. Bind both observations to the
+operation, volumes and stage. Unstarted init requires empty scratch and
+evidence. After initialization allow setup files and require the exact
+source and evidence sentinels. Never invent an exit, wait, raw evidence
+or verified directory for unstarted work. Check the ordered observations
+before disposal and independently on download, including the later removal
+inspections on download. The file controls exercise this holder program
+on private Linux directories. They provide no physical disposal evidence.
+
+At export and download, fit the serial parent spans, including a failed wait
+without XML, within both the monotonic work duration and the launch-to-finish
+wall interval. The elapsed nanoseconds must also fit between the work start
+and exited journal ticks. Accept exact fits without a grace period.
+Record the parent wait before capacity sampling. Preserve the first nonzero
+status, actual XML presence and subsequent pressure faults. A failure
+without a failed child requires a verifier fault and exit 125. Only a
+recorded wait can incur a wait capacity fault. A torn prefix
+keeps private diagnostics without an authenticated manifest. Preserve the
+resources if the proof is incomplete.
 
 ```bash
 python3 -B tests/helpers/identity_rename/controls.py
 ```
+
+The dedicated job requires Docker Server 28.0.4. Before pull or storage
+creation and again on download, compare the exact 12,079 bytes of Moby
+`volume/local/local.go` at `6430e49a55babd9b8f4d08e70ecb2b68900770fe` with
+SHA-256 `593548632129d72b2fe94724355b5240ea071c040cce654e151455cd807f2bf8`.
+A different version or digest stops the attempt. This reference check does
+not establish the installed binary, mounted storage lifetime or disposal.
 
 The driver streams the depth-one Git objects and pinned uv into two bounded
 tmpfs volumes. Setup alone downloads frozen dependencies and builds the SPA.
@@ -7634,20 +7724,100 @@ or browser coverage is claimed. Offline work runs only
 selection. Each bounded log must contain exactly one interpreter observation
 matching the source, revision, resolved executable, SHA-256, environment prefix
 and full Python version. The private runtime and canonical store travel together.
-The source consumes range 1, queues 2–3, and closes. The reader verifies the
-sealed tree and working copy before opening, checks v1, consumes 2–3 and
-restarts at idle.
+The source consumes range 1, stops the daemon and queues 2–3. Each boot uses
+an isolated child subreaper to wait for the launcher and checks normal shutdown.
+The reader verifies the sealed tree and working copy before opening,
+checks v1 and requires
+`retained_queued` for the original token before claim. It checks reply 4,
+acknowledgement through 3, the deferred participants and an idle restart.
+Validate the CLI acknowledgement and plan wait separately from the durable
+attempt, supervisor result and wrapper exit.
 Only deterministic registered stubs may reach the pinned CLI.
+
+The source seals before, absent, returned, edited, task, complete, cancelled,
+eligible, spent and order histories, then the debt-free web-v1 pair, then
+the delivery pair. Require all 12 roles and 14 org inventories. Only disposable
+workflow copies receive the existing empty authoring preparation. Check the
+original layouts and prepared histories independently. A separate copy
+of the absent state lets waiting claim Plain. A conflicting enrollment must
+return 409 and leave only the native writer audit pair and sequence change.
+For both edited and web-v1, check the enrolled workspace, regular AGENTS.md
+bytes and raw CLAUDE.md link on POST return before setup can create anything.
+Both original queue owners must close before reservation. Verify the exact
+live owner of the unfinalized attempt on commit return and through consumption
+and retirement. On a fresh attachment require the same authenticated attempt
+and no live owner, including on the lost-publication copy. Require zero
+publication attempts at commit and on both wrong inputs. Observe the real
+receipt and comparison path on each call. Confidence 79 for the current
+result must reach material comparison and fail there. Result 1 must miss
+the current session receipt without comparison. The original confidence 80
+for the current result must compare once and pass. Check one publisher,
+one successful notification and one winning bounded enqueue around the single
+raw insertion, then the tracked dequeue and separate source wake.
+Check recovery of a lost publication on a separate duplicate. No dispatch of
+retained work. Authenticate all seals before opening a duplicate. Finish
+delivery and reboot before reading the other non-serving copies.
+
+Compare typed preimages at attachment, after close and on the reopened
+duplicate, including rowids, schema, claims, membership and retained attempts.
+Use only the historical configuration for reflection. Check both managed
+roots and the inert retirement archive. Compare literal Claude instructions
+against the synthetic definition and empty memory context before any launch
+or refresh and again after relocation. Test faults on detached data only. Verify the five web-v1 alpha renames,
+former and inactive refusals, stale and conflicting writes, unchanged beta
+and no delivery debt. Finished controls consume an explicit empty list at
+CAS 2. Require the actual held event at CAS 3 and draft recovery 1/1 alone
+binding. On eligible, spent, complete and cancelled cold copies deny every closed
+visit on an empty queue. Observe only the ready source, drain it and require
+two publishing sweeps to restore it exactly once without business changes.
+Keep the lost TASK-003 control separate.
+Keep shared reads and progress handler cleanup inside the database lock.
+
+Qualification accepts only the two ordered v1 parents. The future transfer
+interface reserves the source, fresh, upgraded, real-input and read-only
+diagnostic roles in order. Never boot an old reader on v2. Keep the exact
+reviewed branch advertised through later use. These checks grant no feature
+or hosted credit by themselves. Recheck the expected 12-role manifest,
+input and build digests, controller closure, predecessor waits, logs, XML,
+outcomes and handoff before entry. Bind the complete return set to the
+fourth outcome before diagnostic access. Use `/source` for S and
+`/scratch/candidate` for future C. Before either reader enters, compare the
+actual org directories and 14 single-link database files with closed working
+observations bound to role, operation, slug and controller receipt. File
+hashes and typed row digests have distinct meanings. Inert substitutions grant no v2 credit.
 
 All stages share 1,620 seconds from job start, including 120 reserved for
 cleanup. Acquisition, init, preparation and both parents together have ceilings
 of 120, 60, 600 and 780 seconds respectively. Require the full work window
-before launch. Check cgroup, exit, memory and space receipts. Scratch is
+at admission and launch. The remaining-time sample must fall between
+preparation and work creation. Every launch sample must fall between creation
+and observation. A sample exactly at +720 seconds still permits a start.
+If creation at +719 crosses to +721 before admission, require timeout 124
+without a start command. Verify the closed prefix within the original deadline.
+Actual work must finish by +1500 seconds.
+Check cgroup memory, OOM, PID, CPU and shared memory
+observations for the holder at transitions and each successful payload.
+Check holder peak and free space again after export and before removal.
+Count retained historical originals, derivatives, reader copies, links,
+allocated blocks, open pages and sidecars through both parents and on
+failure. Stop at the 170 MiB and 8,000 entry targets inside the existing
+256 MiB and 9,000 entry allocation.
+Compare parent waits, raw XML and log digests privately through the holder.
+Verify absence by container ID and name after removal. Scratch is
 4 GiB/200,000 inodes and evidence 192 MiB/10,000. Work files are limited to
 8 MiB each and the final export to 256 MiB/14,000 entries.
 
-Authenticate the downloaded archive digest against Actions metadata before
-extracting into a fresh private directory outside the clean reviewed checkout.
+Independently match the Actions artifact ID and run, job, attempt, branch
+and head to the admission. Save the original artifact metadata separately.
+Verify the archive size, digest and bounded contents before relying on any
+projection, including a failed prefix. From the clean reviewed checkout run
+
+```bash
+python3 -B tests/helpers/identity_rename/hosted.py archive ABSOLUTE_ZIP ABSOLUTE_METADATA_JSON FULL_HEAD_SHA RUN_ID
+```
+
+The verifier uses an empty private directory and returns the recorded failure
+status for a valid failed attempt. Any verification error leaves proof incomplete.
 Reject duplicate, unsafe, hidden or additional entries. For a successful run use
 
 ```bash
