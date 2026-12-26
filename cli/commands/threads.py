@@ -276,7 +276,7 @@ def _submit_naming_file_message(client, slug, payload, paths, *, thread_id=None,
             payload["attachments"] = refs
     if payload.get("file_commit"):
         try:
-            return transfer.post_message(path, payload)
+            return transfer.post_message(path, payload, thread_id=thread_id)
         except (TransferError, httpx.HTTPError) as exc:
             _transfer_error(exc)
     return identities.post_text_delivery(client, path, payload, comparison=comparison)

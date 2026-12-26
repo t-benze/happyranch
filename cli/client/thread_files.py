@@ -121,6 +121,18 @@ def precheck(paths: list[Path], *, limit: int) -> None:
             raise TransferError(f"attachment_too_large: max_bytes={limit}", 2)
 
 
+def _matches_naming_receipt(result: dict, send_id: str, thread_id: str | None) -> bool:
+    destination = result.get("thread_id")
+    sequence = result.get("message_seq")
+    if (result.get("send_id") != send_id or not isinstance(destination, str)
+            or type(sequence) is not int or not 1 <= sequence <= 9_007_199_254_740_991):
+        return False
+    if thread_id is not None:
+        return destination == thread_id
+    # next_thread_id pads positive numbers to a minimum of three digits.
+    return re.fullmatch(r"THR-(?:00[1-9]|0[1-9][0-9]|[1-9][0-9]{2,})", destination) is not None
+
+
 class ThreadFiles:
     def __init__(self, client: OpcClient, slug: str, control: dict) -> None:
         self.client, self.slug, self.control = client, slug, control
@@ -309,7 +321,7 @@ class ThreadFiles:
         except OSError:
             raise TransferError("source_changed or unreadable during upload") from None
 
-    def post_message(self, path: str, payload: dict) -> httpx.Response:
+    def post_message(self, path: str, payload: dict, *, thread_id: str | None = None) -> httpx.Response:
         commit = payload.get("file_commit")
         if not commit:
             return self.client.post(path, json=payload)
@@ -327,7 +339,10 @@ class ThreadFiles:
                 # A malformed successful reply is also uncertain.
                 if response.is_success:
                     result = require(response)
-                    if (result.get("send_id") != send_id or not isinstance(result.get("thread_id"), str)
+                    if self.naming_receiver:
+                        if not _matches_naming_receipt(result, send_id, thread_id):
+                            raise TransferError("invalid send receipt; check original send status", 5)
+                    elif (result.get("send_id") != send_id or not isinstance(result.get("thread_id"), str)
                             or type(result.get("message_seq")) is not int or result["message_seq"] < 1):
                         raise TransferError("invalid send receipt; check original send status", 5)
                     print("Sent", file=sys.stderr)
@@ -356,14 +371,22 @@ class ThreadFiles:
             if self.naming_receiver:
                 raise TransferError("Delivery unknown: check the original send status", 5) from None
             raise TransferError("send result unknown; use threads message-status with the original ID", 5) from None
+        if self.naming_receiver:
+            # status() checked the original send ID. Missing fields cannot
+            # establish failure, even when the state label says failed.
+            match status:
+                case {"state": "committed"} if _matches_naming_receipt(status, send_id, thread_id):
+                    pass
+                case {"state": "failed", "thread_id": None, "message_seq": None}:
+                    pass
+                case _:
+                    self.recovery_receipt(send_id=send_id)
+                    raise TransferError("Delivery unknown: check the original send status", 5)
         if status.get("state") == "committed":
             print(json.dumps(status))
             print("Sent (confirmed by status)", file=sys.stderr)
             raise SystemExit(0)
         cancelled = self.cancel_all() if interrupted and not self.naming_receiver else False
-        if self.naming_receiver and status.get("state") != "failed":
-            self.recovery_receipt(send_id=send_id)
-            raise TransferError("Delivery unknown: check the original send status", 5)
         self.recovery_receipt(state=status.get("state", "unknown"), send_id=send_id)
         # A delayed send may still commit even after upload cancellation.
         exit_code = 3 if status.get("state") == "failed" else 5

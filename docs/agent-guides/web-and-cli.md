@@ -4958,7 +4958,15 @@ and references support on the captured receiver generation. They preflight the
 frozen draft with empty attachment references and submit the resulting comparison
 with the final POST. A final POST carrying a comparison that receives HTTP 409
 `naming_comparison_required` leaves Delivery unknown. The browser keeps the draft
-and blocks an unchanged Send. For follow-ups, Send and Enter stay blocked on
+and blocks an unchanged Send. For New thread text and shared attachments,
+only the submitting org, dialog opening and draft revision can receive the
+result. Cancel and reopen starts a new draft. A late response cannot replace
+its warning, unlock it or navigate away. After delivery becomes uncertain,
+Send and Enter compare the org, subject, parsed recipients and body before
+any lookup or upload. Editing and restoring the same values still blocks
+submission. A different body can be sent explicitly.
+
+For follow-ups, Send and Enter stay blocked on
 that draft revision after switching threads, losing file chips or reloading.
 While the response is pending, the page claims the origin, org, thread and
 draft revision before discovery. Both controls check that claim even after
@@ -4990,8 +4998,14 @@ draft. Legacy creation still compares subject and body.
 
 The CLI sends a comparison-bearing final POST once, even on `upload_busy`.
 A final HTTP 409 `naming_comparison_required` leaves text, multipart or reference delivery unknown
-(exit 5). For Ready, the CLI checks the original send ID on its original
-generation. Only a matching committed or failed result settles that attempt.
+(exit 5). For compatible Ready sends, the CLI validates direct success against
+the original send ID, destination and sequence rules above. After a lost or
+malformed reply it checks each original operation in order, then the original
+send on the same generation. A matching committed result must pass the same
+checks (exit 0). A matching failed result must include both `thread_id` and
+`message_seq` explicitly set to null (exit 3). Otherwise the CLI reports
+Delivery unknown (exit 5) with the generation, send ID, ordered operation IDs
+and status command. It never resends during recovery.
 If the second preflight fails after Finalize, no message was submitted.
 Use the printed operation IDs and generation with `threads attachments status`
 or `threads attachments cancel` and `--agent founder --naming-generation GENERATION`.

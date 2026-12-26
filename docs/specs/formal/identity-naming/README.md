@@ -23,9 +23,16 @@ and existing references. Shared can refuse during upload. Ready starts at
 Finalize and can retain custody on a failed second preflight. A busy final
 response ends the attempt. An ambiguous final comparison or lost reply
 allows only Ready status reconciliation against the original generation
-and send ID. Terminal states can stutter. The model checks final request
-count and settlement evidence. HTTP classification, generation pinning,
-receipt contents and actual storage effects need direct checks.
+and send ID. Terminal states can stutter. The expected creation or reply
+destination and send ID stay fixed. Direct and status responses independently
+vary the send ID, destination and sequence, distinguishing absent fields from
+explicit nulls. Invalid direct success enters Check. Conflicting status leaves
+the action unknown. Accepting a committed label alone lets Check confirm a
+reply with neither thread nor sequence. TLC 2.19 found that counterexample
+at depth 4. With attribution restored, OneFinal, NoEarlySend and
+NoFalseSettlement held across 632 distinct states. HTTP classification,
+generation pinning, concrete ID and numeric parsing, recovery output and
+actual storage effects need separate checks.
 
 ## Follow-up draft after an ambiguous final reply
 

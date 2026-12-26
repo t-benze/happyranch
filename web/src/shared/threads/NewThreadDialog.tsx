@@ -311,6 +311,9 @@ export function NewThreadDialog({ open, onClose, prefill, onCreated, agents = []
       }
       return;
     }
+    // The generation includes the captured org and open. Equal field values
+    // block a retry, but cannot give a departed submission a replacement draft.
+    const ownsDraft = () => isCurrent() && draftEdits.current === draftEdit;
     // Capture retained selections before preflight yields to a replacement view.
     const runRefs = new Map(attachmentRefsRef.current);
     const runNames = new Map(attachmentNamesRef.current);
@@ -330,7 +333,7 @@ export function NewThreadDialog({ open, onClose, prefill, onCreated, agents = []
         : undefined;
       const resolved = receiver ? { recipients }
         : await preflight.mutateAsync({ slug: capturedSlug, context: 'thread_recipient', recipients, body, canonicalAgentIds: knownAgentIds, allowFounder: true });
-      if (receiver && (!isCurrent() || draftEdit !== draftEdits.current)) throw new NamingDeliveryError('notSent');
+      if (receiver && !ownsDraft()) throw new NamingDeliveryError('notSent');
       const refs: ThreadAttachmentRef[] = [];
       // Run-owned snapshot; every read below uses this copy. Selection ids
       // restart on a fresh dialog (`nsel-1`), so reading the shared maps after
@@ -350,7 +353,8 @@ export function NewThreadDialog({ open, onClose, prefill, onCreated, agents = []
             );
           }
           runNames.set(pending.id, artifactName);
-          if (isCurrent()) attachmentNamesRef.current.set(pending.id, artifactName);
+          if (ownsDraft()) attachmentNamesRef.current.set(pending.id, artifactName);
+          // Reserve every upload name across opens, including in-flight uploads.
           allocatedNamesRef.current.add(artifactName);
           const uploaded = await artifactsApi.uploadArtifact(capturedSlug, {
             file: pending.file,
@@ -365,13 +369,13 @@ export function NewThreadDialog({ open, onClose, prefill, onCreated, agents = []
             content_type: attachmentContentType(pending.file),
           };
           runRefs.set(pending.id, ref);
-          if (isCurrent()) attachmentRefsRef.current.set(pending.id, ref);
+          if (ownsDraft()) attachmentRefsRef.current.set(pending.id, ref);
           reserved.add(uploaded.name);
         }
         refs.push(ref);
       }
       failedUpload = null;
-      if (receiver && (!isCurrent() || draftEdit !== draftEdits.current)) throw new NamingDeliveryError('notSent');
+      if (receiver && !ownsDraft()) throw new NamingDeliveryError('notSent');
       const result = await compose.mutateAsync({
         subject: subject.trim(),
         recipients: resolved.recipients,
@@ -382,7 +386,7 @@ export function NewThreadDialog({ open, onClose, prefill, onCreated, agents = []
         // retarget the compose to the new org (stripped before the request body).
         destination: { slug: capturedSlug },
       } as Parameters<typeof compose.mutateAsync>[0]);
-      if (!isCurrent()) return;
+      if (!ownsDraft()) return;
       attachmentRefsRef.current.clear();
       attachmentNamesRef.current.clear();
       onCreated(result.thread_id);
@@ -391,8 +395,9 @@ export function NewThreadDialog({ open, onClose, prefill, onCreated, agents = []
       // submittingRef remains true — dialog closes on success, so no
       // further re-entry is possible.
     } catch (err) {
-      if (err instanceof NamingDeliveryError && err.outcome === 'unknown') unknownText.current = attempt;
-      if (isCurrent()) {
+      if (ownsDraft()) {
+        // Publish uncertainty before releasing this draft's synchronous latch.
+        if (err instanceof NamingDeliveryError && err.outcome === 'unknown') unknownText.current = attempt;
         // The file name is data (params), the "<name>: " prefix is product copy.
         setErrorView({
           ...(failedUpload
@@ -403,7 +408,7 @@ export function NewThreadDialog({ open, onClose, prefill, onCreated, agents = []
         submittingRef.current = false;
       }
     } finally {
-      if (isCurrent()) setUploading(false);
+      if (ownsDraft()) setUploading(false);
     }
   }, [subject, recipientsRaw, body, pendingAttachments, compose, slug, onCreated, onClose, preflight, namingPreflight, knownAgentIds, uploadController, bodyPicker]);
 

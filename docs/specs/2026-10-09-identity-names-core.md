@@ -166,6 +166,20 @@ it checks naming rows and live eligibility before publication. Receiver
 generation comparison protects dispatch separately from actor and permission
 checks. Stored history still uses the historical interpretation.
 
+For compatible New thread text and shared files, settlement belongs to the
+submitting org, dialog opening and draft revision. Record uncertainty before
+unlocking. Unchanged subject, recipients and body in that org still block
+another submission after an edit and reversal. A departed result cannot
+change the replacement draft or its protection.
+
+For compatible CLI Ready submissions, direct or committed success requires
+the original send ID, a positive safe integer message sequence and the exact
+reply thread or a native positive creation ID padded to at least three digits.
+Loss or invalid success leads to original operation and send status checks.
+Only a matching failed status with explicit null thread and sequence confirms
+failure. Unresolved evidence retains the original recovery identifiers without
+replay or release. See [FinalDelivery](formal/identity-naming/README.md).
+
 Backend parse_mentions, CLI body preflight, Web bodyAddresses and complete-body
 caret detection share a small offset scanner; raw body bytes are never rewritten.
 Historical persisted messages/delivery and release-measurement regex interpretation
