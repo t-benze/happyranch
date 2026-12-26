@@ -15,6 +15,7 @@
  * `base`: rebase-onto-latest and discard-and-accept-latest. Neither sends a
  * request; the following manual save does.
  */
+import type { SettingsScope } from '../useSettingsScope';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { ownerContextParams, useConfigOwner, useOwnNavigationBlocker } from '@/shared/owners';
@@ -322,10 +323,11 @@ function Pill({ tone, children }: { tone: 'accent' | 'neutral'; children: React.
   );
 }
 
-export function DaemonCapacitySection(): JSX.Element {
+export function DaemonCapacitySection({ scope }: { scope?: SettingsScope } = {}): JSX.Element {
   const { t, render, locale } = useTranslation();
   const { workersLabel, capLabel } = fieldLabels(locale);
-  const query = useDaemonCapacity();
+  const scopeLabel = scope?.label;
+  const query = useDaemonCapacity(scope ? (scopeLabel ? scope.generation : null) : undefined);
   const save = useUpdateDaemonCapacity();
 
   const [base, setBase] = useState<CapacityBase | null>(null);
@@ -804,7 +806,7 @@ export function DaemonCapacitySection(): JSX.Element {
   async function submit(event: React.FormEvent): Promise<void> {
     event.preventDefault();
     // R1: one submission at a time, including while it awaits admission.
-    if (saveLatchRef.current) return;
+    if (scope?.canAct() === false || saveLatchRef.current) return;
     if (base === null) return;
     // R1: refusal happens at the HANDLER as well as the control. A disabled
     // attribute is a render-time property, not a write guard — an unverified
@@ -1483,6 +1485,7 @@ export function DaemonCapacitySection(): JSX.Element {
         )}
 
         <div className="border-border-default mt-6 flex flex-wrap items-center gap-3 border-t pt-6">
+          {scopeLabel && <p className="text-text-secondary w-full break-words text-sm">{t('settings.capacity.actionScope', { scope: scopeLabel })}</p>}
           <Button
             type="submit"
             className={`${PRIMARY_TONE} ${FOCUS_RING}`}

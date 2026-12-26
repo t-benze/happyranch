@@ -44,6 +44,9 @@ interface Props {
   wh: WorkingHoursSettings;
   allAgents: string[];
   onSaved: () => void;
+  settingsGeneration?: string | null;
+  settingsScopeLabel?: string | null;
+  settingsCanAct?: () => boolean;
 }
 
 export function EligibilityEditorDialog({
@@ -52,9 +55,12 @@ export function EligibilityEditorDialog({
   wh,
   allAgents,
   onSaved,
+  settingsGeneration,
+  settingsScopeLabel,
+  settingsCanAct,
 }: Props): JSX.Element {
   const { t, render } = useTranslation();
-  const mutation = useUpdateOrgSettings();
+  const mutation = useUpdateOrgSettings(settingsGeneration);
   const [mode, setMode] = useState<string>(wh.agents.mode);
   const [include, setInclude] = useState<string[]>(wh.agents.include);
   const [exclude, setExclude] = useState<string[]>(wh.agents.exclude);
@@ -108,7 +114,7 @@ export function EligibilityEditorDialog({
   const readOnlyHost = useRemoteReadOnly(REMOTE_OPS.orgSettings);
 
   async function doSave() {
-    if (readOnlyHost !== null) return;
+    if (settingsCanAct?.() === false || readOnlyHost !== null) return;
     setErrors([]);
     const result = await owner.track(() =>
       mutation.mutateAsync({
@@ -132,7 +138,10 @@ export function EligibilityEditorDialog({
       <DialogContent className="max-w-lg" closeLabel={t('common.close')}>
         <DialogHeader>
           <DialogTitle>{t('workHours.eligibilityEditor.title')}</DialogTitle>
-          <DialogDescription>{t('workHours.eligibilityEditor.description')}</DialogDescription>
+          <DialogDescription>
+            {settingsScopeLabel && <span className="mb-1 block break-words">{settingsScopeLabel}</span>}
+            {t('workHours.eligibilityEditor.description')}
+          </DialogDescription>
         </DialogHeader>
 
         <OwnerSaveNotice owner={owner} className="" />

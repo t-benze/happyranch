@@ -1,17 +1,22 @@
 /** Source-backed naming v1. Every actor, URL and saved selection remains an ID. */
 import { proseAddresses } from '../threadMentions';
 import { request, ApiError } from './client';
+import { requireLocalSettingsTarget } from './settings';
 import type { IdentityList, IdentityView, RenameBody, ResolveBody, ResolveResponse } from './types';
 
 const orgPath = (slug: string) => `/orgs/${encodeURIComponent(slug)}`;
-export const listIdentities = (slug: string, signal?: AbortSignal): Promise<IdentityList> =>
-  request(`${orgPath(slug)}/identities`, { signal });
+export const listIdentities = (slug: string, signal?: AbortSignal, generation?: string): Promise<IdentityList> =>
+  request(`${orgPath(slug)}/identities`, { signal, pinnedRead: generation });
 export const resolveIdentities = (slug: string, body: ResolveBody): Promise<ResolveResponse> =>
   request(`${orgPath(slug)}/identities/resolve`, { method: 'POST', body });
 export const renameAgent = (slug: string, canonicalId: string, body: RenameBody): Promise<IdentityView> =>
   request(`${orgPath(slug)}/agents/${encodeURIComponent(canonicalId)}/addressable-name`, { method: 'PUT', body });
-export const renameFounder = (slug: string, body: RenameBody): Promise<IdentityView> =>
-  request(`${orgPath(slug)}/founder/addressable-name`, { method: 'PUT', body });
+export const renameFounder = (slug: string, body: RenameBody, generation?: string): Promise<IdentityView> => {
+  if (generation !== undefined) requireLocalSettingsTarget(generation);
+  return request(`${orgPath(slug)}/founder/addressable-name`, {
+    method: 'PUT', body, pinnedTarget: generation, replayOnUnauthorized: generation === undefined ? undefined : false,
+  });
+};
 
 /** Exact editable grammar; never trim/normalize a user's rename input. */
 export const isEditableAddressableName = (value: string): boolean =>

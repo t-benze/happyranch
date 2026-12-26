@@ -16,14 +16,18 @@
  *
  * Authority: KB ADR `executor-path-registry-resolution`.
  */
+import type { SettingsScope } from '../useSettingsScope';
 import { useParams } from 'react-router-dom';
 import { OwnerSaveNotice, useConfigOwner } from '@/shared/owners';
 import { isRemoteReadOnlyError, useRemoteHost } from '@/lib/remotePolicy';
+import { useNativeAppStatus, useTargetGeneration } from '@/lib/native/hooks';
+import { isNativeTarget } from '@/lib/native/target';
 import { useMemo, useState } from 'react';
 import { AlertTriangle, CheckCircle2, ChevronRight, Terminal, XCircle } from 'lucide-react';
 import { Button } from '@/design-system/primitives/Button';
 import { Input } from '@/design-system/primitives/Input';
-import { ApiError } from '@/lib/api';
+import { ApiError, NotSentError } from '@/lib/api';
+import { classifySaveError } from '@/lib/owners/ownerRegistry';
 import {
   EXECUTOR_BINARY_KINDS,
   useExecutorBinaries,
@@ -90,11 +94,12 @@ function ValidityPill({ validity }: { validity: Validity }): JSX.Element {
 interface KindRowProps {
   kind: ExecutorBinaryKind;
   entry: BinaryRegistryEntry | undefined;
+  scope?: SettingsScope;
 }
 
 /** One kind's row: current path + validity, plus the manual-entry remediation
  *  (input → Validate → Register). */
-function KindRow({ kind, entry }: KindRowProps): JSX.Element {
+function KindRow({ kind, entry, scope }: KindRowProps): JSX.Element {
   const { t, render } = useTranslation();
   const registered = entry?.path != null;
   const validity: Validity = !registered
@@ -128,16 +133,18 @@ function KindRow({ kind, entry }: KindRowProps): JSX.Element {
   });
   // Receipt admission counts as registering, like the request itself.
   const registering = register.isPending || owner.busy;
-  // S8-2b: binary registration is host configuration; on a remote Host it is
-  // read-only (Validate, a read-like check, stays available).
-  const readOnlyHost = useRemoteHost();
+  const app = useNativeAppStatus();
+  const generation = useTargetGeneration();
+  const pathActionsAvailable = generation !== null &&
+    (!isNativeTarget() || (app?.target?.kind === 'local' && app.state === 'ready'));
   const busy = validate.isPending || registering;
 
   const onValidate = async () => {
+    if (scope?.canAct() === false || !pathActionsAvailable || !generation || busy || !trimmed) return;
     setRegisterError(null);
     setCheck(null);
     try {
-      const res = await validate.mutateAsync({ path: trimmed });
+      const res = await validate.mutateAsync({ body: { path: trimmed }, generation });
       setCheck({ valid: res.valid, error: res.error === null ? null : { raw: res.error } });
     } catch (err) {
       setCheck({ valid: false, error: errMessage(err, 'settings.executors.binaries.validationFailed') });
@@ -145,14 +152,17 @@ function KindRow({ kind, entry }: KindRowProps): JSX.Element {
   };
 
   const onRegister = async () => {
-    if (readOnlyHost !== null) return;
+    if (scope?.canAct() === false || !pathActionsAvailable || !generation || busy || !trimmed) return;
     setRegisterError(null);
     setCheck(null);
     const sent = path;
-    const result = await owner.track(() => register.mutateAsync({ kind, path: trimmed }));
+    const result = await owner.track(
+      () => register.mutateAsync({ body: { kind, path: trimmed }, generation }),
+      (error) => error instanceof NotSentError ? 'failed' : classifySaveError(error),
+    );
     if (result.ok) {
       // Clear only the path that was sent; a newer typed path stays unsaved.
-      setPath((current) => (current === sent ? '' : current));
+      if (result.current) setPath((current) => (current === sent ? '' : current));
     } else if (result.outcome === 'failed' && !isRemoteReadOnlyError(result.error)) {
       // The register route validates server-side and returns 422 with a
       // human-readable reason (not absolute / missing / not executable).
@@ -199,7 +209,7 @@ function KindRow({ kind, entry }: KindRowProps): JSX.Element {
           "Connect a CLI" flow; manual entry is kept as a management convenience
           (fast re-point of a moved binary). Still the only discovery mechanism
           — no auto-detect. */}
-      <details className="group mt-3" data-testid={`binary-manual-${kind}`}>
+      <details className="group mt-3" hidden={!pathActionsAvailable} data-testid={`binary-manual-${kind}`}>
         <summary className="text-text-secondary hover:text-text-primary flex cursor-pointer list-none items-center gap-1.5 text-xs">
           <ChevronRight
             aria-hidden="true"
@@ -235,7 +245,7 @@ function KindRow({ kind, entry }: KindRowProps): JSX.Element {
             type="button"
             variant="secondary"
             onClick={onValidate}
-            disabled={!trimmed || busy}
+            disabled={!trimmed || busy || !pathActionsAvailable}
           >
             {validate.isPending
               ? t('settings.executors.binaries.validating')
@@ -244,7 +254,7 @@ function KindRow({ kind, entry }: KindRowProps): JSX.Element {
           <Button
             type="button"
             onClick={onRegister}
-            disabled={!trimmed || busy || readOnlyHost !== null}
+            disabled={!trimmed || busy || !pathActionsAvailable}
           >
             {registering
               ? t('settings.executors.binaries.registering')
@@ -293,9 +303,10 @@ function KindRow({ kind, entry }: KindRowProps): JSX.Element {
   );
 }
 
-export function ExecutorBinariesSection(): JSX.Element {
+export function ExecutorBinariesSection({ scope }: { scope?: SettingsScope } = {}): JSX.Element {
   const { t, render } = useTranslation();
-  const query = useExecutorBinaries();
+  const query = useExecutorBinaries(scope ? (scope.label ? scope.generation : null) : undefined);
+  const remoteHost = useRemoteHost();
 
   const byKind = useMemo(() => {
     const map = new Map<string, BinaryRegistryEntry>();
@@ -308,14 +319,14 @@ export function ExecutorBinariesSection(): JSX.Element {
 
   return (
     <section className="space-y-4" data-testid="executor-binaries-section">
-      <p className="text-text-secondary text-sm">
+      {!remoteHost && <p className="text-text-secondary text-sm">
         {render('settings.executors.binaries.intro', {
           connect: <span className="font-medium">{t('settings.executors.connectCli')}</span>,
           advanced: (
             <span className="font-medium">{t('settings.executors.binaries.advanced')}</span>
           ),
         })}
-      </p>
+      </p>}
 
       {query.isLoading && (
         <p className="text-text-secondary text-sm">
@@ -338,7 +349,7 @@ export function ExecutorBinariesSection(): JSX.Element {
           {/* Actionable fresh-env "register your CLI" blocked banner. Never an
               opaque failure — it names the remediation (Connect a CLI below, or
               the per-row Advanced manual-entry disclosure). */}
-          {!anyRegistered && (
+          {!anyRegistered && !remoteHost && (
             <div
               className="border-tier-red-tint bg-tier-red-tint/40 flex items-start gap-3 rounded-lg border p-4"
               role="alert"
@@ -372,7 +383,7 @@ export function ExecutorBinariesSection(): JSX.Element {
 
           <div className="space-y-3" data-testid="binary-rows">
             {EXECUTOR_BINARY_KINDS.map((kind) => (
-              <KindRow key={kind} kind={kind} entry={byKind.get(kind)} />
+              <KindRow key={kind} kind={kind} entry={byKind.get(kind)} scope={scope} />
             ))}
           </div>
         </>

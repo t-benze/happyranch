@@ -377,6 +377,58 @@ export async function runWorkflowSetupCases(h, { org, fixture: f, selected = 'al
 
   /** THR-436 PR 3: successors of the retired Draft → Review choice cases (old D01–D08 and DR-*). */
   async function runPresetWithdrawalCases() {
+    if (want('D01') || want('D01-versions')) {
+      const definition = version => JSON.parse(f.seed.definitions.definitions.find(d => d.pin.identity === CODING && d.pin.version === version).definition_json);
+      const ceiling = (version, locale) => {
+        const { limits, nodes } = definition(version);
+        const { max_visits: visits, max_events: events } = limits;
+        if (version === 2) return tr(locale, 'seqwf.limits', { visits, events, returns: limits.content_returns, epochs: limits.max_content_epochs });
+        const revisions = limits.node_revisions ?? Object.fromEntries(nodes.map(n => [n.id, n.limits.revisions]));
+        return tr(locale, 'seqwf.setup.genericLimits', {
+          visits, events, recoveries: limits.max_recoveries,
+          revisions: Object.entries(revisions).map(([id, count]) => `${id}: ${count}`).join(', ') || '—',
+        });
+      };
+      const selected = (locale, version) => `${section('selected')}?.textContent.includes(${quote(tr(locale, 'settings.workflowSetup.selectedVersion', { version }))})`;
+      for (const arm of [
+        { route: 'settings/coding?version=2', version: 2, locale: 'en', width: 390 },
+        { route: 'workflows/setup?version=3', version: 3, locale: 'zh-CN', width: 1440 },
+        { route: 'settings/organization?version=2#workflow-setup', version: 2, locale: 'zh-CN', width: 390, desktop: true },
+        { route: 'settings/organization?workflow=draft-review#workflow-setup', version: 3, locale: 'en', width: 1440 },
+      ]) {
+        const { route, version, locale, width, desktop } = arm;
+        beginCase(`D01-version-${locale}-${width}-${desktop ? 'desktop' : 'web'}-${version}`, 'exact Coding version and definition ceilings');
+        const from = ledger.length;
+        const page = await open({ route, definitions: 'two-pin',
+          init: desktop ? '\nwindow.happyranchConnection = {call: async () => "{}", on: () => () => {}};' : '' }, { locale, width });
+        check('requested definition heading', await evaluate(page, selected(locale, version)), true);
+        check('selected definition ceilings', await evaluate(page, `${section('selected')}?.textContent.includes(${quote(ceiling(version, locale))})`), true);
+        check('saved v3 shown separately', await evaluate(page, `${section('current')}.textContent.includes(${quote(tr(locale, 'seqwf.versionLink', { identity: CODING, version: 3 }))})`), true);
+        if (desktop) {
+          check('same-document dialog, Main route preserved', await evaluate(page,
+            `Boolean(${section('selected')}?.closest('[data-testid="desktop-settings-pane"]')) && !location.search && !location.hash && !location.pathname.includes('/settings')`), true);
+        }
+        check('no horizontal overflow', await evaluate(page, 'document.documentElement.scrollWidth <= innerWidth + 1'), true);
+        check('view never writes', writes(from), []);
+        check('no Draft-specific request', draftRequests(from), []);
+        await evaluate(page, `${section('selected')}?.scrollIntoView({block:'center'})`);
+        await shot(page, `coding-exact-${locale}-${width}-${desktop ? 'desktop' : 'web'}-${version}`, { locale, viewport: viewportOf(width), state: `Coding v${version}` });
+        await closePage(page); endCase();
+      }
+      for (const [route, version] of [['settings/coding?version=1', 1], ['workflows/setup/?version=99&keep=1', 99]]) {
+        beginCase(`D01-unavailable-${version}`, 'named unavailable pin requires deliberate recovery');
+        const from = ledger.length, page = await open({ route, definitions: 'two-pin', noForm: true });
+        check('requested version identified', await waitTrue(page, text(tr('en', 'settings.workflowSetup.versionUnavailable', { version })), 'unavailable'), true);
+        check('no substitute form', await evaluate(page, `!${section('admission')}`), true);
+        check('no admission read for unavailable selection', featureReads(from).filter(r => r.path.endsWith('/views/v2/settings')), []);
+        const recovery = `[...document.querySelectorAll('a')].find(a => a.textContent.trim() === ${quote(tr('en', 'settings.workflowSetup.openCurrent'))})`;
+        await clickSrc(page, recovery);
+        check('explicit recovery chooses v3', await waitTrue(page, selected('en', 3), 'default Coding version'), true);
+        check('recovery removes only the version selector', await evaluate(page, 'location.search + location.hash'), version === 99 ? '?keep=1#workflow-setup' : '#workflow-setup');
+        check('recovery never writes', writes(from), []);
+        await closePage(page); endCase();
+      }
+    }
     if (want('D01')) {
       for (const locale of ['en','zh-CN']) for (const width of [1440,390]) {
         beginCase(`D01-landing-${locale}-${width}`, '?workflow=draft-review lands on default Coding Setup with no write and no Draft fetch');
@@ -426,7 +478,7 @@ export async function runWorkflowSetupCases(h, { org, fixture: f, selected = 'al
         page = await open({ route: 'workflows/setup?workflow=draft-review', noForm: true, init: `\nwindow.happyranchConnection = {call: async () => '{}', on: () => () => {}};` }, { locale, width });
         check('desktop Settings pane open', await waitTrue(page, `Boolean(document.querySelector('[data-testid="desktop-settings-pane"]'))`, 'pane'), true);
         check('Setup in the dialog', await waitTrue(page, `Boolean(${section('admission')}) && !(${text(tr(locale,'seqwf.loading'))})`, 'dialog setup'), true);
-        check('Main lands on Workflows with carried query and anchor', await evaluate(page, 'location.pathname + location.search + location.hash'), `/orgs/${org}/workflows?workflow=draft-review#workflow-setup`);
+        check('Main uses the Workflows background with Settings intent kept inside the dialog', await evaluate(page, 'location.pathname + location.search + location.hash'), `/orgs/${org}/workflows`);
         check('no Draft label in Setup', await evaluate(page, noDraftIn(setupBox, locale)), true);
         await pause(300);
         check('zero writes', writes(from), []);
@@ -1029,7 +1081,7 @@ export async function runWorkflowSetupCases(h, { org, fixture: f, selected = 'al
     const allow = await mutation(page, 'allow', locale);
     check('one first admission', allow.length, 1);
     check('closed action-only keys', Object.keys(allow[0]?.body || {}).sort(), ['admission','definition','expected_generation','format','operation_key']);
-    check('no Save prerequisite', [allow[0]?.body.expected_generation,allow[0]?.body.admission], [0,'Allowed']);
+    check('first admission uses the installed generic v3 pin without a Save', [allow[0]?.body.expected_generation,allow[0]?.body.admission,allow[0]?.body.definition.version,allow[0]?.body.definition.compiler], [0,'Allowed',3,'workflow-sequential-compiler@2']);
     check('confirmed first generation rendered', await waitTrue(page,text(tr(locale,'seqwf.setup.admissionConfirmed',{generation:1})),'first receipt'),true);
     await evaluate(page, `document.getElementById('seqwf-setup-receipt')?.scrollIntoView({block:'center'})`);
     await shot(page,`setup-first-allow-${locale}-${width}`,{locale,viewport:`${width}x${width===390?844:900}`,state:'first Allow confirmed'});
@@ -1038,14 +1090,29 @@ export async function runWorkflowSetupCases(h, { org, fixture: f, selected = 'al
     check('Setup Allow/Disable add no agent roster read', ledger.slice(mounted).filter(r=>r.path.endsWith('/agents')), []);
     await closePage(page); endCase();
     }
-    {
+  }
+  if (want('W01') || want('W01-legacy')) {
     beginCase('W01-legacy','different saved definition requires cap review');
     const legacy = await open({state:'legacy'}), before = ledger.length;
     await fire(legacy,'allow');
     check('different pin stays blocked', [await evaluate(legacy,locked('allow')),puts(before).length], [true,0]);
     check('old release distinguished',await evaluate(legacy,text(tr('en','seqwf.setup.versionMismatch',{version:2}))),true);
     await closePage(legacy); endCase();
-    }
+
+    beginCase('W01-legacy-exact', 'a saved v2 pin can change admission without saving caps');
+    const exact = await open({state: 'legacy', definitions: 'two-pin', route: 'settings/coding?version=2'});
+    const caps = f.current(org, CODING).snapshot.limits;
+    const [allow] = await mutation(exact, 'allow');
+    check('deliberate v2 admission uses generation 1', [allow?.body.definition.version, allow?.body.expected_generation], [2, 1]);
+    check('existing caps remain', f.current(org, CODING).snapshot.limits, caps);
+    await closePage(exact); endCase();
+
+    beginCase('W01-legacy-unconfigured', 'no admission can initialize v2');
+    const absent = await open({state: 'none', definitions: 'two-pin', route: 'settings/coding?version=2'}), absentFrom = ledger.length;
+    await fire(absent, 'allow');
+    await fire(absent, 'disable');
+    check('v2 controls and handlers stay blocked', [await evaluate(absent, locked('allow')), await evaluate(absent, locked('disable')), puts(absentFrom).length], [true, true, 0]);
+    await closePage(absent); endCase();
   }
   if (want('W02')) {
     for (const first of ['allow','disable']) {

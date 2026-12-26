@@ -169,8 +169,18 @@ An older browser's unresolved Draft Setup claim retains read-only original-opera
 lookup. Fresh Draft Save@2, Allow and Disable return 409
 `sequential_definition_conflict`. Explicit selection or a fresh start returns
 409 `sequential_release_unavailable`). The former org routes
-`/workflows/setup` and `/settings/coding` redirect there. First admission uses
-definition ceilings. Later admission preserves org caps. Optional role-free API Save sets caps and preserves admission.
+`/workflows/setup` and `/settings/coding` open Workflow setup there. A
+`version` query selects that Coding version from the admitted definitions.
+Setup displays the selected release's definition ceilings separately from
+the org's saved version, generation and limits. Coding v1 is retired, and a
+missing or retired selection shows its version with an explicit link to current
+Setup. The default is the newest installed Coding release. The version query
+never initializes or retargets settings.
+First admission requires the installed generic Coding v3 pin and uses its
+definition ceilings. The single org/Coding generation spans versions. An
+existing exact-pin admission preserves the saved caps. A mismatched pin holds
+both the control and its handler. Optional role-free API Save sets caps and
+preserves admission.
 Disable affects only new starts. Pending/uncertain operations retain original
 action/key/body; original lookup, explicit conflict adoption and committed-generation
 floors preserve custody across navigation and locale changes. Run detail retains

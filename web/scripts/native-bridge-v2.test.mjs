@@ -46,6 +46,9 @@ const auth = await import('../src/lib/auth.ts');
 const client = await import('../src/lib/api/client.ts');
 const artifacts = await import('../src/lib/api/artifacts.ts');
 const tasks = await import('../src/lib/api/tasks.ts');
+const binaries = await import('../src/lib/api/executor-binaries.ts');
+const settings = await import('../src/lib/api/settings.ts');
+const profiles = await import('../src/lib/api/runtime-executors.ts');
 const { subscribeSSE } = await import('../src/lib/api/sse.ts');
 const target = await import('../src/lib/native/target.ts');
 const notices = await import('../src/lib/native/notices.ts');
@@ -1225,6 +1228,35 @@ const REMOTE_STATE = () => state('g2', {
   local: { supported: true, mode: 'service', running: 'stopped', prompt_base_url: null },
 });
 const READ_ONLY_BODY = { detail: { code: 'remote_read_only' } };
+
+for (const [action, path, submit] of [
+  ['Validate', '/api/v1/executor-binaries/validate', (generation) => binaries.validateExecutorBinary({ path: '/synthetic/codex' }, generation)],
+  ['Register', '/api/v1/executor-binaries/register', (generation) => binaries.registerExecutorBinary({ kind: 'codex', path: '/synthetic/codex' }, generation)],
+  ['General', '/api/v1/orgs/willow/settings/org', (generation) => settings.putOrgSettings('willow', { session_timeout_seconds: 120 }, generation)],
+  ['Capacity', '/api/v1/orgs/willow/settings/daemon-capacity', (generation) => settings.putDaemonCapacity('willow', { revision: 'old', queue_workers: 4, host_global_session_cap: 11, rationale: 'Synthetic capacity check', confirm_environment_shadow: false }, generation)],
+  ['Remove profile', '/api/v1/executors/runtime/profiles/synthetic-cli', (generation) => profiles.removeRuntimeProfile('synthetic-cli', generation)],
+]) {
+  test(`Settings ${action}: no remote or stale-generation request`, async () => {
+    const bridge = desktop();
+    const local = await target.captureTarget();
+    queue.push(json(200, { valid: true }));
+    await submit(local);
+    assert.deepEqual(PATHS(), [path], 'positive local control reaches the request boundary');
+    assert.equal(calls[0].target, local);
+
+    // Keep a successful response queued so an accidental probe can't pass by failing in the stub.
+    queue.push(json(200, { valid: true }));
+    bridge.emit(REMOTE_STATE());
+    const remote = await target.captureTarget();
+    await assert.rejects(submit(local), NotSentError);
+    await assert.rejects(submit(remote), NotSentError);
+    assert.deepEqual(PATHS(), [path], 'no request for the stale local or current remote caller');
+
+    bridge.emit(state('g3'));
+    await assert.rejects(submit(local), NotSentError);
+    assert.deepEqual(PATHS(), [path], 'returning to the local target does not revive the old generation');
+  });
+}
 
 /** One mutation through request(); the status event fires at `when`. */
 async function refusalAcrossSwitch(when, body, method = 'PUT') {

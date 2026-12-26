@@ -1888,6 +1888,18 @@ eligibility preview POSTs, KB content writes/reindex, agent enrollment
 approve/reject, and schedule pause/cancel/renew remain operations. Local app
 preferences and `local.*` retain their existing this-computer scope.
 
+The single desktop Settings editor opens in Main's document. Generic open
+starts at verified Organization → General and re-entry preserves the active
+pane. Settings links carry explicit searches and anchors into the editor.
+Organization and Runtime show the exact registered org slug alongside the
+committed runtime name. This app hosts Language, and This computer hosts
+local service controls.
+
+Settings requires a ready local target for manual executor path entry,
+Validate, Register and Settings Connect actions. It rechecks the captured native generation before a
+probe or registration. Executor Validate retains its existing native
+classification and managed Home route policy.
+
 The daemon allowlist and its security/auth behavior are unchanged;
 `runtime/remote_access/route_policy.json` is read-only input and is never edited
 by S8-2a/S8-2b. The standalone static check

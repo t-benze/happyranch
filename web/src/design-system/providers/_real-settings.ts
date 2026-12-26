@@ -6,13 +6,13 @@
  */
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useParams } from 'react-router-dom';
-import { settings as settingsApi } from '@/lib/api';
+import { ApiError, settings as settingsApi } from '@/lib/api';
 import { sharedArtifactLifecycleRoot } from '@/lib/sharedArtifactLifecycleKeys';
+import { useTargetGeneration } from '@/lib/native/hooks';
 import type {
   DaemonCapacitySnapshot,
   NextWakesResponse,
   OrgSettingsPatch,
-  SettingsSnapshot,
   DaemonCapacityWrite,
 } from '@/lib/api/types';
 import type { SettingsApi, QueryLike } from './DataContext';
@@ -37,38 +37,49 @@ function useRealOrgSlug(): string {
   return slug ?? '';
 }
 
-function useSettings(): QueryLike<SettingsSnapshot> {
+function useSettings(scope?: { generation: string | null; active: boolean }) {
   const slug = useRealOrgSlug();
-  return useQuery({
+  const query = useQuery({
     queryKey: ['settings', slug],
-    queryFn: () => settingsApi.getSettings(slug),
-    enabled: !!slug,
+    queryFn: () => settingsApi.getSettings(slug, scope?.generation ?? undefined),
+    enabled: !!slug && (scope === undefined || (scope.active && scope.generation !== null)),
+    refetchOnMount: scope === undefined ? undefined : 'always',
     staleTime: 30_000,
-  }) as QueryLike<SettingsSnapshot>;
+  });
+  if (scope === undefined) return query;
+  return {
+    ...query,
+    data: query.isFetchedAfterMount ? query.data : undefined,
+    isLoading: query.isLoading || (!query.isFetchedAfterMount && query.isFetching),
+    accessRefused: query.error instanceof ApiError && (query.error.status === 403 || query.error.status === 404),
+  };
 }
 
-function useUpdateOrgSettings() {
+function useUpdateOrgSettings(generation?: string | null) {
   const slug = useRealOrgSlug();
   const qc = useQueryClient();
-  return useMutation({
-    mutationFn: (patch: OrgSettingsPatch) =>
-      settingsApi.putOrgSettings(slug, patch),
+  const mutation = useMutation({
+    mutationFn: (input: { slug: string; patch: OrgSettingsPatch; generation?: string | null }) =>
+      settingsApi.putOrgSettings(input.slug, input.patch, input.generation),
     // Bind the cache owner when the write starts: TanStack refreshes callback
     // options on every render, so a response settling after an org switch
     // must still land in the org it was written to, never the current one.
-    onMutate: () => ({ slug }),
-    onSuccess: (data: SettingsSnapshot, _patch: OrgSettingsPatch, context: { slug: string } | undefined) => {
-      qc.setQueryData(['settings', context?.slug ?? slug], data);
+    onSuccess: (data, input) => {
+      qc.setQueryData(['settings', input.slug], data);
     },
     // A cleanup-setting write (THR-417) changes every lifecycle entry's
     // automatic_cleanup copy. Refresh the org's per-name and whole-list
     // lifecycle reads after success, and after a failed or unknown outcome
     // too (the write may have applied), so thread chips never keep the
     // opposite mode.
-    onSettled: (_data: SettingsSnapshot | undefined, _error: unknown, patch: OrgSettingsPatch, context: { slug: string } | undefined) => {
-      if (patch.shared_artifacts) void qc.invalidateQueries({ queryKey: sharedArtifactLifecycleRoot(context?.slug ?? slug) });
+    onSettled: (_data, _error, input) => {
+      if (input.patch.shared_artifacts) void qc.invalidateQueries({ queryKey: sharedArtifactLifecycleRoot(input.slug) });
     },
   });
+  return {
+    isPending: mutation.isPending,
+    mutateAsync: (patch: OrgSettingsPatch) => mutation.mutateAsync({ slug, patch, generation }),
+  };
 }
 
 /**
@@ -82,7 +93,7 @@ function useUpdateOrgSettings() {
  * structural sharing returns a reference-identical object for an identical
  * successful refetch.
  */
-function useDaemonCapacity(): CapacityQueryLike<DaemonCapacitySnapshot> {
+function useDaemonCapacity(generation?: string | null): CapacityQueryLike<DaemonCapacitySnapshot> {
   const slug = useRealOrgSlug();
   const qc = useQueryClient();
   const key = capacityQueryKey(slug);
@@ -96,7 +107,7 @@ function useDaemonCapacity(): CapacityQueryLike<DaemonCapacitySnapshot> {
       // exact revert this rule exists to prevent.
       const acceptedNow = () => qc.getQueryData<DaemonCapacitySnapshot>(key);
       try {
-        const data = await settingsApi.getDaemonCapacity(slug);
+        const data = await settingsApi.getDaemonCapacity(slug, generation ?? undefined);
         const settledSeq = nextCapacitySeq();
         if (isDroppedCapacityRead(slug, issuedSeq)) {
           // S5-R1/R2/R8: never publishes, never moves base, never advances the
@@ -120,11 +131,12 @@ function useDaemonCapacity(): CapacityQueryLike<DaemonCapacitySnapshot> {
         throw error;
       }
     },
-    enabled: !!slug,
+    enabled: !!slug && generation !== null,
+    refetchOnMount: generation === undefined ? undefined : 'always',
   });
   return {
-    data: query.data,
-    isLoading: query.isLoading,
+    data: generation === undefined || query.isFetchedAfterMount ? query.data : undefined,
+    isLoading: query.isLoading || (generation !== undefined && !query.isFetchedAfterMount && query.isFetching),
     isError: query.isError,
     error: query.error,
     refetch: () => query.refetch(),
@@ -135,12 +147,13 @@ function useDaemonCapacity(): CapacityQueryLike<DaemonCapacitySnapshot> {
 
 function useUpdateDaemonCapacity(): CapacityMutationLike<DaemonCapacityWrite, DaemonCapacitySnapshot> {
   const slug = useRealOrgSlug();
+  const generation = useTargetGeneration();
   const qc = useQueryClient();
   const key = capacityQueryKey(slug);
   const mutation = useMutation({
     mutationFn: async (body: DaemonCapacityWrite) => {
       await qc.cancelQueries({ queryKey: key });
-      const data = await settingsApi.putDaemonCapacity(slug, body);
+      const data = await settingsApi.putDaemonCapacity(slug, body, generation);
       const settledSeq = nextCapacitySeq();
       // Keyed on the write's SETTLEMENT seq: a read issued during the write
       // carries a higher ISSUE seq and would survive an issue-keyed filter.

@@ -9,6 +9,7 @@
  * current reads never replace an uncertain original or lower a known commit.
  */
 import { useEffect, useReducer } from 'react';
+import { Link, useLocation } from 'react-router-dom';
 import { useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { Button } from '@/design-system/primitives/Button';
 import { useTranslation } from '@/hooks/i18n';
@@ -20,6 +21,7 @@ import {
   type SetupPin, type SequentialLimits, type GenericSequentialLimits,
 } from '@/hooks/workflows';
 import { ApiError } from '@/lib/api';
+import { exactSetupPin } from '@/lib/api/workflowSequential';
 import type { MessageKey } from '@/lib/i18n';
 import { parseSetupDefinition } from '@/lib/workflowSequentialView';
 import { isAccessRefusal } from '@/shared/workflows/SequentialTaskBanner';
@@ -87,27 +89,53 @@ const shortDigest = (digest: string): string => `${digest.slice(0, 12)}…`;
 /** The one release workflow this page sets up; any other listed identity is not shown. */
 const CODING = { identity: 'release/happyranch/coding', label: 'seqwf.setup.workflowCoding' } as const;
 
-export function SequentialSetup({ slug }: { slug: string }): JSX.Element {
+export function SequentialSetup({ slug, scopeLabel, canAct }: { slug: string; scopeLabel: string; canAct: () => boolean }): JSX.Element {
   const { t } = useTranslation();
+  const { search } = useLocation();
+  const query = new URLSearchParams(search);
+  const requestedVersion = query.get('version');
+  query.delete('version');
+  const remainingQuery = query.toString();
+  const currentSetup = `/orgs/${encodeURIComponent(slug)}/settings/organization${remainingQuery ? `?${remainingQuery}` : ''}#workflow-setup`;
   const defs = useSequentialSetupDefinitions();
   const orgFence = useSequentialSettingsFence();
   return <div className="flex flex-col gap-4">
     <ReadState q={defs}>{() => {
       const data = defs.data!;
       if (data.storage !== 'storage readable') return <div className="border-border-default rounded-md border p-4" role="status"><p className="font-medium">{t('seqwf.unavailable')}</p><p className="text-text-muted mt-1 text-sm">{t('seqwf.unavailableBody')}</p></div>;
-      // Latest Coding version only, never the highest across workflows.
-      const latest = data.definitions.filter(d => d.pin.identity === CODING.identity).sort((a, b) => b.pin.version - a.pin.version)[0];
+      const coding = data.definitions.filter(d => d.pin.identity === CODING.identity);
+      const selected = requestedVersion === null
+        ? coding.sort((a, b) => b.pin.version - a.pin.version)[0]
+        : coding.find(d => String(d.pin.version) === requestedVersion);
       // A claim for an identity without a form here (withdrawn, unlisted or missing today)
       // keeps its own original-only lookup; it is never retargeted to the form below.
-      const original = orgFence && orgFence.command.definition.identity !== latest?.pin.identity ? orgFence : null;
-      const def = latest ? parseSetupDefinition(latest.definition_json) : null;
+      const original = orgFence && (
+        !selected || !exactSetupPin(orgFence.command.definition, selected.pin)
+      ) ? orgFence : null;
+      const def = selected ? parseSetupDefinition(selected.definition_json) : null;
       return <>
         {original ? <OriginalOperation key={original.command.operation_key} slug={slug} fence={original} /> : <OriginalNotice slug={slug} />}
-        {!latest ? data.definitions.length ? <p role="status" className="text-text-muted">{t('seqwf.setup.notInstalled', { workflow: t(CODING.label) })}</p>
-          : <p className="text-text-muted">{t('seqwf.definitionsEmpty')}</p>
-          : !def || def.identity !== latest.pin.identity || def.version !== latest.pin.version
-            || ('max_recoveries' in def.limits) !== (latest.pin.compiler === 'workflow-sequential-compiler@2') ? <p role="alert">{t('seqwf.defUnparsed')}</p>
-            : <SetupForm key={JSON.stringify([slug, latest.id])} slug={slug} pin={latest.pin} definitionLimits={def.limits} />}
+        {!selected ? (
+          <div role="status" className="text-text-muted space-y-2 break-words">
+            <p>{requestedVersion !== null ? t('settings.workflowSetup.versionUnavailable', { version: requestedVersion })
+              : data.definitions.length ? t('seqwf.setup.notInstalled', { workflow: t(CODING.label) })
+              : t('seqwf.definitionsEmpty')}</p>
+            {requestedVersion !== null && (
+              <Link className="text-accent-text underline" to={currentSetup}>{t('settings.workflowSetup.openCurrent')}</Link>
+            )}
+          </div>
+        ) : !def || def.identity !== selected.pin.identity || def.version !== selected.pin.version
+          || ('max_recoveries' in def.limits) !== (selected.pin.compiler === 'workflow-sequential-compiler@2') ? (
+          <p role="alert">{t('seqwf.defUnparsed')}</p>
+        ) : <SetupForm
+          key={JSON.stringify([slug, selected.id])}
+          slug={slug}
+          pin={selected.pin}
+          definitionLimits={def.limits}
+          scopeLabel={scopeLabel}
+          canAct={canAct}
+          catalogStale={defs.isFetching || defs.refreshFailed === true}
+        />}
       </>;
     }}</ReadState>
   </div>;
@@ -243,7 +271,10 @@ export async function checkOriginal(actions: Actions, fence: Fence | null, looku
   }
 }
 
-function SetupForm({ slug, pin, definitionLimits }: { slug: string; pin: Pin; definitionLimits: Limits }): JSX.Element {
+function SetupForm({ slug, pin, definitionLimits, scopeLabel, canAct, catalogStale }: {
+  slug: string; pin: Pin; definitionLimits: Limits; scopeLabel: string;
+  canAct: () => boolean; catalogStale: boolean;
+}): JSX.Element {
   const { t } = useTranslation();
   const settings = useSequentialSetupSettings(pin.identity);
   const actions = useSequentialSettingsActions();
@@ -251,7 +282,7 @@ function SetupForm({ slug, pin, definitionLimits }: { slug: string; pin: Pin; de
   const [memory, update] = useSetupMemory(slug, pin.identity);
   // The send lock stays one per org. A fence held by another identity's command only
   // locks this form; its read-only original lookup is shown above the form.
-  const fence = orgFence && orgFence.command.definition.identity === pin.identity ? orgFence : null;
+  const fence = orgFence && exactSetupPin(orgFence.command.definition, pin) ? orgFence : null;
   const otherFence = orgFence && !fence ? orgFence : null;
 
   const notSaved = settings.isError && isNotSaved(settings.error);
@@ -285,10 +316,12 @@ function SetupForm({ slug, pin, definitionLimits }: { slug: string; pin: Pin; de
     if (fence?.phase === 'conflict' && !await actions.adoptConflict(fence.command.operation_key)) return;
     update(m => m.outcome === outcome ? { ...m, outcome: { kind: 'none' } } : m);
   };
+  const savedMismatch = baseline !== null && !exactSetupPin(baseline.snapshot.definition, pin);
+  const firstAdmissionUnavailable = baseline === null && pin.compiler !== 'workflow-sequential-compiler@2';
   const controlBlocked = !!otherFence || locked || conflictPending || !currentKnown || settings.isError && !notSaved
-    || !!baseline && baseline.snapshot.definition.definition_digest !== pin.definition_digest;
+    || settings.isFetching || settings.refreshFailed || catalogStale || savedMismatch || firstAdmissionUnavailable;
   const control = async (admission: 'Allowed' | 'Disabled') => {
-    if (controlBlocked || baseline?.snapshot.admission === admission) return;
+    if (controlBlocked || baseline?.snapshot.admission === admission || !canAct()) return;
     await send({ format: 'workflow-sequential-admission@1', operation_key: `sequential-admission:${crypto.randomUUID()}`,
       expected_generation: baseline?.generation ?? 0, definition: pin, admission });
   };
@@ -322,25 +355,33 @@ function SetupForm({ slug, pin, definitionLimits }: { slug: string; pin: Pin; de
   return <div className="flex flex-col gap-4">
     {settings.refreshFailed && <StaleNotice error={settings.refreshError} refetch={settings.refetch} />}
 
+    <section aria-labelledby="seqwf-setup-selected" className="border-border-default bg-surface-raised rounded-lg border px-4 py-3">
+      <h4 id="seqwf-setup-selected" className="text-text-primary font-medium">
+        {t('settings.workflowSetup.selectedVersion', { version: pin.version })}
+      </h4>
+      <p className="text-text-muted mt-2 text-xs uppercase">{t('seqwf.setup.definitionLimits')}</p>
+      <LimitsLine limits={definitionLimits} />
+    </section>
+
     {/* Effective saved configuration (current read), or Last confirmed while uncertain. */}
     <section aria-labelledby="seqwf-setup-current" className="border-border-default bg-surface-raised rounded-lg border">
       <header className="border-border-default flex flex-wrap items-baseline gap-x-3 gap-y-1 border-b px-4 py-3">
         <h2 id="seqwf-setup-current" className="text-text-primary font-medium">{t(uncertain ? 'seqwf.setup.lastConfirmed' : 'seqwf.setup.current')}</h2>
-        <span className="text-text-muted text-xs">{t('seqwf.versionLink', { identity: pin.identity, version: pin.version })}</span>
+        <span className="text-text-muted text-xs">{t('seqwf.versionLink', {
+          identity: pin.identity, version: current?.snapshot.definition.version ?? baseline?.snapshot.definition.version ?? pin.version,
+        })}</span>
       </header>
       {settings.isError && !notSaved ? <div role="alert" className="p-4"><p className="font-medium">{t('seqwf.setup.currentError')}</p>
         <pre className="text-text-muted mt-2 text-xs whitespace-pre-wrap wrap-anywhere">{reviewDiagnostic(settings.error)}</pre>
         <Button className="mt-3" size="sm" variant="outline" onClick={() => void settings.refetch()}>{t('workflows.refresh')}</Button></div>
         : !currentKnown ? <p role="status" className="text-text-muted p-4">{t('seqwf.loading')}</p>
-          : !current ? <div className="min-w-0 p-4"><p className="text-sm">{t('seqwf.setup.notConfigured')}</p>
-              <p className="text-text-muted mt-2 text-xs uppercase">{t('seqwf.setup.definitionLimits')}</p>
-              <LimitsLine limits={definitionLimits} /></div>
+          : !current ? <div className="min-w-0 p-4"><p className="text-sm">{t('seqwf.setup.notConfigured')}</p></div>
             : <div className="min-w-0 p-4">
                 <p className="text-text-muted text-xs uppercase">{t('seqwf.setup.newRuns')}</p>
                 <p className="mt-1"><span className={`rounded-md px-2 py-0.5 text-sm font-medium ${current.snapshot.admission === 'Allowed' ? 'bg-tier-green-tint text-tier-green' : 'bg-bg-muted text-text-primary'}`}>{t(current.snapshot.admission === 'Allowed' ? 'seqwf.setup.admissionAllowed' : 'seqwf.setup.admissionDisabled')}</span></p>
                 <p className="text-text-muted mt-2 text-xs wrap-anywhere">{t('seqwf.setup.generation', { generation: current.generation, digest: shortDigest(current.snapshot_digest) })}</p>
                 <LimitsLine limits={current.snapshot.limits} />
-                {current.snapshot.definition.definition_digest !== pin.definition_digest && <p className="text-attention mt-2 text-xs">{t('seqwf.setup.versionMismatch', { version: current.snapshot.definition.version })}</p>}
+                {!exactSetupPin(current.snapshot.definition, pin) && <p className="text-attention mt-2 text-xs">{t('seqwf.setup.versionMismatch', { version: current.snapshot.definition.version })}</p>}
             </div>}
     </section>
 
@@ -415,7 +456,11 @@ function SetupForm({ slug, pin, definitionLimits }: { slug: string; pin: Pin; de
 
     <section aria-labelledby="seqwf-setup-admission" className="border-border-default bg-surface-raised rounded-lg border px-4 py-3 text-sm">
       <h2 id="seqwf-setup-admission" className="text-text-primary font-medium">{t('seqwf.setup.newRuns')}</h2>
+      <p className="mt-1">{scopeLabel}</p>
       <p className="mt-1">{t('seqwf.setup.admissionBody')}</p>
+      {firstAdmissionUnavailable && currentKnown && (
+        <p className="text-attention mt-2 text-xs">{t('settings.workflowSetup.firstAdmissionUnavailable')}</p>
+      )}
       <div className="mt-3 flex flex-wrap gap-2">
         <Button size="sm" onClick={() => void control('Allowed')} aria-disabled={controlBlocked || baseline?.snapshot.admission === 'Allowed'} className="aria-disabled:opacity-50">{t('seqwf.setup.allow')}</Button>
         <Button size="sm" variant="outline" onClick={() => void control('Disabled')} aria-disabled={controlBlocked || baseline?.snapshot.admission === 'Disabled'} className="aria-disabled:opacity-50">{t('seqwf.setup.disable')}</Button>

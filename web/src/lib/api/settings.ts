@@ -1,4 +1,5 @@
-import { request } from './client';
+import { getAppStatus, isNativeTarget, isStaleTarget } from '../native/target';
+import { NotSentError, request } from './client';
 import type { SettingsSnapshot, OrgSettingsPatch, NextWakesResponse, DaemonCapacitySnapshot, DaemonCapacityWrite } from './types';
 
 // ── Registration token mint (THR-052 PR-3) ──
@@ -38,32 +39,53 @@ export interface RuntimeRegistrationTokenMintRequest {
 
 export const mintRuntimeRegistrationToken = (
   body: RuntimeRegistrationTokenMintRequest,
-): Promise<RegistrationTokenMintResponse> =>
-  request('/auth/registration-token/runtime', {
+  generation?: string,
+): Promise<RegistrationTokenMintResponse> => {
+  if (generation !== undefined) requireLocalSettingsTarget(generation);
+  return request('/auth/registration-token/runtime', {
     method: 'POST',
-    body,
+    body, pinnedTarget: generation, replayOnUnauthorized: generation === undefined ? undefined : false,
   });
+};
 
-export const getSettings = (slug: string): Promise<SettingsSnapshot> =>
-  request(`/orgs/${slug}/settings`);
+export const getSettings = (slug: string, generation?: string): Promise<SettingsSnapshot> =>
+  request(`/orgs/${slug}/settings`, { pinnedRead: generation });
 
-export const putOrgSettings = (
+/** Client-side admission for a Settings action bound to one target epoch. */
+export function requireLocalSettingsTarget(generation: string | null): asserts generation is string {
+  const app = getAppStatus();
+  if (generation === null || isStaleTarget(generation)
+    || (isNativeTarget() && (app?.target?.kind !== 'local' || app.state !== 'ready'))) {
+    throw new NotSentError();
+  }
+}
+
+export const putOrgSettings = async (
   slug: string,
   patch: OrgSettingsPatch,
-): Promise<SettingsSnapshot> =>
-  request(`/orgs/${slug}/settings/org`, { method: 'PUT', body: patch });
+  generation?: string | null,
+): Promise<SettingsSnapshot> => {
+  if (generation !== undefined) requireLocalSettingsTarget(generation);
+  return request(`/orgs/${slug}/settings/org`, {
+    method: 'PUT', body: patch, pinnedTarget: generation, replayOnUnauthorized: generation === undefined ? undefined : false,
+  });
+};
 
-export const getDaemonCapacity = (slug: string): Promise<DaemonCapacitySnapshot> =>
-  request(`/orgs/${slug}/settings/daemon-capacity`);
+export const getDaemonCapacity = (slug: string, generation?: string): Promise<DaemonCapacitySnapshot> =>
+  request(`/orgs/${slug}/settings/daemon-capacity`, { pinnedRead: generation });
 
-export const putDaemonCapacity = (
+export const putDaemonCapacity = async (
   slug: string,
   body: DaemonCapacityWrite,
+  generation?: string | null,
 ): Promise<DaemonCapacitySnapshot> => {
+  if (generation !== undefined) requireLocalSettingsTarget(generation);
   const { revision, ...payload } = body;
   return request(`/orgs/${slug}/settings/daemon-capacity`, {
     method: 'PUT',
     body: payload,
+    pinnedTarget: generation,
+    replayOnUnauthorized: false,
     headers: { 'If-Match': `"${revision}"` },
   });
 };

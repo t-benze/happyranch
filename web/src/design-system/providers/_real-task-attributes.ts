@@ -89,13 +89,13 @@ const shape = <T>(q: Shaped<T>): TaskAttributesQuery<T> => ({
 });
 
 export const realTaskAttributesApi: TaskAttributesApi = {
-  useDefinitionList: () => {
+  useDefinitionList: (enabled = true) => {
     const slug = useSlug();
     const recovery = useSyncExternalStore(subscribeNativeRecovery, getNativeRecoveryState, getNativeRecoveryState);
     return shape(useQuery({
       queryKey: taskAttributeKeys.list(slug),
       queryFn: () => taskAttributes.listDefinitions(slug, { include_archived: true }),
-      enabled: !!slug && recovery === null,
+      enabled: enabled && !!slug && recovery === null,
     }));
   },
   useDefinitionReads: (ids, enabled) => {

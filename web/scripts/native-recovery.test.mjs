@@ -47,6 +47,7 @@ const auth = await import('../src/lib/auth.ts');
 const client = await import('../src/lib/api/client.ts');
 const artifacts = await import('../src/lib/api/artifacts.ts');
 const tasks = await import('../src/lib/api/tasks.ts');
+const settings = await import('../src/lib/api/settings.ts');
 const { subscribeSSE } = await import('../src/lib/api/sse.ts');
 
 const { ApiError, NativeRecoveryError, request } = client;
@@ -233,6 +234,22 @@ test('request: 401 still clears, re-bootstraps and replays once (unchanged)', as
   assert.equal(calls[2].auth, 'Bearer tok-2');
   assert.equal(recovery.getNativeRecoveryState(), null);
 });
+
+for (const [section, submit, path] of [
+  ['General', () => settings.putOrgSettings('willow', { session_timeout_seconds: 120 }, 'browser'), '/api/v1/orgs/willow/settings/org'],
+  ['Capacity', () => settings.putDaemonCapacity('willow', { revision: 'old', queue_workers: 4, host_global_session_cap: 11, rationale: 'Synthetic capacity check', confirm_environment_shadow: false }), '/api/v1/orgs/willow/settings/daemon-capacity'],
+]) {
+  test(`Settings ${section}: a 401 refreshes the bearer without resending the write`, async () => {
+    queue.push(json(401, { detail: 'bad token' }), json(200, { token: 'tok-2' }));
+    // An automatic replay would succeed in this fixture, exposing the extra request.
+    queue.push(json(200, { saved: true }));
+    await assert.rejects(submit(), { status: 401 });
+    assert.deepEqual(PATHS(calls), [path, '/api/v1/auth/bootstrap']);
+    assert.deepEqual(await submit(), { saved: true });
+    assert.deepEqual(PATHS(calls), [path, '/api/v1/auth/bootstrap', path]);
+    assert.equal(calls[2].auth, 'Bearer tok-2');
+  });
+}
 
 test('request: network failure propagates unchanged, no state', async () => {
   queue.push(networkFailure());

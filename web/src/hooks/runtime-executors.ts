@@ -26,10 +26,12 @@ const RUNTIME_PROFILES_KEY = ['runtime-profiles'] as const;
 
 /** The custom executor profiles registered in the machine-global runtime
  *  store, each with its executable, adapter, and present/path health signal. */
-export function useRuntimeProfiles(): QueryLike<RuntimeProfileList> {
+export function useRuntimeProfiles(generation?: string | null): QueryLike<RuntimeProfileList> {
   return useQuery({
-    queryKey: RUNTIME_PROFILES_KEY,
-    queryFn: () => api.listRuntimeProfiles(),
+    queryKey: generation === undefined ? RUNTIME_PROFILES_KEY : [...RUNTIME_PROFILES_KEY, 'settings', generation],
+    enabled: generation !== null,
+    refetchOnMount: generation === undefined ? undefined : 'always',
+    queryFn: ({ signal }) => api.listRuntimeProfiles(generation ?? undefined, signal),
     staleTime: 10_000,
   }) as QueryLike<RuntimeProfileList>;
 }
@@ -39,8 +41,8 @@ export function useRuntimeProfiles(): QueryLike<RuntimeProfileList> {
  *  pattern the registered-binary registry uses (THR-107 S3). */
 export function useRemoveRuntimeProfile() {
   const qc = useQueryClient();
-  return useMutation<RemoveRuntimeProfileResponse, unknown, string>({
-    mutationFn: (name) => api.removeRuntimeProfile(name),
+  return useMutation<RemoveRuntimeProfileResponse, unknown, { name: string; generation: string | null }>({
+    mutationFn: ({ name, generation }) => api.removeRuntimeProfile(name, generation),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: RUNTIME_PROFILES_KEY });
     },

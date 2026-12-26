@@ -78,7 +78,7 @@ export function createTaskAttributeDefinitionFixture(org) {
 }
 
 export async function runTaskAttributeDefinitionCases(h, { org, only = '', context = '', outcome = '' }) {
-  const { openPage, closePage, evaluate, waitTrue, clickSrc, cdp, capture, check, beginCase, endCase, fixture, base, tr, seedLocale, crossTabSwitch, ledger } = h;
+  const { openPage, closePage, evaluate, waitTrue, clickSrc, cdp, capture, check, beginCase, endCase, fixture, base, tr, seedLocale, crossTabSwitch, tabReturnControl, ledger } = h;
   const validCases = ['W01', 'W02', 'W03', 'W04', 'W05', 'W06', 'W07'];
   const selected = new Set(only ? only.split(',') : validCases);
   if ([...selected].some((id) => !validCases.includes(id))) throw new Error('unknown --tad-case (W08 has no Settings prototype renderer)');
@@ -266,11 +266,26 @@ export async function runTaskAttributeDefinitionCases(h, { org, only = '', conte
       }
       await evaluate(page, `window.tadName = document.querySelector('#ta-name'); tadName.focus(); tadName.setSelectionRange(1, 5); window.tadDialog = ${editor}; true;`);
       await geometry(page, `draft-${state}-${tag}`, locale, width);
+      await evaluate(page, `(() => {
+        window.tadVisibility = [];
+        document.addEventListener('visibilitychange', () => tadVisibility.push(document.visibilityState));
+        return true;
+      })()`);
+      const controlFrom = ledger.length;
+      const controlStart = Date.now();
+      await tabReturnControl(page);
+      const controlRequests = ledger.slice(controlFrom);
+      check('unchanged locale control leaves and returns to the foreground', await evaluate(page, `[document.documentElement.lang, document.visibilityState, tadVisibility]`), [locale, 'visible', ['hidden', 'visible']]);
+      check('unchanged locale control full request ledger', controlRequests.map(({ method, path, search }) => [method, path, search]), [['GET', '/api/v1/metrics', '']]);
+      check('control request falls within the foreground round trip', controlRequests.length === 1 && controlRequests[0].t >= controlStart && controlRequests[0].t <= Date.now(), true);
+      await evaluate(page, 'tadVisibility.length = 0; true');
       for (const next of [locale === 'en' ? 'zh-CN' : 'en', locale]) {
         const before = ledger.length;
-        await crossTabSwitch(page, next);
+        const start = Date.now();
+        await crossTabSwitch(page, next, { background: true });
+        check('locale changes while the tested tab remains visible', await evaluate(page, `[document.documentElement.lang, document.visibilityState, tadVisibility]`), [next, 'visible', []]);
         check('same nodes, draft, focus, selection', await evaluate(page, `[tadName === document.querySelector('#ta-name'), tadDialog === (${editor}), tadName.value, document.activeElement === tadName, tadName.selectionStart, tadName.selectionEnd]`), [true, true, 'Draft 🧭 retained', true, 1, 5]);
-        check('locale sends no API request', ledger.length, before);
+        check('locale sends no API request', ledger.slice(before).map(({ method, path, search, t }) => ({ method, path, search, elapsedMs: t - start })), []);
       }
       if (state === 'unknownCommit') {
         await clickSrc(page, button('owners.save.checkList', locale));

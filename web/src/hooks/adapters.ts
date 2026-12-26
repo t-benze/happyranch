@@ -29,10 +29,12 @@ const ADAPTERS_KEY = ['runtime-adapters'] as const;
 
 /** The custom adapters registered in the machine-global durable store,
  *  each with server-authoritative eligibility for recovery actions. */
-export function useAdapters(): QueryLike<AdapterEntry[]> {
+export function useAdapters(generation?: string | null): QueryLike<AdapterEntry[]> {
   return useQuery({
-    queryKey: ADAPTERS_KEY,
-    queryFn: () => adaptersApi.listAdapters(),
+    queryKey: generation === undefined ? ADAPTERS_KEY : [...ADAPTERS_KEY, 'settings', generation],
+    enabled: generation !== null,
+    refetchOnMount: generation === undefined ? undefined : 'always',
+    queryFn: ({ signal }) => adaptersApi.listAdapters(generation ?? undefined, signal),
     staleTime: 10_000,
   }) as QueryLike<AdapterEntry[]>;
 }

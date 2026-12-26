@@ -472,8 +472,12 @@ or `role_overrides` key. Invalid ceilings return `sequential_settings_limits_inv
 (422). Old Save@1 PUT returns `sequential_settings_format_retired` (409) without
 writing. Historical @1 reads and immutable engine@1 bytes remain readable.
 
-First Allow or Disable creates generation 1 directly using definition ceilings.
-Later admission preserves exact saved caps, including node-bound omission; a
+First Allow or Disable requires the installed generic Coding v3 pin and creates
+generation 1 directly using definition ceilings. Browser and desktop honor the
+optional Settings `version` query on every Setup entry. Selected definition
+ceilings and the single identity-wide saved version and limits appear separately.
+A retired or missing selection offers an explicit link to current Coding Setup.
+Later exact-pin admission preserves saved caps, including node-bound omission; a
 mismatched saved definition returns `sequential_settings_definition_required`
 (409). The operation advances one generation under the same Save CAS, and allocates no
 run/task/event. A fresh key advances even for the same admission value. Stale

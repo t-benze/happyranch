@@ -25,16 +25,33 @@ test('Main Settings routes select exactly the requested page', () => {
   assert.deepEqual(settingsRequestFromPath('/orgs/acme/settings/organization/extra'), { dialog: 'settings', section: 'organization' });
 });
 
-test('bare, legacy and unknown org pages select Capacity', () => {
-  for (const path of ['/orgs/acme/settings', '/orgs/acme/settings/', '/orgs/acme/settings/system', '/orgs/acme/settings/assistant', '/orgs/acme/settings/agents', '/orgs/acme/settings/nope']) {
-    assert.deepEqual(settingsRequestFromPath(path), { dialog: 'settings', section: 'daemon-capacity' }, path);
+test('bare Settings opens General or retains its existing owner', () => {
+  for (const path of ['/orgs/acme/settings', '/orgs/acme/settings/']) {
+    const request = settingsRequestFromPath(path);
+    assert.deepEqual(applyOpenRequest(CLOSED, request), { dialog: 'settings', section: 'organization' }, path);
+    const shown = { dialog: 'settings', section: 'executors' };
+    assert.equal(applyOpenRequest(shown, request), shown, path);
   }
 });
 
-// THR-424 v4: the page route redirects the removed Coding page to Organization (workflow Setup); the dialog mirrors it.
-test('the removed coding page selects Organization, where workflow Setup lives', () => {
-  assert.deepEqual(settingsRequestFromPath('/orgs/acme/settings/coding'), { dialog: 'settings', section: 'organization' });
-  assert.deepEqual(settingsRequestFromPath('/orgs/acme/settings/coding/'), { dialog: 'settings', section: 'organization' });
+test('legacy, disabled and unknown pages have named unavailable destinations', () => {
+  for (const page of ['system', 'assistant', 'agents', 'nope', 'task-attributes']) {
+    assert.deepEqual(settingsRequestFromPath(`/orgs/acme/settings/${page}`), {
+      dialog: 'settings', section: 'organization', intent: { search: '', hash: '', unavailable: page },
+    }, page);
+  }
+});
+
+test('Coding aliases preserve a specific version and focus Setup in the dialog', () => {
+  for (const path of ['/orgs/acme/settings/coding', '/orgs/acme/settings/coding/', '/orgs/acme/workflows/setup']) {
+    const request = settingsRequestFromPath(path, [], '?version=1', '');
+    assert.deepEqual(applyOpenRequest(CLOSED, request), {
+      dialog: 'settings', section: 'organization', intent: { search: '?version=1', hash: '#workflow-setup' },
+    }, path);
+  }
+  assert.deepEqual(settingsRequestFromPath('/orgs/acme/settings/organization', [], '', '#settings-guest-apps'), {
+    dialog: 'settings', section: 'organization', intent: { search: '', hash: '#settings-guest-apps' },
+  });
 });
 
 test('the retired Workflows Setup URL is recognised exactly and is not a Settings path', () => {
@@ -65,7 +82,7 @@ test('one dialog at a time: opening the other replaces it', () => {
   assert.deepEqual(settings, { dialog: 'settings', section: 'organization' });
   const connection = applyOpenRequest(settings, { dialog: 'connection' });
   assert.deepEqual(connection, { dialog: 'connection' });
-  assert.deepEqual(applyOpenRequest(connection, { dialog: 'settings' }), { dialog: 'settings', section: 'daemon-capacity' });
+  assert.deepEqual(applyOpenRequest(connection, { dialog: 'settings' }), { dialog: 'settings', section: 'organization' });
 });
 
 test('repeated Settings entry without a page keeps the page already shown', () => {
@@ -104,7 +121,7 @@ test('invalid app.dialogRequested payloads are ignored', () => {
 test('native Settings entry keeps the shown page, else defaults by Main context', () => {
   const inOrg = nativeDialogRequest('settings', '/orgs/acme/dashboard');
   const orgLess = nativeDialogRequest('settings', '/');
-  assert.deepEqual(applyOpenRequest(CLOSED, inOrg), { dialog: 'settings', section: 'daemon-capacity' });
+  assert.deepEqual(applyOpenRequest(CLOSED, inOrg), { dialog: 'settings', section: 'organization' });
   assert.deepEqual(applyOpenRequest(CLOSED, orgLess), { dialog: 'settings', section: 'preferences' });
   const shown = { dialog: 'settings', section: 'organization' };
   assert.equal(applyOpenRequest(shown, orgLess), shown);

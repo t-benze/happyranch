@@ -27,12 +27,16 @@ function refreshSummaryMetadata(qc: ReturnType<typeof useQueryClient>, slug: str
 }
 
 export const realIdentitiesApi: IdentitiesApi = {
-  useIdentities: () => {
+  useIdentities: (generation) => {
     const slug = useSlug();
-    return useQuery({
-      queryKey: identityKey(slug), queryFn: ({ signal }) => identities.listIdentities(slug, signal),
-      enabled: !!slug, staleTime: 30_000, refetchInterval: 30_000,
+    const query = useQuery({
+      queryKey: identityKey(slug), queryFn: ({ signal }) => identities.listIdentities(slug, signal, generation ?? undefined),
+      enabled: !!slug && generation !== null, staleTime: 30_000, refetchInterval: 30_000,
+      refetchOnMount: generation === undefined ? undefined : 'always',
     });
+    if (generation === undefined) return query;
+    return { ...query, data: query.isFetchedAfterMount ? query.data : undefined };
+
   },
   useReadIdentities: () => {
     const qc = useQueryClient();
@@ -55,10 +59,10 @@ export const realIdentitiesApi: IdentitiesApi = {
   useRenameIdentity: () => {
     const qc = useQueryClient();
     return useMutation({
-      mutationFn: async ({ slug, kind, canonicalId, body }: Parameters<ReturnType<IdentitiesApi['useRenameIdentity']>['mutateAsync']>[0]) => {
+      mutationFn: async ({ slug, kind, canonicalId, body, generation }: Parameters<ReturnType<IdentitiesApi['useRenameIdentity']>['mutateAsync']>[0]) => {
         await qc.cancelQueries({ queryKey: identityKey(slug), exact: true }, { revert: false });
         const result = kind === 'founder'
-          ? await identities.renameFounder(slug, body)
+          ? await identities.renameFounder(slug, body, generation)
           : await identities.renameAgent(slug, canonicalId, body);
         if (result.kind !== kind || result.canonical_id !== canonicalId) throw new Error('Identity receipt mismatch');
         qc.setQueryData<IdentityList>(identityKey(slug), (cached) => cached && ({ identities: cached.identities.map((i: IdentityView) =>

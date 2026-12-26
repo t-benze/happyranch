@@ -1987,7 +1987,7 @@ async function main() {
     } else if (selectedSlice === 'task-attr-list') {
       await runTaskAttrListCases({ ...h, openPage, closePage, capture, check, beginCase, endCase, crossTabSwitch, cdp, ledger: LEDGER, base, tr, seedLocale, chineseNavigator: CHINESE_NAVIGATOR, fixture: talFixture }, { org: ORG, only: arg('tal-case', '') });
     } else if (selectedSlice === 'task-attr-definitions') {
-      await runTaskAttributeDefinitionCases({ ...h, openPage, closePage, capture, check, beginCase, endCase, crossTabSwitch, cdp, ledger: LEDGER, base, tr, seedLocale, fixture: tadFixture }, { org: ORG, only: arg('tad-case', ''), context: arg('tad-context', ''), outcome: arg('tad-outcome', '') });
+      await runTaskAttributeDefinitionCases({ ...h, openPage, closePage, capture, check, beginCase, endCase, crossTabSwitch, tabReturnControl, cdp, ledger: LEDGER, base, tr, seedLocale, fixture: tadFixture }, { org: ORG, only: arg('tad-case', ''), context: arg('tad-context', ''), outcome: arg('tad-outcome', '') });
     } else if (selectedSlice === 'agents-create') {
       await runAgentsCreateCases({ ...h, openPage, closePage, capture, check, beginCase, endCase, crossTabSwitch, cdp, ledger: LEDGER, base, tr, seedLocale, fixture: acFixture }, { org: ORG, only: arg('ac-case', '') });
     } else if (selectedSlice === 'health-trends') {

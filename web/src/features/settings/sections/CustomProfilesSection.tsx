@@ -20,6 +20,7 @@
  * registry (executors.json) keyed by the profile name — the same gating as
  * built-ins (THR-107 seq155). No PATH-based fallback is used.
  */
+import type { SettingsScope } from '../useSettingsScope';
 import { useParams } from 'react-router-dom';
 import { OwnerSaveNotice, useConfigOwner } from '@/shared/owners';
 import { REMOTE_OPS, isRemoteReadOnlyError, useRemoteHost, useRemoteReadOnly } from '@/lib/remotePolicy';
@@ -36,6 +37,7 @@ import {
 } from '@/hooks/runtime-executors';
 import { useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from '@/hooks/i18n';
+import { useTargetGeneration } from '@/lib/native/hooks';
 import type { MessageKey } from '@/lib/i18n';
 import { isOrgSecretContentRefused, ORG_SECRET_CONTENT_REFUSED_KEY } from '@/lib/orgSecretRefusal';
 
@@ -116,14 +118,19 @@ function HealthPill({ present }: { present: boolean }): JSX.Element {
 function ProfileRow({
   profile,
   adapters,
+  scope,
   onReconnect,
 }: {
   profile: RuntimeProfileEntry;
   adapters: AdapterEntry[];
+  scope?: SettingsScope;
   onReconnect?: (name: string) => void;
 }): JSX.Element {
   const { t, render } = useTranslation();
+  const scopeLabel = scope?.label;
   const [confirming, setConfirming] = useState(false);
+  const generation = useTargetGeneration();
+  const [confirmGeneration, setConfirmGeneration] = useState<string | null>(null);
   const [error, setError] = useState<HeldError | null>(null);
   const remove = useRemoveRuntimeProfile();
   const qc = useQueryClient();
@@ -148,19 +155,16 @@ function ProfileRow({
   const reconnectReadOnly = useRemoteHost() !== null;
 
   const onConfirmRemove = async (): Promise<void> => {
-    if (removeReadOnly) return;
+    if (scope?.canAct() === false || removeReadOnly || confirmGeneration === null || confirmGeneration !== generation) return;
     setError(null);
     const result = await owner.track(async () => {
       try {
-        await remove.mutateAsync(profile.name);
+        await remove.mutateAsync({ name: profile.name, generation: confirmGeneration });
       } catch (err) {
-        // 404 = the name is no longer a custom profile (removed out from under
-        // us). The end state we wanted — profile gone — already holds, so treat
-        // it as success: force a refetch (the mutation's onSuccess didn't run)
-        // and collapse.
+        // A fresh list can show the current state after a 404. The refusal
+        // does not acknowledge a removal by this action.
         if (err instanceof ApiError && err.status === 404) {
           void qc.invalidateQueries({ queryKey: RUNTIME_PROFILES_KEY });
-          return;
         }
         throw err;
       }
@@ -222,14 +226,16 @@ function ProfileRow({
 
       {/* Guarded remove: first click arms a confirm/cancel step (S3 has no
           confirm-before-destructive primitive to reuse). */}
-      <div className="mt-3 flex items-center gap-2">
+      <div className="mt-3 flex flex-wrap items-center gap-2">
         {confirming ? (
           <>
+            {scopeLabel && <p className="text-text-secondary w-full break-words text-sm">{scopeLabel}</p>}
+            <p className="text-feedback-danger w-full text-sm">{t('settings.executors.profiles.removeImpact')}</p>
             <Button
               type="button"
               variant="destructive"
               onClick={() => void onConfirmRemove()}
-              disabled={removing || removeReadOnly}
+              disabled={removing || removeReadOnly || owner.saveRefused || confirmGeneration !== generation}
               data-testid={`profile-confirm-remove-${profile.name}`}
             >
               {removing
@@ -265,8 +271,11 @@ function ProfileRow({
             <Button
               type="button"
               variant="secondary"
-              onClick={() => setConfirming(true)}
-              disabled={removeReadOnly}
+              onClick={() => {
+                setConfirmGeneration(generation);
+                setConfirming(true);
+              }}
+              disabled={removeReadOnly || owner.saveRefused || generation === null}
               data-testid={`profile-remove-${profile.name}`}
             >
               <Trash2 aria-hidden="true" size={14} />
@@ -293,14 +302,17 @@ function ProfileRow({
 
 export function CustomProfilesSection({
   onReconnect,
+  scope,
 }: {
   /** Reopen the shared ConnectFlow for this existing profile name (#701). */
   onReconnect?: (name: string) => void;
+  scope?: SettingsScope;
 } = {}): JSX.Element {
   const { t, render } = useTranslation();
-  const query = useRuntimeProfiles();
+  const readGeneration = scope ? (scope.label ? scope.generation : null) : undefined;
+  const query = useRuntimeProfiles(readGeneration);
   const profiles = query.data?.profiles ?? [];
-  const adaptersQuery = useAdapters();
+  const adaptersQuery = useAdapters(readGeneration);
   const adapters = adaptersQuery.data ?? [];
 
   return (
@@ -350,6 +362,7 @@ export function CustomProfilesSection({
                 key={profile.name}
                 profile={profile}
                 adapters={adapters}
+                scope={scope}
                 onReconnect={onReconnect}
               />
             ))}

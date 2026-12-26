@@ -22,11 +22,13 @@ import type { ConfigOwner } from './useConfigOwner';
 export function OwnerSaveNotice({
   owner,
   detail,
+  checkUnavailable,
   className = 'mb-4',
 }: {
   owner: ConfigOwner;
   /** Verbatim daemon diagnostic for a failed save, if any. */
   detail?: string | null;
+  checkUnavailable?: string;
   className?: string;
 }): JSX.Element | null {
   const { t } = useTranslation();
@@ -82,7 +84,7 @@ export function OwnerSaveNotice({
             {t(owner.checking ? 'owners.save.checking' : 'owners.save.checkResult')}
           </Button>
         ) : (
-          <p className="text-text-secondary mt-1 text-xs">{t('owners.save.checkUnavailable', params)}</p>
+          <p className="text-text-secondary mt-1 text-xs">{checkUnavailable ?? t('owners.save.checkUnavailable', params)}</p>
         )}
         {owner.checkFailed && !owner.checking && (
           <p className="text-feedback-danger mt-1 text-xs">{t('owners.save.checkFailed')}</p>

@@ -12,7 +12,7 @@ import { AddressableNameEditor } from '@/shared/identities/AddressableNameEditor
  * Live-vs-restart (derived from daemon config-loading code — see KB
  * org-config-reload-semantics):
  * - session_timeout_seconds: re-read per session spawn → LIVE ✓
- * - dreaming.*: re-read per scheduler tick (≤60s) → LIVE ✓
+ * - dreaming.*: re-read per scheduler evaluation
  * - threads.*: re-read per request/invocation → LIVE ✓
  *
  * ALL org fields are live-apply. None require restart.
@@ -25,8 +25,8 @@ import { AddressableNameEditor } from '@/shared/identities/AddressableNameEditor
  * tagged with the draft revision it was sent for: when the user kept editing
  * during the save, the success updates the saved baseline only and the newer
  * draft stays unsaved. A failed save shows the C3 copy; an unknown result
- * offers Check result (a fresh same-org read compared with what was sent). A
- * changed org read never overwrites unsent edits.
+ * remains held because this route has no original-operation receipt lookup.
+ * A changed org read never overwrites unsent edits.
  */
 import { forwardRef, useState, useCallback, useEffect, useRef, useMemo } from 'react';
 import {
@@ -42,19 +42,18 @@ import { EligibilityEditorDialog } from '@/shared/work-hours/EligibilityEditorDi
 import { SavedBanner } from '@/shared/work-hours/SavedBanner';
 import { extractServerErrors, renderServerError } from '@/shared/work-hours/extractServerErrors';
 import type { OrgSettings, OrgSettingsPatch } from '@/lib/api/types';
-import { useReadOrgSettingsNow, useUpdateOrgSettings } from '@/hooks/settings';
+import { useUpdateOrgSettings } from '@/hooks/settings';
 import { OwnerSaveNotice, useConfigOwner } from '@/shared/owners';
 import { REMOTE_OPS, isRemoteReadOnlyError, useRemoteReadOnly } from '@/lib/remotePolicy';
 import { RemoteReadOnlyNote } from '@/shared/remotePolicy/RemoteReadOnlyNote';
 import { useAgentsList } from '@/hooks/agents';
 import { useParams } from 'react-router-dom';
 import { useTranslation } from '@/hooks/i18n';
+import { useTargetGeneration } from '@/lib/native/hooks';
 import { features } from '@/config/features';
 import { isOrgSecretContentRefused, ORG_SECRET_CONTENT_REFUSED_KEY } from '@/lib/orgSecretRefusal';
 import { ApiError } from '@/lib/api';
 import { SharedArtifactsCleanupStatus } from './SharedArtifactsCleanupStatus';
-import { useQueryClient } from '@tanstack/react-query';
-import { sharedArtifactLifecycleRoot } from '@/lib/sharedArtifactLifecycleKeys';
 
 interface FieldState {
   timeout: string;
@@ -88,49 +87,26 @@ function buildFieldState(org: OrgSettings): FieldState {
   };
 }
 
-/**
- * Check result (S6-W2a): whether a reread org snapshot matches EVERY field of
- * the submitted patch. Any difference means the save did not fully apply.
- */
-function patchApplied(patch: OrgSettingsPatch, org: OrgSettings): boolean {
-  if ('session_timeout_seconds' in patch && patch.session_timeout_seconds !== org.session_timeout_seconds) return false;
-  const dreaming = patch.dreaming;
-  if (dreaming) {
-    const saved = org.dreaming;
-    if (dreaming.enabled !== undefined && dreaming.enabled !== saved.enabled) return false;
-    if (dreaming.schedule && (dreaming.schedule.time !== saved.schedule.time || dreaming.schedule.timezone !== saved.schedule.timezone)) return false;
-    if (dreaming.catch_up_on_startup !== undefined && dreaming.catch_up_on_startup !== saved.catch_up_on_startup) return false;
-  }
-  const threads = patch.threads;
-  if (threads) {
-    if (threads.enabled !== undefined && threads.enabled !== org.threads.enabled) return false;
-    if (threads.invocation_timeout_seconds !== undefined && threads.invocation_timeout_seconds !== org.threads.invocation_timeout_seconds) return false;
-  }
-  if (patch.shared_artifacts && patch.shared_artifacts.automatic_cleanup !== org.shared_artifacts.automatic_cleanup) return false;
-  return true;
-}
-
 interface Props {
   org: OrgSettings;
+  scopeLabel?: string | null;
+  canAct?: () => boolean;
 }
 
-export function OrganizationSection({ org }: Props): JSX.Element {
+export function OrganizationSection({ org, scopeLabel, canAct }: Props): JSX.Element {
   const [fields, setFields] = useState<FieldState>(() => buildFieldState(org));
   const [lastSaved, setLastSaved] = useState<FieldState>(() => buildFieldState(org));
   const [saveState, setSaveState] = useState<SaveState>({ phase: 'idle' });
   const { t, render } = useTranslation();
-  const mutation = useUpdateOrgSettings();
-  const queryClient = useQueryClient();
+  const generation = useTargetGeneration();
+  const mutation = useUpdateOrgSettings(generation);
   const readOnlyHost = useRemoteReadOnly(REMOTE_OPS.orgSettings, REMOTE_OPS.teamsSettings);
-  const agentsQuery = useAgentsList();
+  const agentsQuery = useAgentsList({ enabled: features.work_hours_ui && (canAct === undefined || !!scopeLabel) });
   const agentsList = useMemo(
     () => agentsQuery.data?.agents ?? [],
     [agentsQuery.data?.agents],
   );
   const savingLatch = useRef(false);
-  const readOrgSettings = useReadOrgSettingsNow();
-  /** The complete patch the latest save sent, for Check result. */
-  const submittedRef = useRef<OrgSettingsPatch | null>(null);
   const fieldsRef = useRef(fields);
   fieldsRef.current = fields;
 
@@ -156,13 +132,12 @@ export function OrganizationSection({ org }: Props): JSX.Element {
     workHoursToggleRef.current?.focus();
   }, []);
 
-  const workHoursSentRef = useRef<boolean | null>(null);
   async function setEnabled(next: boolean) {
-    if (workHoursOwner.isBusy() || readOnlyHost !== null) return; setWhError(null); // one save at a time: keep the sent value (Check result)
-    workHoursSentRef.current = next;
+    if (canAct?.() === false || workHoursOwner.isBusy() || workHoursOwner.saveRefused || readOnlyHost !== null) return;
+    setWhError(null);
     const result = await workHoursOwner.track(() => mutation.mutateAsync({ working_hours: { enabled: next } }));
     if (result.ok) setWhSaved(true);
-    // An unknown result is shown (with Check result) by the owner notice.
+    // An unknown result is held and shown by the owner notice.
     // A remote_read_only refusal is shown by the owner notice (S8-2b).
     else if (result.outcome === 'failed' && !isRemoteReadOnlyError(result.error)) setWhError(extractServerErrors(result.error).join('; '));
   }
@@ -209,25 +184,12 @@ export function OrganizationSection({ org }: Props): JSX.Element {
       setFields({ ...lastSavedRef.current });
       setSaveState({ phase: 'idle' });
     },
-    checkResult: async () => {
-      const sent = submittedRef.current;
-      if (!sent) return 'unknown';
-      const snapshot = await readOrgSettings();
-      // A resolved unknown cleanup-setting write refreshes the org's thread
-      // attachment lifecycle reads, whichever way it settled.
-      if (sent.shared_artifacts && orgSlug) void queryClient.invalidateQueries({ queryKey: sharedArtifactLifecycleRoot(orgSlug) });
-      return patchApplied(sent, snapshot.org) ? 'saved' : 'not_saved';
-    },
   });
   const workHoursOwner = useConfigOwner({
     page: 'settings.workHours',
     org: orgSlug ?? null,
     dirty: false,
     draft: null,
-    checkResult: async () => {
-      const snapshot = await readOrgSettings();
-      return snapshot.org.working_hours.enabled === workHoursSentRef.current ? 'saved' : 'not_saved';
-    },
   });
 
   const update = useCallback(
@@ -238,9 +200,10 @@ export function OrganizationSection({ org }: Props): JSX.Element {
   );
 
   const handleDiscard = useCallback(() => {
+    if (owner.isBusy() || owner.saveRefused) return;
     setFields({ ...lastSaved });
     setSaveState({ phase: 'idle' });
-  }, [lastSaved]);
+  }, [lastSaved, owner]);
 
   const buildPatch = useCallback((): OrgSettingsPatch => {
     // Only the sections the user changed are sent (THR-417 F1): an unchanged
@@ -279,8 +242,8 @@ export function OrganizationSection({ org }: Props): JSX.Element {
   }, [fields, lastSaved]);
 
   const handleSave = useCallback(async () => {
-    if (savingLatch.current || !orgSlug || readOnlyHost !== null) return;
-    // No new save while a prior result is unknown (Check result first).
+    if (canAct?.() === false || savingLatch.current || !orgSlug || readOnlyHost !== null) return;
+    // Hold an unresolved save, including a possible partial publication.
     if (owner.saveRefused) return;
     const generation = orgGeneration.current;
     savingLatch.current = true;
@@ -289,7 +252,6 @@ export function OrganizationSection({ org }: Props): JSX.Element {
       const patch = buildPatch();
       const ticket = owner.begin(owner.draftRevision);
       if (ticket === null) { setSaveState({ phase: 'idle' }); return; }
-      submittedRef.current = patch;
       const result = await owner.track(() => mutation.mutateAsync(patch), undefined, ticket);
       if (orgGeneration.current !== generation) return;
       if (!result.ok) throw result.error;
@@ -309,7 +271,7 @@ export function OrganizationSection({ org }: Props): JSX.Element {
       if (isOrgSecretContentRefused(err)) setSaveState({ phase: 'error', message: '', refused: true });
       else setSaveState({ phase: 'error', message: isRemoteReadOnlyError(err) ? '' : msg });
     } finally { savingLatch.current = false; }
-  }, [buildPatch, mutation, orgSlug, owner, readOnlyHost]);
+  }, [buildPatch, canAct, mutation, orgSlug, owner, readOnlyHost]);
 
   // Unsaved-changes guard on nav-away
   useEffect(() => {
@@ -324,9 +286,9 @@ export function OrganizationSection({ org }: Props): JSX.Element {
 
   return (
     <section>
-      <div className="mb-4"><AddressableNameEditor kind="founder" canonicalId="founder" /></div>
-      {/* C3 failed / unknown + Check result / pending (S6-W2a). */}
-      <OwnerSaveNotice owner={owner} detail={saveState.phase === 'error' ? (saveState.refused ? t(ORG_SECRET_CONTENT_REFUSED_KEY) : saveState.message) : null} />
+      {readOnlyHost === null && <div className="mb-4"><AddressableNameEditor kind="founder" canonicalId="founder" settingsScope={canAct ? { label: scopeLabel ?? null, generation, canAct } : undefined} /></div>}
+      {/* Failures and unresolved publications keep their original owner. */}
+      <OwnerSaveNotice owner={owner} checkUnavailable={t('settings.organization.outcomeUnverifiable')} detail={saveState.phase === 'error' ? (saveState.refused ? t(ORG_SECRET_CONTENT_REFUSED_KEY) : saveState.message) : null} />
       {saveState.phase === 'saved' && (
         <div className="border-tier-green bg-feedback-success/10 text-tier-green mb-4 rounded-sm border p-3 text-sm">
           {t('settings.organization.saved')}
@@ -400,7 +362,7 @@ export function OrganizationSection({ org }: Props): JSX.Element {
       </div>
 
       {/* Storage: Shared Artifacts automatic cleanup (THR-417 seq13–17). */}
-      <h4 className="mb-2 text-sm font-medium">{t('settings.organization.storage.heading')}</h4>
+      <h4 id="settings-storage" className="mb-2 text-sm font-medium">{t('settings.organization.storage.heading')}</h4>
       <div className="border-border-default divide-border-default mb-4 divide-y rounded-md border" data-testid="storage-controls">
         <EditableRow label={t('settings.organization.storage.cleanup')} labelId="shared-artifacts-cleanup-label" badge={t('settings.organization.badge.live')}>
           <BooleanToggle
@@ -417,7 +379,7 @@ export function OrganizationSection({ org }: Props): JSX.Element {
           unconditional and the general Save never sends working_hours. */}
       {features.work_hours_ui && (
         <>
-          <h4 className="mb-2 text-sm font-medium">{t('settings.organization.operating.heading')}</h4>
+          <h4 id="settings-work-hours" className="mb-2 text-sm font-medium">{t('settings.organization.operating.heading')}</h4>
           <p className="text-text-secondary mb-3 text-xs">
             {render('settings.organization.operating.description', {
               link: (
@@ -434,7 +396,7 @@ export function OrganizationSection({ org }: Props): JSX.Element {
           {whSaved && (
             <SavedBanner message={t('settings.organization.workHoursSaved')} />
           )}
-          <OwnerSaveNotice owner={workHoursOwner} />
+          <OwnerSaveNotice owner={workHoursOwner} checkUnavailable={t('settings.organization.outcomeUnverifiable')} />
           {whError && (
             <div
               role="alert"
@@ -451,7 +413,9 @@ export function OrganizationSection({ org }: Props): JSX.Element {
                   ref={workHoursToggleRef}
                   aria-labelledby="work-hours-switch-label"
                   value={wh?.enabled ?? false}
+                  disabled={workHoursOwner.busy || workHoursOwner.saveRefused}
                   onChange={(v) => {
+                    if (canAct?.() === false || workHoursOwner.isBusy() || workHoursOwner.saveRefused || readOnlyHost !== null) return;
                     if (v) {
                       setEnabled(true);
                     } else {
@@ -491,7 +455,8 @@ export function OrganizationSection({ org }: Props): JSX.Element {
 
       {/* Sticky save bar */}
       {dirty && (
-        <div className="border-border-default bg-surface-sunken sticky bottom-0 -mx-8 mt-8 -mb-8 flex items-center gap-3 border-t px-8 py-3">
+        <div className="border-border-default bg-surface-sunken sticky bottom-0 mt-8 flex flex-wrap items-center gap-3 border-t py-3">
+          {scopeLabel && <p className="text-text-secondary w-full break-words text-xs">{t('settings.page.generalAction', { scope: scopeLabel })}</p>}
           <button
             type="button"
             onClick={handleSave}
@@ -503,7 +468,7 @@ export function OrganizationSection({ org }: Props): JSX.Element {
           <button
             type="button"
             onClick={handleDiscard}
-            disabled={saveState.phase === 'saving'}
+            disabled={saveState.phase === 'saving' || owner.busy || owner.saveRefused}
             className="text-text-secondary hover:text-text-primary rounded-sm px-4 py-1.5 text-sm transition-colors disabled:opacity-50"
           >
             {t('settings.organization.saveBar.discard')}
@@ -515,7 +480,7 @@ export function OrganizationSection({ org }: Props): JSX.Element {
         <>
           {/* Confirm-before-disable the global feature switch. */}
           <Dialog
-            open={confirmDisable}
+            open={confirmDisable && (canAct === undefined || !!scopeLabel)}
             onOpenChange={(open) => {
               if (!open) closeConfirmDisable();
             }}
@@ -529,6 +494,7 @@ export function OrganizationSection({ org }: Props): JSX.Element {
               <DialogHeader>
                 <DialogTitle>{t('settings.organization.disableDialog.title')}</DialogTitle>
                 <DialogDescription>
+                  {scopeLabel && <span className="mb-1 block break-words">{scopeLabel}</span>}
                   {t('settings.organization.disableDialog.description')}
                 </DialogDescription>
               </DialogHeader>
@@ -552,7 +518,10 @@ export function OrganizationSection({ org }: Props): JSX.Element {
           {/* Eligibility editor — shared dialog from work-hours-config. */}
           {editEligibility && wh && (
             <EligibilityEditorDialog
-              open={editEligibility}
+              settingsGeneration={generation}
+              settingsScopeLabel={scopeLabel}
+              settingsCanAct={canAct}
+              open={editEligibility && (canAct === undefined || !!scopeLabel)}
               onOpenChange={setEditEligibility}
               wh={wh}
               allAgents={allAgentNames}
@@ -602,10 +571,12 @@ const BooleanToggle = forwardRef<HTMLButtonElement, {
   value: boolean;
   onChange: (v: boolean) => void;
   'aria-labelledby'?: string;
+  disabled?: boolean;
 }>(function BooleanToggle({
   value,
   onChange,
   'aria-labelledby': ariaLabelledBy,
+  disabled,
 }, ref): JSX.Element {
   return (
     <button
@@ -613,6 +584,7 @@ const BooleanToggle = forwardRef<HTMLButtonElement, {
       type="button"
       role="switch"
       aria-checked={value}
+      disabled={disabled}
       aria-labelledby={ariaLabelledBy}
       onClick={(e) => {
         // Ignore keyboard-synthesized clicks; keyboard activation is handled

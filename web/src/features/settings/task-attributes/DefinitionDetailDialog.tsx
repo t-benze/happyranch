@@ -12,6 +12,7 @@
  *   canonical founder identity, so every version's actor is rendered with
  *   `useIdentityPresentation().label('founder')` — never a literal name.
  */
+import type { SettingsScope } from '../useSettingsScope';
 import { useCallback, useEffect, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { Button } from '@/design-system/primitives/Button';
@@ -36,6 +37,7 @@ function pageBelow(version: number, size: number): number[] {
 
 export function DefinitionDetailDialog({
   definitionId,
+  scope,
   offerEdit,
   offerArchive,
   onClose,
@@ -43,6 +45,7 @@ export function DefinitionDetailDialog({
   onArchive,
 }: {
   definitionId: string;
+  scope?: SettingsScope;
   offerEdit: boolean;
   offerArchive: boolean;
   onClose: () => void;
@@ -51,8 +54,9 @@ export function DefinitionDetailDialog({
 }): JSX.Element {
   const { slug = '' } = useParams<{ slug: string }>();
   const { t, locale } = useTranslation();
-  const { label } = useIdentityPresentation();
-  const read = useDefinition(definitionId);
+  const active = !scope || !!scope.label;
+  const { label } = useIdentityPresentation(scope ? (active ? scope.generation : null) : undefined);
+  const read = useDefinition(active ? definitionId : null);
   const current = read.data?.definition ?? null;
   const editability = read.data?.editability ?? null;
   const settled = read.isSuccess && !read.isFetching;
@@ -82,7 +86,7 @@ export function DefinitionDetailDialog({
   const readonlyCode = editability?.refusal_reason?.code;
 
   return (
-    <Dialog open onOpenChange={(next) => { if (!next) onClose(); }}>
+    <Dialog open={active} onOpenChange={(next) => { if (!next) onClose(); }}>
       <DialogContent className="flex max-w-xl min-w-0 flex-col gap-0 overflow-hidden p-0" closeLabel={t('settings.taskAttributes.detail.close')} aria-describedby="ta-detail-sub">
         <div className="px-6 pt-6 pb-3 pr-12">
           <DialogTitle className="font-display text-lg break-words">{current?.name ?? t('settings.taskAttributes.detail.loading')}</DialogTitle>

@@ -9,7 +9,7 @@ import { IdentityAddressError } from '@/lib/api/identities';
 import type { ThreadErrorDetail } from '@/lib/threadErrors';
 
 export const useHasIdentityProvider = () => useContext(DataContext)?.identities !== undefined;
-export const useIdentities = () => useData().identities.useIdentities();
+export const useIdentities: ReturnType<typeof useData>['identities']['useIdentities'] = (generation) => useData().identities.useIdentities(generation);
 export const useReadIdentities = () => useData().identities.useReadIdentities();
 export const useRenameIdentity = () => useData().identities.useRenameIdentity();
 export const usePreflightAddresses = () => useData().identities.usePreflightAddresses();
@@ -23,8 +23,8 @@ export function identityText(identity: IdentityView | undefined, canonicalId: st
   const name = currentName(identity, canonicalId);
   return name === canonicalId ? canonicalId : `${name} · ${canonicalId}`;
 }
-export function useIdentityPresentation() {
-  const query = useIdentities();
+export function useIdentityPresentation(generation?: string | null) {
+  const query = useIdentities(generation);
   const records = useMemo(() => new Map((query.isError ? [] : query.data?.identities ?? []).map((i) => [`${i.kind}:${i.canonical_id}`, i])), [query.data, query.isError]);
   const identity = (id: string, kind: 'agent' | 'founder' = id === 'founder' ? 'founder' : 'agent') => records.get(`${kind}:${id}`);
   return { query, identity, name: (id: string) => currentName(identity(id), id), label: (id: string) => identityText(identity(id), id) };

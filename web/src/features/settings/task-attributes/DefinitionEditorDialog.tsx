@@ -14,6 +14,8 @@
  *   Edit retains stable-ID/full-field reconciliation and definite-failure Retry.
  * - "Reload latest" always re-reads by `definition_id`.
  */
+import { NotSentError } from '@/lib/api';
+import type { SettingsScope } from '../useSettingsScope';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useParams } from 'react-router-dom';
 import { AlertCircle } from 'lucide-react';
@@ -179,16 +181,18 @@ function fieldIdFor(path: string, type: string): string {
 
 export function DefinitionEditorDialog(props: {
   mode: 'create' | 'edit';
+  scope?: SettingsScope;
   definitionId?: string;
   onClose: () => void;
   onSaved: (notice: ListNotice) => void;
 }): JSX.Element {
-  const { mode, definitionId = null, onClose, onSaved } = props;
+  const { mode, scope, definitionId = null, onClose, onSaved } = props;
   const { slug = '' } = useParams<{ slug: string }>();
   const { t, locale } = useTranslation();
-  const { label } = useIdentityPresentation();
+  const active = !scope || !!scope.label;
+  const { label } = useIdentityPresentation(scope ? (active ? scope.generation : null) : undefined);
   const actions = useTaskAttributeActions();
-  const read = useDefinition(mode === 'edit' ? definitionId : null);
+  const read = useDefinition(active && mode === 'edit' ? definitionId : null);
   const openedAt = useRef(Date.now());
 
   const [base, setBase] = useState<AttributeDefinitionRead | null>(null);
@@ -235,7 +239,7 @@ export function DefinitionEditorDialog(props: {
     // must read these rows before React commits this editor's state update.
     unknownObservation: mode === 'create' ? () => observedDefinitionsRef.current
       ? <DefinitionListObservation definitions={observedDefinitionsRef.current} /> : null : undefined,
-    checkResult: () => reconcileRef.current(),
+    checkResult: scope && mode !== 'create' ? undefined : () => reconcileRef.current(),
   });
   const { requestOwnerTransition } = useOwnerGate();
 
@@ -283,6 +287,7 @@ export function DefinitionEditorDialog(props: {
   };
 
   const send = async (body: Record<string, unknown>): Promise<void> => {
+    if (scope?.canAct() === false) return;
     // MEM-300: recheck the current read at the moment of sending.
     if (mode === 'edit' && definitionId && !actions.isDefinitionCurrent(definitionId)) return;
     // A refused reentrant submit (or an unreconciled unknown) leaves the
@@ -295,6 +300,7 @@ export function DefinitionEditorDialog(props: {
     // pending/unknown save holds close, navigation and native lifecycle.
     const result = await owner.track<unknown>(
       async () => {
+        if (scope?.canAct() === false) throw new NotSentError();
         sent.current = submitted;
         if (mode === 'create') {
           const created = await actions.create(body as AttributeDefinitionCreateFields);
@@ -308,12 +314,12 @@ export function DefinitionEditorDialog(props: {
         }
         return actions.update(definitionId as string, body as Partial<AttributeDefinitionFields> & { expected_version: number });
       },
-      (error) => (classifyWriteError(error, mode).kind === 'unknown' ? 'unknown' : 'failed'),
+      (error) => (error instanceof NotSentError || classifyWriteError(error, mode).kind !== 'unknown' ? 'failed' : 'unknown'),
     );
     if (!result.ok) {
       if (result.refused) return setStatus(owner.saveRefused ? { s: 'unknown', checking: false, refreshFailed: false } : { s: 'idle' });
       // Desktop admission refused: nothing was sent, the draft stays.
-      if ((result.error as Error | null)?.name === 'OwnersReceiptError') return setStatus({ s: 'failed' });
+      if (result.error instanceof NotSentError || (result.error as Error | null)?.name === 'OwnersReceiptError') return setStatus({ s: 'failed' });
       return handleFailure(result.error);
     }
     if (mode === 'create') {
@@ -379,7 +385,7 @@ export function DefinitionEditorDialog(props: {
   // keyless creates only observe the list (dialog and shared hold gate).
   const reconcileUnknown = async (): Promise<'saved' | 'not_saved' | 'unknown' | 'observed'> => {
     const submitted = sent.current;
-    if (!submitted) return 'unknown';
+    if (!submitted || scope?.canAct() === false || (scope && mode !== 'create')) return 'unknown';
     setStatus({ s: 'unknown', checking: true, refreshFailed: false });
     try {
       if (mode === 'create') {
@@ -473,7 +479,7 @@ export function DefinitionEditorDialog(props: {
     : baseDef ? t('settings.taskAttributes.editor.editSub', { key: baseDef.key, v: baseDef.version }) : '';
 
   return (
-    <Dialog open onOpenChange={(next) => { if (!next) requestClose(); }}>
+    <Dialog open={active} onOpenChange={(next) => { if (!next) requestClose(); }}>
       <DialogContent
         className="flex max-w-xl min-w-0 flex-col gap-0 overflow-hidden p-0"
         closeLabel={t('settings.taskAttributes.editor.cancel')}
@@ -483,6 +489,7 @@ export function DefinitionEditorDialog(props: {
           <DialogTitle className="font-display text-lg">{title}</DialogTitle>
           <DialogDescription id="ta-editor-sub" className="mt-1 flex flex-wrap items-center gap-2 font-mono text-xs">
             {sub}
+            {scope?.label && <span className="break-words">{t('settings.taskAttributes.actionScope', { scope: scope.label })}</span>}
             {shownArchived && <StateBadge archived />}
           </DialogDescription>
         </div>
@@ -517,7 +524,7 @@ export function DefinitionEditorDialog(props: {
                 errors={errors}
                 draftType={draft.type}
                 summaryRef={summaryRef}
-                onRefresh={() => void refreshToCheck()}
+                onRefresh={scope && mode !== 'create' ? undefined : () => void refreshToCheck()}
                 keylessCreate={mode === 'create'}
                 definitions={observedDefinitions}
                 canAcknowledge={owner.record?.canAcknowledgeUnknown === true}
@@ -583,7 +590,7 @@ export function DefinitionEditorDialog(props: {
           )}
         </div>
       </DialogContent>
-      <Dialog open={confirmDiscard} onOpenChange={setConfirmDiscard}>
+      <Dialog open={active && confirmDiscard} onOpenChange={setConfirmDiscard}>
         <DialogContent className="max-w-sm" closeLabel={t('settings.taskAttributes.editor.keepEditing')} onOpenAutoFocus={(e) => {
           e.preventDefault();
           (document.getElementById('ta-keep-editing') as HTMLButtonElement | null)?.focus();
@@ -780,7 +787,7 @@ function StatusNotices({
   errors: Record<string, string[]>;
   draftType: string;
   summaryRef: React.RefObject<HTMLDivElement>;
-  onRefresh: () => void;
+  onRefresh?: () => void;
   keylessCreate: boolean;
   definitions: AttributeDefinition[] | null;
   canAcknowledge: boolean;
@@ -814,12 +821,12 @@ function StatusNotices({
           tone="attention"
           role="alert"
           title={t('settings.taskAttributes.editor.unknownTitle')}
-          actions={<div className="flex flex-wrap gap-2">
+          actions={onRefresh && <div className="flex flex-wrap gap-2">
             <Button type={keylessCreate ? 'button' : undefined} variant="outline" className="bg-surface-raised" size="sm" loading={status.checking} disabled={status.checking} onClick={onRefresh}>{t(keylessCreate ? 'owners.save.checkList' : 'settings.taskAttributes.editor.refresh')}</Button>
             {keylessCreate && <Button type="button" variant="outline" className="bg-surface-raised" size="sm" disabled={!canAcknowledge || status.checking} onClick={onAcknowledge}>{t('owners.save.acknowledgeUnknown')}</Button>}
           </div>}
         >
-          {t(keylessCreate ? 'owners.save.unknownCreate' : 'settings.taskAttributes.editor.unknownBody')}
+          {t(keylessCreate ? 'owners.save.unknownCreate' : onRefresh ? 'settings.taskAttributes.editor.unknownBody' : 'settings.page.originalUnavailable')}
           {keylessCreate && definitions && <DefinitionListObservation definitions={definitions} />}
           {status.refreshFailed && <> {t('settings.taskAttributes.editor.refreshFailed')}</>}
         </Callout>

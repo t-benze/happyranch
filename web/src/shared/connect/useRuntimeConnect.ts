@@ -178,14 +178,23 @@ export function buildConnectPrompt(
  *  gates the match on `p.present`: both built-in and custom profiles derive
  *  `present`/`path` from the machine-local binary registry (executors.json)
  *  keyed by the profile name (THR-107 seq155). */
+export interface ConnectSettingsScope {
+  label: string | null;
+  generation: string | null;
+  blocked: boolean;
+  run: <T>(action: (generation: string) => Promise<T>) => Promise<T>;
+}
+
 export function useRuntimeConnect({
   requirePresent,
   via,
   onConnected,
+  settingsScope,
 }: {
   requirePresent: boolean;
   via: ConnectMode;
   onConnected: (c: Connected) => void;
+  settingsScope?: ConnectSettingsScope;
 }) {
   const [state, setState] = useState<'form' | 'waiting'>('form');
   const [name, setName] = useState('');
@@ -194,8 +203,10 @@ export function useRuntimeConnect({
   const [expired, setExpired] = useState(false);
 
   const mint = useMutation({
-    mutationFn: (n: string) =>
-      settingsApi.mintRuntimeRegistrationToken({ name: n, purpose: 'binary' }),
+    mutationFn: (n: string) => {
+      const mintToken = (generation?: string) => settingsApi.mintRuntimeRegistrationToken({ name: n, purpose: 'binary' }, generation);
+      return settingsScope ? settingsScope.run(mintToken) : mintToken();
+    },
     onSuccess: (resp, n) => {
       setName(n);
       setToken(resp.token);
@@ -224,28 +235,31 @@ export function useRuntimeConnect({
   // `requirePresent` is false (ProfileStage), name-only appearance permits
   // advancing to the next stage.  The binary registry (executors.json) is the
   // sole availability source (THR-107 seq155).
+  const pollGeneration = settingsScope?.generation;
+  const polling = state === 'waiting' && !expired && (!settingsScope || !!settingsScope.label && !!pollGeneration);
   const poll = useQuery({
-    queryKey: ['health', 'prereqs'],
-    queryFn: healthApi.getPrereqs,
-    enabled: state === 'waiting' && !expired,
-    refetchInterval: state === 'waiting' && !expired ? 2500 : false,
+    queryKey: settingsScope ? ['health', 'prereqs', 'settings-connect', pollGeneration] : ['health', 'prereqs'],
+    queryFn: ({ signal }) => pollGeneration ? healthApi.getPrereqsAtTarget(pollGeneration, signal) : healthApi.getPrereqs(),
+    enabled: polling,
+    refetchInterval: polling ? 2500 : false,
   });
 
   useEffect(() => {
-    if (state !== 'waiting') return;
+    if (state !== 'waiting' || !polling) return;
     const hit = poll.data?.prereqs.find(
       (p) => p.tool === name && (!requirePresent || p.present),
     );
     if (hit) onConnected({ name, path: hit.path, via });
-  }, [poll.data, state, name, requirePresent, via, onConnected]);
+  }, [poll.data, state, name, requirePresent, via, onConnected, polling]);
 
   const start = (n: string): void => {
-    if (n && !mint.isPending) mint.mutate(n);
+    if (n && !mint.isPending && !settingsScope?.blocked) mint.mutate(n);
   };
   const regenerate = (): void => {
-    if (name && !mint.isPending) mint.mutate(name);
+    if (name && !mint.isPending && !settingsScope?.blocked) mint.mutate(name);
   };
   const back = (): void => {
+    if (settingsScope?.blocked) return;
     setState('form');
     setToken('');
     setExpiresAt(0);
@@ -420,8 +434,10 @@ const MINT_ACTIVATION_TRIGGER: WorkspaceAdapterId = 'pi';
  *  terminal committed or failed status and updates the UI. */
 export function useDirectConnect({
   onConnected,
+  settingsScope,
 }: {
   onConnected: (c: Connected) => void;
+  settingsScope?: ConnectSettingsScope;
 }) {
   const [state, setState] = useState<DirectConnectState>({ stage: 'form' });
   const [expiresAt, setExpiresAt] = useState(0);
@@ -433,15 +449,18 @@ export function useDirectConnect({
   const directCommitPending = useRef(false);
 
   const mint = useMutation({
-    mutationFn: async (name: string) => {
-      const resp = await settingsApi.mintRuntimeRegistrationToken({
-        name,
-        purpose: 'adapter',
-        intended_profile_name: name,
-        workspace_adapter_id: MINT_ACTIVATION_TRIGGER,
-      });
-      const status = await directConnect.getStatus(name);
-      return { ...resp, wrapperDestination: status.wrapper_destination };
+    mutationFn: (name: string) => {
+      const mintAndRead = async (generation?: string) => {
+        const resp = await settingsApi.mintRuntimeRegistrationToken({
+          name,
+          purpose: 'adapter',
+          intended_profile_name: name,
+          workspace_adapter_id: MINT_ACTIVATION_TRIGGER,
+        }, generation);
+        const status = await directConnect.getStatus(name, generation);
+        return { ...resp, wrapperDestination: status.wrapper_destination };
+      };
+      return settingsScope ? settingsScope.run(mintAndRead) : mintAndRead();
     },
     onSuccess: (resp, name) => {
       // A fresh token starts a new lifecycle for this name. Drop any cached
@@ -481,18 +500,23 @@ export function useDirectConnect({
     state.stage === 'failed_retryable'
       ? state.name
       : '';
+  const polling = pollName !== '' && (!settingsScope || !!settingsScope.label && !!settingsScope.generation);
   const { data: statusData } = useQuery({
     queryKey: ['direct-connect', 'status', pollName],
-    queryFn: () => directConnect.getStatus(pollName),
-    enabled: pollName !== '',
-    refetchInterval: pollName !== '' ? 2500 : false,
+    queryFn: ({ signal }) => directConnect.getStatus(pollName, settingsScope?.generation ?? undefined, signal),
+    enabled: polling,
+    refetchInterval: polling ? 2500 : false,
   });
 
   const retryMutation = useMutation({
-    mutationFn: (operationId: string) => directConnect.retry(operationId),
+    mutationFn: (operationId: string) => settingsScope
+      ? settingsScope.run(generation => directConnect.retry(operationId, generation))
+      : directConnect.retry(operationId),
   });
   const forgetMutation = useMutation({
-    mutationFn: (operationId: string) => directConnect.forget(operationId),
+    mutationFn: (operationId: string) => settingsScope
+      ? settingsScope.run(generation => directConnect.forget(operationId, generation))
+      : directConnect.forget(operationId),
   });
 
   // Observe the server-authoritative lifecycle state. The daemon owns
@@ -554,10 +578,10 @@ export function useDirectConnect({
   }, [onConnected, state, statusData]);
 
   const start = (name: string): void => {
-    if (name && !mint.isPending) mint.mutate(name);
+    if (name && !mint.isPending && !settingsScope?.blocked) mint.mutate(name);
   };
   const regenerate = (): void => {
-    if (state.stage === 'waiting' && !mint.isPending) {
+    if (state.stage === 'waiting' && !mint.isPending && !settingsScope?.blocked) {
       mint.mutate(state.name);
     }
   };
@@ -565,7 +589,7 @@ export function useDirectConnect({
    *  terminal nonretryable failed state; textually distinct from the
    *  corrected-artifact retry path. */
   const retryValidation = (): void => {
-    if (state.stage !== 'failed') return;
+    if (state.stage !== 'failed' || settingsScope?.blocked || directCommitPending.current) return;
     const { name, wrapperDestination, operationId } = state;
     directCommitPending.current = true;
     setState({ stage: 'committing', name, wrapperDestination });
@@ -621,13 +645,14 @@ export function useDirectConnect({
     setState({ stage: 'committing', name, wrapperDestination });
   };
   const clearFailed = (): void => {
-    if ((state.stage !== 'failed' && state.stage !== 'failed_retryable') || forgetMutation.isPending) return;
+    if ((state.stage !== 'failed' && state.stage !== 'failed_retryable') || forgetMutation.isPending || settingsScope?.blocked) return;
     const { name, operationId } = state;
     forgetMutation.mutate(operationId, {
       onSuccess: (resp) => setState({ stage: 'cleared', name, wrapperStatus: resp.wrapper_status }),
     });
   };
   const back = (): void => {
+    if (settingsScope?.blocked) return;
     setState({ stage: 'form' });
     setExpiresAt(0);
     mint.reset();

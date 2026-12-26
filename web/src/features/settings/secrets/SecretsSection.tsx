@@ -19,6 +19,8 @@
  * Notices (intro, lifecycle, trust) render once at page level (D4). Remote
  * targets show named unavailability and send no Secrets request.
  */
+import { NotSentError } from '@/lib/api';
+import type { SettingsScope } from '../useSettingsScope';
 import { Info, KeyRound, Plus } from 'lucide-react';
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type CSSProperties, type ReactNode, type RefObject } from 'react';
 import { useParams } from 'react-router-dom';
@@ -103,7 +105,7 @@ const UNKNOWN_COPY: Record<SecretAction, MessageKey> = {
   delete: 'settings.secrets.unknown.delete',
 };
 
-export function SecretsSection(): JSX.Element {
+export function SecretsSection({ scope }: { scope?: SettingsScope } = {}): JSX.Element {
   const scopedSlug = useOrgSlugOptional();
   const { slug: routeSlug = '' } = useParams<{ slug: string }>();
   const slug = scopedSlug ?? routeSlug;
@@ -137,7 +139,7 @@ export function SecretsSection(): JSX.Element {
     concealSupported,
     ownerBusy,
   });
-  const list = useOrgSecretsList(slug, remoteOrPending.read);
+  const list = useOrgSecretsList(slug, remoteOrPending.read && (!scope || !!scope.label));
   const data = list.data;
   const access = secretsAccess({
     remoteHost,
@@ -148,7 +150,7 @@ export function SecretsSection(): JSX.Element {
     ownerBusy,
   });
 
-  const computer = contextComputer(remoteHost, t('owners.computer.thisComputer'));
+  const computer = scope?.runtime ?? contextComputer(remoteHost, t('owners.computer.thisComputer'));
   const ctx = { org: slug, computer };
 
   // ---- owner registration (one owner: the open form or confirmation)
@@ -200,7 +202,7 @@ export function SecretsSection(): JSX.Element {
   };
   checkRef.current = async () => {
     const attempt = attemptRef.current;
-    if (!attempt) return 'unknown';
+    if (!attempt || scope?.canAct() === false) return 'unknown';
     setCheck('checking');
     try {
       const receipt = await actions.outcome(attempt.org, attempt.operationId);
@@ -227,16 +229,17 @@ export function SecretsSection(): JSX.Element {
     name: string,
     run: (operationId: string) => Promise<unknown>,
   ): Promise<{ ok: true } | { ok: false; unknown: true } | { ok: false; unknown: false; failure: SecretFailureKind; field: 'name' | 'value' | null } | null> => {
-    if (owner.isBusy() || owner.saveRefused || generation === null) return null;
+    if (scope?.canAct() === false || owner.isBusy() || owner.saveRefused || generation === null) return null;
     const attempt: SecretAttempt = { org: slug, target: generation, action, name, operationId: crypto.randomUUID() };
     const result = await owner.track(
       async () => {
+        if (scope?.canAct() === false) throw new NotSentError();
         attemptRef.current = attempt;
         const reply = await run(attempt.operationId);
         if (!matchesDirectReply(attempt, reply)) throw new UnmatchedReplyError();
         return reply;
       },
-      (error) => (classifyMutationError(error).kind === 'failed' ? 'failed' : 'unknown'),
+      (error) => (error instanceof NotSentError || classifyMutationError(error).kind === 'failed' ? 'failed' : 'unknown'),
     );
     if (result.ok) {
       applySuccess(attempt);
@@ -341,6 +344,7 @@ export function SecretsSection(): JSX.Element {
   }, [del?.phase, del?.name]);
 
   const checkStatus = async (): Promise<void> => {
+    if (scope?.canAct() === false) return;
     if (keyCheck === 'checking') return;
     setKeyCheck('checking');
     try {

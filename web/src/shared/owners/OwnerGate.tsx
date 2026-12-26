@@ -325,12 +325,9 @@ function OwnerGatePrompt({
     typeof document !== 'undefined' && document.activeElement instanceof HTMLElement ? document.activeElement : null,
   );
   // Revisions the user saw when consenting; a later edit invalidates consent.
-  const seen = useRef(new Map<string, number>());
+  const seen = useRef(new Map(blocking.owners.map(owner => [owner.id, owner.draftRevision])));
+  const [draftChanged, setDraftChanged] = useState(false);
   const [checking, setChecking] = useState<Record<string, 'running' | 'failed' | undefined>>({});
-
-  useEffect(() => {
-    for (const owner of blocking.owners) seen.current.set(owner.id, owner.draftRevision);
-  }, [blocking.owners]);
 
   // Re-evaluate whenever an owner changes: every result arrived and nothing
   // unsent is left → run the transition.
@@ -357,8 +354,14 @@ function OwnerGatePrompt({
   const discard = (): void => {
     const current = selectOwnerBlocking(registry.getSnapshot(), transition.affects);
     if (current.level !== 'prompt') return;
-    const changed = current.owners.some((owner) => seen.current.get(owner.id) !== owner.draftRevision);
-    if (changed) return; // the prompt now shows the newer state; ask again
+    const changed = current.owners.length !== seen.current.size
+      || current.owners.some((owner) => seen.current.get(owner.id) !== owner.draftRevision);
+    if (changed) {
+      seen.current = new Map(current.owners.map(owner => [owner.id, owner.draftRevision]));
+      setDraftChanged(true);
+      gateRef.current?.querySelector<HTMLElement>('[data-owner-gate-default]')?.focus();
+      return;
+    }
     for (const owner of current.owners) {
       if (registry.discard(owner.id)) handlers.get(owner.id)?.discard?.();
     }
@@ -413,6 +416,7 @@ function OwnerGatePrompt({
             {t(hold ? 'owners.gate.holdBody' : 'owners.gate.promptBody')}
           </DialogDescription>
         </DialogHeader>
+        {!hold && draftChanged && <p role="status" className="text-text-secondary text-sm">{t('owners.gate.draftChanged')}</p>}
         <ul className="min-w-0 space-y-2" data-testid="owner-gate-owners">
           {blocking.owners.map((owner) => {
             const params = ownerContextParams(owner, t);

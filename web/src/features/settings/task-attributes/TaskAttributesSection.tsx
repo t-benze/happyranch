@@ -11,6 +11,7 @@
  * The list has its own definitions query (not the `useSettings` gate); the
  * route wraps it in `NativeRecoveryFence`.
  */
+import type { SettingsScope } from '../useSettingsScope';
 import { Plus, Search, Tag } from 'lucide-react';
 import { useMemo, useRef, useState } from 'react';
 import { useParams } from 'react-router-dom';
@@ -52,10 +53,11 @@ export interface ListNotice {
   name?: string;
 }
 
-export function TaskAttributesSection(): JSX.Element {
+export function TaskAttributesSection({ scope }: { scope?: SettingsScope } = {}): JSX.Element {
   const { slug = '' } = useParams<{ slug: string }>();
   const { t, locale } = useTranslation();
-  const list = useDefinitionList();
+  const active = !scope || !!scope.label;
+  const list = useDefinitionList(active);
   const [tab, setTab] = useState<TabKey>('active');
   const [q, setQ] = useState('');
   const [dialog, setDialog] = useState<DialogState>(null);
@@ -81,7 +83,7 @@ export function TaskAttributesSection(): JSX.Element {
   const shown = needle
     ? tabRows.filter((d) => d.name.toLowerCase().includes(needle) || d.key.toLowerCase().includes(needle))
     : tabRows;
-  const rowReads = useDefinitionReads(tabIds, offerRowActions && list.isSuccess);
+  const rowReads = useDefinitionReads(tabIds, active && offerRowActions && list.isSuccess);
   const duplicates = useMemo(() => duplicateNames(definitions), [definitions]);
 
   const open = (next: DialogState, from: HTMLElement | null): void => {
@@ -242,6 +244,7 @@ export function TaskAttributesSection(): JSX.Element {
         </>
       )}
       <Dialogs
+        scope={scope}
         dialog={dialog}
         setDialog={setDialog}
         onClose={closeDialog}
@@ -253,12 +256,14 @@ export function TaskAttributesSection(): JSX.Element {
 }
 
 function Dialogs({
+  scope,
   dialog,
   setDialog,
   onClose,
   onNotice,
   listEditability,
 }: {
+  scope?: SettingsScope;
   dialog: DialogState;
   setDialog: (next: DialogState) => void;
   onClose: () => void;
@@ -267,16 +272,17 @@ function Dialogs({
 }): JSX.Element | null {
   if (!dialog) return null;
   if (dialog.kind === 'create') {
-    return <DefinitionEditorDialog mode="create" onClose={onClose} onSaved={(n) => { onNotice(n); onClose(); }} />;
+    return <DefinitionEditorDialog scope={scope} mode="create" onClose={onClose} onSaved={(n) => { onNotice(n); onClose(); }} />;
   }
   if (dialog.kind === 'edit') {
-    return <DefinitionEditorDialog key={dialog.id} mode="edit" definitionId={dialog.id} onClose={onClose} onSaved={(n) => { onNotice(n); onClose(); }} />;
+    return <DefinitionEditorDialog scope={scope} key={dialog.id} mode="edit" definitionId={dialog.id} onClose={onClose} onSaved={(n) => { onNotice(n); onClose(); }} />;
   }
   if (dialog.kind === 'archive') {
-    return <ArchiveDefinitionDialog key={dialog.id} definitionId={dialog.id} onClose={onClose} onArchived={(n) => { onNotice(n); onClose(); }} />;
+    return <ArchiveDefinitionDialog scope={scope} key={dialog.id} definitionId={dialog.id} onClose={onClose} onArchived={(n) => { onNotice(n); onClose(); }} />;
   }
   return (
     <DefinitionDetailDialog
+      scope={scope}
       key={dialog.id}
       definitionId={dialog.id}
       offerEdit={!!listEditability && anyEditAllowed(listEditability)}

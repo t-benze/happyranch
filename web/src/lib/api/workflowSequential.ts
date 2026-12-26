@@ -105,6 +105,13 @@ export interface GenericSequentialSettings {
 }
 export type SetupSettings = SequentialSettings | GenericSequentialSettings;
 export type SetupPin = DefinitionPin | GenericDefinitionPin;
+
+export function exactSetupPin(a: SetupPin, b: SetupPin): boolean {
+  return a.identity === b.identity && a.version === b.version
+    && a.definition_digest === b.definition_digest && a.source_digest === b.source_digest
+    && a.compiler === b.compiler && a.validator === b.validator
+    && a.interpreter === b.interpreter && a.capabilities === b.capabilities;
+}
 export interface SetupDefinitions {
   format: 'workflow-sequential-definitions-view@2'; storage: SequentialDefinitions['storage'];
   definitions: { id: string; pin: SetupPin; definition_json: string }[];
@@ -226,7 +233,7 @@ function setupPath(command: SetupCommand): string {
 export const putSequentialSetup = async (slug: string, command: SetupCommand): Promise<SetupReceipt> => {
   const body = freezeSequentialSettingsCommand(command);
   return setupReceipt(await request(`/orgs/${slug}/workflows/sequential/${setupPath(body)}`, {
-    method: 'PUT', body, auth: { token: getToken },
+    method: 'PUT', body, auth: { token: getToken }, replayOnUnauthorized: false,
   }), slug, body);
 };
 /** Original lookup validates against the entire original command, including its action. */

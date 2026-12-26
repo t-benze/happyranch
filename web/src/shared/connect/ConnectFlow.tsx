@@ -15,6 +15,7 @@
  * for the honesty-fence rationale (scoped tokens only, no invented status, the
  * connected card shows only register-real data).
  */
+import type { ConnectSettingsScope } from './useRuntimeConnect';
 import { useState } from 'react';
 import type { ReactNode } from 'react';
 import { AlertTriangle, ArrowLeft, Check, ChevronRight, RefreshCw } from 'lucide-react';
@@ -62,6 +63,7 @@ interface ConnectFlowProps {
    *  profile name fixed. Same mint route and same connect flow as a first
    *  connect; only the name is pre-filled and read-only. */
   reconnectName?: string;
+  settingsScope?: ConnectSettingsScope;
 }
 
 export function ConnectFlow({
@@ -73,12 +75,13 @@ export function ConnectFlow({
   connectedSubtitle,
   connectedPrimaryAction,
   reconnectName,
+  settingsScope,
 }: ConnectFlowProps): JSX.Element {
   const [mode, setMode] = useState<ConnectMode>(reconnectName ? 'custom' : 'builtin');
   const [connected, setConnected] = useState<Connected | null>(null);
 
   const switchToCustom = (): void => {
-    setMode('custom');
+    if (!settingsScope?.blocked) setMode('custom');
   };
 
   return (
@@ -100,14 +103,16 @@ export function ConnectFlow({
               onUseCustom={switchToCustom}
               skipSlot={formSkipSlot}
               waitingSkipSlot={waitingSkipSlot}
+              settingsScope={settingsScope}
             />
           ) : (
             <AdapterConnect
               onConnected={setConnected}
-              onUseBuiltin={reconnectName ? undefined : () => setMode('builtin')}
+              onUseBuiltin={reconnectName ? undefined : () => { if (!settingsScope?.blocked) setMode('builtin'); }}
               fixedName={reconnectName}
               skipSlot={formSkipSlot}
               waitingSkipSlot={waitingSkipSlot}
+              settingsScope={settingsScope}
             />
           )}
         </>
@@ -147,11 +152,13 @@ export function BuiltinConnect({
   onUseCustom,
   skipSlot,
   waitingSkipSlot,
+  settingsScope,
 }: {
   onConnected: (c: Connected) => void;
   onUseCustom: () => void;
   skipSlot?: ReactNode;
   waitingSkipSlot?: ReactNode;
+  settingsScope?: ConnectSettingsScope;
 }): JSX.Element {
   const { t, locale } = useTranslation();
   const [kind, setKind] = useState<Kind | ''>('');
@@ -161,6 +168,7 @@ export function BuiltinConnect({
     requirePresent: true,
     via: 'builtin',
     onConnected,
+    settingsScope,
   });
 
   if (apiBase === null) return <PromptUnavailable skipSlot={skipSlot} />;
@@ -248,11 +256,13 @@ export function AdapterConnect({
   skipSlot,
   waitingSkipSlot,
   fixedName,
+  settingsScope,
 }: {
   onConnected: (c: Connected) => void;
   onUseBuiltin?: () => void;
   skipSlot?: ReactNode;
   waitingSkipSlot?: ReactNode;
+  settingsScope?: ConnectSettingsScope;
   /** Existing profile name for a reconnect; the name field is read-only. */
   fixedName?: string;
 }): JSX.Element {
@@ -260,7 +270,7 @@ export function AdapterConnect({
   const [nameInput, setNameInput] = useState(fixedName ?? '');
   const apiBase = usePromptBaseUrl();
 
-  const flow = useDirectConnect({ onConnected });
+  const flow = useDirectConnect({ onConnected, settingsScope });
 
   const nameIsBuiltin = BUILTINS.has(nameInput.trim());
   const nameValid = NAME_RE.test(nameInput.trim()) && !nameIsBuiltin;
@@ -340,6 +350,7 @@ export function AdapterConnect({
         onClear={flow.clearFailed}
         isClearing={flow.isClearing}
         clearError={flow.forgetError}
+        settingsScope={settingsScope}
       />
     );
   }
@@ -812,6 +823,7 @@ export function AdapterBindFailedBody({
   onClear,
   isClearing,
   clearError,
+  settingsScope,
 }: {
   name: string;
   /** The direct-connect operation id (not an adapter id, despite the prop
@@ -824,6 +836,7 @@ export function AdapterBindFailedBody({
   onClear: () => void;
   isClearing: boolean;
   clearError: unknown;
+  settingsScope?: ConnectSettingsScope;
 }): JSX.Element {
   const { t, render } = useTranslation();
   const [confirmingClear, setConfirmingClear] = useState(false);
@@ -862,18 +875,21 @@ export function AdapterBindFailedBody({
             {t('onboarding.connect.error.label', { detail: error })}
           </p>
         </div>
+        {settingsScope?.label && <p className="text-text-secondary mt-3 text-xs break-words">
+          {t('settings.executors.failedAttemptScope', { scope: settingsScope.label, name })}
+        </p>}
         <div className="mt-4 flex flex-wrap items-center gap-3">
-          <Button onClick={onRetry} disabled={isClearing || remoteHost !== null}>
+          <Button onClick={onRetry} disabled={isClearing || remoteHost !== null || settingsScope?.blocked}>
             <RefreshCw aria-hidden="true" size={15} />
             {t('onboarding.connect.validate')}
           </Button>
-          <Button variant="outline" onClick={onBack}>
+          <Button variant="outline" onClick={onBack} disabled={settingsScope?.blocked}>
             <ArrowLeft aria-hidden="true" size={14} />
             {t('onboarding.connect.backShort')}
           </Button>
           {confirmingClear ? (
             <>
-              <Button variant="destructive" onClick={onClear} disabled={isClearing || remoteHost !== null}>
+              <Button variant="destructive" onClick={onClear} disabled={isClearing || remoteHost !== null || settingsScope?.blocked}>
                 {isClearing
                   ? t('onboarding.connect.clearing')
                   : t('onboarding.connect.clear.confirm')}

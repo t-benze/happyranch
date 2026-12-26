@@ -15,15 +15,15 @@ export const getDefinition = (slug: string, definitionId: string, params?: { ver
 Promise<AttributeDefinitionRead> => request(`${definitions(slug)}/${encodeURIComponent(definitionId)}`, { params });
 
 export const createDefinition = (slug: string, body: AttributeDefinitionCreateFields & { expected_version: 0 }):
-Promise<AttributeDefinitionRead> => request(definitions(slug), { method: 'POST', body });
+Promise<AttributeDefinitionRead> => request(definitions(slug), { method: 'POST', replayOnUnauthorized: false, body });
 
 export const updateDefinition = (slug: string, definitionId: string,
   body: Partial<AttributeDefinitionFields> & { expected_version: number }): Promise<AttributeDefinitionRead> =>
-  request(`${definitions(slug)}/${encodeURIComponent(definitionId)}`, { method: 'PATCH', body });
+  request(`${definitions(slug)}/${encodeURIComponent(definitionId)}`, { method: 'PATCH', replayOnUnauthorized: false, body });
 
 export const archiveDefinition = (slug: string, definitionId: string, expectedVersion: number):
 Promise<AttributeDefinitionRead> => request(`${definitions(slug)}/${encodeURIComponent(definitionId)}/archive`, {
-  method: 'POST', body: { expected_version: expectedVersion },
+  method: 'POST', replayOnUnauthorized: false, body: { expected_version: expectedVersion },
 });
 
 export type TaskAttributeThreadProof = {

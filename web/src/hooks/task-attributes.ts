@@ -1,7 +1,7 @@
 /** Provider-aware task-attribute definition hooks (THR-390 PR6); network work belongs to the provider. */
 import { useData } from '@/design-system/providers/DataContext';
 
-export const useDefinitionList = () => useData().taskAttributes.useDefinitionList();
+export const useDefinitionList = (enabled = true) => useData().taskAttributes.useDefinitionList(enabled);
 export const useDefinitionReads = (ids: readonly string[], enabled: boolean) =>
   useData().taskAttributes.useDefinitionReads(ids, enabled);
 export const useDefinition = (definitionId: string | null) => useData().taskAttributes.useDefinition(definitionId);

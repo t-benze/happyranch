@@ -64,12 +64,12 @@ export const realAgentsApi: AgentsApi = {
     });
   },
 
-  useAgentsList: () => {
+  useAgentsList: (options) => {
     const slug = useRealOrgSlug();
     return useQuery({
       queryKey: ['agents', slug],
       queryFn: () => agentsApi.listAgents(slug),
-      enabled: !!slug,
+      enabled: !!slug && options?.enabled !== false,
       staleTime: 5 * 60 * 1000,
     });
   },
