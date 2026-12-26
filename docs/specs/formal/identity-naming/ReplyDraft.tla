@@ -3,55 +3,75 @@ EXTENDS Naturals
 Threads == {1, 2}
 \* Each thread starts with revision 1 awaiting a debounced write.
 \* Revision 2 replaces it (possibly with identical text). 0 means cleared.
-VARIABLES view, draft, saved, flight, lost, repeated
-vars == <<view, draft, saved, flight, lost, repeated>>
+VARIABLES view, draft, saved, pending, sent, arrived, lost, repeated, expected
+vars == <<view, draft, saved, pending, sent, arrived, lost, repeated, expected>>
 Entry(r, flag) == [rev |-> r, blocked |-> flag]
 Empty == Entry(0, FALSE)
 Init == /\ view \in Threads
         /\ draft = [i \in Threads |-> Entry(1, FALSE)]
         /\ saved = [i \in Threads |-> Empty]
-        /\ flight = [i \in Threads |-> 0]
-        /\ lost = {}
-        /\ repeated = FALSE
+        /\ pending = {} /\ sent = {} /\ arrived = {}
+        /\ lost = {} /\ repeated = FALSE
+        /\ expected = [i \in Threads |-> 1]
 
-Navigate == /\ view' \in Threads
-            /\ UNCHANGED <<draft, saved, flight, lost, repeated>>
+Navigate == /\ view' \in Threads \ {view}
+            /\ pending' = pending
+            /\ UNCHANGED <<draft, saved, sent, arrived, lost, repeated, expected>>
 
 Save(i) == /\ saved' = [saved EXCEPT ![i] = draft[i]]
-           /\ UNCHANGED <<view, draft, flight, lost, repeated>>
+           /\ UNCHANGED <<view, draft, pending, sent, arrived, lost, repeated, expected>>
 
-\* Reload after debounce (or immediate marking), including a different view.
-Reload == /\ \A i \in Threads : saved[i].rev = draft[i].rev
+Reload == /\ sent = {} /\ arrived = {}
+          /\ \A i \in Threads : saved[i].rev = draft[i].rev
           /\ view' \in Threads
           /\ draft' = saved
-          /\ UNCHANGED <<saved, flight, lost, repeated>>
+          /\ pending' = {}
+          /\ UNCHANGED <<saved, sent, arrived, lost, repeated, expected>>
 
 Edit == /\ draft[view].rev = 1
         /\ draft' = [draft EXCEPT ![view] = Entry(2, FALSE)]
-        /\ UNCHANGED <<view, saved, flight, lost, repeated>>
+        /\ expected' = [expected EXCEPT ![view] = 2]
+        /\ UNCHANGED <<view, saved, pending, sent, arrived, lost, repeated>>
 
-Submit == /\ draft[view].rev # 0 /\ ~draft[view].blocked
-          /\ flight[view] = 0
-          /\ flight' = [flight EXCEPT ![view] = draft[view].rev]
-          /\ repeated' = repeated \/ (<<view, draft[view].rev>> \in lost)
-          /\ UNCHANGED <<view, draft, saved, lost>>
+\* Even a blocked click or Enter is enabled. Only the client claim and
+\* current marker gate dispatch. Neither reads the receiver's state.
+Attempt ==
+    LET p == <<view, draft[view].rev>>
+    IN /\ draft[view].rev # 0
+       /\ IF draft[view].blocked \/ p \in pending
+          THEN UNCHANGED <<pending, sent>>
+          ELSE /\ pending' = pending \cup {p}
+               /\ sent' = sent \cup {p}
+       /\ UNCHANGED <<view, draft, saved, arrived, lost, repeated, expected>>
 
-Finish(i, ambiguous) ==
-    LET r == flight[i]
-        result == IF ambiguous THEN Entry(r, TRUE) ELSE Empty
-    IN /\ r # 0
-       /\ flight' = [flight EXCEPT ![i] = 0]
-       /\ lost' = IF ambiguous THEN lost \cup {<<i, r>>} ELSE lost
-       /\ IF draft[i].rev = r
+Arrive(p) == /\ sent' = sent \ {p}
+             /\ repeated' = (repeated \/ p \in (arrived \cup lost))
+             /\ arrived' = arrived \cup {p}
+             /\ UNCHANGED <<view, draft, saved, pending, lost, expected>>
+
+Finish(p, outcome) ==
+    LET i == p[1]
+        r == p[2]
+        result == IF outcome = "unknown" THEN Entry(r, TRUE) ELSE Empty
+    IN /\ arrived' = arrived \ {p}
+       /\ pending' = pending \ {p}
+       /\ lost' = IF outcome = "unknown" THEN lost \cup {p} ELSE lost
+       /\ IF draft[i].rev = r /\ outcome # "refused"
           THEN /\ draft' = [draft EXCEPT ![i] = result]
                /\ saved' = [saved EXCEPT ![i] = result]
           ELSE UNCHANGED <<draft, saved>>
-       /\ UNCHANGED <<view, repeated>>
+       /\ expected' = IF outcome = "success" /\ expected[i] = r
+                       THEN [expected EXCEPT ![i] = 0] ELSE expected
+       /\ UNCHANGED <<view, sent, repeated>>
 
-Next == Navigate \/ Reload \/ Edit \/ Submit
-        \/ (\E i \in Threads : Save(i) \/ Finish(i, TRUE) \/ Finish(i, FALSE))
+Next == Navigate \/ Reload \/ Edit \/ Attempt
+        \/ (\E i \in Threads : Save(i))
+        \/ (\E p \in sent : Arrive(p))
+        \/ (\E p \in arrived, o \in {"unknown", "success", "refused"} : Finish(p, o))
 Spec == Init /\ [][Next]_vars
 NoRepeat == ~repeated
+MatchingClear == \A i \in Threads : draft[i].rev = expected[i]
+Owned == pending = (sent \cup arrived)
 Retained == \A i \in Threads :
     <<i, draft[i].rev>> \in lost => (draft[i].blocked /\ saved[i] = draft[i])
 =============================================================================

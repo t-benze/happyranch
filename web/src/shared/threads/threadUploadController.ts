@@ -39,7 +39,7 @@
 import { ApiError, NativeRecoveryError, NotSentError, ResultUnknownError } from '@/lib/api/client';
 import { isStaleTarget, verifiedRepin } from '@/lib/native/target';
 import { NamingDeliveryError } from '@/lib/api/identities';
-import { composeThread, sendThreadFollowUp } from '@/lib/api/threads';
+import { composeThread, matchesNamingReceipt, sendThreadFollowUp, type FileSendResult } from '@/lib/api/threads';
 import {
   beginThreadFile,
   cancelThreadFile,
@@ -149,13 +149,14 @@ export type FrozenPayload = (
   | {
     readonly kind: 'compose'; readonly slug: string; readonly subject: string;
     readonly recipients: readonly string[]; readonly body_markdown: string;
+    readonly dialogRevision?: symbol;
   }) & { readonly naming?: NamingFileReceiver };
 
 /**
  * Sends the frozen payload with this file_commit, pinned to `pinnedTarget`
  * (a changed generation is Not sent, never forwarded; R2-F3).
  */
-export type SendPerformer = (payload: FrozenPayload, fileCommit: FileCommit, pinnedTarget: string) => Promise<SendReceipt>;
+export type SendPerformer = (payload: FrozenPayload, fileCommit: FileCommit, pinnedTarget: string) => Promise<FileSendResult>;
 
 /** A frozen submission. */
 export interface SendRequest {
@@ -194,16 +195,14 @@ const performDirect: SendPerformer = async (payload, fileCommit, pinnedTarget) =
     namingComparison: payload.naming?.comparison,
   };
   if (payload.kind === 'thread') {
-    const r = await sendThreadFollowUp(payload.slug, payload.threadId, {
+    return sendThreadFollowUp(payload.slug, payload.threadId, {
       body_markdown: payload.body_markdown, file_commit: fileCommit,
     }, options);
-    return { threadId: r.thread_id, messageSeq: r.message_seq ?? r.seq };
   }
-  const r = await composeThread(payload.slug, {
+  return composeThread(payload.slug, {
     subject: payload.subject, recipients: [...payload.recipients], body_markdown: payload.body_markdown,
     file_commit: fileCommit,
   }, options);
-  return { threadId: r.thread_id, messageSeq: r.message_seq ?? null };
 };
 
 export interface UploadControllerState {
@@ -1020,7 +1019,16 @@ export class ThreadUploadController {
     if (!payload) return { outcome: 'blocked' }; // restored: nothing to reissue
     try {
       const perform = frozen.perform ?? performDirect;
-      const receipt = await perform(payload, fileCommit, pinnedTarget);
+      const result = await perform(payload, fileCommit, pinnedTarget);
+      if (this.frozen?.sendId !== frozen.sendId) return { outcome: 'blocked' };
+      if (frozen.namingGeneration && !matchesNamingReceipt(result, frozen.sendId,
+        frozen.destination.kind === 'thread' ? frozen.destination.thread_id : undefined)) {
+        throw new NamingDeliveryError('unknown');
+      }
+      const receipt = {
+        threadId: result.thread_id,
+        messageSeq: result.message_seq ?? (!frozen.namingGeneration && payload.kind === 'thread' ? result.seq : null) ?? null,
+      };
       this.commit(frozen.sendId, receipt);
       return { outcome: 'committed', receipt };
     } catch (error) {
@@ -1073,8 +1081,9 @@ export class ThreadUploadController {
     frozen: FrozenSend, s: Awaited<ReturnType<typeof getThreadMessageOperationStatus>>,
   ): SendOutcome {
     if (frozen.namingGeneration && (s.send_id !== frozen.sendId
-        || (s.state === 'committed' && (!s.message_seq || (frozen.destination.kind === 'thread'
-          && frozen.destination.thread_id !== s.thread_id))))) {
+        || (s.state === 'committed' && !matchesNamingReceipt(s, frozen.sendId,
+          frozen.destination.kind === 'thread' ? frozen.destination.thread_id : undefined))
+        || (s.state === 'failed' && (s.thread_id !== null || s.message_seq !== null)))) {
       this.set({ send: 'unknown' });
       return { outcome: 'unknown', error: null };
     }
@@ -1149,7 +1158,7 @@ export class ThreadUploadController {
     const { payload } = frozen;
     if (payload) {
       draftSettlement.publish(this.opts.slug, this.opts.scope, payload.body_markdown,
-        payload.kind === 'compose' ? payload.subject : null, payload.kind === 'thread' ? payload.draftRevision : undefined);
+        payload.kind === 'compose' ? payload.subject : null, payload.kind === 'thread' ? payload.draftRevision : payload.dialogRevision);
     }
     if (frozen.onCommitted) {
       try { frozen.onCommitted(receipt); } catch { /* continuation owns its errors */ }

@@ -924,7 +924,7 @@ export function ThreadsPage(): JSX.Element {
       sendId: privateAttempt?.commit.send_id,
       payload: { kind: 'thread', slug: capturedSlug, threadId: capturedThreadId, body_markdown: markdown, naming, draftRevision },
       perform: async (payload, fileCommit, pinnedTarget) => {
-        const result = await sendFollowUp.mutateAsync({
+        return sendFollowUp.mutateAsync({
           body_markdown: payload.body_markdown,
           file_commit: fileCommit,
           destination: { slug: capturedSlug, threadId: capturedThreadId },
@@ -932,7 +932,6 @@ export function ThreadsPage(): JSX.Element {
           namingGeneration: payload.naming?.generation,
           namingComparison: payload.naming?.comparison,
         } as Parameters<typeof sendFollowUp.mutateAsync>[0]);
-        return { threadId: result.thread_id, messageSeq: result.message_seq ?? result.seq };
       },
     });
     if (outcome.outcome === 'committed') return;

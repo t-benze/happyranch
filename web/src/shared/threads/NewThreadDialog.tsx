@@ -107,7 +107,7 @@ export function NewThreadDialog({ open, onClose, prefill, onCreated, agents = []
   // Dialog generation: a completion from a closed/reopened dialog must not
   // close, navigate, clear or consume the reopened dialog's state.
   const dialogGenRef = useRef(0);
-  const draftEdits = useRef(0);
+  const draftEdits = useRef(Symbol());
 
   // THR-413 P8: the large-upload queue replaces local chips only when the
   // server reports large uploads enabled with capacity configured. Each open
@@ -147,6 +147,7 @@ export function NewThreadDialog({ open, onClose, prefill, onCreated, agents = []
     // captured submission even when `open`/`prefill` are unchanged, so a late
     // alpha success cannot navigate the beta view back to alpha.
     dialogGenRef.current += 1;
+    draftEdits.current = Symbol();
     submittingRef.current = false;
     setUploading(false);
     if (!open) return;
@@ -175,7 +176,8 @@ export function NewThreadDialog({ open, onClose, prefill, onCreated, agents = []
   useEffect(() => {
     if (!slug || lastSettlement === null) return;
     if (open && draftOpen !== dialogGenRef.current) return;
-    if (open && settlements.some((x) => x.subject === subject && x.body === body)) {
+    if (open && settlements.some((x) => x.subject === subject && x.body === body
+        && (x.dialogRevision === undefined || x.dialogRevision === draftEdits.current))) {
       setSubject('');
       setBody('');
     }
@@ -272,10 +274,11 @@ export function NewThreadDialog({ open, onClose, prefill, onCreated, agents = []
           payload: {
             kind: 'compose', slug: capturedSlug, subject: frozenSubject,
             recipients: naming ? recipients : resolved, body_markdown: frozenBody, naming,
+            dialogRevision: naming ? draftEdit : undefined,
           },
           perform: async (payload, fileCommit, pinnedTarget) => {
             if (payload.kind !== 'compose') throw new Error('invalid_payload');
-            const result = await compose.mutateAsync({
+            return compose.mutateAsync({
               subject: payload.subject,
               recipients: [...payload.recipients],
               body_markdown: payload.body_markdown,
@@ -285,12 +288,11 @@ export function NewThreadDialog({ open, onClose, prefill, onCreated, agents = []
               namingGeneration: payload.naming?.generation,
               namingComparison: payload.naming?.comparison,
             } as Parameters<typeof compose.mutateAsync>[0]);
-            return { threadId: result.thread_id, messageSeq: result.message_seq ?? null };
           },
           // F1: the same continuation for a direct receipt and a recovered
           // commit — only while this dialog open still owns the submission.
           onCommitted: (receipt) => {
-            if (!isCurrent()) return;
+            if (!isCurrent() || (naming && draftEdit !== draftEdits.current)) return;
             onCreated(receipt.threadId);
             onClose();
           },
@@ -499,7 +501,7 @@ export function NewThreadDialog({ open, onClose, prefill, onCreated, agents = []
               id={subjectId}
               type="text"
               value={subject}
-              onChange={(e) => { draftEdits.current += 1; setSubject(e.target.value); }}
+              onChange={(e) => { draftEdits.current = Symbol(); setSubject(e.target.value); }}
               className="input"
               disabled={inFlight || queueFrozen}
               autoFocus
@@ -512,7 +514,7 @@ export function NewThreadDialog({ open, onClose, prefill, onCreated, agents = []
             <RecipientsInput
               id={recipientsId}
               value={recipientsRaw}
-              onChange={(next) => { draftEdits.current += 1; setRecipientsRaw(next); }}
+              onChange={(next) => { draftEdits.current = Symbol(); setRecipientsRaw(next); }}
               agents={recipientIdentityOptions}
               disabled={inFlight || recipientsLocked}
               placeholder="agent_a, agent_b"
@@ -528,7 +530,7 @@ export function NewThreadDialog({ open, onClose, prefill, onCreated, agents = []
             <MentionTextarea
               id={bodyId}
               value={body}
-              onChange={(next) => { draftEdits.current += 1; setBody(next); }}
+              onChange={(next) => { draftEdits.current = Symbol(); setBody(next); }}
               agents={bodyPicker.options}
               namingDelivery={!!bodyPicker.generation}
               onMentionSelected={bodyPicker.select}

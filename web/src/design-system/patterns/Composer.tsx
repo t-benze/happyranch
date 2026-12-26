@@ -81,6 +81,10 @@ const drafts = new Map<string, { value: string; unsaved: boolean }>();
 const timers = new Map<string, number>();
 const listeners = new Set<() => void>();
 
+// Page-only claims outlive the mounted view. The raw value includes the
+// revision header, or the exact plaintext for a pre-header draft.
+const pendingDrafts = new Set<{ key: string; value: string }>();
+
 function subscribeDraft(listener: () => void) {
   listeners.add(listener);
   window.addEventListener('storage', listener);
@@ -136,6 +140,23 @@ function useThreadDraft(orgSlug: string, threadId: string) {
   const read = () => readDraft(key);
   const value = useSyncExternalStore(subscribeDraft, read, read);
   const { text: draft, revision, unknown } = decodeDraft(value);
+  const isPending = () => {
+    for (const attempt of pendingDrafts) {
+      if (attempt.key === key && attempt.value === value) return true;
+    }
+    return false;
+  };
+  const claimed = useSyncExternalStore(subscribeDraft, isPending, isPending);
+  const claim = () => {
+    if (read() !== value || unknown || isPending()) return null;
+    const attempt = { key, value };
+    pendingDrafts.add(attempt);
+    for (const notify of listeners) notify();
+    return () => {
+      pendingDrafts.delete(attempt);
+      for (const notify of listeners) notify();
+    };
+  };
   const setDraft = (next: string) => {
     if (next === draft) return;
     writeDraft(key, next ? `\rhr1:${crypto.randomUUID()}:0\n${next}` : '', true);
@@ -143,7 +164,7 @@ function useThreadDraft(orgSlug: string, threadId: string) {
   const markUnknown = () => {
     if (read() === value) writeDraft(key, `\rhr1:${revision || crypto.randomUUID()}:1\n${draft}`);
   };
-  return { draft, setDraft, unknown, revision, markUnknown, unchanged: () => read() === value };
+  return { draft, setDraft, unknown, revision, markUnknown, claimed, claim, unchanged: () => read() === value };
 }
 
 /**
@@ -286,8 +307,8 @@ export function Composer({
     aborting: labels?.aborting ?? 'Aborting…',
     removeAttachment: labels?.removeAttachment ?? REMOVE_ATTACHMENT_LABEL,
   };
-  const { draft, setDraft, unknown, revision, markUnknown, unchanged } = useThreadDraft(orgSlug, threadId);
-  const canSend = !unknown && Boolean(draft.trim() || (uploads ? uploads.hasFiles : attachments.length))
+  const { draft, setDraft, unknown, revision, markUnknown, claimed, claim, unchanged } = useThreadDraft(orgSlug, threadId);
+  const canSend = !claimed && !unknown && Boolean(draft.trim() || (uploads ? uploads.hasFiles : attachments.length))
     && !uploads?.sendBlocked && !sendBlocked;
   const frozen = Boolean(uploads?.frozen);
   const draftEdits = useRef(0);
@@ -335,7 +356,9 @@ export function Composer({
   };
 
   const submit = async () => {
-    if (!canSend || !unchanged() || disabled || pending || submittingRef.current) return;
+    if (!canSend || disabled || pending || submittingRef.current) return;
+    const release = claim();
+    if (!release) return;
     submittingRef.current = true;
     const submitGen = destGenRef.current;
     const edit = draftEdits.current;
@@ -351,6 +374,8 @@ export function Composer({
     } catch {
       // Composition surfaces via errorMessage; draft is preserved for retry.
     } finally {
+      // A lost final has already marked its matching revision unknown.
+      release();
       if (submittingGenRef.current === submitGen) {
         submittingRef.current = false;
         submittingGenRef.current = null;

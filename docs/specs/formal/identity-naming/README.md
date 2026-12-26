@@ -30,9 +30,19 @@ receipt contents and actual storage effects need direct checks.
 ## Follow-up draft after an ambiguous final reply
 
 Run the pinned recipe with module ReplyDraft and config reply.cfg. Two threads
-can each submit, replace a draft once and receive a late response. A pending
-save writes the current revision. The lost set is an observer for the
-invariants only. Reload reads successfully saved drafts. The model checks
-retention and refusal of repeat submission after an observed ambiguous result.
-It abstracts one outstanding final per thread, with no crash during dispatch,
-storage failure, concurrent tabs, file custody, or HTTP behavior.
+can each replace a draft once, including retyping identical text. A click or
+Enter can occur while a request is outstanding. The page claims the thread
+and revision together. Navigation changes the view. Dispatch and receiver
+arrival are separate, and either revision can finish first. A definite refusal
+allows a fresh attempt. Unknown settlement marks the matching draft and its
+saved copy as it releases the claim. Debounce saves the current draft.
+
+NoRepeat observes arrivals before settlement and after uncertainty. Owned
+checks pending claims against outstanding requests. Retained checks immediate
+handover to saved uncertainty. MatchingClear compares the current revision
+against a separate record of edits and successful submissions. Removing a
+departing view's arrived claims in Navigate permits two arrivals for one
+revision after a round trip. With claims preserved, TLC 2.19 explored 5,832
+distinct states at depth 16. Reload requires settled requests and successful
+saves. The model omits crashes, concurrent tabs, storage failure, file custody
+and HTTP classification.

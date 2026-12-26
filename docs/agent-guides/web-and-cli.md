@@ -489,18 +489,18 @@ Behaviour:
   `send_id` with the same operation IDs (no re-upload). A lost response shows
   *Check message status* on the original `send_id`. A `committed` answer, direct or
   recovered, runs the same success path: the reply draft is cleared only if it
-  still equals the submitted text (in the mounted composer and the stored draft).
+  still matches the submitted revision and text.
   New thread navigation to the thread and close apply only to the original
   dialog that sent it, while it is still open and still owns the send; a closed
   dialog's send is recovered detached, through the draft settlement below and the
   unresolved-operations row (*Message sent*), and never navigates, closes or
-  clears a reopened replacement dialog. `not_started`
+  clears a reopened replacement dialog for naming sends. Legacy `not_started`
   keeps every control locked and offers **Send again**, which resends the
   identical frozen payload under the **same** `send_id`; edited content is never
   sent under that ID. Draft clearing on `committed` goes through a settlement
   channel owned with the custody (keyed by org and thread or `new`), not through
   the page that sent it: the Composer or New thread dialog mounted now (or the
-  next one to mount) clears its draft only if it still equals the submitted text,
+  next one to mount) acknowledges the settlement after matching the draft,
   and Send in that scope stays blocked until the settlement is applied. A later
   edit or a replacement draft is kept.
 - If capabilities turn true while a draft already holds small-file chips, that
@@ -557,7 +557,7 @@ Behaviour:
   through the verified repin above; nothing is checked or sent on its own, and the
   restored entry blocks Send in its scope while its send is unresolved. Rows read
   as unknown (a Ready file in the unresolved send stays Ready). Because no text was
-  kept, a restored send cannot be reissued: if it reads `not_started`, its files
+  kept, a restored send cannot be reissued. For legacy sends, `not_started` means its files
   are cancelled on their original IDs so a delayed original request cannot commit,
   and only when every cancel is confirmed terminal does the row read *This message
   wasn't sent… its files were released* (Dismiss); a `bound` answer or an
@@ -4957,15 +4957,31 @@ with the final POST. A final POST carrying a comparison that receives HTTP 409
 `naming_comparison_required` leaves Delivery unknown. The browser keeps the draft
 and blocks an unchanged Send. For follow-ups, Send and Enter stay blocked on
 that draft revision after switching threads, losing file chips or reloading.
+While the response is pending, the page claims the origin, org, thread and
+draft revision before discovery. Both controls check that claim even after
+leaving and returning. A different thread or a new revision can send
+independently. Definite refusal releases the claim for an explicit retry.
 The existing origin, org and thread key holds one body with its revision and
 uncertainty flag. Legacy plaintext loads as usual. Edits save after 300 ms
 up to 65,536 characters. An unknown result immediately marks only the
 submitted revision. A text change starts a new revision, and clearing the
 text or confirming delivery removes the matching draft. Storage failure
 leaves in-memory protection only while the page lives.
-A Ready send keeps its original custody pending
-attributable status. The same 409 at shared upload is a definite upload refusal
-and stops the submission before the final POST.
+A 409 at shared upload is a definite upload refusal and stops submission
+before the final POST.
+
+For naming Ready sends, direct and recovered success require the original
+`send_id`, a positive safe integer `message_seq` and either the exact reply
+thread or a new `THR-` ID with a positive decimal number. An incomplete or
+conflicting acknowledgment keeps the draft and files in custody. Only
+**Check message status** on the original target, generation and send ID can
+resolve it. Even `not_started` leaves the send unresolved after reload.
+A matching `failed` status has null thread and sequence. The attached composer
+keeps editable files, while a detached controller can release its own rows.
+A matching commit clears only the original reply revision or the same open
+New thread dialog revision. Reopening or retyping identical text creates a
+different revision. A restored journal has no draft identity and clears no
+draft. Legacy creation still compares subject and body.
 
 The CLI sends a comparison-bearing final POST once, even on `upload_busy`.
 A final HTTP 409 `naming_comparison_required` leaves text, multipart or reference delivery unknown
