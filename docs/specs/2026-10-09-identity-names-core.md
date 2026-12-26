@@ -86,8 +86,10 @@ compatible naming reader, even on F; flat runtime schema1 still refuses.
 
 Identity is (org,kind,canonical ID). Present active/pending/terminated IDs and
 founder reserve the shared case-insensitive ASCII namespace. Workspaces/history
-cannot create identities. Editable names fullmatch [A-Za-z0-9][A-Za-z0-9_-]{0,63},
-without trimming, and preserve spelling. Existing canonical parser admission
+cannot create identities. In v1, editable names match
+`[A-Za-z0-9][A-Za-z0-9_-]{0,63}` in full, without trimming, and preserve spelling.
+In v2, existing agents use the [Unicode spelling rules](#naming-v2-and-existing-agent-rename).
+Founder edits and agent creation retain the ASCII grammar. Existing canonical parser admission
 remains unchanged. Owner-bound `_worker` defaults/claims/ID addresses are valid;
 editable `_worker`, arbitrary underscore claims and foreign-owner exceptions
 refuse. No longer-ID cold admission is inferred from a route regex.
@@ -155,6 +157,28 @@ Unavailable naming preserves actual ID behavior; non-ID addresses refuse503
 naming_unavailable. No read adapter reconciles or writes names.
 
 ### NEW-message lexical boundary (THR293 seq174)
+
+Ordinary-text naming delivery uses the same literal regions and opening
+boundaries, with complete bracket occurrences and bounded longer-name
+comparisons. Classification retains raw spelling and order before canonical
+deduplication. The ordinary-text writer uses that decision for its transaction;
+it checks naming rows and live eligibility before publication. Receiver
+generation comparison protects dispatch separately from actor and permission
+checks. Stored history still uses the historical interpretation.
+
+For compatible New thread text and shared files, settlement belongs to the
+submitting org, dialog opening and draft revision. Record uncertainty before
+unlocking. Unchanged subject, recipients and body in that org still block
+another submission after an edit and reversal. A departed result cannot
+change the replacement draft or its protection.
+
+For compatible CLI Ready submissions, direct or committed success requires
+the original send ID, a positive safe integer message sequence and the exact
+reply thread or a native positive creation ID padded to at least three digits.
+Loss or invalid success leads to original operation and send status checks.
+Only a matching failed status with explicit null thread and sequence confirms
+failure. Unresolved evidence retains the original recovery identifiers without
+replay or release. See [FinalDelivery](formal/identity-naming/README.md).
 
 Backend parse_mentions, CLI body preflight, Web bodyAddresses and complete-body
 caret detection share a small offset scanner; raw body bytes are never rewritten.
@@ -275,10 +299,16 @@ and explicit unavailable without hiding baseline IDs. Read adapters validate a
 fresh bounded snapshot, never reconcile/install/write. Agent canonical-definition
 revision is the exact-content SHA256; founder has null definition revision.
 
-Resolver uses ASCII fold and exact smaller label syntax; actual canonical IDs
-retain owner-bound defaults such as _worker. No wildcard underscore labels,
-Unicode, spaces, brackets or trimming. Resolved and ineligible results retain
-kind/lifecycle; former_name returns current name as diagnostic with eligible=false,
+Diagnostic lookup and task-owner lookup accept raw Unicode 15.0 names as well
+as owner-bound ASCII IDs. Actual raw ASCII IDs take precedence before label
+folding. An equivalent non-ASCII spelling can match a current label or permanent
+claim. The legacy thread-recipient resolver keeps its ASCII syntax. The
+generation-addressed receiver accepts valid Unicode names in that context.
+CLI compose selects this receiver for a non-ASCII To token even when its
+lowercase spelling is ASCII. Only the optional leading `@` is stripped for
+lookup. The final request keeps the original To spelling.
+Names are used as submitted, including internal U+0020 spaces. Resolved and ineligible
+results retain kind/lifecycle; former_name returns current name as diagnostic with eligible=false,
 never forwarding. Unknown lookup is explicit unknown_identity, independently of
 ordinary unknown explicit-prose @text handling, which retains its fallback. Invalid syntax
 has invalid_identity_address; unavailable naming has naming_unavailable. Task
@@ -286,6 +316,13 @@ owners require active actual team-roster agent definitions. Thread recipients
 require active definitions/workspace and optional open existing thread membership;
 founder is only a human inbox recipient. Pending/terminated remain lookup-only
 agent subjects. Later action boundaries revalidate current eligibility/authority.
+
+Delivery discovery advertises affirmative operation support on the captured
+generation. Compatible file paths retain the preflight comparison of authored
+inputs, current and former claim evidence, eligibility and destination through
+native preparation and publication. Active task/session proof stays on the
+local task operation. Status uses the original generation and native owner;
+comparison expiry cannot authorize new work or erase original custody.
 
 Rename reuses the A transaction/gate, exact CAS/no-op/case-only/former reclaim and
 atomic existing-shaped audit. Name conflict/stale revision is409, absent owner404,
@@ -307,6 +344,27 @@ permutations remain unverified. Static AST/hash/diff evidence proves syntax only
 independent full review/QA and applicable checks/hooks/guarded merge remain required. No feature completion is claimed.
 
 
+## Naming v2 and existing-agent rename
+
+THR-404 seq144–146 authorizes existing-agent rename and the naming-only upgrade.
+The agent PUT accepts 1–64 Unicode 15.0 scalars and stores the exact spelling.
+The first scalar is a letter or number. Later scalars can also include attached
+marks, ASCII hyphens, underscores and internal U+0020 spaces. Exclude default
+ignorables. Fold with NFD, full default case folding and NFD again. Keep the
+complete key within 256 scalars and 576 UTF-8 bytes. Canonical-equivalent
+spellings share a claim. Ownership, revision, former-name and single-audit
+rules apply. Founder PUT and ASCII creation remain on their original grammar.
+
+Use the existing eligible cold installer and reserved transaction to rebuild
+only the three naming tables with the approved TASK-23820 layout. Validate exact
+v1 source and exact v2 target. Copy rowids, lifecycle, revision and claims.
+Deferred v1 permits legacy reads and ASCII writes. Enhanced rename is unavailable
+until an eligible cold load actually upgrades. Deferred v2 keeps validated
+reads within the existing fences and allows edits when ordinary authority
+returns. No-op v2 reopen reserves no writer and changes no epoch. Old
+diagnostic readers refuse v2, even when its names fit ASCII.
+
+
 ## CLI human names and fresh prompt context
 
 TASK10385 continues preserved TASK10379 under EM TASK10343 step8 and Founder
@@ -314,8 +372,9 @@ THR293seq14/22. The combined CLI/prompt implementation is published in PR1021.
 `happyranch identities list [--json]` shows current Name · ID, lifecycle and
 name_revision. `identities resolve <addresses...> [--context lookup|task_owner|thread_recipient]
 [--thread-id <id>] [--json]` uses the actual read-only API. `identities rename <current-name-or-id>
---name <ASCII-name> --expected-name-revision <positive-int> [--json]` renames an
-agent or founder; alternatively `--from-file <JSON>` supplies exactly
+--name <name> --expected-name-revision <positive-int> [--json]` renames an
+agent or founder. Quote a name with spaces as one argument. Founder remains ASCII.
+Alternatively `--from-file <JSON>` supplies exactly
 addressable_name/expected_name_revision. Local syntax/payload checks precede
 HTTP; extra binding keys are rejected, never stripped. Names are not human
 credentials: operator rename retains the existing shared-bearer limitation.
@@ -325,8 +384,11 @@ never a blind retry or inferred success. Another attempt needs reviewed state
 and a fresh deliberate CAS.
 
 Root `run --owner`, operator init/approve/reject/set-model/set-executor targets,
-thread compose/invite/forward recipients and human task/audit/token/Todo/dream/
-work-hours filters accept current ASCII names or permanent IDs, then send IDs.
+forward recipients and human task/audit/token/Todo/dream/work-hours filters
+accept current ASCII names or permanent IDs, then send IDs. Thread compose,
+invite and remove-participant accept current Unicode agent names as well.
+Compose preserves the original To list for compatible delivery. Invite and
+remove-participant send the resolved permanent agent ID.
 Action owners retain eligibility/authorization. Former explicit targets report
 the current name without forwarding; unknown/ineligible destinations refuse.
 Founder recipients retain literal `@founder` on transport and are never agent
@@ -377,8 +439,8 @@ do not establish daemon/DB acceptance; no deployment or whole-feature completion
 The existing org surface has an independent human-founder name editor. Active
 agent detail, pending enrollment and terminated identity surfaces expose agent
 name editors, keeping immutable ID and definition settings separate. Editable
-names use exact ASCII 1–64 grammar (first letter/digit, then letters/digits/_/-),
-without trimming. PUT sends only `addressable_name` and positive
+agent names use the Unicode naming grammar. Founder names use the original ASCII
+grammar. The editor submits the exact spelling. PUT sends only `addressable_name` and positive
 `expected_name_revision`. A stale conflict performs authoritative GET, retains
 the draft and requires explicit resubmission. An ambiguous response reads back
 and reports the observed name/revision or uncertainty, with no blind retry or
@@ -840,7 +902,9 @@ CLI's fully serialized quoted excerpt is at most4096 UTF8 bytes, metadata/prefix
 newlines/marker included; separator and note excluded. Reserve the quoted marker
 and retain the longest valid source prefix. Web retains its last-message selection
 and size policy. Raw occurrence ranges keep duplicates; admission spellings dedup.
-Insertion replaces only the prefix through caret, preserving suffix/spaces/focus.
+Picker insertion replaces the prefix through the caret and consumes a closing
+bracket only when it immediately follows a bracketed prefix. Keep all other
+suffix text, spaces and focus.
 Thread-body rendering styles only proven exact raw intervals, noninteractively;
 ambiguous transformations stay plain, code/Mermaid stay undecorated, task/KB defaults
 and historical delivery stay unchanged. No render-time naming or recipient inference.

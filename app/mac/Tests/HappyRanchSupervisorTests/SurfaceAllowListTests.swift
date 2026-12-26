@@ -37,6 +37,31 @@ struct SurfaceAllowListTests {
         }
     }
 
+    @Test("Task naming aliases preserve the existing compose denial",
+          arguments: [
+            ("POST", ""), ("POST", "/preflight"), ("POST", "/status/send-1"),
+            ("PUT", "/thread-file-operations/op-1"),
+            ("PUT", "/thread-file-operations/op-1/check/0"),
+            ("POST", "/thread-file-operations/op-1/checked"),
+            ("PUT", "/thread-file-operations/op-1/store/0"),
+            ("POST", "/thread-file-operations/op-1/finalize"),
+            ("POST", "/thread-file-operations/op-1/status"),
+            ("POST", "/thread-file-operations/op-1/cancel"),
+          ])
+    func deniesTaskNamingAliases(method: String, suffix: String) {
+        let policy = SurfaceAllowList.default
+        let naming = "/naming-delivery/v1/attachment-1"
+        let route = naming + "/threads/compose-as-agent" + suffix
+        for prefix in ["", "/api/v1", "/orgs/alpha", "/api/v1/orgs/alpha"] {
+            let target = prefix + route
+            #expect(!policy.isAllowed(method: method, path: "/threads", rawPath: target))
+            #expect(!policy.isAllowed(method: method, path: target, rawPath: "/threads"))
+        }
+        for route in [naming + "/threads", naming + "/threads/preflight", naming + "/threads/THR-1/send"] {
+            #expect(policy.isAllowed(method: "POST", path: route, rawPath: "/api/v1/orgs/alpha" + route))
+        }
+    }
+
     @Test("Fixed coding import and saved receipt deny both path candidates")
     func codingImportDenial() {
         let policy = SurfaceAllowList.default

@@ -38,7 +38,8 @@
  */
 import { ApiError, NativeRecoveryError, NotSentError, ResultUnknownError } from '@/lib/api/client';
 import { isStaleTarget, verifiedRepin } from '@/lib/native/target';
-import { composeThread, sendThreadFollowUp } from '@/lib/api/threads';
+import { NamingDeliveryError } from '@/lib/api/identities';
+import { composeThread, matchesNamingReceipt, sendThreadFollowUp, type FileSendResult } from '@/lib/api/threads';
 import {
   beginThreadFile,
   cancelThreadFile,
@@ -50,6 +51,7 @@ import {
   THREAD_FILE_CHUNK_BYTES,
   THREAD_FILE_MAX_BYTES,
   THREAD_FILE_MAX_FILES,
+  type NamingFileReceiver,
   type ThreadFileCapacity,
   type ThreadFileCapacityError,
   type ThreadFileComposeDestination,
@@ -102,6 +104,8 @@ export interface UploadRow {
   readonly sizeBytes: number | null;
   readonly destination: UploadDestination;
   readonly operationId: string | null;
+  readonly naming?: NamingFileReceiver;
+  readonly namingGeneration?: string;
   readonly state: UploadRowState;
   /** Pass label while uploading: 1 = check pass, 2 = store pass. */
   readonly pass: 1 | 2 | null;
@@ -140,23 +144,25 @@ export interface SendSnapshot {
 }
 
 /** The complete frozen message payload (data only; kept in custody). */
-export type FrozenPayload =
-  | { readonly kind: 'thread'; readonly slug: string; readonly threadId: string; readonly body_markdown: string }
+export type FrozenPayload = (
+  | { readonly kind: 'thread'; readonly slug: string; readonly threadId: string; readonly body_markdown: string; readonly draftRevision: string }
   | {
     readonly kind: 'compose'; readonly slug: string; readonly subject: string;
     readonly recipients: readonly string[]; readonly body_markdown: string;
-  };
+    readonly dialogRevision?: symbol;
+  }) & { readonly naming?: NamingFileReceiver };
 
 /**
  * Sends the frozen payload with this file_commit, pinned to `pinnedTarget`
  * (a changed generation is Not sent, never forwarded; R2-F3).
  */
-export type SendPerformer = (payload: FrozenPayload, fileCommit: FileCommit, pinnedTarget: string) => Promise<SendReceipt>;
+export type SendPerformer = (payload: FrozenPayload, fileCommit: FileCommit, pinnedTarget: string) => Promise<FileSendResult>;
 
 /** A frozen submission. */
 export interface SendRequest {
   readonly destination: UploadDestination;
   readonly payload: FrozenPayload;
+  readonly sendId?: string;
   /** The live page's performer (its TanStack mutation). Released on detach. */
   readonly perform: SendPerformer;
   /**
@@ -173,6 +179,7 @@ export type SendOutcome =
   | { outcome: 'blocked' };
 
 interface FrozenSend extends SendSnapshot {
+  readonly namingGeneration?: string;
   /** Null for an entry restored after a reload: only IDs were journaled. */
   readonly payload: FrozenPayload | null;
   /** Null once detached: custody then performs the payload directly. */
@@ -182,17 +189,20 @@ interface FrozenSend extends SendSnapshot {
 
 /** Detached performer: the frozen payload straight to the thread API (R2-F4). */
 const performDirect: SendPerformer = async (payload, fileCommit, pinnedTarget) => {
+  const options = {
+    pinnedTarget,
+    namingGeneration: payload.naming?.generation,
+    namingComparison: payload.naming?.comparison,
+  };
   if (payload.kind === 'thread') {
-    const r = await sendThreadFollowUp(payload.slug, payload.threadId, {
+    return sendThreadFollowUp(payload.slug, payload.threadId, {
       body_markdown: payload.body_markdown, file_commit: fileCommit,
-    }, { pinnedTarget });
-    return { threadId: r.thread_id, messageSeq: r.message_seq ?? r.seq };
+    }, options);
   }
-  const r = await composeThread(payload.slug, {
+  return composeThread(payload.slug, {
     subject: payload.subject, recipients: [...payload.recipients], body_markdown: payload.body_markdown,
     file_commit: fileCommit,
-  }, { pinnedTarget });
-  return { threadId: r.thread_id, messageSeq: r.message_seq ?? null };
+  }, options);
 };
 
 export interface UploadControllerState {
@@ -341,7 +351,7 @@ export class ThreadUploadController {
       .filter((r) => r.operationId !== null && (inSend.has(r.rowId) || JOURNALED.has(r.state)))
       .map((r) => ({
         rowId: r.rowId, name: r.name, sizeBytes: r.sizeBytes, operationId: r.operationId as string,
-        state: r.state, destination: r.destination,
+        state: r.state, destination: r.destination, namingGeneration: r.namingGeneration,
       }));
     if (rows.length === 0 && !frozen) return null;
     return {
@@ -349,7 +359,7 @@ export class ThreadUploadController {
       identity: this.opts.targetIdentity, rows,
       send: frozen ? {
         sendId: frozen.sendId, operationIds: [...frozen.operationIds], rowIds: [...frozen.rowIds],
-        destination: frozen.destination,
+        destination: frozen.destination, namingGeneration: frozen.namingGeneration,
       } : null,
     };
   }
@@ -374,7 +384,7 @@ export class ThreadUploadController {
     const inSend = new Set(record.send?.rowIds ?? []);
     const rows: UploadRow[] = record.rows.map((r) => ({
       rowId: r.rowId, file: null, name: r.name, sizeBytes: r.sizeBytes, destination: r.destination,
-      operationId: r.operationId,
+      operationId: r.operationId, namingGeneration: r.namingGeneration,
       state: inSend.has(r.rowId) && r.state === 'ready' ? 'ready'
         : r.state === 'cancelling' || r.state === 'cancelUnknown' ? 'cancelUnknown' : 'unknown',
       pass: null, confirmedBytes: 0, attachmentId: null, failure: null, capacityError: null, busy: false,
@@ -383,7 +393,8 @@ export class ThreadUploadController {
     if (send) {
       c.frozen = {
         sendId: send.sendId, operationIds: [...send.operationIds], rowIds: [...send.rowIds],
-        destination: send.destination, payload: null, perform: null, onCommitted: null,
+        destination: send.destination, namingGeneration: send.namingGeneration,
+        payload: null, perform: null, onCommitted: null,
       };
     }
     c.state = {
@@ -482,7 +493,7 @@ export class ThreadUploadController {
    * five total refs the whole new selection is refused and the existing rows
    * are preserved (U09).
    */
-  addFiles(files: readonly File[], destination: UploadDestination): void {
+  addFiles(files: readonly File[], destination: UploadDestination, naming?: NamingFileReceiver): void {
     if (this.detached || this.mutationsLocked() || files.length === 0) return;
     if (this.liveRefCount() + files.length > THREAD_FILE_MAX_FILES) {
       this.set({ overLimit: true });
@@ -496,7 +507,7 @@ export class ThreadUploadController {
         name: file.name,
         sizeBytes: Number.isFinite(file.size) ? file.size : null,
         destination,
-        operationId: null,
+        operationId: null, naming, namingGeneration: naming?.generation,
         state: tooLarge ? 'refused' : 'queued',
         pass: null,
         confirmedBytes: 0,
@@ -545,6 +556,7 @@ export class ThreadUploadController {
     const operationId = this.uuid();
     const { slug, targetGeneration: gen } = this.opts;
     const size = row.sizeBytes;
+    const naming = row.naming;
     // Bind the new operation ID to the row before any network effect.
     this.set({
       rows: this.state.rows.map((r) => (r.rowId === rowId
@@ -583,7 +595,7 @@ export class ThreadUploadController {
         display_name: row.name,
         content_type: file.type || null,
         size_bytes: size,
-      }, undefined, abort.signal, gen)));
+      }, undefined, abort.signal, gen, naming)));
       phase = 'transfer';
       // Pass 1: check, hashing incrementally.
       const hasher = new Sha256();
@@ -594,23 +606,23 @@ export class ThreadUploadController {
         const chunk = file.slice(off, Math.min(off + THREAD_FILE_CHUNK_BYTES, total));
         hasher.update(new Uint8Array(await chunk.arrayBuffer()));
         const i = index;
-        progress(await this.withBusyRetry(() => checkThreadFileChunk(slug, operationId, i, chunk, undefined, abort.signal, gen)), 1);
+        progress(await this.withBusyRetry(() => checkThreadFileChunk(slug, operationId, i, chunk, undefined, abort.signal, gen, naming)), 1);
       }
       if (!alive()) return halt();
       const sha256 = hasher.hex();
-      progress(await this.withBusyRetry(() => checkedThreadFile(slug, operationId, { byte_count: total, sha256 }, undefined, abort.signal, gen)), 2);
+      progress(await this.withBusyRetry(() => checkedThreadFile(slug, operationId, { byte_count: total, sha256 }, undefined, abort.signal, gen, naming)), 2);
       // Pass 2: store.
       index = 0;
       for (let off = 0; off < total; off += THREAD_FILE_CHUNK_BYTES, index++) {
         if (!alive()) return halt();
         const chunk = file.slice(off, Math.min(off + THREAD_FILE_CHUNK_BYTES, total));
         const i = index;
-        progress(await this.withBusyRetry(() => storeThreadFileChunk(slug, operationId, i, chunk, undefined, abort.signal, gen)), 2);
+        progress(await this.withBusyRetry(() => storeThreadFileChunk(slug, operationId, i, chunk, undefined, abort.signal, gen, naming)), 2);
       }
       if (!alive()) return halt();
       // U05: whole-file finalize — indeterminate Checking, never "ready" yet.
       this.patchRow(rowId, operationId, { state: 'checking', pass: null });
-      const final = this.note(await this.withBusyRetry(() => finalizeThreadFile(slug, operationId, undefined, abort.signal, gen)));
+      const final = this.note(await this.withBusyRetry(() => finalizeThreadFile(slug, operationId, undefined, abort.signal, gen, naming)));
       if (this.targetStale()) return;
       this.applyStatus(rowId, operationId, final);
     } catch (error) {
@@ -670,11 +682,12 @@ export class ThreadUploadController {
   ): Promise<ThreadFileStatus | 'notFound' | null> {
     const { slug } = this.opts;
     if (gen === null) return null;
+    const namingGeneration = this.state.rows.find(r => r.operationId === operationId)?.namingGeneration;
     try {
-      let s = this.note(await cancelThreadFile(slug, operationId, undefined, undefined, gen));
+      let s = this.note(await cancelThreadFile(slug, operationId, undefined, undefined, gen, namingGeneration));
       for (let i = 0; s.state === 'cancelling' && i < 60; i++) {
         await sleep(1000);
-        s = this.note(await getThreadFileStatus(slug, operationId, undefined, undefined, gen));
+        s = this.note(await getThreadFileStatus(slug, operationId, undefined, undefined, gen, this.state.rows.find(r => r.operationId === operationId)?.namingGeneration));
       }
       return s.state === 'cancelling' ? null : s;
     } catch (error) {
@@ -698,7 +711,7 @@ export class ThreadUploadController {
     };
     let s: ThreadFileStatus | 'notFound' | null;
     try {
-      s = this.note(await getThreadFileStatus(slug, operationId, undefined, undefined, gen));
+      s = this.note(await getThreadFileStatus(slug, operationId, undefined, undefined, gen, this.state.rows.find(r => r.operationId === operationId)?.namingGeneration));
       if (LIVE.has(s.state)) s = await this.cancelAndConfirm(operationId);
     } catch (error) {
       s = isDefiniteRefusal(error) && error.code === 'operation_not_found' ? 'notFound' : null;
@@ -805,7 +818,7 @@ export class ThreadUploadController {
     const operationId = row.operationId;
     this.patchRow(rowId, operationId, { busy: true });
     try {
-      const s = this.note(await getThreadFileStatus(this.opts.slug, operationId, undefined, undefined, gen));
+      const s = this.note(await getThreadFileStatus(this.opts.slug, operationId, undefined, undefined, gen, this.state.rows.find(r => r.operationId === operationId)?.namingGeneration));
       this.patchRow(rowId, operationId, { busy: false });
       if (LIVE.has(s.state)) {
         this.patchRow(rowId, operationId, { state: row.state === 'cancelUnknown' ? 'cancelUnknown' : 'unknown' });
@@ -848,7 +861,7 @@ export class ThreadUploadController {
       this.patchRow(rowId, original, { busy: true });
       let s: ThreadFileStatus | 'notFound' | null;
       try {
-        s = this.note(await getThreadFileStatus(this.opts.slug, original, undefined, undefined, this.opts.targetGeneration));
+        s = this.note(await getThreadFileStatus(this.opts.slug, original, undefined, undefined, this.opts.targetGeneration, row.namingGeneration));
         if (LIVE.has(s.state)) s = await this.cancelAndConfirm(original);
       } catch (error) {
         s = isDefiniteRefusal(error) && (error.code === 'operation_not_found' || error.code === 'operation_expired')
@@ -923,6 +936,15 @@ export class ThreadUploadController {
    * messages with at least one Ready file: the wire request always carries
    * file_commit, so receipt recovery by send ID is meaningful (F7).
    */
+  readyNamingAttempt(): { commit: FileCommit; sources: Record<string, string> } {
+    const ready = this.readyRows();
+    return {
+      commit: { version: 1, send_id: this.uuid(), operation_ids: ready.map(row => row.operationId!) },
+      sources: Object.fromEntries(ready.flatMap(row => row.naming && row.operationId
+        ? [[row.operationId, row.naming.comparison]] : [])),
+    };
+  }
+
   async send(request: SendRequest): Promise<SendOutcome> {
     const pending = this.state.submissionPending;
     this.set({ submissionPending: false });
@@ -933,7 +955,8 @@ export class ThreadUploadController {
       return { outcome: 'blocked' };
     }
     const frozen: FrozenSend = {
-      sendId: this.uuid(),
+      sendId: request.sendId ?? this.uuid(),
+      namingGeneration: request.payload.naming?.generation,
       operationIds: ready.map((r) => r.operationId as string),
       rowIds: ready.map((r) => r.rowId),
       destination: request.destination,
@@ -963,7 +986,7 @@ export class ThreadUploadController {
    */
   async resendNotStarted(): Promise<SendOutcome> {
     const frozen = this.frozen;
-    if (!frozen || !frozen.payload || this.state.send !== 'notStarted') return { outcome: 'blocked' };
+    if (!frozen || frozen.namingGeneration || !frozen.payload || this.state.send !== 'notStarted') return { outcome: 'blocked' };
     if (!this.targetStale()) {
       this.set({ send: 'sending' });
       return this.issue(frozen, this.opts.targetGeneration);
@@ -996,7 +1019,16 @@ export class ThreadUploadController {
     if (!payload) return { outcome: 'blocked' }; // restored: nothing to reissue
     try {
       const perform = frozen.perform ?? performDirect;
-      const receipt = await perform(payload, fileCommit, pinnedTarget);
+      const result = await perform(payload, fileCommit, pinnedTarget);
+      if (this.frozen?.sendId !== frozen.sendId) return { outcome: 'blocked' };
+      if (frozen.namingGeneration && !matchesNamingReceipt(result, frozen.sendId,
+        frozen.destination.kind === 'thread' ? frozen.destination.thread_id : undefined)) {
+        throw new NamingDeliveryError('unknown');
+      }
+      const receipt = {
+        threadId: result.thread_id,
+        messageSeq: result.message_seq ?? (!frozen.namingGeneration && payload.kind === 'thread' ? result.seq : null) ?? null,
+      };
       this.commit(frozen.sendId, receipt);
       return { outcome: 'committed', receipt };
     } catch (error) {
@@ -1004,7 +1036,8 @@ export class ThreadUploadController {
       let next: 'failed' | 'unknown' | 'notStarted';
       // Never forwarded, including a paused mutation that resumed under a
       // changed generation (R2-F3): not sent, the same ID stays in custody.
-      if (error instanceof NotSentError) next = 'notStarted';
+      if (error instanceof NotSentError) next = frozen.namingGeneration ? 'failed' : 'notStarted';
+      else if (error instanceof NamingDeliveryError && error.outcome === 'notSent') next = 'failed';
       else if (isDefiniteRefusal(error) && error.code !== 'operation_conflict' && error.status < 500) next = 'failed';
       else next = 'unknown';
       if (next === 'failed') {
@@ -1029,12 +1062,12 @@ export class ThreadUploadController {
     this.set({ send: 'checking' });
     try {
       const s = await getThreadMessageOperationStatus(
-        this.opts.slug, frozen.sendId, founderControl(), undefined, gen,
+        this.opts.slug, frozen.sendId, founderControl(), undefined, gen, frozen.namingGeneration,
       );
       if (this.frozen?.sendId !== frozen.sendId) return { outcome: 'blocked' };
       // Restored after a reload: the frozen text is gone, so `not_started`
       // cannot be reissued under this ID. Release its files instead.
-      if (s.state === 'not_started' && !frozen.payload) return await this.releaseUnsendable(frozen);
+      if (s.state === 'not_started' && !frozen.payload && !frozen.namingGeneration) return await this.releaseUnsendable(frozen);
       return this.applySendStatus(frozen, s);
     } catch (error) {
       if (this.frozen?.sendId === frozen.sendId) this.set({ send: 'unknown' });
@@ -1047,12 +1080,19 @@ export class ThreadUploadController {
   private applySendStatus(
     frozen: FrozenSend, s: Awaited<ReturnType<typeof getThreadMessageOperationStatus>>,
   ): SendOutcome {
+    if (frozen.namingGeneration && (s.send_id !== frozen.sendId
+        || (s.state === 'committed' && !matchesNamingReceipt(s, frozen.sendId,
+          frozen.destination.kind === 'thread' ? frozen.destination.thread_id : undefined))
+        || (s.state === 'failed' && (s.thread_id !== null || s.message_seq !== null)))) {
+      this.set({ send: 'unknown' });
+      return { outcome: 'unknown', error: null };
+    }
     if (s.state === 'committed' && s.thread_id) {
       const receipt = { threadId: s.thread_id, messageSeq: s.message_seq };
       this.commit(frozen.sendId, receipt);
       return { outcome: 'committed', receipt };
     }
-    if (s.state === 'not_started') {
+    if (s.state === 'not_started' && !frozen.namingGeneration) {
       // Linearized not_started under the ID lock: only the same ID with the
       // same frozen payload may be issued (controls stay locked).
       this.set({ send: 'notStarted' });
@@ -1118,7 +1158,7 @@ export class ThreadUploadController {
     const { payload } = frozen;
     if (payload) {
       draftSettlement.publish(this.opts.slug, this.opts.scope, payload.body_markdown,
-        payload.kind === 'compose' ? payload.subject : null);
+        payload.kind === 'compose' ? payload.subject : null, payload.kind === 'thread' ? payload.draftRevision : payload.dialogRevision);
     }
     if (frozen.onCommitted) {
       try { frozen.onCommitted(receipt); } catch { /* continuation owns its errors */ }

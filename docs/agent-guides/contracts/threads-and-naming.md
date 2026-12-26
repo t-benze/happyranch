@@ -242,7 +242,7 @@ For nonparticipants, a missing active definition or workspace still returns
 Route authority and the open-thread requirement are unchanged.
 
 Founder CLI: `happyranch threads remove-participant --org SLUG --thread-id THR-NNN --agent ADDRESS`.
-`ADDRESS` accepts an active or terminated agent's permanent ID or current ASCII
+`ADDRESS` accepts an active or terminated agent's permanent ID or current
 name and resolves to the permanent ID before posting `{"agent_name": ID}` to
 `/api/v1/orgs/SLUG/threads/THR-NNN/remove-participant`, using the same founder
 bearer path as `threads invite`. Legacy pending agents are ineligible. An unknown
@@ -544,7 +544,7 @@ invisible historical tracker/residue ABA or old process/effect retirement. After
 commit, independent current eligibility permits only SAME-token put_once through
 the existing queue; notification loss never rolls back, remints or reapplies.
 
-**Naming v1 core, API and routing source (THR-293 seq14/22/34).** One daemon controls each org.
+**Naming core, API and routing source (THR-293 seq14/22/34, THR-404 seq144–146).** One daemon controls each org.
 THR-308 seq426 Decision 4 permits only the cold `identity_names_load` caller to
 omit its native reservation and active/settled audit pair when read/compare and
 complete admission prove an installed namespace unchanged inside the same
@@ -572,11 +572,23 @@ Generic Database and
 runtime-audit remain naming-free. Every naming-installed database, including F,
 requires a compatible naming reader; explicit F/E/G/H/I workflow migrations preserve
 naming rows/revisions and never install absent naming. Flat schema1 still refuses.
-Current names and permanent former claims share the case-insensitive ASCII
-namespace with present active/pending/terminated IDs and founder. Editable names
-are 1–64 ASCII letters/digits/underscore/hyphen with a letter/digit first and no
-trimming. An admitted `_worker` ID remains an owner-bound default/address; it is
-not an editable-name exception or permission to admit longer IDs.
+Current names, permanent former claims and present IDs share one org-local
+namespace. Existing agents can change their name to 1–64 Unicode 15.0 scalars.
+Start with a letter or number. The rest can contain letters, numbers, attached
+marks, ASCII hyphens, underscores and internal U+0020 spaces. Default-ignorable
+characters are excluded. Store exact spelling. Compare the full
+NFD(default full case fold(NFD(name))) key, up to 256 scalars and 576 UTF-8 bytes.
+Actual ASCII IDs keep precedence. An admitted `_worker` ID can remain an
+owner-bound default/address. Founder and initial agent names retain ASCII rules.
+
+The eligible cold installer creates v2 or upgrades exact v1 inside the existing
+reserved transaction. All naming rowids, revisions, lifecycle and claims carry
+over. A validated v2 no-op reopen leaves reservations and epoch untouched.
+Deferred v1 keeps ASCII behavior. Enhanced edits receive
+`naming_upgrade_required` until an eligible cold load. Deferred v2 retains
+validated reads and resumes rename when ordinary authority permits. An absent
+deferred store stays absent. Diagnostic readers validate each exact layout and
+marker. Pre-v2 readers refuse v2, including an ASCII-only specimen.
 
 Founder `POST /agents` accepts exactly one of legacy `name` (an explicit ID)
 or additive `display_name` (the chosen initial name). `display_name` uses the
@@ -845,14 +857,62 @@ claim checks still apply. No discarded reply or consumed receipt is recreated.
 
 The existing org surface has an independent human-founder name editor. Active
 agent detail and terminated identity surfaces expose agent
-name editors, keeping immutable ID and definition settings separate. Editable
-names use exact ASCII 1–64 grammar (first letter/digit, then letters/digits/_/-),
-without trimming. PUT sends only `addressable_name` and positive
+name editors, keeping immutable ID and definition settings separate. Existing
+agent editors use the Unicode grammar above and preserve the exact spelling.
+The Founder editor uses 1–64 ASCII characters, starting with a letter or digit
+and continuing with letters, digits, underscores or hyphens. PUT sends only `addressable_name` and positive
 `expected_name_revision`. A stale conflict performs authoritative GET, retains
 the draft and requires explicit resubmission. An ambiguous response reads back
 and reports the observed name/revision or uncertainty, with no blind retry or
 claim that failed transport rolled back a commit. Absent/unavailable metadata
 cannot rename. A displayed human label provides no authentication proof.
+
+Compose and follow-up support explicit prose `@[Current Name]`
+on the compatible naming receiver. To can contain A and B while the body
+mentions only `@[健康 顾问]`. When that name belongs to eligible A, the message
+preserves the exact body, stores A's permanent ID, and selects A for the new
+wake. Existing conversational obligations still apply. The picker searches
+eligible agents by ID and current name, and inserts the exact current spelling
+while keeping the text after the caret.
+
+For `@wellness Consultant`, `@wellness -Consultant` and `@wellness _Consultant`,
+a longer current or former claim or unavailable claim evidence refuses the send.
+Proved absence preserves short-token routing.
+Use `@[wellness] Consultant` or `@wellness, please reply` to address the short ID
+deliberately. Malformed or ineligible bracket intent refuses the whole send.
+Code, quote lines and escaped mentions remain literal.
+
+Legacy file submissions with active bracket intent, invalid enhanced syntax
+or a possible longer name require compatible preflight. The daemon refuses
+them before new file preparation or publication. The invocation reply CLI
+also refuses fresh `--attach` input in these cases before Begin, legacy upload
+or shared put. Prior Ready custody and historical interpretation remain intact.
+For follow-ups, the complete open thread roster must still match. Check live
+eligibility for selected agents without requiring an unaddressed retired
+participant to have an active workspace. New To targets still require eligibility.
+
+No-draft GET `/naming-delivery/v1/identities` returns the inventory, receiver
+generation and its supported operations with `Cache-Control: no-store`.
+Clients require positive support for the intended writer and its associated
+steps before sending authored fields or bytes. Generation-addressed aliases
+compare the original attachment before parsing. Existing bearer, task owner,
+active session, recovery and participant checks still apply. Task-bound compose
+uses the local-only `threads/compose-as-agent` alias and carries its ordered
+raw To and exact body into the native task writer. Browser compose does not
+accept task credentials.
+
+A new text thread submitted with a comparison keeps the original deadline.
+The transaction checks it before writing and again before commit. Taking the
+comparison spends it even on rollback.
+
+Compatible multipart, private uploads, Ready sends and shared-reference
+delivery carry a short-lived comparison returned by preflight. The receiver
+checks the original claim evidence, including absence, current eligibility
+and exact destination through admission and publication. Ready and shared
+upload receipts identify custody. Only an attributable original-owner terminal
+send receipt settles a lost Ready-send acknowledgment. A refusal or uncertain
+acknowledgment retains the draft and earlier custody. The client does not
+replay the message or reroute it to another generation.
 
 Provider-aware naming hooks share one org-scoped identity list/query. Successful
 rename/readback refreshes identity metadata, preserving canonical IDs, settings
@@ -882,8 +942,8 @@ participant or task owner. There is no task-create owner GUI in the present web
 source; the existing task agent filter is the relevant selector. Prospective
 invite resolve omits `thread_id` because that optional scope means existing
 participants; the actual invite endpoint retains final action eligibility.
-Recognized former body/recipient tokens stop UI-managed associated attachment
-uploads when caught by separate preflight. Body intentions follow the THR310 caller policy below,
+The compatible preflight refuses recognized former body or recipient names
+before associated attachment preparation. Body intentions follow the THR310 caller policy below,
 with ASCII quotes eligible, explicit blockquote lines literal and email/code/escaped tokens excluded. This read
 is not a
 reservation: final server admission may reject after an intervening rename, and
@@ -954,7 +1014,9 @@ CLI's fully serialized quoted excerpt is at most4096 UTF8 bytes, metadata/prefix
 newlines/marker included; separator and note excluded. Reserve the quoted marker
 and retain the longest valid source prefix. Web retains its last-message selection
 and size policy. Raw occurrence ranges keep duplicates; admission spellings dedup.
-Insertion replaces only the prefix through caret, preserving suffix/spaces/focus.
+Picker insertion replaces the prefix through the caret and consumes a closing
+bracket only when it immediately follows a bracketed prefix. Keep all other
+suffix text, spaces and focus.
 Thread-body rendering styles only proven exact raw intervals, noninteractively;
 ambiguous transformations stay plain, code/Mermaid stay undecorated, task/KB defaults
 and historical delivery stay unchanged. No render-time naming or recipient inference.

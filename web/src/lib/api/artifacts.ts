@@ -13,6 +13,7 @@ import {
 import { isStaleTarget } from '../native/target';
 import { MAX_UPLOAD_FILE_BYTES, prepareMultipartUpload } from './multipart';
 import type { ArtifactLifecycle } from './types';
+import { NamingDeliveryError } from './identities';
 
 /**
  * The agent identity attributed to browser-driven artifact writes (upload +
@@ -25,6 +26,7 @@ export const ARTIFACT_WRITE_AGENT = 'founder';
 export interface ArtifactInfo {
   name: string;
   size_bytes: number;
+  generation?: number;
   modified_at: string;
 }
 
@@ -43,6 +45,7 @@ export interface UploadArtifactArgs {
   threadId?: string;
   purpose?: string;
   retention?: 'default' | 'reference';
+  naming?: { generation: string; comparison: string; pinnedTarget: string };
 }
 
 export interface ListArtifactsResponse {
@@ -107,11 +110,16 @@ async function uploadWithToken(
       size_bytes: args.file.size,
     }),
   );
-  return schemeFetch(`${API_PREFIX}/orgs/${slug}/artifacts?${params.toString()}`, {
+  const path = args.naming
+    ? `/naming-delivery/v1/${args.naming.generation}/threads/shared-attachment`
+    : '/artifacts';
+  return schemeFetch(`${API_PREFIX}/orgs/${slug}${path}?${params.toString()}`, {
     method: 'POST',
+    redirect: args.naming ? 'error' : undefined,
     headers: {
       Authorization: `Bearer ${token}`,
       Accept: 'application/json',
+      ...(args.naming ? { 'X-HappyRanch-Naming-Comparison': args.naming.comparison } : {}),
       ...upload.headers,
     },
     body: upload.body,
@@ -125,10 +133,10 @@ export async function uploadArtifact(
 ): Promise<ArtifactInfo> {
   // F1: one generation per logical operation, pinned before any preparatory
   // await and kept across the 401 re-send (a change never moves targets).
-  const pinned = await pinTarget(false);
+  const pinned = args.naming?.pinnedTarget ?? await pinTarget(false);
   let token = await pinnedToken(false);
   let fenced = await uploadWithToken(slug, args, token, pinned);
-  if (fenced.res.status === 401) {
+  if (!args.naming && fenced.res.status === 401) {
     clearToken();
     token = await pinnedToken(false);
     fenced = await uploadWithToken(slug, args, token, fenced.captured);
@@ -144,7 +152,10 @@ export async function uploadArtifact(
     }
   }
   if (!fenced.res.ok) throw parseArtifactError(fenced.res.status, body);
-  return body as ArtifactInfo;
+  const uploaded = body as ArtifactInfo | null;
+  if (args.naming && (!uploaded || typeof uploaded.name !== 'string'
+      || !Number.isSafeInteger(uploaded.generation))) throw new NamingDeliveryError('notSent');
+  return uploaded as ArtifactInfo;
 }
 
 async function listWithToken(slug: string, token: string, pinned: string, prefix?: string): Promise<Fenced> {

@@ -147,7 +147,7 @@ def validate_naming_install_admission(
     conn: sqlite3.Connection, *, org_slug: str, expected_db_path: str,
     load_source: bool = False, load_target: bool = False,
 ) -> int:
-    """Validate NS1–NS4 under the caller's transaction; return absent/v1."""
+    """Validate NS1–NS4 under the caller's transaction; return the exact naming version or absence."""
     try:
         if (not isinstance(org_slug, str) or not org_slug or not conn.in_transaction
                 or not isinstance(expected_db_path, str) or not expected_db_path.startswith('/')

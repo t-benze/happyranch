@@ -4,7 +4,8 @@
  * POST /threads/{id}/decline, POST /threads/{id}/dispatch,
  * POST /threads/{id}/close-out. See spec §2 + §7.4.
  */
-import { request } from './client';
+import { ApiError, NotSentError, request } from './client';
+import { NamingDeliveryError, namingDeliveryPath } from './identities';
 import type { FileCommit } from './threadMessageOperations';
 import type {
   TaskStatus,
@@ -97,6 +98,57 @@ export interface ComposeThreadBody {
  */
 export interface ThreadSendOptions {
   pinnedTarget?: string;
+  namingGeneration?: string;
+  namingComparison?: string;
+}
+
+export interface FileSendResult {
+  thread_id: string;
+  send_id?: string;
+  message_seq?: number;
+  seq?: number;
+}
+
+export function matchesNamingReceipt(
+  result: { send_id?: string; thread_id: string | null; message_seq?: number | null },
+  sendId: string, threadId?: string,
+): boolean {
+  return result?.send_id === sendId
+    && typeof result.message_seq === 'number' && Number.isSafeInteger(result.message_seq) && result.message_seq > 0
+    && typeof result.thread_id === 'string'
+    // next_thread_id pads positive numbers to a minimum of three digits.
+    && (threadId === undefined
+      ? /^THR-(?:00[1-9]|0[1-9][0-9]|[1-9][0-9]{2,})$/.test(result.thread_id)
+      : result.thread_id === threadId);
+}
+
+async function postNamingText<T extends FileSendResult>(
+  slug: string, suffix: string, body: { file_commit?: FileCommit }, opts: ThreadSendOptions, threadId?: string,
+): Promise<T> {
+  try {
+    const result = await request<T>(`${namingDeliveryPath(slug)}/${opts.namingGeneration}${suffix}`, {
+      method: 'POST', body, redirect: 'error', replayOnUnauthorized: false, pinnedTarget: opts.pinnedTarget,
+      headers: opts.namingComparison ? { 'X-HappyRanch-Naming-Comparison': opts.namingComparison } : undefined,
+    });
+    // Refuse unattributable success before the mutation invalidates thread queries.
+    if (body.file_commit && !matchesNamingReceipt(result, body.file_commit.send_id, threadId)) {
+      throw new NamingDeliveryError('unknown');
+    }
+    return result;
+  } catch (error) {
+    if (error instanceof NotSentError) throw new NamingDeliveryError('notSent');
+    if (opts.namingComparison && error instanceof ApiError && error.status === 409
+        && error.code === 'naming_comparison_required') {
+      // The receiver may have consumed the comparison before the reply was lost.
+      throw new NamingDeliveryError('unknown');
+    }
+    if (error instanceof ApiError && error.status >= 400 && error.status < 500) {
+      if (error.code) throw error;
+      throw new NamingDeliveryError('notSent');
+    }
+    if (error instanceof ApiError && error.code === 'naming_unavailable') throw error;
+    throw new NamingDeliveryError('unknown');
+  }
 }
 
 export const composeThread = (
@@ -109,7 +161,7 @@ export const composeThread = (
 }> =>
   // An opt-in file_commit is sent once; a lost response is reconciled by
   // send-ID status, never by a blind re-send.
-  request(`/orgs/${slug}/threads`, {
+  opts.namingGeneration ? postNamingText(slug, '/threads', body, opts) : request(`/orgs/${slug}/threads`, {
     method: 'POST', body, ...(body.file_commit ? { replayOnUnauthorized: false } : {}),
     ...(opts.pinnedTarget !== undefined ? { pinnedTarget: opts.pinnedTarget } : {}),
   });
@@ -157,7 +209,7 @@ export const sendThreadFollowUp = (
   body: { body_markdown: string; attachments?: ThreadAttachmentRef[]; file_commit?: FileCommit },
   opts: ThreadSendOptions = {},
 ): Promise<{ seq: number; thread_id: string; send_id?: string; message_seq?: number }> =>
-  request(`/orgs/${slug}/threads/${threadId}/send`, {
+  opts.namingGeneration ? postNamingText(slug, `/threads/${encodeURIComponent(threadId)}/send`, body, opts, threadId) : request(`/orgs/${slug}/threads/${threadId}/send`, {
     method: 'POST', body, ...(body.file_commit ? { replayOnUnauthorized: false } : {}),
     ...(opts.pinnedTarget !== undefined ? { pinnedTarget: opts.pinnedTarget } : {}),
   });

@@ -1,11 +1,107 @@
-/** Source-backed naming v1. Every actor, URL and saved selection remains an ID. */
-import { proseAddresses } from '../threadMentions';
-import { request, ApiError } from './client';
-import type { IdentityList, IdentityView, RenameBody, ResolveBody, ResolveResponse } from './types';
+/** Source-backed identity naming. Every actor, URL and saved selection remains an ID. */
+import { orderedDeliveryAddresses, proseAddresses } from '../threadMentions';
+import { request, ApiError, pinTarget } from './client';
+import type { FileCommit } from './threadMessageOperations';
+import type { IdentityList, IdentityView, RenameBody, ResolveBody, ResolveResponse, ThreadAttachmentRef } from './types';
 
 const orgPath = (slug: string) => `/orgs/${encodeURIComponent(slug)}`;
 export const listIdentities = (slug: string, signal?: AbortSignal): Promise<IdentityList> =>
   request(`${orgPath(slug)}/identities`, { signal });
+
+export class NamingDeliveryError extends Error {
+  constructor(public readonly outcome: 'notSent' | 'unknown') {
+    super(outcome);
+  }
+}
+
+export const namingDeliveryPath = (slug: string) => `${orgPath(slug)}/naming-delivery/v1`;
+
+export async function listNamingDelivery(slug: string, signal?: AbortSignal, pinnedRead?: string): Promise<IdentityList> {
+  const inventory = await request<IdentityList>(`${namingDeliveryPath(slug)}/identities`, { signal, pinnedRead, redirect: 'error' });
+  if (inventory?.naming_delivery?.version !== 1
+      || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(inventory.naming_delivery.generation)
+      || !Array.isArray(inventory.identities)) throw new NamingDeliveryError('notSent');
+  return inventory;
+}
+
+export interface NamingSelection {
+  generation: string;
+  choices: ReadonlyMap<string, string>;
+}
+
+export async function preflightNamingDelivery({
+  slug, body, recipients, threadId, selection, references, privateFiles,
+}: {
+  slug: string; body: string; recipients: string[]; threadId?: string; selection?: NamingSelection;
+  references?: { subject?: string; attachments: ThreadAttachmentRef[]; upload: boolean; requireText?: boolean };
+  privateFiles?: { subject?: string; draftId: string; commit?: FileCommit; sources?: Record<string, string> };
+}): Promise<{ generation: string; pinnedTarget: string; comparison?: string; recipients?: string[] }> {
+  try {
+    const pinnedTarget = await pinTarget(true);
+    const inventory = await listNamingDelivery(slug, undefined, pinnedTarget).catch((error: unknown) => {
+      // This route has no thread or draft. Its absence says nothing about either.
+      if (error instanceof ApiError && error.status === 404 && error.code === 'not_found') {
+        throw new NamingDeliveryError('notSent');
+      }
+      throw error;
+    });
+    const operations = inventory.naming_delivery?.operations;
+    const action = threadId ? 'send' : 'compose';
+    const operation = action + (privateFiles ? '-ready' : references ? '-references' : '-text');
+    if (!Array.isArray(operations) || !operations.includes('resolve') || !operations.includes(operation)
+        || (references?.requireText && !operations.includes(action + '-text'))
+        || (references?.upload && !operations.includes('upload-shared'))
+        || (privateFiles && !operations.includes(privateFiles.commit ? 'ready-status' : 'upload-private'))) {
+      throw new NamingDeliveryError('notSent');
+    }
+    const generation = inventory.naming_delivery!.generation;
+    if (selection && selection.generation !== generation) throw new NamingDeliveryError('notSent');
+    const to = recipients.map((address) => address.replace(/^@/, ''));
+    const mentions = orderedDeliveryAddresses(body);
+    const addresses = [...to, ...mentions];
+    for (let start = 0; start < addresses.length; start += 128) {
+      const chunk = addresses.slice(start, start + 128);
+      const result = await request<ResolveResponse>(`${namingDeliveryPath(slug)}/${generation}/identities/resolve`, {
+        method: 'POST', body: { addresses: chunk, context: 'thread_recipient', ...(threadId ? { thread_id: threadId } : {}) },
+        redirect: 'error', replayOnUnauthorized: false, pinnedTarget,
+      });
+      if (result.resolutions.length !== chunk.length
+          || result.resolutions.some((row, index) => row.address !== chunk[index])) throw new NamingDeliveryError('notSent');
+      for (const row of result.resolutions) {
+        if (row.status === 'former_name') throw new IdentityAddressError(row);
+        const selectedId = selection?.choices.get(row.address);
+        if (selectedId && (!row.eligible || row.identity?.canonical_id !== selectedId)) throw new NamingDeliveryError('notSent');
+      }
+    }
+    if (!references && !privateFiles) return { generation, pinnedTarget };
+    const suffix = threadId ? `/threads/${encodeURIComponent(threadId)}/send/preflight` : '/threads/preflight';
+    const result = await request<{ comparison: string; recipients: string[] }>(`${namingDeliveryPath(slug)}/${generation}${suffix}`, {
+      method: 'POST',
+      body: {
+        body_markdown: body,
+        attachments: references?.attachments ?? [],
+        ...(privateFiles ? {
+          draft_id: privateFiles.draftId,
+          file_commit: privateFiles.commit,
+          sources: privateFiles.sources,
+        } : {}),
+        ...(threadId ? {} : { subject: references?.subject ?? privateFiles?.subject, recipients }),
+      },
+      redirect: 'error', replayOnUnauthorized: false, pinnedTarget,
+    });
+    if (typeof result.comparison !== 'string' || !/^[0-9a-f-]{36}$/.test(result.comparison)) {
+      throw new NamingDeliveryError('notSent');
+    }
+    if (!Array.isArray(result.recipients) || result.recipients.some(id => typeof id !== 'string')) {
+      throw new NamingDeliveryError('notSent');
+    }
+    return { generation, pinnedTarget, comparison: result.comparison, recipients: result.recipients };
+  } catch (error) {
+    if (error instanceof IdentityAddressError || (error instanceof ApiError && error.code)) throw error;
+    throw new NamingDeliveryError('notSent');
+  }
+}
+
 export const resolveIdentities = (slug: string, body: ResolveBody): Promise<ResolveResponse> =>
   request(`${orgPath(slug)}/identities/resolve`, { method: 'POST', body });
 export const renameAgent = (slug: string, canonicalId: string, body: RenameBody): Promise<IdentityView> =>
@@ -13,7 +109,7 @@ export const renameAgent = (slug: string, canonicalId: string, body: RenameBody)
 export const renameFounder = (slug: string, body: RenameBody): Promise<IdentityView> =>
   request(`${orgPath(slug)}/founder/addressable-name`, { method: 'PUT', body });
 
-/** Exact editable grammar; never trim/normalize a user's rename input. */
+/** Exact Founder editable grammar; never trim/normalize a user's rename input. */
 export const isEditableAddressableName = (value: string): boolean =>
   value.length >= 1 && value.length <= 64 && /^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(value);
 

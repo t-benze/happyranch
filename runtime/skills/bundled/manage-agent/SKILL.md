@@ -294,9 +294,10 @@ Other teams, routing pointers and historical team-keyed policy rows stay intact.
 
 `name` is the permanent ID used by frontmatter, teams, workspaces and callbacks.
 It must match `^[a-z][a-z0-9_]*$` (for example `content_writer`, `seo_agent2`)
-and pass the org's shared case-insensitive ASCII naming namespace. Editable
-labels follow different rules: 1–64 ASCII letters/digits/underscore/hyphen,
-letter/digit first, without trimming. Never use a label as manage-agent's `name`
+and pass the org's shared naming namespace. Existing agent labels may use
+Unicode letters, numbers, attached marks, underscores, hyphens and internal
+spaces. They preserve the exact spelling. Initial agent and Founder labels
+use the existing ASCII grammar. Never use a label as manage-agent's `name`
 or as its canonical definition revision.
 Operator `identities rename` is separate, requires positive
 `expected_name_revision` CAS with uncertain-failure readback, and grants no

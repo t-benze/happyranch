@@ -391,7 +391,7 @@ def cmd_identities_list(args: argparse.Namespace) -> None:
 def cmd_identities_resolve(args: argparse.Namespace) -> None:
     import json
     for address in args.addresses:
-        identities.validate_address(address)
+        identities.validate_address(address, human_lookup=args.context != "thread_recipient")
     if len(args.addresses) > 128 or (args.thread_id is not None and (
             args.context != "thread_recipient" or not 1 <= len(args.thread_id) <= 128)):
         identities.fail("resolve accepts 1–128 addresses; --thread-id requires thread_recipient", code=2)
@@ -416,7 +416,7 @@ def cmd_identities_rename(args: argparse.Namespace) -> None:
     import json
     from pathlib import Path
     import httpx
-    identities.validate_address(args.target)
+    identities.validate_address(args.target, human_lookup=True)
     if args.from_file:
         if args.expected_name_revision is not None:
             identities.fail("--expected-name-revision belongs with --name; file carries its own revision", code=2)
@@ -428,30 +428,55 @@ def cmd_identities_rename(args: argparse.Namespace) -> None:
         payload = {"addressable_name": args.name, "expected_name_revision": args.expected_name_revision}
     identities.validate_rename(payload)
     client, slug = _identity_client(args)
-    target = identities.resolve_targets(client, slug, [args.target])[0]
+    target = identities.resolve_targets(client, slug, [args.target], human_lookup=True)[0]
+    if target == "founder":
+        identities.validate_rename(payload, founder=True)
     path = (f"/api/v1/orgs/{slug}/founder/addressable-name" if target == "founder" else
             f"/api/v1/orgs/{slug}/agents/{target}/addressable-name")
+    kind = "founder" if target == "founder" else "agent"
+    revision = payload["expected_name_revision"]
     ambiguous = False
     identity = None
+    observed = None
+    readback_done = False
     try:
         response = client.request("PUT", path, json=payload)
+        if response.status_code == 503:
+            try:
+                detail = response.json().get("detail")
+            except (ValueError, AttributeError):
+                detail = None
+            if isinstance(detail, dict) and detail.get("code") == "naming_upgrade_required":
+                identities.fail("this organization's naming upgrade requires an eligible cold load; keep the requested name")
         ambiguous = response.status_code >= 500
         if 200 <= response.status_code < 300:
             try:
                 identity = response.json()
                 ambiguous = (not isinstance(identity, dict)
                     or identity.get("canonical_id") != target
+                    or identity.get("kind") != kind
+                    or identity.get("naming_status") != "ready"
                     or identity.get("addressable_name") != payload["addressable_name"]
-                    or type(identity.get("name_revision")) is not int)
+                    or type(identity.get("name_revision")) is not int
+                    or identity["name_revision"] not in (revision, revision + 1))
             except ValueError:
                 ambiguous = True
     except httpx.RequestError:
         ambiguous = True
-    if ambiguous:
+    if not ambiguous and identity is not None and identity["name_revision"] == revision:
+        # An unchanged revision is legitimate only for an exact no-op.
         rows = identities.identity_rows(client, slug)
-        current = next((row for row in rows if row.get("canonical_id") == target), None)
+        observed = next((row for row in rows if row.get("canonical_id") == target and row.get("kind") == kind), None)
+        readback_done = True
+        ambiguous = (observed is None or observed.get("naming_status") != "ready"
+                     or observed.get("addressable_name") != payload["addressable_name"]
+                     or type(observed.get("name_revision")) is not int or observed["name_revision"] != revision)
+    if ambiguous:
+        if not readback_done:
+            rows = identities.identity_rows(client, slug)
+            observed = next((row for row in rows if row.get("canonical_id") == target and row.get("kind") == kind), None)
         print("Rename outcome uncertain; readback (no automatic retry):", file=sys.stderr)
-        print(json.dumps(current, indent=2) if current else "naming readback unavailable", file=sys.stderr)
+        print(json.dumps(observed, indent=2, ensure_ascii=False) if observed else "naming readback unavailable", file=sys.stderr)
         raise SystemExit(1)
     _ok(response)
     if args.json:
