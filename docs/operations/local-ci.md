@@ -7711,6 +7711,33 @@ contention, selective loss and repeated physical reopens.
 env -i HOME="$TMPDIR" TMPDIR="$TMPDIR" PATH="$PWD/.venv/bin:/usr/bin:/bin" .venv/bin/python -B -m pytest scripts/test_subthread_turns.py -q --tb=short -p no:cacheprovider
 ```
 
+For the disconnected received-final handoff, select the guarded standalone
+case and the separate selected Stop control. Use Linux anonymous pipes,
+frozen offline dependencies, fresh task-private temporary and HOME paths,
+and no provider, route, shared connection tracing or global fault patch.
+
+```sh
+env -i HOME="$TMPDIR" TMPDIR="$TMPDIR" PATH="$PWD/.venv/bin:/usr/bin:/bin" PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 .venv/bin/python -B -m pytest -p pytest_asyncio.plugin -p no:cacheprovider --assert=plain -s -q --tb=short scripts/test_subthread_turns.py -k 'received_final or selected_stop'
+```
+
+The fixture checks both exclusion positions and the ordered incoming
+pages, byte-exact stored finals, cited writer ID, independent logical
+retirement, two keyed reads and typed store complements. A held sibling
+receipt and a held result delivered after selected Stop have independent
+controls. Both Stop writers face a full pipe with live work, exact pre-cut
+bytes plus the queued prefix through raw EOF, a progressing sibling and
+a matched live full frame. A saved reading after Stop keeps the unused
+ends with its caller. Occupied and expired first admission retire original
+ends before outer teardown. A duplicate leaves the admitted owner able to
+complete and deliver the bound receipt. The seed checks wake ordering,
+invocation linkage and the exact consumption stamp.
+
+An unchanged committed image establishes the observed durable boundary.
+Review both original SQL deadlines after disposal and the second through
+acceptance. The first protected statement on either handle, tentative SQL
+rollback, native commit/disposal uncertainty and separately localized
+native overruns remain **PROOF NOT RUN**.
+
 For the private duplex exchange and ordinary prompt controls, use the same
 isolated environment. These commands are focused developer checks only.
 

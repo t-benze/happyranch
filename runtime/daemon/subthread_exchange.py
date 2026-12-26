@@ -8,6 +8,7 @@ import select
 import stat
 from contextlib import contextmanager
 from dataclasses import dataclass
+from threading import Lock
 from time import monotonic
 from typing import Any, Protocol
 
@@ -76,13 +77,24 @@ class Outcome:
     uncertain: bool
 
 
+@dataclass(frozen=True, slots=True, eq=False, repr=False)
+class _FinalReceipt:
+    raw: bytes
+    thread: str
+    turn: str
+    pipes: tuple[tuple[int, int], ...]
+
+
 class Prepared:
     """Preflight before launch. The caller binds a fresh process before exchange."""
 
     def __init__(self, history: SubthreadHistory, owner: Owner):
         self.history, self.owner = history, owner
         self.deadline = monotonic() + 300
+        self._transfer = Lock()
         self.process = None
+        self._streams = ()
+        self._receipt: _FinalReceipt | None = None
         with self._gate():
             evidence = owner.current(None)
             require(type(evidence) is Evidence)
@@ -117,6 +129,9 @@ class Prepared:
         current = self.owner.current(self.process)
         require(type(current) is Evidence)
         current.check()
+        if self._streams:
+            require(all(getattr(self.process, name) is stream for name, stream in
+                        zip(("stdin", "stdout", "stderr"), self._streams, strict=True)))
         grant = self.owner.admission()
         require(current == self.evidence and type(grant) is Admission and type(grant.remaining) is int
                 and grant == self.grant and monotonic() < self.deadline)
@@ -128,16 +143,38 @@ class Prepared:
 
     def exchange(self, process: Any) -> Outcome:
         """Take exclusive unused Popen streams. Always hand process settlement back to the caller."""
-        streams = []
+        outcome, _ = self._exchange(process)
+        return outcome
+
+    def _consume(self, receipt: _FinalReceipt) -> bytes:
+        """Called by the prebound owner. Release the gate before entering the writer."""
+        with self._gate():
+            self._live()
+            require(receipt is not None and receipt is self._receipt)
+            self._receipt = None
+            return receipt.raw
+
+    def _exchange(self, process: Any, *, expected_prompt: bytes | None = None
+                  ) -> tuple[Outcome, _FinalReceipt | None]:
+        streams = ()
         attempted = False
-        result = None
         try:
-            streams = [getattr(process, name, None) for name in ("stdin", "stdout", "stderr")]
-            with self._gate():
-                require(self.process is None and process is not None)
+            # Only the first caller can take custody. Arm its cleanup before
+            # the owner gate can refuse admission, and never wait with both locks.
+            with self._transfer:
+                if self.process is not None or process is None:
+                    return Outcome(None, None, False), None
+                streams = tuple(getattr(process, name, None) for name in ("stdin", "stdout", "stderr"))
                 self.process = process
+            with self._gate():
+                if expected_prompt is not None:
+                    require(self.prompt == expected_prompt)
+                    self._streams = streams
+                    info = [os.fstat(stream.fileno()) for stream in streams]
+                    pipes = tuple((entry.st_dev, entry.st_ino) for entry in info)
+                    require(len(set(pipes)) == 3 and all(stat.S_ISFIFO(entry.st_mode) for entry in info))
                 self._verify()
-            io = _Pipes(self, *streams)
+                io = _Pipes(self, *streams)
             io.request(initialize())
             io.send({"method": "initialized"})
             io.request(start())
@@ -147,9 +184,11 @@ class Prepared:
             while not self.dialog.done:
                 frame = io.receive()
                 if frame.get("method") != "item/tool/call":
-                    self.dialog.notify(frame, None)
+                    io.notify(frame, None)
                     continue
-                cursor = self.dialog.tool(frame)
+                with self._gate():
+                    self._live()
+                    cursor = self.dialog.tool(frame)
                 with io.release():
                     page = self.attempt.page(cursor)
                     self._verify(page)
@@ -158,29 +197,37 @@ class Prepared:
                     success=True, contentItems=[dict(type="inputText", text=page.decode())])))
                 # send processes notifications between fragments. Only the
                 # complete line makes this RPC and call eligible for closure.
-                self.dialog.pending = None
-            process.stdin.close()
+                with self._gate():
+                    self._live()
+                    self.dialog.pending = None
+            with self._gate():
+                self._live()
+                streams[0].close()
             while (frame := io.receive(draining=True)) is not None:
-                self.dialog.notify(frame, None)
+                io.notify(frame, None)
             for stream in streams:
                 stream.close()
-            streams.clear()
-            raw = self.dialog.final["text"]
-            data = decode(raw.encode())
+            streams = ()
             with self._gate():
+                self._live()
+                raw = self.dialog.final["text"]
+                received = raw.encode("utf-8")
+                data = decode(received)
                 value = candidate(data, self.grant, self.history.scope.lead)
                 self._verify(raw, data, encode(data))
-                result = value
+                if expected_prompt is not None:
+                    self._receipt = _FinalReceipt(received, self.dialog.thread, self.dialog.turn, pipes)
+                return Outcome(value, self.dialog.usage, False), self._receipt
         except Exception:
             # Never propagate transport, parser, evidence or peer diagnostics.
-            result = None
+            pass
         finally:
             for stream in streams:
                 try:
                     stream.close()
                 except Exception:
-                    result = None
-        return Outcome(result, self.dialog.usage, attempted and result is None)
+                    pass
+        return Outcome(None, self.dialog.usage, attempted), None
 
 
 class _Pipes:
@@ -214,20 +261,24 @@ class _Pipes:
             poll.register(self.writer, select.POLLOUT)
         ready = dict(poll.poll(50))
         require(monotonic() < min(self.idle, self.prepared.deadline))
-        for fd in self.readers.intersection(ready):
-            chunk = os.read(fd, 65536)
-            if not chunk:
-                self.readers.remove(fd)
-                require(fd != self.out or self.dialog.done)
-                continue
-            self._charge(len(chunk))
-            if fd == self.err:
-                self.diagnostics += len(chunk)
-                require(self.diagnostics <= 262144)
-            else:
-                self.buffer.extend(chunk)
-                require(len(self.buffer) <= FRAME + 65536)
-        return self.writer in ready
+        with self.prepared._gate():
+            self.prepared._live()
+            for fd in self.readers.intersection(ready):
+                self.prepared._live()
+                require(monotonic() < self.idle)
+                chunk = os.read(fd, 65536)
+                if not chunk:
+                    self.readers.remove(fd)
+                    require(fd != self.out or self.dialog.done)
+                    continue
+                self._charge(len(chunk))
+                if fd == self.err:
+                    self.diagnostics += len(chunk)
+                    require(self.diagnostics <= 262144)
+                else:
+                    self.buffer.extend(chunk)
+                    require(len(self.buffer) <= FRAME + 65536)
+            return self.writer in ready
 
     def _line(self) -> dict | None:
         end = self.buffer.find(b"\n")
@@ -241,15 +292,20 @@ class _Pipes:
         self.idle = monotonic() + 10
         return decode(raw)
 
+    def notify(self, frame: dict, request: str | None) -> None:
+        with self.prepared._gate():
+            self.prepared._live()
+            self.dialog.notify(frame, request)
+
     def receive(self, draining: bool = False) -> dict | None:
         while True:
             with self.prepared._gate():
                 self.prepared._live()
-            if (frame := self._line()) is not None:
-                return frame
-            if not self.readers:
-                require(draining and not self.buffer)
-                return None
+                if (frame := self._line()) is not None:
+                    return frame
+                if not self.readers:
+                    require(draining and not self.buffer)
+                    return None
             self._wait()
 
     @contextmanager
@@ -258,9 +314,12 @@ class _Pipes:
         poll = select.poll()
         poll.register(self.out, select.POLLIN)
         while True:
-            while (event := self._line()) is not None:
-                self.dialog.notify(event, None)
-                require(not self.dialog.final)
+            with self.prepared._gate():
+                self.prepared._live()
+                while (event := self._line()) is not None:
+                    self.prepared._live()
+                    self.dialog.notify(event, None)
+                    require(not self.dialog.final)
             if self.buffer:
                 self._wait()
                 continue
@@ -270,6 +329,7 @@ class _Pipes:
                 self.prepared._verify(*extra)
                 require(monotonic() < min(self.idle, self.prepared.deadline))
                 if not poll.poll(0):
+                    self.prepared._live()
                     yield
                     return
             # Input arrived during verification. Never wait inside the gate.
@@ -293,7 +353,9 @@ class _Pipes:
     def request(self, frame: dict) -> None:
         self.send(frame)
         if frame["method"] == "turn/start":
-            self.dialog.submitted = True
+            with self.prepared._gate():
+                self.prepared._live()
+                self.dialog.submitted = True
         while True:
             reply = self.receive()
             if "id" in reply:
@@ -301,4 +363,4 @@ class _Pipes:
                     self.prepared._live()
                     self.dialog.acknowledge(reply, frame["id"])
                 return
-            self.dialog.notify(reply, frame["id"])
+            self.notify(reply, frame["id"])

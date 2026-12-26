@@ -21,11 +21,28 @@ count. Stop freezes that prefix. Recheck the exact owner and generation,
 including on reopen. A pending slot or returned result grants no execution,
 cleanup or parent access.
 
+The [private received-final handoff](../../specs/2026-12-22-subthreads.md#received-final-handoff)
+binds exact received bytes to the original pending reservation. The owner
+checks current authority through release and both checked SQL windows.
+The first exchange caller captures its original three pipe streams before
+waiting for admission. Only that caller retires them, including on refusal.
+Each SQL window keeps its original deadline through disposal. A late first
+window refuses before replay. A late writer with a possible committed
+effect retains uncertainty and custody.
+The writer assigns the reply ID and stores the received bytes. An
+independent retirement of the original operation is required before
+succession or outside disposition. A fresh authorized keyed read can
+recover the committed answer and lead summary after a lost return.
+
 A private selected read or exact-version Stop requires an owner binding to
 the current store and the original assignment before index access. Recheck
 that binding before either protected layout and index lookup, compare both
 complete sealed views, and return only the confirmed loaded identity, phase
-and version after disposal. Stop uses separate live control. After an
+and version after disposal. Stop uses separate live control. Keyed and
+selected Stop revoke the exact pending work owner under the common gate
+before a possible write effect. The veto survives an uncertain Stop and
+covers preparation, every send and outstanding receipts. An unknown
+expected owner prevents the write. After an
 uncertain outcome, keep outside pending state and inspect with fresh
 authorization. A lost response does not authorize a resend.
 

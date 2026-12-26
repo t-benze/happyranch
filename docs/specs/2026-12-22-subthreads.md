@@ -420,6 +420,56 @@ authority in the effect transaction and through release. An uncertain
 commit, disposal or release requires readback. Expiry withholds new work
 and results. It never establishes failure, cleanup or a new attempt.
 
+### Received final handoff
+
+The disconnected owner prepares one private exchange from its original
+committed reservation. Its binding retains the store, keyed assignment,
+Start seal, complete pending claim, original work and control deadlines,
+and replayed admission. Use the reader at that assignment's stored cutoff.
+Check the exact rendered prompt, current transport evidence and the three
+owned pipe identities before release. The same non-reentrant owner gate
+serializes currentness with each wait return, buffered event, page read
+and write fragment. Bytes already buffered at the receiver count as
+disclosure.
+
+Reserve binds the pending assignment under the owner gate before returning
+a usable reading. A prepared exchange elects one transferee of the original
+process and three streams before its first admission wait. Only the
+transferee closes those objects on refusal or completion. A duplicate
+leaves the original exchange and streams alone. Local retirement leaves
+independent disposition with the original owner.
+
+Both keyed and selected Stop match the exact pending reservation before
+effect. Unknown ownership withholds the write. A stale or otherwise
+definitely pre-effect refusal preserves eligibility. A potentially
+effective Stop closes eligibility under the gate through commit and
+disposal. Preparation, buffered input, every release fragment and receipt
+delivery share that veto. Independent live control can Stop before
+transfer, after work expiry or after the pipes have drained.
+
+After a matching valid final, turn completion and stdout and stderr
+drain, retain the received inner UTF-8 buffer in one private receipt.
+The destination consumes only its own outstanding receipt. Independent
+peer observations and the parsed candidate carry no writer authority.
+Release the transport gate before entering the keyed writer. Check the
+original live grant through both existing checked SQL windows, including
+after each successful BEGIN and before protected layout. Recheck before
+lookup, sealed load and effect. Compare the detached layout anchors,
+neighbor bounds, sealed family, pending claim and rendered admission.
+The writer commits those exact bytes and assigns the reply ID.
+
+Keep the original grant through valid rollback, commit, handle disposal
+and return. Recheck the first SQL window's original end after disposal,
+before replay or the second acquisition. Keep the second original end
+through accepted return. A late writer with a possible effect reports
+uncertainty. Invalid custody ends application SQL, sync, reversal,
+disposition and handover. Safe handle disposal may still retire a handle.
+An uncertain result keeps its earlier debit, custody and original
+correlations. A new reservation still needs independently observed
+matching retirement. The lead reads the committed prefix and cites its
+writer-assigned ID. After a lost outer return, use fresh authorized keyed
+readback for the durable answer and summary.
+
 ### Selected read and exact-version Stop
 
 A disconnected private owner may admit a read or one deliberate Stop by
