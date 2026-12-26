@@ -25,9 +25,11 @@ from starlette.requests import ClientDisconnect
 from runtime.infrastructure.attachment_allocation_gauge import gauge
 from runtime.daemon.auth import _check_token
 from runtime.daemon.org_state import _OrgBusyError
+from runtime.daemon.routes.identities import require_naming_generation
 from runtime.daemon.routes.threads import (
-    _SendThreadError, _resolve_message_recipients, _validate_invocation_token,
-    _validate_task_session_binding,
+    _FounderFileComparison, _SendThreadError, _TaskComposeComparison, _naming_comparison,
+    _resolve_message_recipients, _task_compose_binding_digest, _validate_founder_file_comparison,
+    _validate_invocation_token, _validate_task_session_binding, _validate_text_delivery,
 )
 from runtime.identities.schema import NamingError
 from runtime.infrastructure.thread_file_capacity import (
@@ -190,9 +192,11 @@ def _json(data: bytes, model: type[Control]) -> Control:
         raise _invalid() from None
 
 
-def _header(request: Request) -> Control:
+def _header(request: Request, *, shared_multipart: bool = False) -> Control:
     if (sum(len(k) + len(v) + 4 for k, v in request.scope["headers"]) > 16_384
-            or request.query_params):
+            or (request.query_params and not (
+                shared_multipart and request.query_params.multi_items() == [("shared_uploads", "true")]
+            ))):
         raise _invalid()
     values = request.headers.getlist(PROOF_HEADER)
     if len(values) != 1:
@@ -353,6 +357,40 @@ def _request(request: Request) -> Iterator[tuple[Any, Any]]:
             yield org, service
 
 
+def _compatible_upload(request: Request, org: Any, control: Control, operation_id: str, *, begin: bool):
+    generation = request.path_params.get("generation")
+    if generation is None:
+        return None, None
+    require_naming_generation(org, generation)
+    task_route = "/threads/compose-as-agent/" in request.url.path
+    if task_route:
+        if control.proof.kind != "task":
+            raise UploadError(UploadCode.PROOF_INVALID)
+        _, comparison = _naming_comparison(request, generation, _TaskComposeComparison)
+        if comparison.mode != "private-ready" or comparison.binding_digest != _task_compose_binding_digest(
+            control.proof.agent_id, control.proof.task_id, control.proof.session_id,
+        ):
+            raise UploadError(UploadCode.PROOF_INVALID)
+        def validate() -> None:
+            from time import monotonic
+
+            if comparison.expires <= monotonic():
+                raise UploadError(UploadCode.SOURCE_CHANGED)
+            _validate_text_delivery(org, comparison.addresses, [control.proof.agent_id, *comparison.recipients])
+    else:
+        if control.proof.kind != "founder":
+            raise UploadError(UploadCode.PROOF_INVALID)
+        _, comparison = _naming_comparison(request, generation, _FounderFileComparison)
+        if comparison.ready_commit is not None:
+            raise UploadError(UploadCode.SOURCE_CHANGED)
+        def validate() -> None:
+            _validate_founder_file_comparison(org, comparison)
+    if (comparison.draft_id is None or (not begin and operation_id not in comparison.operations)
+            or (begin and operation_id not in comparison.operations and len(comparison.operations) >= 5)):
+        raise UploadError(UploadCode.SOURCE_CHANGED)
+    return comparison, validate
+
+
 @asynccontextmanager
 async def _read(request: Request, cap: int, *, body: Any = None) -> AsyncIterator[bytes]:
     lengths = request.headers.getlist("content-length")
@@ -445,8 +483,9 @@ class UploadRoute(APIRoute):
               "description": "Unpadded base64url UTF-8 Control, at most 4096 decoded bytes"},
              {"name": "Authorization", "in": "header", "required": True,
               "schema": {"type": "string"}, "description": "Existing daemon Bearer authority"}]
-        if self.name != "thread_file_capabilities":
-            model = Begin if self.name == "begin_thread_file" else EndCheck if self.name == "checked_thread_file" else Control
+        endpoint_name = self.endpoint.__name__
+        if endpoint_name != "thread_file_capabilities":
+            model = Begin if endpoint_name == "begin_thread_file" else EndCheck if endpoint_name == "checked_thread_file" else Control
             schema = model.model_json_schema()
             definitions = schema.pop("$defs", {})
             def inline(value: Any) -> Any:
@@ -455,7 +494,7 @@ class UploadRoute(APIRoute):
                         return inline(definitions[value["$ref"].rsplit("/", 1)[1]])
                     return {key: inline(item) for key, item in value.items() if key != "discriminator"}
                 return [inline(item) for item in value] if isinstance(value, list) else value
-            chunk = self.name in ("check_thread_file", "store_thread_file")
+            chunk = endpoint_name in ("check_thread_file", "store_thread_file")
             extra["requestBody"] = {"required": True, "content": {
                 "application/octet-stream" if chunk else "application/json": {
                     "schema": {"type": "string", "format": "binary", "maxLength": CHUNK_BYTES} if chunk else inline(schema)}}}
@@ -507,14 +546,34 @@ class UploadRoute(APIRoute):
 router = APIRouter(route_class=UploadRoute)
 _ERRORS = {status: {"description": "Closed upload refusal"} for status in (400, 401, 403, 404, 409, 410, 413, 422, 429, 503, 507)}
 _BASE = "/thread-file-operations/{operation_id}"
+_NAMING_BASE = "/naming-delivery/v1/{generation}" + _BASE
+_TASK_NAMING_BASE = "/naming-delivery/v1/{generation}/threads/compose-as-agent" + _BASE
 
 
 async def _control(request: Request, action: str) -> JSONResponse:
     control = _header(request)
     operation_id = request.path_params["operation_id"]
     with _request(request) as (org, service):
-        owner, revalidate = await _joined(_authority, org, control, operation_id,
+        comparison = validate_naming = None
+        if action in ("status", "cancel"):
+            generation = request.path_params.get("generation")
+            if generation is not None:
+                require_naming_generation(org, generation)
+                expected = "task" if "/threads/compose-as-agent/" in request.url.path else "founder"
+                if control.proof.kind != expected:
+                    raise UploadError(UploadCode.PROOF_INVALID)
+        else:
+            comparison, validate_naming = _compatible_upload(request, org, control, operation_id, begin=action == "begin")
+        owner, revalidate_native = await _joined(_authority, org, control, operation_id,
             receipt=action == "status", bearer=request.headers.get("authorization"), begin=action == "begin")
+        if validate_naming is not None:
+            await _joined(validate_naming)
+
+        def revalidate() -> bool:
+            live = revalidate_native()
+            if validate_naming is not None:
+                validate_naming()
+            return live
         if (len(request.headers.getlist("content-type")) != 1
                 or request.headers.get("content-type", "").split(";", 1)[0] != "application/json"):
             raise _invalid()
@@ -540,6 +599,17 @@ async def _control(request: Request, action: str) -> JSONResponse:
                 destination = UploadDestination.model_validate(raw_destination)
             except ValidationError:
                 raise _invalid() from None
+            if comparison is not None:
+                if isinstance(comparison, _TaskComposeComparison):
+                    audience, thread_id = comparison.recipients, None
+                else:
+                    audience, thread_id = comparison.audience, comparison.thread_id
+                matches = (destination.draft_id == comparison.draft_id
+                    and ((destination.kind == "thread" and destination.thread_id == thread_id)
+                         or (destination.kind == "compose" and thread_id is None
+                             and tuple(destination.recipients) == tuple(sorted(audience)))))
+                if not matches:
+                    raise UploadError(UploadCode.SOURCE_CHANGED)
             await _joined(_destination, org, owner, destination, receipt=False)
             def validate_begin() -> bool:
                 revalidate()
@@ -547,6 +617,8 @@ async def _control(request: Request, action: str) -> JSONResponse:
                 return True
             result = await _joined(service.begin, operation_id, owner, destination, validate_begin,
                 display_name=payload.display_name, content_type=payload.content_type, size_bytes=payload.size_bytes)
+            if comparison is not None:
+                comparison.operations.add(operation_id)
             status = 201 if getattr(result, "created", False) else 200
         else:
             kwargs = {"byte_count": payload.byte_count, "sha256": payload.sha256} if isinstance(payload, EndCheck) else {}
@@ -562,8 +634,17 @@ async def _chunk(request: Request, phase: str) -> dict:
     if re.fullmatch(r"0|[1-9][0-9]{0,2}", index) is None or int(index) >= 477:
         raise UploadError(UploadCode.INVALID_ORDER)
     with _request(request) as (org, service):
-        owner, revalidate = await _joined(_authority, org, control, operation_id, receipt=False,
-                                          bearer=request.headers.get("authorization"))
+        comparison, validate_naming = _compatible_upload(request, org, control, operation_id, begin=False)
+        owner, revalidate_native = await _joined(_authority, org, control, operation_id, receipt=False,
+                                                 bearer=request.headers.get("authorization"))
+        if validate_naming is not None:
+            await _joined(validate_naming)
+
+        def revalidate() -> bool:
+            live = revalidate_native()
+            if validate_naming is not None:
+                validate_naming()
+            return live
         if len(request.headers.getlist("content-type")) != 1 or request.headers.get("content-type") != "application/octet-stream":
             raise _invalid()
         admission = service.admit_body(operation_id, owner, revalidate, phase=phase)
@@ -587,36 +668,50 @@ async def _chunk(request: Request, phase: str) -> dict:
                 await _joined(admission.__exit__, *sys.exc_info())
 
 
+@router.put(_TASK_NAMING_BASE, response_model=Status, responses={201: {"description": "New operation", "model": Status}, **_ERRORS}, name="naming_task_begin_thread_file")
+@router.put(_NAMING_BASE, response_model=Status, responses={201: {"description": "New operation", "model": Status}, **_ERRORS}, name="naming_founder_begin_thread_file")
 @router.put(_BASE, response_model=Status, responses={201: {"description": "New operation", "model": Status}, **_ERRORS})
 async def begin_thread_file(request: Request) -> Any:
     return await _control(request, "begin")
 
 
+@router.put(_TASK_NAMING_BASE + "/check/{index}", response_model=Status, responses=_ERRORS, name="naming_task_check_thread_file")
+@router.put(_NAMING_BASE + "/check/{index}", response_model=Status, responses=_ERRORS, name="naming_founder_check_thread_file")
 @router.put(_BASE + "/check/{index}", response_model=Status, responses=_ERRORS)
 async def check_thread_file(request: Request) -> dict:
     return await _chunk(request, "checking")
 
 
+@router.post(_TASK_NAMING_BASE + "/checked", response_model=Status, responses=_ERRORS, name="naming_task_checked_thread_file")
+@router.post(_NAMING_BASE + "/checked", response_model=Status, responses=_ERRORS, name="naming_founder_checked_thread_file")
 @router.post(_BASE + "/checked", response_model=Status, responses=_ERRORS)
 async def checked_thread_file(request: Request) -> Any:
     return await _control(request, "checked")
 
 
+@router.put(_TASK_NAMING_BASE + "/store/{index}", response_model=Status, responses=_ERRORS, name="naming_task_store_thread_file")
+@router.put(_NAMING_BASE + "/store/{index}", response_model=Status, responses=_ERRORS, name="naming_founder_store_thread_file")
 @router.put(_BASE + "/store/{index}", response_model=Status, responses=_ERRORS)
 async def store_thread_file(request: Request) -> dict:
     return await _chunk(request, "storing")
 
 
+@router.post(_TASK_NAMING_BASE + "/finalize", response_model=Status, responses=_ERRORS, name="naming_task_finalize_thread_file")
+@router.post(_NAMING_BASE + "/finalize", response_model=Status, responses=_ERRORS, name="naming_founder_finalize_thread_file")
 @router.post(_BASE + "/finalize", response_model=Status, responses=_ERRORS)
 async def finalize_thread_file(request: Request) -> Any:
     return await _control(request, "finalize")
 
 
+@router.post(_TASK_NAMING_BASE + "/status", response_model=Status, responses=_ERRORS, name="naming_task_status_thread_file")
+@router.post(_NAMING_BASE + "/status", response_model=Status, responses=_ERRORS, name="naming_founder_status_thread_file")
 @router.post(_BASE + "/status", response_model=Status, responses=_ERRORS)
 async def status_thread_file(request: Request) -> Any:
     return await _control(request, "status")
 
 
+@router.post(_TASK_NAMING_BASE + "/cancel", response_model=Status, responses={202: {"description": "Writer draining", "model": Status}, **_ERRORS}, name="naming_task_cancel_thread_file")
+@router.post(_NAMING_BASE + "/cancel", response_model=Status, responses={202: {"description": "Writer draining", "model": Status}, **_ERRORS}, name="naming_founder_cancel_thread_file")
 @router.post(_BASE + "/cancel", response_model=Status, responses={202: {"description": "Writer draining", "model": Status}, **_ERRORS})
 async def cancel_thread_file(request: Request) -> Any:
     return await _control(request, "cancel")

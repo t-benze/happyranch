@@ -1,5 +1,5 @@
 import { identityInitials, useFounderName, useKnownAgentIds, useNamingDeliveryOptions, usePreflightAddresses, usePreflightNamingDelivery, NamingDeliveryError, namingAddressError } from '@/hooks/identities';
-import { hasBracketIntent, needsNamingDelivery } from '@/lib/threadMentions';
+import { needsNamingDelivery } from '@/lib/threadMentions';
 import { IdentityName } from '@/shared/identities/IdentityName';
 /**
  * ThreadsPage — list + detail reshape (§4.2, design-overhaul).
@@ -884,7 +884,7 @@ export function ThreadsPage(): JSX.Element {
     setShowNew(true);
   };
 
-  const onSendFollowUpQueued = async (markdown: string) => {
+  const onSendFollowUpQueued = async (markdown: string, isDraftCurrent: () => boolean) => {
     const controller = uploadController;
     if (!threadId || !slug || !controller) return;
     const capturedSlug = slug;
@@ -895,8 +895,21 @@ export function ThreadsPage(): JSX.Element {
     // async boundary (naming preflight), not only from the send request.
     if (!controller.freeze()) throw new Error('send_blocked');
     setComposerError(null);
+    const privateAttempt = needsNamingDelivery(markdown) || controller.readyRows().some(row => row.naming)
+      ? controller.readyNamingAttempt() : undefined;
+    let naming;
     try {
-      await preflight.mutateAsync({ slug: capturedSlug, context: 'thread_recipient', thread_id: capturedThreadId, body: markdown, canonicalAgentIds: knownAgentIds, bodyAgentIds: composerAgents.map(a => a.name), allowFounder: true });
+      if (privateAttempt) {
+        const receiver = await namingPreflight.mutateAsync({
+          slug: capturedSlug, body: markdown, recipients: [], threadId: capturedThreadId,
+          selection: bodyPicker.selectionFor(markdown), privateFiles: { draftId: controller.draftId, ...privateAttempt },
+        });
+        if (!receiver.comparison || receiver.pinnedTarget !== controller.targetGeneration) throw new NamingDeliveryError('notSent');
+        naming = { ...receiver, comparison: receiver.comparison };
+      } else {
+        await preflight.mutateAsync({ slug: capturedSlug, context: 'thread_recipient', thread_id: capturedThreadId, body: markdown, canonicalAgentIds: knownAgentIds, bodyAgentIds: composerAgents.map(a => a.name), allowFounder: true });
+      }
+      if (!isCurrent() || !isDraftCurrent()) throw new NamingDeliveryError('notSent');
     } catch (err) {
       controller.unfreeze();
       if (isCurrent()) setComposerError({ detail: namingAddressError(err) ?? classifyThreadError(err) });
@@ -910,13 +923,16 @@ export function ThreadsPage(): JSX.Element {
     // rides through the mutation into the request fence.
     const outcome = await controller.send({
       destination: { kind: 'thread', draft_id: controller.draftId, thread_id: capturedThreadId },
-      payload: { kind: 'thread', slug: capturedSlug, threadId: capturedThreadId, body_markdown: markdown },
+      sendId: privateAttempt?.commit.send_id,
+      payload: { kind: 'thread', slug: capturedSlug, threadId: capturedThreadId, body_markdown: markdown, naming },
       perform: async (payload, fileCommit, pinnedTarget) => {
         const result = await sendFollowUp.mutateAsync({
           body_markdown: payload.body_markdown,
           file_commit: fileCommit,
           destination: { slug: capturedSlug, threadId: capturedThreadId },
           pinnedTarget,
+          namingGeneration: payload.naming?.generation,
+          namingComparison: payload.naming?.comparison,
         } as Parameters<typeof sendFollowUp.mutateAsync>[0]);
         return { threadId: result.thread_id, messageSeq: result.message_seq ?? result.seq };
       },
@@ -928,20 +944,20 @@ export function ThreadsPage(): JSX.Element {
     throw new Error(`send_${outcome.outcome}`);
   };
 
-  const onSendFollowUp = async (markdown: string, attachments: PendingAttachment[]) => {
+  const onSendFollowUp = async (markdown: string, attachments: PendingAttachment[], isDraftCurrent: () => boolean) => {
     // R2-F1: refuse at the submission boundary (legacy path included) while
     // unresolved custody or a pending settlement blocks this thread.
     if (custodyBlocksSendNow(slug, uploadScope)) throw new Error('send_blocked');
     const attempt = JSON.stringify([slug, threadId, markdown]);
     const hasFiles = !!uploadController?.readyRows().length || attachments.length > 0;
-    if (unknownText.current === attempt || (hasFiles && hasBracketIntent(markdown))) {
-      const error = new NamingDeliveryError(unknownText.current === attempt ? 'unknown' : 'notSent');
+    if (unknownText.current === attempt) {
+      const error = new NamingDeliveryError('unknown');
       setComposerError({ detail: namingAddressError(error)! });
       throw error;
     }
     // F7: only a message with Ready files uses file_commit/send_id custody;
     // a text-only send keeps the existing legacy path.
-    if (uploadController && uploadController.readyRows().length > 0) return onSendFollowUpQueued(markdown);
+    if (uploadController && uploadController.readyRows().length > 0) return onSendFollowUpQueued(markdown, isDraftCurrent);
     if (!threadId || !slug) return;
     // Capture the destination + payload at first submit. A later thread/org
     // switch must not retarget this submission, and its late results must not
@@ -965,12 +981,18 @@ export function ThreadsPage(): JSX.Element {
     // succeed so a later send failure is never blamed on the last file.
     let failedUpload: PendingAttachment | null = null;
     try {
-      const receiver = !hasFiles && needsNamingDelivery(markdown)
-        ? await namingPreflight.mutateAsync({ slug: capturedSlug, body: markdown, recipients: [],
-          threadId: capturedThreadId, selection: bodyPicker.selectionFor(markdown) })
+      const receiver = needsNamingDelivery(markdown)
+        ? await namingPreflight.mutateAsync({
+          slug: capturedSlug, body: markdown, recipients: [],
+          threadId: capturedThreadId, selection: bodyPicker.selectionFor(markdown),
+          references: hasFiles ? {
+            attachments: attachments.flatMap(a => runRefs.has(a.id) ? [runRefs.get(a.id)!] : []),
+            upload: attachments.some(a => !runRefs.has(a.id)),
+          } : undefined,
+        })
         : undefined;
       if (receiver) {
-        if (!isCurrent()) throw new NamingDeliveryError('notSent');
+        if (!isCurrent() || !isDraftCurrent()) throw new NamingDeliveryError('notSent');
       } else {
         await preflight.mutateAsync({ slug: capturedSlug, context: 'thread_recipient', thread_id: capturedThreadId, body: markdown, canonicalAgentIds: knownAgentIds, bodyAgentIds: composerAgents.map(a => a.name), allowFounder: true });
       }
@@ -1003,9 +1025,11 @@ export function ThreadsPage(): JSX.Element {
             threadId: capturedThreadId,
             purpose: 'thread attachment',
             retention: 'default',
+            naming: receiver?.comparison ? { ...receiver, comparison: receiver.comparison } : undefined,
           });
           ref = {
             artifact_name: uploaded.name,
+            generation: uploaded.generation,
             display_name: pending.file.name,
             content_type: attachmentContentType(pending.file),
           };
@@ -1016,9 +1040,10 @@ export function ThreadsPage(): JSX.Element {
         refs.push(ref);
       }
       failedUpload = null;
+      if (receiver && (!isCurrent() || !isDraftCurrent())) throw new NamingDeliveryError('notSent');
       await sendFollowUp.mutateAsync({
         body_markdown: markdown,
-        ...(receiver ? { namingGeneration: receiver.generation, pinnedTarget: receiver.pinnedTarget } : {}),
+        ...(receiver ? { namingGeneration: receiver.generation, namingComparison: receiver.comparison, pinnedTarget: receiver.pinnedTarget } : {}),
         ...(refs.length ? { attachments: refs } : {}),
         destination: { slug: capturedSlug, threadId: capturedThreadId },
       } as Parameters<typeof sendFollowUp.mutateAsync>[0]);
@@ -1330,9 +1355,28 @@ export function ThreadsPage(): JSX.Element {
               onDraftSettlementApplied={(seq) => { if (slug) draftSettlement.ack(slug, uploadScope, seq); }}
               uploads={uploadController && uploadState ? {
                 panel: <ThreadUploadQueue controller={uploadController} state={uploadState} locale={locale} />,
-                onFilesSelected: (files) => uploadController.addFiles(files, {
-                  kind: 'thread', draft_id: uploadController.draftId, thread_id: threadId ?? '',
-                }),
+                onFilesSelected: async (files, markdown, isDraftCurrent) => {
+                  if (!slug || !threadId || !files.length) return;
+                  const generation = submissionGenRef.current;
+                  try {
+                    const receiver = needsNamingDelivery(markdown) ? await namingPreflight.mutateAsync({
+                      slug, body: markdown, recipients: [], threadId, selection: bodyPicker.selectionFor(markdown),
+                      privateFiles: { draftId: uploadController.draftId },
+                    }) : undefined;
+                    const naming = receiver?.comparison ? { ...receiver, comparison: receiver.comparison } : undefined;
+                    if (receiver && (!naming || naming.pinnedTarget !== uploadController.targetGeneration)) {
+                      throw new NamingDeliveryError('notSent');
+                    }
+                    if (generation !== submissionGenRef.current || !isDraftCurrent()) return;
+                    uploadController.addFiles(files, {
+                      kind: 'thread', draft_id: uploadController.draftId, thread_id: threadId,
+                    }, naming);
+                  } catch (err) {
+                    if (generation === submissionGenRef.current) {
+                      setComposerError({ detail: namingAddressError(err) ?? classifyThreadError(err) });
+                    }
+                  }
+                },
                 hasFiles: uploadController.readyRows().length > 0,
                 sendBlocked: !uploadController.canSend(),
                 frozen: uploadController.mutationsLocked(),

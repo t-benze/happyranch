@@ -721,7 +721,9 @@ def prepare_message_addresses(org: Any, body_markdown: str | None) -> MessageAdd
 
 def validate_message_addresses(org: Any, addresses: MessageAddresses | None) -> None:
     """DB-only recheck under the action's synchronization, no file capture."""
-    if addresses is None or addresses.naming_rows is None:
+    from runtime.infrastructure.thread_mentions import naming_proof_digest
+
+    if addresses is None or (addresses.naming_rows is None and addresses.naming_digest is None):
         return
     with org.db.coherent_read_view() as conn:
         version = validate_names(conn, org_slug=org.slug)
@@ -730,7 +732,11 @@ def validate_message_addresses(org: Any, addresses: MessageAddresses | None) -> 
         rows = read_rows(conn)
         validate_rows(*rows, version=version)
         proof = tuple(tuple(sorted(tuple(row) for row in group)) for group in rows)
-        if proof != addresses.naming_rows:
+        if addresses.naming_digest is not None:
+            matches = naming_proof_digest(proof) == addresses.naming_digest
+        else:
+            matches = proof == addresses.naming_rows
+        if not matches:
             raise NamingError('naming_classification_changed')
 
 

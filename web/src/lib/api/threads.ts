@@ -99,12 +99,14 @@ export interface ComposeThreadBody {
 export interface ThreadSendOptions {
   pinnedTarget?: string;
   namingGeneration?: string;
+  namingComparison?: string;
 }
 
 async function postNamingText<T>(slug: string, suffix: string, body: unknown, opts: ThreadSendOptions): Promise<T> {
   try {
     return await request<T>(`${namingDeliveryPath(slug)}/${opts.namingGeneration}${suffix}`, {
       method: 'POST', body, redirect: 'error', replayOnUnauthorized: false, pinnedTarget: opts.pinnedTarget,
+      headers: opts.namingComparison ? { 'X-HappyRanch-Naming-Comparison': opts.namingComparison } : undefined,
     });
   } catch (error) {
     if (error instanceof NotSentError) throw new NamingDeliveryError('notSent');

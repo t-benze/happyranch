@@ -60,6 +60,7 @@ export interface CustodyRowRecord {
   readonly name: string;
   readonly sizeBytes: number | null;
   readonly operationId: string;
+  readonly namingGeneration?: string;
   /** Last known row state (restored as unresolved; see controller restore). */
   readonly state: string;
   readonly destination: CustodyDestination;
@@ -67,6 +68,7 @@ export interface CustodyRowRecord {
 
 export interface CustodySendRecord {
   readonly sendId: string;
+  readonly namingGeneration?: string;
   readonly operationIds: readonly string[];
   readonly rowIds: readonly string[];
   readonly destination: CustodyDestination;
@@ -94,6 +96,8 @@ function storage(): Storage | null {
 }
 
 const isStr = (v: unknown): v is string => typeof v === 'string' && v.length > 0;
+const isOptionalGeneration = (v: unknown): boolean =>
+  v === undefined || (typeof v === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(v));
 
 function validDestination(d: unknown): d is CustodyDestination {
   if (!d || typeof d !== 'object') return false;
@@ -114,13 +118,13 @@ export function validCustodyRecord(r: unknown): r is CustodyRecord {
     const y = row as Record<string, unknown> | null;
     return !!y && isStr(y.rowId) && typeof y.name === 'string' && isStr(y.operationId) && isStr(y.state)
       && (y.sizeBytes === null || (typeof y.sizeBytes === 'number' && Number.isFinite(y.sizeBytes)))
-      && validDestination(y.destination);
+      && isOptionalGeneration(y.namingGeneration) && validDestination(y.destination);
   });
   if (!rowsOk) return false;
   if (x.send === null) return x.rows.length > 0;
   const s = x.send as Record<string, unknown> | undefined;
   return !!s && isStr(s.sendId) && Array.isArray(s.operationIds) && s.operationIds.every(isStr)
-    && Array.isArray(s.rowIds) && s.rowIds.every(isStr) && validDestination(s.destination);
+    && isOptionalGeneration(s.namingGeneration) && Array.isArray(s.rowIds) && s.rowIds.every(isStr) && validDestination(s.destination);
 }
 
 function loadJournal(): void {

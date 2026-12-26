@@ -867,7 +867,7 @@ and reports the observed name/revision or uncertainty, with no blind retry or
 claim that failed transport rolled back a commit. Absent/unavailable metadata
 cannot rename. A displayed human label provides no authentication proof.
 
-Ordinary text compose and follow-up support explicit prose `@[Current Name]`
+Compose and follow-up support explicit prose `@[Current Name]`
 on the compatible naming receiver. To can contain A and B while the body
 mentions only `@[健康 顾问]`. When that name belongs to eligible A, the message
 preserves the exact body, stores A's permanent ID, and selects A for the new
@@ -881,13 +881,24 @@ Use `@[wellness] Consultant` or `@wellness, please reply` to address the short I
 deliberately. Malformed or ineligible bracket intent refuses the whole send.
 Code, quote lines and escaped mentions remain literal.
 
-No-draft GET `/naming-delivery/v1/identities` returns a receiver generation
-with the inventory and `Cache-Control: no-store`. Compose, send and ordered
-resolution aliases compare that generation before processing the request body.
-The generation identifies the attachment for comparison. Native bearer and
-actor bindings still apply. A confirmed refusal or a lost acknowledgment keeps
-the draft. The client reports Delivery unknown on uncertainty and sends no
-automatic replay. File delivery uses its separate custody contract.
+No-draft GET `/naming-delivery/v1/identities` returns the inventory, receiver
+generation and its supported operations with `Cache-Control: no-store`.
+Clients require positive support for the intended writer and its associated
+steps before sending authored fields or bytes. Generation-addressed aliases
+compare the original attachment before parsing. Existing bearer, task owner,
+active session, recovery and participant checks still apply. Task-bound compose
+uses the local-only `threads/compose-as-agent` alias and carries its ordered
+raw To and exact body into the native task writer. Browser compose does not
+accept task credentials.
+
+Compatible multipart, private uploads, Ready sends and shared-reference
+delivery carry a short-lived comparison returned by preflight. The receiver
+checks the original claim evidence, including absence, current eligibility
+and exact destination through admission and publication. Ready and shared
+upload receipts identify custody. Only an attributable original-owner terminal
+send receipt settles a lost Ready-send acknowledgment. A refusal or uncertain
+acknowledgment retains the draft and earlier custody. The client does not
+replay the message or reroute it to another generation.
 
 Provider-aware naming hooks share one org-scoped identity list/query. Successful
 rename/readback refreshes identity metadata, preserving canonical IDs, settings
@@ -917,8 +928,8 @@ participant or task owner. There is no task-create owner GUI in the present web
 source; the existing task agent filter is the relevant selector. Prospective
 invite resolve omits `thread_id` because that optional scope means existing
 participants; the actual invite endpoint retains final action eligibility.
-Recognized former body/recipient tokens stop UI-managed associated attachment
-uploads when caught by separate preflight. Body intentions follow the THR310 caller policy below,
+The compatible preflight refuses recognized former body or recipient names
+before associated attachment preparation. Body intentions follow the THR310 caller policy below,
 with ASCII quotes eligible, explicit blockquote lines literal and email/code/escaped tokens excluded. This read
 is not a
 reservation: final server admission may reject after an intervening rename, and

@@ -1,5 +1,5 @@
 import { useIdentityOptions, useKnownAgentIds, useNamingDeliveryOptions, usePreflightAddresses, usePreflightNamingDelivery, NamingDeliveryError, namingAddressError } from '@/hooks/identities';
-import { hasBracketIntent, needsNamingDelivery } from '@/lib/threadMentions';
+import { needsNamingDelivery } from '@/lib/threadMentions';
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { Paperclip, X } from 'lucide-react';
 import {
@@ -107,6 +107,7 @@ export function NewThreadDialog({ open, onClose, prefill, onCreated, agents = []
   // Dialog generation: a completion from a closed/reopened dialog must not
   // close, navigate, clear or consume the reopened dialog's state.
   const dialogGenRef = useRef(0);
+  const draftEdits = useRef(0);
 
   // THR-413 P8: the large-upload queue replaces local chips only when the
   // server reports large uploads enabled with capacity configured. Each open
@@ -213,9 +214,10 @@ export function NewThreadDialog({ open, onClose, prefill, onCreated, agents = []
     }
     const capturedSlug = slug;
     const attempt = JSON.stringify([capturedSlug, subject, recipients, body]);
-    const compatible = !hasFiles && needsNamingDelivery(body, recipients);
-    if (unknownText.current === attempt || (hasFiles && hasBracketIntent(body))) {
-      setErrorView({ detail: namingAddressError(new NamingDeliveryError(unknownText.current === attempt ? 'unknown' : 'notSent'))! });
+    const compatible = needsNamingDelivery(body, recipients);
+    const draftEdit = draftEdits.current;
+    if (unknownText.current === attempt) {
+      setErrorView({ detail: namingAddressError(new NamingDeliveryError('unknown'))! });
       submittingRef.current = false;
       return;
     }
@@ -233,23 +235,31 @@ export function NewThreadDialog({ open, onClose, prefill, onCreated, agents = []
       const frozenSubject = subject;
       const frozenBody = body;
       try {
-        let resolved: Awaited<ReturnType<typeof preflight.mutateAsync>>;
-        try {
-          resolved = await preflight.mutateAsync({ slug: capturedSlug, context: 'thread_recipient', recipients, body: frozenBody, canonicalAgentIds: knownAgentIds, allowFounder: true });
-        } catch (err) {
-          controller.unfreeze();
-          throw err;
+        const ready = controller.readyRows();
+        const privateAttempt = compatible || ready.some(row => row.naming) ? controller.readyNamingAttempt() : undefined;
+        const receiver = privateAttempt ? await namingPreflight.mutateAsync({
+          slug: capturedSlug, body: frozenBody, recipients, selection: bodyPicker.selectionFor(frozenBody),
+          privateFiles: { subject: frozenSubject, draftId: controller.draftId, ...privateAttempt },
+        }) : undefined;
+        const naming = receiver?.comparison ? { ...receiver, comparison: receiver.comparison } : undefined;
+        if (privateAttempt && (!naming || naming.pinnedTarget !== controller.targetGeneration)) {
+          throw new NamingDeliveryError('notSent');
         }
-        if (!isCurrent()) {
+        const resolved = receiver?.recipients ?? (await preflight.mutateAsync({
+          slug: capturedSlug, context: 'thread_recipient', recipients, body: frozenBody,
+          canonicalAgentIds: knownAgentIds, allowFounder: true,
+        })).recipients;
+        if (!isCurrent() || draftEdit !== draftEdits.current) {
           controller.unfreeze();
           return;
         }
-        const destination: UploadDestination = { kind: 'compose', draft_id: controller.draftId, recipients: resolved.recipients };
+        const destination: UploadDestination = { kind: 'compose', draft_id: controller.draftId, recipients: resolved };
         // Audience changed since the files were prepared: never transplant
         // them — release (confirmed) and ask for reselection.
         const staleNames = controller.readyRows().filter((r) => !sameDestination(r.destination, destination)).map((r) => r.name);
         if (staleNames.length > 0) {
           controller.unfreeze();
+          if (naming) throw new NamingDeliveryError('notSent');
           await controller.releaseForDestination(destination);
           if (isCurrent()) setUploadNotice(staleNames);
           return;
@@ -258,9 +268,10 @@ export function NewThreadDialog({ open, onClose, prefill, onCreated, agents = []
         // request fence. R2-F2: the commit settles this draft via the channel.
         const outcome = await controller.send({
           destination,
+          sendId: privateAttempt?.commit.send_id,
           payload: {
             kind: 'compose', slug: capturedSlug, subject: frozenSubject,
-            recipients: resolved.recipients, body_markdown: frozenBody,
+            recipients: naming ? recipients : resolved, body_markdown: frozenBody, naming,
           },
           perform: async (payload, fileCommit, pinnedTarget) => {
             if (payload.kind !== 'compose') throw new Error('invalid_payload');
@@ -271,6 +282,8 @@ export function NewThreadDialog({ open, onClose, prefill, onCreated, agents = []
               file_commit: fileCommit,
               destination: { slug: capturedSlug },
               pinnedTarget,
+              namingGeneration: payload.naming?.generation,
+              namingComparison: payload.naming?.comparison,
             } as Parameters<typeof compose.mutateAsync>[0]);
             return { threadId: result.thread_id, messageSeq: result.message_seq ?? null };
           },
@@ -286,6 +299,7 @@ export function NewThreadDialog({ open, onClose, prefill, onCreated, agents = []
           setErrorView({ detail: namingAddressError(outcome.error) ?? classifyThreadError(outcome.error) });
         }
       } catch (err) {
+        controller.unfreeze();
         if (isCurrent()) setErrorView({ detail: namingAddressError(err) ?? classifyThreadError(err) });
       } finally {
         if (isCurrent()) {
@@ -303,11 +317,18 @@ export function NewThreadDialog({ open, onClose, prefill, onCreated, agents = []
     let failedUpload: PendingAttachment | null = null;
     try {
       const receiver = compatible
-        ? await namingPreflight.mutateAsync({ slug: capturedSlug, body, recipients, selection: bodyPicker.selectionFor(body) })
+        ? await namingPreflight.mutateAsync({
+          slug: capturedSlug, body, recipients, selection: bodyPicker.selectionFor(body),
+          references: hasFiles ? {
+            subject: subject.trim(),
+            attachments: pendingAttachments.flatMap(a => runRefs.has(a.id) ? [runRefs.get(a.id)!] : []),
+            upload: pendingAttachments.some(a => !runRefs.has(a.id)),
+          } : undefined,
+        })
         : undefined;
       const resolved = receiver ? { recipients }
         : await preflight.mutateAsync({ slug: capturedSlug, context: 'thread_recipient', recipients, body, canonicalAgentIds: knownAgentIds, allowFounder: true });
-      if (receiver && !isCurrent()) return;
+      if (receiver && (!isCurrent() || draftEdit !== draftEdits.current)) throw new NamingDeliveryError('notSent');
       const refs: ThreadAttachmentRef[] = [];
       // Run-owned snapshot; every read below uses this copy. Selection ids
       // restart on a fresh dialog (`nsel-1`), so reading the shared maps after
@@ -333,9 +354,11 @@ export function NewThreadDialog({ open, onClose, prefill, onCreated, agents = []
             file: pending.file,
             name: artifactName,
             agent: 'founder',
+            naming: receiver?.comparison ? { ...receiver, comparison: receiver.comparison } : undefined,
           });
           ref = {
             artifact_name: uploaded.name,
+            generation: uploaded.generation,
             display_name: pending.file.name,
             content_type: attachmentContentType(pending.file),
           };
@@ -346,11 +369,12 @@ export function NewThreadDialog({ open, onClose, prefill, onCreated, agents = []
         refs.push(ref);
       }
       failedUpload = null;
+      if (receiver && (!isCurrent() || draftEdit !== draftEdits.current)) throw new NamingDeliveryError('notSent');
       const result = await compose.mutateAsync({
         subject: subject.trim(),
         recipients: resolved.recipients,
         body_markdown: body,
-        ...(receiver ? { namingGeneration: receiver.generation, pinnedTarget: receiver.pinnedTarget } : {}),
+        ...(receiver ? { namingGeneration: receiver.generation, namingComparison: receiver.comparison, pinnedTarget: receiver.pinnedTarget } : {}),
         ...(refs.length ? { attachments: refs } : {}),
         // Capture the destination org so an org switch during the upload cannot
         // retarget the compose to the new org (stripped before the request body).
@@ -386,6 +410,7 @@ export function NewThreadDialog({ open, onClose, prefill, onCreated, agents = []
     const controller = uploadController;
     if (!controller || files.length === 0) return;
     const generation = dialogGenRef.current;
+    const edit = draftEdits.current;
     const recipients = recipientsRaw.split(',').map((s) => s.trim()).filter(Boolean);
     if (!recipients.length) {
       setErrorView({ detail: { kind: 'mapped', key: 'threads.newThread.required' } });
@@ -393,14 +418,21 @@ export function NewThreadDialog({ open, onClose, prefill, onCreated, agents = []
     }
     setErrorView(null);
     try {
-      const resolved = await preflight.mutateAsync({ slug, context: 'thread_recipient', recipients, canonicalAgentIds: knownAgentIds, allowFounder: true });
-      if (dialogGenRef.current !== generation) return;
+      const receiver = needsNamingDelivery(body, recipients) ? await namingPreflight.mutateAsync({
+        slug, body, recipients, selection: bodyPicker.selectionFor(body), privateFiles: { subject, draftId: controller.draftId },
+      }) : undefined;
+      const naming = receiver?.comparison ? { ...receiver, comparison: receiver.comparison } : undefined;
+      if (receiver && (!naming || naming.pinnedTarget !== controller.targetGeneration)) throw new NamingDeliveryError('notSent');
+      const resolved = receiver?.recipients ?? (await preflight.mutateAsync({
+        slug, context: 'thread_recipient', recipients, canonicalAgentIds: knownAgentIds, allowFounder: true,
+      })).recipients;
+      if (dialogGenRef.current !== generation || draftEdits.current !== edit) return;
       setUploadNotice(null);
-      controller.addFiles(files, { kind: 'compose', draft_id: controller.draftId, recipients: resolved.recipients });
+      controller.addFiles(files, { kind: 'compose', draft_id: controller.draftId, recipients: resolved }, naming);
     } catch (err) {
       if (dialogGenRef.current === generation) setErrorView({ detail: namingAddressError(err) ?? classifyThreadError(err) });
     }
-  }, [uploadController, recipientsRaw, preflight, slug, knownAgentIds]);
+  }, [uploadController, recipientsRaw, preflight, namingPreflight, slug, knownAgentIds, body, bodyPicker, subject]);
 
   const handleReflection = useCallback(async () => {
     if (submittingRef.current) return;
@@ -467,7 +499,7 @@ export function NewThreadDialog({ open, onClose, prefill, onCreated, agents = []
               id={subjectId}
               type="text"
               value={subject}
-              onChange={(e) => setSubject(e.target.value)}
+              onChange={(e) => { draftEdits.current += 1; setSubject(e.target.value); }}
               className="input"
               disabled={inFlight || queueFrozen}
               autoFocus
@@ -480,7 +512,7 @@ export function NewThreadDialog({ open, onClose, prefill, onCreated, agents = []
             <RecipientsInput
               id={recipientsId}
               value={recipientsRaw}
-              onChange={setRecipientsRaw}
+              onChange={(next) => { draftEdits.current += 1; setRecipientsRaw(next); }}
               agents={recipientIdentityOptions}
               disabled={inFlight || recipientsLocked}
               placeholder="agent_a, agent_b"
@@ -496,7 +528,7 @@ export function NewThreadDialog({ open, onClose, prefill, onCreated, agents = []
             <MentionTextarea
               id={bodyId}
               value={body}
-              onChange={setBody}
+              onChange={(next) => { draftEdits.current += 1; setBody(next); }}
               agents={bodyPicker.options}
               namingDelivery={!!bodyPicker.generation && !pendingAttachments.length && !uploadController?.readyRows().length}
               onMentionSelected={bodyPicker.select}

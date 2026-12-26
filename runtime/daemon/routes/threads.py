@@ -6,6 +6,10 @@ from runtime.infrastructure.async_work import joined_thread
 import hashlib
 import json as _json
 import mimetypes
+from collections import OrderedDict
+from dataclasses import dataclass, field
+from time import monotonic
+from uuid import uuid4
 from contextvars import ContextVar
 from functools import wraps
 from collections.abc import Awaitable, Callable
@@ -138,7 +142,7 @@ def _text_delivery_addresses(
 
 
 def _verify_address_proof(org: Any, addresses: MessageAddresses) -> None:
-    if addresses.naming_rows is not None and org.naming_readiness != "ready":
+    if (addresses.naming_rows is not None or addresses.naming_digest is not None) and org.naming_readiness != "ready":
         raise HTTPException(503, detail={"code": "naming_unavailable"})
     try:
         org.db.validate_thread_message(addresses)
@@ -381,8 +385,10 @@ class NamingComposeBody(BaseModel):
     subject: str
     recipients: list[str]
     body_markdown: str = ""
+    attachments: list[AttachmentRefBody] = Field(default_factory=list)
     forwarded_from_id: str | None = None
     forwarded_from_kind: str | None = None
+    file_commit: FileCommit | None = None
 
 
 class ComposeAsAgentBody(BaseModel):
@@ -403,6 +409,185 @@ class ComposeAsAgentBody(BaseModel):
     task_id: str | None = None
     session_id: str | None = None
     file_commit: FileCommit | None = None
+
+
+@dataclass
+class _TaskComposeComparison:
+    generation: str
+    expires: float
+    mode: str
+    binding_digest: str
+    digest: str
+    recipients: tuple[str, ...]
+    addresses: MessageAddresses
+    draft_id: str | None = None
+    send_id: str | None = None
+    operations: set[str] = field(default_factory=set)
+
+
+@dataclass
+class _FounderFileComparison:
+    generation: str
+    expires: float
+    digest: str
+    thread_id: str | None
+    audience: tuple[str, ...]
+    addresses: MessageAddresses
+    refs: set[tuple[str | None, int | str]]
+    draft_id: str | None = None
+    operations: set[str] = field(default_factory=set)
+    ready_commit: FileCommit | None = None
+    uploading: bool = False
+    multipart: Literal["private", "shared"] | None = None
+
+
+# Retain only bounded, short-lived comparison facts. Native task proof is
+# revalidated by the handler; the comparison header confers no authority.
+_naming_comparisons: OrderedDict[str, _TaskComposeComparison | _FounderFileComparison] = OrderedDict()
+_NAMING_COMPARISON_HEADER = "X-HappyRanch-Naming-Comparison"
+_NAMING_COMPARISON_LIMIT = 256
+_NAMING_COMPARISON_SECONDS = 120
+
+
+def _save_naming_comparison(comparison: _TaskComposeComparison | _FounderFileComparison) -> str:
+    now = monotonic()
+    while _naming_comparisons and (
+        len(_naming_comparisons) >= _NAMING_COMPARISON_LIMIT
+        or next(iter(_naming_comparisons.values())).expires <= now
+    ):
+        _naming_comparisons.popitem(last=False)
+    key = str(uuid4())
+    _naming_comparisons[key] = comparison
+    return key
+
+
+def _naming_comparison(request: Request, generation: str, expected_type):
+    headers = request.headers.getlist(_NAMING_COMPARISON_HEADER)
+    comparison = _naming_comparisons.get(headers[0]) if len(headers) == 1 else None
+    if not isinstance(comparison, expected_type) or comparison.generation != generation or comparison.expires <= monotonic():
+        raise HTTPException(409, detail={"code": "naming_comparison_required"})
+    return headers[0], comparison
+
+
+def _naming_body_wire(model: type[BaseModel], *, multipart: bool = False) -> dict:
+    schema = model.model_json_schema()
+    definitions = schema.pop("$defs", {})
+
+    def inline(value):
+        if isinstance(value, dict):
+            if "$ref" in value:
+                return inline(definitions[value["$ref"].rsplit("/", 1)[1]])
+            return {key: inline(item) for key, item in value.items()}
+        if isinstance(value, list):
+            return [inline(item) for item in value]
+        return value
+
+    content = {"application/json": {"schema": inline(schema)}}
+    if multipart:
+        content["multipart/form-data"] = {"schema": {
+            "type": "object", "required": ["body"],
+            "properties": {
+                "body": {"type": "string", "contentMediaType": "application/json"},
+                "files": {"type": "array", "maxItems": MAX_THREAD_ATTACHMENTS,
+                          "items": {"type": "string", "format": "binary"}},
+            },
+        }}
+    return {"requestBody": {"required": True, "content": content}}
+
+
+def _founder_reference_set(refs: list[AttachmentRefBody]) -> set[tuple[str | None, int | str]]:
+    result: set[tuple[str | None, int | str]] = set()
+    if len(refs) > MAX_THREAD_ATTACHMENTS:
+        raise HTTPException(422, detail={"code": "too_many_attachments", "max": MAX_THREAD_ATTACHMENTS})
+    for ref in refs:
+        if (ref.attachment_id and len(ref.attachment_id) <= 200
+                and not ref.artifact_name and ref.generation is None):
+            result.add((None, ref.attachment_id))
+        elif (ref.artifact_name and len(ref.artifact_name) <= 200 and not ref.attachment_id
+              and type(ref.generation) is int and ref.generation > 0):
+            result.add((ref.artifact_name, ref.generation))
+        else:
+            raise HTTPException(422, detail={"code": "invalid_request"})
+    if len(result) != len(refs):
+        raise HTTPException(422, detail={"code": "duplicate_attachment"})
+    return result
+
+
+def _founder_file_digest(body) -> str:
+    return hashlib.sha256(
+        _json.dumps(body.model_dump(exclude={"attachments", "file_commit"}, mode="json"), sort_keys=True).encode(),
+    ).hexdigest()
+
+
+def _validate_founder_file_comparison(org, comparison: _FounderFileComparison) -> None:
+    if comparison.expires <= monotonic():
+        raise HTTPException(409, detail={"code": "naming_comparison_required"})
+    if comparison.thread_id is not None:
+        thread = org.db.get_thread(comparison.thread_id)
+        audience = tuple(p.agent_name for p in org.db.list_thread_participants(comparison.thread_id))
+        if thread is None or thread.status is not ThreadStatus.OPEN or audience != comparison.audience:
+            raise HTTPException(409, detail={"code": "naming_classification_changed"})
+    _validate_text_delivery(org, comparison.addresses, list(comparison.audience))
+
+
+def _take_founder_file_comparison(org, request, generation, body, thread_id=None) -> _FounderFileComparison:
+    key, comparison = _naming_comparison(request, generation, _FounderFileComparison)
+    if (comparison.uploading or comparison.multipart or comparison.thread_id != thread_id
+            or comparison.digest != _founder_file_digest(body)
+            or comparison.ready_commit != body.file_commit
+            or comparison.refs != _founder_reference_set(body.attachments)):
+        raise HTTPException(409, detail={"code": "naming_classification_changed"})
+    _validate_founder_file_comparison(org, comparison)
+    del _naming_comparisons[key]
+    return comparison
+
+
+def _founder_ready_sources(org, generation, comparison: _FounderFileComparison, sources: dict[str, str]) -> None:
+    commit = comparison.ready_commit
+    if sources and (commit is None or not sources.keys() <= set(commit.operation_ids)):
+        raise HTTPException(422, detail={"code": "invalid_request"})
+    for operation_id, key in sources.items():
+        original = _naming_comparisons.get(key)
+        if (not isinstance(original, _FounderFileComparison) or original.generation != generation
+                or operation_id not in original.operations or original.digest != comparison.digest
+                or original.thread_id != comparison.thread_id or original.draft_id != comparison.draft_id
+                or original.audience != comparison.audience or original.addresses != comparison.addresses):
+            raise HTTPException(409, detail={"code": "naming_classification_changed"})
+        _validate_founder_file_comparison(org, original)
+        comparison.addresses = original.addresses
+        comparison.expires = min(comparison.expires, original.expires)
+
+
+class _FounderNamingFilePreflight(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    draft_id: str | None = Field(default=None, max_length=36)
+    sources: dict[str, str] = Field(default_factory=dict, max_length=MAX_THREAD_ATTACHMENTS)
+
+
+class _FounderComposeFilePreflight(NamingComposeBody, _FounderNamingFilePreflight):
+    multipart: Literal["private", "shared"] | None = None
+
+
+def _task_compose_binding_digest(composer: str, task_id: str, session_id: str) -> str:
+    return hashlib.sha256(_json.dumps([composer, task_id, session_id]).encode()).hexdigest()
+
+
+def _task_compose_digest(body: ComposeAsAgentBody, *, fresh_ready: bool = False) -> str:
+    encoded = _json.dumps(
+        [body.model_dump(mode="json", exclude={"file_commit"} if fresh_ready else None), body.guard_source],
+        sort_keys=True, separators=(",", ":"),
+    ).encode()
+    return hashlib.sha256(encoded).hexdigest()
+
+
+async def _read_naming_task_compose(request: Request) -> ComposeAsAgentBody:
+    if "multipart/form-data" in request.headers.get("content-type", ""):
+        raise HTTPException(422, detail={"code": "naming_text_only"})
+    try:
+        body = ComposeAsAgentBody.model_validate(await request.json())
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(422, detail={"code": "invalid_request"}) from exc
+    return body
 
 
 def _validate_display_name(name: str) -> None:
@@ -673,6 +858,7 @@ async def _compose_shared(
     recipients: list[str], turn_cap: int, attachments: list[ThreadAttachment],
     uploads: list[tuple[str, bytes, str | None]] | None = None,
     private_uploads: list[tuple[str, bytes, str | None]] | None = None,
+    comparison: _TaskComposeComparison | _FounderFileComparison | None = None,
 ) -> dict:
     from runtime.daemon.routes.artifacts import artifact_service, artifact_http_error
     from runtime.infrastructure.shared_artifact_service import SharedArtifactError
@@ -681,9 +867,22 @@ async def _compose_shared(
     await _legacy_admit(org.root, body.subject, body.body_markdown, uploads, private_uploads,
                       [fields(a, 'display_name', 'content_type') for a in attachments])
     async with org.db_lock:
-        recipients = _resolve_message_recipients(org,recipients,body.body_markdown)
-        _validate_message_addresses(org,body.body_markdown,
-            founder_recipients=recipients if speaker == 'founder' else None)
+        def revalidate() -> None:
+            if isinstance(comparison, _FounderFileComparison):
+                _validate_founder_file_comparison(org, comparison)
+            else:
+                if comparison.expires <= monotonic():
+                    raise HTTPException(409, detail={"code": "naming_comparison_required"})
+                _validate_agent_compose_binding(org, body)
+                _validate_text_delivery(org, comparison.addresses, [speaker, *recipients])
+
+        if comparison is None:
+            recipients = _resolve_message_recipients(org,recipients,body.body_markdown)
+            _validate_message_addresses(org,body.body_markdown,
+                founder_recipients=recipients if speaker == 'founder' else None)
+        else:
+            recipients = list(comparison.audience if isinstance(comparison, _FounderFileComparison) else comparison.recipients)
+            revalidate()
         service = artifact_service(org)
         try:
             thread_id,seq,arrivals = await _joined(org.db.compose_shared_thread,
@@ -697,9 +896,13 @@ async def _compose_shared(
                 initial_recipients=recipients,
                 body_markdown=body.body_markdown or None,attachments=attachments,
                 service=service,uploads=uploads,private_store=_attachment_store(org) if private_uploads else None,
-                private_uploads=private_uploads,file_service=org.thread_file_uploads)
+                private_uploads=private_uploads,file_service=org.thread_file_uploads,
+                addresses=comparison.addresses if comparison else None,
+                revalidate=revalidate if comparison else None)
         except ThreadForwardRefused as exc:
             raise HTTPException(409, detail={"code": exc.code}) from exc
+        except NamingError as exc:
+            raise _naming_http_error(exc) from exc
         except SharedArtifactError as exc:
             raise artifact_http_error(exc) from exc
         except UploadError as exc:
@@ -753,7 +956,7 @@ async def _legacy_admit(root: Path, *content: object) -> Any:
 
 @_legacy_allocation
 async def _compose_thread_multipart(
-    slug: str, org: OrgDep, request: Request, *, uploaded_by: str,
+    slug: str, org: OrgDep, request: Request, *, uploaded_by: str, comparison: _FounderFileComparison | None = None,
 ) -> dict:
     """Handle compose as multipart/form-data for thread-scoped attachment uploads."""
     import json as _json
@@ -774,7 +977,14 @@ async def _compose_thread_multipart(
         raise HTTPException(
             status_code=422, detail={"code": "invalid_body_json"},
         )
-    body = ComposeBody(**body_data)
+    if comparison is not None:
+        body = NamingComposeBody.model_validate(body_data)
+        if (comparison.digest != _founder_file_digest(body)
+                or comparison.refs != _founder_reference_set(body.attachments)):
+            raise HTTPException(409, detail={"code": "naming_classification_changed"})
+        _validate_founder_file_comparison(org, comparison)
+    else:
+        body = ComposeBody(**body_data)
     if body.file_commit is not None:
         raise HTTPException(400, detail={"code": "invalid_request"})
     file_fields = [
@@ -790,7 +1000,8 @@ async def _compose_thread_multipart(
         raise HTTPException(status_code=422, detail={"code": "empty_recipients"})
 
     raw_recipients = list(body.recipients)
-    body.recipients = _resolve_message_recipients(org, raw_recipients, body.body_markdown)
+    body.recipients = (list(comparison.audience) if comparison is not None
+                       else _resolve_message_recipients(org, raw_recipients, body.body_markdown))
     # Validate shared artifact refs (if any) via existing path.
     uploaded_contents = [await _legacy_read(field, MAX_THREAD_ATTACHMENT_BYTES + 1) for field in file_fields]
     staged = [(field.filename or 'attachment', content,
@@ -866,20 +1077,20 @@ async def _compose_thread_multipart(
             filename = file_field.filename or 'attachment'
             uploads.append((filename,content,getattr(file_field,'content_type',None)))
         return await _compose_shared(slug,org,body=body,speaker='founder',recipients=raw_recipients,
-            turn_cap=turn_cap,attachments=shared_attachments,uploads=uploads)
+            turn_cap=turn_cap,attachments=shared_attachments,uploads=uploads,comparison=comparison)
 
     if shared_attachments:
         private_uploads = [(field.filename or 'attachment',content,getattr(field,'content_type',None))
                            for field,content in zip(file_fields,uploaded_contents)]
         return await _compose_shared(slug,org,body=body,speaker='founder',recipients=raw_recipients,
-            turn_cap=turn_cap,attachments=shared_attachments,private_uploads=private_uploads)
+            turn_cap=turn_cap,attachments=shared_attachments,private_uploads=private_uploads,comparison=comparison)
 
     private_uploads = [(field.filename or 'attachment', content,
                         getattr(field, 'content_type', None) or mimetypes.guess_type(field.filename or 'attachment')[0])
                        for field, content in zip(file_fields, uploaded_contents)]
     body.body_markdown = body.body_markdown if body.body_markdown and body.body_markdown.strip() else None
     result = await _compose_shared(slug, org, body=body, speaker='founder', recipients=raw_recipients,
-        turn_cap=turn_cap, attachments=[], private_uploads=private_uploads)
+        turn_cap=turn_cap, attachments=[], private_uploads=private_uploads,comparison=comparison)
     result.pop('composed_by')
     result.pop('composed_from_task_id')
     return result
@@ -892,26 +1103,85 @@ async def compose_thread(
     return await _compose_thread(slug, org, request)
 
 
+@router.post("/naming-delivery/v1/{generation}/threads/preflight",
+             openapi_extra=_naming_body_wire(_FounderComposeFilePreflight))
+async def naming_founder_compose_preflight(generation: str, org: OrgDep, request: Request) -> dict:
+    require_naming_generation(org, generation)
+    try:
+        prepared = _FounderComposeFilePreflight.model_validate(await request.json())
+        body = NamingComposeBody.model_validate(prepared.model_dump(exclude={"draft_id", "sources", "multipart"}))
+    except ValueError as exc:
+        raise HTTPException(422, detail={"code": "invalid_request"}) from exc
+    if not body.subject.strip() or not body.recipients:
+        raise HTTPException(422, detail={"code": "invalid_request"})
+    audience, addresses = _text_delivery_addresses(
+        org, body.body_markdown, raw_recipients=body.recipients, participants=[], speaker="founder",
+    )
+    comparison = _FounderFileComparison(
+        generation, monotonic() + _NAMING_COMPARISON_SECONDS, _founder_file_digest(body),
+        None, tuple(audience), addresses.compact(), _founder_reference_set(body.attachments),
+        draft_id=prepared.draft_id, ready_commit=body.file_commit, multipart=prepared.multipart,
+    )
+    _validate_founder_file_comparison(org, comparison)
+    _founder_ready_sources(org, generation, comparison, prepared.sources)
+    return {"comparison": _save_naming_comparison(comparison), "recipients": audience}
+
+
+@router.post("/naming-delivery/v1/{generation}/threads/shared-attachment")
+async def naming_founder_shared_attachment(slug: str, generation: str, org: OrgDep, request: Request) -> dict:
+    from runtime.daemon.routes.artifacts import _put_artifact
+
+    require_naming_generation(org, generation)
+    _, comparison = _naming_comparison(request, generation, _FounderFileComparison)
+    if (comparison.uploading or comparison.multipart or comparison.draft_id
+            or comparison.ready_commit or len(comparison.refs) >= MAX_THREAD_ATTACHMENTS):
+        raise HTTPException(409, detail={"code": "naming_comparison_required"})
+    _validate_founder_file_comparison(org, comparison)
+    comparison.uploading = True
+    try:
+        async with request.form(max_files=1, max_fields=0) as form:
+            file = form.get("file")
+            if file is None or not hasattr(file, "read"):
+                raise HTTPException(422, detail={"code": "invalid_request"})
+            thread_id = comparison.thread_id
+            result = await _put_artifact(
+                org, request, file=file, name=request.query_params.get("name"),
+                agent="founder", task_id=None, thread_id=thread_id,
+                purpose="thread attachment" if thread_id else None,
+                retention="default" if thread_id else None, reason=None, expires_at=None,
+                operation_id=None, validate=lambda: _validate_founder_file_comparison(org, comparison),
+            )
+            comparison.refs.add((result["name"], result["generation"]))
+            return result
+    finally:
+        comparison.uploading = False
+
+
 @router.post("/naming-delivery/v1/{generation}/threads",
-             openapi_extra={"requestBody": {"required": True, "content": {
-                 "application/json": {"schema": NamingComposeBody.model_json_schema()},
-             }}})
+             openapi_extra=_naming_body_wire(NamingComposeBody, multipart=True))
 async def naming_delivery_compose(slug: str, generation: str, org: OrgDep, request: Request) -> dict:
     require_naming_generation(org, generation)
     try:
-        return await _compose_thread(slug, org, request, compatible=True)
+        return await _compose_thread(slug, org, request, generation=generation)
     except ValidationError as exc:
         raise HTTPException(422, detail={"code": "invalid_request"}) from exc
 
 
-async def _compose_thread(slug: str, org: Any, request: Request, *, compatible: bool = False) -> dict:
+async def _compose_thread(slug: str, org: Any, request: Request, *, generation: str | None = None) -> dict:
+    compatible = generation is not None
+    comparison = None
     # Support both JSON and multipart/form-data for thread-scoped attachments (TASK-1616).
     content_type = request.headers.get("content-type", "")
     if "multipart/form-data" in content_type:
         if compatible:
-            raise HTTPException(422, detail={"code": "naming_text_only"})
+            key, comparison = _naming_comparison(request, generation, _FounderFileComparison)
+            mode = "shared" if request.query_params.get("shared_uploads") == "true" else "private"
+            if comparison.thread_id is not None or comparison.multipart != mode:
+                raise HTTPException(409, detail={"code": "naming_classification_changed"})
+            _validate_founder_file_comparison(org, comparison)
+            del _naming_comparisons[key]
         return await _compose_thread_multipart(
-            slug, org, request, uploaded_by="founder",
+            slug, org, request, uploaded_by="founder", comparison=comparison,
         )
     # JSON path (backward compatible).
     try:
@@ -921,13 +1191,14 @@ async def _compose_thread(slug: str, org: Any, request: Request, *, compatible: 
             raise HTTPException(422, detail={"code": "invalid_request"}) from exc
         raise
     if compatible:
-        if isinstance(body_data, dict) and (body_data.get("attachments") or body_data.get("file_commit") is not None):
-            raise HTTPException(422, detail={"code": "naming_text_only"})
-        body = ComposeBody(**NamingComposeBody.model_validate(body_data).model_dump())
+        naming_body = NamingComposeBody.model_validate(body_data)
+        if naming_body.file_commit is not None or naming_body.attachments or _NAMING_COMPARISON_HEADER in request.headers:
+            comparison = _take_founder_file_comparison(org, request, generation, naming_body)
+        body = ComposeBody(**naming_body.model_dump())
     else:
         body = ComposeBody(**body_data)
     if body.file_commit is not None:
-        return await _file_send(request, org, body, mode='compose')
+        return await _file_send(request, org, body, mode='compose', comparison=comparison)
 
     subject = body.subject.strip()
     if not subject:
@@ -935,7 +1206,10 @@ async def _compose_thread(slug: str, org: Any, request: Request, *, compatible: 
     if not body.recipients:
         raise HTTPException(status_code=422, detail={"code": "empty_recipients"})
     raw_recipients = list(body.recipients)
-    if compatible or (not body.attachments and any(
+    if comparison is not None:
+        body.recipients = list(comparison.audience)
+        addresses = comparison.addresses
+    elif compatible or (not body.attachments and any(
             occurrence.needs_compatible_receiver for occurrence in scan_message_mentions(body.body_markdown))):
         body.recipients, addresses = _text_delivery_addresses(
             org, body.body_markdown, raw_recipients=raw_recipients, participants=[], speaker="founder",
@@ -992,7 +1266,7 @@ async def _compose_thread(slug: str, org: Any, request: Request, *, compatible: 
 
     if attachments:
         return await _compose_shared(slug,org,body=body,speaker='founder',recipients=raw_recipients,
-            turn_cap=turn_cap,attachments=attachments)
+            turn_cap=turn_cap,attachments=attachments,comparison=comparison)
 
     if addresses is not None:
         async with org.teams_lock, org.db_lock:
@@ -1026,12 +1300,15 @@ async def _compose_thread(slug: str, org: Any, request: Request, *, compatible: 
     }
 
 
-def _publish_text_compose(org, thread, speaker, recipients, body_text, addresses, *, guard_source=None):
+def _publish_text_compose(org, thread, speaker, recipients, body_text, addresses, *, guard_source=None, revalidate=None):
     addressed = [name for name in recipients if name not in (FOUNDER_LITERAL, speaker)]
     participants = addressed if speaker == "founder" else [speaker, *addressed]
     _validate_text_delivery(org, addresses, participants)
     with org.db.shared_artifact_transaction() as conn:
-        _verify_address_proof(org, addresses)
+        if revalidate is not None:
+            revalidate()
+        else:
+            _verify_address_proof(org, addresses)
         thread.id = org.db.next_thread_id()
         try:
             org.db.insert_thread(thread, uncommitted=True, guard_source=guard_source)
@@ -1055,6 +1332,8 @@ def _publish_text_compose(org, thread, speaker, recipients, body_text, addresses
             task_id=thread.id, agent=speaker, action="thread_message_sent",
             payload=dict(seq=seq, kind="message"),
         )
+        if revalidate is not None:
+            revalidate()
     return thread.id, seq, arrivals
 
 
@@ -1106,7 +1385,8 @@ async def _compose_legacy_text(org, body, body_text, raw_recipients, subject, tu
 
 @_legacy_allocation
 async def _compose_agent_thread_multipart(
-    slug: str, org: OrgDep, request: Request,
+    slug: str, org: OrgDep, request: Request, *,
+    comparison: _TaskComposeComparison | None = None,
 ) -> dict:
     """Handle compose-as-agent as multipart/form-data for thread-scoped attachment uploads."""
     import json as _json
@@ -1127,6 +1407,8 @@ async def _compose_agent_thread_multipart(
             status_code=422, detail={"code": "invalid_body_json"},
         )
     body = ComposeAsAgentBody(**body_data)
+    if comparison is not None and _task_compose_digest(body) != comparison.digest:
+        raise HTTPException(409, detail={"code": "naming_classification_changed"})
     if body.file_commit is not None:
         raise HTTPException(400, detail={"code": "invalid_request"})
     file_fields = [
@@ -1183,7 +1465,11 @@ async def _compose_agent_thread_multipart(
         raise HTTPException(409, detail={"code": ThreadForwardRefused.code})
 
     raw_recipients = list(body.recipients)
-    body.recipients = _resolve_message_recipients(org, raw_recipients, body.body_markdown)
+    if comparison is not None:
+        body.recipients = list(comparison.recipients)
+        _validate_text_delivery(org, comparison.addresses, [body.composer, *body.recipients])
+    else:
+        body.recipients = _resolve_message_recipients(org, raw_recipients, body.body_markdown)
     # Dedupe recipients.
     seen_rcpt: set[str] = set()
     recipients: list[str] = []
@@ -1257,20 +1543,20 @@ async def _compose_agent_thread_multipart(
             filename = file_field.filename or 'attachment'
             uploads.append((filename,content,getattr(file_field,'content_type',None)))
         return await _compose_shared(slug,org,body=body,speaker=body.composer,recipients=raw_recipients,
-            turn_cap=turn_cap,attachments=shared_attachments,uploads=uploads)
+            turn_cap=turn_cap,attachments=shared_attachments,uploads=uploads,comparison=comparison)
 
     if shared_attachments:
         private_uploads = [(field.filename or 'attachment',content,getattr(field,'content_type',None))
                            for field,content in zip(file_fields,uploaded_contents)]
         return await _compose_shared(slug,org,body=body,speaker=body.composer,recipients=raw_recipients,
-            turn_cap=turn_cap,attachments=shared_attachments,private_uploads=private_uploads)
+            turn_cap=turn_cap,attachments=shared_attachments,private_uploads=private_uploads,comparison=comparison)
 
     private_uploads = [(field.filename or 'attachment', content,
                         getattr(field, 'content_type', None) or mimetypes.guess_type(field.filename or 'attachment')[0])
                        for field, content in zip(file_fields, uploaded_contents)]
     body.body_markdown = body.body_markdown if body.body_markdown and body.body_markdown.strip() else None
     return await _compose_shared(slug, org, body=body, speaker=body.composer, recipients=raw_recipients,
-        turn_cap=turn_cap, attachments=[], private_uploads=private_uploads)
+        turn_cap=turn_cap, attachments=[], private_uploads=private_uploads,comparison=comparison)
 
 
 def _validate_agent_compose_binding(org, body: ComposeAsAgentBody) -> None:
@@ -1305,6 +1591,96 @@ def _validate_agent_compose_binding(org, body: ComposeAsAgentBody) -> None:
         raise HTTPException(status_code=403, detail={"code": "recovery_purpose_forbidden"})
 
 
+@router.post("/naming-delivery/v1/{generation}/threads/compose-as-agent/preflight",
+             openapi_extra=_naming_body_wire(ComposeAsAgentBody))
+async def naming_task_compose_preflight(
+    generation: str, org: OrgDep, request: Request,
+    mode: Literal["json", "private-multipart", "shared-multipart", "private-ready"] = "json",
+    draft_id: str | None = Query(default=None, max_length=36),
+    send_id: str | None = Query(default=None, max_length=36),
+) -> dict:
+    require_naming_generation(org, generation)
+    body = await _read_naming_task_compose(request)
+    if (body.file_commit is not None and mode != "json") or any(
+        not ref.artifact_name or ref.attachment_id or ref.generation is None for ref in body.attachments
+    ):
+        raise HTTPException(422, detail={"code": "invalid_request"})
+    from uuid import UUID
+
+    if mode == "private-ready":
+        try:
+            if str(UUID(draft_id)) != draft_id or str(UUID(send_id)) != send_id:
+                raise ValueError
+        except (AttributeError, TypeError, ValueError) as exc:
+            raise HTTPException(422, detail={"code": "invalid_request"}) from exc
+    elif draft_id is not None or send_id is not None:
+        raise HTTPException(422, detail={"code": "invalid_request"})
+    _validate_agent_compose_binding(org, body)
+    if body.guard_source is not None and org.db.has_task_thread_link(body.guard_source):
+        raise HTTPException(409, detail={"code": ThreadForwardRefused.code})
+    if not body.subject.strip() or not body.recipients:
+        raise HTTPException(422, detail={"code": "invalid_request"})
+    recipients, addresses = _text_delivery_addresses(
+        org, body.body_markdown, raw_recipients=body.recipients, participants=[], speaker=body.composer,
+    )
+    _validate_text_delivery(org, addresses, [body.composer, *recipients])
+    if not any(name != body.composer for name in recipients):
+        raise HTTPException(422, detail={"code": "empty_external_recipients"})
+    comparison = _save_naming_comparison(_TaskComposeComparison(
+        generation, monotonic() + _NAMING_COMPARISON_SECONDS, mode,
+        _task_compose_binding_digest(body.composer, body.task_id, body.session_id),
+        _task_compose_digest(body, fresh_ready=mode == "private-ready"),
+        tuple(recipients), addresses.compact(), draft_id, send_id,
+    ))
+    return {"comparison": comparison, "recipients": recipients}
+
+
+@router.post("/naming-delivery/v1/{generation}/threads/compose-as-agent",
+             openapi_extra=_naming_body_wire(ComposeAsAgentBody, multipart=True))
+async def naming_task_compose(slug: str, generation: str, org: OrgDep, request: Request) -> dict:
+    require_naming_generation(org, generation)
+    key, comparison = _naming_comparison(request, generation, _TaskComposeComparison)
+    multipart = "multipart/form-data" in request.headers.get("content-type", "")
+    mode = ("shared-multipart" if request.query_params.get("shared_uploads") == "true"
+            else "private-multipart") if multipart else "json"
+    fresh_ready = comparison.mode == "private-ready"
+    if mode != comparison.mode and not (mode == "json" and fresh_ready):
+        raise HTTPException(409, detail={"code": "naming_classification_changed"})
+    # Remove once before dispatch, including if the client loses the response.
+    del _naming_comparisons[key]
+    if multipart:
+        from runtime.daemon.routes.thread_files import _header
+        from runtime.infrastructure.thread_file_capacity import UploadError
+
+        try:
+            proof = _header(request, shared_multipart=mode == "shared-multipart").proof
+        except UploadError as exc:
+            raise HTTPException(exc.status, detail=exc.detail()) from None
+        if proof.kind != "task" or _task_compose_binding_digest(
+            proof.agent_id, proof.task_id, proof.session_id,
+        ) != comparison.binding_digest:
+            raise HTTPException(409, detail={"code": "naming_classification_changed"})
+        binding = ComposeAsAgentBody(
+            composer=proof.agent_id, task_id=proof.task_id, session_id=proof.session_id,
+            subject="", recipients=[],
+        )
+        _validate_agent_compose_binding(org, binding)
+        _validate_text_delivery(org, comparison.addresses, [binding.composer, *comparison.recipients])
+        try:
+            return await _compose_agent_thread_multipart(slug, org, request, comparison=comparison)
+        except ValidationError as exc:
+            raise HTTPException(422, detail={"code": "invalid_request"}) from exc
+        finally:
+            await request.close()
+    body = await _read_naming_task_compose(request)
+    if _task_compose_digest(body, fresh_ready=fresh_ready) != comparison.digest or (
+        fresh_ready and (body.file_commit is None or body.file_commit.send_id != comparison.send_id
+                         or set(body.file_commit.operation_ids) != comparison.operations)
+    ):
+        raise HTTPException(409, detail={"code": "naming_classification_changed"})
+    return await _compose_task_json(slug, org, request, body, comparison=comparison)
+
+
 @router.post("/threads/compose-as-agent")
 async def compose_thread_as_agent(
     slug: str, org: OrgDep, request: Request,
@@ -1312,11 +1688,16 @@ async def compose_thread_as_agent(
     content_type = request.headers.get("content-type", "")
     if "multipart/form-data" in content_type:
         return await _compose_agent_thread_multipart(slug, org, request)
-    # JSON path.
-    body_data = await request.json()
-    body = ComposeAsAgentBody(**body_data)
+    body = ComposeAsAgentBody(**await request.json())
+    return await _compose_task_json(slug, org, request, body)
+
+
+async def _compose_task_json(
+    slug: str, org: Any, request: Request, body: ComposeAsAgentBody, *,
+    comparison: _TaskComposeComparison | None = None,
+) -> dict:
     if body.file_commit is not None:
-        return await _file_send(request, org, body, mode='compose-as-agent')
+        return await _file_send(request, org, body, mode="compose-as-agent", comparison=comparison)
     subject = body.subject.strip()
     if not subject:
         raise HTTPException(status_code=422, detail={"code": "empty_subject"})
@@ -1339,7 +1720,11 @@ async def compose_thread_as_agent(
 
     raw_recipients = list(body.recipients)
     addresses = None
-    if not body.attachments and any(
+    if comparison is not None:
+        body.recipients = list(comparison.recipients)
+        addresses = comparison.addresses
+        _validate_text_delivery(org, addresses, [body.composer, *body.recipients])
+    elif not body.attachments and any(
             occurrence.needs_compatible_receiver for occurrence in scan_message_mentions(body.body_markdown)):
         body.recipients, addresses = _text_delivery_addresses(
             org, body.body_markdown, raw_recipients=raw_recipients, participants=[], speaker=body.composer,
@@ -1383,15 +1768,22 @@ async def compose_thread_as_agent(
 
     if attachments:
         return await _compose_shared(slug,org,body=body,speaker=body.composer,recipients=recipients,
-            turn_cap=turn_cap,attachments=attachments)
+            turn_cap=turn_cap,attachments=attachments,comparison=comparison)
 
     if addresses is not None:
+        def revalidate() -> None:
+            if comparison.expires <= monotonic():
+                raise HTTPException(409, detail={"code": "naming_comparison_required"})
+            _validate_agent_compose_binding(org, body)
+            _validate_text_delivery(org, addresses, [body.composer, *recipients])
+
         async with org.teams_lock, org.db_lock:
             _validate_agent_compose_binding(org, body)
             thread_id, seq, arrivals = _publish_text_compose(
                 org, ThreadRecord(id="", subject=subject, turn_cap=turn_cap, composed_by=body.composer,
                                   composed_from_task_id=composed_from_task_id),
                 body.composer, recipients, body_text, addresses, guard_source=body.guard_source,
+                revalidate=revalidate if comparison is not None else None,
             )
         tokens_to_enqueue = [a.invocation_token for a in arrivals if a.invocation_token is not None]
         wake_recipients = [a.agent_name for a in arrivals]
@@ -2653,9 +3045,17 @@ class SendBody(BaseModel):
 class NamingSendBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     body_markdown: str = ""
+    attachments: list[AttachmentRefBody] = Field(default_factory=list)
+    file_commit: FileCommit | None = None
     composer: str | None = None
     task_id: str | None = None
     session_id: str | None = None
+
+
+class _FounderSendFilePreflight(_FounderNamingFilePreflight):
+    body_markdown: str = ""
+    attachments: list[AttachmentRefBody] = Field(default_factory=list)
+    file_commit: FileCommit | None = None
 
 
 class _SendThreadError(Exception):
@@ -2709,6 +3109,7 @@ async def _send_thread_message_inprocess(
     session_id: str | None = None,
     resolution: ThreadResolutionBody | None = None,
     compatible: bool = False,
+    comparison: _FounderFileComparison | None = None,
 ) -> dict:
     """Append a message to an open thread + mint reply invocations.
 
@@ -2762,12 +3163,16 @@ async def _send_thread_message_inprocess(
     if compatible:
         membership = org.db.list_thread_participants(thread_id)
         participants = [p.agent_name for p in membership]
-        _to, addresses = _text_delivery_addresses(
-            org, body_markdown, raw_recipients=[], participants=participants, speaker=speaker,
-        )
-        await _admit_message(org, body_markdown, None, thread_id=thread_id)
-        body_text = _normalize_message_body(body_markdown, [])
+        if comparison is not None:
+            addresses = comparison.addresses
+        else:
+            _to, addresses = _text_delivery_addresses(
+                org, body_markdown, raw_recipients=[], participants=participants, speaker=speaker,
+            )
+        await _admit_message(org, body_markdown, attachments, thread_id=thread_id)
         async with org.teams_lock, org.db_lock:
+            normalized = _normalize_all_attachments(org, attachments, uploaded_by=speaker, thread_id=thread_id)
+            body_text = _normalize_message_body(body_markdown, normalized)
             _validate_text_delivery(org, addresses, list(addresses.agents))
             with org.db.shared_artifact_transaction() as conn:
                 current = org.db.get_thread(thread_id)
@@ -2779,17 +3184,24 @@ async def _send_thread_message_inprocess(
                     _validate_task_session_binding(org, composer, task_id, session_id)
                     if composer not in participants:
                         raise _SendThreadError(403, "not_a_participant", composer=composer)
+                if comparison is not None:
+                    _validate_founder_file_comparison(org, comparison)
                 _verify_address_proof(org, addresses)
                 seq, arrivals = org.db.record_conversational_arrival_in(
                     conn, thread_id=thread_id, speaker=speaker, kind=ThreadMessageKind.MESSAGE,
-                    body_markdown=body_text, recipients=[name for name in participants if name != speaker],
+                    body_markdown=body_text, attachments=normalized,
+                    recipients=[name for name in participants if name != speaker],
                     sent_from_task_id=sent_from_task_id, _addresses=addresses,
                 )
                 org.db._increment_thread_turns_used_uncommitted(thread_id)
                 org.db.insert_audit_log_uncommitted(
                     task_id=thread_id, agent=speaker, action="thread_message_sent",
-                    payload=dict(seq=seq, kind="message"),
+                    payload=dict(seq=seq, kind="message", **(
+                        {"attachment_names": [a.artifact_name for a in normalized]} if normalized else {}
+                    )),
                 )
+                if comparison is not None:
+                    _validate_founder_file_comparison(org, comparison)
         for arrival in arrivals:
             if arrival.invocation_token is not None:
                 await org.thread_queue.put(ThreadJob(org_slug=slug, invocation_token=arrival.invocation_token))
@@ -2943,10 +3355,31 @@ async def send_thread_endpoint(
         ) from exc
 
 
+@router.post("/naming-delivery/v1/{generation}/threads/{thread_id}/send/preflight",
+             openapi_extra=_naming_body_wire(_FounderSendFilePreflight))
+async def naming_founder_send_preflight(generation: str, thread_id: str, org: OrgDep, request: Request) -> dict:
+    require_naming_generation(org, generation)
+    try:
+        prepared = _FounderSendFilePreflight.model_validate(await request.json())
+        body = NamingSendBody.model_validate(prepared.model_dump(exclude={"draft_id", "sources"}))
+    except ValueError as exc:
+        raise HTTPException(422, detail={"code": "invalid_request"}) from exc
+    audience = tuple(p.agent_name for p in org.db.list_thread_participants(thread_id))
+    _, addresses = _text_delivery_addresses(
+        org, body.body_markdown, raw_recipients=[], participants=list(audience), speaker="founder",
+    )
+    comparison = _FounderFileComparison(
+        generation, monotonic() + _NAMING_COMPARISON_SECONDS, _founder_file_digest(body),
+        thread_id, audience, addresses.compact(), _founder_reference_set(body.attachments),
+        draft_id=prepared.draft_id, ready_commit=body.file_commit,
+    )
+    _validate_founder_file_comparison(org, comparison)
+    _founder_ready_sources(org, generation, comparison, prepared.sources)
+    return {"comparison": _save_naming_comparison(comparison), "recipients": audience}
+
+
 @router.post("/naming-delivery/v1/{generation}/threads/{thread_id}/send",
-             openapi_extra={"requestBody": {"required": True, "content": {
-                 "application/json": {"schema": NamingSendBody.model_json_schema()},
-             }}})
+             openapi_extra=_naming_body_wire(NamingSendBody))
 async def naming_delivery_send(
     slug: str, generation: str, thread_id: str, org: OrgDep, request: Request,
 ) -> dict:
@@ -2955,15 +3388,21 @@ async def naming_delivery_send(
         raise HTTPException(422, detail={"code": "naming_text_only"})
     try:
         raw = await request.json()
-        if isinstance(raw, dict) and any(raw.get(key) for key in ("attachments", "file_commit", "resolution")):
+        if isinstance(raw, dict) and raw.get("resolution"):
             raise HTTPException(422, detail={"code": "naming_text_only"})
         body = NamingSendBody.model_validate(raw)
     except ValueError as exc:
         raise HTTPException(422, detail={"code": "invalid_request"}) from exc
+    comparison = None
+    if body.file_commit is not None or body.attachments or _NAMING_COMPARISON_HEADER in request.headers:
+        comparison = _take_founder_file_comparison(org, request, generation, body, thread_id)
+    if body.file_commit is not None:
+        return await _file_send(request, org, body, mode="send", thread_id=thread_id, comparison=comparison)
     try:
         return await _send_thread_message_inprocess(
-            org, slug, thread_id, body_markdown=body.body_markdown,
+            org, slug, thread_id, body_markdown=body.body_markdown, attachments=body.attachments,
             composer=body.composer, task_id=body.task_id, session_id=body.session_id, compatible=True,
+            comparison=comparison,
         )
     except _SendThreadError as exc:
         raise HTTPException(exc.status_code, detail={"code": exc.code, **exc.details}) from exc
@@ -3671,8 +4110,30 @@ async def get_thread_attachment(
         headers={"Content-Disposition": attachment_content_disposition(row.display_name)})
 
 
+@router.post("/naming-delivery/v1/{generation}/threads/{thread_id}/attachments")
+async def naming_founder_private_attachment(
+    slug: str, generation: str, thread_id: str, org: OrgDep, request: Request,
+) -> dict:
+    require_naming_generation(org, generation)
+    _, comparison = _naming_comparison(request, generation, _FounderFileComparison)
+    if (comparison.uploading or comparison.draft_id or comparison.ready_commit
+            or comparison.thread_id != thread_id or len(comparison.refs) >= MAX_THREAD_ATTACHMENTS):
+        raise HTTPException(409, detail={"code": "naming_comparison_required"})
+    _validate_founder_file_comparison(org, comparison)
+    comparison.uploading = True
+    try:
+        async with request.form(max_files=1, max_fields=0) as form:
+            file = form.get("file")
+            if file is None or not hasattr(file, "read"):
+                raise HTTPException(422, detail={"code": "invalid_request"})
+            result = await _upload_thread_attachment(thread_id, org, file, "founder", comparison=comparison)
+            comparison.refs.add((None, result["attachment_id"]))
+            return result
+    finally:
+        comparison.uploading = False
+
+
 @router.post("/threads/{thread_id}/attachments")
-@_legacy_allocation
 async def upload_thread_attachment(
     slug: str,
     thread_id: str,
@@ -3681,7 +4142,13 @@ async def upload_thread_attachment(
     file: UploadFile = File(...),
     agent: str = Query(...),
 ) -> dict:
-    from fastapi import UploadFile
+    return await _upload_thread_attachment(thread_id, org, file, agent)
+
+
+@_legacy_allocation
+async def _upload_thread_attachment(
+    thread_id: str, org: Any, file: UploadFile, agent: str, *, comparison: _FounderFileComparison | None = None,
+) -> dict:
     t = org.db.get_thread(thread_id)
     if t is None:
         raise HTTPException(status_code=404, detail={"code": "not_found"})
@@ -3713,9 +4180,13 @@ async def upload_thread_attachment(
     from runtime.infrastructure.thread_file_capacity import UploadError
 
     def upload() -> tuple[str, int]:
+        if comparison is not None:
+            _validate_founder_file_comparison(org, comparison)
         with org.db.private_thread_uploads(org.thread_file_uploads,
                 uploads=[(display_name, content, content_type)], speaker=agent, thread_id=thread_id) as (_, written, allocations):
             with org.db._thread_message_operations.publication(org.thread_file_uploads, materializations=allocations) as conn:
+                if comparison is not None:
+                    _validate_founder_file_comparison(org, comparison)
                 attachment = org.db.publish_private_uploads_in(conn, written, agent)[0]
             return attachment.thread_attachment_id, attachment.size_bytes
     try:
@@ -3784,7 +4255,7 @@ def _normalize_thread_attachments(
 
 
 async def _file_send(request: Request, org: Any, body: Any, *, mode: str,
-                     thread_id: str | None = None) -> dict:
+                     thread_id: str | None = None, comparison: _TaskComposeComparison | _FounderFileComparison | None = None) -> dict:
     """New JSON opt-in only. Legacy and multipart writers retain their path."""
     from runtime.daemon.routes.thread_files import Control, _authority, _enrolled, _joined, _pairs, _REQUEST_SLOTS
     from runtime.infrastructure.thread_file_operations import UploadDestination
@@ -3836,7 +4307,11 @@ async def _file_send(request: Request, org: Any, body: Any, *, mode: str,
         compose = mode in ('compose', 'compose-as-agent')
         recipients = []
         if compose:
-            if prior and prior['state'] == 'failed' and prior['request_digest'] is None:
+            if isinstance(comparison, _FounderFileComparison):
+                recipients = list(comparison.audience)
+            elif comparison is not None:
+                recipients = list(comparison.recipients)
+            elif prior and prior['state'] == 'failed' and prior['request_digest'] is None:
                 # A terminal pre-admission receipt compares routing IDs only.
                 # Frozen IDs need no live naming/workspace lookup, and changed
                 # authored mentions must never replace the saved failure.
@@ -3862,6 +4337,9 @@ async def _file_send(request: Request, org: Any, body: Any, *, mode: str,
         if (compose and (destination.kind != 'compose' or tuple(sorted(recipients)) != tuple(sorted(destination.recipients)))) or (
                 not compose and (destination.kind != 'thread' or destination.thread_id != thread_id)):
             raise UploadError(UploadCode.CONFLICT)
+        if comparison is not None and comparison.draft_id is not None:
+            if destination.draft_id != comparison.draft_id:
+                raise UploadError(UploadCode.CONFLICT)
         refs = [ref.model_dump(mode='json') for ref in body.attachments]
         authored = body.model_dump(mode='json', exclude={'file_commit','session_id','invocation_token'})
         controls = dict(mode=mode, recipients=recipients,
@@ -3870,7 +4348,7 @@ async def _file_send(request: Request, org: Any, body: Any, *, mode: str,
             operation_ids=commit.operation_ids, in_response_to_seq=getattr(body, 'in_response_to_seq', None),
             forwarded_from_id=getattr(body, 'forwarded_from_id', None))
         service_shared = artifact_service(org)
-        addresses = None
+        addresses = comparison.addresses if comparison else None
         effect: dict = {}
         private_records: list = []
         def send_authority() -> bool:
@@ -3900,7 +4378,17 @@ async def _file_send(request: Request, org: Any, body: Any, *, mode: str,
             nonlocal addresses
             # Classify from the frozen raw request outside DB writer custody;
             # inside the transaction only validate that original SQL proof.
-            if not org.db._lock._is_owned():
+            if comparison is not None:
+                try:
+                    if comparison.expires <= monotonic():
+                        raise UploadError(UploadCode.SOURCE_CHANGED)
+                    if isinstance(comparison, _FounderFileComparison):
+                        _validate_founder_file_comparison(org, comparison)
+                    else:
+                        _validate_text_delivery(org, comparison.addresses, [actor, *recipients])
+                except HTTPException:
+                    raise UploadError(UploadCode.SOURCE_CHANGED) from None
+            elif not org.db._lock._is_owned():
                 if compose and _resolve_message_recipients(org, list(body.recipients), body.body_markdown) != recipients:
                     raise UploadError(UploadCode.SOURCE_CHANGED)
                 _validate_message_addresses(org, body.body_markdown, founder_recipients=(recipients if compose else
@@ -4087,9 +4575,31 @@ def _send_status_wire() -> dict:
                      'schema':{'type':'string','maxLength':5462}}])
 
 
+@router.post('/naming-delivery/v1/{generation}/thread-message-operations/{send_id}/status',
+             response_model=MessageOperationStatus, openapi_extra=_send_status_wire())
+async def naming_thread_message_status(
+    slug: str, generation: str, send_id: str, org: OrgDep, request: Request,
+) -> dict:
+    require_naming_generation(org, generation)
+    return await _thread_message_status(slug, send_id, org, request, expected_proof="founder")
+
+
+@router.post('/naming-delivery/v1/{generation}/threads/compose-as-agent/status/{send_id}',
+             response_model=MessageOperationStatus, openapi_extra=_send_status_wire())
+async def naming_task_message_status(
+    slug: str, generation: str, send_id: str, org: OrgDep, request: Request,
+) -> dict:
+    require_naming_generation(org, generation)
+    return await _thread_message_status(slug, send_id, org, request, expected_proof="task")
+
+
 @router.post('/thread-message-operations/{send_id}/status', response_model=MessageOperationStatus,
              openapi_extra=_send_status_wire())
 async def thread_message_status(slug: str, send_id: str, org: OrgDep, request: Request) -> dict:
+    return await _thread_message_status(slug, send_id, org, request)
+
+
+async def _thread_message_status(slug, send_id, org, request, *, expected_proof=None) -> dict:
     from runtime.daemon.routes.thread_files import Control, _authority, _header, _joined, _json as parse_control, _read, _REQUEST_SLOTS
     from runtime.infrastructure.thread_file_capacity import UploadCode, UploadError
     admitted = _REQUEST_SLOTS.acquire(blocking=False)
@@ -4101,6 +4611,8 @@ async def thread_message_status(slug: str, send_id: str, org: OrgDep, request: R
         if request.headers.get('content-type', '').split(';', 1)[0].strip().lower() != 'application/json':
             raise UploadError(UploadCode.INVALID_REQUEST)
         header = _header(request)
+        if expected_proof is not None and header.proof.kind != expected_proof:
+            raise UploadError(UploadCode.PROOF_INVALID)
         actor = 'founder' if header.proof.kind == 'founder' else header.proof.agent_id
         operation = org.db._thread_message_operations
         row = await _joined(operation.row, actor, send_id)

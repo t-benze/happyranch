@@ -1,7 +1,8 @@
 /** Source-backed identity naming. Every actor, URL and saved selection remains an ID. */
 import { orderedDeliveryAddresses, proseAddresses } from '../threadMentions';
 import { request, ApiError, pinTarget } from './client';
-import type { IdentityList, IdentityView, RenameBody, ResolveBody, ResolveResponse } from './types';
+import type { FileCommit } from './threadMessageOperations';
+import type { IdentityList, IdentityView, RenameBody, ResolveBody, ResolveResponse, ThreadAttachmentRef } from './types';
 
 const orgPath = (slug: string) => `/orgs/${encodeURIComponent(slug)}`;
 export const listIdentities = (slug: string, signal?: AbortSignal): Promise<IdentityList> =>
@@ -15,8 +16,8 @@ export class NamingDeliveryError extends Error {
 
 export const namingDeliveryPath = (slug: string) => `${orgPath(slug)}/naming-delivery/v1`;
 
-export async function listNamingDelivery(slug: string, signal?: AbortSignal): Promise<IdentityList> {
-  const inventory = await request<IdentityList>(`${namingDeliveryPath(slug)}/identities`, { signal, redirect: 'error' });
+export async function listNamingDelivery(slug: string, signal?: AbortSignal, pinnedRead?: string): Promise<IdentityList> {
+  const inventory = await request<IdentityList>(`${namingDeliveryPath(slug)}/identities`, { signal, pinnedRead, redirect: 'error' });
   if (inventory?.naming_delivery?.version !== 1
       || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(inventory.naming_delivery.generation)
       || !Array.isArray(inventory.identities)) throw new NamingDeliveryError('notSent');
@@ -29,13 +30,22 @@ export interface NamingSelection {
 }
 
 export async function preflightNamingDelivery({
-  slug, body, recipients, threadId, selection,
+  slug, body, recipients, threadId, selection, references, privateFiles,
 }: {
   slug: string; body: string; recipients: string[]; threadId?: string; selection?: NamingSelection;
-}): Promise<{ generation: string; pinnedTarget: string }> {
+  references?: { subject?: string; attachments: ThreadAttachmentRef[]; upload: boolean };
+  privateFiles?: { subject?: string; draftId: string; commit?: FileCommit; sources?: Record<string, string> };
+}): Promise<{ generation: string; pinnedTarget: string; comparison?: string; recipients?: string[] }> {
   try {
     const pinnedTarget = await pinTarget(true);
-    const inventory = await listNamingDelivery(slug);
+    const inventory = await listNamingDelivery(slug, undefined, pinnedTarget);
+    const operations = inventory.naming_delivery?.operations;
+    const operation = (threadId ? 'send' : 'compose') + (privateFiles ? '-ready' : references ? '-references' : '-text');
+    if (!Array.isArray(operations) || !operations.includes('resolve') || !operations.includes(operation)
+        || (references?.upload && !operations.includes('upload-shared'))
+        || (privateFiles && !operations.includes(privateFiles.commit ? 'ready-status' : 'upload-private'))) {
+      throw new NamingDeliveryError('notSent');
+    }
     const generation = inventory.naming_delivery!.generation;
     if (selection && selection.generation !== generation) throw new NamingDeliveryError('notSent');
     const to = recipients.map((address) => address.replace(/^@/, ''));
@@ -55,9 +65,31 @@ export async function preflightNamingDelivery({
         if (selectedId && (!row.eligible || row.identity?.canonical_id !== selectedId)) throw new NamingDeliveryError('notSent');
       }
     }
-    return { generation, pinnedTarget };
+    if (!references && !privateFiles) return { generation, pinnedTarget };
+    const suffix = threadId ? `/threads/${encodeURIComponent(threadId)}/send/preflight` : '/threads/preflight';
+    const result = await request<{ comparison: string; recipients: string[] }>(`${namingDeliveryPath(slug)}/${generation}${suffix}`, {
+      method: 'POST',
+      body: {
+        body_markdown: body,
+        attachments: references?.attachments ?? [],
+        ...(privateFiles ? {
+          draft_id: privateFiles.draftId,
+          file_commit: privateFiles.commit,
+          sources: privateFiles.sources,
+        } : {}),
+        ...(threadId ? {} : { subject: references?.subject ?? privateFiles?.subject, recipients }),
+      },
+      redirect: 'error', replayOnUnauthorized: false, pinnedTarget,
+    });
+    if (typeof result.comparison !== 'string' || !/^[0-9a-f-]{36}$/.test(result.comparison)) {
+      throw new NamingDeliveryError('notSent');
+    }
+    if (!Array.isArray(result.recipients) || result.recipients.some(id => typeof id !== 'string')) {
+      throw new NamingDeliveryError('notSent');
+    }
+    return { generation, pinnedTarget, comparison: result.comparison, recipients: result.recipients };
   } catch (error) {
-    if (error instanceof IdentityAddressError) throw error;
+    if (error instanceof IdentityAddressError || (error instanceof ApiError && error.code)) throw error;
     throw new NamingDeliveryError('notSent');
   }
 }

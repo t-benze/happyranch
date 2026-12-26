@@ -4938,13 +4938,20 @@ and reports the observed name/revision or uncertainty, with no blind retry or
 claim that failed transport rolled back a commit. Absent/unavailable metadata
 cannot rename. A displayed human label provides no authentication proof.
 
-For ordinary text, the CLI and browser discover the naming receiver before
+The CLI and browser discover supported naming operations before
 dispatching bracketed, ambiguous bare or enhanced To addressing. Browser
 mutations carry the captured org and generation beside the payload. The
 receiver checks raw To and the original body. The browser retains its draft
 on Not sent or Delivery unknown. The CLI keeps the source input and exits
 nonzero on refusal or uncertain acknowledgment. Deliberate edits can
 disambiguate a short ID with brackets or a comma.
+
+For compatible file delivery, the CLI and browser preflight the frozen draft
+before upload or queue admission. They retain the original comparison and carry
+the actual attachment IDs or shared artifact generations into the writer.
+A separately Ready file can be sent with a new preflight for the same owner
+and destination without another Begin. Use the receipt’s naming generation
+with `threads message-status` to check an uncertain private-file send.
 
 Provider-aware naming hooks share one org-scoped identity list/query. Successful
 rename/readback refreshes identity metadata, preserving canonical IDs, settings

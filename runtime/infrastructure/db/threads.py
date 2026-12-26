@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from contextlib import closing
 from runtime.infrastructure.thread_archive import after_thread_invocations_commit
 
@@ -16,7 +17,7 @@ if TYPE_CHECKING:
     from runtime.orchestrator.teams import TeamsRegistry
 
 from runtime.infrastructure.db._shared import _late_database_now as _now, _synchronized
-from runtime.infrastructure.thread_mentions import parse_mentions
+from runtime.infrastructure.thread_mentions import MessageAddresses, parse_mentions
 from runtime.models import (
     ThreadAttachment,
     ThreadInvocation,
@@ -369,17 +370,20 @@ class ThreadsMixin:
         private_uploads: list[tuple[str, bytes, str | None]] | None = None,
         file_service: object | None = None,
         guard_source: str | None = None,
+        addresses: MessageAddresses | None = None,
+        revalidate: Callable[[], None] | None = None,
     ) -> tuple[str, int, list]:
         if private_uploads:
             return self.compose_private_thread(thread=thread, speaker=speaker, participants=participants,
                 recipients=recipients, initial_recipients=initial_recipients, body_markdown=body_markdown,
                 attachments=attachments, service=service, uploads=private_uploads, file_service=file_service,
-                guard_source=guard_source)
+                guard_source=guard_source, addresses=addresses, revalidate=revalidate)
         with self._lock:
             return self._compose_artifact_thread(thread=thread, speaker=speaker, participants=participants,
                 recipients=recipients, initial_recipients=initial_recipients, body_markdown=body_markdown,
                 attachments=attachments, service=service, uploads=uploads,
-                empty_private=private_uploads is not None, guard_source=guard_source)
+                empty_private=private_uploads is not None, guard_source=guard_source,
+                addresses=addresses, revalidate=revalidate)
 
     def compose_private_thread(
         self, *, thread: ThreadRecord, speaker: str, participants: list[str],
@@ -387,13 +391,15 @@ class ThreadsMixin:
         attachments: list[ThreadAttachment], service: object,
         uploads: list[tuple[str, bytes, str | None]], file_service: object,
         guard_source: str | None = None,
+        addresses: MessageAddresses | None = None,
+        revalidate: Callable[[], None] | None = None,
     ) -> tuple[str, int, list]:
         """Legacy private compose joins private rows, routing and accounting."""
         from contextlib import ExitStack
         from runtime.infrastructure.thread_message_operations import _observed_publication
         from runtime.org_secrets.content import snapshot_for
 
-        addresses = self.prepare_thread_message(body_markdown)
+        addresses = addresses or self.prepare_thread_message(body_markdown)
         with ExitStack() as readers:
             selected = []
             snapshot = snapshot_for(self.db_path.parent) if attachments else None
@@ -402,11 +408,16 @@ class ThreadsMixin:
                 readers.callback(frozen.reader.close)
                 frozen.sha256 = self._thread_message_operations._scan(frozen.reader, snapshot, lambda: None)
                 selected.append(frozen)
+            if revalidate is not None:
+                revalidate()
             with self.private_thread_uploads(file_service, uploads=uploads, speaker=speaker) as (tid, written, allocations):
                 thread.id = tid
                 def publish() -> tuple[str, int, list]:
                     with self._thread_message_operations.publication(file_service, materializations=allocations) as conn, service.frozen_bindings(selected):
-                        self.validate_thread_message(addresses)
+                        if revalidate is not None:
+                            revalidate()
+                        else:
+                            self.validate_thread_message(addresses)
                         for frozen in selected:
                             service.validate_frozen_bind(conn, frozen)
                         self.insert_thread(thread, uncommitted=True, guard_source=guard_source)
@@ -430,6 +441,8 @@ class ThreadsMixin:
                                 attachment_names=[a.artifact_name or a.thread_attachment_id or '' for a in all_attachments]) if all_attachments else {})))
                         for frozen in selected:
                             service.validate_frozen_bind(conn, frozen)
+                        if revalidate is not None:
+                            revalidate()
                     attachments[:] = all_attachments
                     return tid, seq, arrivals
                 return _observed_publication(self, thread_id=tid, write=publish)
@@ -441,6 +454,8 @@ class ThreadsMixin:
         uploads: list[tuple[str, bytes, str | None]] | None = None,
         empty_private: bool = False,
         guard_source: str | None = None,
+        addresses: MessageAddresses | None = None,
+        revalidate: Callable[[], None] | None = None,
     ) -> tuple[str, int, list]:
         """New shared compose: allocation, blob admission, attribution and message.
 
@@ -450,7 +465,7 @@ class ThreadsMixin:
         """
         from runtime.infrastructure.thread_mentions import resolve_wake_set
         from runtime.infrastructure.db.shared_artifacts import SharedThreadAttachment
-        addresses = self.prepare_thread_message(body_markdown)
+        addresses = addresses or self.prepare_thread_message(body_markdown)
         # Keep the connection fence through intent COMMIT, caller COMMIT and
         # compensation. Readers cannot observe the uncommitted publication.
         thread.id = self.next_thread_id()
@@ -463,10 +478,15 @@ class ThreadsMixin:
                 identity=None,private=False,thread_id=thread.id,owner=speaker,filename=filename,content=content,content_type=content_type))
         # A rollback must restore an already durable custody receipt. No nested
         # transaction or intermediate thread COMMIT is used.
+        if revalidate is not None:
+            revalidate()
         service.reserve_compose_uploads(written)
         try:
             with self.shared_artifact_transaction() as conn:
-                self.validate_thread_message(addresses)
+                if revalidate is not None:
+                    revalidate()
+                else:
+                    self.validate_thread_message(addresses)
                 self.insert_thread(thread, uncommitted=True, guard_source=guard_source)
                 stamp = _now().isoformat()
                 for name in dict.fromkeys(participants):
@@ -511,6 +531,8 @@ class ThreadsMixin:
                 self.insert_audit_log_uncommitted(task_id=thread.id,agent=speaker,action='thread_message_sent',
                     payload={'seq':seq,'kind':'message', **({'attachment_count':len(attachments),
                              'attachment_names':[a.artifact_name for a in attachments]} if attachments or not empty_private else {})})
+                if revalidate is not None:
+                    revalidate()
             return thread.id,seq,arrivals
         except BaseException as error:
             # SQL rollback restores each custody receipt. Unknown or replaced

@@ -687,7 +687,7 @@ Root Pause refuses work-starting Continue/supersede/revisit and thread dispatch(
 Use `<your permanent agent ID>` for callback speaker/composer/dispatcher/agent,
 task/session/invocation proofs, configuration and delegate/then/fanout targets.
 Human destination arguments accept current names or permanent IDs. For ordinary
-text compose or follow-up on a compatible receiver, use `@[健康 顾问]`,
+compose or follow-up on a compatible receiver, use `@[健康 顾问]`,
 `@[Zoë]` or `@[Wellness Consultant]` for the current agent name. To use a short
 ID before prose, write `@[wellness] Consultant` or `@wellness, please reply`.
 Names confer no actor authority. Former names refuse409 with the current

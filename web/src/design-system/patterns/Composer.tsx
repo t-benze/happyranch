@@ -125,7 +125,7 @@ function useThreadDraft(orgSlug: string, threadId: string): DraftHandle {
  */
 export interface ComposerUploads {
   panel: ReactNode;
-  onFilesSelected: (files: File[]) => void;
+  onFilesSelected: (files: File[], draft: string, isDraftCurrent: () => boolean) => void;
   /** At least one queued/ready file counts as message content. */
   hasFiles: boolean;
   /** Send AND Enter blocked (preparing, unresolved, sending/checking). */
@@ -196,7 +196,7 @@ interface ComposerProps {
    * Broadcast model: the send is always delivered to all thread participants;
    * no per-message addressing is needed.
    */
-  onSend: (markdown: string, attachments: PendingAttachment[]) => unknown | Promise<unknown>;
+  onSend: (markdown: string, attachments: PendingAttachment[], isDraftCurrent: () => boolean) => unknown | Promise<unknown>;
   attachments?: PendingAttachment[];
   onAttachmentsChange?: (attachments: PendingAttachment[]) => void;
 
@@ -271,6 +271,7 @@ export function Composer({
   const canSend = Boolean(draft.trim() || (uploads ? uploads.hasFiles : attachments.length))
     && !uploads?.sendBlocked && !sendBlocked;
   const frozen = Boolean(uploads?.frozen);
+  const draftEdits = useRef(0);
   const draftRef = useRef(draft);
   draftRef.current = draft;
   const settlementSeq = draftSettlement?.seq ?? null;
@@ -326,10 +327,12 @@ export function Composer({
     if (!canSend || disabled || pending || submittingRef.current) return;
     submittingRef.current = true;
     const submitGen = destGenRef.current;
+    const edit = draftEdits.current;
+    const isDraftCurrent = () => destGenRef.current === submitGen && draftEdits.current === edit;
     submittingGenRef.current = submitGen;
     try {
-      await onSend(draft, attachments);
-      if (destGenRef.current === submitGen) {
+      await onSend(draft, attachments, isDraftCurrent);
+      if (isDraftCurrent()) {
         clearDraft();
         onAttachmentsChange?.([]);
       }
@@ -421,7 +424,12 @@ export function Composer({
             onChange={(event) => {
               if (uploads) {
                 // The queue enforces the five-ref limit itself (U09).
-                uploads.onFilesSelected(Array.from(event.currentTarget.files ?? []));
+                const edit = draftEdits.current;
+                const generation = destGenRef.current;
+                uploads.onFilesSelected(
+                  Array.from(event.currentTarget.files ?? []), draft,
+                  () => generation === destGenRef.current && edit === draftEdits.current,
+                );
                 event.currentTarget.value = '';
                 return;
               }
@@ -442,7 +450,7 @@ export function Composer({
         </label>
         <MentionTextarea
           value={draft}
-          onChange={setDraft}
+          onChange={(next) => { draftEdits.current += 1; setDraft(next); }}
           agents={agents}
           namingDelivery={namingDelivery}
           onMentionSelected={onMentionSelected}

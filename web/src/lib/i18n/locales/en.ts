@@ -182,7 +182,7 @@ export const en = {
   "health.cleanup.next": "Next check: {time}",
   "identity.formerServer": "“{address}” is a former name. The server refused this action; use “{current}” or the permanent ID. Separate uploads may already exist.",
   "identity.classificationChanged": "Naming changed during admission. Review current identities before explicitly submitting again.",
-  "identity.notSent": "Not sent. Your draft is still here. Check the recipient or use their permanent ID.",
+  "identity.notSent": "Not sent. Your draft is still here. Check the recipients and attachments before trying again.",
   "identity.deliveryUnknown": "Delivery unknown. Your draft is still here. Check the conversation before sending another message.",
   "identity.ambiguousBodyMention": "Not sent. Use brackets around the full name, or put a comma after the intended short ID.",
   "identity.terminated": "Terminated agents",

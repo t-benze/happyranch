@@ -287,9 +287,8 @@ Diagnostic lookup and task-owner lookup accept raw Unicode 15.0 names as well
 as owner-bound ASCII IDs. Actual raw ASCII IDs take precedence before label
 folding. An equivalent non-ASCII spelling can match a current label or permanent
 claim. The legacy thread-recipient resolver keeps its ASCII syntax. The
-generation-addressed ordinary-text resolver accepts valid Unicode names
-in that context. Names are
-used as submitted, including internal U+0020 spaces. Resolved and ineligible
+generation-addressed receiver accepts valid Unicode names in that context.
+Names are used as submitted, including internal U+0020 spaces. Resolved and ineligible
 results retain kind/lifecycle; former_name returns current name as diagnostic with eligible=false,
 never forwarding. Unknown lookup is explicit unknown_identity, independently of
 ordinary unknown explicit-prose @text handling, which retains its fallback. Invalid syntax
@@ -298,6 +297,13 @@ owners require active actual team-roster agent definitions. Thread recipients
 require active definitions/workspace and optional open existing thread membership;
 founder is only a human inbox recipient. Pending/terminated remain lookup-only
 agent subjects. Later action boundaries revalidate current eligibility/authority.
+
+Delivery discovery advertises affirmative operation support on the captured
+generation. Compatible file paths retain the preflight comparison of authored
+inputs, current and former claim evidence, eligibility and destination through
+native preparation and publication. Active task/session proof stays on the
+local task operation. Status uses the original generation and native owner;
+comparison expiry cannot authorize new work or erase original custody.
 
 Rename reuses the A transaction/gate, exact CAS/no-op/case-only/former reclaim and
 atomic existing-shaped audit. Name conflict/stale revision is409, absent owner404,

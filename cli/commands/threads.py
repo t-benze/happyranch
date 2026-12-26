@@ -16,7 +16,7 @@ from cli import identities
 from cli._shared import _fmt_ts, _ok, resolve_org_slug
 from cli.client.client import OpcClient
 from cli.client.thread_files import (
-    LEGACY_BYTES, MAX_BYTES, ThreadFiles, TransferError, control_for, download, precheck, refusal,
+    LEGACY_BYTES, MAX_BYTES, ThreadFiles, TransferError, control_for, download, precheck, proof_headers, refusal,
 )
 
 _SAFE_ARTIFACT_CHARS = re.compile(r"[^A-Za-z0-9._-]+")
@@ -171,6 +171,107 @@ def cmd_threads_tui(args: argparse.Namespace) -> None:
 
 
 
+def _submit_naming_file_message(client, slug, payload, paths, *, thread_id=None, task=False, shared=False):
+    agent = payload["composer"] if task else "founder"
+    transfer = ThreadFiles(client, slug, control_for(payload, agent=agent, thread_id=thread_id))
+    try:
+        precheck(paths, limit=LEGACY_BYTES if shared else MAX_BYTES)
+        if len(paths) + len(payload.get("attachments") or []) > 5:
+            raise TransferError("too_many_attachments: max_files=5", 2)
+        if paths and payload.get("file_commit"):
+            raise TransferError("--attach cannot be combined with a supplied file_commit", 2)
+        native = bool(paths and not shared and transfer.enabled())
+        if paths and not native:
+            precheck(paths, limit=LEGACY_BYTES)
+    except TransferError as exc:
+        _transfer_error(exc)
+    extras = ()
+    if native:
+        operation = "upload" if task else "ready"
+        extras = ("compose-as-agent-ready",) if task else ("upload-private", "ready-status")
+    elif payload.get("file_commit"):
+        operation = "ready"
+        extras = () if task else ("ready-status",)
+    elif paths and thread_id is None:
+        operation = "multipart"
+    else:
+        operation = "references"
+        if paths:
+            extras = ("upload-shared" if shared else "upload-private-reference",)
+    path = identities.text_delivery_path(
+        client, slug, payload.get("body_markdown") or "", recipients=payload.get("recipients"),
+        thread_id=thread_id, task_compose=operation if task else None,
+        file_operation=operation, extra_operations=extras,
+    )
+    base, generation_path = path.split("/naming-delivery/v1/", 1)
+    receiver = f"{base}/naming-delivery/v1/{generation_path.split('/', 1)[0]}"
+    if native:
+        draft_id, send_id = str(uuid4()), str(uuid4())
+        prepared = payload if task else {**payload, "draft_id": draft_id}
+        params = {"mode": "private-ready", "draft_id": draft_id, "send_id": send_id} if task else None
+        comparison, recipients = identities.naming_comparison(client, path, prepared, params=params)
+        transfer.pin_naming_receiver(receiver, comparison, task=task)
+        destination = (dict(kind="thread", draft_id=draft_id, thread_id=thread_id) if thread_id else
+                       dict(kind="compose", draft_id=draft_id, recipients=recipients))
+        try:
+            for source in paths:
+                transfer.upload(source, destination)
+        except (TransferError, httpx.HTTPError, KeyboardInterrupt) as exc:
+            transfer.recovery_receipt()
+            _transfer_error(exc)
+        payload["file_commit"] = dict(version=1, send_id=send_id, operation_ids=list(transfer.operations))
+        if not task:
+            sources = dict.fromkeys(transfer.operations, comparison)
+            comparison, _ = identities.naming_comparison(client, path, {**payload, "draft_id": draft_id, "sources": sources})
+            transfer.pin_naming_receiver(receiver, comparison)
+    elif operation == "multipart":
+        from contextlib import ExitStack
+
+        mode = "shared" if shared else "private"
+        metadata = payload if task else {**payload, "multipart": mode}
+        comparison, _ = identities.naming_comparison(
+            client, path, metadata, params={"mode": f"{mode}-multipart"} if task else None,
+        )
+        headers = proof_headers(transfer.control) if task else None
+        with ExitStack() as opened:
+            files = [
+                ("files", (source.name, opened.enter_context(source.open("rb")),
+                           mimetypes.guess_type(source.name)[0] or "application/octet-stream"))
+                for source in paths
+            ]
+            return identities.post_text_delivery(
+                client, path, payload, comparison=comparison, files=files, headers=headers,
+                params={"shared_uploads": "true"} if shared else None,
+            )
+    else:
+        comparison, _ = identities.naming_comparison(client, path, payload)
+        transfer.pin_naming_receiver(receiver, comparison, task=task)
+        refs = list(payload.get("attachments") or [])
+        for source in paths:
+            content_type = mimetypes.guess_type(source.name)[0] or "application/octet-stream"
+            upload_path = f"{receiver}/threads/shared-attachment" if shared else path.removesuffix("/send") + "/attachments"
+            params = {"name": _artifact_name_for_attach(thread_id, source)} if shared else {}
+            try:
+                with source.open("rb") as opened:
+                    response = client.post(upload_path, files={"file": (source.name, opened, content_type)},
+                        params=params, headers={"X-HappyRanch-Naming-Comparison": comparison}, follow_redirects=False)
+                response.raise_for_status()
+                uploaded = response.json()
+                reference = (dict(artifact_name=uploaded["name"], generation=uploaded["generation"])
+                             if shared else dict(attachment_id=uploaded["attachment_id"]))
+            except (httpx.HTTPError, OSError, KeyError, TypeError, ValueError):
+                identities.fail("Not sent: upload was not acknowledged; input retained")
+            refs.append(dict(**reference, display_name=source.name, content_type=content_type))
+        if refs:
+            payload["attachments"] = refs
+    if payload.get("file_commit"):
+        try:
+            return transfer.post_message(path, payload)
+        except (TransferError, httpx.HTTPError) as exc:
+            _transfer_error(exc)
+    return identities.post_text_delivery(client, path, payload, comparison=comparison)
+
+
 def cmd_threads_compose(args: argparse.Namespace) -> None:
     import json as _json
     import sys
@@ -178,7 +279,7 @@ def cmd_threads_compose(args: argparse.Namespace) -> None:
     attach_paths: list[Path] = getattr(args, "attach", None) or []
     if args.recipients:
         identities.validate_recipients(
-            [r.strip() for r in args.recipients.split(",") if r.strip()], human_lookup=not attach_paths,
+            [r.strip() for r in args.recipients.split(",") if r.strip()], human_lookup=True,
         )
     use_shared: bool = getattr(args, "shared", False)
     if getattr(args, "task_id", None):
@@ -189,7 +290,7 @@ def cmd_threads_compose(args: argparse.Namespace) -> None:
             payload = _json.loads(Path(args.from_file).read_text(encoding="utf-8"))
         except (OSError, ValueError) as exc:
             identities.fail(f"cannot read compose payload: {exc}", code=2)
-        identities.validate_message_payload(payload, recipients=True, human_lookup=not attach_paths)
+        identities.validate_message_payload(payload, recipients=True, human_lookup=True)
     else:
         identities.validate_body(args.body)
         if not (args.subject and args.recipients and (args.body or attach_paths)):
@@ -209,28 +310,35 @@ def cmd_threads_compose(args: argparse.Namespace) -> None:
             # or accidentally applying the Founder body policy to partial input.
             _ok(client.post(f"/api/v1/orgs/{slug}/threads/compose-as-agent", json=payload))
             return
-        if attach_paths or payload.get("attachments") or payload.get("file_commit"):
-            identities.require_text_for_brackets(payload.get("body_markdown"))
-        elif identities.needs_text_delivery(payload.get("body_markdown") or "", payload["recipients"]):
-            identities.fail("Not sent: no compatible receiver for task-bound compose; input retained")
-        payload["recipients"] = identities.preflight_body(
-            client, slug, payload.get("body_markdown"), recipients=payload["recipients"], agent=payload.get("composer"))
-        protocol_files = _prepare_private_files(client, slug, payload, attach_paths, payload["composer"], None, use_shared)
-        if attach_paths and not protocol_files:
-            # Legacy multipart path when the capability is off or --shared.
-            import mimetypes as _mime
-            files = []
-            for p in attach_paths:
-                ct = _mime.guess_type(p.name)[0] or "application/octet-stream"
-                files.append(("files", (p.name, p.open("rb"), ct)))
-            data = {"body": _json.dumps(payload)}
-            r = client.post(
-                f"/api/v1/orgs/{slug}/threads/compose-as-agent",
-                files=files, data=data, params={"shared_uploads":"true"} if use_shared else {},
-            )
+        body_markdown = payload.get("body_markdown") or ""
+        if identities.needs_text_delivery(body_markdown, payload["recipients"]):
+            if attach_paths or payload.get("attachments") or payload.get("file_commit"):
+                r = _submit_naming_file_message(client, slug, payload, attach_paths, task=True, shared=use_shared)
+            else:
+                delivery_path = identities.text_delivery_path(
+                    client, slug, body_markdown, recipients=payload["recipients"], task_compose="text",
+                )
+                comparison, _ = identities.naming_comparison(client, delivery_path, payload)
+                r = identities.post_text_delivery(client, delivery_path, payload, comparison=comparison)
         else:
-            r = _post_thread_message(client, slug,
-                f"/api/v1/orgs/{slug}/threads/compose-as-agent", payload, agent=payload["composer"])
+            payload["recipients"] = identities.preflight_body(
+                client, slug, payload.get("body_markdown"), recipients=payload["recipients"], agent=payload.get("composer"))
+            protocol_files = _prepare_private_files(client, slug, payload, attach_paths, payload["composer"], None, use_shared)
+            if attach_paths and not protocol_files:
+                # Legacy multipart path when the capability is off or --shared.
+                import mimetypes as _mime
+                files = []
+                for p in attach_paths:
+                    ct = _mime.guess_type(p.name)[0] or "application/octet-stream"
+                    files.append(("files", (p.name, p.open("rb"), ct)))
+                data = {"body": _json.dumps(payload)}
+                r = client.post(
+                    f"/api/v1/orgs/{slug}/threads/compose-as-agent",
+                    files=files, data=data, params={"shared_uploads":"true"} if use_shared else {},
+                )
+            else:
+                r = _post_thread_message(client, slug,
+                    f"/api/v1/orgs/{slug}/threads/compose-as-agent", payload, agent=payload["composer"])
         if not _ok(r):
             return
         body = r.json()
@@ -249,30 +357,31 @@ def cmd_threads_compose(args: argparse.Namespace) -> None:
         "body_markdown": args.body or "",
     }
 
-    if attach_paths:
-        identities.require_text_for_brackets(payload["body_markdown"])
-    delivery_path = (identities.text_delivery_path(client, slug, payload["body_markdown"], recipients=recipients)
-                     if not attach_paths else None)
-    if delivery_path is None:
-        payload["recipients"] = identities.preflight_body(
-            client, slug, payload.get("body_markdown"), recipients=payload["recipients"])
-        protocol_files = _prepare_private_files(client, slug, payload, attach_paths, "founder", None, use_shared)
-    if delivery_path is not None:
-        r = identities.post_text_delivery(client, delivery_path, payload)
-    elif attach_paths and not protocol_files:
-        # Legacy multipart path when the capability is off or --shared.
-        import mimetypes as _mime
-        files = []
-        for p in attach_paths:
-            ct = _mime.guess_type(p.name)[0] or "application/octet-stream"
-            files.append(("files", (p.name, p.open("rb"), ct)))
-        data = {"body": _json.dumps(payload)}
-        r = client.post(
-            f"/api/v1/orgs/{slug}/threads",
-            files=files, data=data, params={"shared_uploads":"true"} if use_shared else {},
-        )
+    if attach_paths and identities.needs_text_delivery(payload["body_markdown"], recipients):
+        r = _submit_naming_file_message(client, slug, payload, attach_paths, shared=use_shared)
     else:
-        r = _post_thread_message(client, slug, f"/api/v1/orgs/{slug}/threads", payload, agent="founder")
+        delivery_path = (identities.text_delivery_path(client, slug, payload["body_markdown"], recipients=recipients)
+                         if not attach_paths else None)
+        if delivery_path is None:
+            payload["recipients"] = identities.preflight_body(
+                client, slug, payload.get("body_markdown"), recipients=payload["recipients"])
+            protocol_files = _prepare_private_files(client, slug, payload, attach_paths, "founder", None, use_shared)
+        if delivery_path is not None:
+            r = identities.post_text_delivery(client, delivery_path, payload)
+        elif attach_paths and not protocol_files:
+            # Legacy multipart path when the capability is off or --shared.
+            import mimetypes as _mime
+            files = []
+            for p in attach_paths:
+                ct = _mime.guess_type(p.name)[0] or "application/octet-stream"
+                files.append(("files", (p.name, p.open("rb"), ct)))
+            data = {"body": _json.dumps(payload)}
+            r = client.post(
+                f"/api/v1/orgs/{slug}/threads",
+                files=files, data=data, params={"shared_uploads":"true"} if use_shared else {},
+            )
+        else:
+            r = _post_thread_message(client, slug, f"/api/v1/orgs/{slug}/threads", payload, agent="founder")
     if not _ok(r):
         return
     body = r.json()
@@ -550,8 +659,16 @@ def cmd_threads_send(args: argparse.Namespace) -> None:
     binding_values = [payload.get(k) for k in ("composer", "task_id", "session_id")]
     malformed_binding = any(v is not None for v in binding_values) and not all(isinstance(v, str) and v for v in binding_values)
     text = payload.get("body_markdown")
-    if not malformed_binding and (getattr(args, "attach", None) or payload.get("attachments") or payload.get("file_commit")):
-        identities.require_text_for_brackets(text)
+    paths = getattr(args, "attach", None) or []
+    has_files = paths or payload.get("attachments") or payload.get("file_commit")
+    if not malformed_binding and has_files and isinstance(text, str) and identities.needs_text_delivery(text):
+        if agent != "founder" or payload.get("resolution"):
+            identities.fail("Not sent: compatible file delivery is unavailable for this send; input retained")
+        r = _submit_naming_file_message(client, slug, payload, paths, thread_id=args.thread_id,
+                                       shared=getattr(args, "shared", False))
+        if _ok(r):
+            print(_json.dumps(r.json(), indent=2))
+        return
     delivery_path = None
     if (not malformed_binding and isinstance(text, str) and not getattr(args, "attach", None)
             and not any(payload.get(key) for key in ("attachments", "file_commit", "resolution"))):
@@ -833,6 +950,19 @@ def cmd_threads_file_operation(args: argparse.Namespace) -> None:
     client = OpcClient.from_env()
     slug = resolve_org_slug(args_org=args.org, available=_shared._fetch_available_orgs(client))
     transfer = ThreadFiles(client, slug, control)
+    naming_generation = getattr(args, "naming_generation", None)
+    if naming_generation:
+        from uuid import UUID
+
+        try:
+            if str(UUID(naming_generation)) != naming_generation or control["proof"]["kind"] == "invocation":
+                raise ValueError
+        except (KeyError, ValueError):
+            identities.fail("Invalid naming generation or proof kind", code=2)
+        transfer.pin_naming_receiver(
+            f"/api/v1/orgs/{slug}/naming-delivery/v1/{naming_generation}", "",
+            task=control["proof"]["kind"] == "task",
+        )
     try:
         if args.file_action == "upload":
             if not isinstance(body.get("destination"), dict):
@@ -1142,6 +1272,7 @@ def register(sub) -> None:
         if action == "upload":
             command.add_argument("--file", type=Path, required=True)
         else:
+            command.add_argument("--naming-generation", help="Original compatible receiver generation from the custody receipt")
             command.add_argument("operation_id", help="Original send UUID" if action == "send-status" else "Original operation UUID")
         command.set_defaults(func=cmd_threads_file_operation, file_action=action)
 

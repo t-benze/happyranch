@@ -20,7 +20,9 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from hashlib import sha256
+from json import dumps
 from functools import wraps
 from typing import Any, Callable
 
@@ -33,6 +35,16 @@ class MessageAddresses:
     founder_only: bool = False
     naming_rows: tuple | None = None
     founder_addressed: bool = False
+    naming_digest: str | None = None
+
+    def compact(self) -> MessageAddresses:
+        if self.naming_rows is None:
+            return self
+        return replace(self, naming_rows=None, naming_digest=naming_proof_digest(self.naming_rows))
+
+
+def naming_proof_digest(rows: tuple) -> str:
+    return sha256(dumps(rows, ensure_ascii=True, separators=(",", ":")).encode()).hexdigest()
 
 
 def classify_message_write(method: Callable[..., Any]) -> Callable[..., Any]:

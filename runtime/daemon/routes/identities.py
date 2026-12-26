@@ -99,6 +99,12 @@ class IdentityList(BaseModel):
 class NamingDeliveryVersion(BaseModel):
     version: Literal[1] = 1
     generation: str
+    operations: list[Literal[
+        "resolve", "compose-text", "send-text", "compose-as-agent-text",
+        "compose-as-agent-multipart", "compose-as-agent-references", "compose-as-agent-ready", "compose-as-agent-upload",
+        "compose-references", "send-references", "upload-shared",
+        "compose-ready", "send-ready", "upload-private", "ready-status", "compose-multipart", "upload-private-reference",
+    ]]
 
 
 class NamingDeliveryIdentityList(IdentityList):
@@ -194,7 +200,15 @@ def naming_delivery_identities(org: OrgDep, response: Response) -> NamingDeliver
     response.headers["Cache-Control"] = "no-store"
     return NamingDeliveryIdentityList(
         **list_identities(org).model_dump(),
-        naming_delivery=NamingDeliveryVersion(generation=org.authority_v2_origin_boot_id),
+        naming_delivery=NamingDeliveryVersion(
+            generation=org.authority_v2_origin_boot_id,
+            operations=[
+                "resolve", "compose-text", "send-text", "compose-as-agent-text",
+                "compose-as-agent-multipart", "compose-as-agent-references", "compose-as-agent-ready", "compose-as-agent-upload",
+                "compose-references", "send-references", "upload-shared",
+                "compose-ready", "send-ready", "upload-private", "ready-status", "compose-multipart", "upload-private-reference",
+            ],
+        ),
     )
 
 

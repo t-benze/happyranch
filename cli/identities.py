@@ -77,7 +77,8 @@ def needs_text_delivery(body: str, recipients: list[str] | None = None) -> bool:
 
 
 def text_delivery_path(client, slug: str, body: str, *, recipients: list[str] | None = None,
-                       thread_id: str | None = None) -> str | None:
+                       thread_id: str | None = None, task_compose: str | None = None,
+                       file_operation: str | None = None, extra_operations: tuple[str, ...] = ()) -> str | None:
     """Choose the versioned receiver before any draft reaches the transport."""
     from urllib.parse import quote
     from uuid import UUID
@@ -91,6 +92,8 @@ def text_delivery_path(client, slug: str, body: str, *, recipients: list[str] | 
             address.isascii() and _CANONICAL_ID.fullmatch(address.lower()))) for address in explicit):
         fail("Not sent: invalid To address; use a current name or a permanent ID", code=2)
 
+    action = "send" if thread_id else "compose"
+    operation = f"compose-as-agent-{task_compose}" if task_compose else f"{action}-{file_operation or 'text'}"
     base = f"/api/v1/orgs/{slug}/naming-delivery/v1"
     try:
         response = client.get(f"{base}/identities", follow_redirects=False)
@@ -98,8 +101,10 @@ def text_delivery_path(client, slug: str, body: str, *, recipients: list[str] | 
         payload = response.json()
         capability = payload["naming_delivery"]
         generation = capability["generation"]
+        operations = capability["operations"]
         if (type(capability["version"]) is not int or capability["version"] != 1
-                or str(UUID(generation)) != generation or not isinstance(payload["identities"], list)):
+                or str(UUID(generation)) != generation or not isinstance(payload["identities"], list)
+                or not isinstance(operations, list) or not {"resolve", operation, *extra_operations}.issubset(operations)):
             raise ValueError("invalid naming receiver")
     except (httpx.HTTPError, KeyError, TypeError, AttributeError, ValueError):
         fail("Not sent: compatible naming receiver unavailable; input retained")
@@ -123,7 +128,10 @@ def text_delivery_path(client, slug: str, body: str, *, recipients: list[str] | 
             fail("Not sent: naming preflight unavailable; input retained")
         for row in rows:
             _former(row)
-    return f"{base}/{generation}/threads" + (f"/{quote(thread_id, safe='')}/send" if thread_id else "")
+    receiver = f"{base}/{generation}/threads"
+    if thread_id:
+        return f"{receiver}/{quote(thread_id, safe='')}/send"
+    return f"{receiver}/compose-as-agent" if task_compose else receiver
 
 
 def require_text_for_brackets(body: str | None) -> None:
@@ -133,9 +141,33 @@ def require_text_for_brackets(body: str | None) -> None:
         fail("Not sent: bracketed mentions require compatible ordinary text delivery; input retained")
 
 
-def post_text_delivery(client, path: str, payload: dict) -> httpx.Response:
+def naming_comparison(client, path: str, payload: dict, *, params: dict | None = None) -> tuple[str, list[str]]:
+    from uuid import UUID
+
     try:
-        response = client.post(path, json=payload, follow_redirects=False)
+        response = client.post(f"{path}/preflight", json=payload, params=params, follow_redirects=False)
+        response.raise_for_status()
+        data = response.json()
+        comparison = data["comparison"]
+        recipients = data["recipients"]
+        if (str(UUID(comparison)) != comparison or not isinstance(recipients, list)
+                or any(not isinstance(value, str) for value in recipients)):
+            raise ValueError("invalid naming comparison")
+    except (httpx.HTTPError, KeyError, TypeError, AttributeError, ValueError):
+        fail("Not sent: naming preflight refused or unavailable; input retained")
+    return comparison, recipients
+
+
+def post_text_delivery(client, path: str, payload: dict, *, comparison: str | None = None,
+                       files=None, headers=None, params=None) -> httpx.Response:
+    import json
+
+    request_headers = dict(headers or {})
+    if comparison:
+        request_headers["X-HappyRanch-Naming-Comparison"] = comparison
+    data = {"files": files, "data": {"body": json.dumps(payload)}} if files else {"json": payload}
+    try:
+        response = client.post(path, follow_redirects=False, headers=request_headers, params=params, **data)
     except httpx.RequestError:
         fail("Delivery unknown: the receiver did not acknowledge the send; input retained", code=5)
     if (response.status_code >= 500 and response.status_code != 503) or response.is_redirect:
