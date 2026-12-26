@@ -123,7 +123,7 @@ export function useTaskSelectionOptions(agentName: string | null | undefined): T
       return {
         ...base, state: 'ready', executorKind: 'builtin', modelBlock: null,
         effortBlock: effortValues.length > 0 ? null : 'undeclared',
-        effortValues, effortNeedsPinnedModel: agent.executor === 'opencode',
+        effortValues, effortNeedsPinnedModel: agent.executor === 'opencode' && !agent.model_provider,
       };
     }
     // Custom: the approved adapter's input declaration decides each field.

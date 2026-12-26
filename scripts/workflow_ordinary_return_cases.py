@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
-from contextlib import closing, ExitStack
+from contextlib import closing, contextmanager, ExitStack
 from datetime import datetime, timezone
 import json
 import os
@@ -45,7 +45,10 @@ API = '/api/v1/orgs/scratch/tasks'
 OUTCOMES = dict(develop='produced', review='APPROVE', qa='PASS', finalize='merged')
 
 
-def run_cases(shell: dict) -> None:
+RECOVERY_CASES = ('resume', 'pause', 'landed', 'unlaunched')
+
+
+def run_cases(shell: dict, *, usage: bool = False) -> None:
     if '_return_phase' in shell:
         asyncio.run(_arm(shell, *shell['_return_phase']))
         return
@@ -62,22 +65,24 @@ with guardian_test_scope():
 """
     flags = ['--pr2-classic'] if shell['pr2_classic'] else []
     failures = []
-    for phases in [('ordinary',), ('intact',), ('periodic',), ('lose', 'boot')]:
+    groups = ([('resume',), ('pause',), ('landed',), ('unlaunched',), ('linked',)] if usage else
+              [('ordinary',), ('intact',), ('periodic',), ('lose', 'boot')])
+    for phases in groups:
         with tempfile.TemporaryDirectory(prefix='ordinary-return-') as scratch:
             for phase in phases:
                 print('BEGIN ordinary return', phase, sys.executable, sys.version, flush=True)
                 result = subprocess.run([sys.executable, '-c', child, phase, scratch,
-                    *flags, '--sequential=ordinary_return'], input=shell['schema_source'], text=True)
+                    *flags, '--sequential=ordinary_usage' if usage else '--sequential=ordinary_return'],
+                    input=shell['schema_source'], text=True, env=dict(os.environ, HOME=scratch))
                 if result.returncode:
                     failures.append((phase, result.returncode))
                     break
-        # A broken positive control cannot establish a recovery regression.
-        if failures and phases[0] in ('ordinary', 'intact'):
-            break
+        # Keep every failure. Independent phases can still report their
+        # observations, even when a positive control prevents a verdict.
     assert not failures, failures
 
 
-def _initialize(shell: dict, home: Path) -> None:
+def _initialize(shell: dict, home: Path, mode: str) -> None:
     runtime = RuntimeDir.init(home / 'runtime')
     runtimes.register(runtime.root)
     root = runtime.orgs_dir / 'scratch'
@@ -89,6 +94,7 @@ def _initialize(shell: dict, home: Path) -> None:
         agent = shell['AgentDef'](name=name, team='engineering',
             role='manager' if name == MANAGER else 'worker', executor='codex', model='gpt-5-target',
             reasoning_effort='high', allow_rules=(), repos={}, enrolled_by=None, enrolled_at_task=None,
+            model_provider='qa-private' if name == WORKER and mode in RECOVERY_CASES else None,
             enrolled_at=None, system_prompt='Private ordinary return test')
         (root / 'org/agents' / (name + '.md')).write_text(shell['render_agent_text'](agent))
     paths = shell['OrgPaths'](root)
@@ -144,7 +150,11 @@ async def _callback(shell: dict, f: Any, sid: str, prompt: str) -> None:
             'FROM tasks WHERE id=?', (task_id,)).fetchone() == ('in_progress', sid, task.orchestration_step_count)
     binding = load_session_policy_binding(db=f.db, task_id=task_id, agent_name=agent, session_id=sid)
     body = dict(agent=agent, session_id=sid, status='completed', confidence=80, output_summary='Private return')
-    if task_id == f.parent:
+    if f.mode == 'linked':
+        assert agent == WORKER and task.dispatched_from_thread_id == 'THR-private'
+        action = 'linked'
+        body['decision'] = dict(action='done', summary='Private linked return')
+    elif task_id == f.parent:
         assert task.team == 'engineering' and agent == MANAGER and task.block_kind is None
         body['manager_self_evaluation'] = _assessment(binding, task_id, sid)
         f.source = task
@@ -193,6 +203,68 @@ async def _callback(shell: dict, f: Any, sid: str, prompt: str) -> None:
     print('ENTRY callback', action, task_id, agent, sid, task.orchestration_step_count, row[0], flush=True)
 
 
+def _child_snapshot(shell: dict, f: Any, child: str, stage: str) -> tuple:
+    # One independent committed view per observation. Close it before the
+    # original consumer runs, including on an assertion failure.
+    with shell['usage_reader'](f) as reader:
+        reader.execute('BEGIN')
+        # The ordinary completion report precedes recovery consumption.
+        # A plain completion and a landed origin have no second writer.
+        if stage == 'entry' or (stage == 'retired' and f.mode in ('ordinary', 'landed')):
+            assert reader.execute("SELECT count(*) FROM audit_log WHERE task_id=? AND action='completion_report'",
+                                  (child,)).fetchone()[0] == 1
+        reports = reader.execute(
+            "SELECT id,task_id,agent,action,payload,timestamp FROM audit_log "
+            "WHERE task_id=? AND action='completion_report' ORDER BY id", (child,)).fetchall()
+        results = reader.execute(
+            'SELECT id,typeof(id),agent,session_id,status,output_summary,* FROM task_results WHERE task_id=? ORDER BY id',
+            (child,)).fetchall()
+        ledger = reader.execute(
+            'SELECT agent,origin_session_id,recovery_session_id,accepted_result_session_id,'
+            'accepted_result_id,typeof(accepted_result_id),state FROM task_completion_recoveries WHERE task_id=?',
+            (child,)).fetchall()
+        task = reader.execute('SELECT assigned_agent,current_session_id,status FROM tasks WHERE id=?',
+                              (child,)).fetchone()
+    print('A7 raw', f.mode, stage, 'reports', len(reports), 'results', len(results),
+          'claims', len(ledger), 'task', task[2], flush=True)
+    return reports, results, ledger, task
+
+
+def _check_consumption(f: Any, child: str) -> None:
+    (arguments, before, changed, after), = f.consumptions
+    _, task, sid, result_id = f.entries[-1]
+    assert task == child and type(result_id) is int and f.launches == [f.origin, sid]
+    assert changed is True and f.committed == after
+    assert (arguments['task_id'], arguments['agent'], arguments['session_id'],
+            arguments['result_row_id']) == (child, WORKER, sid, result_id)
+    assert type(arguments['result_row_id']) is int
+    expected = dict(task_id=child, agent=WORKER, status='completed', confidence=80,
+                    output_summary='Private return', verdict=None, decision=None,
+                    manager_self_evaluation=None, risks_flagged=[], dependencies=[],
+                    suggested_reviewer_focus=[], output_dir=None, waiting_on_job_ids=[], local_ci=None)
+    assert arguments['completion_payload'] == expected
+    result, = f.accepted[1]
+    assert result[:6] == (result_id, 'integer', WORKER, sid, 'completed', 'Private return')
+    assert not f.accepted[0]
+    for snapshot, state, status in ((f.accepted, 'callback_accepted', 'in_progress'),
+                                    (before, 'callback_accepted', 'in_progress'),
+                                    (after, 'callback_consumed', 'completed')):
+        reports, results, ledger, binding = snapshot
+        assert results == [result]
+        assert ledger == [(WORKER, f.origin, sid, sid, result_id, 'integer', state)]
+        assert binding == (WORKER, sid, status)
+    # One ordinary report is already durable. The transaction must preserve
+    # its exact row and append exactly one more with the completed transition.
+    assert len(after[0]) - len(before[0]) == 1
+    prior, = before[0]
+    preserved, appended = after[0]
+    assert prior == preserved and prior[0] < appended[0]
+    for audit in after[0]:
+        assert type(audit[0]) is int and audit[1:4] == (child, WORKER, 'completion_report')
+        assert json.loads(audit[4]) == expected
+    print('A7 checked ordinary/consumption', f.mode, len(before[0]), len(after[0]) - len(before[0]), flush=True)
+
+
 def _instrument(stack: ExitStack, shell: dict, f: Any) -> None:
     loop = asyncio.get_running_loop()
     queue = f.queue
@@ -205,6 +277,32 @@ def _instrument(stack: ExitStack, shell: dict, f: Any) -> None:
     f.takes = []
     f.puts = []
     f.drop = False
+    f.launches = []
+    f.returns = []
+    f.consumptions = []
+    consume_recovery = f.db.consume_accepted_completed_task_completion_recovery
+
+    def observe_recovery(**kwargs: Any) -> bool:
+        child = kwargs['task_id']
+        before = _child_snapshot(shell, f, child, 'entry')
+        changed = consume_recovery(**kwargs)
+        after = _child_snapshot(shell, f, child, 'exit')
+        f.consumptions.append((kwargs, before, changed, after))
+        return changed
+
+    stack.enter_context(patch.object(f.db, 'consume_accepted_completed_task_completion_recovery', observe_recovery))
+    if f.phase != 'ordinary':
+        read_audit = f.db.terminal_worktree_raw_audit
+
+        def observe_closure(task_id: str) -> list[dict]:
+            if task_id == getattr(f, 'parent', None):
+                count, size = f.conn.execute(
+                    'SELECT count(*),sum(length(CAST(payload AS BLOB))) FROM audit_log WHERE task_id=?',
+                    (task_id,)).fetchone()
+                print('Closure rows/bytes', f.mode, count, size, flush=True)
+            return read_audit(task_id)
+
+        stack.enter_context(patch.object(f.db, 'terminal_worktree_raw_audit', observe_closure))
 
     async def gated_get() -> tuple:
         await f.permits.acquire()
@@ -239,15 +337,68 @@ def _instrument(stack: ExitStack, shell: dict, f: Any) -> None:
         return result
 
     def provider(cmd: Any, workspace: Path, session_id: str, timeout_seconds: int, **kwargs: Any) -> ExecutorResult:
+        from runtime.adapters.codex import CodexAdapter
+        from runtime.orchestrator.executors import CodexExecutor
         try:
+            task, agent = f.org.sessions.get_by_session(session_id)
+            linked = f.mode == 'linked'
+            worker = f.phase == 'ordinary' and (task in f.children or linked)
+            recovery = f.org.sessions.is_recovery_session(task, agent, session_id)
+            usage = None
+            if worker:
+                dispatch = kwargs['task_dispatch']
+                assert dispatch.profile.kind == 'builtin' and type(dispatch.executor) is CodexExecutor
+                assert type(dispatch.adapter) is CodexAdapter and dispatch.profile.name == 'codex'
+                process = kwargs['running'].process
+                assert tuple(process.args) == tuple(cmd) == dispatch.argv
+                assert Path(cmd[0]) == Path(os.environ['HAPPYRANCH_DAEMON_HOME']) / 'private-codex'
+                assert cmd[1] == 'exec' and 'gpt-5-target' in cmd
+                selection = 'qa-private' if f.mode in RECOVERY_CASES else None
+                assert dispatch.selection.requested_model_provider == selection
+                assert [v for v in cmd if v.startswith('model_provider=')] == (
+                    ['model_provider="qa-private"'] if selection else [])
+                f.processes.append(process)
+                f.launches.append(session_id)
+                usage = shell['usage_supply'](f, task, agent, session_id, 'H' if recovery else 'F',
+                    purpose='unattributed' if recovery else 'manager_decision' if linked else 'worker_execution',
+                    thread='THR-private' if linked else None)
+                if recovery:
+                    assert cmd[1:4] == ['exec', 'resume', f.provider_id]
+                    assert f.mode in ('resume', 'pause') and f.origin != session_id
+                    print('A7 attempts at recovery', f.mode, len(f.attempts), flush=True)
+                    assert len(f.attempts) == 1 and f.db.get_task(task).orchestration_step_count == f.child_step
+                    if f.mode == 'pause':
+                        assert session_id == f.reserved
+                    with shell['usage_reader'](f) as reader:
+                        claim, = reader.execute('SELECT origin_session_id,recovery_session_id,provider_session_id,'
+                            'claimed_at,expires_at,state,accepted_result_id FROM task_completion_recoveries WHERE task_id=?',
+                            (task,))
+                        assert claim[:3] == (f.origin, session_id, f.provider_id) and claim[5:] == ('claimed', None)
+                        assert (datetime.fromisoformat(claim[4]) - datetime.fromisoformat(claim[3])).total_seconds() == 120
+                elif f.mode in RECOVERY_CASES:
+                    assert not hasattr(f, 'origin') and 'resume' not in cmd
+                    f.origin = session_id
+                    f.child_step = f.db.get_task(task).orchestration_step_count
+                    original = ExecutorResult(success=True, duration_seconds=7, session_id=session_id,
+                        agent_session_id=f.provider_id, returncode=0, token_usage=usage,
+                        provider_launched=f.mode != 'unlaunched')
+                    f.returns.append(original)
+                    return original
             pending = asyncio.run_coroutine_threadsafe(
                 _callback(shell, f, session_id, kwargs['input_text']), loop)
             pending.result(timeout=20)
+            if recovery:
+                f.accepted = _child_snapshot(shell, f, task, 'accepted')
+                with shell['usage_reader'](f) as reader:
+                    assert reader.execute('SELECT state,accepted_result_id FROM task_completion_recoveries '
+                        'WHERE recovery_session_id=?', (session_id,)).fetchone() == ('callback_accepted', f.entries[-1][3])
         except BaseException as exc:
             f.errors.append(exc)
             raise
-        return ExecutorResult(success=True, duration_seconds=0, session_id=session_id, returncode=0)
+        return ExecutorResult(success=True, duration_seconds=0, session_id=session_id, returncode=0,
+                              token_usage=usage, provider_launched=worker)
 
+    stack.enter_context(shell['usage_watch'](f))
     stack.enter_context(patch.object(queue._queue, 'get', gated_get))
     stack.enter_context(patch.object(queue._queue, '_put', trace_put))
     stack.enter_context(patch.object(queue, '_consume', dispatch))
@@ -332,6 +483,145 @@ def _parked(f: Any) -> None:
     assert f.conn.execute('SELECT count(*) FROM workflow_seq_consumed_notifications').fetchone()[0] == 1
 
 
+async def _linked(shell: dict, f: Any) -> None:
+    from runtime.models import ThreadInvocationPurpose, ThreadRecord
+    await _configure(shell, f)
+    thread = 'THR-private'
+    f.db.insert_thread(ThreadRecord(id=thread, subject='Private linked usage'))
+    assert f.db.add_thread_participant(thread, WORKER, added_by='founder')
+    reply = f.db.mint_thread_invocation(thread_id=thread, agent_name=WORKER, triggering_seq=0,
+                                        purpose=ThreadInvocationPurpose.REPLY)
+    response = await f.client.post('/api/v1/orgs/scratch/threads/' + thread + '/dispatch', headers=f.auth,
+        json=dict(thread_id=thread, dispatcher=WORKER, invocation_token=reply.invocation_token, brief='Private work'))
+    assert response.status_code == 200, response.status_code
+    f.parent = response.json()['task_id']
+    assert f.db.get_task(f.parent).dispatched_from_thread_id == thread
+    assert f.conn.execute("SELECT 1 FROM thread_messages WHERE thread_id=? AND seq=? AND kind='system'",
+        (thread, response.json()['system_message_seq'])).fetchone()
+    await _advance(f, 'linked')
+    assert f.db.get_task(f.parent).status.value == 'completed'
+    assert f.conn.execute("SELECT count(*) FROM thread_invocations WHERE thread_id=? AND purpose='task_followup'",
+        (thread,)).fetchone()[0] == 1
+    shell['check_usage'](f, 'A7 linked')
+
+
+async def _defer(shell: dict, f: Any, child: str) -> None:
+    loop = asyncio.get_running_loop()
+    store = f.db._task_pause_store
+    writer = store.writer
+
+    async def control(action: str, generation: int) -> None:
+        response = await f.client.post(API + '/' + f.parent + '/' + action, headers=f.auth,
+                                       json=dict(expected_generation=generation))
+        assert response.status_code == 200 and response.json()['changed'], response.status_code
+
+    @contextmanager
+    def gate(*args, **kwargs):
+        with writer(*args, **kwargs) as pair:
+            yield pair
+            row = pair[1]
+            pause = row and kwargs.get('admission') and any(e['task_id'] == child and
+                e['phase'] == 'recovery_deferred' for e in row['journal']['entries'])
+        # The journal write has committed and released its locks.
+        if pause and not hasattr(f, 'paused'):
+            invocation = kwargs['invocation']
+            assert invocation.owner == 'recovery' and not f.db._lock._is_owned()
+            assert invocation.move_reservation.session_id == invocation.session_id != f.origin
+            f.paused = True
+            asyncio.run_coroutine_threadsafe(control('pause', row['generation']), loop).result(10)
+
+    with patch.object(store, 'writer', gate):
+        f.permits.release()
+        assert await asyncio.wait_for(f.retired.get(), 45) == child
+    if f.errors:
+        raise f.errors[0]
+    _idle(f)
+    with f.db.coherent_read_view():
+        row = store.row_uncommitted(f.parent)
+    assert row['held'] and not shell['s6queue'](f)
+    entry, = [e for e in row['journal']['entries'] if e['task_id'] == child]
+    proof = entry['context']['recovery_return']
+    f.reserved = proof['recovery_session_id']
+    assert entry['phase'] == 'recovery_deferred' and entry['session_id'] == f.reserved != f.origin
+    from runtime.orchestrator.task_pause import fingerprint
+    current = f.db.get_task(child)
+    assert entry['owner'] == 'recovery' and entry['fingerprint'] == fingerprint(current)
+    assert current.current_session_id == f.origin and f.launches == [f.origin]
+    assert not f.db.get_latest_task_result(child, WORKER, f.origin)
+    assert type(proof['selection_version']) is int
+    assert proof == dict(origin_session_id=f.origin, provider_session_id=f.provider_id,
+        recovery_session_id=f.reserved, duration_seconds=7, deadline_at=None, selection_version=2,
+        origin_executor='codex', requested_model_provider='qa-private')
+    assert not f.conn.execute('SELECT 1 FROM task_completion_recoveries WHERE task_id=?', (child,)).fetchone()
+    print('A7 attempts at deferral', f.mode, len(f.attempts), flush=True)
+    assert len(f.attempts) == 1
+    shell['check_usage'](f, 'A7 deferred ' + f.mode)
+    if f.mode == 'landed':
+        assert f.db.admit_task_completion_callback(task_id=child, agent=WORKER, session_id=f.origin,
+            output_summary='Already landed', confidence_score=80)
+        with shell['usage_reader'](f) as reader:
+            reader.execute('BEGIN')
+            landed, = reader.execute('SELECT id,typeof(id),agent,session_id,status FROM task_results WHERE task_id=?',
+                                     (child,))
+            f.landed = landed[0]
+            assert type(f.landed) is int and landed[1:] == ('integer', WORKER, f.origin, 'completed')
+            assert reader.execute('SELECT held,generation FROM task_pause_controls WHERE root_task_id=?',
+                                  (f.parent,)).fetchone() == (1, row['generation'])
+        f.admitted = _child_snapshot(shell, f, child, 'landed')
+        assert not f.admitted[0] and not f.admitted[2]
+        # A landed child can also make the parent eligible. Consume it
+        # while held, before Resume is allowed to publish the parent.
+        owner = entry['owner_identity']
+        with patch.object(f.queue, 'enqueue_if_absent', wraps=f.queue.enqueue_if_absent) as discovered:
+            await discover_pause_work(f.org, f.queue)
+            discovered.assert_any_call('scratch', child, metadata=owner)
+        assert shell['s6queue'](f) == [child]
+        assert f.queue._queue._queue[0] == ('scratch', child, owner)
+        assert f.queue._pending_counts[('scratch', child)] == 1
+        await _without_callback(f, child)
+        print('A7 held adoption parent puts/pending', f.puts.count(f.parent),
+              f.queue._pending_counts[('scratch', f.parent)], flush=True)
+        assert f.takes[-1] == child and f.takes.count(child) == 2
+        assert shell['s6queue'](f) == [f.parent]
+        assert [c.args[1] for c in f.publish.call_args_list] == [f.parent]
+        assert f.db.get_task(f.parent).current_session_id == f.previous
+        with shell['usage_reader'](f) as reader:
+            assert reader.execute('SELECT held,generation FROM task_pause_controls WHERE root_task_id=?',
+                                  (f.parent,)).fetchone() == (1, row['generation'])
+        assert f.db.get_latest_task_result(child, WORKER, f.origin)['id'] == f.landed
+        assert f.db.get_task(child).status.value == 'completed' and f.launches == [f.origin]
+    from runtime.orchestrator import authority
+    expected = f.parent if f.mode == 'landed' else child
+    with patch.object(authority, 'enqueue_task_generation_aware',
+                      wraps=authority.enqueue_task_generation_aware) as published:
+        prior_puts = len(f.puts)
+        await control('resume', row['generation'])
+        targets = [call.args[3] for call in published.call_args_list]
+        print('A7 resume', f.mode, 'publications', len(targets), 'new puts', len(f.puts) - prior_puts, flush=True)
+        if f.mode == 'landed':
+            # The child consumer already published this parent. Resume must
+            # coalesce it, without entering the generation publisher again.
+            assert not targets and len(f.puts) == prior_puts
+        else:
+            assert targets == [child] and f.puts[prior_puts:] == [child]
+            assert published.call_args.kwargs['metadata'] == entry['owner_identity']
+    with shell['usage_reader'](f) as reader:
+        assert reader.execute('SELECT held,generation FROM task_pause_controls WHERE root_task_id=?',
+                              (f.parent,)).fetchone() == (0, row['generation'] + 1)
+    assert shell['s6queue'](f) == [expected] and f.puts[-1] == expected
+    assert f.queue._pending_counts[('scratch', expected)] == 1
+
+
+async def _without_callback(f: Any, child: str) -> None:
+    before = len(f.entries)
+    f.permits.release()
+    assert await asyncio.wait_for(f.retired.get(), 45) == child
+    if f.errors:
+        raise f.errors[0]
+    assert len(f.entries) == before
+    _idle(f)
+
+
 async def _prefix(shell: dict, f: Any) -> None:
     await _configure(shell, f)
     response = await f.client.post(API, headers=f.auth,
@@ -354,7 +644,76 @@ async def _prefix(shell: dict, f: Any) -> None:
     f.publish.reset_mock()
     f.child_wake.reset_mock()
     f.wake.reset_mock()
-    await _advance(f, 'child')
+    if f.mode in ('pause', 'landed'):
+        await _defer(shell, f, child)
+    if f.mode == 'unlaunched':
+        await _without_callback(f, child)
+        assert f.db.get_task(child).status.value == 'failed' and not f.db.get_latest_task_result(child, WORKER, f.origin)
+    else:
+        if f.mode != 'landed':
+            await _advance(f, 'child')
+        assert f.db.get_task(child).status.value == 'completed'
+    if f.phase == 'ordinary':
+        f.committed = _child_snapshot(shell, f, child, 'retired')
+        print('A7 retired launches/deliveries/results/attempts/rows', f.mode,
+              len(f.launches), f.takes.count(child), len(f.committed[1]), len(f.attempts),
+              f.conn.execute('SELECT count(*) FROM session_token_usage').fetchone()[0], flush=True)
+        if f.mode == 'ordinary':
+            assert len(f.committed[0]) == len(f.committed[1]) == 1
+            assert not f.committed[2] and not f.consumptions
+    if f.mode in RECOVERY_CASES:
+        assert f.takes.count(child) == f.puts.count(child) == (2 if f.mode in ('pause', 'landed') else 1)
+        assert f.puts.count(f.parent) == 2 and f.takes.count(f.parent) == 1
+        assert f.queue._pending_counts[('scratch', f.parent)] == 1
+        if f.mode in ('resume', 'pause'):
+            _check_consumption(f, child)
+        else:
+            assert not f.consumptions and not f.committed[2]
+            if f.mode == 'landed':
+                landed, = f.committed[1]
+                assert f.committed[1] == f.admitted[1]
+                assert landed[:6] == (f.landed, 'integer', WORKER, f.origin, 'completed', 'Already landed')
+            else:
+                assert not f.committed[1]
+        original, = f.returns
+        assert original.task_executor == 'codex'
+        assert len(set(f.launches)) == len(f.launches) == (2 if f.mode in ('resume', 'pause') else 1)
+        if f.mode == 'unlaunched':
+            assert original._codex_origin is None
+        else:
+            origin = original._codex_origin
+            assert (origin.org, origin.task_id, origin.agent, origin.session_id, origin.requested_model_provider) == (
+                'scratch', child, WORKER, f.origin, 'qa-private')
+            if f.mode == 'landed':
+                assert len(f.committed[0]) == 1
+    claims = f.conn.execute('SELECT origin_session_id,recovery_session_id,provider_session_id,accepted_result_id,state '
+        'FROM task_completion_recoveries WHERE task_id=?', (child,)).fetchall()
+    if f.mode in ('resume','pause'):
+        claim, = claims
+        assert tuple(claim) == (f.origin, f.entries[-1][2], f.provider_id, f.entries[-1][3], 'callback_consumed')
+        assert len(f.attempts) == 2
+        from runtime.orchestrator.usage_read_model import read_efficiency, read_workload
+        from datetime import timedelta
+        end = datetime.now(timezone.utc) + timedelta(seconds=1)
+        window = dict(now=end, timezone_name='UTC')
+        workload = read_workload(f.db, **window)
+        runs = {row['agent']: row['current']['task_runs'] for row in workload['agents']}
+        print('A7 workload worker/manager', f.mode, runs.get(WORKER), runs.get(MANAGER), flush=True)
+        assert runs == {WORKER: 2, MANAGER: f.step}
+        assert read_efficiency(f.db, **window)['rows'] == []
+        stats = read_efficiency(f.db, **window, executor='codex', model='gpt-5-target')
+        assert stats['unattributed']['current']['recovery'] == 1
+        rows = {r['run_type']: r['current'] for r in stats['rows']}
+        worker = rows['worker_task']
+        assert worker['runs'] == worker['usage_coverage']['known'] == worker['usage_coverage']['total'] == 1
+        assert [worker[k]['value'] for k in ('fresh_input', 'reread', 'output')] == [36, 17, 11]
+        print('A7 cohort worker/manager/recovery', f.mode, worker['runs'], rows['manager_decision']['runs'],
+              stats['unattributed']['current']['recovery'], flush=True)
+        assert rows['manager_decision']['runs'] == f.step
+        assert sum(row['runs'] for row in rows.values()) == f.step + 1
+    else:
+        assert not claims and len(f.attempts) == int(f.phase == 'ordinary')
+    shell['check_usage'](f, 'A7 ' + f.mode)
     assert any(call.args[1] == child for call in f.child_wake.call_args_list)
     assert any(call.args[1] == f.parent for call in f.publish.call_args_list)
     assert shell['s6queue'](f) == [f.parent]
@@ -373,7 +732,9 @@ async def _finish(f: Any) -> None:
         _parked(f)
         wakes = sum(call.args[0] == f.parent for call in f.wake.call_args_list)
         assert wakes, 'target never reached by recovery'
-        print('RECOVERY', f.phase, 'wakes', wakes, 'pending', f.queue._queue.qsize(), flush=True)
+        print('RECOVERY', f.phase, 'wakes', wakes, 'pending', f.queue._queue.qsize(),
+              'parent puts/takes', f.puts.count(f.parent), f.takes.count(f.parent),
+              'inbox pending', bool(observation(f.db, f.parent)['pending']), flush=True)
     await _advance(f, 'done')
     await _drained(f)
     parent = f.db.get_task(f.parent)
@@ -390,11 +751,18 @@ async def _finish(f: Any) -> None:
     workflow = int(f.phase != 'ordinary')
     counts = tuple(f.conn.execute('SELECT count(*) FROM ' + table).fetchone()[0] for table in (
         'workflow_seq_runs', 'workflow_seq_visits', 'task_results', 'workflow_seq_consumed_notifications'))
-    assert counts == (workflow, 4 * workflow, f.step + 2 + 4 * workflow, workflow), counts
+    if f.mode == 'unlaunched':
+        assert counts == (0, 0, f.step + 1, 0), counts
+    else:
+        assert counts == (workflow, 4 * workflow, f.step + 2 + 4 * workflow, workflow), counts
     print('ONE', f.phase, f.parent, f.step, f.step + 1, f.previous, f.entries[-1][2], counts, flush=True)
 
 
 async def _arm(shell: dict, phase: str, scratch: str) -> None:
+    mode = phase
+    if mode in RECOVERY_CASES or mode == 'linked':
+        phase = 'ordinary'
+    shell['usage_failures'] = []
     home = Path(scratch).resolve()
     os.environ['HAPPYRANCH_DAEMON_HOME'] = str(home)
     for key in ('HAPPYRANCH_TASK_TMP_ROOT', 'HAPPYRANCH_TASK_SCRATCH_MANIFEST'):
@@ -402,7 +770,7 @@ async def _arm(shell: dict, phase: str, scratch: str) -> None:
     lock = acquire_daemon_lock(home)
     prepare_layout_references()
     if phase != 'boot':
-        _initialize(shell, home)
+        _initialize(shell, home, mode)
     else:
         assert lock.proof.proven
     record_daemon_pid(home)
@@ -423,12 +791,15 @@ async def _arm(shell: dict, phase: str, scratch: str) -> None:
                 db_path=shell['OrgPaths'](org.root).db_path, coordinator=state.profile_coordinator,
                 auth={'x-happyranch-surface': 'cli', 'authorization': 'Bearer synthetic-setup-founder'},
                 primary=shell['CODING'], catalog=shell['dr_catalog'](), phase=phase,
+                mode=mode, provider_id='10000000-0000-4000-8000-000000000002',
                 entries=[], snapshots=[], children=[], actions=['done'])
             if phase == 'boot':
                 f.parent, f.step, f.previous, child = json.loads((home / 'loss.json').read_text())
                 f.children.append(child)
             else:
                 f.actions = (['start', 'wait'] if phase != 'ordinary' else []) + ['delegate', 'done']
+            if phase == 'ordinary':
+                shell['usage_register'](f)
             _instrument(stack, shell, f)
             await asyncio.to_thread(_initialize_runnable_startup, state, lock_proof=lock.proof)
             assert state.orgs.get('scratch') is org and not state.broken_orgs
@@ -457,8 +828,13 @@ async def _arm(shell: dict, phase: str, scratch: str) -> None:
                 print('LAYOUT', layout, 'indexed', indexed, flush=True)
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=create_app(state)),
                                          base_url='http://private') as f.client:
+                if mode == 'linked':
+                    await _linked(shell, f)
+                    assert not shell['usage_failures'], shell['usage_failures']
+                    return
                 if phase != 'boot':
                     await _prefix(shell, f)
+                    assert not shell['usage_failures'], shell['usage_failures']
                 if phase == 'lose':
                     (home / 'loss.json').write_text(json.dumps((f.parent, f.step, f.previous, f.children[0])))
                     return
@@ -468,6 +844,17 @@ async def _arm(shell: dict, phase: str, scratch: str) -> None:
                         await sweep_sequential(org, queue, publish=True)
                         await discover_pause_work(org, queue)
                 await _finish(f)
+                if mode in RECOVERY_CASES:
+                    assert f.puts.count(f.parent) == f.takes.count(f.parent) == 2
+                    assert len(f.entries) == 2 + int(mode in ('resume', 'pause'))
+                    before = (list(f.launches), list(f.entries), list(f.puts), list(f.takes), len(f.consumptions))
+                    await discover_pause_work(org, queue)
+                    await _drained(f)
+                    assert (f.launches, f.entries, f.puts, f.takes, len(f.consumptions)) == before
+                    assert _child_snapshot(shell, f, f.children[0], 'replay') == f.committed
+                    assert all(proc.poll() is not None for proc in f.processes)
+                    shell['check_usage'](f, 'A7 terminal ' + mode)
+                    assert not shell['usage_failures'], shell['usage_failures']
         finally:
             await queue.stop(timeout=30)
             await state.close_all()

@@ -490,35 +490,53 @@ class ProfileCoordinator:
         with native_writer(org.db, publisher=publisher, agents=(consumer,), teams=teams) as disposition:
             org.workflow_authority._profile_coordinator = self
             async with org.workflow_authority._async_writer_lock:
-                interval = _ConsumerWriterInterval(
-                    self, org=org, publisher=publisher, consumer=consumer,
-                    executor=executor, preserve=preserve,
-                    native_disposition=disposition,
-                )
-                try:
+                with self._consumer_publication(
+                    org, publisher, consumer, executor, preserve, disposition,
+                ) as interval:
                     yield interval
-                except BaseException:
-                    if interval.fenced:
-                        if interval.adoption is not None:
-                            if not self._finish_consumer_adoption(interval):
-                                disposition.uncertain = True
-                        elif not org.workflow_authority.publish_after_supported_change(
-                            publisher=f"{publisher}:compensation",
-                            fence_journal_id=interval.fence_journal_id,
-                            publisher_invocation=interval.publisher_invocation,
-                        ):
-                            disposition.uncertain = True
-                    raise
-                else:
-                    if interval.fenced:
-                        if interval.adoption is not None:
-                            if not self._finish_consumer_adoption(interval):
-                                disposition.uncertain = True
-                        elif not org.workflow_authority.publish_after_supported_change(
-                            publisher=publisher, fence_journal_id=interval.fence_journal_id,
-                            publisher_invocation=interval.publisher_invocation,
-                        ):
-                            disposition.uncertain = True
+
+    @contextmanager
+    def selection_writer(self, *, org, publisher, consumer, executor, preserve):
+        """Synchronous selection batch under the caller's async writer gate."""
+        self._assert_consumers_loaded()
+        with native_writer(org.db, publisher=publisher, agents=(consumer,)) as disposition:
+            org.workflow_authority._profile_coordinator = self
+            with self._consumer_publication(
+                org, publisher, consumer, executor, preserve, disposition,
+            ) as interval:
+                yield interval
+
+    @contextmanager
+    def _consumer_publication(self, org, publisher, consumer, executor, preserve, disposition):
+        interval = _ConsumerWriterInterval(
+            self, org=org, publisher=publisher, consumer=consumer,
+            executor=executor, preserve=preserve,
+            native_disposition=disposition,
+        )
+        try:
+            yield interval
+        except BaseException:
+            if interval.fenced:
+                if interval.adoption is not None:
+                    if not self._finish_consumer_adoption(interval):
+                        disposition.uncertain = True
+                elif not org.workflow_authority.publish_after_supported_change(
+                    publisher=f"{publisher}:compensation",
+                    fence_journal_id=interval.fence_journal_id,
+                    publisher_invocation=interval.publisher_invocation,
+                ):
+                    disposition.uncertain = True
+            raise
+        else:
+            if interval.fenced:
+                if interval.adoption is not None:
+                    if not self._finish_consumer_adoption(interval):
+                        disposition.uncertain = True
+                elif not org.workflow_authority.publish_after_supported_change(
+                    publisher=publisher, fence_journal_id=interval.fence_journal_id,
+                    publisher_invocation=interval.publisher_invocation,
+                ):
+                    disposition.uncertain = True
 
     def _rebind_adoption(self, names: Sequence[str]) -> _RebindAdoption | None:
         """Recognize only a complete, same-profile, forward remove owner.

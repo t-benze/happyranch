@@ -1,22 +1,25 @@
-"""Agent Todos — CLI for schedule management and agent callbacks (THR-105).
+"""Schedules — CLI for schedule management and agent callbacks (THR-105).
 
 Founder/operator: list, show, pause, cancel, renew, edit.
 Agent callbacks: create (autonomous arming), spawn (fire dispatch).
 Single-line invocations that POST to the daemon which enforces
 self-target, capability gates, and validation server-side.
 
-User-facing label: Todos.  Internal primitive: Schedule / SCHEDULE-NNN.
+User-facing label: Schedules.  Internal primitive: Schedule / SCHEDULE-NNN.
 """
 from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
+from datetime import UTC, date, datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from cli import _shared
 from cli import identities
-from cli._shared import _fmt_ts, _ok, resolve_org_slug
+from cli._shared import _ok, resolve_org_slug
 from cli.client.client import OpcClient
 
 
@@ -31,43 +34,134 @@ def _client_and_org(args: argparse.Namespace) -> tuple[OpcClient, str]:
 
 TODOS_BASE = "/schedules"
 
-_WEEKDAY_LABELS = {
-    "MO": "Mon", "TU": "Tue", "WE": "Wed", "TH": "Thu",
-    "FR": "Fri", "SA": "Sat", "SU": "Sun",
+_WEEKDAYS = {
+    "MO": "Monday", "TU": "Tuesday", "WE": "Wednesday", "TH": "Thursday",
+    "FR": "Friday", "SA": "Saturday", "SU": "Sunday",
 }
 
 
-def _recurring_display(rule: dict) -> str:
-    """Render the stored bounded recurrence shape for `todos show`."""
-    freq = str(rule.get("freq", "")).lower()
+def _local(value, zone: str) -> datetime | None:
+    try:
+        instant = datetime.fromisoformat(value)
+        return instant.astimezone(ZoneInfo(zone)) if instant.tzinfo and zone else None
+    except (TypeError, ValueError, KeyError, OverflowError):
+        return None
+
+
+def _date(value: date) -> str:
+    return f"{value:%b} {value.day}, {value.year}"
+
+
+def _time(value: datetime) -> str:
+    return f"{_date(value)} · {value:%H:%M} {value.tzinfo}"
+
+
+def _repeat(rule: dict, kind: str, zone: str) -> str | None:
+    if not isinstance(rule, dict) or rule.get("tz") != zone:
+        return None
+    clock = rule.get("time")
+    if not isinstance(clock, str) or not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", clock):
+        return None
+    if kind == "weekly":
+        day = str(rule.get("day")).lower()
+        label = next((name for name in _WEEKDAYS.values() if name[:3].lower() == day), None)
+        return f"Every {label} at {clock} {zone}" if label else None
+    freq = str(rule.get("freq"))
+    unit = {"DAILY": "day", "WEEKLY": "week", "MONTHLY": "month", "YEARLY": "year"}.get(freq)
     interval = rule.get("interval", 1)
-    unit = {"daily": "day", "weekly": "week", "monthly": "month", "yearly": "year"}.get(freq, freq)
-    unit = f"{unit}s" if interval != 1 else unit
-    cadence = f"every {interval} {unit}"
-    parts: list[str] = []
-    byday = rule.get("byday")
-    if isinstance(byday, list) and byday:
-        labels = ", ".join(_WEEKDAY_LABELS.get(str(day), str(day)) for day in byday)
-        if rule.get("ordinal"):
+    if not unit or not isinstance(interval, int) or interval < 1:
+        return None
+    cadence = f"Every {unit}" if interval == 1 else f"Every {interval} {unit}s"
+    days = rule.get("byday")
+    if freq == "MONTHLY" and rule.get("bymonthday"):
+        day = rule["bymonthday"]
+        if not isinstance(day, int) or not 1 <= day <= 31:
+            return None
+        suffix = {1: "st", 2: "nd", 3: "rd"}.get(day % 10, "th") if day not in (11, 12, 13) else "th"
+        cadence += f" on the {day}{suffix}"
+    elif freq in ("WEEKLY", "MONTHLY"):
+        if not isinstance(days, list) or not days or any(str(d) not in _WEEKDAYS for d in days):
+            return None
+        labels = ", ".join(_WEEKDAYS[d] for d in days)
+        if freq == "MONTHLY":
+            if rule.get("ordinal") not in ("first", "second", "third", "fourth", "fifth", "last"):
+                return None
             cadence += f" on the {rule['ordinal']} {labels}"
         else:
             cadence += f" on {labels}"
-    elif rule.get("bymonthday") is not None:
-        cadence += f" on day {rule['bymonthday']}"
-    time = rule.get("time")
-    tz = rule.get("tz")
-    if time and tz:
-        parts.append(f"{time} {tz}")
-    if rule.get("count") is not None:
-        parts.append(f"ends after {rule['count']}")
+    elif freq == "YEARLY" and rule.get("anchor_date"):
+        cadence += f" on {date.fromisoformat(rule['anchor_date']):%b %d}"
+    cadence += f" at {clock} {zone}"
+    count = rule.get("count")
+    if count is not None:
+        if not isinstance(count, int) or count < 1 or rule.get("until"):
+            return None
+        cadence += " · Stop after 1 task is created" if count == 1 else f" · Stop after {count} tasks are created"
     elif rule.get("until"):
-        parts.append(f"ends on {rule['until']}")
-    return " · ".join([cadence, *parts])
+        cadence += f" · Ends on {_date(date.fromisoformat(rule['until']))} (inclusive)"
+    return cadence
 
 
-def _needs_attention(schedule: dict) -> bool:
-    """A re-armed schedule retains attention only until a successful dispatch."""
-    return schedule.get("status") == "armed" and bool(schedule.get("error"))
+def _print_schedule(s: dict, names: dict, *, detail: bool = False) -> None:
+    zone = s.get("timezone")
+    due = _local(s.get("fire_at"), zone)
+    updated = _local(s.get("updated_at"), zone)
+    review = _local(s.get("expires_at"), zone) if s.get("indefinite") == 0 else None
+    once = s["kind"] == "one_shot"
+    status = s["status"]
+    ids = s.get("spawned_task_ids") or []
+    count = s.get("fire_count")
+    created = (once and status == "fired" and s.get("active") == 0 and count == 1
+               and len(ids) == 1 and re.fullmatch(r"TASK-\d+", str(ids[0])))
+    try:
+        cadence = None if once else _repeat(s.get("recurrence"), s["kind"], zone)
+    except (TypeError, ValueError):
+        cadence = None
+    now = datetime.now(UTC)
+    previous = _local(s.get("last_fired_at"), zone)
+    coherent = due and s.get("active") == 1 and (
+        count == 0 and not ids and not s.get("last_fired_at") and not s.get("recurrence")
+        if once else cadence and (not s.get("last_fired_at") or previous and previous < due)
+    )
+    upcoming = coherent and status == "armed" and due > now
+    creating = (coherent and status == "firing" and updated and due <= updated <= now
+                and (now - due).total_seconds() < 15)
+    ended = not once and (status in ("expired", "fired") or
+                           status == "failed" and s.get("error") == "recurrence_no_candidate")
+    label = {"paused": "Paused", "cancelled": "Cancelled"}.get(status, "Needs attention")
+    if upcoming:
+        label = "Scheduled"
+    elif creating:
+        label = "Creating task…"
+    elif created:
+        label = "Task created"
+    elif ended:
+        label = "Schedule ended"
+        if status == "expired" and s["kind"] == "recurring" and s.get("active") == 0 and review and cadence:
+            label = "Stopped because it wasn’t renewed"
+
+    print(f"# {s['schedule_id']} — {identities.display(names, s['agent_name'])} · {label}")
+    print(f"  What the agent will do: {s['normalized_brief']}")
+    if detail:
+        print(f"  Original request: {s['source_instruction']}")
+    print("  Once" if once else f"  Repeats · {cadence or 'Timing unavailable'}")
+    if upcoming:
+        print(f"  {'Scheduled for' if once else 'Next run'} {_time(due)}")
+    elif once and due:
+        print(f"  Set time · {_time(due)}")
+    if not once and review and status in ("armed", "paused", "firing"):
+        print(f"  Renew by {_time(review)}")
+    if (status == "failed" and not ended or status == "timeout" or status == "firing" and not creating
+            or once and status == "fired" and not created or status == "armed" and due and due <= now):
+        print("  We couldn’t confirm the task started. Check task history.")
+    elif s.get("error") and status != "failed":
+        print("  Earlier schedule issue · We couldn’t confirm the task started. Check task history.")
+    print(f"  Tasks created: {count} · Task history ({s['schedule_id']}): {', '.join(ids) or 'No linked tasks'}")
+    if detail:
+        for field, title in (("created_at", "Created"), ("updated_at", "Updated")):
+            stamp = _local(s.get(field), zone)
+            if stamp:
+                print(f"  {title}: {_time(stamp)}")
 
 
 # ── management commands ─────────────────────────────────────────────────
@@ -90,16 +184,10 @@ def cmd_schedules_list(args: argparse.Namespace) -> None:
         return
     names = identities.labels(client, slug)
     if not schedules:
-        print("(no Todos)")
+        print("(no schedules)")
         return
-    print(f"{'ID':14s}  {'STATUS':12s}  {'KIND':10s}  {'AGENT':20s}  {'FIRE AT':25s}  {'BRIEF'}")
-    print("-" * 120)
-    for s in schedules:
-        brief = s.get("normalized_brief", "")[:50]
-        print(
-            f"{s['schedule_id']:14s}  {s['status']:12s}  {s['kind']:10s}  "
-            f"{identities.display(names, s['agent_name']):20s}  {_fmt_ts(s['fire_at']):25s}  {brief}"
-        )
+    for schedule in schedules:
+        _print_schedule(schedule, names)
 
 
 def cmd_schedules_show(args: argparse.Namespace) -> None:
@@ -112,26 +200,7 @@ def cmd_schedules_show(args: argparse.Namespace) -> None:
         print(json.dumps(body, indent=2))
         return
     names = identities.labels(client, slug)
-    print(f"# {body['schedule_id']} — {identities.display(names, body['agent_name'])}")
-    print(f"  status={body['status']}  kind={body['kind']}")
-    print(f"  fire_at={_fmt_ts(body['fire_at'])}  timezone={body['timezone']}")
-    if body.get("recurrence"):
-        if body.get("kind") == "recurring":
-            print(f"  recurrence={_recurring_display(body['recurrence'])}")
-        else:
-            print(f"  recurrence={json.dumps(body['recurrence'])}")
-    print(f"  brief: {body['normalized_brief']}")
-    print(f"  instruction: {body['source_instruction']}")
-    print(f"  fire_count={body['fire_count']}  active={body['active']}")
-    if body.get("expires_at"):
-        print(f"  expires_at={_fmt_ts(body['expires_at'])}")
-    if body.get("spawned_task_ids"):
-        print(f"  spawned_tasks={body['spawned_task_ids']}")
-    if body.get("last_fired_at"):
-        print(f"  last_fired_at={_fmt_ts(body['last_fired_at'])}")
-    if _needs_attention(body):
-        print("  Needs attention: most recent occurrence failed or timed out")
-    print(f"  created_at={_fmt_ts(body['created_at'])}  updated_at={_fmt_ts(body['updated_at'])}")
+    _print_schedule(body, names, detail=True)
 
 
 def cmd_schedules_pause(args: argparse.Namespace) -> None:
@@ -256,10 +325,10 @@ def cmd_schedules_create(args: argparse.Namespace) -> None:
 
 def register(sub) -> None:
     # ── founder/operator management surface: todos ──────────────────
-    p_todos = sub.add_parser("todos", help="Agent Todos — list/show/pause/cancel/renew/edit schedules")
+    p_todos = sub.add_parser("todos", help="Schedules — list/show/pause/cancel/renew/edit schedules")
     todos_sub = p_todos.add_subparsers(dest="todos_command", required=True)
 
-    p_list = todos_sub.add_parser("list", help="List Todos")
+    p_list = todos_sub.add_parser("list", help="List schedules")
     p_list.add_argument("--org", default=None)
     p_list.add_argument("--agent")
     p_list.add_argument("--status")
@@ -267,29 +336,29 @@ def register(sub) -> None:
     p_list.add_argument("--json", action="store_true")
     p_list.set_defaults(func=cmd_schedules_list)
 
-    p_show = todos_sub.add_parser("show", help="Show a Todo")
+    p_show = todos_sub.add_parser("show", help="Show a schedule")
     p_show.add_argument("--org", default=None)
     p_show.add_argument("schedule_id")
     p_show.add_argument("--json", action="store_true")
     p_show.set_defaults(func=cmd_schedules_show)
 
-    p_pause = todos_sub.add_parser("pause", help="Pause a Todo")
+    p_pause = todos_sub.add_parser("pause", help="Pause a schedule. A paused schedule cannot be resumed.", description="Pause a schedule. A paused schedule cannot be resumed.")
     p_pause.add_argument("--org", default=None)
     p_pause.add_argument("schedule_id")
     p_pause.set_defaults(func=cmd_schedules_pause)
 
-    p_cancel = todos_sub.add_parser("cancel", help="Cancel a Todo")
+    p_cancel = todos_sub.add_parser("cancel", help="Cancel schedule. This stops future runs. Tasks already created will continue.", description="Cancel schedule. This stops future runs. Tasks already created will continue.")
     p_cancel.add_argument("--org", default=None)
     p_cancel.add_argument("schedule_id")
     p_cancel.set_defaults(func=cmd_schedules_cancel)
 
-    p_renew = todos_sub.add_parser("renew", help="Renew a Todo review window")
+    p_renew = todos_sub.add_parser("renew", help="Renew a schedule review window")
     p_renew.add_argument("--org", default=None)
     p_renew.add_argument("schedule_id")
     p_renew.add_argument("--indefinite", action="store_true")
     p_renew.set_defaults(func=cmd_schedules_renew)
 
-    p_edit = todos_sub.add_parser("edit", help="Edit a Todo (fire_at, recurrence, timezone)")
+    p_edit = todos_sub.add_parser("edit", help="Edit timing for a schedule")
     p_edit.add_argument("--org", default=None)
     p_edit.add_argument("schedule_id")
     p_edit.add_argument("--from-file", required=True)
@@ -298,11 +367,11 @@ def register(sub) -> None:
     # ── agent fire callback: schedules spawn ──────────────────────
     p_sched = sub.add_parser(
         "schedules",
-        help="Agent callback: spawn a schedule's root task",
+        help="Agent callbacks to create schedules and start tasks",
     )
     sched_sub = p_sched.add_subparsers(dest="schedule_spawn_command", required=True)
     p_spawn = sched_sub.add_parser(
-        "spawn", help="Spawn a root task from a schedule fire",
+        "spawn", help="Create a root task for a scheduled run",
     )
     p_spawn.add_argument("--org", required=True)
     p_spawn.add_argument("--schedule-id", required=True)
@@ -311,7 +380,7 @@ def register(sub) -> None:
 
     # ── agent create callback: schedules create ──────────────────
     p_create = sched_sub.add_parser(
-        "create", help="Create a documented one-shot, weekly, or recurring Todo from JSON",
+        "create", help="Create a one-time or repeating schedule from JSON",
     )
     p_create.add_argument("--org", required=True)
     p_create.add_argument("--from-file", required=True)

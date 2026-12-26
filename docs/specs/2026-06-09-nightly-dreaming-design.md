@@ -36,27 +36,26 @@ dreaming:
   enabled: true
   min_completed_tasks: 3
   min_memory_writes: 2
-  daily_cap: 5
   schedule:
     time: "02:00"
     timezone: "Asia/Shanghai"
     catch_up_on_startup: true
 ```
 
-**Superseded selection rules (THR-438 message 62, 2026-12-18).**
-The former `dreaming.agents` filter is ignored. When enabled, every enrolled
-agent with a workspace is a candidate. The scheduler decides which agents
-run using activity, ranking and the daily cap. The first settings seed
-(THR-095) copies the supported values to the database without the filter
-and removes the dreaming section from YAML. Once seeded, the runtime
-ignores any legacy filter in YAML and leaves the file untouched.
-The settings API omits the filter on read, accepts and ignores it from old
-clients, and drops it from storage on the next write to this section.
+**Retired settings (THR-438 messages 62 and 83).**
+When enabled, every enrolled agent with a workspace is a candidate.
+Ignore `dreaming.agents` and `dreaming.daily_cap` regardless of shape.
+The first seed (THR-095) copies only supported values to the database
+and removes the dreaming section from YAML. Later reads leave YAML and
+stored settings untouched. The API omits both keys and ignores them on PUT.
+A retired-only patch succeeds without writing dreaming. The next supported
+dreaming write removes stored legacy keys, preserving the before-image and
+recording removed keys in the audit tiers even for null values.
 
 The slot defaults to 02:00 and inherits the org timezone, then machine-local
 time, then UTC. A schedule timezone takes precedence. See [Scheduler](#scheduler)
-for the activity and cap rules. The three new settings are strict integers
-through 2147483647. Thresholds start at zero, the cap at one. Omitted settings
+for the activity rules. Both thresholds are strict integers from zero
+through 2147483647. Omitted settings
 resolve independently. These defaults have not been calibrated against live usage.
 
 ## Data Model
@@ -328,7 +327,7 @@ The founder thread body should mention candidate ids/slugs and summarize why att
 
 ## Scheduler
 
-### Activity and daily cap (THR-438, 2026-12-16)
+### Activity and ordering (THR-438)
 
 The daemon checks attached orgs after startup recovery and sleeps 60 seconds
 after each pass. For enabled orgs it deduplicates available agents’ permanent IDs.
@@ -357,18 +356,14 @@ Apply these rules in order.
    `signals_disabled`. Otherwise either enabled count reaching its threshold
    qualifies. Below both enabled thresholds gives `idle`.
 3. Rank qualifying owners by descending sum of enabled raw counts, including
-   subthreshold contributions, then ascending permanent ID. This can favor
-   high-volume agents repeatedly. Fill available slots with `qualified`
-   pending rows in rank order. Overflow gets `daily_cap`. Record other skips
-   in ID order. Skips are visible in recent Dreams and keep null execution
-   times and error. Later work or settings changes cannot reopen a decision.
-4. Count all org admissions for this local date, including agents no longer
-   available. Every non-skip costs one. A skip costs one if paired with an
-   earlier same-owner scheduled event or bearing a legacy `agent_terminated`
-   or `agent_unavailable` error. No refunds for failure, timeout, cancellation,
-   termination or restart. A lower cap never revokes admissions. A higher one
-   can benefit only undecided owners. The cap limits admissions by date,
-   independently of when workers run.
+   subthreshold contributions, then ascending permanent ID. Every qualifier
+   gets a pending row with reason `qualified` in rank order. Rank starts at
+   one in each batch. Record skips in ID order with null execution times
+   and error. Skips remain visible in recent Dreams.
+4. Admit later qualifying owners even after five or more admissions that day.
+   Existing decisions stand regardless of status, later work or policy changes.
+   Historical `daily_cap` skips record deferrals separately from `idle`.
+   Preserve their original ranks and audit payloads without replay.
 
 Under org roster and DB gates, reserve native writers and recheck policy
 and existing dates inside one SQLite `BEGIN IMMEDIATE`. Pair every new
@@ -468,9 +463,8 @@ The [bounded model](formal/kb-maintenance/KBMaintenance.tla) checks at most one 
 Each decision uses the actual `DREAM-NNN` as audit scope and permanent ID
 as agent. The allow-list is `reason`, `local_date`, UTC `window_start` and
 `window_end`, `counts` and `thresholds` (each with `completed_tasks` and
-`memory_writes`), `daily_cap`, `used_before_batch`, `remaining_before_batch`
-(floored at zero), and `rank` (one-based for qualifiers including overflow,
-null otherwise). The timestamp records the write. No bodies, slugs, evidence,
+`memory_writes`), and `rank` (one-based for qualifiers, null otherwise).
+The timestamp records the write. No bodies, slugs, evidence,
 task references, paths, exceptions or proposal data. A later termination
 skip is a separate lifecycle event.
 
@@ -509,7 +503,7 @@ Focused offline checks in `scripts/test_memory_payload.py` and `scripts/test_dre
 - Scheduler inserts at most one dream per `(agent, local_date)`.
 - Startup catch-up runs only today's missed dream and never replays old dates.
 - Normalized success boundaries, rolling 168-hour first window, enabled counts,
-  durable cap, startup rollback, two-org loop isolation and audit privacy.
+  late arrivals, historical decisions, startup rollback, two-org loop isolation and audit privacy.
 - Settings seed, defaults on missing row, strict validation and partial saves.
 - Dream callback validation rejects malformed payloads.
 - KB candidate `body_path` expansion happens in CLI, not daemon.

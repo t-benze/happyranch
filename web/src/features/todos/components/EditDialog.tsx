@@ -80,6 +80,7 @@ const TIMEZONES = [
 ]
 
 interface EditDialogProps {
+  restoreFocus: () => void
   open: boolean
   onOpenChange: (open: boolean) => void
   schedule: ScheduleRecord
@@ -96,6 +97,7 @@ interface EditDialogProps {
 }
 
 export function EditDialog({
+  restoreFocus,
   open,
   onOpenChange,
   schedule,
@@ -287,7 +289,7 @@ export function EditDialog({
   if (conflict) {
     return (
       <Dialog open={open} onOpenChange={onOpenChange}>
-        <DialogContent closeLabel={t('common.close')}>
+        <DialogContent onCloseAutoFocus={restoreFocus} closeLabel={t('common.close')}>
           <DialogHeader>
             <DialogTitle>{t('todos.edit.conflictTitle')}</DialogTitle>
             <DialogDescription>{t('todos.edit.conflictBody')}</DialogDescription>
@@ -309,7 +311,7 @@ export function EditDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-md" closeLabel={t('common.close')}>
+      <DialogContent onCloseAutoFocus={restoreFocus} className="max-w-md wrap-anywhere" closeLabel={t('common.close')}>
         <DialogHeader>
           <DialogTitle>{t('todos.edit.title')}</DialogTitle>
           <DialogDescription>{t('todos.edit.description')}</DialogDescription>
@@ -361,7 +363,7 @@ export function EditDialog({
             <>
               <div className="space-y-1">
                 <Label htmlFor="edit-weekday">{t('todos.edit.weekday')}</Label>
-                <Select value={weekday} onValueChange={setWeekday}>
+                <Select value={WEEKDAYS.find(d => d.value.toLowerCase() === weekday.toLowerCase())?.value} onValueChange={setWeekday}>
                   <SelectTrigger id="edit-weekday">
                     <SelectValue />
                   </SelectTrigger>
@@ -438,7 +440,7 @@ export function EditDialog({
             <RemoteReadOnlyNote host={remoteRefusedHost} variant="refused" className="" />
           )}
           {displayedError && (
-            <div className="border-tier-red bg-tier-red-tint text-tier-red rounded-sm border px-3 py-2 text-sm">
+            <div role="alert" className="border-tier-red bg-tier-red-tint text-tier-red rounded-sm border px-3 py-2 text-sm">
               {renderTodoError(displayedError, t)}
             </div>
           )}

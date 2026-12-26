@@ -105,6 +105,8 @@ export const mockAgentsApi: AgentsApi = {
         agent: '',
         before: null,
         after: body.model ?? null,
+        model_provider: body.model_provider ?? null,
+        reasoning_effort: body.reasoning_effort ?? null,
       }),
     }),
 

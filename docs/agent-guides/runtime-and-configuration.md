@@ -2375,9 +2375,9 @@ for notice routing, final-fence behavior and verification commands.
 The DB-backed `dreaming` section defaults to disabled, 02:00, catch-up on.
 When enabled, every enrolled agent with a workspace is a candidate. The [scheduling policy](../specs/2026-06-09-nightly-dreaming-design.md#scheduler)
 uses `min_completed_tasks` (3) OR `min_memory_writes` (2), ranked by enabled
-count sum then ID, with `daily_cap` (5) per org-local date. Use strict
-integers up to 2147483647. Threshold zero disables that signal. Cap minimum
-is one. The initial window is 168 hours, then starts at the last successful
+count sum then ID. Schedule every qualifier, including later arrivals.
+Thresholds are strict integers from 0 to 2147483647. Zero disables that
+signal. The initial window is 168 hours, then starts at the last successful
 end. A committed decision stands until the local date changes.
 
 `dreaming.schedule.timezone` is **inherit-by-default**: an omitted value resolves
@@ -2970,6 +2970,7 @@ are now read and written **exclusively** through ``AgentDef``:
 | ``executor`` | ``AgentDef.executor`` | ``_resolve_executor_name``, ``thread_runner``, ``dream_runner``, ``wake_runner`` |
 | ``repos`` | ``AgentDef.repos`` | ``list_agents``, ``init_agents`` clone loop |
 | ``model`` | ``AgentDef.model`` | ``_resolve_model_name``, ``_resolve_agent_model`` |
+| ``model_provider`` | ``AgentDef.model_provider`` | optional built-in CLI routing, see [Model provider](agent-executors-and-permissions.md#model-provider) |
 | ``reasoning_effort`` | ``AgentDef.reasoning_effort`` | task/thread/dream/wake/schedule launch selection |
 | ``allow_rules`` | ``AgentDef.allow_rules`` | (already .md-only before THR-095) |
 
@@ -2983,6 +2984,18 @@ Retired assistant workspaces remain inert; startup never repairs or consumes the
 
 See also: `docs/agent-guides/orchestrator-contracts.md` (resolver contract),
 `docs/agent-guides/agent-executors-and-permissions.md` (executor surface).
+
+### Optional model provider
+
+Store `model_provider` only on the agent. Preserve omitted values on the same
+executor, drop them on a switch and validate the resulting selection before
+publication. If a residual YAML import would switch executors with a retained
+session ID or nonzero watermark, the importer skips the agent. It leaves the
+YAML unconsumed for correction without marking the batch uncertain. Use the
+audited switch first. The importer validates the selection even when the
+definition appears unchanged. Omitted executor defaults to Claude. A supplied
+executor must be a string. Model accepts a string or null. Quote numeric IDs.
+An incompatible selection stays unconsumed and can be corrected and retried.
 
 ### Optional reasoning effort
 
@@ -3129,14 +3142,15 @@ No site special-cases storage; every reader uses the appropriate
 
 For `dreaming` only, a partial write with no DB row starts from
 `DreamingConfig()`, matching GET and the scheduler even when stale YAML
-contains an opt-in. Thus `{"dreaming":{"daily_cap":2}}` cannot enable
-dreaming. Existing rows merge recursively, preserving omitted values and
-explicit zeros. The first seed (THR-095) copies dreaming settings from YAML
-without the retired `agents` key and strips the section from the file.
-With the seed sentinel present, the runtime ignores any legacy filter in
-YAML without rewriting the file. It also ignores the key in stored JSON
-and drops it after merging the next dreaming write. Removing the key counts
-as a change in the audit even when its stored value was null.
+contains an opt-in. Existing rows merge recursively, preserving omitted
+values and explicit zeros. The first seed (THR-095) copies supported
+dreaming settings from YAML and strips the section from the file.
+Ignore retired `agents` and `daily_cap` values of any shape in YAML, stored
+JSON and PUT. After seeding, leave stale YAML untouched. A retired-only
+patch leaves the dreaming row and its audits untouched. An explicit save
+of a supported field, even unchanged, removes both retired keys from the
+merged row. Keep the original before-image and include removed keys in
+the audit tiers even when their values were null.
 Other section writers retain their existing fallback behavior.
 
 `PUT /api/v1/orgs/{slug}/settings/org` writes each patched section to the `org_settings`
@@ -3507,6 +3521,23 @@ indexed schema and preserves the index/history. A preceding reader whose v1
 reference lacks the index can refuse full-schema comparison; do not claim it
 is downgrade compatible, drop the index live, or rewrite failed attempt residue.
 Merged source alone proves neither installed schema nor live settings repair.
+
+## Model provider compatibility
+
+Downgrading is unsupported. Keep older software, including offline tools,
+away from extended records even after clearing the provider. Clearing the
+setting affects future requests and leaves historical evidence intact.
+
+Before upgrading, let verified pre-feature Default work settle naturally
+on its unchanged original installation. A paused opportunity can delay
+the upgrade indefinitely. A legacy recovery record alone cannot establish
+Default. Never backfill the selection from current settings, strip proof
+fields or force a drain.
+
+On the same version, reopening preserves the original executor and
+requested provider, including an explicit null for Default. Resume must
+verify that selection before continuing the conversation. Failed settings
+writes still require compensation.
 
 ## Running Tests
 

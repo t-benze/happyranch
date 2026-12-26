@@ -4475,7 +4475,7 @@ class ScheduleStatus(StrEnum):
 class ScheduleRecord(BaseModel):
     """THR-105 Phase 1: a persisted, agent-owned scheduled work commitment.
 
-    Internal primitive is ``Schedule``; user-facing label is "Todos".
+    Internal primitive is ``Schedule``; user-facing label is "Schedules".
     See docs/specs/2026-07-18-agent-scheduled-work-design.md
     and docs/product/prds/2026-07-19-agent-todos.md.
     """

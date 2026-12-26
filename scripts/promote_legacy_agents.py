@@ -83,7 +83,7 @@ def validate(paths: OrgPaths, path: Path, teams: TeamsRegistry) -> AgentDef:
         if config is None:
             raise ValueError('executor_not_registered')
         registry.register_custom_profile(registry.validate_custom_profile_config(agent.executor, config))
-    validate_reasoning_selection(agent.executor, agent.model, agent.reasoning_effort)
+    validate_reasoning_selection(agent.executor, agent.model, agent.reasoning_effort, agent.model_provider)
     agent_definition(paths.root, agent)
     return agent
 

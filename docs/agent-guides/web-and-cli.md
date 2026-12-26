@@ -3182,6 +3182,8 @@ Knowledge shows the localized retired notice and survivor link for a 410 `kb_ent
 
 **W4a-1** translated the mounted Runtime Health and Dreams routes (`features/health/HealthPage.tsx`: header, history-window toggle, stat cards, uptime/relative-age units, loop and HTTP-latency tables, trends; `features/dreams/**`: header eyebrow plural, feed, status pills, counts, quiet state, overview rail and the dream detail drawer with read-only KB history). Submissions publish immediately across the org. Private memory review remains owner-only. Dreams shows the submitted total and links published entries using their actual slugs. A legacy trailing newline travels as `%250A` in the app URL so it stays escaped through wildcard matching. Knowledge restores the newline before caching and sends `%0A` in the entry GET. Exact legacy targets `search` and `stats` retain the published label without a link because those GET routes serve search and view counts. Historical pending and rejected records have no link. The authenticated accept/dismiss POSTs return 410 `kb_review_retired` for old clients. Their deprecated TypeScript mirrors have no UI callers. Browser evidence: `scripts/w4a-browser-evidence.mjs` against the ORDINARY dist; its `API_ROUTES`/`VIEW_ROUTES`/`SWITCH_ROUTES` tables are extended by later W4 slices (W4c Agents/Skills and W4d-1 KB shipped; Usage presentation W4d-2).
 
+Schedules retains the `todos` routes and management command. The UI shows future timing separately from the latest linked task, using the schedule time zone. The creation count measures tasks created regardless of outcome. Pause has no resume action. Cancellation stops future runs and leaves created tasks alone.
+
 **W4b** translated the mounted Todos (`features/todos/**`: list, detail, status pills, rows, recurrence/timezone presentation, Confirm/Edit dialogs), Work Hours (`features/work-hours-config/**`: overview, wakes, agent detail, TierEditorDialog; plus the Work Hours-owned `shared/work-hours/EligibilityEditorDialog.tsx` that Settings ▸ Organization mounts and its `ErrorPanel`) and Audit (`features/audit/**`: page, timeline, filters and the narrative, whose sentences are catalog templates with interpolation) route families. Agent names, task/schedule IDs, actions, timezones, cron/recurrence values and raw payload/error values stay verbatim; every visible date/time goes through `lib/i18n/format.ts` (`formatDateShapeFor` named shapes; feature-local `Intl.DateTimeFormat('en-US' | 'en-CA')` remains only for timezone-conversion parsing and `<input>` values, historically checked by a `format.test.ts` source scan retired under THR-343). Count-bearing Todos/Audit copy uses per-locale plural objects selected by a numeric `count`, and the two Work Hours dialogs pass `closeLabel={t('common.close')}`. Error sites use the same F1 boundary through feature-local `strings.ts` classifiers. Browser evidence: route-table rows added to `scripts/w4a-browser-evidence.mjs`.
 
 **W4c** translated the mounted Agents (`features/agents/**`: roster list, agent detail pane/drawer, AddAgentDialog, TeamEscalationPolicyPage/Card; the former pending-enrollment tab is retired under THR-423) and Skills (`features/skills/**`: catalog, validation, skill detail + assignment panel, custom-skill list/create/detail) route families. User/daemon values (agent names, roles and team identifiers without translation or title-casing, team-policy bodies, contract ids, digests, skill names/slugs/descriptions/SKILL.md bodies, versions, provenance values) stay verbatim; visible dates/times, including policy release/activation history and custom-skill purge completion, use named shapes in `lib/i18n/format.ts` (`dateTime` for those timestamps; historical en/zh-CN rendered-state regressions complemented the source scan, which rejected direct locale-formatting calls before the THR-343 test retirement; current web behavior evidence belongs to Product E2E), count-bearing copy uses plural objects, in-scope dialogs pass `closeLabel={t('common.close')}`, and error sites use the F1 boundary through `classifyAgentError` / `classifySkillError`. Below `md` the Agents roster stacks above the detail pane (height-capped, internally scrolling) instead of a fixed 244px rail, so the detail is not squeezed at 390px. The outer `AgentsPage` page column (`overflow-y-auto` at all widths) is the single scroll owner (THR-376 A13): below `md` the two-pane body and the detail `<main>` no longer clip to the leftover height, so the page column scrolls to the detail pane; `md` and up is unchanged. Browser evidence: route-table rows added to `scripts/w4a-browser-evidence.mjs`.
@@ -3664,12 +3666,13 @@ browser control (nor, since THR-336, does `reviewer_agents`, above). Removing th
 
 The serializer is an allow-list: no secret fields (permission_mode, codex_sandbox_mode, feishu credentials, daemon bind/port, allow_rules) are ever serialized. `extra='forbid'` on the PUT body rejects unknown/sensitive keys with 422.
 
-The API exposes `org.dreaming.min_completed_tasks` (3), `min_memory_writes`
-(2) and `daily_cap` (5). These integer fields are optional under `dreaming`
-on PUT. Organization and dialog saves omit them, preserving stored policy
-through the recursive merge. Catch-up is a peer of `schedule` on the wire
-and nested under it in storage. The API ignores the legacy `agents` field
-under `dreaming` on PUT and omits it from responses. Other unknown fields
+The API exposes `org.dreaming.min_completed_tasks` (3) and
+`min_memory_writes` (2). Both integers are optional under `dreaming` on PUT.
+Organization and dialog saves omit them, preserving stored policy through
+the recursive merge. Catch-up is a peer of `schedule` on the wire and nested
+under it in storage. The API ignores legacy `agents` and `daily_cap` fields
+under `dreaming` and omits them from responses and schemas. Sending only
+these fields returns 200 without writing the section. Other unknown fields
 are refused with 422.
 See [org settings storage](runtime-and-configuration.md#org-settings-storage-thr-095).
 
@@ -4433,12 +4436,30 @@ happyranch set-model --org <org> dev_agent --reasoning-effort high
 happyranch set-model --org <org> dev_agent --clear-reasoning-effort
 ```
 
-The CLI with no model/effort options still clears model. The UI presents a plain text input; blank on explicit Save uses Default; a custom adapter without an input-v2 effort declaration is disabled with an English/zh-CN explanation. Unsupported levels and conflicts show localized errors and retain the draft; Save uses actual persistence and refetch. OpenCode requires a pinned `provider/model`, while existing `#variant` or Pi thinking suffixes are preserved when effort is unset and must agree when explicit. [Static mappings and custom opt-in](../specs/2026-10-11-agent-reasoning-effort.md) describe transport only; account/model support and native OpenCode transport remain separate limits.
+The CLI with no model/effort options still clears model. The UI presents a plain text input; blank on explicit Save uses Default; a custom adapter without an input-v2 effort declaration is disabled with an English/zh-CN explanation. Unsupported levels and conflicts show localized errors and retain the draft; Save uses actual persistence and refetch. OpenCode accepts a bare model when Model provider is set and otherwise requires `provider/model` for explicit effort. Existing `#variant` or Pi thinking suffixes are preserved when effort is unset and must agree when explicit. [Static mappings and custom opt-in](../specs/2026-10-11-agent-reasoning-effort.md) describe transport only; account/model support and native OpenCode transport remain separate limits.
+
+The [Model provider field](agent-executors-and-permissions.md#model-provider)
+uses prereq `model_provider_mode` and shares Model's draft and Save. Custom
+profiles show a disabled field. The pane labels `invalid_model_provider` errors
+as Model provider. For Pi and OpenCode with a valid explicit provider, an
+empty or null model returns `required` on creation, enrollment and updates.
+With Pi, enter a model such as `zai-org/GLM-5.3` and the provider `sail` in
+separate fields. A leading prefix matching the provider exactly is optional
+and stripped once for launch only. With OpenCode, a slash-qualified model
+must start with the selected provider.
+A stale CLI requires reloading and reapplying provider, model and effort.
+Changing or clearing the provider can prevent pending Codex recovery.
+Whitespace alone in Model returns `blank_model` before
+replacement, including for custom profiles. Empty or null still clears Model
+when the remaining selection is valid.
+An executor switch clears omitted selections. If the second write fails, correct
+the draft against the new executor. Existing CLI set-model sends no provider.
+Without options it still clears model, which can fail if a provider requires one.
 
 Model/effort drafts require the actual selected agent and successfully loaded executor metadata; loading, failed reads and empty lists remain distinct from a ready custom adapter without effort support. Saved values and failed drafts stay visible. The Save button enforces readiness and prevents duplicate in-flight saves. A display placeholder never binds a request. Ready legacy/model-only adapters still allow model edits; repository-only edits do not depend on effort support. Refetch does not rebind an authored pair to a new executor: its original expected_executor still reaches the server stale409 check. Explicit executor selection resets the dependent draft, then executor and pair saves remain two separate writes.
 
 The backend route is `PUT /api/v1/orgs/{slug}/agents/{agent_name}/model` with payload
-`{"model": "<id>" | null, "reasoning_effort": "<level>" | null, "expected_executor": "<profile>"}`. Each selection member is optional: omission preserves it and null clears it. Invalid types/values or unsupported/conflicting effort return422 before canonical replacement. The UI binds each draft to its selected CLI; a saved CLI mismatch returns409 `reasoning_executor_changed`. It atomically updates the selection in org/agents/<name>.md frontmatter (THR-095).
+`{"model": "<id>" | null, "model_provider": "<id>" | null, "reasoning_effort": "<level>" | null, "expected_executor": "<profile>"}`. Each selection member is optional: omission preserves it and null clears it. Invalid types/values or unsupported/conflicting effort return422 before canonical replacement. The UI binds each draft to its selected CLI; a saved CLI mismatch returns409 `reasoning_executor_changed`. It atomically updates the selection in org/agents/<name>.md frontmatter (THR-095).
 
 When a model is set AND the executor profile has a `model_arg` template (all four built-in
 profiles do — verified per CLI), the executor injects the substituted model flags into the

@@ -3995,6 +3995,42 @@ class TasksMixin:
             self._conn.rollback()
             raise
 
+    @contextmanager
+    def _recovery_refusal_writer(self) -> Iterator[None]:
+        """Serialize no-store refusal against roster changes and callback admission."""
+        with self._team_move_coordinator.gate, self._lock:
+            if self._conn.in_transaction:
+                raise RuntimeError("recovery refusal requires its own transaction")
+            self._conn.execute("BEGIN IMMEDIATE").close()
+            try:
+                yield
+                self._conn.commit()
+            except BaseException:
+                self._conn.rollback()
+                raise
+
+    def _refuse_recovery_uncommitted(self, task, agent, note):
+        """Called under the original step's writer after result and claim arbitration."""
+        if not self._conn.in_transaction:
+            raise RuntimeError("recovery refusal requires an owned writer")
+        with self._task_owner_mutation(task.id):
+            now = datetime.now(timezone.utc).isoformat()
+            with closing(self._conn.execute(
+                """UPDATE tasks SET status='failed', completed_at=?, updated_at=?, note=?,
+                   block_kind=NULL, active_chain=NULL, active_fanout=NULL
+                   WHERE id=? AND assigned_agent=? AND current_session_id=?
+                   AND orchestration_step_count=? AND status='in_progress'
+                   AND block_kind IS NULL AND cancelled_at IS NULL""",
+                (now, now, note, task.id, agent, task.current_session_id, task.orchestration_step_count))) as changed:
+                if changed.rowcount != 1:
+                    return False
+            env = self.get_active_authority_continue_envelope(task.id)
+            if env is not None and not self._abort_continue_uncommitted(
+                    env, task.id, agent, "task failed without the permitted continued-turn decision", now):
+                raise RuntimeError("continuation closure lost")
+            self._refresh_chain_child_uncommitted(task.id)
+            return True
+
     def _claim_task_completion_recovery_uncommitted(
         self, *, task_id: str, agent: str, origin_session_id: str,
         recovery_session_id: str, provider_session_id: str,

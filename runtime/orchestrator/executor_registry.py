@@ -687,14 +687,21 @@ class ModelShapeError(ValueError):
         super().__init__(f"Invalid model shape for executor {name}; expected {pattern}; escape hatch: {escape}")
 
 
-def validate_reasoning_selection(name: str, model: str | None, effort: str | None) -> None:
+def validate_reasoning_selection(
+    name: str, model: str | None, effort: str | None, model_provider: str | None = None,
+) -> None:
     """Shared admission/save/launch checks; model shapes do not require effort."""
+    from runtime.adapters.model_provider import ModelProviderError, normalize_selection
     profile = get_registry().get_profile(name)
     if profile is not None and profile.kind == "builtin":
         from runtime.adapters import get_builtin_catalog, model_effort_args
         from runtime.config import settings
 
         descriptor = next((d for d in get_builtin_catalog() if d.name == profile.name), None)
+        if model_provider is not None:
+            if descriptor is None:
+                raise ModelProviderError("Executor does not support model_provider")
+            model, effort = normalize_selection(descriptor, model_provider, model, effort)
         if model is not None and descriptor is not None and descriptor.model_pattern is not None:
             aliases = settings.builtin_model_aliases.get(profile.name, [])
             if model not in aliases and (
@@ -706,5 +713,7 @@ def validate_reasoning_selection(name: str, model: str | None, effort: str | Non
         if effort is None:
             return
         model_effort_args(profile.name, model, profile.model_arg, effort)
+    elif model_provider is not None:
+        raise ModelProviderError("Executor does not support model_provider")
     elif effort is not None and (not isinstance(effort, str) or effort not in reasoning_effort_values(name)):
         raise ValueError(f"Unsupported reasoning_effort for {name}: {effort!r}")

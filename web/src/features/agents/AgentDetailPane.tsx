@@ -62,6 +62,7 @@ interface DirtyState {
   executor?: string;
   /** Per-agent model string; empty string = unset/default (matches CLI clear semantics). */
   model?: string;
+  modelProvider?: string;
   reasoningEffort?: string;
   selectionExecutor?: string;
   /** Repos as a whole-dict replace: the current (possibly edited) map. */
@@ -77,7 +78,7 @@ interface DirtyState {
  */
 type SaveErrorItem =
   | { kind: 'executorUnavailable'; name: string }
-  | { kind: 'executor' | 'model'; view: AgentErrorView }
+  | { kind: 'executor' | 'model' | 'modelProvider'; view: AgentErrorView }
   | { kind: 'repo'; name: string; view: AgentErrorView };
 
 function renderSaveError(item: SaveErrorItem, t: Translate): string {
@@ -86,6 +87,8 @@ function renderSaveError(item: SaveErrorItem, t: Translate): string {
       return t('agents.detail.saveErr.executorUnavailable', { name: item.name });
     case 'executor':
       return t('agents.detail.saveErr.executor', { message: renderAgentError(item.view, t) });
+    case 'modelProvider':
+      return t('agents.detail.saveErr.modelProvider', { message: renderAgentError(item.view, t) });
     case 'model':
       return t('agents.detail.saveErr.model', { message: renderAgentError(item.view, t) });
     case 'repo':
@@ -158,18 +161,25 @@ export function AgentDetailPane({ agentName, teamUrl, onClose, onStartThread, on
     setRepoAddUrl('');
   }, [agentName, slug]);
 
-  const isDirty = dirty.executor !== undefined || dirty.model !== undefined || dirty.reasoningEffort !== undefined || dirty.repos !== undefined;
+  const isDirty = dirty.executor !== undefined || dirty.model !== undefined || dirty.modelProvider !== undefined || dirty.reasoningEffort !== undefined || dirty.repos !== undefined;
   const repoStagingDirty = showRepoAdd && (repoAddName.trim() !== '' || repoAddUrl.trim() !== '');
 
   // A display placeholder is never an executor identity for a draft or request.
   const selectedExecutor = dirty.executor ?? agent?.executor;
   const displayExecutor = selectedExecutor ?? '—';
-  const displayModel = dirty.model !== undefined ? dirty.model : (agent?.model ?? '');
-  const displayEffort = dirty.reasoningEffort ?? agent?.reasoning_effort ?? '';
+  const displayModel = dirty.model ?? (dirty.executor ? '' : agent?.model ?? '');
+  const displayProvider = dirty.modelProvider ?? (dirty.executor ? '' : agent?.model_provider ?? '');
+  const displayEffort = dirty.reasoningEffort ?? (dirty.executor ? '' : agent?.reasoning_effort ?? '');
   const effortOption = [...executorOptions.selectable, ...executorOptions.unavailable]
     .find((option) => option.name === displayExecutor);
   const agentReady = !agentsQuery.isLoading && !agentsQuery.isError && !!agent?.executor;
   const selectionReady = agentReady && executorOptions.state === 'ready' && effortOption?.present === true;
+  const providerMode = effortOption?.modelProviderMode;
+  const providerHelp = providerMode === 'platform' ? 'agents.detail.providerClaude'
+    : providerMode === 'prefix' ? 'agents.detail.providerOpenCode'
+    : providerMode === 'flag' ? 'agents.detail.providerPi'
+    : providerMode === 'config' ? 'agents.detail.providerCodex'
+    : 'agents.detail.providerUnsupported';
   const effortSupported = selectionReady && effortOption?.present === true && (effortOption.kind === 'builtin' ||
     (effortOption.kind === 'custom' && (effortOption.reasoningEffortValues?.length ?? 0) > 0));
   const selectionHelpKey = agentsQuery.isLoading ? 'agents.detail.selectionLoading'
@@ -212,38 +222,41 @@ export function AgentDetailPane({ agentName, teamUrl, onClose, onStartThread, on
         const next = { ...prev };
         delete next.executor;
         delete next.model;
+        delete next.modelProvider;
         delete next.reasoningEffort;
         delete next.selectionExecutor;
         return next;
       });
     } else {
-      setDirty((prev) => ({ ...prev, executor: val, model: '', reasoningEffort: '', selectionExecutor: val }));
+      setDirty((prev) => {
+        const next = { ...prev, executor: val, selectionExecutor: val };
+        delete next.model;
+        delete next.modelProvider;
+        delete next.reasoningEffort;
+        return next;
+      });
     }
     setSaveError(null);
   }, [agentReady, executorOptions.state, currentExecutorName, liveSelectableNames]);
 
-  const onModelChange = useCallback((val: string) => {
+  const changeSelection = (field: 'model' | 'modelProvider' | 'reasoningEffort', value: string) => {
     if (saveInFlight.current || !selectionReady || !selectedExecutor) return;
-    const trimmed = val.trim();
-    const currentAgentModel = dirty.executor ? '' : (agent?.model ?? '');
-    if (trimmed === (currentAgentModel || '')) {
-      setDirty((prev) => {
-        const next = { ...prev };
-        delete next.model;
-        if (next.reasoningEffort === undefined && next.executor === undefined) delete next.selectionExecutor;
-        return next;
-      });
-    } else {
-      setDirty((prev) => ({ ...prev, model: trimmed, selectionExecutor: prev.selectionExecutor ?? selectedExecutor }));
-    }
+    if ((field === 'modelProvider' && !providerMode) || (field === 'reasoningEffort' && !effortSupported)) return;
+    const saved = { model: agent?.model, modelProvider: agent?.model_provider, reasoningEffort: agent?.reasoning_effort };
+    setDirty((prev) => {
+      const next = { ...prev };
+      if (value === (prev.executor ? '' : saved[field] ?? '')) {
+        delete next[field];
+        if (next.model === undefined && next.modelProvider === undefined &&
+            next.reasoningEffort === undefined && next.executor === undefined) delete next.selectionExecutor;
+      } else {
+        next[field] = value;
+        next.selectionExecutor ??= selectedExecutor;
+      }
+      return next;
+    });
     setSaveError(null);
-  }, [agent?.model, dirty.executor, selectedExecutor, selectionReady]);
-
-  const onEffortChange = useCallback((val: string) => {
-    if (saveInFlight.current || !effortSupported || !selectedExecutor) return;
-    setDirty((prev) => ({ ...prev, reasoningEffort: val, selectionExecutor: prev.selectionExecutor ?? selectedExecutor }));
-    setSaveError(null);
-  }, [effortSupported, selectedExecutor]);
+  };
 
   // Repository draft actions refuse while a save is in flight: a newer draft
   // can never be cleared by the older save's success.
@@ -296,7 +309,7 @@ export function AgentDetailPane({ agentName, teamUrl, onClose, onStartThread, on
     },
   });
 
-  const hasSelectionDraft = dirty.executor !== undefined || dirty.model !== undefined || dirty.reasoningEffort !== undefined;
+  const hasSelectionDraft = dirty.executor !== undefined || dirty.model !== undefined || dirty.modelProvider !== undefined || dirty.reasoningEffort !== undefined;
   const canSave = agentReady && (!hasSelectionDraft || selectionReady);
 
   const onSave = useCallback(async () => {
@@ -333,6 +346,12 @@ export function AgentDetailPane({ agentName, teamUrl, onClose, onStartThread, on
               agentName,
               body: { executor: dirty.executor },
             });
+            // A later model refusal must never replay a completed switch.
+            setDirty((prev) => {
+              const next = { ...prev };
+              delete next.executor;
+              return next;
+            });
           } catch (err: unknown) {
             rawErrors.push(err);
             errors.push({ kind: 'executor', view: classifyAgentError(err, 'agents.error.saveFailed') });
@@ -344,19 +363,21 @@ export function AgentDetailPane({ agentName, teamUrl, onClose, onStartThread, on
       }
 
       // Save model and effort together against the CLI displayed by this draft.
-      if (dirty.model !== undefined || dirty.reasoningEffort !== undefined) {
+      if (dirty.model !== undefined || dirty.modelProvider !== undefined || dirty.reasoningEffort !== undefined) {
         try {
           await setModel.mutateAsync({
             agentName,
             body: {
               ...(dirty.model !== undefined ? { model: dirty.model || null } : {}),
+              ...(dirty.modelProvider !== undefined ? { model_provider: dirty.modelProvider || null } : {}),
               ...(dirty.reasoningEffort !== undefined ? { reasoning_effort: dirty.reasoningEffort || null } : {}),
               expected_executor: dirty.selectionExecutor ?? selectedExecutor,
             },
           });
         } catch (err: unknown) {
-            rawErrors.push(err);
-          errors.push({ kind: 'model', view: classifyAgentError(err, 'agents.error.saveFailed') });
+          rawErrors.push(err);
+          const kind = (err as { code?: string } | null)?.code === 'invalid_model_provider' ? 'modelProvider' : 'model';
+          errors.push({ kind, view: classifyAgentError(err, 'agents.error.saveFailed') });
         }
       }
 
@@ -627,6 +648,22 @@ export function AgentDetailPane({ agentName, teamUrl, onClose, onStartThread, on
           )}
         </section>
 
+        <section className="bg-surface-raised border-border-default shadow-pasture-sm rounded-lg border p-4">
+          <label htmlFor="agent-model-provider" className="text-overline text-text-muted mb-3 block tracking-wider uppercase">
+            {t('agents.detail.modelProvider')}
+          </label>
+          <input id="agent-model-provider" type="text" value={displayProvider}
+            placeholder={t('agents.detail.effortDefault')}
+            aria-describedby="agent-model-provider-help"
+            disabled={saving || !selectionReady || !providerMode || modelReadOnlyHost !== null}
+            onChange={(event) => changeSelection('modelProvider', event.target.value)}
+            className="border-border-subtle bg-surface-raised w-full max-w-xs rounded-md border px-3 py-1.5 text-sm focus:outline-none focus:ring-1 focus:ring-accent-soft" />
+          <p id="agent-model-provider-help" className="text-text-muted mt-2 text-xs break-words">
+            {t(selectionHelpKey ?? providerHelp)}
+            {selectionReady && providerMode && <> {t('agents.detail.providerDefault')}</>}
+          </p>
+        </section>
+
         {/* Model — freeform text input (executor-dependent, not a fixed enum) */}
         <section className="bg-surface-raised border-border-default shadow-pasture-sm rounded-lg border p-4">
           <h3 className="text-overline text-text-muted mb-3 tracking-wider uppercase">
@@ -636,7 +673,7 @@ export function AgentDetailPane({ agentName, teamUrl, onClose, onStartThread, on
             type="text"
             value={displayModel}
             disabled={saving || !selectionReady || modelReadOnlyHost !== null}
-            onChange={(e) => onModelChange(e.target.value)}
+            onChange={(e) => changeSelection('model', e.target.value)}
             placeholder={displayExecutor !== '—' ? t('agents.detail.modelDefault', { executor: displayExecutor }) : t('agents.detail.modelUnset')}
             className="border-border-subtle bg-surface-raised w-full max-w-xs rounded-md border px-3 py-1.5 text-sm focus:outline-none focus:ring-1 focus:ring-accent-soft"
             aria-label={t('agents.detail.model')}
@@ -654,7 +691,7 @@ export function AgentDetailPane({ agentName, teamUrl, onClose, onStartThread, on
             placeholder={t('agents.detail.effortDefault')}
             aria-describedby="agent-reasoning-effort-help"
             disabled={saving || !effortSupported || modelReadOnlyHost !== null}
-            onChange={(event) => onEffortChange(event.target.value)}
+            onChange={(event) => changeSelection('reasoningEffort', event.target.value)}
             className="border-border-subtle bg-surface-raised w-full max-w-xs rounded-md border px-3 py-1.5 text-sm focus:outline-none focus:ring-1 focus:ring-accent-soft" />
           <p id="agent-reasoning-effort-help" className="text-text-muted mt-2 text-xs">
             {t(effortHelpKey)}

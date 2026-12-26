@@ -48,6 +48,7 @@ class AgentDef:
     description: str | None = None
     model: str | None = None
     reasoning_effort: str | None = None
+    model_provider: str | None = None
 
 
 def _parse_iso(ts: object) -> datetime | None:
@@ -160,6 +161,10 @@ def parse_agent_text(text: str, *, expected_name: str) -> AgentDef:
     if reasoning_effort is not None and (not isinstance(reasoning_effort, str) or not reasoning_effort.strip()):
         raise AgentParseError("reasoning_effort must be a non-empty string or null")
 
+    model_provider = fm.get("model_provider")
+    if model_provider is not None and (not isinstance(model_provider, str) or not model_provider):
+        raise AgentParseError("model_provider must be a non-empty string or null")
+
     return AgentDef(
         name=name,
         team=team,
@@ -174,6 +179,7 @@ def parse_agent_text(text: str, *, expected_name: str) -> AgentDef:
         description=description,
         model=model,
         reasoning_effort=reasoning_effort,
+        model_provider=model_provider,
     )
 
 
@@ -196,6 +202,8 @@ def render_agent_text(agent: AgentDef) -> str:
         ),
         "model": agent.model,
     }
+    if agent.model_provider is not None:
+        fm["model_provider"] = agent.model_provider
     if agent.reasoning_effort is not None:
         fm["reasoning_effort"] = agent.reasoning_effort
     fm_text = yaml.safe_dump(fm, sort_keys=False).strip()

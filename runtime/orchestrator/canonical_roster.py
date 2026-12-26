@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import threading
+import time
 from contextlib import contextmanager
 from functools import wraps
 from pathlib import Path
@@ -23,14 +24,17 @@ _ACQUIRE_TIMEOUT_SECONDS = 0.25
 
 
 @contextmanager
-def canonical_roster(root: Path):
+def canonical_roster(root: Path, *, deadline: float | None = None):
     key = os.path.abspath(root)
     with _registry_lock:
         lock = _locks.setdefault(key, threading.RLock())
     # Some legacy readers already own DB. Never wait unboundedly behind a file
     # owner that may next need DB for a snapshot: after the short bounded wait,
     # defer instead of introducing reverse order.
-    if not lock.acquire(timeout=_ACQUIRE_TIMEOUT_SECONDS):
+    timeout = _ACQUIRE_TIMEOUT_SECONDS
+    if deadline is not None:
+        timeout = min(timeout, deadline - time.monotonic())
+    if timeout <= 0 or not lock.acquire(timeout=timeout):
         from runtime.infrastructure.team_move_store import TeamMoveError
         raise TeamMoveError("team_move_canonical_replacement_busy")
     try:

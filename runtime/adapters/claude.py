@@ -31,6 +31,7 @@ class ClaudeAdapter:
         reasoning_effort: str | None = None,
         model_arg: list[str] | None = None,
         resume_session_id: str | None = None,
+        model_provider: str | None = None,
     ) -> list[str]:
         """Build the argv list for a Claude Code subprocess launch.
 
@@ -47,7 +48,7 @@ class ClaudeAdapter:
         """
         cmd: list[str] = [cli_path]
         from runtime.adapters import model_effort_args
-        cmd += model_effort_args("claude", model, model_arg, reasoning_effort)
+        cmd += model_effort_args("claude", model, model_arg, reasoning_effort, model_provider)
         cmd += [
             "-p",
             "--permission-mode",

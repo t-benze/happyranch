@@ -2,15 +2,141 @@
 
 ## Sub-threads private history (THR-447)
 
-[The S1 read contract](../../specs/2026-12-22-subthreads.md) covers only an
-in-process projection and child input. Opening setup fixes the parent cutoff.
+The [private Start writer](../../specs/2026-12-22-subthreads.md#private-start-and-reconciliation)
+is only called explicitly on synthetic scratch databases. Verify the key
+against the authorized parent before lookup. Require complete membership
+timestamps and matching receipt and link neighbors. A passive miss remains uncertain.
+For absence and closure without a submission, recheck the opener. Prove
+each submitted and stored prefix separately. All decisions still require
+the complete bounded parent audit check. Exhaustion withholds the answer
+and can prevent settlement indefinitely.
+Explicit reconciliation returns an authorized decision
+or permanently closes the missing key. No ordinary thread, membership,
+invocation, charge or notification is created.
+
+The [private logical writer](../../specs/2026-12-22-subthreads.md#private-logical-turns)
+keeps Start immutable. It reserves openings in order, at most two named
+follow-ups in total and a separate lead summary. Only committed answers
+count. Stop freezes that prefix. Recheck the exact owner and generation,
+including on reopen. A pending slot or returned result grants no execution,
+cleanup or parent access.
+
+A private selected read or exact-version Stop requires an owner binding to
+the current store and the original assignment before index access. Recheck
+that binding before either protected layout and index lookup, compare both
+complete sealed views, and return only the confirmed loaded identity, phase
+and version after disposal. Stop uses separate live control. After an
+uncertain outcome, keep outside pending state and inspect with fresh
+authorization. A lost response does not authorize a resend.
+
+A damaged link blocks operations that depend on it. An open owner can
+still use intact intervals. Orphaned rows prevent a fresh database open
+at the shared foreign-key check. Neither refusal settles a pending key.
+
+[The private S1 contract](../../specs/2026-12-22-subthreads.md) covers a
+reviewed projection, child input and one private pipe exchange. Opening setup fixes the parent cutoff.
 Founder renames preserve the reviewed cutoff when the audit trail connects
 the original subject to the current one. A broken trail blocks capture and replay.
 Ordinary sends and parent session resume continue unchanged. A verified
 conversational reply remains eligible after a self-dispatch on that turn.
+Setup and each recheck require a usable consumption timestamp for the
+linked reply. Inconsistent evidence blocks the entire private read.
 Follow-up targets must differ from the author of the winning nomination.
-Neither an invitation nor a page cursor grants parent access. No route,
-executor, skill or product exposure exists for these private readers.
+Neither an invitation nor a page cursor grants parent access. The typed result grants no wake, routing or publication authority.
+The [serial Linux control](../../operations/subthread-parent.md) now runs
+an invitee opening, a nominated lead reply and a lead summary on separate
+supervised pipes between the ordinary declines at #19 and #20. The fixture
+passes parsed answers in order and interleaves a later review between turns.
+After #20 it checks separate ordinary eviction, missed callback and throttle
+schedules, then reconstructs a frozen lead turn under a fresh attempt. Only the parent
+uses a thread token and saves its session. No live caller or product exposure.
+
+## Provider changes
+
+An actual model provider change resets all thread pairs for the agent. Record
+`thread_session_invalidated` with `model_provider_change` and matched row count
+in the reset transaction when there are matches. A combined executor switch uses
+`executor_switch` once. Preserve unrelated pairs. In-flight preparations that
+have begun selection are fenced at commit, save, clear and eviction, including
+A → B → A. Every executor switch, founder model PUT and manager update
+excludes new selection and session mutation from its first owned write through
+publication and native settlement. This includes unchanged and sparse saves.
+A successful unchanged save or proven rollback preserves live selections.
+Under the pair guard the runner takes the teams lock and joins one registered
+invocation worker. That worker revalidates the live owner and abort control,
+checks exclusion and marks selection started under the move gate and DB
+lock. It drops both locks for the canonical roster read and checks the owner
+again before returning. This keeps provisional bytes out of the launch even
+if a later rollback restores the same file and pair. A writer that finishes
+before the mark can supply a new selection.
+A later incompatible change revokes the mark even after a change back.
+Preparation, launch commitment and retry recheck eligibility.
+
+The runner retains the pair guard through the original worker's return,
+including repeated cancellation. Each completion worker acquires the DB lock off the
+event loop and either returns a transient writer to wait for or performs the
+guarded operation under that same lock. The loop waits outside all synchronous
+locks and submits a new attempt after wake. A successor writer can win again.
+A signalled writer still installed means uncertainty and fences the mutation.
+
+Saving, clearing and eviction require the original live owner, selection,
+abort control, invocation and expected session ID **and** watermark. A first
+save can start from an empty pair. A nudge clear requires a still-pending
+invocation. The authentic eviction observation and conditional stale-ID
+clear commit together before fallback admission. Fallback saves compare
+against the cleared ID and retained watermark. A reuse audit describes the
+completed resume independently of whether its pair update won.
+
+All three settings writers take the async writer gate before the teams lock.
+One worker owns native registration, naming refresh, validation, pending
+checks and registration, physical changes or compensation, publication and
+native exit. It runs each reset and audit transaction from lock acquisition
+through commit or rollback without suspending. Only a settled writer can
+retire its own event under the DB lock. It marks started owners stale on
+committed invalidation and removes its matching entry in that same section.
+The loop joins the original call before signalling, even on failure or
+repeated cancellation. After the first cancellation, the join shields
+against repeated delivery from the enclosing ASGI cancel scope so the
+worker can finish. The caller still receives the interruption after the
+join. A later writer has a distinct event.
+
+Manager updates and executor switches hold the async writer, teams and DB locks
+in that order from before workspace capture through drained reconciliation and
+compensation. A concurrent memory POST either precedes capture or writes its
+entry and index after compensation. Physical workspace locks stay local to
+synchronous work.
+
+When a manager update keeps the executor and provider, the original worker
+attempts one separate `agent_managed` audit after successful publication,
+certain native exit, matching retirement and deferred error checks. This
+includes simple replacements and reconciled saves. Cancellation waits for
+the attempt and any rollback before the loop wakes waiters. Audit failure
+leaves the published edit in place. Refused, compensated and uncertain
+writes never take this success path. Founder and manager selection changes
+commit the reset and both applicable audits together.
+After the existing access, team, revision and expected-executor checks, an
+unresolved selection blocks executor switches, founder model saves and manager
+updates, even identical or sparse requests. Check before bootstrap or replacement.
+All three writers can lose a lease or journal receipt before observing the fence.
+On refused entry, require an idle connection before and after, no namespace
+lease, ready authority with no unresolved journal, unchanged definition bytes
+and successful restoration of any captured bootstrap changes. This applies
+even before canonical entry, including a failure to reread or render the
+definition after workspace setup. Leave a newer definition untouched. A writer that
+entered the mutation publishes its own journal on exit. If staging fails before
+replacement, propagate the refusal through dependency rollback and lease
+release. Verify the original bytes, restored profile mirror, idle database and
+absent lease. Only the owned fence may remain for publication. Defer the
+original error through normal settlement. Equal bytes alone cannot establish
+a clean refusal. Release pending only after successful writer settlement.
+A failed reset transaction acquisition requires an idle connection before and after
+the attempt. After acquisition, a precommit failure requires a confirmed
+rollback. The writer restores the definition it still owns and any captured
+bootstrap files before publishing the old state and returning the error.
+Uncertain ownership, compensation, commit or publication keeps reuse fenced.
+Cancellation drains admitted work, including workspace restoration. A committed
+change invalidates old owners before cancellation reaches the caller.
+See the [finite safety model](../../specs/formal/provider-resume/README.md).
 
 ## Private-file message publication (P5-A)
 

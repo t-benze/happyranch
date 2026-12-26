@@ -1547,6 +1547,11 @@ Restart has no reconstruction authority for an unclosed native invocation. Curre
 engine-2 authenticated closed job waits may admit a new same-visit segment; a
 retained carrier alone remains evidence only.
 
+Sequential Usage is independent of these proofs. Once the final executor
+payload reaches the orchestrator, it observes supplied Usage after the normal
+session end or during unwind, before attachment cleanup and report lookup.
+An accounting failure grants no new launch, retry, closure or settlement.
+
 Fresh sequential accept, transition and terminal return share one atomic writer;
 notification is after COMMIT. Original-source stable transition/return keys are
 purpose-separated. CAS=c before accept, c for transition, c+1 for terminal return;
@@ -1617,6 +1622,24 @@ duplicate or conflicting evidence still refuses. This permits loading the org
 with the affected visit fenced. Dispatch remains blocked and consumers that
 require closure still receive `launch_failure_unsettled`. No proof, event,
 result or new invocation is created by validation.
+
+Founder cancellation can cancel the source, carrier and step while the
+workflow remains running with progress `cancelling`. Both mixed cancellation
+paths validate the new fences before stamping the tasks. Only that validation
+may see a pending, unstamped step for a cancelling run. It matches the exact
+org, source, run, active visit, task, new Founder event and resulting CAS.
+A full-source read can revisit earlier moves from the same loop. Ordinary
+reads stay strict even on the writer connection. The writer discards these
+identities before stamping. A refusal rolls back the entire write.
+
+For a cancelling run, committed and checkpoint replay require a cancelled
+step with the writer's UTC `cancelled_at` (seconds or six fractional digits,
+`+00:00`) and no completion timestamp. Both stages require the verified
+`founder_cancel` event for that source and active visit, the original pending
+fingerprint, the recorded failure and the matching unknown journal entry.
+The visit stays queued and unbound. Redispatch, native closure and automatic
+finish stay blocked. A queued-only reader rejects committed cancellation
+history. Keep a compatible reader on rollback and preserve the journal.
 
 An intent/unsettled/closed disposition awaiting settlement, or an unresolved native
 owner, fences fresh queue delivery **before** another SID/reservation/preparation.

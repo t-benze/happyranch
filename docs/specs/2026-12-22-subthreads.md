@@ -1,8 +1,10 @@
-# Sub-threads · private history and input
+# Sub-threads · private history, input, stdio, Start and logical turns
 
-THR-447 S1 R covers synchronous reads and serialization only. No daemon
-entry point calls these modules. They create no membership, task, session,
-invocation, audit record, durable discussion or right to inspect a parent.
+THR-447 S1 covers private reads and supervised duplex exchanges for a
+serial discussion. No daemon entry point calls these modules.
+Each directed turn owns a fresh process and runtime session ID. It creates
+no membership, task, parent session, thread invocation, durable discussion
+or right to inspect a parent.
 
 ## Owner obligations
 
@@ -45,6 +47,11 @@ budgets. Each old subject must match the preceding value and the final
 subject must match the parent. A valid rename preserves the reviewed
 cutoff and digest. Subjects never enter the child input. An internal
 message also needs a matching consumed REPLY on that exact sequence.
+Whenever capture or revalidation relies on consumption, require a complete
+consumed_at value stored as TEXT, at most 128 UTF-8 bytes, accepted by
+datetime.fromisoformat as in the invocation reader. Missing, malformed or
+oversized evidence makes the history unavailable. The timestamp proves
+consumption only together with the existing link, speaker and status checks.
 A separate task dispatch on the same invocation does not change reply
 origin. Ignore retired addressing metadata throughout capture and replay.
 
@@ -93,6 +100,357 @@ prompt_too_large. Pages remain available for older rows. A retry requires
 fresh assembly. No ambient context or prior session enters the envelope.
 
 [Standalone checks](../operations/local-ci.md#private-sub-threads-history-and-input)
-supply synthetic admission. Real owner gates, supervised transport,
-negotiation and hook evidence, final wire sizing, typed result consumption,
-durable settlement and product exposure remain separate work.
+supply synthetic admission and a deterministic in-process peer.
+
+## Private stdio handoff
+
+`Prepared(history, owner)` is the prelaunch check. It reserves an attempt,
+renders once through SubthreadAttempt and checks the escaped frame bound.
+Mandatory overflow still raises `prompt_too_large`. The caller keeps the
+prepared object private. Bind exactly one fresh process to that reservation
+before handing its unused binary pipes to `exchange(process)`.
+
+### Private supervised directed turn
+
+`runtime.daemon.subthread_attempt` accepts a trusted, serial window in the
+[sealed Linux exercise](../operations/subthread-parent.md) only. Seed it with
+parent identities. Supply the approved prefix, current policy and generation
+under the same gate as revocation. The pinned read-only receiver and known
+empty configuration provide independent evidence. No installed executor,
+assigned repository or concurrent writer is supported.
+
+Validate each assigned invitee opening, nominated follow-up or lead summary
+against the reviewed history before preparing workspace caches. Recheck the
+assignment with the launch evidence. The permanent speaker selects the
+workspace and owns the runtime session and cleanup even when profiles match.
+The fixture passes the two parsed answers with distinct IDs to the summary.
+It interleaves a later review between turns without sharing reply prefixes.
+
+The original caller pins the org and joins the worker. It refreshes canonical
+instructions, materializes and checks both skill roots, checks the empty
+repository set and enters host and provider admission once. Empty producer
+attribution gets the light limits and the existing other receipt bucket.
+A separate cleanup owner binds the real org database, agent, preparation,
+runtime session and attempt before launch. No task, reply, retry or new
+producer is registered. Use only the original bound handle. Require clean
+exit, terminal success, released admission and verified cleanup retirement
+before returning a private candidate. A submitted but rejected result retains
+usage uncertainty. Match the original grant, cleanup target and process
+checks to the terminal receipt. Join the same process even if cancellation
+at bind skipped the exchange. Missing pipes prevent exchange. A grant lost
+after successful process exit still invalidates the candidate. Preserve
+reported usage. Unknown closure holds the window. Never infer restart
+or prior-boot recovery from a current clean return.
+
+The trusted owner implements the following contract off the event loop.
+
+* Serialize admission, rights, source changes, content rules, cancellation,
+  process custody and evidence changes with the same timed lock. Supply
+  bounded local observations and immutable evidence. `current(None)` covers
+  preflight. Thereafter return evidence only for the very same process,
+  streams, attempt and live grant. Return None on loss, cancellation, expiry,
+  unsupported or unverified state. Advance generation even across restoration.
+  Reserve attempt, thread and turn identities atomically across prior attempts
+  and parent sessions. Reject reuse and keep the reservations after failure.
+* Bind the actual build, configuration, dependencies, inputs, effective
+  defaults and hook generation through exit. Require independent proof
+  of isolation, clean inputs, all mandatory checks enabled and passing,
+  no injection, ambient read, export, rewriting, extra execution or added
+  context. Only a known empty listed inventory qualifies here. Built-ins
+  can be hidden. The inventory alone never supplies evidence. No checks
+  are switched off. The owner supplies exact serialized effective policies,
+  including network settings and profile provenance. This slice handles
+  assigned effort with read-only or workspace-write evidence.
+* Refresh the grant at every wait and recheck the reviewed projection and
+  content before each read, each nonblocking release including partial
+  writes, and final acceptance. Hold the gate through the release syscall,
+  never through a pipe wait. A revoked prefix cannot be recalled. Discard
+  the rest. Revalidate again before any later use of a returned candidate.
+
+The experimental JSON lines contract follows [rust-v0.179.0](https://github.com/openai/codex/tree/def35dcf1e9d26e96d542cbe87d9db15d088cb6b/codex-rs/app-server-protocol).
+Initialize, acknowledge experimental startup on a fresh isolated root and
+confirm hooks/list on its loaded ID before sending any scoped content.
+Startup effort may be null. Always send assigned turn effort. Send the
+rendered JSON as the only text. The single history_page function accepts
+only a cursor. Null or omitted starts at the beginning. Require explicit
+end once reading begins. Require a single open `dynamicToolCall` from
+`item/started` with the same ID, function and exact arguments as the
+RPC. Omitted and null namespaces both denote the standalone function.
+Reject a bare RPC or overlapping announcements before reading a page.
+
+Notifications may carry an `emittedAtMs` signed 64-bit integer. Use pipe
+order for correlation. The fresh thread may report active only after the
+full turn request has left the host, including before its acknowledgment.
+Once submitted, idle is premature until the released final. Idle may then
+arrive on either side of turn completion. Activity cannot restart.
+
+An input echo is optional. Each reported `userMessage` start or completion
+must identify the same item on this turn and contain only the submitted
+text, byte for byte in UTF-8. Compare with the original rendered bytes.
+Allow omitted or empty `text_elements` and absent or null `clientId`.
+A completion alone undergoes the same checks.
+
+The first observation of an item ID binds its kind for the turn. Agent
+text deltas and reasoning text, summary text or summary part events bind
+the kind even without a start. A history call uses its announced item ID
+through completion. The JSON-RPC request ID is separate. Finished item IDs
+stay closed.
+
+For each `agentMessage`, reject moderation, asynchronous delivery, questions
+or memory citations at either stage. A clean completion cannot repair a
+contradictory start. Match item kind and ID and preserve any explicit phase.
+A start may have empty text and no phase. Streamed text never substitutes
+for the completed final. The first explicit `final_answer` phase reserves
+that item ID. Refuse a different explicit final immediately at start or
+completion, even while the first is still streaming.
+
+Process queued notifications before reading a page and before each write
+fragment. Refuse contradictory items or status and discard any unsent
+bytes. Do the same if `serverRequest/resolved` names the pending RPC or
+`item/completed` closes its dynamic call before the response line is fully
+written.
+The last readiness check observes queued input. The two pipes provide
+no atomic ordering for a concurrent peer write after that check.
+
+One released final_answer followed by matching successful completion can
+yield an unpublished candidate. A repeated summary item must agree. Reject
+pending items, moderation, async delivery, conflicting or late finals.
+An answer uses null target and reason to finish, or one different selected
+member (including the lead) and a reason while allowance remains. Three
+null fields decline. A lead summary cites unique committed IDs. Resolved
+requires support and no issues. Disagreement requires at least two IDs
+and outstanding issues. Unresolved requires issues and cites no IDs when
+there are zero replies. Answers and takeaways allow 32768 UTF-8 bytes,
+reasons and each of up to 32 issues allow 2048, final JSON allows 131072.
+Count the latest cumulative total once, never sum repeated snapshots or
+add the last increment again. Missing usage stays unknown. A submitted
+turn without an accepted result carries uncertainty.
+
+### Transport bounds
+
+The 524288-byte inner JSON already escapes controls. Quoting it again
+can at most double each byte. The fixed schema, one bounded effort and
+128-byte thread ID fit in another 4096 bytes including LF, checked before
+launch. Pages similarly need at most twice 65536 plus framing. The shared
+24 MiB budget covers stdin, stdout and stderr, leaving room after twice
+the 8 MiB page cap, 128 small response wrappers and one maximum prompt.
+Exhaustion refuses regardless of direction. A single line including LF
+allows 1052672 bytes, with at most one additional 65536-byte read buffer.
+Parse up to 4096 incoming frames with 24 levels of nesting. Keep one
+outbound frame, bounded ID sets and one final. Discard stderr up to 256 KiB.
+
+The synchronous pump checks readiness in 50 ms intervals, with a ten-second
+idle budget, a one-second owner lock budget and the earlier of the owner's
+monotonic deadline and 300 seconds. Existing bounded history checks still
+apply. Close stdin on completion and drain both streams to EOF before
+accepting. Close all owned streams on exit. No background reader survives.
+Supervisor terminal status, kill and reap remain the caller's responsibility.
+No result establishes process success or authorizes publication.
+
+The focused peer observes real anonymous pipes and typed consumption.
+Its owner, process, hook evidence, grants, server behavior, parent provider
+and committed prefixes are synthetic. The separate Linux check exercises
+native preparation and supervised custody with a simulated external server.
+Model-side isolation, installed hook qualification, durability, settlement
+and product exposure remain unproved.
+
+## Private Start and reconciliation
+
+The disconnected IntentStore is for a disposable database with a known
+original schema and explicit fresh or reopened provenance. Only initialize
+may create its tables. No load, route or ordinary thread action calls it.
+The synthetic owner must retain org lifetime, stable scratch identity,
+policy, content and membership through release. It must advance generation
+even for temporary revocations. These conditions are assumptions about
+the caller. They provide no production admission or downgrade protection.
+The caller supplies a trusted pre-extension catalog and schema cookie
+captured on a known disposable image. Mark it reopened after installation.
+A missing family on reopen is a refusal. A changed cookie prevents reuse
+of the virgin evidence after dropping the family. Neither the cookie nor
+the scratch path alone establishes provenance.
+
+Each deliberate submission gets one opaque key. It combines a random
+256-bit nonce with a SHA-256 checksum over that nonce and the intended
+target, org, Founder and parent. The entire string identifies the intent.
+Only its SHA-256 digest indexes storage across all parents. A different
+checksum changes the key. This public binding confers no access or proof
+of identity. The owner checks current authority and verifies the binding
+before any decision read, including passive lookup. A foreign key always
+gets the same refusal, even if unused. A genuine local miss remains unknown.
+Keep the original Review, question and ordered invitees for an unchanged retry after proven rollback.
+Check content outside SQL. Under the database lock a short-lived connection
+uses BEGIN IMMEDIATE to validate the storage family and recompute the exact
+reviewed prefix. Compare the projection, membership and authority with
+the server-owned review, including the exact invocation IDs and consumption
+stamps for included replies. At review and on every use, including a miss,
+require each participant stamp to be complete UTF-8 TEXT of 1–128 bytes
+accepted by datetime.fromisoformat. Compare original bytes without date
+normalization or a freshness cutoff. The S1 digest still covers the same fields.
+Check current content before returning an existing decision or conflict.
+The winner stores its receipt, identity, question, snapshot,
+ordered roles, first owed opening, frozen budget, reserved summary and
+redacted event in one commit. No turn starts and no parent row changes.
+
+On virgin installation, seed one anchor per lowercase hexadecimal digit.
+Reject the earlier disposable layout. Never rebuild links from receipts.
+Each receipt has a separate link at its digest. The anchor and each link
+name the immediate successor within that digit, or the empty string at
+the end. Seal each with SHA-256 of compact UTF-8 JSON
+`["st-edge-v1",digit,source,successor]`. Use the digit as the anchor
+source. These consistency witnesses convey no authority.
+
+Check all 16 anchors at open and use. Seek strict predecessor, exact
+presence and strict successor independently in the receipt and link
+primary keys, in binary order between the digit and its next ASCII
+character. Require agreement. A miss requires a direct edge from
+predecessor to successor. A hit requires both edges through the key.
+Validate the queried family even on a miss. Splice a new link and replace
+exactly one predecessor matching its previous successor and seal in the
+same immediate transaction as the decision. Each seek returns at most
+one row. Index work grows logarithmically and storage grows linearly.
+There is no per-digit decision quota. Losing a contiguous interval leaves
+its incoming edge and blocks insertion in that gap. This local check
+cannot repair lost bytes, detect coordinated replacement of independent
+evidence, or protect against whole-image rollback or old writers.
+
+With an existing owner, losing a receipt and its link leaves the incoming
+edge pointing at the missing key. Insertion on either side and reads of the
+affected endpoints fail before family validation. Other intact gaps remain
+usable. An isolated missing event or budget blocks the affected family.
+A bad outgoing seal blocks only operations consuming that edge.
+
+Orphaned children or events also fail the shared database constructor's
+file-wide foreign-key check. No private operation runs after that failure.
+On a separate file with intact foreign keys, local damage can survive
+successful reopening and explicit initialization. Neither step repairs
+the missing facts or resolves a pending submission.
+
+A fresh review reads through latest. Requestless absence and closure need
+the opener through position one. A submitted Start always proves its own
+cutoff, even on a hit. A stored winner independently requires its complete
+prefix and content clearance before disclosure or conflict. Later text or
+positions exceeding a new review's bounds do not invalidate a shorter
+prefix. All paths still check current membership, origin and the parent
+audit stream, including later candidates. More than 16,384 candidates,
+65,536 bytes in one relevant payload or 4 MiB in aggregate withholds even
+an opener-only answer. No fence is created by refusal. Recover with fresh
+authority and the same key if proof returns. Permanent audit exhaustion
+can leave a key unresolved despite restored access and transport.
+Resolving that limitation remains a prerequisite for exposure.
+
+The isolated writer uses a one-second database budget including acquisition
+and a busy timeout of at most 250 ms. The private connection is discarded
+after each operation. The caller supplies the discussion deadline and
+attempt budget (1–128). These are fixture limits. The question is bounded
+to 96 KiB of UTF-8. Existing input and prompt limits still apply separately.
+A failed commit followed by proven rollback leaves no decision. Uncertain
+commit, failed cleanup or failed release after writing requires reconciliation.
+
+A passive miss remains unknown. Explicit reconciliation returns the current
+authorized decision or closes an absent key permanently without a draft.
+A late submission cannot revive a closed key. After losing a form, obtain
+a fresh review before deliberately starting again. A lost acknowledgment
+requires reconciliation. Never automatically resend. Current permission
+to inspect a decision cannot renew an old submission. Missing or damaged
+evidence blocks use. Detection of complete history loss requires independent
+provenance outside the affected store. See the [finite model](formal/subthread-intent/README.md).
+
+## Private logical turns
+
+An actual reviewed Start also writes the first current obligation in
+`st_progress`. Only the exact expanded disposable catalog qualifies.
+An older layout needs a different fresh fixture. Never install from a
+read, infer a missing obligation or migrate an old discussion. The original
+receipt, child, event seal, role order, question, text, deadline, attempt
+limit, first opening and reserved budget stay immutable through Stop,
+completion, lost returns and replay.
+
+`runtime.infrastructure.subthread_turns.Turns` accepts only a synthetic
+owner on this isolated store. It checks scope, intent binding, child and
+both neighbors and revalidates the full original Start. Current generation
+and deadline must match the original for logical operations. Fresh receipt
+lookup after restoration cannot revive an old reservation. Retain the
+stable file, truthful gate and immutable review assumptions above. The
+owner supplies bounded synchronous in-memory observations under that gate.
+It must exclude changes to content, policy, custody, identity and authority
+through return. Neither a current row nor a claimed identifier proves this.
+
+1. Read the current version. Reserve that exact obligation once. Record
+   preparation, session and attempt correlations, version, slot and speaker.
+   These are logical fixture identities. To reserve a successor the owner
+   must independently attest closure of the exact previous reservation.
+   A callback leaves that correlation in custody. No code here grants
+   execution, clears a real owner, schedules retries or records physical
+   launches or usage.
+2. Reconstruct the ordinary private reader at the stored cutoff and render
+   the full question and accepted prefix with SubthreadAttempt. No new tail,
+   parent pair state or previous child session is used. Return this private
+   observation only after commit. Mandatory overflow leaves the reservation
+   with no input. Only an explicit matching prompt_too_large failure can
+   consume it as a failed slot. Never truncate the prefix.
+3. A result names the complete pending reservation. Decode the bounded
+   UTF-8 final with the private protocol and check the candidate against
+   the outstanding Admission. Invalid or late submissions leave the debt
+   unchanged. An explicit final failure by the matching owner spends that
+   opportunity. An inline target at zero invalidates the whole candidate.
+   A separate late proposal cannot displace a previously accepted answer.
+4. Open in frozen invitee order. Keep the earliest valid nomination through
+   later openings, even an opening from its target. Debit each directed
+   reservation before use. Only the first directed answer can nominate
+   the second. Decline or failure adds no answer. Neither revives losing
+   nominations. A separate lead summary cites committed IDs. Preserve
+   disagreement and outstanding issues. Zero answers requires unresolved.
+   Failed summary retains the exact answers and a closed failure reason.
+5. Stop at the current version freezes the prefix and preserves custody.
+   Finished, unresolved and stopped absorb later writes. Use authorized
+   readback for duplicates or lost returns. Start replay still returns
+   the same identity. No archive hook, resume or ordinary writer participates.
+
+Each change appends a redacted versioned step and any private accepted final,
+then compares and replaces the current row in the same immediate writer.
+The progress seal covers the original seal, current fields, ordered steps
+and versioned hashes of exact final bytes. Check this even for receipt
+replay. Missing current state, holes or loss of a suffix refuse access.
+The witness cannot detect coordinated replacement or whole-file rollback.
+With N invitees there are at most N+3 reservations, as many accepted
+finals (131072 bytes each), and 2(N+3)+1 steps including Stop. The one-use
+SQL bounds above apply per transaction. The first view supports prompt,
+parser and content checks outside SQL. Recheck the exact family and current
+authority in the effect transaction and through release. An uncertain
+commit, disposal or release requires readback. Expiry withholds new work
+and results. It never establishes failure, cleanup or a new attempt.
+
+### Selected read and exact-version Stop
+
+A disconnected private owner may admit a read or one deliberate Stop by
+child identity. Independently bind the current store, org, permanent Founder,
+parent, child, operation, original assignment reference and Start seal. A
+child ID only addresses the index. Bind Stop to its own authorization and
+the exact integer version. Match the original generation and work deadline
+while checking the separate live control expiry. The selected context carries
+no raw Start key.
+
+Under the existing owner gate, recheck authorization before both SQL windows,
+after acquisition and connection/BEGIN waits before protected layout, and
+before each bounded exact child index lookup and family load. Require the
+indexed assignment to equal the independently bound assignment. Compare both
+verified views, including the two detached neighbors, validated edges,
+structural anchors, and sealed original and current family. Replay and
+perform real bounded content checks outside SQL. The second window can
+append only the selected Stop and update its progress seal by the current
+version and old seal. A read makes no durable change. The private response
+contains only confirmed loaded child identity, phase and version.
+
+Keep authority current through effect, commit, disposal and release. An
+invalidated grant permits no application SQL, sync, reversal, disposition or
+handover. Safe handle retirement still applies. An uncertain write, disposal
+or release leaves outside pending state for fresh authorized inspection.
+Only a real return with independently confirmed committed visibility may
+be disposed of by the outside owner while authority and custody still hold.
+If transport then loses that return, use fresh selected reads with fresh
+authorized contexts. An earlier grant cannot revive and uncertainty never
+authorizes resend. This disconnected entry grants no work or execution and
+has no authenticated serving producer.
+
+See the [finite schedules](formal/subthread-intent/README.md#logical-turns).
+No installed compatibility, startup, settlement or product access follows.

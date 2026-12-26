@@ -744,6 +744,7 @@ export interface ExecutorPrereq {
   path: string | null;
   hint: string;
   reasoning_effort_values?: string[];
+  model_provider_mode?: string | null;
 }
 
 /** Mirror of runtime/daemon/routes/health.py::PrereqsResponse. */
@@ -768,6 +769,7 @@ export interface AgentSummary extends IdentityNameMetadata {
   executor: string | null;
   model?: string | null;
   reasoning_effort?: string | null;
+  model_provider?: string | null;
   description: string | null;
   // Phase 2: additive read-only fields (D6)
   repos: Record<string, string>;
@@ -1098,7 +1100,6 @@ export interface DreamingSettings {
   catch_up_on_startup: boolean;
   min_completed_tasks: number;
   min_memory_writes: number;
-  daily_cap: number;
 }
 
 export interface ThreadsSettings {
@@ -1205,7 +1206,6 @@ export interface DreamingPatch {
   catch_up_on_startup?: boolean;
   min_completed_tasks?: number;
   min_memory_writes?: number;
-  daily_cap?: number;
 }
 
 export interface ThreadsPatch {

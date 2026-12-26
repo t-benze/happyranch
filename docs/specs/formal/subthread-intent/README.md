@@ -1,0 +1,181 @@
+# Private Sub-thread intent decisions
+
+[Start and reconciliation](../../2026-12-22-subthreads.md#private-start-and-reconciliation)
+use one serialized writer in `runtime/infrastructure/subthread_intent.py`.
+History is independent of the rows available to that writer. Closure is 1,
+a winner is 1 plus the key, and zero means absent. Other answers are denial
+(6), proven abort (7), conflict (8) and passive unknown (9). The finite ID
+represents a stable, distinct identity. A separate write count detects
+re-creation even with the same ID.
+
+| Transition | Implementation boundary |
+| --- | --- |
+| Init, Queue, Drop | Explicit virgin installation and issuance of deliberate keys and generation-zero reviews. Packets may be delayed, replayed or dropped. Drop preserves pending correlation. |
+| Proof, Valid, Resolve | `_owner` and `_decide` check binding before probes. `_capture` proves submitted or opener evidence and `_existing` proves any stored winner. `_neighbors` compares ordered receipt and link indexes. Minimum and maximum abstract strict seeks with anchor 0 and end 5. |
+| Process, Commit | `_transaction` serializes revalidation and `_write`. One step models commit including predecessor replacement, receipt, event, first opening and summary. Denial, abort and hits preserve storage. A passive probe never closes a miss. |
+| Finish | The current generation, scope, owner, expiry and policy gate release. ReleaseFault injects last-check failure in the safety runs. Offline transport loses the return. Only delivered closure or a winner for this key clears its pending flag. Conflict and unknown cannot settle. |
+| Change, ChangeCondition | Revocation at epoch 1 and restoration at 2 invalidate old submissions. An intervening generation change prevents release. |
+| Lose, Reopen | Delete physical families including outgoing links. The incoming edge survives. Two reopens can discard volatile work but retain pending keys, delivery and decisions. Retry queues explicit reconciliation. |
+
+`Reopen` requires successful acquisition. The links configuration removes
+a whole unit and does not compose loss with reopening. The isolated SQLite
+cases cover partial damage, surviving dependencies, local refusal and
+fresh commits across usable reopens. With orphaned dependents, a failed
+constructor stops before a private step. It cannot advance `Reopen`, deliver
+a receipt or clear pending uncertainty.
+
+## What the checks mean
+
+`history`, `writes`, `closures`, `work`, `reserve` and `lost` support assertions.
+The writer uses receipt, family and edge. `Intact` uses the independent loss
+set and original order to find a missing point or a broken interval on
+either side. `Resolution` compares both denial and exact eligible result
+with `Expected`, including changed submissions. `OneDecision`,
+`ClosedForever`, `InitialWork`, `CurrentApproval`, `AuthorizedRelease` and
+`NoParentEffect` check uniqueness, closure, obligations, generation, release
+and parent isolation without fairness. `Availability` checks enabled request,
+processing and finish actions and the reconciliation answer before transport.
+
+At Process, Observe records the pre-write key, operation, disposition,
+neighborhood integrity, generation and proof conditions for assertions
+only. ConsistentReply checks every answer and its durable effect before
+transport. For example, a valid Start on absence can create a winner
+despite obstruction specific to a prior winner. The same obstruction
+on replay withholds even conflict. Submitted evidence is mandatory for
+every Start, including a closed hit. The deadline applies only to new
+work. MayDisclose also checks the live generation and current conditions
+independently of the release gate. Under the serialized owner, evidence
+stays stable through return unless a final check fails. Finish (including
+loss) and Reopen clear the entire volatile context.
+
+Each configuration is a separate finite search. Below and at stand for
+healthy bounds. Text, positions and peer pressure are benign for opener
+recovery. Both combines full peers with later excess. Count, single and
+total represent necessary audit excess. Contradiction and obstruction are
+separate from excess. Rights, expiry, submitted and stored proof and
+deadline vary independently of the receipt. The model partitions
+conditions instead of exploring their full product.
+
+| Config names | Expected result |
+| --- | --- |
+| equal, distinct | Safety and availability with two actors using the same or different keys, including scope denial and conflict. |
+| links, growth, retry | Safety and availability for four ordered points with arbitrary span loss, separate growth axes, and two-key retry with interruption and reopens. |
+| progress | Acknowledgment for both pending keys under Spec. |
+| stale | Disable generation check alone. Violate CurrentApproval after revocation and restoration. |
+| closePath, startPath | Violate Reached by unknown, abort, first commit, lost answer, two reopens and matching retry delivery. |
+| restore, pending | Violate Recovered after temporary obstruction and restoration, or OtherPending when only the second key settles. |
+| bridge | Without incoming-edge validation, lose closure 2 between 1 and 4, insert 3, then admit late Start 2. Violate Bridge. |
+| cap, latest, noRetry | Each violates Availability independently. The late config violates LateWin when latest-only closure fails before a valid short Start. |
+| capProgress, latestProgress, noRetryProgress, otherOnlyProgress | Each violates Acknowledgment with the corresponding defect, including missing scheduling and withholding delivery for key one. |
+| count, single, total | Each violates StrongL4 under permanent audit exhaustion with an existing winner and closure. Restoration cannot supply missing proof. |
+
+`Spec` allows stuttering. Strong fairness schedules each pending key when
+idle recurs. Weak fairness processes queued requests and finishes replies.
+`Stable` requires eventually continuous restoration of authority,
+in-budget necessary evidence, joint writer, time and storage opportunity
+and reliable transport, even with peer and tail growth. No fairness is
+placed on a successful result. The stronger property keeps access and
+transport but drops eventual audit availability. The negative scheduling
+check is paired with enabledness so disabled retry cannot pass vacuously.
+
+## Reproduction
+
+Use [Java 21 and the pinned v1.7.4 jar](../task-lifecycle/README.md).
+Verify the guard at the worktree root before and after each command.
+From this directory use a fresh external state path per configuration.
+
+```sh
+/usr/bin/java -cp "$TASK_TMP/tla2tools.jar" tla2sany.SANY Intent.tla
+/usr/bin/java -XX:+UseParallelGC -Xmx512m -cp "$TASK_TMP/tla2tools.jar" tlc2.TLC -workers 1 -fp 0 -seed 1 -metadir "$TASK_TMP/states-$name" -config "$name.cfg" Intent
+```
+
+Require exit 0 and an empty queue for positives. Inspect the named
+invariant trace on exit 12 or temporal cycle on exit 13 for each
+negative. Parser or successor errors are failed checks. Counts and
+traces belong to the exact author verification record.
+
+The SQLite fixture separately checks scope bytes, membership, stamps,
+actual bounds, writer overlap, rollback and disposal. The model assumes
+serialized decisions and truthful authority. It excludes coordinated
+replacement, old writers, whole-image rollback, installation, grants,
+later turns and product exposure.
+
+## Logical turns
+
+`Turns.tla` begins with one winning Start. Original and parent represent
+the immutable Start family and ordinary image. The Intent checks above
+still cover issuance, selective loss, independent proof bounds, settlement
+and the unconditional L4 counterexamples. The new model checks logical
+transitions after Start. See [writer contract](../../2026-12-22-subthreads.md#private-logical-turns).
+
+| Action | Concrete boundary |
+| --- | --- |
+| Init | IntentStore._write commits original and first progress together. Replay of that Start is a stutter on these variables. |
+| Reserve | Turns.reserve and _commit compare the sealed version, append the owner step and replace progress. Actor labels stand for distinct reservation identities within the current slot. The previous exact closure is assumed available. |
+| Result | Turns.result or fail checks the current reservation. The bounded parser outcome is abstracted to answer versus no answer, or summary versus failure. A nominates L and B nominates A on success. Directed L nominates B. Later B finishes. Step, optional final, prefix and next debt commit together. |
+| Stop | Turns.stop races the same version. Preserve custody and all accepted replies. Terminal attempts, duplicates, wrong proof and malformed packets stutter. |
+| Rollback, Lose, Release | A proved abort preserves disk. A committed return may be suppressed or lost. The release checks a live generation. Packet stands for the pending return, never an execution grant. |
+| Readback, Reopen, Change | Turns.read verifies exact durable progress. A reopen drops volatile output, at most twice. Epoch 1 loses access and 2 restores it without restoring the original generation. |
+
+Safety uses independent claim and outcome histories. An enumerated path
+checks opening order, competing nominations, directed debit, countable
+reply slots, terminal version, immutable original and no parent effect.
+Current checks both stale commits and releases. Available checks actual
+enabledness. The model serializes at the SQL writer and abstracts equal
+bindings, closure, prompt validation, collision-free IDs and resource
+bounds. SQLite tests own those concrete checks. There is no installed
+writer, archive, launch, physical attempt ledger or cleanup proof here.
+
+Use the reproduction procedure above with module Turns and fresh state
+paths. Run SANY once and use each name below for the TLC invocation.
+
+```sh
+/usr/bin/java -Djava.io.tmpdir="$TASK_TMP" -cp "$TASK_TMP/tla2tools.jar" tla2sany.SANY Turns.tla
+/usr/bin/java -Djava.io.tmpdir="$TASK_TMP" -XX:+UseParallelGC -Xmx512m -cp "$TASK_TMP/tla2tools.jar" tlc2.TLC -workers 1 -fp 0 -seed 1 -metadir "$TASK_TMP/states-$name" -config "$name.cfg" Turns
+```
+
+- turns checks Safety, Current and Available without fairness.
+- turnsProgress checks eventual terminal readback with stable authority,
+  available matching closure, sufficient time and resources, strong
+  fairness of opportunities to advance and deliver, and weak fairness of
+  durable readback. Continued loss of custody or proof has no such promise.
+- turnsStale disables the generation comparison alone. Expect Current to
+  fail after loss and restoration.
+- turnsPath negates reachability. Expect Witness to fail after rollback,
+  lost return, two reopens, four answers and delivered terminal summary.
+
+### Disconnected selected read and Stop
+
+The separate selected schedule begins with two distinct committed assignments
+at opening version 1. The owner binds A independently of the requested child.
+The modeled intent index yields its own assignment reference, and the load
+supplies the identity and version carried through the detached view and into
+the packet. Enter and the post-wait Layout check guard both windows. Lookup
+and Load verify the association before the stored view is used. Between models
+first disposal, replay, exact Stop version and bounded content validation.
+The second window compares the complete abstract view before Effect. Commit
+and Dispose precede Return, and outside Disposition precedes Withhold.
+
+Original generation, work deadline and live control are distinct. Work
+expiry allows read and Stop under live control. Revocation and regrant leave
+the old grant invalid. A proved abort preserves A's opening and clears modeled
+pending state. An unknown write, disposal or release keeps pending state and
+withholds the packet. Once a real Stop return is disposed of outside and then
+withheld, two useful fresh reopens can independently read A/stopped-v2. B
+keeps its original obligation throughout.
+
+Run the same SANY and TLC commands with fresh external Java temporary and TLC
+state directories for each invocation.
+
+| Configuration | Expected result |
+| --- | --- |
+| selected | SelectionSafety and SelectionCurrent hold. |
+| selectedPath | SelectionWitness fails on a reachable opaque B refusal, A read, committed/disposed A-only Stop, disposition, withheld return and two fresh reads. |
+| selectedIdentity | Removing the association checks admits B under A's binding and violates SelectionSafety. |
+| selectedCurrent | Accepting the regranted control for the old selection violates SelectionCurrent at protected layout after a wait. |
+
+This is a finite check of identity, effects and ordering. The focus check
+observes real SQLite returns and coherent typed images before and after
+operations. The model abstracts SQL, contents, custody, fresh handles and
+authority. Connected authentication, current storage across restore, browser
+receipt, physical issue and retirement have separate evidence requirements.

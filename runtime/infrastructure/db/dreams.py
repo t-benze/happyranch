@@ -73,18 +73,6 @@ class DreamsMixin:
         )
 
     @_synchronized
-    def dream_admissions(self, local_date: str) -> int:
-        # Old scheduling writes could commit without their audit. Only a
-        # never-admitted skip is free, including legacy startup skips.
-        return self._conn.execute(
-            """SELECT count(*) FROM dreams d WHERE local_date=? AND (
-                   status <> 'skipped' OR error IN ('agent_terminated','agent_unavailable')
-                   OR EXISTS (SELECT 1 FROM audit_log a WHERE a.task_id=d.id
-                              AND a.agent=d.agent_name AND a.action='dream_scheduled'))""",
-            (local_date,),
-        ).fetchone()[0]
-
-    @_synchronized
     def dream_activity(self, agents: set[str], end: datetime) -> dict[str, tuple[datetime, int, int]]:
         """Read only scalar event metadata inside the admission transaction."""
         from runtime.infrastructure.learnings_store import _compaction_timestamp

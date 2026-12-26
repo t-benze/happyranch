@@ -28,6 +28,7 @@ class PiAdapter:
         reasoning_effort: str | None = None,
         model_arg: list[str] | None = None,
         resume_session_id: str | None = None,
+        model_provider: str | None = None,
     ) -> list[str]:
         """Build the argv list for a Pi subprocess launch.
 
@@ -46,7 +47,7 @@ class PiAdapter:
         """
         cmd: list[str] = [cli_path]
         from runtime.adapters import model_effort_args
-        cmd += model_effort_args("pi", model, model_arg, reasoning_effort)
+        cmd += model_effort_args("pi", model, model_arg, reasoning_effort, model_provider)
         cmd += [
             "-p",
             "--mode",

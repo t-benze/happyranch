@@ -175,15 +175,17 @@ def _cancel_targeted(org: Any, conn: sqlite3.Connection, selection: Any, *, task
     # There is no enclosing task-walk progress hook or deadline here. A later
     # fence cannot spend the allowance of an earlier or a subsequent fence.
     carrier_changes = {}
+    # A classic read can revisit earlier moves until the first task stamp.
+    fresh_fences = None if source_terminal else {}
     for run, compiled, pending in fresh:
         fence = _ReadBudget()
         with _sql_budget(conn, fence):
             validate_control_write(conn, org_slug=org.slug, deadline=fence.deadline,
-                run_ids=frozenset((run['id'],)), source_ids=frozenset((run['source_task_id'],)))
+                fresh_fences=fresh_fences, run_ids=frozenset((run['id'],)), source_ids=frozenset((run['source_task_id'],)))
             event = native_cancel_fence_uncommitted(conn, org.db, org_slug=org.slug, run_id=run['id'],
                 compiled=compiled, authority=org.workflow_authority, capture=capture,
                 origin='source_terminal' if source_terminal else 'founder_cancel',
-                deadline=fence.deadline, native_pending=pending)
+                deadline=fence.deadline, native_pending=pending, fresh_fences=fresh_fences)
             current = _engine_rows(conn, 'workflow_seq_runs', fence, 'id=?', (run['id'],))[0]
             _check(current['cas'] == run['cas'] + (event is not None)
                 and (event is None or current['last_event_id'] == event))
@@ -201,6 +203,7 @@ def _cancel_targeted(org: Any, conn: sqlite3.Connection, selection: Any, *, task
                         expected[column] = changed[column]
                 _check(changed == expected)
                 carrier_changes[key] = changed
+    del fresh_fences
     # The old request also had a separate target-read allowance. Its replacement
     # reads only selected native rows; it never re-enters the walk's deadline.
     stamps = _ReadBudget()
@@ -332,17 +335,19 @@ def _cancel_captured(org: Any, task_id: str, *, cascade: bool, actor: str, ratio
                             retained_cancelled=retained_cancelled)
                         _unchanged(conn, history, budget)
                 lookup.close()  # Reset read-only composition before any mutation.
+                fresh_fences = None if source_terminal else {}
                 for run, compiled, key, native_pending in fresh:
                     if run.get('engine_version', 1) == 2:
                         from runtime.workflows.sequential_control import native_cancel_fence_uncommitted
                         native_cancel_fence_uncommitted(conn, org.db, org_slug=org.slug, run_id=run['id'],
                             compiled=compiled, authority=authority, capture=capture,
                             origin='source_terminal' if source_terminal else 'founder_cancel', deadline=budget.deadline,
-                            native_pending=native_pending)
+                            native_pending=native_pending, fresh_fences=fresh_fences)
                         continue
                     cancel_fence_uncommitted(conn, org.db, org_slug=org.slug, run_id=run['id'],
                         operation_key=key, expected_cas=run['cas'], compiled=compiled,
                         authority=authority, capture=capture)
+                del fresh_fences
                 note = f'cancelled by {actor}: {rationale}' if rationale else f'cancelled by {actor}'
                 now = datetime.now(timezone.utc).isoformat()
                 completed_stamps = {}

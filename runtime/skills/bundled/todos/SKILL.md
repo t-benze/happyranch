@@ -1,6 +1,6 @@
 ---
 name: todos
-description: Use when you need to create a scheduled Todo for yourself from explicit founder or operator instruction. Never infer or proactively schedule future work. Scheduling is self-only and available to every valid in-org agent.
+description: Use when you need to schedule work for yourself from explicit founder or operator instruction. Never infer or proactively schedule future work. Scheduling is self-only and available to every valid in-org agent.
 ---
 
 
@@ -27,17 +27,17 @@ arguments and @mentions accept current names or IDs; former names refuse with
 the current name and do not forward. Founder is a separate human; recipient
 transport remains `@founder`. Metadata failure gives ID-only context.
 
-Human Todo-list filters accept current names; `schedules create/spawn` payload agent and self/session checks remain permanent-ID-only. No scheduling authority changes.
+Human schedule list filters accept current names; `schedules create/spawn` payload agent and self/session checks remain permanent-ID-only. No scheduling authority changes.
 
 
-# Todos — Agent-owned scheduled commitments (THR-105 v2)
+# Schedules — Work an agent schedules for itself (THR-105 v2)
 
 Preparation and recovery refusals belong to the maintained
 [runtime lifecycle contract](../../../../docs/agent-guides/contracts/runtime-lifecycle.md).
 A failed create is not authority to repair ownership, invent catch-up, shift
 recurrence or create a replacement schedule; report the actual refusal.
 
-Agents may create `one_shot`, `weekly`, and `recurring` self-scheduled Todos via the
+Agents may create `one_shot`, `weekly`, and `recurring` schedules for themselves via the
 `schedules create` callback. This is a **self-only, explicit-instruction,
 session-bound** operation available to every valid in-org agent. You cannot
 schedule another agent, you cannot infer or proactively create future work, and
@@ -45,15 +45,15 @@ the skill body is discoverability only — it does not bypass server validation.
 
 ## Preconditions
 
-1. **Founder/operator instruction only.**  Only create a Todo when the
+1. **Founder/operator instruction only.**  Only create a schedule when the
    founder or an operator has explicitly told you to schedule something.
    Never infer, guess, or proactively arm a schedule.
 
 2. **You must be a valid in-org caller.** Every agent with an active session
-   and a resolvable in-org team may create a self-owned Todo. Legacy
+   and a resolvable in-org team may create a self-owned schedule. Legacy
    `scheduling.enabled_agents` configuration is accepted but has no effect.
 
-3. **Self-target only.**  Agents must create Todos only for themselves
+3. **Self-target only.**  Agents must create schedules only for themselves
    and must never target another agent.  The `agent` field must match
    your own permanent agent ID — the server validates it against the active
    session.
@@ -61,7 +61,7 @@ the skill body is discoverability only — it does not bypass server validation.
 4. **Normalize before arming.**  Before firing the callback, turn the
    founder/operator instruction into a concrete, founder-reviewable
    `normalized_brief` — a self-contained task brief that any engineer
-   reading the Todo list would understand without extra context:
+   reading the schedule list would understand without extra context:
    "Run the weekly user-growth report and post it to #metrics" is good;
    "do the thing from yesterday" is not.  `source_instruction` records
    the original request with outer whitespace trimmed; it is immutable after creation.
@@ -155,7 +155,7 @@ For `MONTHLY`, choose exactly one selector:
 `interval` is a positive integer. `time` is `HH:MM`; `tz` is an IANA timezone.
 The only end conditions are: omit both `until` and `count` for never; set
 `until` to one inclusive local `YYYY-MM-DD` date; or set `count` to a positive
-integer for that many **successful dispatches**. Never set both. `count` is
+integer for that many **tasks created**. Never set both. `count` is
 not a calendar-candidate count and must never be expressed as RRULE `COUNT`.
 
 The agent-authored grammar has no lists of monthly dates, negative wire values,
@@ -177,11 +177,11 @@ server's next computed occurrence.
 
 | Cap | Limit |
 | --- | --- |
-| Armed Todos per agent | 20 |
-| Armed Todos org-wide | 100 |
+| Armed schedules per agent | 20 |
+| Armed schedules org-wide | 100 |
 
 Cap violations return 409 with an actionable message — pause or cancel an
-existing Todo to make room.
+existing schedule to make room.
 
 ## Failure handling — do not guess
 
@@ -193,7 +193,7 @@ existing Todo to make room.
 | Malformed `fire_at` or missing timezone offset | 422 `invalid_fire_at` | Correct the ISO-8601 timestamp; always include an offset |
 | One-shot `fire_at` is past or more than 90 days ahead | 409 `create_failed` with the service diagnostic | Correct the timestamp only when the explicit instruction supports it; otherwise report the diagnostic and ask for clarification |
 | Invalid recurring grammar or phase | 422 with one of `invalid_freq_fields`, `invalid_byday`, `monthly_selector_missing`, `monthly_selector_conflict`, `invalid_interval`, `anchor_date_not_settable`, `invalid_start_date`, `invalid_until`, `invalid_count`, `end_condition_conflict`, `invalid_time`, or `invalid_timezone` | Do not guess or retry a different grammar; correct only from the explicit instruction, or ask for clarification |
-| Cap exceeded | 409 `create_failed` | Report which cap; ask the founder which Todo to pause/cancel |
+| Cap exceeded | 409 `create_failed` | Report which cap; ask the founder which schedule to pause/cancel |
 | Ambiguous instruction | (your guard — don't call) | **Ask for clarification** — do NOT guess the date, timezone, cadence, or instruction. Escalate rather than arm nonsense. |
 
 ## On success
@@ -205,25 +205,29 @@ the stored schedule before confirming it:
 happyranch todos show <SCHEDULE-ID> --org {ORG_SLUG} --json
 ```
 
-Use this server readback for `fire_at` and `timezone`, especially when
-`start_date` lets the server derive the first instant. The response includes:
+Confirm only if the successful receipt and fresh readback in the same org
+agree on ID, permanent owner, kind and armed status with active 1. Check the
+original request and normalized work, selector, interval, count or end, zone,
+phase and first local date and time against the instruction. Verify a valid
+future `fire_at`, including when the server derives it from `start_date`,
+zero tasks created, no linked tasks and no previous run.
 
-- `schedule_id` (e.g., `SCHEDULE-007`)
-- `kind`, `normalized_brief`, `timezone`
-- `fire_at` (the next fire, returned as server-validated ISO-8601)
-- `status: "armed"`, `active: 1` (`active` is the integer 0/1 wire field)
+Describe the work, first date, time, zone and repeat pattern naturally.
+Include the ID and actual limit. A task can fail after creation. Ask if the
+request depends on successful results. Never silently convert it to a task count.
+Report a rejection as such. If the result is uncertain or the readback is
+missing, stale or inconsistent, withhold confirmation and keep any known ID.
+For example, “I couldn’t verify the timing for SCHEDULE-801. Check Schedules.”
+Do not repeat creation to resolve uncertainty.
 
-Report to the founder: the `schedule_id`, the normalized commitment,
-kind, timezone, and next fire time.  Let them know:
+Founders can inspect Schedules and edit timing, including recurrence and
+time zone. The original request and agent work stay fixed. A paused schedule
+cannot be resumed. Explain cancellation before acting. “This stops future
+runs. Tasks already created will continue.”
 
-> ✅ **Armed.**  Founders can inspect all Todos through the Todos list
-> surface and pause, cancel, or edit timing/recurrence/timezone through
-> the Todos controls.  Original `source_instruction` and `normalized_brief`
-> are immutable and cannot be edited through founder controls.
+**Founder management (separate from agent create):** The Schedules page provides list, show/id detail, pause, cancel, and edit (timing/recurrence/timezone only) operations.  Do NOT use `todos create` — agent creation is `schedules create`.
 
-**Founder management (separate from agent create):** The Todos surface provides list, show/id detail, pause, cancel, and edit (timing/recurrence/timezone only) operations.  Do NOT use `todos create` — agent creation is `schedules create`.
-
-Pause requires an armed Todo; re-pausing a paused Todo is idempotent. Cancel
+Pause requires an armed schedule; re-pausing a paused schedule is idempotent. Cancel
 and edit require armed or paused status. Pause/cancel refuse a concurrent status
 change, and edit also refuses a changed occurrence (`fire_at`/`fire_count`), using
 the existing 409 `state_conflict` response without a management audit entry.
@@ -294,7 +298,7 @@ Write `${TMPDIR:-/tmp}/schedule-weekly-market.json`:
 happyranch schedules create --org happyranch --from-file "${TMPDIR:-/tmp}/schedule-weekly-market.json"
 ```
 
-### Example 3 — fortnightly Tuesday/Thursday report, ending after six successful dispatches (recurring)
+### Example 3 — fortnightly Tuesday/Thursday report, ending after six task creations (recurring)
 
 This is a template only. Use it only when the founder/operator explicitly gave
 this exact commitment and phase. Let the daemon calculate the first instant.
@@ -304,7 +308,7 @@ this exact commitment and phase. Let the daemon calculate the first instant.
   "task_id": "TASK-4317",
   "session_id": "sess-abc123",
   "agent": "dev_agent",
-  "source_instruction": "Every other Tuesday and Thursday at 09:00 Shanghai time, send the project report; stop after six successful reports.",
+  "source_instruction": "Every other Tuesday and Thursday at 09:00 Shanghai time, send the project report; stop after six tasks are created.",
   "normalized_brief": "Send the project report to the founder's thread, covering progress, blockers, and the next planned steps.",
   "kind": "recurring",
   "start_date": "2026-08-18",
@@ -324,15 +328,22 @@ this exact commitment and phase. Let the daemon calculate the first instant.
 happyranch schedules create --org happyranch --from-file "${TMPDIR:-/tmp}/schedule-fortnightly-report.json"
 ```
 
+### Example confirmations after matching readback
+
+- I’ve scheduled the TASK-4000 follow-up for Aug 6, 2026 at 10:40 AM UTC (SCHEDULE-811).
+- I’ve scheduled your market update for Saturdays at 9 AM Shanghai time, starting Aug 8, 2026 (SCHEDULE-812).
+- I’ve scheduled your project report for Tuesday and Thursday every other week at 9 AM Shanghai time, starting Aug 18, 2026 (SCHEDULE-813). It stops after six tasks are created.
+- For a new monthly request with a January start and six-task limit, “I’ve scheduled your coding check-in for the 21st of each month at 10 AM Shanghai time, starting Jan 21, 2027 (SCHEDULE-801). It stops after six tasks are created.”
+
 ## v2 boundaries — what is NOT included
 
 | Out of scope | Details |
 | --- | --- |
 | Cross-agent scheduling | Self-only; agents must never target another agent |
 | Cron or unsupported recurrence | No sub-daily/cron, monthly lists or negative values, yearly selectors, or hidden alternate grammar |
-| Hidden / silent schedules | All Todos are founder-visible |
-| General unscheduled backlog | No "Todo inbox" — every Todo has a `fire_at` |
-| Resume / re-arm from agent side | Re-arming after pause is founder-controlled |
+| Hidden / silent schedules | All schedules are founder-visible |
+| General unscheduled backlog | Every schedule has a `fire_at` |
+| Resume / re-arm from agent side | A paused schedule cannot be resumed |
 | Edit `source_instruction` or `normalized_brief` | Immutable; founder can only edit timing/recurrence/timezone |
 | Agent-driven `todos create` | Agent create is `schedules create`; the `todos` surface is founder management (list/show/pause/cancel/edit) |
 | `indefinite: true` from agent callback | Indefinite expiry is founder-set only |

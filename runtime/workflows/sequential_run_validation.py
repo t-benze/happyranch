@@ -701,7 +701,7 @@ def _generic_admission_pins(*, org_slug: str, run: dict, compiled: object,
 def _generic_admission_history(conn: sqlite3.Connection, *, org_slug: str, run: dict,
                                compiled: object, settings: dict, snapshot: object,
                                data: dict[str, list[dict]], budget: _ReadBudget,
-                               targeted_ownership: bool = False) -> None:
+                               fresh_task_id: str | None = None, targeted_ownership: bool = False) -> None:
     """Inert S3 admission and S4a lifecycle; no S5 wait-set authority."""
     from runtime.infrastructure.workflow_task_ownership import selected_owner
     from runtime.workflows.sequential_engine import _identity
@@ -713,7 +713,7 @@ def _generic_admission_history(conn: sqlite3.Connection, *, org_slug: str, run: 
             for row in data['workflow_seq_visits']) or any(row['run_id'] == run['id'] for row in data['workflow_seq_evidence']):
         _generic_control_history(conn, org_slug=org_slug, run=run, compiled=compiled,
                                  data=data, resolved=resolved, budget=budget,
-                                 targeted_ownership=targeted_ownership)
+                                 fresh_task_id=fresh_task_id, targeted_ownership=targeted_ownership)
         return
     selected = {}
     for table in ('workflow_seq_visits', 'workflow_seq_events', 'workflow_seq_assignments', 'workflow_seq_outbox'):
@@ -781,15 +781,15 @@ def _generic_admission_history(conn: sqlite3.Connection, *, org_slug: str, run: 
 
 def _generic_control_history(conn: sqlite3.Connection, *, org_slug: str, run: dict, compiled: object,
                              data: dict[str, list[dict]], resolved: dict, budget: _ReadBudget,
-                             targeted_ownership: bool = False) -> None:
+                             fresh_task_id: str | None = None, targeted_ownership: bool = False) -> None:
     """Complete replay uses the same event reducer as the incremental audit."""
     _generic_control_replay(conn, org_slug=org_slug, run=run, compiled=compiled,
-        data=data, resolved=resolved, budget=budget, targeted_ownership=targeted_ownership)
+        data=data, resolved=resolved, budget=budget, fresh_task_id=fresh_task_id, targeted_ownership=targeted_ownership)
 
 
 def _generic_control_replay(conn: sqlite3.Connection, *, org_slug: str, run: dict, compiled: object,
                             data: dict[str, list[dict]], resolved: dict, budget: _ReadBudget,
-                            targeted_ownership: bool = False, continuation: dict | None = None,
+                            fresh_task_id: str | None = None, targeted_ownership: bool = False, continuation: dict | None = None,
                             complete: bool = True, checkpoint: bool = False) -> dict | None:
     """Reduce only the supplied contiguous page; finalize only at captured high-water.
 
@@ -1102,7 +1102,7 @@ def _generic_control_replay(conn: sqlite3.Connection, *, org_slug: str, run: dic
         for row in selected['workflow_seq_outputs']), 'generic_output_conflict')
     _generic_native_history(conn, run, visits, selected['workflow_seq_evidence'], budget,
                             closed_visits if continuation is None else set(), resolved,
-                            targeted_ownership=targeted_ownership)
+                            fresh_task_id=fresh_task_id, targeted_ownership=targeted_ownership)
     _auxiliary(conn, selected, {run['id']: run}, {visit['id']: visit for visit in visits},
                {event['id']: event for event in seen_events}, budget, {run['definition_id']: compiled})
 
@@ -1148,7 +1148,7 @@ def generic_result_state(conn: sqlite3.Connection, run: dict, visit: dict, compi
 
 def _generic_native_history(conn: sqlite3.Connection, run: dict, visits: list[dict],
                             evidence: list[dict], budget: _ReadBudget, closed_visits: set[str], resolved: dict, *,
-                            targeted_ownership: bool = False) -> None:
+                            fresh_task_id: str | None = None, targeted_ownership: bool = False) -> None:
     """Bound native sessions and original proof prefixes, including before outer."""
     from runtime.infrastructure.workflow_task_ownership import selected_owner
     from runtime.workflows.sequential_business_hold import _proof, generic_closed_visit
@@ -1194,7 +1194,8 @@ def _generic_native_history(conn: sqlite3.Connection, run: dict, visits: list[di
                 # A recorded preparation failure can be both valid history and
                 # an active fence. Every consumer needing closure still refuses.
                 from runtime.workflows.sequential_launch_failures import require_preparation_fence
-                require_preparation_fence(conn, run, visit, budget)
+                require_preparation_fence(conn, run, visit, budget,
+                    fresh=fresh_task_id == visit['task_id'])
             _require(not proofs and visit['state'] in ('queued', 'held', 'cancelled'), 'generic_native_session_conflict')
             continue
         _require(visit['state'] != 'queued' and native[0][2] in ('in_progress', 'completed', 'failed', 'cancelled'),

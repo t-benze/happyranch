@@ -127,8 +127,8 @@ export const listTaskRoots = (
 };
 
 /** `pinnedRead` keeps the read on one target generation (THR-441 recovery). */
-export const getTask = (slug: string, taskId: string, opts?: { pinnedRead?: string }): Promise<TaskDetailResponse> =>
-  request(`/orgs/${slug}/tasks/${taskId}`, opts?.pinnedRead !== undefined ? { pinnedRead: opts.pinnedRead } : {});
+export const getTask = (slug: string, taskId: string, opts?: { pinnedRead?: string; signal?: AbortSignal }): Promise<TaskDetailResponse> =>
+  request(`/orgs/${slug}/tasks/${taskId}`, { pinnedRead: opts?.pinnedRead, signal: opts?.signal });
 
 export const recallTask = (
   slug: string,

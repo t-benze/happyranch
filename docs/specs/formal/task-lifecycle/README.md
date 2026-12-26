@@ -10,6 +10,23 @@ or merge gate is added.
 
 New risky lifecycle changes must update a model per the [coding practice rules](../../../agent-guides/contracts/coding-practice-rules.md).
 
+## Linux Codex handoff
+
+`CodexHandoff.tla` models a single waiting process. `Transfer` represents
+`ScopeAttempt.handoff` checking the staged process list and obtaining final
+authorization. `Observe` and `Decide` represent `_verify_transferred_root`
+before prompt delivery. A helper can appear after exec. A replaced, missing,
+moved or unknown root, a changed or unverified scope, or expiry still refuses.
+This finite model abstracts the kernel observations and omits cleanup, retries
+and scheduling. The standalone fixture in `scripts/test_codex_scope_handoff.py`
+also checks that cleanup still observes the helper.
+
+Using the pinned TLC recipe below on 2026-12-26 with TLC 2.19 and Java
+21.0.13.1, `-workers 1 -fp 0 -seed 1 -config codex-handoff.cfg CodexHandoff`
+passed all three invariants (exit 0, 128 distinct states, depth 4). Setting
+`CompareMembersAfterExec = TRUE` in a scratch copy reproduced the earlier
+false refusal (exit 12, `HelpersAllowed` violated, 99 distinct states).
+
 ## Prepared Git child cleanup
 
 `PreparedChild.tla` models one previously recorded child and a separate

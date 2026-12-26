@@ -78,6 +78,7 @@ class BuiltinAdapterDescriptor:
     permission_posture: str = "Permission posture unknown; wrapper-owned."
     # Coarse native naming syntax, never a model/account availability catalog.
     model_pattern: str | None = None
+    provider_mode: str | None = None
 
     @property
     def workspace_adapter_id(self) -> str:
@@ -102,6 +103,7 @@ class BuiltinAdapterDescriptor:
 _BUILTIN_CATALOG: tuple[BuiltinAdapterDescriptor, ...] = (
     BuiltinAdapterDescriptor(
         name="claude",
+        provider_mode="platform",
         kind="builtin",
         adapter_id="claude",
         readiness_marker_fragment=".claude/skills/start-task/SKILL.md",
@@ -121,6 +123,7 @@ _BUILTIN_CATALOG: tuple[BuiltinAdapterDescriptor, ...] = (
     ),
     BuiltinAdapterDescriptor(
         name="codex",
+        provider_mode="config",
         kind="builtin",
         adapter_id="codex",
         readiness_marker_fragment="AGENTS.md",
@@ -138,6 +141,7 @@ _BUILTIN_CATALOG: tuple[BuiltinAdapterDescriptor, ...] = (
     ),
     BuiltinAdapterDescriptor(
         name="opencode",
+        provider_mode="prefix",
         kind="builtin",
         adapter_id="opencode",
         readiness_marker_fragment="AGENTS.md",
@@ -153,6 +157,7 @@ _BUILTIN_CATALOG: tuple[BuiltinAdapterDescriptor, ...] = (
     ),
     BuiltinAdapterDescriptor(
         name="pi",
+        provider_mode="flag",
         kind="builtin",
         adapter_id="pi",
         readiness_marker_fragment="AGENTS.md",
@@ -257,9 +262,15 @@ def validate_builtin_reasoning_effort(reasoning_effort: str) -> None:
 def model_effort_args(
     cli: str, model: str | None, model_arg: list[str] | None,
     reasoning_effort: str | None = None,
+    model_provider: str | None = None,
 ) -> list[str]:
     """Literal argv only; unset preserves the existing model transport exactly."""
     descriptor = next(d for d in _BUILTIN_CATALOG if d.name == cli)
+    if model_provider is not None:
+        from runtime.adapters.model_provider import ModelProviderError, normalize_selection
+        model, reasoning_effort = normalize_selection(descriptor, model_provider, model, reasoning_effort)
+        if model is not None and not model_arg:
+            raise ModelProviderError("Missing model argument for model_provider")
     if reasoning_effort is not None:
         validate_builtin_reasoning_effort(reasoning_effort)
         if cli == "opencode":
@@ -283,4 +294,9 @@ def model_effort_args(
     args = [part.replace("{model}", model) for part in (model_arg or [])] if model else []
     if reasoning_effort is not None and descriptor.effort_arg:
         args.extend(part.replace("{effort}", reasoning_effort) for part in descriptor.effort_arg)
+    if model_provider is not None:
+        if descriptor.provider_mode == "flag":
+            return ["--provider", model_provider, *args]
+        if descriptor.provider_mode == "config":
+            args.extend(["-c", f'model_provider="{model_provider}"'])
     return args

@@ -131,6 +131,7 @@ and contain none of newline, CR, `;`, `|`, `&`, backtick, or the `$(` sequence.
 | `description`, `system_prompt` | Both, non-empty | 422 | Initial description and prompt |
 | `executor` | No | `claude` | Registered profile; empty string also defaults to `claude` |
 | `model` | No | Executor CLI default | Valid model override; empty string stores null |
+| `model_provider` | No | CLI default | Built-in provider ID or Claude platform |
 | `reasoning_effort` | No | No override | Valid effort string; empty string refused |
 | `allow_rules` | No | Empty list | Complete extra Bash-prefix list; `[]` empty |
 | `repos` | No | Empty dictionary | Repository name-to-URL dictionary; `{}` empty |
@@ -148,10 +149,16 @@ and contain none of newline, CR, `;`, `|`, `&`, backtick, or the `$(` sequence.
 | `description`, `system_prompt` | No | Keep current | Replace string, including an empty string |
 | `executor` | No | Keep current | Registered profile; see bootstrap and model rules below |
 | `model` | No | Omitted: keep unless executor changes; null: clear | Valid override; empty string clears |
+| `model_provider` | No | Keep unless executor changes. Null clears. | Validate with model and effort |
 | `reasoning_effort` | No | Omitted: keep unless executor changes; null: clear | Valid effort string; empty string refused |
 | `allow_rules` | No | Keep current | Whole-list replacement; `[]` clears; confirm complete list first |
 | `repos` | No | Keep current | Whole-dictionary replacement; `{}` clears; copy/edit roster value |
 | `target_team` | No | Unused | Ignored; update retains existing team and role |
+
+For a [model provider](../../../../docs/agent-guides/agent-executors-and-permissions.md#model-provider)
+use an approved built-in selection, for example `"executor":"pi", "model_provider":"deepseek", "model":"deepseek-flash", "reasoning_effort":"high"`.
+Pi and OpenCode require a model with an explicit provider. A provider change
+starts fresh thread sessions. Never supply credentials or a URL in this field.
 
 Supplying a nonempty `system_prompt` or a non-null `executor` (even unchanged)
 regenerates the bootstrap when the workspace exists. A real executor change

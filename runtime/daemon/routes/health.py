@@ -102,6 +102,7 @@ class ExecutorPrereq(BaseModel):
     path: str | None
     hint: str
     reasoning_effort_values: list[str] = []
+    model_provider_mode: str | None = None
 
 
 class PrereqsResponse(BaseModel):
@@ -183,7 +184,9 @@ def health_prereqs(request: Request) -> PrereqsResponse:
     registered/not-registered + hint.
     """
     state = request.app.state.daemon
+    from runtime.adapters import get_builtin_catalog
     from runtime.orchestrator.executor_registry import reasoning_effort_values
+    modes = {d.name: d.provider_mode for d in get_builtin_catalog()}
     registry = get_registry()
     names = registry.list_profile_names()
     results: list[ExecutorPrereq] = []
@@ -214,6 +217,7 @@ def health_prereqs(request: Request) -> PrereqsResponse:
             results.append(ExecutorPrereq(
                 tool=name,
                 present=registered,
+                model_provider_mode=modes.get(profile.name),
                 path=stored if registered else None,
                 hint=_hint_for(name),
                 reasoning_effort_values=list(reasoning_effort_values(name)),

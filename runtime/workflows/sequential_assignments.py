@@ -46,7 +46,7 @@ def assignment_digest(value: bytes) -> str:
 def selection_agent(value: dict) -> AgentDef:
     """Project an authenticated authority principal into the existing selector."""
     return AgentDef(name=value['name'], team=value['team'], role=value['role'], executor=value['executor'],
-        model=value['model'], reasoning_effort=value.get('reasoning_effort'), allow_rules=(), repos={},
+        model_provider=value.get('model_provider'), model=value['model'], reasoning_effort=value.get('reasoning_effort'), allow_rules=(), repos={},
         enrolled_by=None, enrolled_at_task=None, enrolled_at=None, system_prompt='')
 
 

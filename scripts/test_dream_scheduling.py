@@ -20,6 +20,7 @@ import yaml
 
 from runtime.config import Settings
 from runtime.daemon.app import create_app
+from runtime.daemon.dream_queue import DreamJob
 from runtime.daemon.dream_scheduler import (
     dream_scheduler_loop, recover_running_dreams, schedule_due_dreams, select_dream_agents,
 )
@@ -36,6 +37,7 @@ from runtime.orchestrator.org_config import (
 )
 from runtime.orchestrator.producer_move import owner_for
 from runtime.runtime import RuntimeDir
+from runtime.workflows.authority import WorkflowAuthorityError
 from scripts.org_fence_test_support import guardian_test_scope
 from scripts.test_agent_retirement import HEADERS, PREFIX, files, fixture, retire, rows
 from scripts.test_org_secrets import MemoryKeyring, OSKeyring, publication_state
@@ -46,10 +48,10 @@ DAY = timedelta(days=1)
 MIN = timedelta(minutes=1)
 US = timedelta(microseconds=1)
 L = E - 4 * DAY + 10 * MIN
-Q, IDLE, FULL = "qualified", "idle", "daily_cap"
+Q, IDLE = "qualified", "idle"
 OFF, START = "signals_disabled", "startup_catch_up_disabled"
-DEFAULTS = (3, 2, 5)
-KEYS = ("min_completed_tasks", "min_memory_writes", "daily_cap")
+DEFAULTS = (3, 2)
+KEYS = ("min_completed_tasks", "min_memory_writes")
 WORKERS = tuple("abcdef")
 Decision = tuple[str, str, int, int]
 
@@ -90,7 +92,7 @@ class DreamSchedulingTests(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(self.stack.aclose)
         self.seq = 0
 
-    async def fresh(self, names: str = "a", **settings: object) -> None:
+    async def fresh(self, names: str | tuple[str, ...] = "a", **settings: object) -> None:
         await self.stack.aclose()
         self.seq += 1
         self.root = self.tmp / str(self.seq)
@@ -99,7 +101,7 @@ class DreamSchedulingTests(unittest.IsolatedAsyncioTestCase):
         self.n = 0
         self.configure(names, **settings)
 
-    def available(self, names: str) -> None:
+    def available(self, names: str | tuple[str, ...]) -> None:
         # Vary real workspace availability without changing the enrolled roster.
         for name in (*WORKERS, "keeper", "manager", "other"):
             workspace = self.org.root / "workspaces" / name
@@ -109,15 +111,14 @@ class DreamSchedulingTests(unittest.IsolatedAsyncioTestCase):
             elif name not in names and workspace.exists():
                 workspace.rename(parked)
 
-    def configure(self, names: str, *, catch: bool = True, zone: str | None = "UTC",
+    def configure(self, names: str | tuple[str, ...], *, catch: bool = True, zone: str | None = "UTC",
                   slot: str = "02:00", enabled: bool = True, **policy: object) -> None:
         self.available(names)
         self.raw = dict(enabled=enabled, schedule=dict(time=slot, timezone=zone, catch_up_on_startup=catch))
         self.raw.update(policy)
         self.db.upsert_org_setting("dreaming", json.dumps(self.raw))
 
-    async def reopen(self, *, second: bool = False, proof: LockProof | None = None) -> int:
-        path = self.db.db_path
+    async def cold_load(self, *, second: bool = False, proof: LockProof | None = None) -> None:
         await self.stack.aclose()
         runtime = RuntimeDir.load(self.root / "runtime")
         if second:
@@ -127,7 +128,12 @@ class DreamSchedulingTests(unittest.IsolatedAsyncioTestCase):
         self.stack.enter_context(guardian_test_scope())
         self.stack.enter_context(patch.dict(os.environ, HAPPYRANCH_DAEMON_HOME=str(self.root / "home")))
         self.state = DaemonState.from_runtime(runtime, Settings(), startup_lock_proof=proof)
+        self.stack.callback(self.state.metrics_store.close)
         self.stack.push_async_callback(self.state.close_all)
+
+    async def reopen(self, *, second: bool = False, proof: LockProof | None = None) -> int:
+        path = self.db.db_path
+        await self.cold_load(second=second, proof=proof)
         self.org = self.state.orgs["alpha"]
         self.db = self.org.db
         self.assertEqual(self.db.db_path, path)
@@ -169,16 +175,22 @@ class DreamSchedulingTests(unittest.IsolatedAsyncioTestCase):
                     [dict(r) for r in conn.execute("SELECT * FROM audit_log WHERE action IN "
                                                 "('dream_scheduled','dream_skipped') ORDER BY id")])
 
-    async def jobs(self, expected: list[str]) -> None:
+    async def jobs(self, expected: list[str], *, ordered: bool = True) -> None:
         queue = self.org.dream_queue
         self.assertEqual(queue.size, len(expected))
-        for did in expected:
+        delivered = []
+        for _ in expected:
             job = await asyncio.wait_for(queue.get(), 1)
-            self.assertEqual((job.org_slug, job.dream_id), (self.org.slug, did))
+            self.assertEqual(job.org_slug, self.org.slug)
+            delivered.append(job.dream_id)
+        if ordered:
+            self.assertEqual(delivered, expected)
+        else:
+            self.assertCountEqual(delivered, expected)
 
-    async def verify(self, before: tuple, expected: list[Decision], *, now: datetime = E,
-                     start: datetime | None = None, policy: tuple = DEFAULTS, used: int = 0,
-                     slot: datetime | None = None, old: tuple = ()) -> dict:
+    def decisions(self, before: tuple, expected: list[Decision], *, now: datetime = E,
+                  start: datetime | None = None, policy: tuple = DEFAULTS,
+                  slot: datetime | None = None) -> dict:
         previous, events = before
         dreams, audit = self.snapshot()
         self.assertEqual({i: dreams[i] for i in previous}, previous)
@@ -189,8 +201,7 @@ class DreamSchedulingTests(unittest.IsolatedAsyncioTestCase):
         slot = slot or now.replace(hour=2, minute=0, second=0, microsecond=0)
         date = slot.date().isoformat()
         start = start or now - 7 * DAY
-        t, m, cap = policy
-        jobs = list(old)
+        t, m = policy
         for index, (row, event, (name, reason, tasks, writes)) in enumerate(
                 zip(new, audit[len(events):], expected, strict=True), 1):
             did = row["id"]
@@ -198,8 +209,6 @@ class DreamSchedulingTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(sum((r["agent_name"], r["local_date"]) == (name, date)
                                  for r in dreams.values()), 1)
             scheduled = reason == Q
-            if scheduled:
-                jobs.append(did)
             self.assertEqual((row["status"], row["scheduled_for"], row["local_date"],
                               row["window_start"], row["window_end"], row["started_at"], row["ended_at"], row["error"]),
                              ("pending" if scheduled else "skipped", slot.isoformat(), date,
@@ -209,14 +218,18 @@ class DreamSchedulingTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(datetime.fromisoformat(event["timestamp"]).utcoffset(), timedelta(0))
             payload = dict(local_date=date, reason=reason, window_start=start.isoformat(), window_end=now.isoformat(),
                            counts=dict(completed_tasks=tasks, memory_writes=writes),
-                           thresholds=dict(completed_tasks=t, memory_writes=m), daily_cap=cap,
-                           used_before_batch=used, remaining_before_batch=max(0, cap - used),
-                           rank=index if reason in (Q, FULL) else None)
+                           thresholds=dict(completed_tasks=t, memory_writes=m),
+                           rank=index if scheduled else None)
             self.assertEqual(json.dumps(json.loads(event["payload"]), sort_keys=True),
                              json.dumps(payload, sort_keys=True))
             self.assertNotIn("privatecanary", str((row, event)))
-        await self.jobs(jobs)
         return {r["agent_name"]: r["id"] for r in new}
+
+    async def verify(self, before: tuple, expected: list[Decision], *, old: tuple = (),
+                     ordered: bool = True, **checks: object) -> dict:
+        ids = self.decisions(before, expected, **checks)
+        await self.jobs([*old, *(ids[name] for name, reason, _, _ in expected if reason == Q)], ordered=ordered)
+        return ids
 
     async def tick(self, expected: list[Decision], *, now: datetime = E,
                    startup: bool = False, **checks: object) -> dict:
@@ -309,7 +322,7 @@ class DreamSchedulingTests(unittest.IsolatedAsyncioTestCase):
         self.prior("b", E-DAY, end=latest)
         self.work("a", 3)
         self.work("b", 4)
-        await self.tick([("b", Q, 4, 0), ("a", FULL, 3, 0)], start=latest, policy=(3, 2, 1))
+        await self.tick([("b", Q, 4, 0), ("a", Q, 3, 0)], start=latest)
         self.configure("a")
         result = await self.tick([("a", Q, 3, 0)], now=E+DAY, start=latest)
         self.db.update_dream(result["a"], status=DreamStatus.RUNNING)
@@ -318,6 +331,104 @@ class DreamSchedulingTests(unittest.IsolatedAsyncioTestCase):
         self.db.update_dream(result["a"], ended_at=latest+2*DAY)
         await self.tick([("a", IDLE, 0, 0)], now=E+2*DAY, start=latest+2*DAY)
         self.assertEqual(path.read_bytes(), original)
+
+    async def test_05_historical_deferral(self) -> None:
+        await self.fresh((*WORKERS, "keeper"))
+        path = await self.publish()
+        original = path.read_bytes()
+        old = {}
+        for index, name in enumerate(("b", "c", "d", "e", "f", "a", "keeper"), 1):
+            tasks = 4 if index <= 5 else 3 if name == "a" else 0
+            self.work(name, tasks)
+            start = L if name == "a" else E-7*DAY
+            did = old[name] = self.db.next_dream_id()
+            self.db.insert_dream(DreamRecord(
+                id=did, agent_name=name, local_date="2026-12-16", scheduled_for=E,
+                window_start=start, window_end=E, status=DreamStatus.PENDING if index <= 5 else DreamStatus.SKIPPED))
+            event = self.db.insert_audit_log(did, name, "dream_scheduled" if index <= 5 else "dream_skipped",
+                dict(local_date="2026-12-16", window_start=start.isoformat(), window_end=E.isoformat(),
+                     counts=dict(completed_tasks=tasks, memory_writes=0),
+                     thresholds=dict(completed_tasks=3, memory_writes=2),
+                     daily_cap=5, used_before_batch=0, remaining_before_batch=5,
+                     reason=Q if index <= 5 else "daily_cap" if name == "a" else IDLE,
+                     rank=index if index <= 6 else None))
+            with self.db._lock, self.db._conn as conn:
+                conn.execute("UPDATE audit_log SET timestamp=? WHERE id=?", (E.isoformat(), event)).close()
+
+        def history() -> list:
+            with closing(sqlite3.connect(self.db.db_path)) as conn:
+                return [row for row in conn.execute("SELECT * FROM audit_log ORDER BY id")
+                        if row[1] in prior]
+
+        prior, events = self.snapshot()
+        self.assertEqual([event["task_id"] for event in events], list(old.values()))
+        baseline = history()
+        self.assertEqual(len(baseline), 8)
+
+        def preserved() -> None:
+            current = self.snapshot()[0]
+            self.assertEqual({did: current[did] for did in prior}, prior)
+            self.assertEqual(history(), baseline)
+            self.assertEqual(path.read_bytes(), original)
+
+        async def read(url: str) -> dict:
+            response = await self.client.get(PREFIX + url)
+            self.assertEqual(response.status_code, 200)
+            return response.json()
+
+        async def readable() -> None:
+            lists = [{r["dream_id"]: r for r in (await read(url))[key]}
+                     for url, key in (("/dreams", "dreams"), ("/dreams/status", "recent"))]
+            for event in events:
+                did = event["task_id"]
+                for row in (lists[0][did], lists[1][did], await read("/dreams/" + did)):
+                    self.assertEqual(row["dream_id"], did)
+                    for key in ("agent_name", "local_date", "scheduled_for", "window_start", "window_end", "status"):
+                        self.assertEqual(row[key], prior[did][key])
+                entry, = (await read("/audit?task_id=" + did))["entries"]
+                for key in ("task_id", "agent", "action"):
+                    self.assertEqual(entry[key], event[key])
+                self.assertEqual(entry["payload"], json.loads(event["payload"]))
+
+        self.task("a", E+MIN)
+        self.work("keeper", 4, end=E+5*MIN)
+        await self.put({"dreaming": {"min_completed_tasks": 4}}, (4, 2), stored=False)
+        for minute in (5, 6, 7, 8):
+            if minute == 7:
+                await self.reopen()
+                await self.settings((4, 2), stored=False)
+            pending = tuple(old[n] for n in "bcdef") if minute in (5, 7) else ()
+            await self.tick([], now=E+minute*MIN, startup=minute == 7, old=pending, ordered=False)
+            self.assertEqual(self.snapshot(), (prior, events))
+            preserved()
+        await readable()
+        self.available("a")
+        did = (await self.tick([("a", Q, 4, 0)], now=E+DAY, start=L, policy=(4, 2)))["a"]
+        decision = self.snapshot()[1][-1]
+        preserved()
+        self.db.update_dream(did, status=DreamStatus.RUNNING)
+        self.assertEqual(self.db.get_dream(did).status, DreamStatus.RUNNING)
+        preserved()
+        response = await self.client.post(f"{PREFIX}/dreams/{did}/complete", json={"summary": "Quiet"})
+        self.assertEqual(response.status_code, 200)
+        record = self.db.get_dream(did)
+        self.assertEqual((record.status, record.summary), (DreamStatus.COMPLETED, "Quiet"))
+        self.assertIsNotNone(record.ended_at)
+        self.assertEqual(self.snapshot()[1][-1], decision)
+        scheduled, completed = self.db.get_audit_logs(did)
+        self.assertEqual(scheduled["action"], "dream_scheduled")
+        self.assertEqual((completed["agent"], completed["action"], completed["payload"]),
+                         ("a", "dream_completed", dict(new_learnings_count=0, kb_candidate_count=0,
+                                                       founder_thread_id=None)))
+        preserved()
+        end = E+DAY+10*MIN
+        self.db.update_dream(did, ended_at=end)
+        self.assertEqual(self.db.get_dream(did).ended_at, end)
+        preserved()
+        await self.tick([("a", IDLE, 0, 0)], now=E+2*DAY, start=end, policy=(4, 2))
+        self.assertEqual(self.db.get_audit_logs(did), [scheduled, completed])
+        await readable()
+        preserved()
 
     async def test_06_zero(self) -> None:
         for t, m, expected in (
@@ -330,7 +441,7 @@ class DreamSchedulingTests(unittest.IsolatedAsyncioTestCase):
                 await self.fresh("ab", min_completed_tasks=t, min_memory_writes=m)
                 self.work("a", 3)
                 self.work("b", writes=2)
-                await self.tick(expected, policy=(t, m, 5))
+                await self.tick(expected, policy=(t, m))
 
     async def test_07_carry(self) -> None:
         for offset in (0, 8):
@@ -373,7 +484,7 @@ class DreamSchedulingTests(unittest.IsolatedAsyncioTestCase):
         self.configure("c")
         self.prior("c", E-45*DAY, end=E-45*DAY)
         self.work("c", 3, end=E-44*DAY)
-        await self.tick([("c", Q, 3, 0)], now=E+DAY, start=E-45*DAY, used=1)
+        await self.tick([("c", Q, 3, 0)], now=E+DAY, start=E-45*DAY)
 
     async def test_09_history(self) -> None:
         start = E-6*DAY+10*MIN
@@ -409,36 +520,76 @@ class DreamSchedulingTests(unittest.IsolatedAsyncioTestCase):
                     await self.tick([("a", Q if catch else START, 3, 0)], now=E+MIN, start=end)
 
     async def test_10_order(self) -> None:
-        for order in ("dcba", "abcd"):
-            await self.fresh(order, daily_cap=2)
+        activity = dict(a=(4, 0), b=(1, 2), c=(3, 0), d=(2, 1), e=(0, 2), f=(3, 2),
+                        keeper=(3, 1), other=(0, 0))
+        expected = [("f", Q, 3, 2), ("a", Q, 4, 0), ("keeper", Q, 3, 1), ("b", Q, 1, 2),
+                    ("c", Q, 3, 0), ("e", Q, 0, 2), ("d", IDLE, 2, 1), ("other", IDLE, 0, 0)]
+        for order in (tuple(activity), tuple(reversed(activity))):
+            await self.fresh(order, daily_cap=1)
             for name in order:
                 self.prior(name, E-4*DAY, end=L)
-                self.work(name, *dict(a=(4, 0), b=(1, 2), c=(3, 0), d=(2, 1))[name])
-            await self.tick([("a", Q, 4, 0), ("b", Q, 1, 2), ("c", FULL, 3, 0), ("d", IDLE, 2, 1)],
-                            start=L, policy=(3, 2, 2))
-            self.configure("c", daily_cap=2)
-            await self.tick([("c", Q, 3, 0)], now=E+DAY, start=L, policy=(3, 2, 2))
+                self.work(name, *activity[name])
+            before = self.snapshot()
+            publish = self.org.dream_queue.put_nowait
+            observed = False
+
+            def observe(job: DreamJob) -> None:
+                nonlocal observed
+                if not observed:
+                    self.decisions(before, expected, start=L)
+                    observed = True
+                publish(job)
+
+            with patch.object(self.org.dream_queue, "put_nowait", observe):
+                await self.tick(expected, start=L)
+            self.assertTrue(observed)
+            self.available("c")
+            await self.tick([("c", Q, 3, 0)], now=E+DAY, start=L)
         await self.fresh("ab", daily_cap=1, min_memory_writes=0)
         self.work("a", 3, 20)
         self.work("b", 4)
-        await self.tick([("b", Q, 4, 0), ("a", FULL, 3, 20)], policy=(3, 0, 1))
+        await self.tick([("b", Q, 4, 0), ("a", Q, 3, 20)], policy=(3, 0))
 
     async def test_11_restart(self) -> None:
         await self.fresh(daily_cap=1)
         self.work("a", 3)
-        first = await self.tick([("a", Q, 3, 0)], policy=(3, 2, 1))
+        first = await self.tick([("a", Q, 3, 0)])
         self.configure("ab", daily_cap=1)
         self.work("b", 4)
-        await self.tick([("b", FULL, 4, 0)], now=E+MIN, used=1, policy=(3, 2, 1))
+        second = await self.tick([("b", Q, 4, 0)], now=E+MIN)
         await self.tick([], now=E+2*MIN)
         await self.reopen()
         self.configure("abc", daily_cap=1)
         self.work("c", 5)
-        await self.tick([("c", FULL, 5, 0)], startup=True, now=E+3*MIN, old=(first["a"],),
-                        used=1, policy=(3, 2, 1))
+        await self.tick([("c", Q, 5, 0)], startup=True, now=E+3*MIN, old=(first["a"], second["b"]))
         self.assertEqual(len(self.snapshot()[1]), 3)
 
-    async def test_12_charge(self) -> None:
+    async def test_11_late_arrival(self) -> None:
+        for flags in ((True, False), (False, True)):
+            await self.fresh("abcde")
+            for name in "abcde":
+                self.work(name, 3)
+            first = await self.tick([(n, Q, 3, 0) for n in "abcde"])
+            self.db.update_dream(first["a"], status=DreamStatus.RUNNING)
+            self.db.update_dream(first["a"], status=DreamStatus.FAILED, error="synthetic")
+            self.assertEqual(self.db.get_dream(first["a"]).status, DreamStatus.FAILED)
+            self.work("f", 4)
+            self.available(WORKERS)
+            before = self.snapshot()
+            self.assertEqual(len(before[1]), 5)
+            counts = await asyncio.wait_for(asyncio.gather(*(
+                schedule_due_dreams(org=self.org, now=E+MIN, startup=flag) for flag in flags)), 5)
+            self.assertEqual(sorted(counts), [0, 1])
+            late = await self.verify(before, [("f", Q, 4, 0)], now=E+MIN)
+            await self.tick([], now=E+2*MIN)
+            stable = self.snapshot()
+            await self.reopen()
+            self.assertEqual(self.snapshot(), stable)
+            pending = tuple(first[n] for n in "bcde") + (late["f"],)
+            await self.tick([], startup=True, now=E+3*MIN, old=pending, ordered=False)
+            await self.tick([], now=E+4*MIN)
+
+    async def test_12_history(self) -> None:
         for status in ("pending", "running", "completed", "failed", "timeout", "legacy_failed", "skipped",
                        "restart", "agent_terminated", "agent_unavailable", "legacy_start", "idle", "retire"):
             with self.subTest(status=status):
@@ -446,7 +597,7 @@ class DreamSchedulingTests(unittest.IsolatedAsyncioTestCase):
                 if status in ("retire", "idle"):
                     n = 3 if status == "retire" else 0
                     self.work("a", n)
-                    did = (await self.tick([("a", Q if n else IDLE, n, 0)], policy=(3, 2, 1)))["a"]
+                    did = (await self.tick([("a", Q if n else IDLE, n, 0)]))["a"]
                     if n:
                         response = await retire(self.client, "a")
                         self.assertEqual(response.status_code, 200, response.text)
@@ -461,7 +612,7 @@ class DreamSchedulingTests(unittest.IsolatedAsyncioTestCase):
                     if status not in ("legacy_failed", "legacy_start", "agent_terminated"):
                         self.db.insert_audit_log(did, "a", "dream_scheduled", {"local_date": E.date().isoformat()})
                     if status == "skipped":
-                        # A duplicated historical notification cannot spend two slots.
+                        # Duplicate historical audits must not affect another owner.
                         self.db.insert_audit_log(did, "a", "dream_scheduled", {"local_date": E.date().isoformat()})
                     if status == "restart":
                         self.assertEqual(await self.reopen(), 1)
@@ -469,9 +620,7 @@ class DreamSchedulingTests(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual((terminal.status, terminal.error), (DreamStatus.FAILED, "daemon_restart"))
                 self.configure("b", daily_cap=1)
                 self.work("b", 3)
-                free = status in ("legacy_start", "idle")
-                await self.tick([("b", Q if free else FULL, 3, 0)], policy=(3, 2, 1),
-                                used=int(not free), old=(did,) if status == "pending" else ())
+                await self.tick([("b", Q, 3, 0)], old=(did,) if status == "pending" else ())
 
     async def test_restart_published_files_before_commit(self) -> None:
         import sys
@@ -500,6 +649,7 @@ class DreamSchedulingTests(unittest.IsolatedAsyncioTestCase):
                 self.stack.enter_context(guardian_test_scope())
                 self.stack.enter_context(patch.dict(os.environ,HAPPYRANCH_DAEMON_HOME=str(self.root/"home")))
                 state = DaemonState.from_runtime(runtime,Settings())
+                self.stack.callback(state.metrics_store.close)
                 self.stack.push_async_callback(state.close_all)
                 self.org = state.orgs["alpha"]
                 self.db = self.org.db
@@ -642,9 +792,10 @@ class DreamSchedulingTests(unittest.IsolatedAsyncioTestCase):
         for legacy in (dict(mode="whitelist", include=["a", "unknown"], exclude=["b"]),
                        dict(mode="junk", include=1), None, "junk"):
             with self.subTest(legacy=legacy):
-                original = yaml.safe_dump(dict(dreaming=dict(self.raw, agents=legacy)))
+                original = yaml.safe_dump(dict(dreaming=dict(self.raw, agents=legacy, daily_cap=legacy)))
                 paths.org_config_path.write_text(original)
                 cfg = load_org_config(paths).dreaming
+                self.assertEqual(cfg, DreamingConfig(enabled=True, timezone="UTC"))
                 self.assertEqual(select_dream_agents(["b", "a", "b"], cfg), ["b", "a"])
                 self.assertEqual(paths.org_config_path.read_text(), original)
 
@@ -667,7 +818,7 @@ class DreamSchedulingTests(unittest.IsolatedAsyncioTestCase):
         await self.tick([], now=E+5*MIN)
         await self.reopen()
         await self.tick([], now=E+10*MIN, startup=True)
-        await self.tick([("a", Q, 3, 0)], now=E+DAY, policy=(1, 2, 5))
+        await self.tick([("a", Q, 3, 0)], now=E+DAY, policy=(1, 2))
 
     async def test_15_private(self) -> None:
         for active in ("a", "c"):
@@ -683,7 +834,7 @@ class DreamSchedulingTests(unittest.IsolatedAsyncioTestCase):
             self.work(active, 3)
             before = files(self.org.root / "workspaces")
             await self.tick([(active, Q, 3, 0)] + [(n, IDLE, 0, 0) for n in "abcd" if n != active],
-                            start=L, policy=(3, 2, 1))
+                            start=L)
             self.assertEqual(before, files(self.org.root / "workspaces"))
             for name in "ab":
                 review = await self.client.get(f"{PREFIX}/agents/{name}/memory/proposals",
@@ -723,7 +874,7 @@ class DreamSchedulingTests(unittest.IsolatedAsyncioTestCase):
                 writes = int(first == "apply")
                 self.assertEqual(tick.result(), writes)
                 await self.verify(before, [("a", Q if writes else IDLE, 0, writes)], now=end,
-                                  start=end-2*DAY, policy=(0, 1, 5))
+                                  start=end-2*DAY, policy=(0, 1))
                 await self.tick([], now=end+MIN)
 
     async def test_16_import(self) -> None:
@@ -731,7 +882,7 @@ class DreamSchedulingTests(unittest.IsolatedAsyncioTestCase):
         AuditLogger(self.db).log_memory_added(agent="a", id="MEM-999", slug="imported", topic="routing",
                                               tags=[], source_task=None)
         await self.tick([("a", Q, 0, 1)], now=datetime.now(UTC).replace(hour=2, minute=0, second=0, microsecond=0)+DAY,
-                        policy=(0, 1, 5))
+                        policy=(0, 1))
 
     def stored(self) -> dict:
         return json.loads(self.db.get_org_setting("dreaming"))
@@ -741,7 +892,7 @@ class DreamSchedulingTests(unittest.IsolatedAsyncioTestCase):
                 if r["action"] == "org_config_write"]
 
     async def settings(self, expected: tuple, *, enabled: bool = True, slot: str = "02:00",
-                       catch: bool = True, stored: bool = True) -> dict:
+                       catch: bool = True, stored: bool = True, zone: str | None = "UTC") -> dict:
         response = await self.client.get(PREFIX + "/settings")
         self.assertEqual(response.status_code, 200, response.text)
         view = response.json()["org"]["dreaming"]
@@ -750,7 +901,7 @@ class DreamSchedulingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(tuple(getattr(cfg, k) for k in KEYS), expected)
         self.assertEqual((cfg.enabled, cfg.schedule_time, cfg.catch_up_on_startup),
                          (enabled, slot, catch))
-        self.assertEqual(view, dict(enabled=enabled, schedule=dict(time=slot, timezone="UTC" if enabled else None),
+        self.assertEqual(view, dict(enabled=enabled, schedule=dict(time=slot, timezone=zone),
                                    catch_up_on_startup=catch, **dict(zip(KEYS, expected))))
         if stored:
             raw = self.stored()
@@ -758,16 +909,17 @@ class DreamSchedulingTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(raw["schedule"], dict(view["schedule"], catch_up_on_startup=catch))
             self.assertEqual(raw["enabled"], enabled)
             self.assertNotIn("agents", raw)
+            self.assertNotIn("daily_cap", raw)
         return view
 
-    async def put(self, body: dict, policy: tuple, **checks: object) -> None:
+    async def put(self, body: dict, policy: tuple, *, writes: int = 1, **checks: object) -> None:
         before = self.setting_events()
         old = self.db.get_org_setting("dreaming")
         response = await self.client.put(PREFIX + "/settings/org", json=body)
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(response.json()["org"]["dreaming"], await self.settings(policy, **checks))
         changes = self.setting_events()[len(before):]
-        self.assertEqual(len(changes), int("dreaming" in body))
+        self.assertEqual(len(changes), writes)
         if changes:
             self.assertEqual(changes[0]["after"], self.stored())
             if old:
@@ -778,30 +930,36 @@ class DreamSchedulingTests(unittest.IsolatedAsyncioTestCase):
         await self.settings(DEFAULTS, stored=False)
         for name in WORKERS:
             self.work(name, 3)
-        await self.tick([(name, Q, 3, 0) for name in "abcde"] + [("f", FULL, 3, 0)])
+        await self.tick([(name, Q, 3, 0) for name in WORKERS])
 
     async def test_17_seed(self) -> None:
-        await self.fresh(min_completed_tasks=1, min_memory_writes=0, daily_cap=2)
+        for cap in (1, "old", None, {"junk": True}):
+            with self.subTest(cap=cap):
+                await self.check_seed(cap)
+
+    async def check_seed(self, cap: object) -> None:
+        await self.fresh("ab", min_completed_tasks=1, min_memory_writes=0, daily_cap=cap)
         paths = OrgPaths(root=self.org.root)
         # Return only the disposable fixture's seed preconditions to first load.
         (paths.root / ".org_settings_seeded").unlink()
-        with self.db._conn as conn:
-            conn.execute("DELETE FROM org_settings WHERE section='dreaming'")
+        with self.db._lock, self.db._conn as conn:
+            conn.execute("DELETE FROM org_settings WHERE section='dreaming'").close()
         paths.org_config_path.write_text(yaml.safe_dump(dict(dreaming=dict(self.raw, agents="junk"))))
         self.assertIn("dreaming", seed_org_settings_from_config(paths, self.db))
-        await self.settings((1, 0, 2))
+        await self.settings((1, 0))
         self.assertNotIn("dreaming", yaml.safe_load(paths.org_config_path.read_text()))
         self.assertTrue((paths.root / ".org_settings_seeded").exists())
         seeded = self.db.get_org_setting("dreaming")
-        legacy = dict(self.raw, agents=dict(mode="whitelist", include=["unknown"]), **dict.fromkeys(KEYS, 9))
+        legacy = dict(self.raw, daily_cap=["old"], agents=dict(mode="whitelist", include=["unknown"]), **dict.fromkeys(KEYS, 9))
         paths.org_config_path.write_text(yaml.safe_dump(dict(dreaming=legacy)))
         original = paths.org_config_path.read_bytes()
         self.assertEqual(seed_org_settings_from_config(paths, self.db), {})
         self.assertEqual(paths.org_config_path.read_bytes(), original)
         self.assertEqual(self.db.get_org_setting("dreaming"), seeded)
-        await self.settings((1, 0, 2))
+        await self.settings((1, 0))
         self.work("a", 1)
-        await self.tick([("a", Q, 1, 0)], policy=(1, 0, 2))
+        self.work("b", 1)
+        await self.tick([("a", Q, 1, 0), ("b", Q, 1, 0)], policy=(1, 0))
 
     async def test_17_missing_row(self) -> None:
         await self.fresh(slot="01:12", catch=False, **dict.fromkeys(KEYS, 9))
@@ -809,39 +967,150 @@ class DreamSchedulingTests(unittest.IsolatedAsyncioTestCase):
         config.write_text(yaml.safe_dump(dict(dreaming=self.raw)))
         original = config.read_bytes()
         self.assertTrue((self.org.root / ".org_settings_seeded").exists())
-        with self.db._conn as conn:
-            conn.execute("DELETE FROM org_settings WHERE section='dreaming'")
+        with self.db._lock, self.db._conn as conn:
+            conn.execute("DELETE FROM org_settings WHERE section='dreaming'").close()
         self.work("a", 3)
-        await self.settings(DEFAULTS, enabled=False, stored=False)
+        await self.settings(DEFAULTS, enabled=False, stored=False, zone=None)
         await self.tick([])
-        await self.put({"dreaming": {"daily_cap": 2}}, (3, 2, 2), enabled=False)
+        await self.put({"dreaming": {"daily_cap": 1}}, DEFAULTS, enabled=False, stored=False, zone=None, writes=0)
+        self.assertIsNone(self.db.get_org_setting("dreaming"))
+        await self.put({"dreaming": {"min_memory_writes": 0}}, (3, 0), enabled=False, zone=None)
         event = self.setting_events()[-1]
-        self.assertEqual(event["tiers"], ["daily_cap"])
-        self.assertEqual(event["before"], dict(event["after"], daily_cap=5))
+        self.assertEqual(event["tiers"], ["min_memory_writes"])
+        defaults = dict(enabled=False, schedule=dict(time="02:00", timezone=None, catch_up_on_startup=True),
+                        min_completed_tasks=3, min_memory_writes=2)
+        self.assertEqual(event["before"], defaults)
+        self.assertEqual(event["after"], dict(defaults, min_memory_writes=0))
         await self.reopen()
-        await self.settings((3, 2, 2), enabled=False)
+        await self.settings((3, 0), enabled=False, zone=None)
         self.assertEqual(config.read_bytes(), original)
         await self.tick([])
 
+    def section(self) -> tuple:
+        with closing(sqlite3.connect(self.db.db_path)) as conn:
+            conn.row_factory = sqlite3.Row
+            row = conn.execute("SELECT * FROM org_settings WHERE section='dreaming'").fetchone()
+            events = conn.execute("SELECT * FROM audit_log WHERE task_id='config:dreaming' "
+                                  "AND action='org_config_write' ORDER BY id")
+            return dict(row), [dict(event) for event in events]
+
     async def test_18_legacy_row(self) -> None:
-        await self.fresh("ab")
-        for legacy in (dict(mode="whitelist", include=["a", "unknown"]), None, 3):
+        for cap in (1, 0, None, "junk", {"obsolete": True}):
             for enabled in (False, True):
-                with self.subTest(legacy=legacy, enabled=enabled):
-                    self.configure("ab", enabled=enabled, agents=legacy, daily_cap=2)
-                    original = self.stored()
-                    cfg = resolve_org_setting_dreaming(self.db, code_default=DreamingConfig())
-                    self.assertEqual(cfg.enabled, enabled)
-                    view = (await self.client.get(PREFIX + "/settings")).json()["org"]["dreaming"]
-                    self.assertEqual(self.stored(), original)
-                    response = await self.client.put(PREFIX + "/settings/org", json={"dreaming": {"enabled": True}})
-                    self.assertEqual(response.status_code, 200, response.text)
-                    self.assertEqual(self.stored(), dict(enabled=True, schedule=original["schedule"], daily_cap=2))
-                    self.assertNotIn("agents", view)
-                    event = self.setting_events()[-1]
-                    self.assertEqual(event["before"], original)
-                    self.assertEqual(event["after"], self.stored())
-                    self.assertEqual(event["tiers"], ["agents"] if enabled else ["agents", "enabled"])
+                for extra in ({}, {"agents": None if cap is None else 3 if cap == 0 else
+                                    dict(mode="whitelist", include=["a", "unknown"])}):
+                    with self.subTest(cap=cap, enabled=enabled, extra=extra):
+                        await self.fresh("ab", enabled=enabled, daily_cap=cap, **extra)
+                        original = self.stored()
+                        baseline = self.section()
+                        for name in "ab":
+                            self.work(name, 3)
+                        await self.settings(DEFAULTS, enabled=enabled, stored=False)
+                        await self.reopen()
+                        await self.settings(DEFAULTS, enabled=enabled, stored=False)
+                        await self.tick([("a", Q, 3, 0), ("b", Q, 3, 0)] if enabled else [])
+                        for stale in ({"daily_cap": cap}, {"agents": None}, {"agents": 1, "daily_cap": cap}):
+                            await self.put({"dreaming": stale}, DEFAULTS, enabled=enabled, stored=False, writes=0)
+                        count = len(self.db.get_audit_logs("config:threads"))
+                        await self.put({"threads": {"invocation_timeout_seconds": 301}}, DEFAULTS,
+                                       enabled=enabled, stored=False, writes=0)
+                        self.assertEqual(json.loads(self.db.get_org_setting("threads"))["invocation_timeout_seconds"], 301)
+                        audits = self.db.get_audit_logs("config:threads")
+                        self.assertEqual(len(audits), count+1)
+                        self.assertEqual(audits[-1]["payload"]["after"]["invocation_timeout_seconds"], 301)
+                        self.assertEqual(self.section(), baseline)
+                        await self.put({"dreaming": {"enabled": True, "daily_cap": 1}}, DEFAULTS, stored=False)
+                        self.assertEqual(self.stored(), dict(enabled=True, schedule=original["schedule"]))
+                        tiers = [*extra, "daily_cap"] + ([] if enabled else ["enabled"])
+                        self.assertEqual(self.setting_events()[-1]["tiers"], tiers)
+
+    async def test_18_cleanup_rollback(self) -> None:
+        await self.check_cleanup(inject=True)
+        await self.check_cleanup(inject=False)
+
+    async def check_cleanup(self, *, inject: bool) -> None:
+        await self.fresh("ab")
+        (self.org.root / "org/config.yaml").write_text("timezone: UTC\n")
+        original = {"enabled": False, "daily_cap": None}
+        self.db.upsert_org_setting("dreaming", json.dumps(original))
+        await self.settings(DEFAULTS, enabled=False, zone=None, stored=False)
+        baseline = self.section()
+        body = {"dreaming": {"enabled": True, "daily_cap": 1}}
+
+        path = self.db.db_path
+        self.assertTrue((self.org.root / ".org_settings_seeded").exists())
+
+        def writers() -> list:
+            with closing(sqlite3.connect(path)) as conn:
+                return [(i, scope, actor, json.loads(payload)) for i, scope, actor, payload in conn.execute(
+                    "SELECT id,task_id,agent,payload FROM audit_log WHERE action='team_move_native_writer' "
+                    "AND json_extract(payload,'$.publisher')='org_settings' ORDER BY id")]
+
+        def writer_pair(prior: list, outcome: str) -> tuple[list, str]:
+            current = writers()
+            self.assertEqual(current[:-2], prior)
+            active, terminal = current[-2:]
+            writer_id = active[3]["writer_id"]
+            self.assertTrue(writer_id)
+            for event, state in ((active, "active"), (terminal, outcome)):
+                self.assertEqual(event[1:3], ("config:team-move-writer:" + writer_id, "native_writer"))
+                self.assertEqual(event[3]["org_slug"], "alpha")
+                self.assertEqual(event[3], dict(active[3], state=state))
+            return current, writer_id
+
+        history = writers()
+        if inject:
+            with self.db._lock:
+                self.db._conn.execute("""CREATE TEMP TRIGGER fail_cleanup BEFORE INSERT ON main.audit_log
+                    WHEN NEW.task_id='config:dreaming' AND NEW.action='org_config_write'
+                    AND EXISTS (SELECT 1 FROM org_settings WHERE section='dreaming'
+                        AND json_extract(value_json,'$.enabled')=1 AND json_type(value_json,'$.daily_cap') IS NULL)
+                    BEGIN SELECT RAISE(ABORT,'cleanup audit fault'); END""").close()
+            try:
+                with self.assertRaisesRegex(sqlite3.IntegrityError, "cleanup audit fault"):
+                    await self.client.put(PREFIX + "/settings/org", json=body)
+                self.assertFalse(self.db.in_transaction)
+                self.assertEqual(self.section(), baseline)
+            finally:
+                with self.db._lock:
+                    self.db._conn.execute("DROP TRIGGER fail_cleanup").close()
+            history, failed = writer_pair(history, "unknown")
+        await self.put(body, DEFAULTS, zone=None, stored=False)
+        self.assertFalse(self.db.in_transaction)
+        row, events = self.section()
+        self.assertEqual(events[:-1], baseline[1])
+        self.assertEqual(json.loads(row["value_json"]), {"enabled": True})
+        event = events[-1]
+        self.assertEqual((event["agent"], event["timestamp"]), (row["updated_by"], row["updated_at"]))
+        self.assertEqual(json.loads(event["payload"]), dict(section="dreaming", before=original,
+                         after={"enabled": True}, tiers=["daily_cap", "enabled"]))
+        history, saved = writer_pair(history, "settled")
+        if inject:
+            self.assertNotEqual(failed, saved)
+        else:
+            await self.reopen()
+            await self.settings(DEFAULTS, zone=None, stored=False)
+            self.assertEqual(self.section(), (row, events))
+        self.assertEqual(self.snapshot(), ({}, []))
+        for name in "ab":
+            self.work(name, 3)
+        await self.tick([("a", Q, 3, 0), ("b", Q, 3, 0)])
+        self.assertEqual(self.section(), (row, events))
+        decisions = self.snapshot()
+        if inject:
+            await self.cold_load()
+            self.assertNotIn("alpha", self.state.orgs_snapshot())
+            held = self.state._startup_held_orgs["alpha"]
+            self.assertEqual(held.db.db_path, path)
+            self.assertTrue(held._startup_publication_held)
+            self.assertTrue(held._runner_admission_closed)
+            error = held._startup_authority_error
+            self.assertIsInstance(error, WorkflowAuthorityError)
+            self.assertEqual(error.code, "authority_pointer_not_ready")
+            # Independent disk reads only. No client, recovery or tick on a held org.
+            self.assertEqual(self.snapshot(), decisions)
+            self.assertEqual(self.section(), (row, events))
+        self.assertEqual(writers(), history)
 
     async def test_18_stale_client(self) -> None:
         await self.fresh("ab", **dict(zip(KEYS, DEFAULTS)))
@@ -850,28 +1119,38 @@ class DreamSchedulingTests(unittest.IsolatedAsyncioTestCase):
                 self.configure("ab", enabled=False, **dict(zip(KEYS, DEFAULTS)))
                 await self.put({"dreaming": {"enabled": True, "agents": legacy}}, DEFAULTS)
                 self.assertEqual(self.setting_events()[-1]["tiers"], ["enabled"])
+                await self.put({"dreaming": {"enabled": False, "agents": legacy, "daily_cap": legacy}},
+                               DEFAULTS, enabled=False)
+                self.assertEqual(self.setting_events()[-1]["tiers"], ["enabled"])
 
     async def test_18_wire(self) -> None:
         await self.fresh("ab")
-        await self.put(dict(dreaming=dict(zip(KEYS, (4, 0, 2)))), (4, 0, 2))
-        await self.put(dict(dreaming=dict(daily_cap=1)), (4, 0, 1))
+        await self.put(dict(dreaming=dict(min_completed_tasks=4, min_memory_writes=0, daily_cap=1)), (4, 0))
+        await self.put(dict(dreaming=dict(daily_cap=1)), (4, 0), writes=0)
         block = dict(enabled=True, schedule=dict(time="01:45", timezone="UTC"), catch_up_on_startup=False)
         dialog = dict(session_timeout_seconds=600, threads=dict(invocation_timeout_seconds=300))
         for body in (dict(dreaming=block), dict(dreaming=block, **dialog), dialog):
-            await self.put(body, (4, 0, 1), slot="01:45", catch=False)
+            await self.put(body, (4, 0), writes=int(body is not dialog), slot="01:45", catch=False)
         await self.reopen()
-        await self.settings((4, 0, 1), slot="01:45", catch=False)
-        schemas = (await self.client.get("/openapi.json")).json()["components"]["schemas"]
+        await self.settings((4, 0), slot="01:45", catch=False)
+        self.work("a", 3, 3)
+        self.work("b", 4)
+        await self.tick([("b", Q, 4, 0), ("a", IDLE, 3, 3)], policy=(4, 0), slot=E-15*MIN)
+
+    async def test_18_schema(self) -> None:
+        await self.fresh()
+        response = await self.client.get("/openapi.json")
+        self.assertEqual(response.status_code, 200)
+        schemas = response.json()["components"]["schemas"]
         for model in ("DreamingSettingsView", "DreamingPatch"):
-            self.assertNotIn("agents", schemas[model]["properties"])
+            for key in ("agents", "daily_cap"):
+                self.assertNotIn(key, schemas[model]["properties"])
+                self.assertNotIn(key, schemas[model].get("required", []))
         for key in KEYS:
             for model in ("DreamingSettingsView", "DreamingPatch"):
                 schema = schemas[model]
                 self.assertEqual(schema["properties"][key]["type"], "integer")
                 self.assertEqual(key in schema.get("required", []), model == "DreamingSettingsView")
-        self.work("a", 3, 3)
-        self.work("b", 4)
-        await self.tick([("b", Q, 4, 0), ("a", IDLE, 3, 3)], policy=(4, 0, 1), slot=E-15*MIN)
 
     async def overlapping_puts(self, first: dict, second: dict) -> None:
         # Park the other real PUT at the write pass until the first has read
@@ -908,66 +1187,106 @@ class DreamSchedulingTests(unittest.IsolatedAsyncioTestCase):
         previous = threading.gettrace()
         threading.settrace_all_threads(trace)
         try:
-            async with asyncio.TaskGroup() as group:
-                puts = [group.create_task(self.client.put(PREFIX + "/settings/org", json={"dreaming": patch}))
-                        for patch in (first, second)]
+            async with asyncio.timeout(20), asyncio.TaskGroup() as group:
+                try:
+                    puts = [group.create_task(self.client.put(PREFIX + "/settings/org", json={"dreaming": patch}))
+                            for patch in (first, second)]
+                    await asyncio.wait(puts)
+                    self.assertTrue(parked.is_set() and read.is_set() and finished.is_set())
+                finally:
+                    # Release both workers before TaskGroup joins on timeout or cancellation.
+                    parked.set()
+                    read.set()
+                    finished.set()
         finally:
             threading.settrace_all_threads(previous)
-        self.assertTrue(read.is_set() and finished.is_set())
         for put in puts:
             self.assertEqual(put.result().status_code, 200, put.result().text)
 
     async def test_18_overlapping_saves(self) -> None:
-        cap = {"daily_cap": 2}
+        zero = {"min_memory_writes": 0}
         for change in ({"enabled": False}, {"min_completed_tasks": 4}):
-            for first, second in ((cap, change), (change, cap)):
+            for first, second in ((zero, change), (change, zero)):
                 with self.subTest(first=first, second=second):
-                    await self.fresh("ab", daily_cap=5)
+                    await self.fresh("ab", daily_cap=1)
                     self.work("a", 3)
+                    self.work("b", writes=2)
                     original = self.stored()
                     start = len(self.setting_events())
                     await self.overlapping_puts(first, second)
-                    reduced = dict(original, **change)
-                    middle = dict(original, daily_cap=2) if first == cap else reduced
-                    final = dict(reduced, daily_cap=2)
+                    middle = dict(enabled=True, schedule=original["schedule"]) | first
+                    final = middle | second
                     self.assertEqual(self.stored(), final)
                     events = self.setting_events()[start:]
                     self.assertEqual([(e["before"], e["after"], e["tiers"]) for e in events],
-                                     [(original, middle, list(first)), (middle, final, list(second))])
-                    await self.tick([] if "enabled" in change else [("a", IDLE, 3, 0), ("b", IDLE, 0, 0)],
-                                    policy=(change.get("min_completed_tasks", 3), 2, 2))
+                                     [(original, middle, ["daily_cap", *first]), (middle, final, list(second))])
+                    await self.reopen()
+                    self.assertEqual(self.stored(), final)
+                    await self.tick([] if "enabled" in change else [("a", IDLE, 3, 0), ("b", IDLE, 0, 2)],
+                                    policy=(change.get("min_completed_tasks", 3), 0))
+
+    async def test_18_policy_recheck(self) -> None:
+        await self.fresh()
+        self.work("a", 3)
+        paused, release = threading.Event(), threading.Event()
+
+        def resolve(*args: object, **kwargs: object) -> DreamingConfig:
+            cfg = resolve_org_setting_dreaming(*args, **kwargs)
+            if not paused.is_set():
+                self.assertFalse(self.db._lock._is_owned())
+                paused.set()
+                if not release.wait(5):
+                    raise TimeoutError("disable did not finish")
+            return cfg
+
+        with patch("runtime.daemon.dream_scheduler.resolve_org_setting_dreaming", resolve):
+            async with asyncio.timeout(20), asyncio.TaskGroup() as group:
+                tick = group.create_task(schedule_due_dreams(org=self.org, now=E))
+                try:
+                    self.assertTrue(await asyncio.to_thread(paused.wait, 5))
+                    await self.put({"dreaming": {"enabled": False}}, DEFAULTS, enabled=False, stored=False)
+                    self.assertFalse(json.loads(self.section()[0]["value_json"])["enabled"])
+                finally:
+                    release.set()
+        self.assertEqual(tick.result(), 0)
+        await self.verify(({}, []), [])
+        await self.put({"dreaming": {"enabled": True}}, DEFAULTS, stored=False)
+        await self.tick([("a", Q, 3, 0)], now=E+MIN)
 
     async def test_19_invalid(self) -> None:
         await self.fresh()
-        before = self.stored(), self.setting_events()
-        for key in KEYS:
-            for value in (None, True, "2", 1.5, -1, 2147483648):
-                with self.subTest(key=key, value=value):
-                    response = await self.client.put(PREFIX + "/settings/org", json={"dreaming": {key: value}})
-                    self.assertEqual(response.status_code, 422)
-                    self.assertEqual(before, (self.stored(), self.setting_events()))
-        for bad in ({"daily_cap": 0}, {"unknown": 1}):
-            response = await self.client.put(PREFIX + "/settings/org", json={"dreaming": bad})
-            self.assertEqual(response.status_code, 422)
-            self.assertEqual(before, (self.stored(), self.setting_events()))
+        before = self.section()
+        invalid = [{key: value} for key in KEYS for value in (None, True, "2", 1.5, -1, 2147483648)]
+        invalid.extend([{"unknown": 1}, {"schedule": {"time": "24:00"}}, {"schedule": {"timezone": "No/Such"}}])
+        for bad in invalid:
+            with self.subTest(bad=bad):
+                response = await self.client.put(PREFIX + "/settings/org", json={"dreaming": dict(bad, daily_cap=1)})
+                self.assertEqual(response.status_code, 422)
+                self.assertEqual(before, self.section())
+        for value in (0, 2147483647):
+            await self.put({"dreaming": dict.fromkeys(KEYS, value)}, (value, value))
         self.configure("a", min_memory_writes=0)
         self.work("a", writes=3)
-        await self.tick([("a", IDLE, 0, 3)], policy=(3, 0, 5))
-        self.configure("b", daily_cap="2")
+        await self.tick([("a", IDLE, 0, 3)], policy=(3, 0))
+        self.configure("b", min_memory_writes="2")
+        snapshot = self.snapshot()
         with self.assertRaises(OrgConfigError):
             await schedule_due_dreams(org=self.org, now=E)
+        await self.verify(snapshot, [])
+        paths = OrgPaths(root=self.org.root)
+        paths.org_config_path.write_text(yaml.safe_dump(dict(dreaming=self.raw)))
+        with self.assertRaises(OrgConfigError):
+            load_org_config(paths)
 
     async def test_19_cap(self) -> None:
         await self.fresh("ab", daily_cap=2)
         for name in "abcd":
             self.work(name, 3)
-        await self.tick([("a", Q, 3, 0), ("b", Q, 3, 0)], policy=(3, 2, 2))
-        for cap, names, reason in ((1, "abc", FULL), (3, "abcd", Q)):
-            response = await self.client.put(PREFIX + "/settings/org", json={
-                "dreaming": dict(daily_cap=cap)})
+        await self.tick([("a", Q, 3, 0), ("b", Q, 3, 0)])
+        for cap, names in ((1, "abc"), (3, "abcd")):
+            await self.put({"dreaming": {"daily_cap": cap}}, DEFAULTS, writes=0, stored=False)
             self.available(names)
-            self.assertEqual(response.status_code, 200)
-            await self.tick([(names[-1], reason, 3, 0)], now=E+cap*MIN, used=2, policy=(3, 2, cap))
+            await self.tick([(names[-1], Q, 3, 0)], now=E+cap*MIN)
 
     async def test_20_local_date(self) -> None:
         await self.fresh(zone=None, daily_cap=1)
@@ -978,25 +1297,28 @@ class DreamSchedulingTests(unittest.IsolatedAsyncioTestCase):
         for org in self.state.orgs.values():
             (org.root / "org/config.yaml").write_text("timezone: Asia/Shanghai\n")
         self.work("a", 3, end=now)
-        await self.tick([("a", Q, 3, 0)], now=now, slot=slot, policy=(3, 2, 1))
+        await self.tick([("a", Q, 3, 0)], now=now, slot=slot)
         later = E-119*MIN
         self.configure("b", zone=None, daily_cap=1)
         self.work("b", 3, end=later)
-        await self.tick([("b", FULL, 3, 0)], now=later, slot=slot, policy=(3, 2, 1), used=1)
-        await self.tick([("b", Q, 3, 0)], now=now+DAY, slot=slot+DAY, policy=(3, 2, 1))
+        await self.tick([("b", Q, 3, 0)], now=later, slot=slot)
+        for instant in (later+MIN, now+DAY-120*MIN-US, now+DAY-120*MIN, now+DAY-US):
+            await self.tick([], now=instant)
+        await self.tick([("b", Q, 3, 0)], now=now+DAY, slot=slot+DAY)
         alpha = self.snapshot()
         self.org = self.state.orgs["beta"]
         self.db = self.org.db
         self.configure("b", daily_cap=1)
         self.work("b", 3)
-        await self.tick([("b", Q, 3, 0)], policy=(3, 2, 1))
+        await self.tick([("b", Q, 3, 0)])
         self.db = self.state.orgs["alpha"].db
         self.assertEqual(self.snapshot(), alpha)
 
     def abort(self, action: str, agent: str) -> None:
-        self.db._conn.execute(f"""CREATE TEMP TRIGGER fail_decision BEFORE INSERT ON audit_log
-            WHEN NEW.agent='{agent}' AND NEW.action='{action}'
-            BEGIN SELECT RAISE(ABORT,'privatecanary'); END""")
+        with self.db._lock:
+            self.db._conn.execute(f"""CREATE TEMP TRIGGER fail_decision BEFORE INSERT ON audit_log
+                WHEN NEW.agent='{agent}' AND NEW.action='{action}'
+                BEGIN SELECT RAISE(ABORT,'privatecanary'); END""").close()
 
     async def test_21_collision(self) -> None:
         for reverse in (True, False):
@@ -1008,25 +1330,31 @@ class DreamSchedulingTests(unittest.IsolatedAsyncioTestCase):
             if reverse:
                 calls.reverse()
             counts = await asyncio.wait_for(asyncio.gather(*calls), 5)
-            self.assertEqual(sorted(counts), [0, 1])
-            await self.verify(before, [("a", Q, 4, 0), ("b", FULL, 3, 0)], policy=(3, 2, 1))
+            self.assertEqual(sorted(counts), [0, 2])
+            await self.verify(before, [("a", Q, 4, 0), ("b", Q, 3, 0)])
 
     async def test_21_atomic(self) -> None:
-        for startup, action, name in ((False, "dream_skipped", "b"), (False, "dream_scheduled", "a"),
-                                      (True, "dream_skipped", "b")):
-            with self.subTest(startup=startup, action=action):
-                await self.fresh("ab", daily_cap=1, catch=not startup)
-                self.work("a", 4)
-                self.work("b", 3)
-                self.abort(action, name)
+        for name, startup, idle in (("a", False, False), ("f", False, False), ("b", False, False),
+                                    ("b", False, True), ("b", True, False)):
+            with self.subTest(name=name, startup=startup, idle=idle):
+                names = "abcdef" if name == "f" else "ab"
+                await self.fresh(names, daily_cap=1, catch=not startup)
+                expected = []
+                for agent in names:
+                    tasks = 2 if idle and agent == "b" else 3
+                    self.work(agent, tasks)
+                    expected.append((agent, START if startup else IDLE if tasks == 2 else Q, tasks, 0))
                 before = self.snapshot()
-                with self.assertRaises(sqlite3.IntegrityError):
-                    await schedule_due_dreams(org=self.org, now=E, startup=startup)
-                self.assertFalse(self.db._conn.in_transaction)
-                await self.verify(before, [])
-                self.db._conn.execute("DROP TRIGGER fail_decision")
-                await self.tick([("a", START if startup else Q, 4, 0), ("b", START if startup else FULL, 3, 0)],
-                                now=E+MIN, policy=(3, 2, 1))
+                self.abort("dream_skipped" if startup or idle else "dream_scheduled", name)
+                try:
+                    with self.assertRaisesRegex(sqlite3.IntegrityError, "privatecanary"):
+                        await schedule_due_dreams(org=self.org, now=E, startup=startup)
+                    self.assertFalse(self.db.in_transaction)
+                    await self.verify(before, [])
+                finally:
+                    with self.db._lock:
+                        self.db._conn.execute("DROP TRIGGER fail_decision").close()
+                await self.tick(expected, now=E+MIN)
 
     async def test_21_real_loop(self) -> None:
         for invalid in (False, True):
@@ -1042,7 +1370,7 @@ class DreamSchedulingTests(unittest.IsolatedAsyncioTestCase):
                 self.configure("b", slot="00:00", zone=zone)
                 self.work("b", 3, end=now)
                 self.org, self.db = alpha, alpha.db
-                self.configure("a", slot="00:00", zone=zone, catch=False, daily_cap="5" if invalid else 5)
+                self.configure("a", slot="00:00", zone=zone, catch=False, min_completed_tasks="5" if invalid else 3)
                 self.work("a", 3, end=now)
                 self.work("c", 3, end=now)
                 if not invalid:
@@ -1069,7 +1397,8 @@ class DreamSchedulingTests(unittest.IsolatedAsyncioTestCase):
                         await self.verify(({}, []), [("b", Q, 3, 0)], now=end, slot=slot)
                         self.org, self.db = alpha, alpha.db
                         if not invalid:
-                            self.db._conn.execute("DROP TRIGGER fail_decision")
+                            with self.db._lock:
+                                self.db._conn.execute("DROP TRIGGER fail_decision").close()
                             self.configure("ac", slot="00:00", zone=zone, catch=False)
                         second = await next_pass(first)
                         if not invalid:
@@ -1096,9 +1425,11 @@ class DreamSchedulingTests(unittest.IsolatedAsyncioTestCase):
         self.work("b", 3)
         await self.reopen()
         self.assertNotIn(old, {d.id for d in self.db.list_dreams(limit=500)})
-        await self.tick([("b", FULL, 3, 0)], now=E+2*MIN, startup=True, used=1, policy=(3, 2, 1), old=(old,))
+        new = await self.tick([("b", Q, 3, 0)], now=E+2*MIN, startup=True, old=(old,))
         await self.tick([], now=E+3*MIN)
         self.configure("c", daily_cap=1, enabled=False)
+        await self.reopen()
+        await self.tick([], startup=True, now=E+4*MIN, old=(old, new["b"]), ordered=False)
         did = self.prior("c", E, "running")
         response = await self.client.post(f"{PREFIX}/dreams/{did}/complete", json={"summary": "Quiet"})
         self.assertEqual(response.status_code, 200, response.text)

@@ -106,8 +106,6 @@ def _record_batch(org, now: datetime, cfg: DreamingConfig, day: str, slot: datet
     if not undecided:
         return [], candidates
     activity = db.dream_activity(undecided, now)
-    used = db.dream_admissions(day)
-    available = max(0, cfg.daily_cap - used)
     scores = {}
     skips = {}
     for agent, (_, tasks, writes) in activity.items():
@@ -128,7 +126,7 @@ def _record_batch(org, now: datetime, cfg: DreamingConfig, day: str, slot: datet
     for index, agent in enumerate(ranked + sorted(skips), 1):
         start, tasks, writes = activity[agent]
         rank = index if agent in scores else None
-        reason = skips.get(agent, "qualified" if index <= available else "daily_cap")
+        reason = skips.get(agent, "qualified")
         did = db.next_dream_id()
         status = DreamStatus.PENDING if reason == "qualified" else DreamStatus.SKIPPED
         db.insert_dream_uncommitted(DreamRecord(
@@ -139,7 +137,7 @@ def _record_batch(org, now: datetime, cfg: DreamingConfig, day: str, slot: datet
             did, agent, reason=reason, local_date=day, window_start=start.isoformat(),
             window_end=now.isoformat(), completed_tasks=tasks, memory_writes=writes,
             min_completed_tasks=cfg.min_completed_tasks, min_memory_writes=cfg.min_memory_writes,
-            daily_cap=cfg.daily_cap, used_before_batch=used, rank=rank,
+            rank=rank,
         )
         if status == DreamStatus.PENDING:
             pending.append(did)

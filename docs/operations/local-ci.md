@@ -28,8 +28,8 @@ flag above. Use the original harness directly for `on-demand` work. Each
 enumerate accepted spellings, with comma-separated values for a common flag.
 Update classifications alongside selector changes and rerun `--check`.
 
-The 790 spellings include 129 full selectors, 1 conditional selector,
-15 on-demand selectors, 537 subsets and 108 aliases. Five additional classic
+The 791 spellings include 129 full selectors, 1 conditional selector,
+15 on-demand selectors, 538 subsets and 108 aliases. Five additional classic
 pairs bring the default plan to 134 processes, or 135 with `--notifications`.
 
 The no-argument harness is a serial subset of this pass. Its cases run via
@@ -162,8 +162,11 @@ existing synthetic ASGI fixture and decision consumer without lifespan or
 provider launches. It checks admission without effort, every built-in model
 shape, exact configured aliases, unset/custom compatibility, whole-decision
 refusal before child allocation, pinned-model saves and stale saved overrides
-before executor construction. It is outside required lint/static checks,
-retired units, general integration and Product E2E.
+before executor construction. For explicit Pi providers it checks authored
+save/refetch, invalid selections and compatibility with OpenCode model prefixes.
+A deterministic executable Pi stub captures argv and stdin from new and resumed
+launches on the adapter and inline compatibility paths. It is outside required
+lint/static checks, retired units, general integration and Product E2E.
 
 ## Focused harness switch routes (THR-422 PR A)
 
@@ -859,9 +862,25 @@ WORKFLOW_SCHEMA_PYTHON=3.12 bash scripts/test-workflow-schema-load.sh --sequenti
 WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --sequential=all
 # One finite case, same venue:
 WORKFLOW_SCHEMA_PYTHON=3.12 bash scripts/test-workflow-schema-load.sh --sequential=returned_findings
+# Run each Usage case separately on both interpreters.
+(
+  usage_failed=0
+  for py in 3.12 3.14; do
+    for name in successor ordinary_return ordinary_usage; do
+      usage_rc=0
+      WORKFLOW_SCHEMA_PYTHON="$py" bash scripts/test-workflow-schema-load.sh --sequential="$name" || usage_rc=$?
+      printf 'WORKFLOW_SCHEMA_PYTHON=%s bash scripts/test-workflow-schema-load.sh --sequential=%s # exit %d\n' \
+        "$py" "$name" "$usage_rc"
+      if (( usage_rc != 0 )); then
+        usage_failed=1
+      fi
+    done
+  done
+  (( usage_failed == 0 ))
+)
 ```
 
-Use `--sequential=<name>` for any of the 42 selections below. The `all`
+Use `--sequential=<name>` for any of the 43 selections below. The `all`
 selection runs them in declaration order and emits one result per name.
 The old suite name and case IDs are retired without aliases.
 
@@ -903,7 +922,9 @@ stale-selection rejection at the reducer boundary, with zero persisted changes.
 | render | Exact queued/null rendering, nine invalid state/identity tuples, and the existing bound-rendering keeper. No stored binding is fabricated for pre-bind rendering. |
 | scratch | Generated counter carrier, first-task and second-visit IDs plus all four retained sequential ID forms pass real scratch preparation/manifest validation, canonical coverage and report discovery; malformed kind/digest/path components remain refused. No cleanup is performed. |
 | rediscovery | Coding v3 first-node real queue → prompt → scratch → launch COMMIT, plus an already-admitted queued/null DB restored into a fresh private runtime and rediscovered by `discover_pause_work` without Save/Allow. Both subprocess boundaries assert running/executing run, running visit/exact SID, in_progress native task/exact SID and rendered brief. Absolute `WORKFLOW_CODING_QUEUED_DB` exports/replays the actual pre-fix refused Coding DB, like the historical Draft export. |
-| successor | Historical Draft and fresh Coding successors through the real queue path after an actual ASGI completion callback and the first invocation's original terminal/outer settlement. Uses the existing real POSIX process-group backend and OS-selected process census around a harmless private sleep subprocess; only provider `_run_command` is stubbed. Persisted callback/result/closure identities and the second ordinary `TASK-NNN` visit launch COMMIT are asserted. This private Linux lifecycle fixture is not Mac platform acceptance. |
+| ordinary_return | Ordinary delegated worker completion, parent wake and completion with and without prior sequential work, including private restart and periodic rediscovery. Checks task Usage for the ordinary worker. |
+| ordinary_usage | Separate ordinary phases for thread dispatch, missing-callback recovery, Pause, consumer-only adoption and a false launch indication. |
+| successor | Historical Draft and fresh Coding successors through the real queue path after an actual ASGI completion callback and the first invocation's original terminal/outer settlement. Uses the existing real POSIX process-group backend and OS-selected process census around a harmless private sleep subprocess; only provider `_run_command` is stubbed. Checks both completed visits and the retained engine-1 author, plus per-invocation task Usage on waits, replay, holds, cancellation, teardown and storage faults. This private Linux lifecycle fixture is not Mac platform acceptance. |
 | stale_queue | Genuine initiator cancellation persists finished/cancelled before consuming the stale item for the formerly queued visit. Queue admission/publication and real stale-item consumption refuse it, with no subprocess, SID binding or persisted work/visit/task changes. This tests terminal cancellation rather than only cancelling progress. |
 | launch_refusals | Historical Draft and fresh Coding through the real queue with five delivery/discovery cycles, zero preparation calls/journal entries, exactly three instruction refusals, Held and only the recorded initiator inbox/wake. The `launch`, `rediscovery` and `successor` cases check successful launch and outer settlement. |
 | never_launched | Human-only never-launched cancellation for historical Draft and fresh Coding with exact durable refusal codes, rollback, replay/readback and 256 retained unknown entries; unchanged automatic tail and stale-launch refusal. |
@@ -6363,7 +6384,7 @@ Lint and Web Lint (Node 24); no CI trigger/check or Product E2E change follows.
 | F1 / atomicity | Fault only the optional specific-cause label on an authentic-shaped closed tuple; persist fallback Held/inbox and replay after restoring classification. SQL refusal between deferred inbox and Held rolls back both; retry commits exactly one pair |
 | P0 | Original synchronous pre-reservation frame; no reservation/journal/effects/launch entered; explicit not-created intent/closed facts |
 | P1 | Original clean prepared invocation; unsuccessful return and actual queue_started → _run_agent → run_step_impl throws at AgentDef resolution/executor construction, real safe outer cleanup, observed close/release removal, one causal initiator inbox; actual cleanup failure and sticky unknown remain fenced |
-| P2 | After source release the restart reader accepts a single unsettled preparation with its matching unknown journal. Missing, conflicting or duplicate evidence refuses. Dispatch and closure remain blocked. |
+| P2 | After release, Founder cancellation preserves the unknown journal byte for byte. Check three cancelled tasks on J and five on F and F-unindexed. Only the writer can validate earlier fresh moves before stamping. Exhaust the second read after both moves and verify full rollback. Ordinary, startup and restored checkpoint reads reject a reverted pending step or invalid stamp. Check UTC forms, evidence conflicts and continued dispatch and closure denial. Keep a compatible reader on rollback. |
 | U0 | Actual original reservation call interrupted before preparation certainty; same unresolved journal/invocation retained |
 | U1/U2 | Controlled original-frame false returns/throws after preparation effects remain unknown; actual integrity/scratch failed-return wiring is NOT RUN in this fixture |
 | U3/U4 | Entered launch writer and committed possible-launch retain unknown; no positive receipt from a failed commit or absent PID |
@@ -7668,3 +7689,46 @@ env -i HOME="$TMPDIR" TMPDIR="$TMPDIR" PATH="$PWD/.venv/bin:/usr/bin:/bin" .venv
 
 This exercises the [private read contract](../specs/2026-12-22-subthreads.md)
 including a real ordinary parent queue and decline with synthetic provider I/O.
+
+For the disconnected Start writer, use the same isolated fixture. This
+covers disposable installation, contention, retry, closure and recovery
+of receipts. It checks both indexed neighbors, deletion gaps, concurrent
+writers, independent prefix bounds and required audit exhaustion. Allow
+time for separate database fixtures and two reopens. The [finite model](../specs/formal/subthread-intent/README.md)
+checks schedules separately. Neither establishes installed compatibility
+or live access.
+
+In `test_damaged_interval`, keep the synthetic source separate from the
+trial file. Check the damaged gap before probing the missing key. Exercise
+both insertion orders, independent durable reads and fresh commits in
+intact gaps. With orphaned dependents, close the original owner and expect
+two failed acquisitions at foreign-key validation. Use separate files with
+clean foreign keys to check two successful reopens and initialization
+without repair. Never disable enforcement on a service connection.
+
+```sh
+env -i HOME="$TMPDIR" TMPDIR="$TMPDIR" PATH="$PWD/.venv/bin:/usr/bin:/bin" .venv/bin/python -B -m pytest scripts/test_subthread_intent.py -q --tb=short -p no:cacheprovider
+```
+
+The adjacent logical-turn checks use real reviewed Starts, supplied
+synthetic authority and closure, the private renderer and final parser,
+independent SQLite writers and committed readback. No process is launched
+by a reservation. Use the same isolated environment. Allow time for
+contention, selective loss and repeated physical reopens.
+
+```sh
+env -i HOME="$TMPDIR" TMPDIR="$TMPDIR" PATH="$PWD/.venv/bin:/usr/bin:/bin" .venv/bin/python -B -m pytest scripts/test_subthread_turns.py -q --tb=short -p no:cacheprovider
+```
+
+For the private duplex exchange and ordinary prompt controls, use the same
+isolated environment. These commands are focused developer checks only.
+
+```sh
+env -i HOME="$TMPDIR" TMPDIR="$TMPDIR" PATH="$PWD/.venv/bin:/usr/bin:/bin" .venv/bin/python -B -m pytest scripts/test_subthread_exchange.py -q --tb=short -p no:cacheprovider -k 'projection or large or prompt'
+env -i HOME="$TMPDIR" TMPDIR="$TMPDIR" PATH="$PWD/.venv/bin:/usr/bin:/bin" .venv/bin/python -B -m pytest scripts/test_subthread_exchange.py -q --tb=short -p no:cacheprovider -k 'not projection and not large and not prompt'
+env -i HOME="$TMPDIR" TMPDIR="$TMPDIR" PATH="$PWD/.venv/bin:/usr/bin:/bin" .venv/bin/python -B -m pytest scripts/test_thread_prompt_size.py -q --tb=short -p no:cacheprovider
+```
+
+The deterministic in-process peer exchanges production frames on anonymous
+pipes. The owner and provider are simulated. See the
+[handoff and limits](../specs/2026-12-22-subthreads.md#private-stdio-handoff).
