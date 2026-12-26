@@ -60,6 +60,8 @@ export interface RequestOptions {
    * replacement target. Ignored for non-GET requests.
    */
   pinnedRead?: string;
+  /** Recheck caller-owned admission immediately before forwarding. */
+  beforeDispatch?: () => void;
   /**
    * Raw binary body (THR-413 P8 upload chunks). Sent verbatim as
    * `application/octet-stream`; mutually exclusive with `body`.
@@ -348,7 +350,7 @@ export interface Fenced {
  *   the generation changed before its headers or body (S8-2b; never unknown).
  * Everything else is returned for the caller's existing error handling.
  */
-export async function schemeFetch(url: string, init: RequestInit, pinned?: string, strict = false): Promise<Fenced> {
+export async function schemeFetch(url: string, init: RequestInit, pinned?: string, strict = false, beforeDispatch?: () => void): Promise<Fenced> {
   const read = (init.method ?? 'GET').toUpperCase() === 'GET';
   const captured = pinned === undefined
     ? await pinTarget(read)
@@ -361,6 +363,7 @@ export async function schemeFetch(url: string, init: RequestInit, pinned?: strin
   let refetched = false;
   for (let attempt = 0; ; attempt += 1) {
     let res: Response;
+    beforeDispatch?.();
     try {
       res = await fetch(url, { ...init, headers });
     } catch (error) {
@@ -488,6 +491,7 @@ async function doFetch(
   token: string,
   pinned: string,
   strict = false,
+  beforeDispatch?: () => void,
 ): Promise<Fenced> {
   const headers = new Headers(init.headers);
   headers.set('Authorization', `Bearer ${token}`);
@@ -495,7 +499,7 @@ async function doFetch(
     headers.set('Content-Type', 'application/json');
   }
   headers.set('Accept', 'application/json');
-  return schemeFetch(url, { ...init, headers, credentials: 'same-origin' }, pinned, strict);
+  return schemeFetch(url, { ...init, headers, credentials: 'same-origin' }, pinned, strict, beforeDispatch);
 }
 
 export async function request<T = unknown>(
@@ -534,7 +538,7 @@ export async function request<T = unknown>(
   } else {
     token = await pinnedToken(read);
   }
-  let fenced = await doFetch(url, init, token, pinned, strict);
+  let fenced = await doFetch(url, init, token, pinned, strict, opts.beforeDispatch);
 
   if (fenced.res.status === 401 && !opts.auth) {
     // Master-bearer retry (scoped tokens are single-use, so skip).
@@ -542,7 +546,7 @@ export async function request<T = unknown>(
     token = await pinnedToken(read);
     if (opts.replayOnUnauthorized !== false) {
       // A change is never re-sent to a different target (repinBeforeSend).
-      fenced = await doFetch(url, init, token, fenced.captured, strict);
+      fenced = await doFetch(url, init, token, fenced.captured, strict, opts.beforeDispatch);
     }
   }
   const res = fenced.res;

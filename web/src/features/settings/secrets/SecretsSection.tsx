@@ -139,7 +139,7 @@ export function SecretsSection({ scope }: { scope?: SettingsScope } = {}): JSX.E
     concealSupported,
     ownerBusy,
   });
-  const list = useOrgSecretsList(slug, remoteOrPending.read && (!scope || !!scope.label), scope?.generation ?? undefined);
+  const list = useOrgSecretsList(slug, remoteOrPending.read && (!scope || !!scope.label), scope?.generation ?? undefined, scope?.readVisit);
   const data = list.isFetchedAfterMount && list.isSuccess && (!scope || !!scope.label) ? list.data : undefined;
   const readAdmitted = useRef(false);
   readAdmitted.current = data !== undefined;
@@ -249,7 +249,7 @@ export function SecretsSection({ scope }: { scope?: SettingsScope } = {}): JSX.E
     }
     if (result.refused) return owner.saveRefused ? { ok: false, unknown: true } : null;
     // Desktop admission refused: nothing was sent.
-    if ((result.error as Error | null)?.name === 'OwnersReceiptError') {
+    if (result.error instanceof NotSentError || (result.error as Error | null)?.name === 'OwnersReceiptError') {
       attemptRef.current = null;
       return { ok: false, unknown: false, failure: 'generic', field: null };
     }

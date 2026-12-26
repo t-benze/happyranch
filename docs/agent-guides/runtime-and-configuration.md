@@ -3110,6 +3110,8 @@ later parsing for validation and org timezone inheritance cannot override
 the effective dreaming settings.  The seed also
 **strips the 5 writable keys from config.yaml** (one-time mutation, atomic
 write) so the file remains clean thereafter.  Subsequent settings writes target only the DB (#408).
+Turning Work Hours off stops subsequent Work Hours wake scheduling. Its
+eligibility and tier configuration are retained, and work already running continues.
 
 ### Schema
 

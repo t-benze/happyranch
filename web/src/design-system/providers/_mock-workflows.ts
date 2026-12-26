@@ -11,6 +11,7 @@ export const mockWorkflowsApi: WorkflowsApi = {
   useSequentialSettingsFence: () => null,
   useSequentialSettingsActions: () => ({
     save: async () => { throw new Error('workflow_display_only'); },
+    captureAdmission: () => () => false,
     admission: async () => { throw new Error('workflow_display_only'); },
     adoptConflict: () => { throw new Error('workflow_display_only'); },
     readOperation: async () => { throw new Error('workflow_display_only'); },

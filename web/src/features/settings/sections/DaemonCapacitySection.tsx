@@ -18,17 +18,9 @@
 import type { SettingsScope } from '../useSettingsScope';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useParams } from 'react-router-dom';
-import { ownerContextParams, useConfigOwner, useOwnNavigationBlocker } from '@/shared/owners';
+import { ownerContextParams, useConfigOwner } from '@/shared/owners';
 import { RotateCcw } from 'lucide-react';
 import { Button } from '@/design-system/primitives/Button';
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/design-system/primitives/Dialog';
 import { Input } from '@/design-system/primitives/Input';
 import { Textarea } from '@/design-system/primitives/Textarea';
 import { useDaemonCapacity, useUpdateDaemonCapacity } from '@/hooks/settings';
@@ -90,39 +82,6 @@ function fieldLabels(locale: Locale): { workersLabel: string; capLabel: string }
 const FOCUS_RING = 'focus-visible:ring-accent-default';
 /** Same ring for a bare element that has no design-system primitive under it. */
 const FOCUS_RING_RAW = 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-default';
-
-/**
- * The same capacity-local ring, reaching the PORTALLED leave dialog.
- *
- * The leave-confirmation dialog renders through a Radix portal, so it sits
- * outside this panel's wrapper and never inherited `FOCUS_RING` above. Its two
- * footer buttons are ours and take `FOCUS_RING` directly. Its Close control is
- * NOT: `DialogContent` renders that button itself, as a direct child of the
- * portalled content element, with the shared translucent `focus:ring-ring`.
- *
- * `DialogContent` forwards `className` onto exactly that content element, so
- * the call site can still reach its own dialog's Close through a child
- * selector — no shared primitive, token or variant is touched, and no other
- * consumer of `Dialog` is affected. `> button` is the Close alone: this
- * dialog's other buttons live inside `DialogFooter`'s div.
- *
- * Two properties are needed, not one:
- *  - the ring COLOUR, for the same reason as `FOCUS_RING` — measured 1.45:1
- *    light / 2.98:1 dark against the dialog surface, below the accepted 3:1;
- *  - the element OPACITY. The Close carries `opacity-70`, which composites the
- *    whole control — its box-shadow ring included — at 70% over the dialog
- *    surface. A full-opacity ring token still lands at ~2.43:1 light while that
- *    is in force, so restoring full opacity for the focused state is part of
- *    the fix rather than a cosmetic extra.
- *
- * The specificity works out in our favour: this compiles to
- * `.<class> > button:focus-visible` (0,2,1), which outranks the primitive's own
- * `.focus\:ring-ring:focus` (0,2,0). Pointer focus keeps the primitive's
- * behaviour untouched. `scripts/screenshot-harness/capacity-states.mjs` walks
- * and GATES all three dialog controls in a real browser at both widths in both
- * themes, so this comment cannot drift from the shipped result.
- */
-const DIALOG_FOCUS_RING = '[&>button:focus-visible]:ring-accent-default [&>button:focus-visible]:opacity-100';
 
 /**
  * Capacity-local primary-action tone (accepted 16.10 control-label contrast).
@@ -383,7 +342,6 @@ export function DaemonCapacitySection({ scope }: { scope?: SettingsScope } = {})
   const reasonRef = useRef<HTMLTextAreaElement>(null);
   const ackRef = useRef<HTMLInputElement>(null);
   const reconciledRef = useRef<HTMLDivElement>(null);
-  const restoreFocusRef = useRef<HTMLElement | null>(null);
 
   const classification = useMemo(
     () => (query.data === undefined ? null : classifySnapshot(query.data)),
@@ -552,13 +510,7 @@ export function DaemonCapacitySection({ scope }: { scope?: SettingsScope } = {})
   // explicit reconciliation clears it, no PUT is issued under any circumstance.
   const writeLocked = unresolved;
 
-  const blocker = useOwnNavigationBlocker(dirty);
-
-  // THR-387 S6-W2a: config owner `settings.capacity`. Its documented leave
-  // dialog stays the router guard only while Capacity is the only unsaved
-  // owner AND has unsent edits (dirty/failed). A sent pending/unknown save
-  // goes to the shared hold (no Discard); the shared owner gate also covers
-  // dialog close/switch, page and org changes (`sharedRouterGuardNeeded`).
+  // Shared owner consent covers a sole Capacity draft and joint transitions.
   const { slug: ownerOrg } = useParams<{ slug: string }>();
   const owner = useConfigOwner({
     page: 'settings.capacity',
@@ -567,7 +519,6 @@ export function DaemonCapacitySection({ scope }: { scope?: SettingsScope } = {})
     draft: { workersText, capText, reason, ack },
     // Shared-gate Discard consent resets the editor like "Discard draft".
     onDiscard: () => discardDraft(),
-    ownNavigationGuard: true,
   });
   const ownerRef = useRef(owner);
   ownerRef.current = owner;
@@ -691,12 +642,6 @@ export function DaemonCapacitySection({ scope }: { scope?: SettingsScope } = {})
     window.addEventListener('beforeunload', warn);
     return () => window.removeEventListener('beforeunload', warn);
   }, [dirty]);
-
-  useEffect(() => {
-    if (blocker.state === 'blocked' && restoreFocusRef.current === null) {
-      restoreFocusRef.current = document.activeElement as HTMLElement | null;
-    }
-  }, [blocker.state]);
 
   const consequence = useMemo(() => {
     if (snapshot === null || draftPair === null) return null;
@@ -1690,50 +1635,6 @@ export function DaemonCapacitySection({ scope }: { scope?: SettingsScope } = {})
         )}
       </details>
 
-      <Dialog
-        open={blocker.state === 'blocked'}
-        onOpenChange={(open) => {
-          if (!open && blocker.state === 'blocked') blocker.reset();
-        }}
-      >
-        <DialogContent className={DIALOG_FOCUS_RING} closeLabel={t('common.close')}>
-          <DialogHeader>
-            <DialogTitle>{t('settings.capacity.dialog.title')}</DialogTitle>
-            <DialogDescription>
-              {t('settings.capacity.dialog.description')}
-            </DialogDescription>
-          </DialogHeader>
-          <DialogFooter>
-            <Button
-              size="sm"
-              variant="ghost"
-              className={FOCUS_RING}
-              onClick={() => {
-                if (blocker.state === 'blocked') blocker.reset();
-                const restore = restoreFocusRef.current;
-                restoreFocusRef.current = null;
-                queueMicrotask(() => restore?.focus());
-              }}
-            >
-              {t('settings.capacity.dialog.stay')}
-            </Button>
-            {/* A sent save whose result is pending/unknown is never
-                discardable (shared owner rule); only Stay is offered. */}
-            {owner.record?.status !== 'pending' && owner.record?.status !== 'unknown' && (
-              <Button
-                size="sm"
-                className={`${PRIMARY_TONE} ${FOCUS_RING}`}
-                onClick={() => {
-                  restoreFocusRef.current = null;
-                  if (blocker.state === 'blocked') blocker.proceed();
-                }}
-              >
-                {t('settings.capacity.dialog.discardContinue')}
-              </Button>
-            )}
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
     </div>
   );
 }

@@ -236,6 +236,7 @@ function ProfileRow({
             <Button
               type="button"
               variant="destructive"
+              className="h-auto max-w-full whitespace-normal text-left wrap-anywhere"
               onClick={() => void onConfirmRemove()}
               disabled={removing || removeReadOnly || owner.saveRefused || confirmGeneration !== generation}
               data-testid={`profile-confirm-remove-${profile.name}`}
@@ -314,9 +315,9 @@ export function CustomProfilesSection({
   const { t, render } = useTranslation();
   const readGeneration = scope?.generation;
   const admitted = !scope || !!scope.label;
-  const query = useRuntimeProfiles(readGeneration, scope?.key, admitted);
+  const query = useRuntimeProfiles(readGeneration, scope?.readVisit, admitted);
   const profiles = query.data?.profiles ?? [];
-  const adaptersQuery = useAdapters(readGeneration, scope?.key, admitted);
+  const adaptersQuery = useAdapters(readGeneration, scope?.readVisit, admitted);
   const adapters = adaptersQuery.isError ? [] : adaptersQuery.data ?? [];
   const available = !!query.data && !query.isError && (!scope || !!scope.label);
   const availableRef = useRef(available);

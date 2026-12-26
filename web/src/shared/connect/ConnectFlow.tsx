@@ -290,19 +290,35 @@ export function AdapterConnect({
 
   if (apiBase === null) return <PromptUnavailable skipSlot={skipSlot} />;
 
+  const statusFailure = flow.statusFailed ? (
+    <div role="status" className="mt-4 space-y-2">
+      <p>{t('settings.executors.connectStatusUnavailable')}</p>
+      <Button type="button" variant="outline" onClick={flow.checkStatus}>
+        {t('settings.executors.checkConnectStatus')}
+      </Button>
+    </div>
+  ) : null;
+
+  if (flow.state.stage === 'reading_status') {
+    return statusFailure ?? <p role="status" className="mt-4">{t('settings.executors.checkingConnectStatus')}</p>;
+  }
+
   // Waiting state — the candidate CLI creates the wrapper and POSTs /connect
   if (flow.state.stage === 'waiting') {
     const s = flow.state;
     return (
-      <AdapterWaitingBody
-        name={s.name}
-        prompt={buildDirectConnectPrompt(s.name, s.token, apiBase, s.wrapperDestination, locale)}
-        expired={s.expired}
-        regenerating={flow.mint.isPending}
-        onRegenerate={flow.regenerate}
-        onBack={flow.back}
-        skipSlot={waitingSkipSlot}
-      />
+      <>
+        {statusFailure}
+        <AdapterWaitingBody
+          name={s.name}
+          prompt={buildDirectConnectPrompt(s.name, s.token, apiBase, s.wrapperDestination, locale)}
+          expired={s.expired}
+          regenerating={flow.mint.isPending}
+          onRegenerate={flow.regenerate}
+          onBack={flow.back}
+          skipSlot={waitingSkipSlot}
+        />
+      </>
     );
   }
 
@@ -310,6 +326,7 @@ export function AdapterConnect({
   if (flow.state.stage === 'committing') {
     return (
       <div className="mt-8 max-w-lg">
+        {statusFailure}
         <div className="border-accent-default/30 bg-accent-default/5 rounded-lg border p-4">
           <div className="flex items-center gap-2">
             <Spinner className="text-accent-default h-4 w-4" />
@@ -411,11 +428,12 @@ export function AdapterConnect({
           id="adapter-name"
           value={nameInput}
           onChange={(e) => {
+            if (flow.isNameLocked()) return;
             setNameInput(e.target.value);
             flow.mint.reset();
           }}
           placeholder={t('onboarding.connect.adapter.namePlaceholder')}
-          readOnly={fixedName !== undefined}
+          readOnly={fixedName !== undefined || flow.isNameLocked()}
           autoFocus={fixedName === undefined}
           autoComplete="off"
           spellCheck={false}

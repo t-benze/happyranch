@@ -337,6 +337,7 @@ export const en = {
   "seqwf.setup.lastConfirmedGeneration": "Last confirmed · generation {generation}",
   "seqwf.setup.lastConfirmedNone": "Last confirmed · nothing saved yet",
   "seqwf.setup.lookupAbsent": "No operation with this key was found in this lookup. That does not prove it failed: it stays uncertain and locked, and nothing was resent. Check again later.",
+  "seqwf.setup.originalTargetUnavailable": "The original runtime could not be verified for this operation. New changes remain on hold.",
   "seqwf.setup.lookupError": "The lookup failed. The outcome is still uncertain and nothing was resent.",
   "seqwf.setup.check": "Check original operation",
   "seqwf.setup.checking": "Checking…",
@@ -1482,9 +1483,10 @@ export const en = {
   'settings.organization.saveBar.saving': 'Saving…',
   'settings.organization.saveBar.save': 'Save changes',
   'settings.organization.saveBar.discard': 'Discard',
+  'settings.organization.rosterUnavailable': 'The current agent roster is unavailable. Refresh it to review and save eligibility.',
   'settings.organization.disableDialog.title': 'Disable work hours?',
   'settings.organization.disableDialog.description':
-    'Turning the feature off halts all scheduled wakes for every agent. Eligibility and tier config are preserved; nothing runs until you turn it back on.',
+    'Turning Work Hours off stops future Work Hours wakes. Eligibility and tier settings are preserved. Work already running continues.',
   'settings.organization.disableDialog.cancel': 'Cancel',
   'settings.organization.disableDialog.confirm': 'Disable',
   // @w2c-end:organization
@@ -1495,6 +1497,9 @@ export const en = {
   'settings.executors.connected.builtin':
     'This CLI is registered — the daemon can now launch agents on it.',
   'settings.executors.back': 'Back to executors',
+  'settings.executors.checkingConnectStatus': 'Checking the original CLI connection…',
+  'settings.executors.connectStatusUnavailable': 'The prompt was generated. The status of the original connection is unavailable.',
+  'settings.executors.checkConnectStatus': 'Check original connection status',
   'settings.executors.connectCli': 'Connect a CLI',
   'settings.executors.done': 'Done',
   'settings.executors.reconnect.heading': 'Reconnect {name}',

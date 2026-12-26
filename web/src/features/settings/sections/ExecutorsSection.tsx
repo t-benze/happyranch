@@ -27,6 +27,7 @@
  * custom profiles today — that lands in S4. This surface does NOT synthesise a
  * throwaway custom-profiles list.
  */
+import { Link } from 'react-router-dom';
 import { useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft, Plug } from 'lucide-react';
@@ -99,6 +100,7 @@ export function ExecutorsSection({ scope }: { scope?: SettingsScope } = {}): JSX
   const connectScope: ConnectSettingsScope | undefined = scope && {
     label: scope.label,
     generation: scope.generation,
+    canAct: scope.canAct,
     blocked: connectOwner.busy || connectOwner.saveRefused,
     nameDraft,
     setNameDraft,
@@ -204,10 +206,10 @@ export function ExecutorsSection({ scope }: { scope?: SettingsScope } = {}): JSX
         <p className="text-text-secondary mt-1 text-sm">
           {render('settings.executors.assignment.body', {
             link: (
-              <a href={orgSlug ? `/orgs/${orgSlug}/agents` : '../agents'} className="text-accent-default hover:underline">
+              <Link to={orgSlug ? `/orgs/${orgSlug}/agents` : '../agents'} className="text-accent-default hover:underline">
                 {orgSlug ? t('settings.executors.assignment.agentsForOrg', { org: orgSlug })
                   : t('settings.executors.assignment.agentsPage')}
-              </a>
+              </Link>
             ),
           })}
         </p>

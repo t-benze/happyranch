@@ -19,6 +19,7 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import type { ReactNode } from 'react';
+import type { SettingsReadScope } from '@/design-system/providers/DataContext';
 import { useSettings } from '@/hooks/settings';
 import { useI18n, useTranslation } from '@/hooks/i18n';
 import type { MessageKey } from '@/lib/i18n';
@@ -285,9 +286,11 @@ function TargetSettingsPane({ section, scope }: { section: Exclude<SettingsSecti
 }
 
 function OrgSettingsProjection({ scope }: { scope: SettingsScope }): JSX.Element {
-  const settingsQuery = useSettings({ generation: scope.generation, active: !!scope.label });
+  const settingsQuery = useSettings({ generation: scope.generation, visit: scope.readVisit });
+  const retained = useRef(settingsQuery.data);
   const canActRef = useRef(false);
   const admitted = settingsQuery.data !== undefined && !settingsQuery.isError && !!scope.label;
+  if (admitted) retained.current = settingsQuery.data;
   canActRef.current = admitted;
   const sectionScope = {
     ...scope,
@@ -296,9 +299,9 @@ function OrgSettingsProjection({ scope }: { scope: SettingsScope }): JSX.Element
   };
   const recovery = useNativeRecovery();
   const { t } = useTranslation();
-  if (!recovery && settingsQuery.isLoading) {
-    return <div className="text-text-secondary p-8 text-sm">{t('settings.page.loading')}</div>;
-  }
+  const loading = !recovery && settingsQuery.isLoading && (
+    <div className="text-text-secondary p-8 text-sm" role="status">{t('settings.page.loading')}</div>
+  );
   // A failed REREAD (e.g. a Check result read) keeps the previously read
   // data, so the editors stay mounted with the error shown above them, as on
   // the full page (S6-W2a: an editor's draft and unresolved save result must
@@ -309,10 +312,10 @@ function OrgSettingsProjection({ scope }: { scope: SettingsScope }): JSX.Element
       {settingsQuery.error?.message && <> {settingsQuery.error.message}</>}
     </div>
   );
-  if (loadError && !settingsQuery.data) return loadError;
-  const data = settingsQuery.data;
+  const data = retained.current;
   return (
     <NativeRecoveryFence>
+      {loading}
       {loadError}
       {data && <div hidden={!admitted}><OrganizationPanel org={data.org} globalTimeout={data.system?.session_timeout_seconds?.value} scope={sectionScope} /></div>}
     </NativeRecoveryFence>
@@ -372,7 +375,8 @@ function OrganizationPanel({ org, globalTimeout, scope }: { org: OrgSettings; gl
           <UnavailableSettings page={t('settings.organization.operating.workHours')} slug={slug ?? undefined} />
         </section>
       )}
-      <OrganizationSection org={org} globalTimeout={globalTimeout} scopeLabel={scopeLabel} canAct={scope.canAct} />
+      <OrganizationSection org={org} globalTimeout={globalTimeout} scopeLabel={scopeLabel} canAct={scope.canAct}
+        readScope={{ generation: scope.generation, visit: active ? scope.readVisit : null }} />
       {/* THR-362: read-only desktop-app guest setup text; calls no route. */}
       {slug && !remoteHost && <GuestAppsSection slug={slug} />}
       {hash === '#settings-guest-apps' && remoteHost && (
@@ -387,28 +391,28 @@ function OrganizationPanel({ org, globalTimeout, scope }: { org: OrgSettings; gl
       {remoteHost ? (
         <section id="workflow-setup"><RemoteUnavailablePage host={remoteHost} page={t('settings.workflowSetup.title')} /></section>
       ) : retainedLabel && routeSlug ? (
-        <WorkflowSetupSection slug={routeSlug} scopeLabel={retainedLabel} runtime={scope.runtime ?? null} active={active} canAct={scope.canAct} />
+        <WorkflowSetupSection slug={routeSlug} scopeLabel={retainedLabel} runtime={scope.runtime ?? null} active={active} readScope={{ generation: scope.generation, visit: active ? scope.readVisit : null }} canAct={scope.canAct} />
       ) : retainedLabel && (
-        <Routes><Route path="/orgs/:slug/*" element={<RoutedWorkflowSetupSection scopeLabel={retainedLabel} runtime={scope.runtime ?? null} active={active} canAct={scope.canAct} />} /></Routes>
+        <Routes><Route path="/orgs/:slug/*" element={<RoutedWorkflowSetupSection scopeLabel={retainedLabel} runtime={scope.runtime ?? null} active={active} readScope={{ generation: scope.generation, visit: active ? scope.readVisit : null }} canAct={scope.canAct} />} /></Routes>
       )}
     </div>
   );
 }
 
-function RoutedWorkflowSetupSection({ scopeLabel, runtime, active, canAct }: { scopeLabel: string; runtime: string | null; active: boolean; canAct: SettingsScope['canAct'] }): JSX.Element {
+function RoutedWorkflowSetupSection({ scopeLabel, runtime, active, readScope, canAct }: { scopeLabel: string; runtime: string | null; active: boolean; readScope: SettingsReadScope; canAct: SettingsScope['canAct'] }): JSX.Element {
   const { slug = '' } = useParams<{ slug: string }>();
-  return <WorkflowSetupSection key={slug} slug={slug} scopeLabel={scopeLabel} runtime={runtime} active={active} canAct={canAct} />;
+  return <WorkflowSetupSection key={slug} slug={slug} scopeLabel={scopeLabel} runtime={runtime} active={active} readScope={readScope} canAct={canAct} />;
 }
 
-function WorkflowSetupSection({ slug, scopeLabel, runtime, active, canAct }: { slug: string; scopeLabel: string; runtime: string | null; active: boolean; canAct: SettingsScope['canAct'] }): JSX.Element {
+function WorkflowSetupSection({ slug, scopeLabel, runtime, active, readScope, canAct }: { slug: string; scopeLabel: string; runtime: string | null; active: boolean; readScope: SettingsReadScope; canAct: SettingsScope['canAct'] }): JSX.Element {
   const { t } = useTranslation();
   return (
     <section id="workflow-setup" aria-labelledby="workflow-setup-title" className="border-border-default mt-8 scroll-mt-4 border-t pt-6">
       <h3 id="workflow-setup-title" className="font-display mb-1 text-base font-semibold">{t('settings.workflowSetup.title')}</h3>
       <p className="text-text-secondary mb-3 text-sm">{t('settings.workflowSetup.description')}</p>
-      {active && <WorkflowSetupStatusCard key={slug} />}
+      {active && <WorkflowSetupStatusCard scope={readScope} />}
       <p className="bg-info-soft text-text-primary my-3 rounded-md px-3 py-2 text-sm">{t('seqwf.setup.note')}</p>
-      <SequentialSetup key={slug} slug={slug} scopeLabel={scopeLabel} runtime={runtime} active={active} canAct={canAct} />
+      <SequentialSetup key={slug} slug={slug} scopeLabel={scopeLabel} runtime={runtime} active={active} readScope={readScope} canAct={canAct} />
     </section>
   );
 }

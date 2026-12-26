@@ -1,23 +1,32 @@
-import { useLayoutEffect, useRef } from 'react';
+import { useLayoutEffect, useMemo, useRef } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { listOrgsAtTarget } from '@/hooks/orgs';
 import { useTranslation } from '@/hooks/i18n';
 import { appEntryName } from '@/lib/native/appStatus';
-import { useNativeAppStatus, useTargetGeneration } from '@/lib/native/hooks';
+import { useNativeAppStatus, useTargetGeneration, useTargetIdentity } from '@/lib/native/hooks';
 import { currentGeneration, getAppStatus, isNativeTarget } from '@/lib/native/target';
 import type { MessageKey } from '@/lib/i18n';
+
+let nextVisit = 0;
 
 export function useSettingsScope(slug: string | undefined, visit: string, enabled: boolean) {
   const { t } = useTranslation();
   const target = useNativeAppStatus();
   const generation = useTargetGeneration();
+  const identity = useTargetIdentity();
   const native = isNativeTarget();
   const runtime = native
     ? target?.target && appEntryName(target.target, t('desktopHeader.thisComputer'))
     : window.location.origin;
+  const ownerTarget = useRef({ slug, identity, runtime });
+  if (ownerTarget.current.slug !== slug || identity !== null) ownerTarget.current = { slug, identity, runtime };
   const ready = !native || target?.state === 'ready' || target?.state === 'busy';
   const queryClient = useQueryClient();
-  const queryKey = ['settings-org-list', generation, slug, visit] as const;
+  // A history POP can revisit the same location key. Assign the read a new
+  // identity when the visit or target readiness changes.
+  const context = JSON.stringify([generation, slug, visit, enabled, ready]);
+  const visitId = useMemo(() => `${context}:${++nextVisit}`, [context]);
+  const queryKey = ['settings-org-list', generation, slug, visitId] as const;
   const query = useQuery({
     queryKey,
     queryFn: ({ signal }) => listOrgsAtTarget(generation!, signal),
@@ -35,20 +44,24 @@ export function useSettingsScope(slug: string | undefined, visit: string, enable
     : query.isError ? 'settings.page.orgLookupError'
     : query.isFetchedAfterMount && !verified ? 'settings.page.orgUnavailable'
     : null;
-  const admissionKey = label && enabled ? JSON.stringify([slug, generation, visit]) : null;
-  const admission = useRef<string | null>(null);
+  const admittedVisit = label === null ? null : visitId;
+  const readVisit = useMemo(() => admittedVisit === null ? null : ++nextVisit, [admittedVisit]);
+  const admission = useRef<number | null>(null);
   useLayoutEffect(() => {
-    admission.current = admissionKey;
+    admission.current = readVisit;
     return () => { admission.current = null; };
-  }, [admissionKey]);
+  }, [readVisit]);
 
   const canAct = (): boolean => {
-    if (admissionKey === null || admission.current !== admissionKey || currentGeneration() !== generation
+    if (readVisit === null || admission.current !== readVisit || currentGeneration() !== generation
       || queryClient.getQueryState(queryKey)?.status !== 'success') return false;
     const app = getAppStatus();
     return !native || app?.target?.kind === 'local' && app.state === 'ready';
   };
-  return { label, runtime, error, retry: query.refetch, generation, canAct, key: JSON.stringify([slug, generation]) };
+  return {
+    label, runtime: ownerTarget.current.runtime, error, retry: query.refetch, generation, readVisit, canAct,
+    key: JSON.stringify([slug, ownerTarget.current.identity]),
+  };
 }
 
 export type SettingsScope = ReturnType<typeof useSettingsScope>;

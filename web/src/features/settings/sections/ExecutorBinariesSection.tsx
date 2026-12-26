@@ -319,7 +319,7 @@ function KindRow({ kind, entry, scope }: KindRowProps): JSX.Element {
 
 export function ExecutorBinariesSection({ scope }: { scope?: SettingsScope } = {}): JSX.Element {
   const { t, render } = useTranslation();
-  const query = useExecutorBinaries(scope ? scope.generation : undefined, scope?.key, !scope || !!scope.label);
+  const query = useExecutorBinaries(scope ? scope.generation : undefined, scope?.readVisit, !scope || !!scope.label);
   const remoteHost = useRemoteHost();
   const available = !!query.data && !query.isError && (!scope || !!scope.label);
   const availableRef = useRef(available);

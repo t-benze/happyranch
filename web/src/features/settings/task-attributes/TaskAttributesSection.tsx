@@ -57,7 +57,7 @@ export function TaskAttributesSection({ scope }: { scope?: SettingsScope } = {})
   const { slug = '' } = useParams<{ slug: string }>();
   const { t, locale } = useTranslation();
   const active = !scope || !!scope.label;
-  const list = useDefinitionList(active);
+  const list = useDefinitionList(active, scope?.readVisit);
   const [tab, setTab] = useState<TabKey>('active');
   const [q, setQ] = useState('');
   const [dialog, setDialog] = useState<DialogState>(null);
@@ -93,7 +93,7 @@ export function TaskAttributesSection({ scope }: { scope?: SettingsScope } = {})
   const shown = needle
     ? tabRows.filter((d) => d.name.toLowerCase().includes(needle) || d.key.toLowerCase().includes(needle))
     : tabRows;
-  const rowReads = useDefinitionReads(tabIds, active && offerRowActions && list.isSuccess);
+  const rowReads = useDefinitionReads(tabIds, active && offerRowActions && list.isSuccess, scope?.readVisit);
   const duplicates = useMemo(() => duplicateNames(definitions), [definitions]);
 
   const open = (next: DialogState, from: HTMLElement | null): void => {

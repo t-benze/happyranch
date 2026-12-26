@@ -31,6 +31,8 @@ import { isAccessRefusal } from '@/shared/workflows/SequentialTaskBanner';
 import { ReadState, StaleNotice } from './SequentialCommon';
 import { reviewDiagnostic } from './workflowDiagnostics';
 
+type SettingsReadScope = import('@/design-system/providers/DataContext').SettingsReadScope;
+
 type Actions = ReturnType<typeof useSequentialSettingsActions>;
 type Fence = NonNullable<ReturnType<typeof useSequentialSettingsFence>>;
 type Receipt = Awaited<ReturnType<Actions['admission']>>;
@@ -92,7 +94,7 @@ const shortDigest = (digest: string): string => `${digest.slice(0, 12)}…`;
 /** The one release workflow this page sets up; any other listed identity is not shown. */
 const CODING = { identity: 'release/happyranch/coding', label: 'seqwf.setup.workflowCoding' } as const;
 
-export function SequentialSetup({ slug, scopeLabel, runtime, active, canAct }: { slug: string; scopeLabel: string; runtime: string | null; active: boolean; canAct: () => boolean }): JSX.Element {
+export function SequentialSetup({ slug, scopeLabel, runtime, active, readScope, canAct }: { slug: string; scopeLabel: string; runtime: string | null; active: boolean; readScope: SettingsReadScope; canAct: () => boolean }): JSX.Element {
   const { t } = useTranslation();
   const { search } = useLocation();
   const query = new URLSearchParams(search);
@@ -100,7 +102,7 @@ export function SequentialSetup({ slug, scopeLabel, runtime, active, canAct }: {
   query.delete('version');
   const remainingQuery = query.toString();
   const currentSetup = `/orgs/${encodeURIComponent(slug)}/settings/organization${remainingQuery ? `?${remainingQuery}` : ''}#workflow-setup`;
-  const defs = useSequentialSetupDefinitions(active);
+  const defs = useSequentialSetupDefinitions(active, readScope);
   const orgFence = useSequentialSettingsFence();
   const actions = useSequentialSettingsActions();
   const [memory, update] = useSetupMemory(slug, CODING.identity);
@@ -111,7 +113,7 @@ export function SequentialSetup({ slug, scopeLabel, runtime, active, canAct }: {
     dirty: false,
     draft: null,
     checkResult: async () => {
-      if (!canAct() || orgFence?.command.definition.identity !== CODING.identity) return 'unknown';
+      if (!canAct() || orgFence?.verificationUnavailable || orgFence?.command.definition.identity !== CODING.identity) return 'unknown';
       let confirmed = false;
       const lookup = memory.lookup?.key === orgFence.command.operation_key ? memory.lookup.state : null;
       await checkOriginal(actions, orgFence, lookup, update, CODING.identity, () => { confirmed = true; });
@@ -154,6 +156,7 @@ export function SequentialSetup({ slug, scopeLabel, runtime, active, canAct }: {
           definitionLimits={def.limits}
           scopeLabel={scopeLabel}
           canAct={canAct}
+          readScope={readScope}
           owner={owner}
           catalogStale={defs.isFetching || defs.refreshFailed === true}
         />}
@@ -193,7 +196,8 @@ export function OriginalOperation({ slug, fence, note = 'seqwf.setup.originalEls
     <p className="text-text-muted mt-2 font-mono text-xs break-all">{fence.command.operation_key}</p>
     {lookup?.kind === 'absent' && <p className="mt-2">{t('seqwf.setup.lookupAbsent')}</p>}
     {lookup?.kind === 'error' && <p className="mt-2">{t('seqwf.setup.lookupError')} <span className="text-text-muted font-mono text-xs wrap-anywhere">{lookup.detail}</span></p>}
-    {fence.phase === 'uncertain' && <div className="mt-3 flex flex-wrap items-center gap-2">
+    {fence.phase === 'uncertain' && fence.verificationUnavailable && <p className="mt-2">{t('seqwf.setup.originalTargetUnavailable')}</p>}
+    {fence.phase === 'uncertain' && !fence.verificationUnavailable && <div className="mt-3 flex flex-wrap items-center gap-2">
       <Button size="sm" variant="outline" onClick={() => void check()} aria-disabled={lookup?.kind === 'reading'} className="aria-disabled:opacity-50">
         {t(lookup?.kind === 'reading' ? 'seqwf.setup.checking' : 'seqwf.setup.check')}</Button>
       <span className="text-text-muted text-xs">{t('seqwf.setup.checkHelp')}</span>
@@ -269,7 +273,7 @@ function OriginalNotice({ slug }: { slug: string }): JSX.Element | null {
  */
 export async function checkOriginal(actions: Actions, fence: Fence | null, lookup: Lookup | null, update: (change: (m: Memory) => Memory) => void,
   identity: string, onConfirmed?: (receipt: Receipt) => void) {
-  if (!fence || fence.phase !== 'uncertain' || lookup?.kind === 'reading') return;
+  if (!fence || fence.verificationUnavailable || fence.phase !== 'uncertain' || lookup?.kind === 'reading') return;
   const key = fence.command.operation_key;
   const reading = { key, state: { kind: 'reading' } } as const;
   update(m => ({ ...m, lookup: reading }));
@@ -292,12 +296,12 @@ export async function checkOriginal(actions: Actions, fence: Fence | null, looku
   }
 }
 
-function SetupForm({ slug, pin, definitionLimits, scopeLabel, canAct, catalogStale, owner }: {
+function SetupForm({ slug, pin, definitionLimits, scopeLabel, canAct, readScope, catalogStale, owner }: {
   slug: string; pin: Pin; definitionLimits: Limits; scopeLabel: string;
-  canAct: () => boolean; catalogStale: boolean; owner: ConfigOwner;
+  canAct: () => boolean; readScope: SettingsReadScope; catalogStale: boolean; owner: ConfigOwner;
 }): JSX.Element {
   const { t } = useTranslation();
-  const settings = useSequentialSetupSettings(pin.identity);
+  const settings = useSequentialSetupSettings(pin.identity, readScope);
   const actions = useSequentialSettingsActions();
   const orgFence = useSequentialSettingsFence();
   const [memory, update] = useSetupMemory(slug, pin.identity);
@@ -348,21 +352,27 @@ function SetupForm({ slug, pin, definitionLimits, scopeLabel, canAct, catalogSta
       expected_generation: baseline?.generation ?? 0, definition: pin, admission });
   };
   const send = async (command: Parameters<Actions['admission']>[0]) => {
+    if (!generation) return;
+    const originalGrant = actions.captureAdmission(command, readScope);
+    const admitted = () => canAct() && originalGrant();
+    if (!admitted()) return;
+    const ticket = owner.begin(owner.draftRevision);
+    if (!ticket) return;
     update(m => m.outcome.kind === 'conflict' ? m : { ...m, outcome: { kind: 'none' }, lookup: null });
     const rejected = command.expected_generation;
     // The provider takes the org fence synchronously before its first await; the
     // continuation writes to provider-lifetime memory, so it lands even after unmount.
     try {
       const result = await owner.track(async () => {
-        if (!generation || !canAct()) throw new NotSentError();
-        const receipt = await actions.admission(command, { generation, canAct });
+        if (!admitted()) throw new NotSentError();
+        const receipt = await actions.admission(command, { generation, canAct: admitted });
         update(m => withCommit(m, pin.identity, { kind: 'saved', receipt }));
       }, error => {
         const code = errCode(error) ?? '';
         return CONFLICT.has(code) || actionsReleased(code)
           || (error instanceof ApiError && (error.status === 401 || error.status === 403))
           || (error instanceof Error && ['sequential_settings_send_in_progress', 'sequential_settings_not_sent'].includes(error.message)) ? 'failed' : 'unknown';
-      });
+      }, ticket);
       if (!result.ok) {
         if (result.refused) return;
         throw result.error;
@@ -440,11 +450,11 @@ function SetupForm({ slug, pin, definitionLimits, scopeLabel, canAct, catalogSta
       <p className="text-text-muted mt-2 font-mono text-xs break-all">{fence.command.operation_key}</p>
       {lookup?.kind === 'absent' && <p className="mt-2">{t('seqwf.setup.lookupAbsent')}</p>}
       {lookup?.kind === 'error' && <p className="mt-2">{t('seqwf.setup.lookupError')} <span className="text-text-muted font-mono text-xs wrap-anywhere">{lookup.detail}</span></p>}
-      <div className="mt-3 flex flex-wrap items-center gap-2">
+      {fence.verificationUnavailable ? <p className="mt-2">{t('seqwf.setup.originalTargetUnavailable')}</p> : <div className="mt-3 flex flex-wrap items-center gap-2">
         <Button size="sm" variant="outline" onClick={() => void check()} aria-disabled={lookup?.kind === 'reading'} className="aria-disabled:opacity-50">
           {t(lookup?.kind === 'reading' ? 'seqwf.setup.checking' : 'seqwf.setup.check')}</Button>
         <span className="text-text-muted text-xs">{t('seqwf.setup.checkHelp')}</span>
-      </div>
+      </div>}
     </section>}
 
     {!fence && (memory.outcome.kind === 'saved' || memory.outcome.kind === 'confirmed') && <section role="status" aria-labelledby="seqwf-setup-receipt" className="border-tier-green bg-tier-green-tint rounded-lg border px-4 py-3 text-sm">

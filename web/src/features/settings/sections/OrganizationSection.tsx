@@ -42,7 +42,8 @@ import { OwnerSaveNotice, useConfigOwner } from '@/shared/owners';
 import { REMOTE_OPS, isRemoteReadOnlyError, useRemoteReadOnly } from '@/lib/remotePolicy';
 import { RemoteReadOnlyNote } from '@/shared/remotePolicy/RemoteReadOnlyNote';
 import { useAgentsList } from '@/hooks/agents';
-import { useParams } from 'react-router-dom';
+import type { SettingsReadScope } from '@/design-system/providers/DataContext';
+import { Link, useParams } from 'react-router-dom';
 import { useTranslation } from '@/hooks/i18n';
 import { useTargetGeneration } from '@/lib/native/hooks';
 import { features } from '@/config/features';
@@ -96,9 +97,10 @@ interface Props {
   scopeLabel?: string | null;
   globalTimeout?: number | string;
   canAct?: () => boolean;
+  readScope?: SettingsReadScope;
 }
 
-export function OrganizationSection({ org, scopeLabel, globalTimeout, canAct }: Props): JSX.Element {
+export function OrganizationSection({ org, scopeLabel, globalTimeout, canAct, readScope }: Props): JSX.Element {
   const [fields, setFields] = useState<FieldState>(() => buildFieldState(org));
   const [lastSaved, setLastSaved] = useState<FieldState>(() => buildFieldState(org));
   const [overlaps, setOverlaps] = useState<readonly (keyof FieldState)[]>([]);
@@ -107,11 +109,14 @@ export function OrganizationSection({ org, scopeLabel, globalTimeout, canAct }: 
   const generation = useTargetGeneration();
   const mutation = useUpdateOrgSettings(generation);
   const readOnlyHost = useRemoteReadOnly(REMOTE_OPS.orgSettings, REMOTE_OPS.teamsSettings);
-  const agentsQuery = useAgentsList({ enabled: features.work_hours_ui && (canAct === undefined || !!scopeLabel) });
+  const agentsQuery = useAgentsList({ enabled: features.work_hours_ui && (canAct === undefined || !!scopeLabel), scope: readScope });
   const agentsList = useMemo(
     () => agentsQuery.data?.agents ?? [],
     [agentsQuery.data?.agents],
   );
+  const admittedRoster = agentsQuery.data?.agents;
+  const rosterRef = useRef(admittedRoster);
+  rosterRef.current = admittedRoster;
   const savingLatch = useRef(false);
   const fieldsRef = useRef(fields);
   fieldsRef.current = fields;
@@ -413,12 +418,12 @@ export function OrganizationSection({ org, scopeLabel, globalTimeout, canAct }: 
           <p className="text-text-secondary mb-3 text-xs">
             {render('settings.organization.operating.description', {
               link: (
-                <a
-                  href={`/orgs/${orgSlug}/work-hours`}
+                <Link
+                  to={`/orgs/${orgSlug}/work-hours`}
                   className="text-accent-text hover:underline"
                 >
                   {t('settings.organization.operating.workHoursLink')}
-                </a>
+                </Link>
               ),
             })}
           </p>
@@ -475,6 +480,7 @@ export function OrganizationSection({ org, scopeLabel, globalTimeout, canAct }: 
                 <Button
                   variant="outline"
                   size="sm"
+                  disabled={!admittedRoster || !wh}
                   onClick={() => setEditEligibility(true)}
                 >
                   {t('settings.organization.operating.editEligibility')}
@@ -528,7 +534,7 @@ export function OrganizationSection({ org, scopeLabel, globalTimeout, canAct }: 
               <DialogHeader>
                 <DialogTitle>{t('settings.organization.disableDialog.title')}</DialogTitle>
                 <DialogDescription>
-                  {scopeLabel && <span className="mb-1 block break-words">{t('settings.organization.operating.changeScope', { scope: scopeLabel })}</span>}
+                  {scopeLabel && <span className="mb-1 block wrap-anywhere">{t('settings.organization.operating.changeScope', { scope: scopeLabel })}</span>}
                   {t('settings.organization.disableDialog.description')}
                 </DialogDescription>
               </DialogHeader>
@@ -538,6 +544,7 @@ export function OrganizationSection({ org, scopeLabel, globalTimeout, canAct }: 
                 </Button>
                 <Button
                   variant="destructive"
+                  className="h-auto max-w-full whitespace-normal text-left wrap-anywhere"
                   onClick={() => {
                     closeConfirmDisable();
                     void setEnabled(false);
@@ -554,8 +561,12 @@ export function OrganizationSection({ org, scopeLabel, globalTimeout, canAct }: 
             <EligibilityEditorDialog
               settingsGeneration={generation}
               settingsScopeLabel={scopeLabel}
-              settingsCanAct={canAct}
-              open={editEligibility && (canAct === undefined || !!scopeLabel)}
+              settingsCanAct={() => canAct?.() !== false && admittedRoster !== undefined && rosterRef.current === admittedRoster}
+              rosterReady={admittedRoster !== undefined}
+              rosterFailed={agentsQuery.isError}
+              retryRoster={() => void agentsQuery.refetch()}
+              visible={canAct === undefined || !!scopeLabel}
+              open={editEligibility}
               onOpenChange={setEditEligibility}
               wh={wh}
               allAgents={allAgentNames}

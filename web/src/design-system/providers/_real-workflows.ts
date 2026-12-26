@@ -4,8 +4,8 @@ import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-quer
 import { WorkflowDrafts } from '@/lib/workflowDrafts';
 import { workflowSequential } from '@/lib/api';
 import { ApiError, NotSentError, ThrottledError } from '@/lib/api/client';
-import { currentGeneration, currentTargetIdentity, isNativeTarget, isStaleTarget } from '@/lib/native/target';
-import type { WorkflowsApi, SequentialSettingsFence } from './DataContext';
+import { currentGeneration, currentTargetIdentity, isNativeTarget, isStaleTarget, verifiedRepin } from '@/lib/native/target';
+import type { WorkflowsApi, SequentialSettingsFence, SettingsReadScope } from './DataContext';
 
 function status(error: unknown): number | undefined { return (error as { status?: number } | null)?.status; }
 /** Fixed refusal published on every sibling projection fenced by an org's access refusal (AC11). */
@@ -85,10 +85,15 @@ export function isNetworkFailure(error: unknown): boolean {
  * Selection changes/refusals hide old data; cache never supplies fresh access.
  * A network refresh failure keeps this mount's last-loaded value with `refreshFailed`.
  */
-function useSequentialRead<T>(kind: string, id: string, load: (slug: string, signal: AbortSignal) => Promise<T>, enabled = true) {
+function sequentialReadKey(slug: string, kind: string, id: string, scope?: SettingsReadScope) {
+  const key = ['workflow-sequential', slug, kind, id];
+  return scope ? [...key, scope.generation, scope.visit] : key;
+}
+
+function useSequentialRead<T>(kind: string, id: string, load: (slug: string, signal: AbortSignal, target?: string) => Promise<T>, enabled = true, scope?: SettingsReadScope) {
   const { slug = '' } = useParams();
   const qc = useQueryClient();
-  const key = ['workflow-sequential', slug, kind, id];
+  const key = sequentialReadKey(slug, kind, id, scope);
   const query = useQuery({ queryKey: key, queryFn: async ({ signal }) => {
     const store = admissionStore(qc);
     const generation = store.generation.get(slug) ?? 0;
@@ -99,7 +104,7 @@ function useSequentialRead<T>(kind: string, id: string, load: (slug: string, sig
     store.inflight.set(slug, inflight.add(controller));
     const fenced = () => (store.generation.get(slug) ?? 0) !== generation;
     try {
-      const value = await load(slug, controller.signal);
+      const value = await load(slug, controller.signal, scope?.generation ?? undefined);
       if (fenced()) throw new SequentialAccessFenced();
       return value;
     } catch (error) {
@@ -122,13 +127,17 @@ function useSequentialRead<T>(kind: string, id: string, load: (slug: string, sig
       signal.removeEventListener('abort', relay);
     }
   },
-    enabled: enabled && !!slug && !!id, staleTime: 0, gcTime: 0, retry: false,
+    enabled: enabled && !!slug && !!id && (!scope || (scope.generation !== null && scope.visit !== null)), staleTime: 0, gcTime: 0, retry: false,
     refetchOnMount: 'always', refetchOnWindowFocus: 'always', placeholderData: undefined });
+  const scoped = scope !== undefined;
+  const target = scope?.generation ?? null;
+  const visit = scope?.visit ?? null;
   useEffect(() => () => {
-    const ownedKey = ['workflow-sequential', slug, kind, id];
+    const savedScope = scoped ? { generation: target, visit } : undefined;
+    const ownedKey = sequentialReadKey(slug, kind, id, savedScope);
     void qc.cancelQueries({ queryKey: ownedKey, exact: true });
     qc.removeQueries({ queryKey: ownedKey, exact: true });
-  }, [qc, slug, kind, id]);
+  }, [qc, slug, kind, id, scoped, target, visit]);
   const loaded = query.isFetchedAfterMount && query.data !== undefined;
   const retained = loaded && query.isError && isNetworkFailure(query.error);
   return {
@@ -140,8 +149,10 @@ function useSequentialRead<T>(kind: string, id: string, load: (slug: string, sig
   };
 }
 const sequentialReads = {
-  useSequentialSetupDefinitions: (enabled?: boolean) => useSequentialRead('setup-definitions', 'catalog', workflowSequential.listSequentialSetupDefinitions, enabled),
-  useSequentialSetupSettings: (id: string) => useSequentialRead('setup-settings', id, (slug, signal) => workflowSequential.getSequentialSetupSettings(slug, id, signal)),
+  useSequentialSetupDefinitions: (enabled?: boolean, scope?: SettingsReadScope) =>
+    useSequentialRead('setup-definitions', 'catalog', workflowSequential.listSequentialSetupDefinitions, enabled, scope),
+  useSequentialSetupSettings: (id: string, scope?: SettingsReadScope) =>
+    useSequentialRead('setup-settings', id, (slug, signal, target) => workflowSequential.getSequentialSetupSettings(slug, id, signal, target), true, scope),
   useSequentialDefinitions: () => useSequentialRead('definitions', 'catalog', workflowSequential.listSequentialDefinitions),
   useSequentialDefinition: (id: string) => useSequentialRead('definition', id, (slug, signal) => workflowSequential.getSequentialDefinition(slug, id, signal)),
   useSequentialSettings: (id: string) => useSequentialRead('settings', id, (slug, signal) => workflowSequential.getSequentialSettings(slug, id, signal)),
@@ -150,12 +161,13 @@ const sequentialReads = {
   useTaskSequentialWorkflow: (id: string) => useSequentialRead('task', id, (slug, signal) => workflowSequential.getTaskSequentialWorkflow(slug, id, signal)),
 };
 /** Setup evidence has its own query and never participates in access admission. */
-function useWorkflowSetupStatus() {
+function useWorkflowSetupStatus(scope?: SettingsReadScope) {
   const { slug = '' } = useParams();
-  const q = useQuery({ queryKey: ['workflow-setup-status', slug],
-    queryFn: ({ signal }) => workflowSequential.getWorkflowSetupStatus(slug, signal),
-    enabled: !!slug, retry: false, refetchOnWindowFocus: false });
-  return { ...q, data: q.isError ? undefined : q.data };
+  const q = useQuery({ queryKey: scope ? ['workflow-setup-status', slug, scope.generation, scope.visit] : ['workflow-setup-status', slug],
+    queryFn: ({ signal }) => workflowSequential.getWorkflowSetupStatus(slug, signal, scope?.generation ?? undefined),
+    enabled: !!slug && (!scope || (scope.generation !== null && scope.visit !== null)),
+    gcTime: 0, staleTime: 0, retry: false, refetchOnWindowFocus: false });
+  return { ...q, data: q.isSuccess && q.isFetchedAfterMount ? q.data : undefined };
 }
 export const realWorkflowsApi: WorkflowsApi = { useWorkflowSetupStatus, useSequentialSettingsActions, useSequentialSettingsFence, ...sequentialReads };
 
@@ -179,6 +191,9 @@ function importedFence(entries: Awaited<ReturnType<WorkflowDrafts['read']>>['ent
   return owner?.action === 'setup' ? {
     command: workflowSequential.freezeSequentialSettingsCommand(owner.command), phase: 'uncertain',
     imported: { owner: owner.owner, digest: owner.digest },
+    // Browser journals are scoped to their deployment by localStorage. The
+    // native journal's origin is shared across runtimes and names no target.
+    verificationUnavailable: isNativeTarget(),
   } : null;
 }
 function setFence(store: SequentialSendStore, slug: string, value: SetupFence | null) {
@@ -240,6 +255,9 @@ function useSequentialSettingsActions(): ReturnType<WorkflowsApi['useSequentialS
         const target = owner?.generation ?? currentGeneration() ?? undefined;
         if (owner && (!owner.canAct() || isStaleTarget(owner.generation))) throw new NotSentError();
         const grant = admissionStore(qc).generation.get(slug) ?? 0;
+        const requireAdmission = () => {
+          if (owner && (!owner.canAct() || (admissionStore(qc).generation.get(slug) ?? 0) !== grant)) throw new NotSentError();
+        };
         const targetIdentity = currentTargetIdentity() ?? undefined;
         const sending: SetupFence = { command, targetIdentity, phase: 'sending' };
         setFence(store, slug, sending);
@@ -247,12 +265,9 @@ function useSequentialSettingsActions(): ReturnType<WorkflowsApi['useSequentialS
         try {
           const saved = await new WorkflowDrafts(slug).setup(command, ({ owner: claimOwner, digest }) => {
             claimed.claim = { owner: claimOwner, digest };
-            return admittedSequentialRead(qc, slug, () => false, async () => {
-              if (owner && (!owner.canAct() || (admissionStore(qc).generation.get(slug) ?? 0) !== grant)) {
-                throw new NotSentError();
-              }
-              return workflowSequential.putSequentialSetup(slug, command, target);
-            });
+            requireAdmission();
+            return admittedSequentialRead(qc, slug, () => false, () =>
+              workflowSequential.putSequentialSetup(slug, command, target, requireAdmission));
           });
           // A receipt is original history, never current settings cache data. A peer may have
           // confirmed this command by lookup while the response was delayed and another tab may
@@ -295,6 +310,21 @@ function useSequentialSettingsActions(): ReturnType<WorkflowsApi['useSequentialS
       };
     return {
       save: mutate,
+      captureAdmission: (command, scope) => {
+        const grant = admissionStore(qc).generation.get(slug) ?? 0;
+        const catalogKey = sequentialReadKey(slug, 'setup-definitions', 'catalog', scope);
+        const settingsKey = sequentialReadKey(slug, 'setup-settings', command.definition.identity, scope);
+        const catalog = qc.getQueryState<workflowSequential.SetupDefinitions>(catalogKey);
+        const settings = qc.getQueryState<workflowSequential.SetupSettings>(settingsKey);
+        const selected = catalog?.data?.definitions.some(({ pin }) => workflowSequential.exactSetupPin(pin, command.definition));
+        const current = settings?.data?.generation
+          ?? (isSettingsNotSaved('setup-settings', settings?.error) ? 0 : null);
+        return () => scope.visit !== null && scope.generation === currentGeneration()
+          && (admissionStore(qc).generation.get(slug) ?? 0) === grant
+          && catalog?.status === 'success' && catalog.fetchStatus === 'idle' && !!selected
+          && settings?.fetchStatus === 'idle' && current === command.expected_generation
+          && catalog === qc.getQueryState(catalogKey) && settings === qc.getQueryState(settingsKey);
+      },
       admission: mutate,
       adoptConflict: async (key: string) => {
         // Explicit adoption only. Storage updates were ignored while the conflict was held, so
@@ -314,14 +344,25 @@ function useSequentialSettingsActions(): ReturnType<WorkflowsApi['useSequentialS
           if (store.fences.get(slug) !== original) throw new Error('sequential_settings_original_required');
         };
         const originalIdentity = original.targetIdentity ?? (isNativeTarget() ? null : 'browser');
-        const originalTarget = currentGeneration();
-        if (!originalIdentity || !originalTarget || originalIdentity !== currentTargetIdentity()) throw new NotSentError();
+        const originalTarget = originalIdentity && verifiedRepin(originalIdentity);
+        if (!originalTarget) throw new NotSentError();
+        const grant = admissionStore(qc).generation.get(slug) ?? 0;
+        const requireLookup = () => {
+          requireOriginal();
+          if (verifiedRepin(originalIdentity) !== originalTarget || (admissionStore(qc).generation.get(slug) ?? 0) !== grant) {
+            throw new NotSentError();
+          }
+        };
         const journal = new WorkflowDrafts(slug);
         // Only the claim this fence froze (owner and digest) may be released durably; a
         // fence without one (or a different owner under the same key) releases nothing.
         const value = await journal.setup(original.command, () =>
-          admittedSequentialRead(qc, slug, isOperationAbsent,
-            signal => workflowSequential.getSequentialSetupOperation(slug, original.command, signal, originalTarget)), true,
+          admittedSequentialRead(qc, slug, isOperationAbsent, async signal => {
+            requireLookup();
+            const receipt = await workflowSequential.getSequentialSetupOperation(slug, original.command, signal, originalTarget, requireLookup);
+            requireLookup();
+            return receipt;
+          }), true,
           original.imported ?? original.claim ?? { owner: '', digest: '' })
           .catch(error => { requireOriginal(); throw error; });
         requireOriginal();

@@ -29,9 +29,9 @@ export {
 const REGISTRY_KEY = ['executor-binaries'] as const;
 
 /** The current registry: which kinds have a stored path + whether it's valid. */
-export function useExecutorBinaries(generation?: string | null, ownerKey?: string, enabled = true): QueryLike<BinaryRegistryList> {
+export function useExecutorBinaries(generation?: string | null, visit?: number | null, enabled = true): QueryLike<BinaryRegistryList> {
   const query = useQuery({
-    queryKey: generation === undefined ? REGISTRY_KEY : [...REGISTRY_KEY, 'settings', generation, ownerKey],
+    queryKey: generation === undefined ? REGISTRY_KEY : [...REGISTRY_KEY, 'settings', generation, visit],
     enabled: generation !== null && enabled,
     refetchOnMount: generation === undefined ? undefined : 'always',
     queryFn: ({ signal }) => api.listExecutorBinaries(generation ?? undefined, signal),

@@ -37,11 +37,12 @@ export type {
 export const listAgents = (
   slug: string,
   fresh = false,
+  read?: { pinnedRead?: string; signal: AbortSignal },
 ): Promise<{ agents: AgentSummary[] }> =>
   request(`/orgs/${slug}/agents`, fresh ? {
     headers: { 'Cache-Control': 'no-cache, no-store' },
     params: { _prompt_readback: crypto.randomUUID() },
-  } : undefined);
+  } : read);
 
 export const getCleanupActivity = (slug: string, agentName: string): Promise<{ activities: CleanupActivity[] }> =>
   request(`/orgs/${slug}/agents/${agentName}/cleanup-activity`);

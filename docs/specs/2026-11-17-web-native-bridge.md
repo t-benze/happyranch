@@ -625,6 +625,13 @@ pending (no Mac work this wave). The v1 file, facade and deployed admission
 remain unchanged. The proposed Main-view bridge/cutover supersedes the earlier
 separate-view placement only when its separately owned implementation lands.
 
+Settings uses the committed app status for runtime identity and a fresh
+membership and resource read for each visit. Draft custody survives temporary
+read refusal. The owner gate checks the exact pending destination and shown
+draft revisions before Discard. Coding rechecks the original grant before
+forwarding and can verify a held operation only with authoritative evidence for
+its original runtime. A native journal claim without that evidence stays held.
+
 ### v2 status payload
 
 [`native-connection-bridge.v2.json`](../../protocol/native-connection-bridge.v2.json)

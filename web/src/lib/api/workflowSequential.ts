@@ -5,8 +5,8 @@ import { ApiError, request } from './client';
 import { getToken } from '../auth';
 import type { WorkflowSetupStatus, SequentialProjectionUnavailable } from './types';
 
-export const getWorkflowSetupStatus = (slug: string, signal?: AbortSignal): Promise<WorkflowSetupStatus> =>
-  request(`/runtime/workflow-setup/orgs/${encodeURIComponent(slug)}`, { signal });
+export const getWorkflowSetupStatus = (slug: string, signal?: AbortSignal, pinnedRead?: string): Promise<WorkflowSetupStatus> =>
+  request(`/runtime/workflow-setup/orgs/${encodeURIComponent(slug)}`, { signal, pinnedRead });
 
 export interface DefinitionPin {
   identity: string; version: number; definition_digest: string; source_digest: string;
@@ -135,12 +135,12 @@ export interface SequentialAdmissionReceipt {
   command: SequentialAdmissionCommand; receipt: SequentialSettingsReceipt['receipt']; original: SetupSettings;
 }
 export type SetupReceipt = SequentialSettingsReceipt | GenericSequentialSettingsReceipt | SequentialAdmissionReceipt;
-export const listSequentialSetupDefinitions = (slug: string, signal?: AbortSignal): Promise<SetupDefinitions> =>
-  request(`/orgs/${slug}/workflows/sequential/views/v2/definitions`, { signal });
+export const listSequentialSetupDefinitions = (slug: string, signal?: AbortSignal, pinnedRead?: string): Promise<SetupDefinitions> =>
+  request(`/orgs/${slug}/workflows/sequential/views/v2/definitions`, { signal, pinnedRead });
 export const getSequentialSetupDefinition = (slug: string, id: string, signal?: AbortSignal): Promise<SetupDefinitions['definitions'][number]> =>
   request(`/orgs/${slug}/workflows/sequential/views/v2/definitions/${encodeURIComponent(id)}`, { signal });
-export const getSequentialSetupSettings = (slug: string, identity: string, signal?: AbortSignal): Promise<SetupSettings> =>
-  request(`/orgs/${slug}/workflows/sequential/views/v2/settings`, { params: { definition_identity: identity }, signal });
+export const getSequentialSetupSettings = (slug: string, identity: string, signal?: AbortSignal, pinnedRead?: string): Promise<SetupSettings> =>
+  request(`/orgs/${slug}/workflows/sequential/views/v2/settings`, { params: { definition_identity: identity }, signal, pinnedRead });
 
 /** Closed commands have ASCII keys and integer numbers. Freeze exact original
  * bytes before awaiting token/transport; never normalize an uncertain resend. */
@@ -230,16 +230,16 @@ function setupPath(command: SetupCommand): string {
     : command.format === 'workflow-sequential-settings-put@2' ? 'settings/v2' : 'settings';
 }
 /** Exactly one send, with frozen kind/body before token acquisition. */
-export const putSequentialSetup = async (slug: string, command: SetupCommand, generation?: string): Promise<SetupReceipt> => {
+export const putSequentialSetup = async (slug: string, command: SetupCommand, generation?: string, beforeDispatch?: () => void): Promise<SetupReceipt> => {
   const body = freezeSequentialSettingsCommand(command);
   return setupReceipt(await request(`/orgs/${slug}/workflows/sequential/${setupPath(body)}`, {
-    method: 'PUT', body, auth: { token: getToken }, replayOnUnauthorized: false, pinnedTarget: generation,
+    method: 'PUT', body, auth: { token: getToken }, replayOnUnauthorized: false, pinnedTarget: generation, beforeDispatch,
   }), slug, body);
 };
 /** Original lookup validates against the entire original command, including its action. */
-export const getSequentialSetupOperation = async (slug: string, command: SetupCommand, signal?: AbortSignal, generation?: string): Promise<SetupReceipt> =>
+export const getSequentialSetupOperation = async (slug: string, command: SetupCommand, signal?: AbortSignal, generation?: string, beforeDispatch?: () => void): Promise<SetupReceipt> =>
   setupReceipt(await request(`/orgs/${slug}/workflows/sequential/${setupPath(command)}/operations`, {
-    params: { operation_key: command.operation_key }, signal, pinnedRead: generation,
+    params: { operation_key: command.operation_key }, signal, pinnedRead: generation, beforeDispatch,
   }), slug, command);
 
 /** Additive S7a reads. @1 types and clients above retain their original ABI. */

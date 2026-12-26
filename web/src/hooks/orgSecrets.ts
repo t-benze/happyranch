@@ -21,9 +21,9 @@ export type OrgSecretsList = Awaited<ReturnType<typeof listOrgSecrets>>;
 
 export const orgSecretsKey = (slug: string): readonly unknown[] => ['orgSecrets', slug];
 
-export function useOrgSecretsList(slug: string, enabled: boolean, generation?: string): UseQueryResult<OrgSecretsList> {
+export function useOrgSecretsList(slug: string, enabled: boolean, generation?: string, visit?: number | null): UseQueryResult<OrgSecretsList> {
   return useQuery({
-    queryKey: [...orgSecretsKey(slug), generation],
+    queryKey: [...orgSecretsKey(slug), generation, visit],
     queryFn: ({ signal }) => listOrgSecrets(slug, generation, signal),
     refetchOnMount: 'always',
     enabled: enabled && slug !== '',

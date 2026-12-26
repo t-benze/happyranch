@@ -16,7 +16,7 @@ import type {
   OrgSettingsPatch,
   DaemonCapacityWrite,
 } from '@/lib/api/types';
-import type { SettingsApi, QueryLike } from './DataContext';
+import type { SettingsApi, SettingsReadScope, QueryLike } from './DataContext';
 import {
   acceptCapacityWrite,
   capacityObservation,
@@ -38,12 +38,12 @@ function useRealOrgSlug(): string {
   return slug ?? '';
 }
 
-function useSettings(scope?: { generation: string | null; active: boolean }) {
+function useSettings(scope?: SettingsReadScope) {
   const slug = useRealOrgSlug();
   const query = useQuery({
-    queryKey: scope ? ['settings', slug, scope.generation] : ['settings', slug],
+    queryKey: scope ? ['settings', slug, scope.generation, scope.visit] : ['settings', slug],
     queryFn: ({ signal }) => settingsApi.getSettings(slug, scope?.generation ?? undefined, signal),
-    enabled: !!slug && (scope === undefined || (scope.active && scope.generation !== null)),
+    enabled: !!slug && (scope === undefined || (scope.visit !== null && scope.generation !== null)),
     refetchOnMount: scope === undefined ? undefined : 'always',
     staleTime: 30_000,
   });
@@ -51,8 +51,8 @@ function useSettings(scope?: { generation: string | null; active: boolean }) {
   return {
     ...query,
     data: query.isFetchedAfterMount ? query.data : undefined,
-    isLoading: query.isLoading || (!query.isFetchedAfterMount && query.isFetching),
-    accessRefused: query.error instanceof ApiError && (query.error.status === 403 || query.error.status === 404),
+    isLoading: query.isPending,
+    accessRefused: query.error instanceof ApiError && [401, 403, 404].includes(query.error.status),
   };
 }
 
@@ -69,14 +69,19 @@ function useUpdateOrgSettings(generation?: string | null) {
       if (input.cacheTarget === null || isStaleTarget(input.cacheTarget)) return;
       const orgKey = ['settings', input.slug];
       const scopedKey = [...orgKey, input.cacheTarget];
+      const admittedVisits = qc.getQueryCache().findAll({
+        queryKey: scopedKey,
+        predicate: (query) => query.isActive() && query.state.status === 'success',
+      });
       await Promise.all([
         qc.cancelQueries({ queryKey: orgKey, exact: true }),
-        qc.cancelQueries({ queryKey: scopedKey, exact: true }),
+        ...admittedVisits.map(({ queryKey }) => qc.cancelQueries({ queryKey, exact: true })),
       ]);
       if (isStaleTarget(input.cacheTarget)) return;
       qc.setQueryData(orgKey, data);
-      if (qc.getQueryState(scopedKey)?.status === 'success') qc.setQueryData(scopedKey, data);
-      else void qc.invalidateQueries({ queryKey: scopedKey, exact: true });
+      for (const visit of admittedVisits) {
+        if (visit.isActive() && visit.state.status === 'success') qc.setQueryData(visit.queryKey, data);
+      }
     },
     // A cleanup-setting write (THR-417) changes every lifecycle entry's
     // automatic_cleanup copy. Refresh the org's per-name and whole-list

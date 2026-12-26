@@ -41,6 +41,10 @@ import { RemoteReadOnlyNote } from '@/shared/remotePolicy/RemoteReadOnlyNote';
 
 interface Props {
   open: boolean;
+  visible?: boolean;
+  rosterReady?: boolean;
+  rosterFailed?: boolean;
+  retryRoster?: () => void;
   onOpenChange: (open: boolean) => void;
   wh: WorkingHoursSettings;
   allAgents: string[];
@@ -52,6 +56,10 @@ interface Props {
 
 export function EligibilityEditorDialog({
   open,
+  visible = true,
+  rosterReady = true,
+  rosterFailed = false,
+  retryRoster,
   onOpenChange,
   wh,
   allAgents,
@@ -66,7 +74,8 @@ export function EligibilityEditorDialog({
   const [include, setInclude] = useState<string[]>(wh.agents.include);
   const [exclude, setExclude] = useState<string[]>(wh.agents.exclude);
   const [errors, setErrors] = useState<string[]>([]);
-  const [confirming, setConfirming] = useState(false);
+  const [reviewedRoster, setReviewedRoster] = useState<string[] | null>(null);
+  const confirming = rosterReady && reviewedRoster === allAgents;
 
   // THR-387 S6-W2a: a Work Hours config owner while the editor holds edits.
   const { slug } = useParams<{ slug: string }>();
@@ -115,7 +124,7 @@ export function EligibilityEditorDialog({
   const readOnlyHost = useRemoteReadOnly(REMOTE_OPS.orgSettings);
 
   async function doSave() {
-    if (settingsCanAct?.() === false || readOnlyHost !== null) return;
+    if (!confirming || settingsCanAct?.() === false || readOnlyHost !== null) return;
     setErrors([]);
     const result = await owner.track(async () => {
       if (settingsCanAct?.() === false) throw new NotSentError();
@@ -123,7 +132,7 @@ export function EligibilityEditorDialog({
         working_hours: { agents: { mode, include, exclude } },
       });
     });
-    setConfirming(false);
+    setReviewedRoster(null);
     if (result.ok) {
       onSaved();
       // Close only when the acknowledged draft is still the current one. A
@@ -136,7 +145,7 @@ export function EligibilityEditorDialog({
   }
 
   return (
-    <Dialog open={open && !orgChanged} onOpenChange={requestOpenChange}>
+    <Dialog open={open && visible && !orgChanged} onOpenChange={requestOpenChange}>
       <DialogContent className="max-w-lg" closeLabel={t('common.close')}>
         <DialogHeader>
           <DialogTitle>{t('workHours.eligibilityEditor.title')}</DialogTitle>
@@ -150,7 +159,12 @@ export function EligibilityEditorDialog({
         {readOnlyHost && owner.remoteRefusal === null && <RemoteReadOnlyNote host={readOnlyHost} className="" />}
         {errors.length > 0 && <ErrorPanel errors={errors} />}
 
-        {confirming ? (
+        {!rosterReady ? (
+          <div role="status" className="space-y-2 text-sm">
+            <p>{t(rosterFailed ? 'settings.organization.rosterUnavailable' : 'settings.page.loading')}</p>
+            {rosterFailed && retryRoster && <Button variant="outline" onClick={retryRoster}>{t('recovery.recheck')}</Button>}
+          </div>
+        ) : confirming ? (
           <div className="text-sm">
             <p className="text-text-primary">
               {render('workHours.eligibilityEditor.confirmResult', {
@@ -216,10 +230,10 @@ export function EligibilityEditorDialog({
         <DialogFooter>
           {confirming ? (
             <>
-              <Button variant="ghost" onClick={() => setConfirming(false)}>
+              <Button variant="ghost" onClick={() => setReviewedRoster(null)}>
                 {t('workHours.dialog.back')}
               </Button>
-              <Button onClick={() => void doSave()} disabled={saving || readOnlyHost !== null}>
+              <Button onClick={() => void doSave()} disabled={saving || !rosterReady || readOnlyHost !== null}>
                 {saving ? t('workHours.dialog.saving') : t('workHours.dialog.confirmSave')}
               </Button>
             </>
@@ -228,7 +242,7 @@ export function EligibilityEditorDialog({
               <Button variant="ghost" onClick={() => requestOpenChange(false)}>
                 {t('common.cancel')}
               </Button>
-              <Button onClick={() => setConfirming(true)} disabled={saving || readOnlyHost !== null}>
+              <Button onClick={() => { if (settingsCanAct?.() !== false) setReviewedRoster(allAgents); }} disabled={saving || !rosterReady || readOnlyHost !== null}>
                 {t('workHours.dialog.reviewImpact')}
               </Button>
             </>

@@ -26,9 +26,9 @@ const RUNTIME_PROFILES_KEY = ['runtime-profiles'] as const;
 
 /** The custom executor profiles registered in the machine-global runtime
  *  store, each with its executable, adapter, and present/path health signal. */
-export function useRuntimeProfiles(generation?: string | null, ownerKey?: string, enabled = true): QueryLike<RuntimeProfileList> {
+export function useRuntimeProfiles(generation?: string | null, visit?: number | null, enabled = true): QueryLike<RuntimeProfileList> {
   const query = useQuery({
-    queryKey: generation === undefined ? RUNTIME_PROFILES_KEY : [...RUNTIME_PROFILES_KEY, 'settings', generation, ownerKey],
+    queryKey: generation === undefined ? RUNTIME_PROFILES_KEY : [...RUNTIME_PROFILES_KEY, 'settings', generation, visit],
     enabled: generation !== null && enabled,
     refetchOnMount: generation === undefined ? undefined : 'always',
     queryFn: ({ signal }) => api.listRuntimeProfiles(generation ?? undefined, signal),
