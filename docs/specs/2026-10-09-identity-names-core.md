@@ -290,6 +290,9 @@ as owner-bound ASCII IDs. Actual raw ASCII IDs take precedence before label
 folding. An equivalent non-ASCII spelling can match a current label or permanent
 claim. The legacy thread-recipient resolver keeps its ASCII syntax. The
 generation-addressed receiver accepts valid Unicode names in that context.
+CLI compose selects this receiver for a non-ASCII To token even when its
+lowercase spelling is ASCII. Only the optional leading `@` is stripped for
+lookup. The final request keeps the original To spelling.
 Names are used as submitted, including internal U+0020 spaces. Resolved and ineligible
 results retain kind/lifecycle; former_name returns current name as diagnostic with eligible=false,
 never forwarding. Unknown lookup is explicit unknown_identity, independently of

@@ -71,7 +71,8 @@ def display(names: dict[str, str], canonical_id: str | None) -> str:
 def needs_text_delivery(body: str, recipients: list[str] | None = None) -> bool:
     from runtime.infrastructure.thread_mentions import scan_message_mentions
 
-    return (any(not _LABEL.fullmatch(address) and not _CANONICAL_ID.fullmatch(address.lower())
+    return (any(not _LABEL.fullmatch(address) and not (
+                address.isascii() and _CANONICAL_ID.fullmatch(address.lower()))
                 for address in (raw.removeprefix("@") for raw in recipients or []))
             or any(mention.needs_compatible_receiver for mention in scan_message_mentions(body)))
 

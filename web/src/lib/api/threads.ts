@@ -116,7 +116,10 @@ export function matchesNamingReceipt(
   return result?.send_id === sendId
     && typeof result.message_seq === 'number' && Number.isSafeInteger(result.message_seq) && result.message_seq > 0
     && typeof result.thread_id === 'string'
-    && (threadId === undefined ? /^THR-[1-9][0-9]*$/.test(result.thread_id) : result.thread_id === threadId);
+    // next_thread_id pads positive numbers to a minimum of three digits.
+    && (threadId === undefined
+      ? /^THR-(?:00[1-9]|0[1-9][0-9]|[1-9][0-9]{2,})$/.test(result.thread_id)
+      : result.thread_id === threadId);
 }
 
 async function postNamingText<T extends FileSendResult>(

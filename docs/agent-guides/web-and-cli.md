@@ -4941,9 +4941,12 @@ claim that failed transport rolled back a commit. Absent/unavailable metadata
 cannot rename. A displayed human label provides no authentication proof.
 
 The CLI and browser discover supported naming operations before
-dispatching bracketed, ambiguous bare or enhanced To addressing. Browser
-mutations carry the captured org and generation beside the payload. The
-receiver checks raw To and the original body. The browser retains its draft
+dispatching bracketed, ambiguous bare or enhanced To addressing. The CLI
+checks for ASCII after removing one optional `@`, before lowercasing for an
+ID match. Both `Kevin` and `@Kevin` use compatible lookup for `Kevin`, even
+with a literal message body. Browser mutations carry the captured org and
+generation beside the payload. The receiver checks raw To and the original
+body. The browser retains its draft
 on Not sent or Delivery unknown. A missing naming inventory route, including
 HTTP 404 with code `not_found`, means Not sent before resolution or upload.
 The CLI keeps the source input and exits nonzero on refusal or uncertain
@@ -4972,8 +4975,10 @@ before the final POST.
 
 For naming Ready sends, direct and recovered success require the original
 `send_id`, a positive safe integer `message_seq` and either the exact reply
-thread or a new `THR-` ID with a positive decimal number. An incomplete or
-conflicting acknowledgment keeps the draft and files in custody. Only
+thread or a new `THR-` ID with a positive ASCII decimal number padded to
+three digits for values below 100 (e.g. `THR-001`, `THR-099`, `THR-1000`).
+An incomplete or conflicting acknowledgment keeps the draft and files in
+custody. Only
 **Check message status** on the original target, generation and send ID can
 resolve it. Even `not_started` leaves the send unresolved after reload.
 A matching `failed` status has null thread and sequence. The attached composer
