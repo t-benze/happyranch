@@ -105,7 +105,7 @@ export function needsNamingDelivery(text: string, recipients: readonly string[] 
     const bare = tokenPattern.exec(text)?.[0] ?? '';
     const suffix = text.slice(start + bare.length);
     if (/^[^\x00-\x7f]/u.test(suffix) && namePart.test(suffix)) return true;
-    if (bare && !bare.includes('.') && /^ +[\p{L}\p{N}]/u.test(suffix)
+    if (bare && !bare.includes('.') && /^ +[\p{L}\p{N}_-]/u.test(suffix)
         && !mask[start + bare.length + suffix.search(/[^ ]/)]) return true;
   }
   return false;

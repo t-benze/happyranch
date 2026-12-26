@@ -875,11 +875,20 @@ wake. Existing conversational obligations still apply. The picker searches
 eligible agents by ID and current name, and inserts the exact current spelling
 while keeping the text after the caret.
 
-For `@wellness Consultant`, a longer current or former claim or unavailable
-claim evidence refuses the send. Proved absence preserves short-token routing.
+For `@wellness Consultant`, `@wellness -Consultant` and `@wellness _Consultant`,
+a longer current or former claim or unavailable claim evidence refuses the send.
+Proved absence preserves short-token routing.
 Use `@[wellness] Consultant` or `@wellness, please reply` to address the short ID
 deliberately. Malformed or ineligible bracket intent refuses the whole send.
 Code, quote lines and escaped mentions remain literal.
+
+Legacy file submissions with active bracket intent, invalid enhanced syntax
+or a possible longer name require compatible preflight. The daemon refuses
+them before new file preparation or publication. Prior Ready custody and
+historical interpretation remain intact. For follow-ups, the complete open
+thread roster must still match. Check live eligibility for selected agents
+without requiring an unaddressed retired participant to have an active
+workspace. New To targets still require eligibility.
 
 No-draft GET `/naming-delivery/v1/identities` returns the inventory, receiver
 generation and its supported operations with `Cache-Control: no-store`.

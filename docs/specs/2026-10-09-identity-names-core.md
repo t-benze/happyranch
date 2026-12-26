@@ -86,8 +86,10 @@ compatible naming reader, even on F; flat runtime schema1 still refuses.
 
 Identity is (org,kind,canonical ID). Present active/pending/terminated IDs and
 founder reserve the shared case-insensitive ASCII namespace. Workspaces/history
-cannot create identities. Editable names fullmatch [A-Za-z0-9][A-Za-z0-9_-]{0,63},
-without trimming, and preserve spelling. Existing canonical parser admission
+cannot create identities. In v1, editable names match
+`[A-Za-z0-9][A-Za-z0-9_-]{0,63}` in full, without trimming, and preserve spelling.
+In v2, existing agents use the [Unicode spelling rules](#naming-v2-and-existing-agent-rename).
+Founder edits and agent creation retain the ASCII grammar. Existing canonical parser admission
 remains unchanged. Owner-bound `_worker` defaults/claims/ID addresses are valid;
 editable `_worker`, arbitrary underscore claims and foreign-owner exceptions
 refuse. No longer-ID cold admission is inferred from a route regex.
@@ -365,8 +367,11 @@ never a blind retry or inferred success. Another attempt needs reviewed state
 and a fresh deliberate CAS.
 
 Root `run --owner`, operator init/approve/reject/set-model/set-executor targets,
-thread compose/invite/forward recipients and human task/audit/token/Todo/dream/
-work-hours filters accept current ASCII names or permanent IDs, then send IDs.
+forward recipients and human task/audit/token/Todo/dream/work-hours filters
+accept current ASCII names or permanent IDs, then send IDs. Thread compose,
+invite and remove-participant accept current Unicode agent names as well.
+Compose preserves the original To list for compatible delivery. Invite and
+remove-participant send the resolved permanent agent ID.
 Action owners retain eligibility/authorization. Former explicit targets report
 the current name without forwarding; unknown/ineligible destinations refuse.
 Founder recipients retain literal `@founder` on transport and are never agent

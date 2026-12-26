@@ -14,3 +14,15 @@ state can stutter.
 
 Run the [pinned TLC recipe](../task-lifecycle/README.md#run-tlc) with module
 NamingUpgrade, config current.cfg and a fresh task-scratch metadir.
+
+## Compatible CLI final submission
+
+Run the same pinned recipe with module FinalDelivery and config final.cfg.
+One action starts after initial comparison. Direct covers text, multipart
+and existing references. Shared can refuse during upload. Ready starts at
+Finalize and can retain custody on a failed second preflight. A busy final
+response ends the attempt. An ambiguous final comparison or lost reply
+allows only Ready status reconciliation against the original generation
+and send ID. Terminal states can stutter. The model checks final request
+count and settlement evidence. HTTP classification, generation pinning,
+receipt contents and actual storage effects need direct checks.

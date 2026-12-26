@@ -222,7 +222,15 @@ def _submit_naming_file_message(client, slug, payload, paths, *, thread_id=None,
         payload["file_commit"] = dict(version=1, send_id=send_id, operation_ids=list(transfer.operations))
         if not task:
             sources = dict.fromkeys(transfer.operations, comparison)
-            comparison, _ = identities.naming_comparison(client, path, {**payload, "draft_id": draft_id, "sources": sources})
+            try:
+                comparison, _ = identities.naming_comparison(
+                    client, path, {**payload, "draft_id": draft_id, "sources": sources},
+                )
+            except (SystemExit, KeyboardInterrupt):
+                # Finalize succeeded, but no send was attempted. Keep the
+                # original generation and Ready operations for status/cancel.
+                transfer.recovery_receipt(state="ready")
+                raise
             transfer.pin_naming_receiver(receiver, comparison)
     elif operation == "multipart":
         from contextlib import ExitStack
@@ -697,7 +705,7 @@ def cmd_threads_send(args: argparse.Namespace) -> None:
 
 def cmd_threads_invite(args: argparse.Namespace) -> None:
     import json as _json
-    identities.validate_address(args.agent)
+    identities.validate_address(args.agent, human_lookup=True)
     client = OpcClient.from_env()
     slug = resolve_org_slug(
         args_org=args.org, available=_shared._fetch_available_orgs(client),
@@ -715,7 +723,7 @@ def cmd_threads_invite(args: argparse.Namespace) -> None:
 
 def cmd_threads_remove_participant(args: argparse.Namespace) -> None:
     import json as _json
-    identities.validate_address(args.agent)
+    identities.validate_address(args.agent, human_lookup=True)
     client = OpcClient.from_env()
     slug = resolve_org_slug(
         args_org=args.org, available=_shared._fetch_available_orgs(client),
@@ -1216,7 +1224,7 @@ def register(sub) -> None:
     )
     p_threads_remove.add_argument("--org", default=None, help="Org slug")
     p_threads_remove.add_argument("--thread-id", dest="thread_id", required=True)
-    p_threads_remove.add_argument("--agent", required=True, help="Current ASCII name or permanent agent ID")
+    p_threads_remove.add_argument("--agent", required=True, help="Current name or permanent agent ID")
     p_threads_remove.set_defaults(func=cmd_threads_remove_participant)
 
     p_threads_extend = threads_sub.add_parser("extend", help="Founder: raise a thread's turn cap")

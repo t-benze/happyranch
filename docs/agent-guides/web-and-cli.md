@@ -2373,7 +2373,9 @@ readback and an uncertain nonzero exit, never a blind retry. Names confer no
 human authentication beyond the existing shared-bearer operator surface.
 
 Human `run --owner`, operator init/approve/reject/model/executor targets and
-compose/invite/forward recipients resolve names to canonical IDs. Founder
+compose/invite/remove-participant/forward recipients resolve names to canonical IDs.
+For invite and remove-participant, quote a spaced name as one argument, for
+example `--agent "健康 顾问"`. Only the permanent ID reaches the action. Founder
 recipients retain literal `@founder`, never agent participation/ownership.
 Task/audit/token/Todo/dream/work-hours human filters resolve names while retaining
 historical ID queries and naming-unavailable baseline ID access. Existing action
@@ -4954,6 +4956,15 @@ with the final POST. A final POST carrying a comparison that receives HTTP 409
 and blocks an unchanged Send. A Ready send keeps its original custody pending
 attributable status. The same 409 at shared upload is a definite upload refusal
 and stops the submission before the final POST.
+
+The CLI sends a comparison-bearing final POST once, even on `upload_busy`.
+A final HTTP 409 `naming_comparison_required` leaves text, multipart or reference delivery unknown
+(exit 5). For Ready, the CLI checks the original send ID on its original
+generation. Only a matching committed or failed result settles that attempt.
+If the second preflight fails after Finalize, no message was submitted.
+Use the printed operation IDs and generation with `threads attachments status`
+or `threads attachments cancel` and `--agent founder --naming-generation GENERATION`.
+The CLI does not renew the comparison or release the files automatically.
 
 For compatible file delivery, the CLI and browser preflight the frozen draft
 before upload or queue admission. They retain the original comparison and carry

@@ -178,7 +178,8 @@ def post_text_delivery(client, path: str, payload: dict, *, comparison: str | No
             code = detail["code"]
         except (KeyError, TypeError, ValueError):
             fail("Delivery unknown: the receiver did not acknowledge the send; input retained", code=5)
-        if response.status_code == 503 and code != "naming_unavailable":
+        if ((response.status_code == 503 and code != "naming_unavailable")
+                or (comparison and response.status_code == 409 and code == "naming_comparison_required")):
             fail("Delivery unknown: the receiver did not acknowledge the send; input retained", code=5)
         print(f"Not sent ({code}); input retained", file=sys.stderr)
     return response

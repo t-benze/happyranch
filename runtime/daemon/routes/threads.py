@@ -519,6 +519,13 @@ def _founder_file_digest(body) -> str:
     ).hexdigest()
 
 
+def _screen_legacy_file_mentions(body_markdown: str | None) -> None:
+    # The historical parser cannot carry enhanced intent or prove the absence
+    # of a longer claim. Require a comparison before preparing any files.
+    if any(m.needs_compatible_receiver for m in scan_message_mentions(body_markdown)):
+        raise HTTPException(409, detail={"code": "naming_comparison_required"})
+
+
 def _validate_founder_file_comparison(org, comparison: _FounderFileComparison) -> None:
     if comparison.expires <= monotonic():
         raise HTTPException(409, detail={"code": "naming_comparison_required"})
@@ -527,7 +534,10 @@ def _validate_founder_file_comparison(org, comparison: _FounderFileComparison) -
         audience = tuple(p.agent_name for p in org.db.list_thread_participants(comparison.thread_id))
         if thread is None or thread.status is not ThreadStatus.OPEN or audience != comparison.audience:
             raise HTTPException(409, detail={"code": "naming_classification_changed"})
-    _validate_text_delivery(org, comparison.addresses, list(comparison.audience))
+    # New To targets must all be available. A follow-up freezes the entire
+    # roster above, including retired participants with prior obligations.
+    targets = comparison.audience if comparison.thread_id is None else comparison.addresses.agents
+    _validate_text_delivery(org, comparison.addresses, list(targets))
 
 
 def _take_founder_file_comparison(org, request, generation, body, thread_id=None) -> _FounderFileComparison:
@@ -985,6 +995,7 @@ async def _compose_thread_multipart(
         _validate_founder_file_comparison(org, comparison)
     else:
         body = ComposeBody(**body_data)
+        _screen_legacy_file_mentions(body.body_markdown)
     if body.file_commit is not None:
         raise HTTPException(400, detail={"code": "invalid_request"})
     file_fields = [
@@ -1216,6 +1227,8 @@ async def _compose_thread(slug: str, org: Any, request: Request, *, generation: 
         )
     else:
         addresses = None
+        if body.attachments:
+            _screen_legacy_file_mentions(body.body_markdown)
         body.recipients = _resolve_message_recipients(org, raw_recipients, body.body_markdown)
     await _admit_message(org, body.body_markdown, body.attachments, subject=body.subject)
     attachments = _normalize_attachments(
@@ -1469,6 +1482,7 @@ async def _compose_agent_thread_multipart(
         body.recipients = list(comparison.recipients)
         _validate_text_delivery(org, comparison.addresses, [body.composer, *body.recipients])
     else:
+        _screen_legacy_file_mentions(body.body_markdown)
         body.recipients = _resolve_message_recipients(org, raw_recipients, body.body_markdown)
     # Dedupe recipients.
     seen_rcpt: set[str] = set()
@@ -1724,7 +1738,9 @@ async def _compose_task_json(
         body.recipients = list(comparison.recipients)
         addresses = comparison.addresses
         _validate_text_delivery(org, addresses, [body.composer, *body.recipients])
-    elif not body.attachments and any(
+    elif body.attachments:
+        _screen_legacy_file_mentions(body.body_markdown)
+    elif any(
             occurrence.needs_compatible_receiver for occurrence in scan_message_mentions(body.body_markdown)):
         body.recipients, addresses = _text_delivery_addresses(
             org, body.body_markdown, raw_recipients=raw_recipients, participants=[], speaker=body.composer,
@@ -2363,6 +2379,8 @@ async def reply_thread_endpoint(
     # _verify_addressed removed: broadcast model; any participant can reply to
     # any message as long as they hold a valid invocation token.
 
+    if body.attachments:
+        _screen_legacy_file_mentions(body.body_markdown)
     await _admit_message(org, body.body_markdown, body.attachments, thread_id=thread_id)
     attachments = _normalize_all_attachments(
         org, body.attachments, uploaded_by=body.speaker, thread_id=thread_id,
@@ -3211,6 +3229,8 @@ async def _send_thread_message_inprocess(
         )
         return {"thread_id": thread_id, "seq": seq, "pending_replies": [a.agent_name for a in arrivals]}
 
+    if attachments:
+        _screen_legacy_file_mentions(body_markdown)
     await _admit_message(org, body_markdown, attachments, thread_id=thread_id)
     normalized_attachments = _normalize_all_attachments(
         org, attachments, uploaded_by=uploaded_by, thread_id=thread_id,
@@ -3465,6 +3485,8 @@ async def post_thread_as_agent(
 
     if body.resolution is not None and not body.body_markdown.strip():
         raise HTTPException(status_code=422, detail={"code": "resolution_body_required"})
+    if body.attachments:
+        _screen_legacy_file_mentions(body.body_markdown)
     await _admit_message(org, body.body_markdown, body.attachments, thread_id=thread_id)
     attachments = _normalize_all_attachments(
         org, body.attachments, uploaded_by=body.composer, thread_id=thread_id,
@@ -4299,6 +4321,8 @@ async def _file_send(request: Request, org: Any, body: Any, *, mode: str,
         first = _json.loads(prior['operation_ids_json'])[0] if prior is not None else commit.operation_ids[0]
         owner, authority = await _joined(_authority, org, control, first, receipt=prior is not None,
                                          bearer=request.headers.get('authorization'))
+        if comparison is None and prior is None:
+            _screen_legacy_file_mentions(body.body_markdown)
         with org.db._lock:
             upload_row = org.db._conn.execute('SELECT destination_json FROM thread_file_operations_v1 WHERE operation_id=?', (first,)).fetchone()
         if upload_row is None:

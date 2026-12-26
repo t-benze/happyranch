@@ -137,7 +137,7 @@ class ThreadFiles:
         self.base = f"{base}/thread-file-operations/"
         self.headers["X-HappyRanch-Naming-Comparison"] = comparison
 
-    def request(self, method: str, path: str, **kwargs: object) -> httpx.Response:
+    def request(self, method: str, path: str, *, retry_busy: bool = True, **kwargs: object) -> httpx.Response:
         begin_id = path.removeprefix(self.base) if method == "PUT" and path.startswith(self.base) else None
         for attempt in range(RETRIES + 1):
             headers = {**self.headers, **({"Content-Type": "application/octet-stream"} if "content" in kwargs else {})}
@@ -148,7 +148,7 @@ class ThreadFiles:
             response = self.client.request(method, path, headers=headers, timeout=TRANSFER_TIMEOUT, **options, **kwargs)
             if begin_id in self.operations and refusal(response) in ("HTTP 429 upload_busy", "HTTP 422 invalid_metadata"):
                 self.not_admitted.add(begin_id)
-            if response.status_code != 429 or refusal(response) != "HTTP 429 upload_busy":
+            if not retry_busy or response.status_code != 429 or refusal(response) != "HTTP 429 upload_busy":
                 return response
             if attempt == RETRIES:
                 raise TransferError("HTTP 429 upload_busy: retry limit reached")
@@ -317,7 +317,12 @@ class ThreadFiles:
         self.operations = list(commit["operation_ids"])
         print("Sending", file=sys.stderr)
         try:
-            response = self.request("POST", path, json=payload)
+            # A pinned final POST consumes its comparison before capacity
+            # admission. Never replay it, even on upload_busy.
+            response = self.request("POST", path, json=payload, retry_busy=self.naming_receiver is None)
+            if (self.naming_receiver and response.status_code == 409
+                    and refusal(response) == "HTTP 409 naming_comparison_required"):
+                raise TransferError("Delivery unknown: comparison unavailable", 5)
             if response.status_code < 500 and not (self.naming_receiver and response.is_redirect):
                 # A malformed successful reply is also uncertain.
                 if response.is_success:
@@ -348,12 +353,17 @@ class ThreadFiles:
             if interrupted and not self.naming_receiver:
                 self.cancel_all()
             self.recovery_receipt(send_id=send_id)
+            if self.naming_receiver:
+                raise TransferError("Delivery unknown: check the original send status", 5) from None
             raise TransferError("send result unknown; use threads message-status with the original ID", 5) from None
         if status.get("state") == "committed":
             print(json.dumps(status))
             print("Sent (confirmed by status)", file=sys.stderr)
             raise SystemExit(0)
         cancelled = self.cancel_all() if interrupted and not self.naming_receiver else False
+        if self.naming_receiver and status.get("state") != "failed":
+            self.recovery_receipt(send_id=send_id)
+            raise TransferError("Delivery unknown: check the original send status", 5)
         self.recovery_receipt(state=status.get("state", "unknown"), send_id=send_id)
         # A delayed send may still commit even after upload cancellation.
         exit_code = 3 if status.get("state") == "failed" else 5
