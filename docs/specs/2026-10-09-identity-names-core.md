@@ -275,10 +275,12 @@ and explicit unavailable without hiding baseline IDs. Read adapters validate a
 fresh bounded snapshot, never reconcile/install/write. Agent canonical-definition
 revision is the exact-content SHA256; founder has null definition revision.
 
-Resolver uses ASCII fold and exact smaller label syntax; actual canonical IDs
-retain owner-bound defaults such as _worker. No wildcard underscore labels,
-Unicode, spaces, brackets or trimming. Resolved and ineligible results retain
-kind/lifecycle; former_name returns current name as diagnostic with eligible=false,
+Diagnostic lookup and task-owner lookup accept raw Unicode 15.0 names as well
+as owner-bound ASCII IDs. Actual raw ASCII IDs take precedence before label
+folding. An equivalent non-ASCII spelling can match a current label or permanent
+claim. The thread-recipient context keeps its existing ASCII syntax. Names are
+used as submitted, including internal U+0020 spaces. Resolved and ineligible
+results retain kind/lifecycle; former_name returns current name as diagnostic with eligible=false,
 never forwarding. Unknown lookup is explicit unknown_identity, independently of
 ordinary unknown explicit-prose @text handling, which retains its fallback. Invalid syntax
 has invalid_identity_address; unavailable naming has naming_unavailable. Task
@@ -307,6 +309,27 @@ permutations remain unverified. Static AST/hash/diff evidence proves syntax only
 independent full review/QA and applicable checks/hooks/guarded merge remain required. No feature completion is claimed.
 
 
+## Naming v2 and existing-agent rename
+
+THR-404 seq144–146 authorizes existing-agent rename and the naming-only upgrade.
+The agent PUT accepts 1–64 Unicode 15.0 scalars and stores the exact spelling.
+The first scalar is a letter or number. Later scalars can also include attached
+marks, ASCII hyphens, underscores and internal U+0020 spaces. Exclude default
+ignorables. Fold with NFD, full default case folding and NFD again. Keep the
+complete key within 256 scalars and 576 UTF-8 bytes. Canonical-equivalent
+spellings share a claim. Ownership, revision, former-name and single-audit
+rules apply. Founder PUT and ASCII creation remain on their original grammar.
+
+Use the existing eligible cold installer and reserved transaction to rebuild
+only the three naming tables with the approved TASK-23820 layout. Validate exact
+v1 source and exact v2 target. Copy rowids, lifecycle, revision and claims.
+Deferred v1 permits legacy reads and ASCII writes. Enhanced rename is unavailable
+until an eligible cold load actually upgrades. Deferred v2 keeps validated
+reads within the existing fences and allows edits when ordinary authority
+returns. No-op v2 reopen reserves no writer and changes no epoch. Old
+diagnostic readers refuse v2, even when its names fit ASCII.
+
+
 ## CLI human names and fresh prompt context
 
 TASK10385 continues preserved TASK10379 under EM TASK10343 step8 and Founder
@@ -314,8 +337,9 @@ THR293seq14/22. The combined CLI/prompt implementation is published in PR1021.
 `happyranch identities list [--json]` shows current Name · ID, lifecycle and
 name_revision. `identities resolve <addresses...> [--context lookup|task_owner|thread_recipient]
 [--thread-id <id>] [--json]` uses the actual read-only API. `identities rename <current-name-or-id>
---name <ASCII-name> --expected-name-revision <positive-int> [--json]` renames an
-agent or founder; alternatively `--from-file <JSON>` supplies exactly
+--name <name> --expected-name-revision <positive-int> [--json]` renames an
+agent or founder. Quote a name with spaces as one argument. Founder remains ASCII.
+Alternatively `--from-file <JSON>` supplies exactly
 addressable_name/expected_name_revision. Local syntax/payload checks precede
 HTTP; extra binding keys are rejected, never stripped. Names are not human
 credentials: operator rename retains the existing shared-bearer limitation.
@@ -377,8 +401,8 @@ do not establish daemon/DB acceptance; no deployment or whole-feature completion
 The existing org surface has an independent human-founder name editor. Active
 agent detail, pending enrollment and terminated identity surfaces expose agent
 name editors, keeping immutable ID and definition settings separate. Editable
-names use exact ASCII 1–64 grammar (first letter/digit, then letters/digits/_/-),
-without trimming. PUT sends only `addressable_name` and positive
+agent names use the Unicode naming grammar. Founder names use the original ASCII
+grammar. The editor submits the exact spelling. PUT sends only `addressable_name` and positive
 `expected_name_revision`. A stale conflict performs authoritative GET, retains
 the draft and requires explicit resubmission. An ambiguous response reads back
 and reports the observed name/revision or uncertainty, with no blind retry or

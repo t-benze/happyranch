@@ -7,6 +7,7 @@ import sys
 import httpx
 
 from cli._shared import _ok
+from runtime.identities.naming_v2 import valid_agent_label
 
 _LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", re.ASCII)
 _CANONICAL_ID = re.compile(r"[a-z0-9_]{1,64}", re.ASCII)
@@ -17,20 +18,27 @@ def fail(message: str, *, code: int = 1):
     raise SystemExit(code)
 
 
-def validate_address(address: str | None) -> None:
+def validate_address(address: str | None, *, human_lookup: bool = False) -> None:
+    if human_lookup and valid_agent_label(address):
+        return
     if address is not None and (not isinstance(address, str) or (
-            _LABEL.fullmatch(address) is None and _CANONICAL_ID.fullmatch(address.lower()) is None)):
+            _LABEL.fullmatch(address) is None and not (address.isascii() and _CANONICAL_ID.fullmatch(address.lower())))):
+        if human_lookup:
+            fail("target must be a valid current name or permanent ID; use one argument for a name with spaces", code=2)
         fail("target must be a current ASCII name or permanent ID (1–64 characters, no spaces)", code=2)
 
 
-def validate_rename(payload: object) -> dict:
+def validate_rename(payload: object, *, founder: bool = False) -> dict:
     # Reject rather than discard any extra key, including actor binding keys.
     if not isinstance(payload, dict) or set(payload) != {"addressable_name", "expected_name_revision"}:
         fail("rename requires exactly addressable_name and expected_name_revision; no identity binding keys", code=2)
     label = payload["addressable_name"]
     revision = payload["expected_name_revision"]
-    if not isinstance(label, str) or _LABEL.fullmatch(label) is None:
-        fail("name must be 1–64 ASCII letters/digits/_/-, starting with a letter or digit; no trimming", code=2)
+    if founder:
+        if not isinstance(label, str) or _LABEL.fullmatch(label) is None:
+            fail("Founder's name must be 1–64 ASCII letters, digits, underscores or hyphens, starting with a letter or digit", code=2)
+    elif not valid_agent_label(label):
+        fail("name must be 1–64 Unicode characters, starting with a letter or number; attached marks, underscores, hyphens and internal spaces are allowed", code=2)
     if type(revision) is not int or revision <= 0:
         fail("expected_name_revision must be a positive integer", code=2)
     return payload
@@ -91,11 +99,11 @@ def _former(row: dict) -> None:
 
 
 def resolve_targets(client, slug: str, addresses: list[str], *, context="lookup",
-                    thread_id=None, kind=None, lifecycles=None, historical=False) -> list[str]:
+                    thread_id=None, kind=None, lifecycles=None, historical=False, human_lookup=False) -> list[str]:
     if not addresses:
         return []
     for address in addresses:
-        validate_address(address)
+        validate_address(address, human_lookup=human_lookup)
     result = []
     for start in range(0, len(addresses), 128):
         chunk = addresses[start:start + 128]

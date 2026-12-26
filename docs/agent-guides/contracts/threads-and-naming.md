@@ -544,7 +544,7 @@ invisible historical tracker/residue ABA or old process/effect retirement. After
 commit, independent current eligibility permits only SAME-token put_once through
 the existing queue; notification loss never rolls back, remints or reapplies.
 
-**Naming v1 core, API and routing source (THR-293 seq14/22/34).** One daemon controls each org.
+**Naming core, API and routing source (THR-293 seq14/22/34, THR-404 seq144–146).** One daemon controls each org.
 THR-308 seq426 Decision 4 permits only the cold `identity_names_load` caller to
 omit its native reservation and active/settled audit pair when read/compare and
 complete admission prove an installed namespace unchanged inside the same
@@ -572,11 +572,23 @@ Generic Database and
 runtime-audit remain naming-free. Every naming-installed database, including F,
 requires a compatible naming reader; explicit F/E/G/H/I workflow migrations preserve
 naming rows/revisions and never install absent naming. Flat schema1 still refuses.
-Current names and permanent former claims share the case-insensitive ASCII
-namespace with present active/pending/terminated IDs and founder. Editable names
-are 1–64 ASCII letters/digits/underscore/hyphen with a letter/digit first and no
-trimming. An admitted `_worker` ID remains an owner-bound default/address; it is
-not an editable-name exception or permission to admit longer IDs.
+Current names, permanent former claims and present IDs share one org-local
+namespace. Existing agents can change their name to 1–64 Unicode 15.0 scalars.
+Start with a letter or number. The rest can contain letters, numbers, attached
+marks, ASCII hyphens, underscores and internal U+0020 spaces. Default-ignorable
+characters are excluded. Store exact spelling. Compare the full
+NFD(default full case fold(NFD(name))) key, up to 256 scalars and 576 UTF-8 bytes.
+Actual ASCII IDs keep precedence. An admitted `_worker` ID can remain an
+owner-bound default/address. Founder and initial agent names retain ASCII rules.
+
+The eligible cold installer creates v2 or upgrades exact v1 inside the existing
+reserved transaction. All naming rowids, revisions, lifecycle and claims carry
+over. A validated v2 no-op reopen leaves reservations and epoch untouched.
+Deferred v1 keeps ASCII behavior. Enhanced edits receive
+`naming_upgrade_required` until an eligible cold load. Deferred v2 retains
+validated reads and resumes rename when ordinary authority permits. An absent
+deferred store stays absent. Diagnostic readers validate each exact layout and
+marker. Pre-v2 readers refuse v2, including an ASCII-only specimen.
 
 Founder `POST /agents` accepts exactly one of legacy `name` (an explicit ID)
 or additive `display_name` (the chosen initial name). `display_name` uses the

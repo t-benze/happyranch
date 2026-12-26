@@ -189,6 +189,8 @@ export const zhCN: Record<MessageKey, MessageValue> = {
   "identity.immutableId": "永久 ID",
   "identity.name": "可寻址名称",
   "identity.grammar": "使用 1–64 个 ASCII 字母、数字、下划线或连字符，以字母或数字开头。输入按原样提交。",
+  "identity.agentGrammar": "使用 1–64 个字符，以字母或数字开头。可使用字母、数字、附加在字母或数字上的组合标记、下划线、连字符和中间的空格。名称按输入原样保存。",
+  "identity.upgradeRequired": "此组织需要在满足条件的重启期间完成名称升级。草稿仍保留在此处。",
   "identity.loading": "正在加载身份信息…",
   "identity.loadError": "身份信息刷新失败。永久 ID 仍然可用。",
   "identity.unavailable": "名称服务不可用，无法核验当前名称寻址。请重试，或使用目标接收者的已知永久 ID。",

@@ -1,4 +1,4 @@
-/** Source-backed naming v1. Every actor, URL and saved selection remains an ID. */
+/** Source-backed identity naming. Every actor, URL and saved selection remains an ID. */
 import { proseAddresses } from '../threadMentions';
 import { request, ApiError } from './client';
 import type { IdentityList, IdentityView, RenameBody, ResolveBody, ResolveResponse } from './types';
@@ -13,7 +13,7 @@ export const renameAgent = (slug: string, canonicalId: string, body: RenameBody)
 export const renameFounder = (slug: string, body: RenameBody): Promise<IdentityView> =>
   request(`${orgPath(slug)}/founder/addressable-name`, { method: 'PUT', body });
 
-/** Exact editable grammar; never trim/normalize a user's rename input. */
+/** Exact Founder editable grammar; never trim/normalize a user's rename input. */
 export const isEditableAddressableName = (value: string): boolean =>
   value.length >= 1 && value.length <= 64 && /^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(value);
 

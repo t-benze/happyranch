@@ -1969,7 +1969,7 @@ def _release_schema_digest(layout: str = "F", history: str = "fresh", naming_ver
     """
     # Legacy admission must reject workflow-only histories BEFORE shared cache.
     if (layout not in ("F", "E", "G", "H", "I", "J") or history not in _RELEASE_REFERENCE_HISTORIES
-            or type(naming_version) is not int or naming_version not in (0, 1)
+            or type(naming_version) is not int or naming_version not in (0, 1, 2)
             or type(coding_extension) is not bool or type(owner_indexed) is not bool or type(owner_marked) is not bool):
         return "unavailable"
     return _build_release_schema_digest(layout, history, naming_version,
@@ -1982,7 +1982,7 @@ def _workflow_release_schema_digest(layout: str = "F", history: str = "fresh", n
         return _release_schema_digest(layout, history, naming_version,
             pause_layout=pause_layout, team_move_layout=team_move_layout, coding_extension=coding_extension, owner_indexed=owner_indexed, owner_marked=owner_marked)
     if (layout not in ("F", "E", "G", "H", "I", "J") or history not in _WORKFLOW_RELEASE_REFERENCE_HISTORIES
-            or type(naming_version) is not int or naming_version not in (0, 1)
+            or type(naming_version) is not int or naming_version not in (0, 1, 2)
             or type(coding_extension) is not bool or type(owner_indexed) is not bool or type(owner_marked) is not bool):
         return "unavailable"
     return _build_release_schema_digest(layout, history, naming_version,
@@ -2073,10 +2073,10 @@ def _build_release_schema_digest(layout: str, history: str, naming_version: int,
                     install_team_move_schema(fresh, org_slug="release-reference")
 
                 if naming_version:
-                    from runtime.identities.schema import REFERENCE_DDL, execute_literal, validate_names
+                    from runtime.identities.schema import NAMING_V2_DDL, REFERENCE_DDL, execute_literal, validate_names
                     with fresh.workflow_schema_transaction() as conn:
-                        execute_literal(conn, REFERENCE_DDL)
-                        conn.execute("INSERT INTO identity_name_schema VALUES (1,1,?)", ("release-reference",))
+                        execute_literal(conn, REFERENCE_DDL if naming_version == 1 else NAMING_V2_DDL)
+                        conn.execute("INSERT INTO identity_name_schema VALUES (1,?,?)", (naming_version, "release-reference"))
                         conn.execute("INSERT INTO identity_name_owners VALUES (?,?,?,?,?)",
                                      ("founder", "founder", "founder", "founder", 1))
                         conn.execute("INSERT INTO identity_name_claims VALUES (?,?,?,?,?)",

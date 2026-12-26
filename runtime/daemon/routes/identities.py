@@ -11,10 +11,11 @@ import re
 from typing import Literal, get_args
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Request
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr, ValidationError, field_validator
 
 from runtime.daemon.auth import _require_human, require_token
 from runtime.daemon.routes._org_dep import OrgDep
+from runtime.identities.naming_v2 import valid_agent_label
 from runtime.identities.registry import (
     Subject, classify, current_identity_records, rename_owner,
 )
@@ -101,6 +102,24 @@ class RenameBody(BaseModel):
     expected_name_revision: StrictInt = Field(gt=0)
 
 
+class AgentRenameBody(RenameBody):
+    addressable_name: StrictStr = Field(
+        min_length=1, max_length=64,
+        description=(
+            'Unicode 15.0 letters or numbers first, followed by letters, numbers, attached '
+            'marks, underscores, hyphens or internal U+0020 spaces. Default-ignorable '
+            'characters are excluded. The exact spelling is stored.'
+        ),
+    )
+
+    @field_validator('addressable_name')
+    @classmethod
+    def check_spelling(cls, value: str) -> str:
+        if not valid_agent_label(value):
+            raise ValueError('invalid agent name')
+        return value
+
+
 class ResolveBody(BaseModel):
     model_config = ConfigDict(extra='forbid', strict=True)
     addresses: list[StrictStr] = Field(min_length=1, max_length=128)
@@ -166,21 +185,22 @@ def resolve_identities(body: ResolveBody, org: OrgDep) -> ResolveResponse:
             raise HTTPException(status_code=404, detail={'code': 'unknown_thread'})
     results = []
     for address in body.addresses:
-        # Raw names/IDs only. No Unicode, trimming, spaces or bracket syntax.
-        if not address.isascii() or (_LABEL.fullmatch(address) is None and
-                                     _ID.fullmatch(address.lower()) is None):
+        # Existing thread recipient admission stays on its current grammar.
+        human_lookup = body.context != 'thread_recipient'
+        valid_label = valid_agent_label(address) if human_lookup else _LABEL.fullmatch(address) is not None
+        if not valid_label and not (address.isascii() and _ID.fullmatch(address.lower())):
             results.append(Resolution(address=address, status='invalid_identity_address',
                                       identity=None, eligible=False))
             continue
         try:
-            subject = classify(org, address)
+            subject = classify(org, address, human_lookup=human_lookup)
         except NamingError:
             results.append(Resolution(address=address, status='naming_unavailable',
                                       identity=None, eligible=False))
             continue
         if subject is None:
             # Leading underscore is an actual same-owner ID exception only.
-            status = 'unknown_identity' if _LABEL.fullmatch(address) else 'invalid_identity_address'
+            status = 'unknown_identity' if valid_label else 'invalid_identity_address'
             results.append(Resolution(address=address, status=status, identity=None, eligible=False))
             continue
         if subject.classification == 'former':
@@ -208,16 +228,16 @@ def resolve_identities(body: ResolveBody, org: OrgDep) -> ResolveResponse:
     return ResolveResponse(resolutions=results)
 
 
-def _rename_body(raw: object, request: Request) -> RenameBody:
+def _rename_body(raw: object, request: Request, model: type[RenameBody]) -> RenameBody:
     if (set(request.query_params) & _BINDING_FIELDS or
             isinstance(raw, dict) and set(raw) & _BINDING_FIELDS):
         raise HTTPException(status_code=403, detail={'code': 'identity_operator_binding_rejected'})
     try:
-        body = RenameBody.model_validate(raw)
+        body = model.model_validate(raw)
     except ValidationError:
         raise HTTPException(status_code=422, detail={'code': 'invalid_identity_request'}) from None
     # Fullmatch also rejects a trailing newline accepted by some `$` patterns.
-    if _LABEL.fullmatch(body.addressable_name) is None:
+    if model is RenameBody and _LABEL.fullmatch(body.addressable_name) is None:
         raise HTTPException(status_code=422, detail={'code': 'invalid_identity_request'})
     return body
 
@@ -241,23 +261,24 @@ async def _rename(org, kind: str, canonical_id: str, body: RenameBody) -> Identi
         raise HTTPException(status_code=503, detail={'code': 'naming_unavailable'}) from None
 
 
-_RENAME_OPENAPI = {'requestBody': {'required': True, 'content': {
-    'application/json': {'schema': RenameBody.model_json_schema()},
-}}}
+def _rename_openapi(model: type[RenameBody]) -> dict:
+    return {'requestBody': {'required': True, 'content': {
+        'application/json': {'schema': model.model_json_schema()},
+    }}}
 
 
 @router.put('/agents/{agent_id}/addressable-name', response_model=IdentityView,
-            dependencies=[Depends(_require_human)], openapi_extra=_RENAME_OPENAPI)
+            dependencies=[Depends(_require_human)], openapi_extra=_rename_openapi(AgentRenameBody))
 async def rename_agent_identity(agent_id: str, org: OrgDep, request: Request,
                                 raw: object = Body(...)) -> IdentityView:
-    body = _rename_body(raw, request)
+    body = _rename_body(raw, request, AgentRenameBody)
     if _ID.fullmatch(agent_id) is None or agent_id == 'founder':
         raise HTTPException(status_code=404, detail={'code': 'identity_owner_absent'})
     return await _rename(org, 'agent', agent_id, body)
 
 
 @router.put('/founder/addressable-name', response_model=IdentityView,
-            dependencies=[Depends(_require_human)], openapi_extra=_RENAME_OPENAPI)
+            dependencies=[Depends(_require_human)], openapi_extra=_rename_openapi(RenameBody))
 async def rename_founder_identity(org: OrgDep, request: Request,
                                   raw: object = Body(...)) -> IdentityView:
-    return await _rename(org, 'founder', 'founder', _rename_body(raw, request))
+    return await _rename(org, 'founder', 'founder', _rename_body(raw, request, RenameBody))

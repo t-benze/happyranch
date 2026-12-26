@@ -2494,7 +2494,7 @@ and closing the form does not select an agent later (browser regression:
 See the [naming contract](contracts/threads-and-naming.md) for derivation,
 transaction and rollback details. No manager-session enrollment contract changes.
 
-## Naming v1 core, API and routing source
+## Naming core, API and routing source
 
 Naming install alone uses N-SAC-1 transaction-time structural admission over the
 selected org DB, actual task/audit dependencies, closed naming interactions and
@@ -2529,20 +2529,24 @@ Resolver body is bounded addresses (1–128 raw names/IDs), context
 thread_recipient/task_owner/lookup and optional thread_id only for thread context.
 Responses retain input order and typed per-address statuses; unknown lookup is
 unknown_identity, former_name exposes current name with eligible=false and never
-forwards. ASCII fold and actual owner-bound canonical-ID defaults apply. Pending/
-terminated are lookup diagnostics, not eligible agent targets; founder is human,
+forwards. Human diagnostic lookup and task-owner lookup fold Unicode 15.0 names.
+The thread-recipient context keeps its existing ASCII syntax. Actual owner-bound
+canonical-ID defaults apply. Pending and terminated identities are lookup diagnostics, not eligible agent targets; founder is human,
 never task owner/agent participant. Reads grant no action authority/reservation;
 later action owners must revalidate. An optional thread must exist locally and
 be open, and agent recipients must be participants. Message parser/unknown @text
 is unchanged.
 
-Operator editing reuses shared bearer/human dependency, rejects raw body/query
-binding-key presence before decoding, and takes no authority from label headers.
-CAS/no-op/case-only/former reclaim and audit remain the A service. Lost-response
-clients read GET /identities before another CAS. No enrollment-label expansion,
-namespace generation or request receipt is added. CLI/prompt consumers are
-described above; the provider-aware UI/TS adapters, editors, current labels and
-pickers are described in the functional naming UI and API contract below.
+Operator editing reuses the existing bearer/human dependency and rejects raw
+body/query binding-key presence before decoding. Agent Settings, agent PUT and
+`identities rename` preserve the exact submitted Unicode 15.0 name. Use a letter
+or number first and 1–64 scalars total. Attached marks, underscores, hyphens and
+internal spaces are allowed. The Founder PUT and creation retain ASCII rules.
+Quote a name with spaces as a single CLI argument for human rename or resolve.
+The editor retains the draft on stale revisions, collisions and denials. An
+unconfirmed response leads to a fresh GET and deliberate CAS using the observed
+owner and revision. On deferred v1, enhanced edits preserve the input and report
+that an eligible cold load must complete the naming upgrade.
 
 
 Current routing source resolves names/IDs case-insensitively with the unchanged
@@ -4926,8 +4930,8 @@ The Nightly integration workflow (schedule and manual lanes) was retired under T
 The existing org surface has an independent human-founder name editor. Active
 agent detail and terminated identity surfaces expose agent
 name editors, keeping immutable ID and definition settings separate. Editable
-names use exact ASCII 1–64 grammar (first letter/digit, then letters/digits/_/-),
-without trimming. PUT sends only `addressable_name` and positive
+agent names use the Unicode naming grammar above. Founder names use the original
+ASCII grammar. The editor submits the exact spelling. PUT sends only `addressable_name` and positive
 `expected_name_revision`. A stale conflict performs authoritative GET, retains
 the draft and requires explicit resubmission. An ambiguous response reads back
 and reports the observed name/revision or uncertainty, with no blind retry or

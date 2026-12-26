@@ -190,6 +190,8 @@ export const en = {
   "identity.immutableId": "Permanent ID",
   "identity.name": "Addressable name",
   "identity.grammar": "Use 1–64 ASCII letters, digits, _ or -. Start with a letter or digit. Input is used exactly as typed.",
+  "identity.agentGrammar": "Use 1–64 characters. Start with a letter or number. Letters, numbers, attached marks, underscores, hyphens and internal spaces are allowed. Your spelling is saved as typed.",
+  "identity.upgradeRequired": "This organization needs to complete its naming upgrade during an eligible restart. Your draft is still here.",
   "identity.loading": "Loading identity…",
   "identity.loadError": "Identity refresh failed. Permanent IDs remain available.",
   "identity.unavailable": "Naming service is unavailable. Current-name addressing cannot be checked. Retry, or use a known permanent ID for the intended recipient.",
