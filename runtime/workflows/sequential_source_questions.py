@@ -64,23 +64,29 @@ def member_runs(conn: sqlite3.Connection, source: str, wait_id: str,
     from runtime.workflows.sequential_history import _sql_budget
     budget = _ReadBudget(deadline=budget.deadline)
     with _sql_budget(conn, budget):
-        return _member_runs(conn, source, wait_id, run_ids, budget)
+        return _member_runs(conn, source, wait_id, run_ids, budget, audit=False)
 
 
 def _member_runs(conn: sqlite3.Connection, source: str, wait_id: str,
-                 run_ids: tuple[str, ...], budget: _ReadBudget) -> list[dict]:
+                 run_ids: tuple[str, ...], budget: _ReadBudget, *, audit: bool = True) -> list[dict]:
     """Perform the original probes in the caller's already paid SQL scope."""
     from runtime.workflows.sequential_engine import _engine_rows
     from runtime.workflows.sequential_task_history import _data_types
     waits = _engine_rows(conn, 'workflow_seq_source_wait_sets', budget, 'id=?', (wait_id,))
     _require(len(waits) == 1 and waits[0]['source_task_id'] == source, 'initiator_wait_set_conflict')
+    descriptors = None
+    if audit and len(run_ids) > 1:
+        budget.reserve(512)
+        descriptors = {}
     selected = []
     for key in dict.fromkeys(run_ids):
-        rows = _engine_rows(conn, 'workflow_seq_runs', budget, 'id=?', (key,), columns=RUN_COLUMNS)
+        rows = _engine_rows(conn, 'workflow_seq_runs', budget, 'id=?', (key,),
+                            columns=RUN_COLUMNS, descriptors=descriptors)
         if not rows or rows[0]['source_task_id'] != source:
             continue
         run = rows[0]
-        members = _engine_rows(conn, 'workflow_seq_source_memberships', budget, 'run_id=?', (key,))
+        members = _engine_rows(conn, 'workflow_seq_source_memberships', budget, 'run_id=?', (key,),
+                               descriptors=descriptors)
         _require(len(members) == 1 and members[0]['wait_set_id'] == wait_id
             and run['engine_version'] == 2 and run['org_slug'] == waits[0]['org_slug']
             and run['source_principal'] == waits[0]['source_principal']

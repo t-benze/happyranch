@@ -226,10 +226,10 @@ def observe_dependencies(conn: sqlite3.Connection, db: Any, task_id: str, *,
 
 
 def _rows(conn: sqlite3.Connection, table: str, budget: _ReadBudget,
-          where: str, args: tuple) -> list[dict]:
+          where: str, args: tuple, *, descriptors: dict | None = None) -> list[dict]:
     from runtime.workflows.sequential_engine import _engine_rows
     return _engine_rows(conn, table, budget, where, args,
-        omit=('estimated_cost',) if table == 'task_results' else ())
+        omit=('estimated_cost',) if table == 'task_results' else (), descriptors=descriptors)
 
 
 def _id(kind: str, *parts: str) -> str:
@@ -370,16 +370,26 @@ def native_decision(raw: bytes, budget: _ReadBudget) -> dict:
 
 
 def _decision(conn: sqlite3.Connection, task_id: str, principal: str, session_id: str,
-              result_id: int, decision: bytes, budget: _ReadBudget) -> dict:
+              result_id: int, decision: bytes, budget: _ReadBudget, *, descriptors: dict | None = None) -> dict:
     _require(type(result_id) is int and result_id > 0 and type(decision) is bytes
         and 0 < len(decision) <= 1048576, 'initiator_result_invalid')
     _result(conn, result_id, task_id, principal, session_id, budget)
     value = native_decision(decision, budget)
     _require(_bytes(value) == decision, 'initiator_decision_canonical')
-    rows = _rows(conn, 'task_results', budget, 'id=?', (result_id,),)
-    _require(len(rows) == 1 and type(rows[0]['decision_json']) is str
-        and _bytes(native_decision(rows[0]['decision_json'].encode('utf8'), budget)) == decision
-        and rows[0]['status'] == 'completed', 'initiator_decision_conflict')
+    rows = _rows(conn, 'task_results', budget, 'id=?', (result_id,), descriptors=descriptors)
+    _require(len(rows) == 1 and type(rows[0]['decision_json']) is str, 'initiator_decision_conflict')
+    raw = rows[0]['decision_json'].encode('utf8')
+    if descriptors is None:
+        stored = native_decision(raw, budget)
+    else:
+        # Both strict parses pay for their decoded values. Only the second
+        # shape check in this receipt can use the first validated assessment.
+        from runtime.workflows.sequential_start_metadata import _carrier, _json, _same
+        stored = _json(raw, budget)
+        key = '_manager_self_evaluation'
+        if key in stored and (key not in value or not _same(value[key], stored[key], budget, signed_zero=True)):
+            _carrier(stored[key], budget)
+    _require(_bytes(stored) == decision and rows[0]['status'] == 'completed', 'initiator_decision_conflict')
     return value
 
 
@@ -546,7 +556,8 @@ def source_owner(conn: sqlite3.Connection, run: dict, *, targeted: bool = False)
 
 
 def validate_batch_history(conn: sqlite3.Connection, data: dict, runs: dict,
-                           budget: _ReadBudget, org_slug: str, *, targeted: bool = False) -> None:
+                           budget: _ReadBudget, org_slug: str, *, targeted: bool = False,
+                           cumulative_writer: bool = False) -> None:
     """Original wait-set and complete original-batch predicates, unchanged."""
     waits = {row['id']: row for row in data['workflow_seq_source_wait_sets']}
     members = {row['run_id']: row for row in data['workflow_seq_source_memberships']}
@@ -566,12 +577,16 @@ def validate_batch_history(conn: sqlite3.Connection, data: dict, runs: dict,
             and (wait['source_task_id'], wait['source_principal']) == (run['source_task_id'], run['source_principal']),
             'initiator_membership_conflict')
         groups.setdefault((run['source_task_id'], run['source_result_id']), []).append(run)
+    descriptors = None
+    if cumulative_writer and len(groups) > 1:
+        budget.reserve(512)
+        descriptors = {}
     for (_, result_id), group in groups.items():
         with budget.record():
             budget.work(len(group))
             _require(1 <= len(group) <= 8, 'initiator_batch_bounds')
             run = group[0]
-            native = _rows(conn, 'task_results', budget, 'id=?', (result_id,))
+            native = _rows(conn, 'task_results', budget, 'id=?', (result_id,), descriptors=descriptors)
             _require(len(native) == 1 and type(native[0]['decision_json']) is str
                 and native[0]['status'] == 'completed' and native[0]['waiting_on_job_ids'] is None,
                 'initiator_batch_result_conflict')
@@ -633,11 +648,12 @@ def validate_run_pending(conn: sqlite3.Connection, data: dict, budget: _ReadBudg
 
 
 def validate_initiator_history(conn: sqlite3.Connection, data: dict, runs: dict, visits: dict,
-                               events: dict, definitions: dict, budget: _ReadBudget, org_slug: str) -> None:
+                               events: dict, definitions: dict, budget: _ReadBudget, org_slug: str, *,
+                               cumulative_writer: bool = False) -> None:
     """Authenticate S5 normalized rows on the original complete-read budget."""
-    validate_batch_history(conn, data, runs, budget, org_slug)
+    validate_batch_history(conn, data, runs, budget, org_slug, cumulative_writer=cumulative_writer)
     actual = validate_run_inbox(data, runs, visits, events, definitions, budget)
-    expected_consumed = validate_session_history(conn, data, actual, budget)
+    expected_consumed = validate_session_history(conn, data, actual, budget, cumulative_writer=cumulative_writer)
     if 'workflow_seq_pending' in data:
         budget.work(len(data['workflow_seq_pending']) + len(data['workflow_seq_inbox']) + len(expected_consumed))
         pending = {(row['initiator_task_id'], row['notification_id']) for row in data['workflow_seq_pending']}
@@ -647,10 +663,11 @@ def validate_initiator_history(conn: sqlite3.Connection, data: dict, runs: dict,
 
 
 def _receipt_value(conn: sqlite3.Connection, row: dict, page: list[str],
-                   budget: _ReadBudget) -> tuple[dict, dict]:
+                   budget: _ReadBudget, *, descriptors: dict | None = None) -> tuple[dict, dict]:
     budget.step()
     decision = _hashed(row['decision_bytes'], row['decision_digest'])
-    value = _decision(conn, row['initiator_task_id'], row['principal'], row['session_id'], row['result_id'], decision, budget)
+    value = _decision(conn, row['initiator_task_id'], row['principal'], row['session_id'], row['result_id'],
+                      decision, budget, descriptors=descriptors)
     raw = _hashed(row['receipt_bytes'], row['receipt_digest'])
     _require(len(raw) <= 49152, 'initiator_receipt_bounds')
     receipt = _decode(raw, budget)
@@ -772,6 +789,7 @@ def _validate_receipt_effects(conn: sqlite3.Connection, org_slug: str, wait_id: 
 
 def validate_session_history(conn: sqlite3.Connection, data: dict, actual: dict,
                              budget: _ReadBudget, *,
+                             cumulative_writer: bool = False,
                              handled: frozenset[str] = frozenset(),
                              check_effects: Callable[[dict, dict, dict], None] | None = None) -> set[tuple]:
     """Shared unchanged delivery/receipt predicates for complete or exact pages."""
@@ -787,9 +805,14 @@ def validate_session_history(conn: sqlite3.Connection, data: dict, actual: dict,
         pages.setdefault((row['initiator_task_id'], row['session_id']), []).append(row['notification_id'])
     _require(all(len(ids) <= 32 for ids in pages.values()), 'initiator_page_bounds')
     expected_consumed = set()
+    descriptors = None
+    if cumulative_writer and len(data['workflow_seq_consumption_receipts']) > 1:
+        budget.reserve(512)
+        descriptors = {}
     for row in data['workflow_seq_consumption_receipts']:
         with budget.record():
-            value, receipt = _receipt_value(conn, row, pages.get((row['initiator_task_id'], row['session_id']), []), budget)
+            value, receipt = _receipt_value(conn, row, pages.get((row['initiator_task_id'], row['session_id']), []),
+                                            budget, descriptors=descriptors)
             for key in receipt['consume_notifications']:
                 _require((row['initiator_task_id'], row['session_id'], key) in deliveries, 'initiator_consume_not_delivered')
                 expected_consumed.add((row['initiator_task_id'], key, row['session_id'], row['id']))

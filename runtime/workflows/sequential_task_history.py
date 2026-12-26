@@ -113,6 +113,7 @@ def _graph_repeat_eligibility(conn: sqlite3.Connection, budget: _ReadBudget) -> 
 def _graph(conn: sqlite3.Connection, metadata: dict, task_id: str | None, budget: _ReadBudget, *,
            run_roots: frozenset[str] = frozenset(),
            source_roots: frozenset[str] = frozenset(),
+           refold: bool = False,
            repeat_eligible: Callable[[int, int], bool] | None = None) -> dict[str, list[dict]]:
     def read(table: str, where: str, args: tuple, *, first: tuple[str, int] | None = None) -> list[dict]:
         return _read_selected(conn, metadata, table, budget, where, args,
@@ -134,29 +135,59 @@ def _graph(conn: sqlite3.Connection, metadata: dict, task_id: str | None, budget
     members: dict[str, dict] = {}
     if 'workflow_seq_source_wait_sets' in metadata:
         waits.update(row['id'] for row in members_of('workflow_seq_source_wait_sets', 'source_task_id', sources))
+    # Only retain these fixed projections for full writer expansion.
+    # Seeds and final selections always make their own reads.
+    refold = refold and bool(run_ids or sources or waits)
+    if refold:
+        budget.reserve(1024)
+        prior: dict[tuple[str, str], tuple[tuple, list[dict]]] = {}
+
+    def probe(table: str, column: str, values: set[str]) -> list[dict]:
+        if not refold:
+            return members_of(table, column, values)
+        # Prepay lookup, ordered parameter retention and release. The gated
+        # read already paid for the whole list. Folds never mutate its rows.
+        budget.reserve(512 + 16 * len(values))
+        predicate, args = _in(column, values)
+        key = table, column
+        previous = prior.get(key)
+        budget.work(len(args))
+        typed = all(type(v) is str for v in args)
+        if typed and previous is not None and args == previous[0]:
+            budget.work(len(previous[1]))
+            return previous[1]
+        rows = read(table, predicate, args)
+        if typed:
+            prior[key] = args, rows
+        else:
+            prior.pop(key, None)
+        return rows
+
     # A member needs the entire source/wait set, including earlier batches and
     # native decision receipts; a wait-set mark must never select one member.
     while True:
         before = (len(run_ids), len(sources), len(waits))
-        for row in members_of('workflow_seq_runs', 'id', run_ids):
+        for row in probe('workflow_seq_runs', 'id', run_ids):
             runs[row['id']] = row
             sources.add(row['source_task_id'])
-        for row in members_of('workflow_seq_runs', 'source_task_id', sources):
+        for row in probe('workflow_seq_runs', 'source_task_id', sources):
             runs[row['id']] = row
             run_ids.add(row['id'])
         if 'workflow_seq_source_wait_sets' in metadata:
             for column, identities in (('run_id', run_ids), ('source_task_id', sources), ('wait_set_id', waits)):
-                for row in members_of('workflow_seq_source_memberships', column, identities):
+                for row in probe('workflow_seq_source_memberships', column, identities):
                     members[row['run_id']] = row
                     run_ids.add(row['run_id'])
                     sources.add(row['source_task_id'])
                     waits.add(row['wait_set_id'])
-            for row in members_of('workflow_seq_source_wait_sets', 'source_task_id', sources):
+            for row in probe('workflow_seq_source_wait_sets', 'source_task_id', sources):
                 waits.add(row['id'])
                 sources.add(row['source_task_id'])
         budget.step()
         if before == (len(run_ids), len(sources), len(waits)):
             break
+    if refold:
+        prior.clear()
     _require(runs.keys() == run_ids, 'orphan_history')
     data = {table: [] for table in sequential_tables(2 if 'workflow_seq_source_wait_sets' in metadata else 1,
                                                   pending='workflow_seq_pending' in metadata)}
@@ -319,6 +350,7 @@ def _native_metadata(conn: sqlite3.Connection, data: dict[str, list[dict]], budg
 def _replay(conn: sqlite3.Connection, metadata: dict, data: dict[str, list[dict]], *,
             expected_org_slug: str, budget: _ReadBudget, schema_budget: _ReadBudget,
             fresh_fences: dict | None = None, full_settings: bool = False, full_source: bool = False,
+            cumulative_writer: bool = False,
             run_batch: dict | None = None, fresh_classic_start: dict | None = None,
             retained_budget: _Budget | None = None,
             native_repeat: Callable[[int, int], bool] | None = None) -> dict:
@@ -380,7 +412,8 @@ def _replay(conn: sqlite3.Connection, metadata: dict, data: dict[str, list[dict]
             validate_batch_history, validate_initiator_history, validate_run_inbox, validate_run_pending,
         )
         if run_batch is None:
-            validate_initiator_history(conn, data, runs, visits, events, definitions, budget, expected_org_slug)
+            validate_initiator_history(conn, data, runs, visits, events, definitions, budget, expected_org_slug,
+                                       cumulative_writer=cumulative_writer)
         else:
             validate_batch_history(conn, run_batch,
                 {row['id']: row for row in run_batch['workflow_seq_runs']}, budget, expected_org_slug,
@@ -423,20 +456,20 @@ def _replay(conn: sqlite3.Connection, metadata: dict, data: dict[str, list[dict]
 class _TaskHistoryBudget(_ReadBudget):
     @property
     def traversal_limit(self) -> int:
-        return 275_478
+        return 275_819
 
     @property
     def remaining_bytes(self) -> int:
         self._alive()
-        return 128_030_211 - self.consumed
+        return 128_100_586 - self.consumed
 
 
 class _TaskHistorySavedBudget(_Budget):
-    _byte_limit = 30_272_277
+    _byte_limit = 30_272_936
 
     @property
     def traversal_limit(self) -> int:
-        return 55_868
+        return 56_174
 
 
 def read_task_history(conn: sqlite3.Connection, *, expected_org_slug: str,
@@ -589,7 +622,7 @@ def read_write_history(conn: sqlite3.Connection, *, expected_org_slug: str, dead
             data, batch = cancellation_read_set(conn, metadata, budget,
                 run_ids=run_ids, definition_ids=definition_ids, settings_ids=settings_ids)
         else:
-            data = _graph(conn, metadata, None, budget, run_roots=run_ids, source_roots=source_ids)
+            data = _graph(conn, metadata, None, budget, run_roots=run_ids, source_roots=source_ids, refold=True)
         _require([tuple(row.values()) for row in data['workflow_seq_schema_versions']] == [(layout.schema_version,)],
                  'schema_marker_invalid')
         _require(data['workflow_seq_runs'] or not data.get('workflow_seq_source_wait_sets'),
@@ -600,7 +633,7 @@ def read_write_history(conn: sqlite3.Connection, *, expected_org_slug: str, dead
         definitions = _replay(conn, metadata, data, expected_org_slug=expected_org_slug,
                              budget=budget, schema_budget=observed,
                              fresh_fences=fresh_fences, full_settings=not narrow, full_source=not narrow,
-                             run_batch=batch if narrow else None,
+                             run_batch=batch if narrow else None, cumulative_writer=not narrow,
                              fresh_classic_start=fresh_start if not layout.pending else None,
                              retained_budget=retained_budget)
     budget.check()

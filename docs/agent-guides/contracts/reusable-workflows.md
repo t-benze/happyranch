@@ -736,8 +736,8 @@ document/old-Coding instance namespaces remain distinct; selected ownership
 rejects conflicting cross-family bindings. There is no sequential run FK into
 those retained families. The original Coding discriminator still checks selected
 native task/result metadata. This task-scoped history reader gives the cumulative
-C ledger 275,478 work steps and 128,030,211 charged bytes. The private saved
-task/result recognizer gives 55,868 steps and 30,272,277 charged bytes, transferred
+C ledger 275,819 work steps and 128,100,586 charged bytes. The private saved
+task/result recognizer gives 56,174 steps and 30,272,936 charged bytes, transferred
 once into C, including acquired charges on failure. The earlier absolute deadline,
 row/value and SQL ceilings still apply. Unpinned settings generations and
 disconnected retained or sequential data are excluded: their
@@ -749,7 +749,8 @@ history_unverified; budget exhaustion never becomes an empty success.
 
 Both paths retain fresh authority capture and closing validation, the exact
 lock set/order and rollback-only snapshot, existing bounded readers/ledgers and
-one original five-second deadline. No cap is raised. THR-404 group 2 separately
+one original five-second deadline. The task history allowances above do not
+apply to writers or resume. THR-404 group 2 separately
 scopes start/admission and continuation preflight; group 3 scopes initiator
 dependencies/delivery/consumption and non-cancel generic dispatch/hold below.
 Group 4 scopes direct control/cancel/never-launched close below.
@@ -762,7 +763,13 @@ Group 1 of the THR-404 write work adds the explicit-root primitive
 in `sequential_task_history`. Its full selected @1/@2
 replay shares the task reader's graph and original validators but additionally
 checks all settings generations/receipts for selected definition identities,
-including settings/definition-only scopes with no runs. The task GET continues
+including settings/definition-only scopes with no runs. During full writer
+expansion, an identical ordered probe may fold its fully read rows again in
+the same snapshot. Changed predicates require fresh reads. Batch and receipt
+loops each pay for their own result column metadata and fetch every result.
+Both decisions undergo strict parsing. Within a receipt, an exactly matching
+typed assessment, including the sign of zero, needs only one shape check.
+The task GET continues
 to validate only pinned settings. Selected certificates are snapshot-local,
 carry the charged C ledger, and supply no retained-family/global certificate or
 current authority. See the [D2 staged write contract](../../specs/2026-11-09-sequential-history-reader-d2.md#shared-write-scope-primitives--thr-404-group-1-staged).
@@ -4498,7 +4505,9 @@ A clean task audit requires full task history replay and an independent
 comparison of results, deliveries, receipt obligations and effects on the same
 snapshot. Comparison begins after successful replay and uses the audit ledger
 after witness loading and cleanup reservation, including the original receipt
-membership probes. C keeps its progress handler and aggregate row ceiling
+membership probes. A multi-run selection may retain the column metadata
+it pays for within that selection. It still reads each run and membership.
+C keeps its progress handler and aggregate row ceiling
 throughout comparison. The row gate and available audit bytes apply before
 each gated fetch. A selected diagnosis keeps its separate membership allowance
 and checks only its stated session. Foreign reverse relations

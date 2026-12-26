@@ -53,14 +53,17 @@ def _reserve(budget: _Budget, size: int) -> None:
     budget.consumed += size
 
 
-def _same(left: object, right: object, budget: _Budget) -> bool:
+def _same(left: object, right: object, budget: _Budget, *, signed_zero: bool = False) -> bool:
     _step(budget)
     if type(left) is not type(right):
         return False
     if type(left) is dict:
-        return left.keys() == right.keys() and all(_same(left[k], right[k], budget) for k in left)
+        return left.keys() == right.keys() and all(_same(left[k], right[k], budget, signed_zero=signed_zero) for k in left)
     if type(left) is list:
-        return len(left) == len(right) and all(_same(a, b, budget) for a, b in zip(left, right, strict=True))
+        return len(left) == len(right) and all(_same(a, b, budget, signed_zero=signed_zero)
+                                               for a, b in zip(left, right, strict=True))
+    if signed_zero and type(left) is float and left == right == 0:
+        return math.copysign(1, left) == math.copysign(1, right)
     return left == right
 
 
