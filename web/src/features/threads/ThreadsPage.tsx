@@ -1,4 +1,5 @@
-import { identityInitials, useFounderName, useIdentityOptions, useKnownAgentIds, usePreflightAddresses, namingAddressError } from '@/hooks/identities';
+import { identityInitials, useFounderName, useKnownAgentIds, useNamingDeliveryOptions, usePreflightAddresses, usePreflightNamingDelivery, NamingDeliveryError, namingAddressError } from '@/hooks/identities';
+import { hasBracketIntent, needsNamingDelivery } from '@/lib/threadMentions';
 import { IdentityName } from '@/shared/identities/IdentityName';
 /**
  * ThreadsPage — list + detail reshape (§4.2, design-overhaul).
@@ -749,7 +750,9 @@ export function ThreadsPage(): JSX.Element {
   // Send mutation lives at the page level so the Composer pattern is pure.
   const sendFollowUp = useSendFollowUp(threadId ?? '');
   const preflight = usePreflightAddresses();
-  const composerIdentityOptions = useIdentityOptions(composerAgents);
+  const namingPreflight = usePreflightNamingDelivery();
+  const bodyPicker = useNamingDeliveryOptions(composerAgents, !!threadId, JSON.stringify([slug, threadId]));
+  const unknownText = useRef<string | null>(null);
   const abortReplies = useAbortReplies(threadId ?? '');
   // THR-209 rename + pin mutations live at the page level; the detail toolbar
   // controls drive them.
@@ -929,6 +932,13 @@ export function ThreadsPage(): JSX.Element {
     // R2-F1: refuse at the submission boundary (legacy path included) while
     // unresolved custody or a pending settlement blocks this thread.
     if (custodyBlocksSendNow(slug, uploadScope)) throw new Error('send_blocked');
+    const attempt = JSON.stringify([slug, threadId, markdown]);
+    const hasFiles = !!uploadController?.readyRows().length || attachments.length > 0;
+    if (unknownText.current === attempt || (hasFiles && hasBracketIntent(markdown))) {
+      const error = new NamingDeliveryError(unknownText.current === attempt ? 'unknown' : 'notSent');
+      setComposerError({ detail: namingAddressError(error)! });
+      throw error;
+    }
     // F7: only a message with Ready files uses file_commit/send_id custody;
     // a text-only send keeps the existing legacy path.
     if (uploadController && uploadController.readyRows().length > 0) return onSendFollowUpQueued(markdown);
@@ -955,7 +965,15 @@ export function ThreadsPage(): JSX.Element {
     // succeed so a later send failure is never blamed on the last file.
     let failedUpload: PendingAttachment | null = null;
     try {
-      await preflight.mutateAsync({ slug: capturedSlug, context: 'thread_recipient', thread_id: capturedThreadId, body: markdown, canonicalAgentIds: knownAgentIds, bodyAgentIds: composerAgents.map(a => a.name), allowFounder: true });
+      const receiver = !hasFiles && needsNamingDelivery(markdown)
+        ? await namingPreflight.mutateAsync({ slug: capturedSlug, body: markdown, recipients: [],
+          threadId: capturedThreadId, selection: bodyPicker.selectionFor(markdown) })
+        : undefined;
+      if (receiver) {
+        if (!isCurrent()) throw new NamingDeliveryError('notSent');
+      } else {
+        await preflight.mutateAsync({ slug: capturedSlug, context: 'thread_recipient', thread_id: capturedThreadId, body: markdown, canonicalAgentIds: knownAgentIds, bodyAgentIds: composerAgents.map(a => a.name), allowFounder: true });
+      }
       const refs: ThreadAttachmentRef[] = [];
       for (const pending of attachments) {
         failedUpload = pending;
@@ -1000,6 +1018,7 @@ export function ThreadsPage(): JSX.Element {
       failedUpload = null;
       await sendFollowUp.mutateAsync({
         body_markdown: markdown,
+        ...(receiver ? { namingGeneration: receiver.generation, pinnedTarget: receiver.pinnedTarget } : {}),
         ...(refs.length ? { attachments: refs } : {}),
         destination: { slug: capturedSlug, threadId: capturedThreadId },
       } as Parameters<typeof sendFollowUp.mutateAsync>[0]);
@@ -1009,6 +1028,7 @@ export function ThreadsPage(): JSX.Element {
         setPendingAttachments([]);
       }
     } catch (err) {
+      if (err instanceof NamingDeliveryError && err.outcome === 'unknown') unknownText.current = attempt;
       if (isCurrent()) {
         setComposerError({
           ...(failedUpload
@@ -1267,7 +1287,9 @@ export function ThreadsPage(): JSX.Element {
           pinError={pinError ? t(pinError) : null}
           composer={
             <Composer
-              agents={composerIdentityOptions}
+              agents={bodyPicker.options}
+              namingDelivery={!!bodyPicker.generation && !pendingAttachments.length && !uploadController?.readyRows().length}
+              onMentionSelected={bodyPicker.select}
               threadId={threadId ?? ''}
               orgSlug={slug ?? ''}
               disabled={activeThread.data?.status !== 'open'}

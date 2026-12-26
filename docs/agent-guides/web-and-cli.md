@@ -4938,6 +4938,14 @@ and reports the observed name/revision or uncertainty, with no blind retry or
 claim that failed transport rolled back a commit. Absent/unavailable metadata
 cannot rename. A displayed human label provides no authentication proof.
 
+For ordinary text, the CLI and browser discover the naming receiver before
+dispatching bracketed, ambiguous bare or enhanced To addressing. Browser
+mutations carry the captured org and generation beside the payload. The
+receiver checks raw To and the original body. The browser retains its draft
+on Not sent or Delivery unknown. The CLI keeps the source input and exits
+nonzero on refusal or uncertain acknowledgment. Deliberate edits can
+disambiguate a short ID with brackets or a comma.
+
 Provider-aware naming hooks share one org-scoped identity list/query. Successful
 rename/readback refreshes identity metadata, preserving canonical IDs, settings
 and unrelated drafts. Current labels display Name · ID (ID alone when equal or

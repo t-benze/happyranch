@@ -202,6 +202,8 @@ interface ComposerProps {
 
   // Required
   agents: AddressOption[];
+  namingDelivery?: boolean;
+  onMentionSelected?: (agent: AddressOption) => void;
   threadId: string;
   /**
    * Active org slug — keys the localStorage draft alongside threadId. Passed
@@ -240,6 +242,8 @@ export function Composer({
   attachments = [],
   onAttachmentsChange,
   agents = [],
+  namingDelivery,
+  onMentionSelected,
   threadId = '',
   orgSlug,
   abortReplies,
@@ -440,6 +444,8 @@ export function Composer({
           value={draft}
           onChange={setDraft}
           agents={agents}
+          namingDelivery={namingDelivery}
+          onMentionSelected={onMentionSelected}
           onSubmit={() => { submit(); }}
           disabled={disabled || pending || frozen}
           rows={1}

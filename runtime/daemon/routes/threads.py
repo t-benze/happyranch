@@ -20,12 +20,13 @@ from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import Response, StreamingResponse
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from runtime.daemon.auth import require_token, _require_human
 from runtime.daemon.content_disposition import attachment_content_disposition
 from runtime.daemon.routes._doctrine import SELF_DISPATCH_HINT
 from runtime.daemon.routes._org_dep import OrgDep, OrgStreamDep, _stream_org_events, _stream_org_reader
+from runtime.daemon.routes.identities import require_naming_generation
 from runtime.daemon.runner import enqueue_task
 from runtime.daemon.state import DaemonState
 from runtime.daemon.task_discussion_reads import message_cards, task_href, thread_tasks
@@ -60,8 +61,9 @@ from runtime.orchestrator._paths import OrgPaths
 from runtime.orchestrator.org_config import OrgConfig, resolve_org_setting_threads
 from runtime.reply_delivery import reply_failure_category
 from runtime.identities.registry import classify_message_addresses
+from runtime.identities.naming_v2 import valid_agent_label
 from runtime.identities.schema import NamingError
-from runtime.infrastructure.thread_mentions import MessageAddresses, parse_mentions
+from runtime.infrastructure.thread_mentions import MessageAddresses, parse_mentions, scan_message_mentions
 
 from runtime.orchestrator.run_step import (
     _capture_root_worktree_transition, _RootWorktreeTransitions, _root_worktree_batch, _await_root_worktree_batch,
@@ -81,8 +83,77 @@ MAX_THREAD_ATTACHMENTS = 5
 
 def _naming_http_error(exc: NamingError) -> HTTPException:
     code = exc.code
-    status = 409 if code in ('former_name', 'naming_classification_changed') else 503
+    status = {'former_name': 409, 'naming_classification_changed': 409, 'ambiguous_body_mention': 422}.get(code, 503)
     return HTTPException(status_code=status, detail={'code': code, **getattr(exc, 'details', {})})
+
+
+def _text_delivery_addresses(
+    org: Any, text: str, *, raw_recipients: list[str], participants: list[str], speaker: str,
+) -> tuple[list[str], MessageAddresses]:
+    """Freeze ordered human targets and one server-derived body audience."""
+    import re
+
+    mentions = scan_message_mentions(text)
+    to = [address.removeprefix("@") for address in raw_recipients]
+    checked_to = [valid_agent_label(address) or re.fullmatch(r"[A-Za-z0-9_]{1,64}", address)
+                  for address in to]
+    addresses = [address if valid else "" for address, valid in zip(to, checked_to)]
+    addresses.extend(mention.address if not mention.invalid else "" for mention in mentions)
+    # Invalid syntax is still retained for error reporting, but cannot acquire
+    # a claim by folding or by looking like a substring of another address.
+    read_addresses = [address for address in addresses if address]
+    try:
+        subjects, proof = classify_message_addresses(
+            org, read_addresses, enhanced=True,
+            longer=tuple(dict.fromkeys(span for mention in mentions for span in mention.longer)),
+        )
+    except NamingError as exc:
+        raise _naming_http_error(exc) from exc
+    ordered = iter(subjects)
+    results = [next(ordered) if address else None for address in addresses]
+    recipients = []
+    for raw, subject in zip(raw_recipients, results):
+        if subject is None or (subject.kind == "agent" and subject.lifecycle != "active"):
+            raise HTTPException(404, detail={"code": "unknown_agent", "agent": raw})
+        recipients.append(FOUNDER_LITERAL if subject.kind == "founder" else subject.canonical_id)
+
+    roster = set(recipients if raw_recipients else participants)
+    found = False
+    founder_only = bool(mentions)
+    agents = []
+    for mention, subject in zip(mentions, results[len(to):]):
+        if not mention.invalid and subject is not None and subject.kind == "founder":
+            found = True
+            continue
+        founder_only = False
+        eligible = (not mention.invalid and subject is not None and subject.lifecycle == "active"
+                    and subject.canonical_id in roster and subject.canonical_id != speaker)
+        if eligible:
+            agents.append(subject.canonical_id)
+        elif mention.bracketed or mention.invalid or speaker == "founder":
+            raise HTTPException(422, detail={"code": "invalid_body_mention", "address": mention.address})
+    return list(dict.fromkeys(recipients)), MessageAddresses(
+        tuple(dict.fromkeys(agents)), founder_only, proof, founder_addressed=found,
+    )
+
+
+def _verify_address_proof(org: Any, addresses: MessageAddresses) -> None:
+    if addresses.naming_rows is not None and org.naming_readiness != "ready":
+        raise HTTPException(503, detail={"code": "naming_unavailable"})
+    try:
+        org.db.validate_thread_message(addresses)
+    except NamingError as exc:
+        raise _naming_http_error(exc) from exc
+
+
+def _validate_text_delivery(org: Any, addresses: MessageAddresses, recipients: list[str]) -> None:
+    _verify_address_proof(org, addresses)
+    for name in recipients:
+        if name == FOUNDER_LITERAL:
+            continue
+        if (prompt_loader.load_agent(OrgPaths(org.root), name) is None
+                or not (org.root / "workspaces" / name).is_dir()):
+            raise HTTPException(409, detail={"code": "naming_classification_changed"})
 
 
 def _validate_message_addresses(
@@ -303,6 +374,15 @@ class ComposeBody(BaseModel):
     forwarded_from_id: str | None = None
     forwarded_from_kind: str | None = None  # 'thread'
     file_commit: FileCommit | None = None
+
+
+class NamingComposeBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    subject: str
+    recipients: list[str]
+    body_markdown: str = ""
+    forwarded_from_id: str | None = None
+    forwarded_from_kind: str | None = None
 
 
 class ComposeAsAgentBody(BaseModel):
@@ -807,19 +887,45 @@ async def _compose_thread_multipart(
 
 @router.post("/threads")
 async def compose_thread(
-    slug: str, org: OrgDep, request: Request
+    slug: str, org: OrgDep, request: Request,
 ) -> dict:
-    state: DaemonState = request.app.state.daemon
+    return await _compose_thread(slug, org, request)
 
+
+@router.post("/naming-delivery/v1/{generation}/threads",
+             openapi_extra={"requestBody": {"required": True, "content": {
+                 "application/json": {"schema": NamingComposeBody.model_json_schema()},
+             }}})
+async def naming_delivery_compose(slug: str, generation: str, org: OrgDep, request: Request) -> dict:
+    require_naming_generation(org, generation)
+    try:
+        return await _compose_thread(slug, org, request, compatible=True)
+    except ValidationError as exc:
+        raise HTTPException(422, detail={"code": "invalid_request"}) from exc
+
+
+async def _compose_thread(slug: str, org: Any, request: Request, *, compatible: bool = False) -> dict:
     # Support both JSON and multipart/form-data for thread-scoped attachments (TASK-1616).
     content_type = request.headers.get("content-type", "")
     if "multipart/form-data" in content_type:
+        if compatible:
+            raise HTTPException(422, detail={"code": "naming_text_only"})
         return await _compose_thread_multipart(
             slug, org, request, uploaded_by="founder",
         )
     # JSON path (backward compatible).
-    body_data = await request.json()
-    body = ComposeBody(**body_data)
+    try:
+        body_data = await request.json()
+    except ValueError as exc:
+        if compatible:
+            raise HTTPException(422, detail={"code": "invalid_request"}) from exc
+        raise
+    if compatible:
+        if isinstance(body_data, dict) and (body_data.get("attachments") or body_data.get("file_commit") is not None):
+            raise HTTPException(422, detail={"code": "naming_text_only"})
+        body = ComposeBody(**NamingComposeBody.model_validate(body_data).model_dump())
+    else:
+        body = ComposeBody(**body_data)
     if body.file_commit is not None:
         return await _file_send(request, org, body, mode='compose')
 
@@ -829,7 +935,14 @@ async def compose_thread(
     if not body.recipients:
         raise HTTPException(status_code=422, detail={"code": "empty_recipients"})
     raw_recipients = list(body.recipients)
-    body.recipients = _resolve_message_recipients(org, raw_recipients, body.body_markdown)
+    if compatible or (not body.attachments and any(
+            occurrence.needs_compatible_receiver for occurrence in scan_message_mentions(body.body_markdown))):
+        body.recipients, addresses = _text_delivery_addresses(
+            org, body.body_markdown, raw_recipients=raw_recipients, participants=[], speaker="founder",
+        )
+    else:
+        addresses = None
+        body.recipients = _resolve_message_recipients(org, raw_recipients, body.body_markdown)
     await _admit_message(org, body.body_markdown, body.attachments, subject=body.subject)
     attachments = _normalize_attachments(
         org, body.attachments, uploaded_by="founder",
@@ -877,16 +990,75 @@ async def compose_thread(
     # Turn cap from org config (default 500).
     turn_cap = resolve_org_setting_threads(org.db, code_default=OrgConfig())["default_turn_cap"]
 
-    # Broadcast model: every recipient (== future participant) gets a REPLY
-    # invocation. The founder is not a participant; no founder mint.
-    # Self-exclusion is moot at compose time (founder is the speaker and is
-    # not in recipients).
-    addressed_agents = [name for name in body.recipients if name != FOUNDER_LITERAL]
-
     if attachments:
         return await _compose_shared(slug,org,body=body,speaker='founder',recipients=raw_recipients,
             turn_cap=turn_cap,attachments=attachments)
 
+    if addresses is not None:
+        async with org.teams_lock, org.db_lock:
+            thread_id, seq, arrivals = _publish_text_compose(
+                org, ThreadRecord(id="", subject=subject, turn_cap=turn_cap,
+                                  forwarded_from_id=body.forwarded_from_id,
+                                  forwarded_from_kind=body.forwarded_from_kind),
+                "founder", body.recipients, body_text, addresses,
+            )
+    else:
+        thread_id, seq, arrivals = await _compose_legacy_text(
+            org, body, body_text, raw_recipients, subject, turn_cap, attachments,
+        )
+    tokens_to_enqueue = [a.invocation_token for a in arrivals if a.invocation_token is not None]
+
+    for token in tokens_to_enqueue:
+        await org.thread_queue.put(ThreadJob(org_slug=slug, invocation_token=token))
+
+    await _publish_thread_event(
+        org, slug,
+        thread_id=thread_id, seq=seq, speaker="founder",
+        kind="message",
+        preview=body_text or _attachments_preview(attachments),
+        status="open",
+    )
+
+    return {
+        "thread_id": thread_id,
+        "started_at": org.db.get_thread(thread_id).started_at.isoformat(),
+        "pending_replies": [a.agent_name for a in arrivals],
+    }
+
+
+def _publish_text_compose(org, thread, speaker, recipients, body_text, addresses, *, guard_source=None):
+    addressed = [name for name in recipients if name not in (FOUNDER_LITERAL, speaker)]
+    participants = addressed if speaker == "founder" else [speaker, *addressed]
+    _validate_text_delivery(org, addresses, participants)
+    with org.db.shared_artifact_transaction() as conn:
+        _verify_address_proof(org, addresses)
+        thread.id = org.db.next_thread_id()
+        try:
+            org.db.insert_thread(thread, uncommitted=True, guard_source=guard_source)
+        except ThreadForwardRefused as exc:
+            raise HTTPException(409, detail={"code": exc.code}) from exc
+        for name in participants:
+            if not org.db._add_thread_participant_uncommitted(thread.id, name, added_by=speaker):
+                raise HTTPException(409, detail={"code": "naming_classification_changed"})
+        seq, arrivals = org.db.record_conversational_arrival_in(
+            conn, thread_id=thread.id, speaker=speaker, kind=ThreadMessageKind.MESSAGE,
+            body_markdown=body_text, recipients=addressed, _addresses=addresses,
+        )
+        org.db._increment_thread_turns_used_uncommitted(thread.id)
+        org.db.insert_audit_log_uncommitted(
+            task_id=thread.id, agent=speaker, action="thread_started",
+            payload=dict(subject=thread.subject, initial_recipients=recipients,
+                         forwarded_from_id=thread.forwarded_from_id, composed_by=speaker,
+                         composed_from_task_id=thread.composed_from_task_id, composed_from_dream_id=None),
+        )
+        org.db.insert_audit_log_uncommitted(
+            task_id=thread.id, agent=speaker, action="thread_message_sent",
+            payload=dict(seq=seq, kind="message"),
+        )
+    return thread.id, seq, arrivals
+
+
+async def _compose_legacy_text(org, body, body_text, raw_recipients, subject, turn_cap, attachments):
     async with org.db_lock:
         body.recipients = _resolve_message_recipients(org, raw_recipients, body.body_markdown)
         _validate_message_addresses(org, body.body_markdown, founder_recipients=body.recipients)
@@ -922,29 +1094,7 @@ async def compose_thread(
             thread_id, seq=seq, speaker="founder", kind="message",
             attachment_names=[a.artifact_name for a in attachments],
         )
-        # Broadcast: the store raises required/coalesces for every recipient
-        # (participant). The founder is the speaker and is not in recipients,
-        # so she is never woken.
-        tokens_to_enqueue: list[str] = [
-            a.invocation_token for a in arrivals if a.invocation_token is not None
-        ]
-
-    for token in tokens_to_enqueue:
-        await org.thread_queue.put(ThreadJob(org_slug=slug, invocation_token=token))
-
-    await _publish_thread_event(
-        org, slug,
-        thread_id=thread_id, seq=seq, speaker="founder",
-        kind="message",
-        preview=body_text or _attachments_preview(attachments),
-        status="open",
-    )
-
-    return {
-        "thread_id": thread_id,
-        "started_at": org.db.get_thread(thread_id).started_at.isoformat(),
-        "pending_replies": [a.agent_name for a in arrivals],
-    }
+    return thread_id, seq, arrivals
 
 
 # ---------------------------------------------------------------------------
@@ -1123,34 +1273,7 @@ async def _compose_agent_thread_multipart(
         turn_cap=turn_cap, attachments=[], private_uploads=private_uploads)
 
 
-@router.post("/threads/compose-as-agent")
-async def compose_thread_as_agent(
-    slug: str, org: OrgDep, request: Request,
-) -> dict:
-    content_type = request.headers.get("content-type", "")
-    if "multipart/form-data" in content_type:
-        return await _compose_agent_thread_multipart(slug, org, request)
-    # JSON path.
-    body_data = await request.json()
-    body = ComposeAsAgentBody(**body_data)
-    if body.file_commit is not None:
-        return await _file_send(request, org, body, mode='compose-as-agent')
-    subject = body.subject.strip()
-    if not subject:
-        raise HTTPException(status_code=422, detail={"code": "empty_subject"})
-    if not body.recipients:
-        raise HTTPException(status_code=422, detail={"code": "empty_recipients"})
-
-    # Composer must be an approved agent with a workspace.
-    org_paths = OrgPaths(root=org.root)
-    composer_def = prompt_loader.load_agent(org_paths, body.composer)
-    composer_workspace = (org.root / "workspaces" / body.composer).exists()
-    if composer_def is None or not composer_workspace:
-        raise HTTPException(
-            status_code=404,
-            detail={"code": "unknown_composer", "agent": body.composer},
-        )
-
+def _validate_agent_compose_binding(org, body: ComposeAsAgentBody) -> None:
     # Task binding: task exists, composer owns it, task is active, session matches.
     # Status gate runs BEFORE session gate so a finished task surfaces
     # `task_not_active` rather than `session_mismatch` (a completed task has
@@ -1180,16 +1303,52 @@ async def compose_thread_as_agent(
         )
     if org.sessions.is_recovery_session(body.task_id, body.composer, body.session_id):
         raise HTTPException(status_code=403, detail={"code": "recovery_purpose_forbidden"})
+
+
+@router.post("/threads/compose-as-agent")
+async def compose_thread_as_agent(
+    slug: str, org: OrgDep, request: Request,
+) -> dict:
+    content_type = request.headers.get("content-type", "")
+    if "multipart/form-data" in content_type:
+        return await _compose_agent_thread_multipart(slug, org, request)
+    # JSON path.
+    body_data = await request.json()
+    body = ComposeAsAgentBody(**body_data)
+    if body.file_commit is not None:
+        return await _file_send(request, org, body, mode='compose-as-agent')
+    subject = body.subject.strip()
+    if not subject:
+        raise HTTPException(status_code=422, detail={"code": "empty_subject"})
+    if not body.recipients:
+        raise HTTPException(status_code=422, detail={"code": "empty_recipients"})
+
+    # Composer must be an approved agent with a workspace.
+    org_paths = OrgPaths(root=org.root)
+    composer_def = prompt_loader.load_agent(org_paths, body.composer)
+    composer_workspace = (org.root / "workspaces" / body.composer).exists()
+    if composer_def is None or not composer_workspace:
+        raise HTTPException(
+            status_code=404,
+            detail={"code": "unknown_composer", "agent": body.composer},
+        )
+
+    _validate_agent_compose_binding(org, body)
     if body.guard_source is not None and org.db.has_task_thread_link(body.guard_source):
         raise HTTPException(409, detail={"code": ThreadForwardRefused.code})
 
-    await _admit_message(org, body.body_markdown, body.attachments, subject=body.subject)
-    attachments = _normalize_attachments(
-        org, body.attachments, uploaded_by=body.composer,
-    )
-    body_text = _normalize_message_body(body.body_markdown, attachments)
     raw_recipients = list(body.recipients)
-    body.recipients = _resolve_message_recipients(org, raw_recipients, body.body_markdown)
+    addresses = None
+    if not body.attachments and any(
+            occurrence.needs_compatible_receiver for occurrence in scan_message_mentions(body.body_markdown)):
+        body.recipients, addresses = _text_delivery_addresses(
+            org, body.body_markdown, raw_recipients=raw_recipients, participants=[], speaker=body.composer,
+        )
+    await _admit_message(org, body.body_markdown, body.attachments, subject=body.subject)
+    attachments = _normalize_attachments(org, body.attachments, uploaded_by=body.composer)
+    body_text = _normalize_message_body(body.body_markdown, attachments)
+    if addresses is None:
+        body.recipients = _resolve_message_recipients(org, raw_recipients, body.body_markdown)
     # Dedupe recipients (preserve order).
     seen: set[str] = set()
     recipients: list[str] = []
@@ -1226,22 +1385,33 @@ async def compose_thread_as_agent(
         return await _compose_shared(slug,org,body=body,speaker=body.composer,recipients=recipients,
             turn_cap=turn_cap,attachments=attachments)
 
-    async with org.db_lock:
-        recipients = _resolve_message_recipients(org, raw_recipients, body.body_markdown)
-        _validate_message_addresses(org, body.body_markdown)
-        try:
-            thread_id, seq, tokens_to_enqueue, wake_recipients = _create_agent_thread_locked(
-                org,
-                composer=body.composer, guard_source=body.guard_source,
-                subject=subject,
-                body_text=body_text,
-                recipients=recipients,
-                turn_cap=turn_cap,
-                attachments=attachments,
-                composed_from_task_id=composed_from_task_id,
+    if addresses is not None:
+        async with org.teams_lock, org.db_lock:
+            _validate_agent_compose_binding(org, body)
+            thread_id, seq, arrivals = _publish_text_compose(
+                org, ThreadRecord(id="", subject=subject, turn_cap=turn_cap, composed_by=body.composer,
+                                  composed_from_task_id=composed_from_task_id),
+                body.composer, recipients, body_text, addresses, guard_source=body.guard_source,
             )
-        except ThreadForwardRefused as exc:
-            raise HTTPException(409, detail={"code": exc.code}) from exc
+        tokens_to_enqueue = [a.invocation_token for a in arrivals if a.invocation_token is not None]
+        wake_recipients = [a.agent_name for a in arrivals]
+    else:
+        async with org.db_lock:
+            recipients = _resolve_message_recipients(org, raw_recipients, body.body_markdown)
+            _validate_message_addresses(org, body.body_markdown)
+            try:
+                thread_id, seq, tokens_to_enqueue, wake_recipients = _create_agent_thread_locked(
+                    org,
+                    composer=body.composer, guard_source=body.guard_source,
+                    subject=subject,
+                    body_text=body_text,
+                    recipients=recipients,
+                    turn_cap=turn_cap,
+                    attachments=attachments,
+                    composed_from_task_id=composed_from_task_id,
+                )
+            except ThreadForwardRefused as exc:
+                raise HTTPException(409, detail={"code": exc.code}) from exc
 
     for tok in tokens_to_enqueue:
         await org.thread_queue.put(ThreadJob(org_slug=slug, invocation_token=tok))
@@ -2480,6 +2650,14 @@ class SendBody(BaseModel):
     file_commit: FileCommit | None = None
 
 
+class NamingSendBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    body_markdown: str = ""
+    composer: str | None = None
+    task_id: str | None = None
+    session_id: str | None = None
+
+
 class _SendThreadError(Exception):
     """In-process send failures — translated to HTTPException by the route."""
 
@@ -2530,6 +2708,7 @@ async def _send_thread_message_inprocess(
     task_id: str | None = None,
     session_id: str | None = None,
     resolution: ThreadResolutionBody | None = None,
+    compatible: bool = False,
 ) -> dict:
     """Append a message to an open thread + mint reply invocations.
 
@@ -2579,6 +2758,46 @@ async def _send_thread_message_inprocess(
         # Broadcast model: founder /send mints REPLY for every participant.
         addressed = list(participants)
         sent_from_task_id = None
+
+    if compatible:
+        membership = org.db.list_thread_participants(thread_id)
+        participants = [p.agent_name for p in membership]
+        _to, addresses = _text_delivery_addresses(
+            org, body_markdown, raw_recipients=[], participants=participants, speaker=speaker,
+        )
+        await _admit_message(org, body_markdown, None, thread_id=thread_id)
+        body_text = _normalize_message_body(body_markdown, [])
+        async with org.teams_lock, org.db_lock:
+            _validate_text_delivery(org, addresses, list(addresses.agents))
+            with org.db.shared_artifact_transaction() as conn:
+                current = org.db.get_thread(thread_id)
+                if current is None or current.status is not ThreadStatus.OPEN:
+                    raise _SendThreadError(409, "naming_classification_changed")
+                if membership != org.db.list_thread_participants(thread_id):
+                    raise _SendThreadError(409, "naming_classification_changed")
+                if any_binding:
+                    _validate_task_session_binding(org, composer, task_id, session_id)
+                    if composer not in participants:
+                        raise _SendThreadError(403, "not_a_participant", composer=composer)
+                _verify_address_proof(org, addresses)
+                seq, arrivals = org.db.record_conversational_arrival_in(
+                    conn, thread_id=thread_id, speaker=speaker, kind=ThreadMessageKind.MESSAGE,
+                    body_markdown=body_text, recipients=[name for name in participants if name != speaker],
+                    sent_from_task_id=sent_from_task_id, _addresses=addresses,
+                )
+                org.db._increment_thread_turns_used_uncommitted(thread_id)
+                org.db.insert_audit_log_uncommitted(
+                    task_id=thread_id, agent=speaker, action="thread_message_sent",
+                    payload=dict(seq=seq, kind="message"),
+                )
+        for arrival in arrivals:
+            if arrival.invocation_token is not None:
+                await org.thread_queue.put(ThreadJob(org_slug=slug, invocation_token=arrival.invocation_token))
+        await _publish_thread_event(
+            org, slug, thread_id=thread_id, seq=seq, speaker=speaker,
+            kind="message", preview=body_text, status="open",
+        )
+        return {"thread_id": thread_id, "seq": seq, "pending_replies": [a.agent_name for a in arrivals]}
 
     await _admit_message(org, body_markdown, attachments, thread_id=thread_id)
     normalized_attachments = _normalize_all_attachments(
@@ -2713,12 +2932,41 @@ async def send_thread_endpoint(
             task_id=body.task_id,
             session_id=body.session_id,
             resolution=body.resolution,
+            compatible=not body.attachments and body.resolution is None and any(
+                occurrence.needs_compatible_receiver for occurrence in scan_message_mentions(body.body_markdown)
+            ),
         )
     except _SendThreadError as exc:
         raise HTTPException(
             status_code=exc.status_code,
             detail={"code": exc.code, **exc.details},
         ) from exc
+
+
+@router.post("/naming-delivery/v1/{generation}/threads/{thread_id}/send",
+             openapi_extra={"requestBody": {"required": True, "content": {
+                 "application/json": {"schema": NamingSendBody.model_json_schema()},
+             }}})
+async def naming_delivery_send(
+    slug: str, generation: str, thread_id: str, org: OrgDep, request: Request,
+) -> dict:
+    require_naming_generation(org, generation)
+    if "multipart/form-data" in request.headers.get("content-type", ""):
+        raise HTTPException(422, detail={"code": "naming_text_only"})
+    try:
+        raw = await request.json()
+        if isinstance(raw, dict) and any(raw.get(key) for key in ("attachments", "file_commit", "resolution")):
+            raise HTTPException(422, detail={"code": "naming_text_only"})
+        body = NamingSendBody.model_validate(raw)
+    except ValueError as exc:
+        raise HTTPException(422, detail={"code": "invalid_request"}) from exc
+    try:
+        return await _send_thread_message_inprocess(
+            org, slug, thread_id, body_markdown=body.body_markdown,
+            composer=body.composer, task_id=body.task_id, session_id=body.session_id, compatible=True,
+        )
+    except _SendThreadError as exc:
+        raise HTTPException(exc.status_code, detail={"code": exc.code, **exc.details}) from exc
 
 
 # ---------------------------------------------------------------------------

@@ -1,11 +1,67 @@
 /** Source-backed identity naming. Every actor, URL and saved selection remains an ID. */
-import { proseAddresses } from '../threadMentions';
-import { request, ApiError } from './client';
+import { orderedDeliveryAddresses, proseAddresses } from '../threadMentions';
+import { request, ApiError, pinTarget } from './client';
 import type { IdentityList, IdentityView, RenameBody, ResolveBody, ResolveResponse } from './types';
 
 const orgPath = (slug: string) => `/orgs/${encodeURIComponent(slug)}`;
 export const listIdentities = (slug: string, signal?: AbortSignal): Promise<IdentityList> =>
   request(`${orgPath(slug)}/identities`, { signal });
+
+export class NamingDeliveryError extends Error {
+  constructor(public readonly outcome: 'notSent' | 'unknown') {
+    super(outcome);
+  }
+}
+
+export const namingDeliveryPath = (slug: string) => `${orgPath(slug)}/naming-delivery/v1`;
+
+export async function listNamingDelivery(slug: string, signal?: AbortSignal): Promise<IdentityList> {
+  const inventory = await request<IdentityList>(`${namingDeliveryPath(slug)}/identities`, { signal, redirect: 'error' });
+  if (inventory?.naming_delivery?.version !== 1
+      || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(inventory.naming_delivery.generation)
+      || !Array.isArray(inventory.identities)) throw new NamingDeliveryError('notSent');
+  return inventory;
+}
+
+export interface NamingSelection {
+  generation: string;
+  choices: ReadonlyMap<string, string>;
+}
+
+export async function preflightNamingDelivery({
+  slug, body, recipients, threadId, selection,
+}: {
+  slug: string; body: string; recipients: string[]; threadId?: string; selection?: NamingSelection;
+}): Promise<{ generation: string; pinnedTarget: string }> {
+  try {
+    const pinnedTarget = await pinTarget(true);
+    const inventory = await listNamingDelivery(slug);
+    const generation = inventory.naming_delivery!.generation;
+    if (selection && selection.generation !== generation) throw new NamingDeliveryError('notSent');
+    const to = recipients.map((address) => address.replace(/^@/, ''));
+    const mentions = orderedDeliveryAddresses(body);
+    const addresses = [...to, ...mentions];
+    for (let start = 0; start < addresses.length; start += 128) {
+      const chunk = addresses.slice(start, start + 128);
+      const result = await request<ResolveResponse>(`${namingDeliveryPath(slug)}/${generation}/identities/resolve`, {
+        method: 'POST', body: { addresses: chunk, context: 'thread_recipient', ...(threadId ? { thread_id: threadId } : {}) },
+        redirect: 'error', replayOnUnauthorized: false, pinnedTarget,
+      });
+      if (result.resolutions.length !== chunk.length
+          || result.resolutions.some((row, index) => row.address !== chunk[index])) throw new NamingDeliveryError('notSent');
+      for (const row of result.resolutions) {
+        if (row.status === 'former_name') throw new IdentityAddressError(row);
+        const selectedId = selection?.choices.get(row.address);
+        if (selectedId && (!row.eligible || row.identity?.canonical_id !== selectedId)) throw new NamingDeliveryError('notSent');
+      }
+    }
+    return { generation, pinnedTarget };
+  } catch (error) {
+    if (error instanceof IdentityAddressError) throw error;
+    throw new NamingDeliveryError('notSent');
+  }
+}
+
 export const resolveIdentities = (slug: string, body: ResolveBody): Promise<ResolveResponse> =>
   request(`${orgPath(slug)}/identities/resolve`, { method: 'POST', body });
 export const renameAgent = (slug: string, canonicalId: string, body: RenameBody): Promise<IdentityView> =>

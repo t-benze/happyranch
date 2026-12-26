@@ -175,9 +175,11 @@ def cmd_threads_compose(args: argparse.Namespace) -> None:
     import json as _json
     import sys
     from pathlib import Path
-    if args.recipients:
-        identities.validate_recipients([r.strip() for r in args.recipients.split(",") if r.strip()])
     attach_paths: list[Path] = getattr(args, "attach", None) or []
+    if args.recipients:
+        identities.validate_recipients(
+            [r.strip() for r in args.recipients.split(",") if r.strip()], human_lookup=not attach_paths,
+        )
     use_shared: bool = getattr(args, "shared", False)
     if getattr(args, "task_id", None):
         if not args.from_file:
@@ -187,7 +189,7 @@ def cmd_threads_compose(args: argparse.Namespace) -> None:
             payload = _json.loads(Path(args.from_file).read_text(encoding="utf-8"))
         except (OSError, ValueError) as exc:
             identities.fail(f"cannot read compose payload: {exc}", code=2)
-        identities.validate_message_payload(payload, recipients=True)
+        identities.validate_message_payload(payload, recipients=True, human_lookup=not attach_paths)
     else:
         identities.validate_body(args.body)
         if not (args.subject and args.recipients and (args.body or attach_paths)):
@@ -207,6 +209,10 @@ def cmd_threads_compose(args: argparse.Namespace) -> None:
             # or accidentally applying the Founder body policy to partial input.
             _ok(client.post(f"/api/v1/orgs/{slug}/threads/compose-as-agent", json=payload))
             return
+        if attach_paths or payload.get("attachments") or payload.get("file_commit"):
+            identities.require_text_for_brackets(payload.get("body_markdown"))
+        elif identities.needs_text_delivery(payload.get("body_markdown") or "", payload["recipients"]):
+            identities.fail("Not sent: no compatible receiver for task-bound compose; input retained")
         payload["recipients"] = identities.preflight_body(
             client, slug, payload.get("body_markdown"), recipients=payload["recipients"], agent=payload.get("composer"))
         protocol_files = _prepare_private_files(client, slug, payload, attach_paths, payload["composer"], None, use_shared)
@@ -243,10 +249,17 @@ def cmd_threads_compose(args: argparse.Namespace) -> None:
         "body_markdown": args.body or "",
     }
 
-    payload["recipients"] = identities.preflight_body(
-        client, slug, payload.get("body_markdown"), recipients=payload["recipients"])
-    protocol_files = _prepare_private_files(client, slug, payload, attach_paths, "founder", None, use_shared)
-    if attach_paths and not protocol_files:
+    if attach_paths:
+        identities.require_text_for_brackets(payload["body_markdown"])
+    delivery_path = (identities.text_delivery_path(client, slug, payload["body_markdown"], recipients=recipients)
+                     if not attach_paths else None)
+    if delivery_path is None:
+        payload["recipients"] = identities.preflight_body(
+            client, slug, payload.get("body_markdown"), recipients=payload["recipients"])
+        protocol_files = _prepare_private_files(client, slug, payload, attach_paths, "founder", None, use_shared)
+    if delivery_path is not None:
+        r = identities.post_text_delivery(client, delivery_path, payload)
+    elif attach_paths and not protocol_files:
         # Legacy multipart path when the capability is off or --shared.
         import mimetypes as _mime
         files = []
@@ -536,6 +549,18 @@ def cmd_threads_send(args: argparse.Namespace) -> None:
     )
     binding_values = [payload.get(k) for k in ("composer", "task_id", "session_id")]
     malformed_binding = any(v is not None for v in binding_values) and not all(isinstance(v, str) and v for v in binding_values)
+    text = payload.get("body_markdown")
+    if not malformed_binding and (getattr(args, "attach", None) or payload.get("attachments") or payload.get("file_commit")):
+        identities.require_text_for_brackets(text)
+    delivery_path = None
+    if (not malformed_binding and isinstance(text, str) and not getattr(args, "attach", None)
+            and not any(payload.get(key) for key in ("attachments", "file_commit", "resolution"))):
+        delivery_path = identities.text_delivery_path(client, slug, text, thread_id=args.thread_id)
+    if delivery_path is not None:
+        r = identities.post_text_delivery(client, delivery_path, payload)
+        if _ok(r):
+            print(_json.dumps(r.json(), indent=2))
+        return
     payload = payload if malformed_binding else _merge_uploaded_attachments(
         client=client,
         slug=slug,
@@ -560,7 +585,7 @@ def cmd_threads_invite(args: argparse.Namespace) -> None:
     slug = resolve_org_slug(
         args_org=args.org, available=_shared._fetch_available_orgs(client),
     )
-    target = identities.agent_target(client, slug, args.agent, lifecycles={"active"})
+    target = identities.agent_target(client, slug, args.agent, lifecycles={"active"}, human_lookup=True)
     r = client.post(
         f"/api/v1/orgs/{slug}/threads/{args.thread_id}/invite",
         json={"agent_name": target},
@@ -578,7 +603,7 @@ def cmd_threads_remove_participant(args: argparse.Namespace) -> None:
     slug = resolve_org_slug(
         args_org=args.org, available=_shared._fetch_available_orgs(client),
     )
-    target = identities.agent_target(client, slug, args.agent, lifecycles={"active", "terminated"})
+    target = identities.agent_target(client, slug, args.agent, lifecycles={"active", "terminated"}, human_lookup=True)
     r = client.post(
         f"/api/v1/orgs/{slug}/threads/{args.thread_id}/remove-participant",
         json={"agent_name": target},

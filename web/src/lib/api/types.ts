@@ -1464,6 +1464,7 @@ export type NamingDiagnostic =
   | 'naming_whole_database_mismatch'
   | 'naming_workflow_read_exhausted';
 export interface IdentityList {
+  naming_delivery?: { version: 1; generation: string };
   identities: IdentityView[];
   /** Captured category only; absent on older servers means unknown, never ready. */
   naming_diagnostic?: NamingDiagnostic | null;

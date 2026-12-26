@@ -27,11 +27,12 @@ function refreshSummaryMetadata(qc: ReturnType<typeof useQueryClient>, slug: str
 }
 
 export const realIdentitiesApi: IdentitiesApi = {
-  useIdentities: () => {
+  useIdentities: (delivery) => {
     const slug = useSlug();
     return useQuery({
-      queryKey: identityKey(slug), queryFn: ({ signal }) => identities.listIdentities(slug, signal),
-      enabled: !!slug, staleTime: 30_000, refetchInterval: 30_000,
+      queryKey: delivery ? [...identityKey(slug), delivery] : identityKey(slug),
+      queryFn: ({ signal }) => delivery === 'naming-delivery' ? identities.listNamingDelivery(slug, signal) : identities.listIdentities(slug, signal),
+      enabled: !!slug && delivery !== 'disabled', staleTime: 30_000, refetchInterval: 30_000,
     });
   },
   useReadIdentities: () => {
@@ -75,4 +76,5 @@ export const realIdentitiesApi: IdentitiesApi = {
     });
   },
   usePreflightAddresses: () => useMutation({ mutationFn: identities.preflightAddresses, retry: false }),
+  usePreflightNamingDelivery: () => useMutation({ mutationFn: identities.preflightNamingDelivery, retry: false }),
 };

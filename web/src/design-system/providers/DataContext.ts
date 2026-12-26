@@ -105,10 +105,10 @@ export interface MutationLike<TArgs, TResult> {
 // ThreadsApi — covers every hook ThreadsPage + its dialogs consume.
 // ---------------------------------------------------------------------------
 
-export type ComposeArgs = Parameters<typeof threadsApi.composeThread>[1];
+export type ComposeArgs = Parameters<typeof threadsApi.composeThread>[1] & threadsApi.ThreadSendOptions;
 export type ComposeResult = Awaited<ReturnType<typeof threadsApi.composeThread>>;
 
-export type SendFollowUpArgs = Parameters<typeof threadsApi.sendThreadFollowUp>[2];
+export type SendFollowUpArgs = Parameters<typeof threadsApi.sendThreadFollowUp>[2] & threadsApi.ThreadSendOptions;
 export type SendFollowUpResult = Awaited<ReturnType<typeof threadsApi.sendThreadFollowUp>>;
 
 export type InviteArgs = Parameters<typeof threadsApi.inviteToThread>[2] & { destination?: { slug: string; threadId: string } };
@@ -732,13 +732,17 @@ export interface ThreadRoutes {
 }
 
 export interface IdentitiesApi {
-  useIdentities: () => QueryLike<import('@/lib/api/types').IdentityList>;
+  useIdentities: (delivery?: 'naming-delivery' | 'disabled') => QueryLike<import('@/lib/api/types').IdentityList>;
   useReadIdentities: () => MutationLike<{ slug: string }, import('@/lib/api/types').IdentityList>;
   useRenameIdentity: () => MutationLike<{
     slug: string; kind: 'agent' | 'founder'; canonicalId: string;
     body: import('@/lib/api/types').RenameBody;
   }, import('@/lib/api/types').IdentityView>;
   usePreflightAddresses: () => MutationLike<import('@/lib/api/identities').AddressPreflight, { recipients: string[] }>;
+  usePreflightNamingDelivery: () => MutationLike<
+    Parameters<typeof import('@/lib/api/identities').preflightNamingDelivery>[0],
+    Awaited<ReturnType<typeof import('@/lib/api/identities').preflightNamingDelivery>>
+  >;
 }
 
 export interface WorkflowQuery<T> extends QueryLike<T> {

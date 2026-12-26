@@ -68,6 +68,90 @@ def display(names: dict[str, str], canonical_id: str | None) -> str:
     return names.get(canonical_id, canonical_id or "-")
 
 
+def needs_text_delivery(body: str, recipients: list[str] | None = None) -> bool:
+    from runtime.infrastructure.thread_mentions import scan_message_mentions
+
+    return (any(not _LABEL.fullmatch(address) and not _CANONICAL_ID.fullmatch(address.lower())
+                for address in (raw.removeprefix("@") for raw in recipients or []))
+            or any(mention.needs_compatible_receiver for mention in scan_message_mentions(body)))
+
+
+def text_delivery_path(client, slug: str, body: str, *, recipients: list[str] | None = None,
+                       thread_id: str | None = None) -> str | None:
+    """Choose the versioned receiver before any draft reaches the transport."""
+    from urllib.parse import quote
+    from uuid import UUID
+    from runtime.infrastructure.thread_mentions import scan_message_mentions
+
+    if not needs_text_delivery(body, recipients):
+        return None
+    mentions = scan_message_mentions(body)
+    explicit = [address.removeprefix("@") for address in recipients or []]
+    if any(not (valid_agent_label(address) or (
+            address.isascii() and _CANONICAL_ID.fullmatch(address.lower()))) for address in explicit):
+        fail("Not sent: invalid To address; use a current name or a permanent ID", code=2)
+
+    base = f"/api/v1/orgs/{slug}/naming-delivery/v1"
+    try:
+        response = client.get(f"{base}/identities", follow_redirects=False)
+        response.raise_for_status()
+        payload = response.json()
+        capability = payload["naming_delivery"]
+        generation = capability["generation"]
+        if (type(capability["version"]) is not int or capability["version"] != 1
+                or str(UUID(generation)) != generation or not isinstance(payload["identities"], list)):
+            raise ValueError("invalid naming receiver")
+    except (httpx.HTTPError, KeyError, TypeError, AttributeError, ValueError):
+        fail("Not sent: compatible naming receiver unavailable; input retained")
+
+    # One reply per original occurrence, in order. Malformed body syntax stays
+    # for authoritative send validation so an observed former To wins.
+    combined = explicit + [mention.address for mention in mentions if not mention.invalid]
+    for start in range(0, len(combined), 128):
+        chunk = combined[start:start + 128]
+        try:
+            preflight = client.post(
+                f"{base}/{generation}/identities/resolve", follow_redirects=False,
+                json={"addresses": chunk, "context": "lookup"},
+            )
+            preflight.raise_for_status()
+            rows = preflight.json()["resolutions"]
+            if ([row["address"] for row in rows] != chunk
+                    or any(not isinstance(row.get("eligible"), bool) for row in rows)):
+                raise ValueError("invalid naming reply")
+        except (httpx.HTTPError, KeyError, TypeError, AttributeError, ValueError):
+            fail("Not sent: naming preflight unavailable; input retained")
+        for row in rows:
+            _former(row)
+    return f"{base}/{generation}/threads" + (f"/{quote(thread_id, safe='')}/send" if thread_id else "")
+
+
+def require_text_for_brackets(body: str | None) -> None:
+    from runtime.infrastructure.thread_mentions import scan_message_mentions
+
+    if any(mention.bracketed for mention in scan_message_mentions(body)):
+        fail("Not sent: bracketed mentions require compatible ordinary text delivery; input retained")
+
+
+def post_text_delivery(client, path: str, payload: dict) -> httpx.Response:
+    try:
+        response = client.post(path, json=payload, follow_redirects=False)
+    except httpx.RequestError:
+        fail("Delivery unknown: the receiver did not acknowledge the send; input retained", code=5)
+    if (response.status_code >= 500 and response.status_code != 503) or response.is_redirect:
+        fail("Delivery unknown: the receiver did not acknowledge the send; input retained", code=5)
+    if response.status_code >= 400:
+        try:
+            detail = response.json()["detail"]
+            code = detail["code"]
+        except (KeyError, TypeError, ValueError):
+            fail("Delivery unknown: the receiver did not acknowledge the send; input retained", code=5)
+        if response.status_code == 503 and code != "naming_unavailable":
+            fail("Delivery unknown: the receiver did not acknowledge the send; input retained", code=5)
+        print(f"Not sent ({code}); input retained", file=sys.stderr)
+    return response
+
+
 def _resolutions(client, slug: str, addresses: list[str], *, context: str, thread_id=None, body_preflight=False):
     payload = {"addresses": addresses, "context": context}
     if thread_id is not None:
@@ -128,9 +212,10 @@ def resolve_targets(client, slug: str, addresses: list[str], *, context="lookup"
     return result
 
 
-def agent_target(client, slug: str, address: str, *, lifecycles=None, historical=False) -> str:
+def agent_target(client, slug: str, address: str, *, lifecycles=None, historical=False,
+                 human_lookup=False) -> str:
     return resolve_targets(client, slug, [address], kind="agent", lifecycles=lifecycles,
-                           historical=historical)[0]
+                           historical=historical, human_lookup=human_lookup)[0]
 
 
 def preflight_body(
@@ -237,13 +322,13 @@ def filter_target(client, slug: str, address: str | None) -> str | None:
     return resolve_targets(client, slug, [address], historical=True)[0]
 
 
-def validate_recipients(addresses: list[str]) -> None:
+def validate_recipients(addresses: list[str], *, human_lookup: bool = False) -> None:
     if not isinstance(addresses, list) or not addresses:
         fail("recipients must be a nonempty list of current names/permanent IDs", code=2)
     for address in addresses:
         if not isinstance(address, str):
             fail("recipient must be a string", code=2)
-        validate_address(address[1:] if address.startswith("@") else address)
+        validate_address(address[1:] if address.startswith("@") else address, human_lookup=human_lookup)
 
 
 def resolve_recipients(client, slug: str, addresses: list[str]) -> list[str]:
@@ -259,9 +344,9 @@ def validate_body(body: str | None) -> None:
         fail("body_markdown must be a string", code=2)
 
 
-def validate_message_payload(payload: object, *, recipients: bool = False) -> None:
+def validate_message_payload(payload: object, *, recipients: bool = False, human_lookup: bool = False) -> None:
     if not isinstance(payload, dict):
         fail("message payload must be a JSON object", code=2)
     validate_body(payload.get("body_markdown"))
     if recipients:
-        validate_recipients(payload.get("recipients"))
+        validate_recipients(payload.get("recipients"), human_lookup=human_lookup)

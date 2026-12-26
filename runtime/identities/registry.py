@@ -637,36 +637,53 @@ class FormerNameError(NamingError):
                         'canonical_id': subject.canonical_id, 'kind': subject.kind}
 
 
-def classify_message_addresses(org: Any, tokens: list[str]) -> tuple[list[Subject | None], tuple | None]:
+class AmbiguousMessageName(NamingError):
+    def __init__(self, address: str) -> None:
+        super().__init__('ambiguous_body_mention')
+        self.details = {'address': address}
+
+
+def classify_message_addresses(
+    org: Any,
+    tokens: list[str],
+    *,
+    enhanced: bool = False,
+    longer: tuple[str, ...] = (),
+) -> tuple[list[Subject | None], tuple | None]:
     """One read-only namespace capture before any message/attachment effect.
 
     Unknown message text is not a lookup error when names are available.
     When unavailable, preserve actual ID access, while non-ID addresses refuse
     with the existing org-local naming_unavailable policy. No reconciliation.
     """
-    if not tokens:
+    if not tokens and not longer:
         return [], None
     if getattr(org, 'naming_readiness', 'unavailable') != 'ready':
-        return [classify(org, token) for token in tokens], None
+        if longer:
+            raise NamingError('naming_unavailable')
+        return [classify(org, token, human_lookup=enhanced) for token in tokens], None
     try:
         namespace = capture_namespace(org.root, org.teams)
         with org.db.coherent_read_view() as conn:
-            if not validate_names(conn, org_slug=org.slug):
+            version = validate_names(conn, org_slug=org.slug)
+            if not version:
                 raise NamingError('naming_not_installed')
             rows = read_rows(conn)
-            owners, claims = validate_rows(*rows, namespace)
+            owners, claims = validate_rows(*rows, namespace, version=version)
     except (ValueError, OSError, UnicodeError, sqlite3.DatabaseError):
         org.naming_readiness = 'unavailable'
         org.naming_diagnostic = 'naming_lookup_unavailable'
-        return [classify(org, token) for token in tokens], None
+        if longer:
+            raise NamingError('naming_unavailable') from None
+        return [classify(org, token, human_lookup=enhanced) for token in tokens], None
     subjects = []
     for token in tokens:
-        if not token.isascii():
+        if not token.isascii() and (not enhanced or version == 1):
             subjects.append(None)
             continue
-        folded = token.lower()
+        folded = name_key(token) if enhanced else token.lower()
         key = ('founder', 'founder') if folded == 'founder' else ('agent', folded)
-        owner = owners.get(key)
+        owner = owners.get(key) if token.isascii() else None
         if owner is not None and owner[2] != 'absent':
             subject = Subject(*owner, 'id')
         else:
@@ -677,6 +694,13 @@ def classify_message_addresses(org: Any, tokens: list[str]) -> tuple[list[Subjec
     for token, subject in zip(tokens, subjects):
         if subject is not None and subject.classification == 'former':
             raise FormerNameError(token, subject)
+    for candidate in longer:
+        subject = _classify_claim(owners, claims, name_key(candidate))
+        if subject is not None and subject.classification == 'former':
+            raise FormerNameError(candidate, subject)
+    for candidate in longer:
+        if _classify_claim(owners, claims, name_key(candidate)) is not None:
+            raise AmbiguousMessageName(candidate)
     proof = tuple(tuple(sorted(tuple(row) for row in group)) for group in rows)
     return subjects, proof
 
@@ -700,10 +724,11 @@ def validate_message_addresses(org: Any, addresses: MessageAddresses | None) -> 
     if addresses is None or addresses.naming_rows is None:
         return
     with org.db.coherent_read_view() as conn:
-        if not validate_names(conn, org_slug=org.slug):
+        version = validate_names(conn, org_slug=org.slug)
+        if not version:
             raise NamingError('naming_unavailable')
         rows = read_rows(conn)
-        validate_rows(*rows)
+        validate_rows(*rows, version=version)
         proof = tuple(tuple(sorted(tuple(row) for row in group)) for group in rows)
         if proof != addresses.naming_rows:
             raise NamingError('naming_classification_changed')

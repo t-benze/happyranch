@@ -156,6 +156,14 @@ naming_unavailable. No read adapter reconciles or writes names.
 
 ### NEW-message lexical boundary (THR293 seq174)
 
+Ordinary-text naming delivery uses the same literal regions and opening
+boundaries, with complete bracket occurrences and bounded longer-name
+comparisons. Classification retains raw spelling and order before canonical
+deduplication. The ordinary-text writer uses that decision for its transaction;
+it checks naming rows and live eligibility before publication. Receiver
+generation comparison protects dispatch separately from actor and permission
+checks. Stored history still uses the historical interpretation.
+
 Backend parse_mentions, CLI body preflight, Web bodyAddresses and complete-body
 caret detection share a small offset scanner; raw body bytes are never rewritten.
 Historical persisted messages/delivery and release-measurement regex interpretation
@@ -278,7 +286,9 @@ revision is the exact-content SHA256; founder has null definition revision.
 Diagnostic lookup and task-owner lookup accept raw Unicode 15.0 names as well
 as owner-bound ASCII IDs. Actual raw ASCII IDs take precedence before label
 folding. An equivalent non-ASCII spelling can match a current label or permanent
-claim. The thread-recipient context keeps its existing ASCII syntax. Names are
+claim. The legacy thread-recipient resolver keeps its ASCII syntax. The
+generation-addressed ordinary-text resolver accepts valid Unicode names
+in that context. Names are
 used as submitted, including internal U+0020 spaces. Resolved and ineligible
 results retain kind/lifecycle; former_name returns current name as diagnostic with eligible=false,
 never forwarding. Unknown lookup is explicit unknown_identity, independently of

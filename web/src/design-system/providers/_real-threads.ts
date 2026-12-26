@@ -609,11 +609,11 @@ function useComposeThread(): MutationLike<
       const destination = destinationOf(variables);
       // THR-413 P8: a captured target generation also rides beside the
       // payload; a paused mutation resuming under another target is Not sent.
-      const { destination: _destination, pinnedTarget, ...body } = variables as ComposeArgs & {
+      const { destination: _destination, pinnedTarget, namingGeneration, ...body } = variables as ComposeArgs & {
         destination?: { slug: string };
         pinnedTarget?: string;
       };
-      return threadsApi.composeThread(destination?.slug ?? slug, body, { pinnedTarget });
+      return threadsApi.composeThread(destination?.slug ?? slug, body, { pinnedTarget, namingGeneration });
     },
     onSuccess: (_data, variables) => {
       qc.invalidateQueries({ queryKey: ['threads', destinationOf(variables)?.slug ?? slug] });
@@ -637,7 +637,7 @@ function useSendFollowUp(threadId: string): MutationLike<
   return useMutation({
     mutationFn: (variables: SendFollowUpArgs) => {
       const destination = destinationOf(variables);
-      const { destination: _destination, pinnedTarget, ...body } = variables as SendFollowUpArgs & {
+      const { destination: _destination, pinnedTarget, namingGeneration, ...body } = variables as SendFollowUpArgs & {
         destination?: Destination;
         pinnedTarget?: string;
       };
@@ -645,7 +645,7 @@ function useSendFollowUp(threadId: string): MutationLike<
         destination?.slug ?? slug,
         destination?.threadId ?? threadId,
         body,
-        { pinnedTarget },
+        { pinnedTarget, namingGeneration },
       );
     },
     onSuccess: (_data, variables) => {

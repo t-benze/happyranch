@@ -4,7 +4,8 @@
  * POST /threads/{id}/decline, POST /threads/{id}/dispatch,
  * POST /threads/{id}/close-out. See spec §2 + §7.4.
  */
-import { request } from './client';
+import { ApiError, NotSentError, request } from './client';
+import { NamingDeliveryError, namingDeliveryPath } from './identities';
 import type { FileCommit } from './threadMessageOperations';
 import type {
   TaskStatus,
@@ -97,6 +98,23 @@ export interface ComposeThreadBody {
  */
 export interface ThreadSendOptions {
   pinnedTarget?: string;
+  namingGeneration?: string;
+}
+
+async function postNamingText<T>(slug: string, suffix: string, body: unknown, opts: ThreadSendOptions): Promise<T> {
+  try {
+    return await request<T>(`${namingDeliveryPath(slug)}/${opts.namingGeneration}${suffix}`, {
+      method: 'POST', body, redirect: 'error', replayOnUnauthorized: false, pinnedTarget: opts.pinnedTarget,
+    });
+  } catch (error) {
+    if (error instanceof NotSentError) throw new NamingDeliveryError('notSent');
+    if (error instanceof ApiError && error.status >= 400 && error.status < 500) {
+      if (error.code) throw error;
+      throw new NamingDeliveryError('notSent');
+    }
+    if (error instanceof ApiError && error.code === 'naming_unavailable') throw error;
+    throw new NamingDeliveryError('unknown');
+  }
 }
 
 export const composeThread = (
@@ -109,7 +127,7 @@ export const composeThread = (
 }> =>
   // An opt-in file_commit is sent once; a lost response is reconciled by
   // send-ID status, never by a blind re-send.
-  request(`/orgs/${slug}/threads`, {
+  opts.namingGeneration ? postNamingText(slug, '/threads', body, opts) : request(`/orgs/${slug}/threads`, {
     method: 'POST', body, ...(body.file_commit ? { replayOnUnauthorized: false } : {}),
     ...(opts.pinnedTarget !== undefined ? { pinnedTarget: opts.pinnedTarget } : {}),
   });
@@ -157,7 +175,7 @@ export const sendThreadFollowUp = (
   body: { body_markdown: string; attachments?: ThreadAttachmentRef[]; file_commit?: FileCommit },
   opts: ThreadSendOptions = {},
 ): Promise<{ seq: number; thread_id: string; send_id?: string; message_seq?: number }> =>
-  request(`/orgs/${slug}/threads/${threadId}/send`, {
+  opts.namingGeneration ? postNamingText(slug, `/threads/${encodeURIComponent(threadId)}/send`, body, opts) : request(`/orgs/${slug}/threads/${threadId}/send`, {
     method: 'POST', body, ...(body.file_commit ? { replayOnUnauthorized: false } : {}),
     ...(opts.pinnedTarget !== undefined ? { pinnedTarget: opts.pinnedTarget } : {}),
   });

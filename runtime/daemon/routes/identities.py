@@ -10,11 +10,12 @@ from runtime.org_secrets.content import admit_async
 import re
 from typing import Literal, get_args
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Request
+from fastapi import APIRouter, Body, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr, ValidationError, field_validator
 
 from runtime.daemon.auth import _require_human, require_token
 from runtime.daemon.routes._org_dep import OrgDep
+from runtime.infrastructure.async_work import joined_thread
 from runtime.identities.naming_v2 import valid_agent_label
 from runtime.identities.registry import (
     Subject, classify, current_identity_records, rename_owner,
@@ -93,6 +94,20 @@ _NAMING_DIAGNOSTICS = frozenset(get_args(NamingDiagnostic))
 class IdentityList(BaseModel):
     identities: list[IdentityView]
     naming_diagnostic: NamingDiagnostic | None
+
+
+class NamingDeliveryVersion(BaseModel):
+    version: Literal[1] = 1
+    generation: str
+
+
+class NamingDeliveryIdentityList(IdentityList):
+    naming_delivery: NamingDeliveryVersion
+
+
+def require_naming_generation(org, generation: str) -> None:
+    if generation != org.authority_v2_origin_boot_id:
+        raise HTTPException(409, detail={"code": "naming_receiver_changed"})
 
 
 class RenameBody(BaseModel):
@@ -174,8 +189,34 @@ def list_identities(org: OrgDep) -> IdentityList:
     return IdentityList(identities=identities, naming_diagnostic=diagnostic)
 
 
+@router.get('/naming-delivery/v1/identities', response_model=NamingDeliveryIdentityList)
+def naming_delivery_identities(org: OrgDep, response: Response) -> NamingDeliveryIdentityList:
+    response.headers["Cache-Control"] = "no-store"
+    return NamingDeliveryIdentityList(
+        **list_identities(org).model_dump(),
+        naming_delivery=NamingDeliveryVersion(generation=org.authority_v2_origin_boot_id),
+    )
+
+
 @router.post('/identities/resolve', response_model=ResolveResponse)
 def resolve_identities(body: ResolveBody, org: OrgDep) -> ResolveResponse:
+    return _resolve_identities(body, org)
+
+
+@router.post('/naming-delivery/v1/{generation}/identities/resolve', response_model=ResolveResponse,
+             openapi_extra={"requestBody": {"required": True, "content": {
+                 "application/json": {"schema": ResolveBody.model_json_schema()},
+             }}})
+async def naming_delivery_resolve(generation: str, org: OrgDep, request: Request) -> ResolveResponse:
+    require_naming_generation(org, generation)
+    try:
+        body = ResolveBody.model_validate(await request.json())
+    except ValueError as exc:
+        raise HTTPException(422, detail={"code": "invalid_identity_request"}) from exc
+    return await joined_thread(_resolve_identities, body, org, enhanced=True)
+
+
+def _resolve_identities(body: ResolveBody, org: OrgDep, *, enhanced: bool = False) -> ResolveResponse:
     thread = None
     if body.thread_id is not None:
         if body.context != 'thread_recipient':
@@ -186,7 +227,7 @@ def resolve_identities(body: ResolveBody, org: OrgDep) -> ResolveResponse:
     results = []
     for address in body.addresses:
         # Existing thread recipient admission stays on its current grammar.
-        human_lookup = body.context != 'thread_recipient'
+        human_lookup = enhanced or body.context != 'thread_recipient'
         valid_label = valid_agent_label(address) if human_lookup else _LABEL.fullmatch(address) is not None
         if not valid_label and not (address.isascii() and _ID.fullmatch(address.lower())):
             results.append(Resolution(address=address, status='invalid_identity_address',

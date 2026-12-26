@@ -242,7 +242,7 @@ For nonparticipants, a missing active definition or workspace still returns
 Route authority and the open-thread requirement are unchanged.
 
 Founder CLI: `happyranch threads remove-participant --org SLUG --thread-id THR-NNN --agent ADDRESS`.
-`ADDRESS` accepts an active or terminated agent's permanent ID or current ASCII
+`ADDRESS` accepts an active or terminated agent's permanent ID or current
 name and resolves to the permanent ID before posting `{"agent_name": ID}` to
 `/api/v1/orgs/SLUG/threads/THR-NNN/remove-participant`, using the same founder
 bearer path as `threads invite`. Legacy pending agents are ineligible. An unknown
@@ -857,14 +857,37 @@ claim checks still apply. No discarded reply or consumed receipt is recreated.
 
 The existing org surface has an independent human-founder name editor. Active
 agent detail and terminated identity surfaces expose agent
-name editors, keeping immutable ID and definition settings separate. Editable
-names use exact ASCII 1–64 grammar (first letter/digit, then letters/digits/_/-),
-without trimming. PUT sends only `addressable_name` and positive
+name editors, keeping immutable ID and definition settings separate. Existing
+agent editors use the Unicode grammar above and preserve the exact spelling.
+The Founder editor uses 1–64 ASCII characters, starting with a letter or digit
+and continuing with letters, digits, underscores or hyphens. PUT sends only `addressable_name` and positive
 `expected_name_revision`. A stale conflict performs authoritative GET, retains
 the draft and requires explicit resubmission. An ambiguous response reads back
 and reports the observed name/revision or uncertainty, with no blind retry or
 claim that failed transport rolled back a commit. Absent/unavailable metadata
 cannot rename. A displayed human label provides no authentication proof.
+
+Ordinary text compose and follow-up support explicit prose `@[Current Name]`
+on the compatible naming receiver. To can contain A and B while the body
+mentions only `@[健康 顾问]`. When that name belongs to eligible A, the message
+preserves the exact body, stores A's permanent ID, and selects A for the new
+wake. Existing conversational obligations still apply. The picker searches
+eligible agents by ID and current name, and inserts the exact current spelling
+while keeping the text after the caret.
+
+For `@wellness Consultant`, a longer current or former claim or unavailable
+claim evidence refuses the send. Proved absence preserves short-token routing.
+Use `@[wellness] Consultant` or `@wellness, please reply` to address the short ID
+deliberately. Malformed or ineligible bracket intent refuses the whole send.
+Code, quote lines and escaped mentions remain literal.
+
+No-draft GET `/naming-delivery/v1/identities` returns a receiver generation
+with the inventory and `Cache-Control: no-store`. Compose, send and ordered
+resolution aliases compare that generation before processing the request body.
+The generation identifies the attachment for comparison. Native bearer and
+actor bindings still apply. A confirmed refusal or a lost acknowledgment keeps
+the draft. The client reports Delivery unknown on uncertainty and sends no
+automatic replay. File delivery uses its separate custody contract.
 
 Provider-aware naming hooks share one org-scoped identity list/query. Successful
 rename/readback refreshes identity metadata, preserving canonical IDs, settings
