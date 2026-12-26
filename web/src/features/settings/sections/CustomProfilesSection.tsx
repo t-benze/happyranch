@@ -107,7 +107,7 @@ function HealthPill({ present }: { present: boolean }): JSX.Element {
       data-testid="profile-health"
       data-present={present}
     >
-      <span className="inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-current opacity-70" aria-hidden />
+      <span className="inline-block h-1.5 w-1.5 rounded-full bg-current opacity-70 shrink-0" aria-hidden />
       {present
         ? t('settings.executors.profiles.onMachine')
         : t('settings.executors.profiles.notOnMachine')}
