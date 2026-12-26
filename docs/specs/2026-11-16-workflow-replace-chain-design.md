@@ -128,7 +128,7 @@ One committed event produces one durable obligation addressed to the recorded in
 
 This is illustrative, not a client-supplied authority record. `kind` is `held | failed | returned | cancellation_finished`; a failure observed before native closure may publish `failure_observed` with state Running, no replacement action and an explicit unsettled reason. The Held obligation follows closure. Return includes terminal outcome and selected bounded output references, not all output bodies. Cause enums cover the four hold categories plus explicit agent hold, unavailable current authority, and uncertainty. Raw provider text/credentials/private input bodies are excluded. Only addressed outputs are disclosed under current authority. Wake references do not establish remote truth or permission.
 
-A wake is written in the same transaction as the hold/terminal event. Queue publication is post-COMMIT and replayable. Inbox acceptance is durable, indexed by `(initiator_task_id, notification_id)`; queue insertion alone is not delivery acknowledgement. The next genuinely admitted initiator session receives a bounded page of unconsumed events plus stable cursors for additional pages, under existing prompt-size limits. Once its genuine INTEGER result commits, its decision receipt atomically records the consumed notification IDs. A crash before that result leaves events pending for a new genuine session. A crash after result consumption replays that decision's effects, never re-invokes them. Duplicate queue delivery can at most cause a no-op claim, not a duplicate logical continuation.
+A wake is written in the same transaction as the hold/terminal event. Queue publication is post-COMMIT and replayable. Inbox acceptance is durable, indexed by `(initiator_task_id, notification_id)`; queue insertion alone is not delivery acknowledgement. The next genuinely admitted initiator session receives a bounded page of unconsumed events plus stable cursors for additional pages, under existing prompt-size limits. Once its genuine INTEGER result commits a workflow decision, the receipt atomically records the consumed notification IDs. An explicit partial or empty acknowledgement leaves the remaining IDs pending. Omission acknowledges that session's stored page. Later arrivals belong to fresh delivery. A crash before that result leaves events pending for a new genuine session. A crash after result consumption replays that decision's effects, never re-invokes them. Duplicate queue delivery can at most cause a no-op claim, not a duplicate logical continuation.
 
 ### Generic callback and result acceptance
 
@@ -173,7 +173,9 @@ For @2 workflow decisions, add a common `consume_notifications` array of at most
 consumption proposal is historical: ordinary done/delegate/fanout/escalate
 callbacks do not acknowledge workflow notices. Only completed workflow
 start/control/wait decisions consume the effective explicit list or, when
-omitted, this SID's stored delivered page; `[]` consumes and inspects nothing.
+omitted, this SID's stored delivered page. `[]` consumes nothing and checks no
+IDs against the Held guard. Strict saved reports still validate the entire
+delivered page.
 A Held-kind notice for a currently Held run requires a control on that same
 run. Otherwise the whole callback receives a zero-write
 `workflow_seq_initiator_consume_unhandled_hold` HTTP 409 and the same live SID
@@ -724,7 +726,24 @@ audit. The prompt still names every run whose notification it delivers, even
 if that run has finished; it lists unfinished runs too. Historical source
 session receipts outside the addressed page/result are no longer a source
 question's veto (clause(b)); current-page/current-result custody remains strict.
-Classic, engine-1 and retained paths keep complete source validation.
+Eligible ordinary reads check current eligibility and pending custody without
+reconstructing already handled notices. Strict saved-report reads validate the
+entire page, bind its ordered scope and prove the native result, decision,
+receipt and spend complement before validating effects. The publication
+reader binds the current session again before the original locked take. Damage
+to handled history may remain invisible to the ordinary reader. The
+[offline named-task audit](../agent-guides/contracts/reusable-workflows.md#offline-diagnosis-for-a-named-source)
+requires successful full history replay, independent lifetime comparison and
+successful release before it reports clean. The comparison uses the spent
+audit work and byte ledger, with C's aggregate rows and uninterrupted SQL
+scope. A selected diagnosis covers only its explicit session.
+Classic, engine-1 and retained paths keep complete source validation. Only
+fresh classic Start validation uses stock native recognition when a different
+Start result on that source still owns a live run. This check leaves the
+original cancellation reserve and exact replay intact.
+The measured task-history work and byte limits apply only to its C ledger and
+private saved task/result recognition. Resume, writers and other history owners
+keep their existing allowances.
 
 `workflow_seq_source_session_results` on native
 `task_results(task_id,agent,session_id)` preserves the exact current-session

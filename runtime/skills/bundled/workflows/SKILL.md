@@ -403,13 +403,16 @@ Only reference owned run IDs. Optional `consume_notifications` has at most 32
 distinct IDs actually delivered to **this SID**. Omission consumes the whole
 stored delivered page on workflow start/control/wait; `[]` consumes none. A
 notification is not settlement or completion proof. Ordinary decisions do not
-acknowledge the page.
+acknowledge the page. A partial acknowledgement leaves the other delivered
+IDs pending for a fresh session. A later arrival also remains pending until a
+session receives and acknowledges it.
 
 A delivered Held notice whose run is currently Held can be consumed only by
 `workflow_control` on that same run (any action). Check the whole effective
 consumed list: controlling one run cannot dismiss another still-Held run's
 notice. Held-kind notices for runs now Running or Finished remain consumable;
-`[]` inspects nothing, and omission inspects only this SID's stored page.
+`[]` checks no IDs for this Held guard, and omission checks this SID's stored
+page. The saved report still validates the complete delivered page.
 `workflow_seq_initiator_consume_unhandled_hold` is a zero-write HTTP 409:
 correct the decision in the same still-live SID, controlling the Held run or
 retaining its notice. Exact historical receipt replay remains valid.
@@ -499,7 +502,8 @@ compatibility layouts retain their previous chain reads. Source
 delivery validates its complete page (at most 32), and consumption/receipt
 replay validate that entire page and exact consumed set across runs. These
 source-session writes have no cancellation reservation; original source-outer
-publication validates only its current-result batch. Eligible run writers each
+publication freshly checks its current session, result, receipt and recorded
+effects before the original locked take. Eligible run writers each
 read OWN and apply the unchanged cancellation reserve on that run’s fresh meter,
 never summed with another run. Classic writes still validate the affected source
 and all unfinished identities. The largest individual cancellation must fit the
@@ -588,6 +592,17 @@ audit. The prompt still names every run whose notification it delivers, even
 if that run has finished; it lists unfinished runs too. Historical source
 session receipts outside the addressed page/result are no longer a source
 question's veto (clause(b)); current-page/current-result custody remains strict.
+Eligible standalone ordinary resume and preview use the current pending
+complement and bind handled IDs to the stored receipt and spends without
+reconstructing those notices. A strict saved report validates the full page in
+its one read and does not share that proof with a later read. Damage to older
+handled notices may stay invisible until a strict reader reaches them. On a
+complete private offline copy the named-task audit can check full replay and
+independent result, delivery, receipt and effect evidence. Comparison uses the
+remaining audit work and bytes after replay, with the replay's aggregate rows
+and SQL handler still in force. Exhaustion or missing witness coverage produces
+incomplete. See the reusable workflows
+contract for the operator command and witness format.
 Classic, engine-1 and retained paths keep complete source validation.
 
 `workflow_seq_source_session_results` on native

@@ -23,7 +23,11 @@ TABLES = ('workflow_seq_source_wait_sets', 'workflow_seq_source_memberships',
 
 def observe_dependencies(conn: sqlite3.Connection, db: Any, task_id: str, *,
                          addressed_run_ids: tuple[str, ...] = (),
-                         unfinished_after: int = 0) -> dict | None:
+                         unfinished_after: int = 0,
+                         reuse_validated_page: bool = False,
+                         expected_result: tuple[str, str, int] | None = None,
+                         ordinary_wake: bool = False,
+                         preview: bool = False) -> dict | None:
     """Read dependencies in the caller's snapshot, without installing storage.
 
     Selected qualification retains its existing budgets; indexed observations
@@ -51,15 +55,27 @@ def observe_dependencies(conn: sqlite3.Connection, db: Any, task_id: str, *,
         tasks = source_rows(conn, task_id, budget) if narrow else _rows(conn, 'tasks', budget, 'id=?', (task_id,))
         _require(len(tasks) == 1, 'initiator_identity_conflict')
         task = tasks[0]
+        if expected_result is not None:
+            principal, session, _ = expected_result
+            budget.work(5)
+            if ((task['assigned_agent'], task['current_session_id'], task['status'])
+                    != (principal, session, 'in_progress') or task['cancelled_at'] is not None
+                    or task['completed_at'] is not None):
+                return None
         _ordinary_dependencies(task, budget)
         if narrow:
             waits = _rows(conn, 'workflow_seq_source_wait_sets', budget, 'id=?', (owner[1],))
             _require(len(waits) == 1 and waits[0]['source_task_id'] == task_id
                 and waits[0]['source_principal'] == task['assigned_agent']
                 and waits[0]['org_slug'] == org_slug, 'initiator_wait_set_conflict')
+            ordinary_wake = (ordinary_wake and expected_result is None and task['task_type'] == 'task'
+                and task['status'] == 'in_progress' and task['block_kind'] == 'delegated'
+                and task['cancelled_at'] is None and task['completed_at'] is None)
             unfinished_exists = has_unfinished(conn, task_id, budget)
-            runs, pending, next_after = pending_runs(conn, task_id, task['current_session_id'], owner[1], budget, metadata,
-                after=unfinished_after)
+            runs, pending, next_after, page = pending_runs(
+                conn, task_id, task['current_session_id'], owner[1], budget, metadata,
+                after=unfinished_after, capture_page=reuse_validated_page or expected_result is not None,
+                ordinary_wake=ordinary_wake)
             addressed = member_runs(conn, task_id, owner[1], addressed_run_ids, budget)
         else:
             members = _rows(conn, 'workflow_seq_source_memberships', budget, 'wait_set_id=?', (owner[1],))
@@ -138,23 +154,63 @@ def observe_dependencies(conn: sqlite3.Connection, db: Any, task_id: str, *,
             unfinished_exists = bool(unfinished)
             next_after = None
         final_result = None
-        if not unfinished_exists and not ordinary and task['current_session_id']:
+        preview_page = None
+        clear_debt = not unfinished_exists and not ordinary
+        if task['current_session_id'] and (clear_debt or (narrow and ordinary_wake)):
             from runtime.workflows.sequential_engine import _engine_rows
+            result_columns = ('id', 'decision_json', 'status') if ordinary_wake else ('id', 'decision_json')
             results = _engine_rows(conn, 'task_results', budget, 'task_id=? AND agent=? AND session_id=?',
-                (task_id, task['assigned_agent'], task['current_session_id']), columns=('id', 'decision_json')) if narrow else _rows(
+                (task_id, task['assigned_agent'], task['current_session_id']), columns=result_columns) if narrow else _rows(
                     conn, 'task_results', budget, 'task_id=? AND agent=? AND session_id=?',
                     (task_id, task['assigned_agent'], task['current_session_id']))
+            if expected_result is not None:
+                budget.step()
+                _require(len(results) == 1 and results[0]['id'] == expected_result[2], 'native_result_conflict')
+            if narrow and ordinary_wake:
+                _require(page is not None, 'initiator_delivery_conflict')
+                budget.step()
+                _require(len(results) <= 1, 'native_result_conflict')
+                if not results:
+                    _require(not page.observed_spend, 'initiator_consumption_conflict')
             if len(results) == 1:
                 receipts = _engine_rows(conn, 'workflow_seq_consumption_receipts', budget, 'result_id=?',
                     (results[0]['id'],), columns=('id',)) if narrow else _rows(
                         conn, 'workflow_seq_consumption_receipts', budget, 'result_id=?', (results[0]['id'],))
+                if expected_result is not None:
+                    budget.step()
+                    _require(len(receipts) == 1, 'initiator_receipt_conflict')
                 if narrow and receipts:
                     from runtime.workflows.sequential_source_history import validate_session
-                    validate_session(conn, metadata, org_slug, task_id, task['current_session_id'], budget, result_id=results[0]['id'])
+                    if reuse_validated_page or expected_result is not None:
+                        _require(page is not None, 'initiator_delivery_conflict')
+                    validate_session(conn, metadata, org_slug, task_id, task['current_session_id'], budget,
+                                     result_id=results[0]['id'], prior_page=page)
                 decision = results[0]['decision_json']
-                if receipts and decision and native_decision(decision.encode(), budget).get('action') in ('workflow_control', 'workflow_wait'):
+                if narrow and ordinary_wake and not receipts:
+                    _require(not page.observed_spend, 'initiator_consumption_conflict')
+                    if results[0]['status'] == 'completed' and decision:
+                        action = native_decision(decision.encode(), budget).get('action')
+                        _require(action not in ('workflow_wait', 'workflow_control', 'workflow_start'),
+                                 'initiator_receipt_conflict')
+                if clear_debt and receipts and decision and native_decision(decision.encode(), budget).get('action') in ('workflow_control', 'workflow_wait'):
                     final_result = results[0]['id']
-        return dict(run_ids=list(dict.fromkeys(run['id'] for run in [*runs, *addressed])), unfinished_runs=unfinished,
+        elif narrow and expected_result is not None:
+            from runtime.workflows.sequential_source_history import validate_session
+            principal, session, result_id = expected_result
+            _require(page is not None and page.principal == principal, 'initiator_delivery_conflict')
+            validate_session(conn, metadata, org_slug, task_id, session, budget,
+                             result_id=result_id, prior_page=page)
+        if narrow and ordinary_wake and preview and page is not None:
+            _require(all(type(value) is str and value and '\x00' not in value
+                for value in (task_id, task['assigned_agent'], task['current_session_id'])),
+                'initiator_identity_invalid')
+            count = len(page.ordered_keys)
+            budget.work(1 + count * max(1, count.bit_length()))
+            budget.reserve(256 + 16 * count)
+            keys = sorted(page.ordered_keys)
+            preview_page = dict(notifications=[page.notifications[key] for key in keys if key not in page.handled],
+                                cursor=keys[-1] if keys else None)
+        state = dict(run_ids=list(dict.fromkeys(run['id'] for run in [*runs, *addressed])), unfinished_runs=unfinished,
             has_unfinished=unfinished_exists, next_unfinished_after=next_after, source_paged=narrow,
             ordinary_outstanding=ordinary, pending=pending or final_result is not None,
             ordinary_join_outstanding=task['active_chain'] is not None or any(
@@ -164,6 +220,9 @@ def observe_dependencies(conn: sqlite3.Connection, db: Any, task_id: str, *,
             runs=[dict(run_id=run['id'], state=run['state'], progress=run['progress'],
                 cas=run['cas'], held_event_id=run['held_event_id'], terminal_outcome=run['terminal_outcome'])
                 for run in runs])
+        if preview_page is not None:
+            state['preview_page'] = preview_page
+        return state
 
 
 def _rows(conn: sqlite3.Connection, table: str, budget: _ReadBudget,
@@ -587,42 +646,158 @@ def validate_initiator_history(conn: sqlite3.Connection, data: dict, runs: dict,
         _require(pending == inbox - consumed, 'initiator_pending_conflict')
 
 
+def _receipt_value(conn: sqlite3.Connection, row: dict, page: list[str],
+                   budget: _ReadBudget) -> tuple[dict, dict]:
+    budget.step()
+    decision = _hashed(row['decision_bytes'], row['decision_digest'])
+    value = _decision(conn, row['initiator_task_id'], row['principal'], row['session_id'], row['result_id'], decision, budget)
+    raw = _hashed(row['receipt_bytes'], row['receipt_digest'])
+    _require(len(raw) <= 49152, 'initiator_receipt_bounds')
+    receipt = _decode(raw, budget)
+    _require(set(receipt) == {'format', 'initiator_task_id', 'principal', 'session_id', 'result_id',
+        'consume_notifications', 'effects'} and receipt['format'] == 'workflow-sequential-decision-receipt@2'
+        and type(receipt['effects']) is dict and _bytes(receipt) == raw
+        and all(receipt[key] == row[key] for key in ('initiator_task_id', 'principal', 'session_id', 'result_id'))
+        and row['id'] == _id('receipt', row['initiator_task_id'], row['session_id'], str(row['result_id'])),
+        'initiator_receipt_conflict')
+    ids = receipt['consume_notifications']
+    _require(type(ids) is list and len(ids) <= 32 and all(type(key) is str for key in ids) and len(set(ids)) == len(ids)
+        and ids == value.get('consume_notifications', sorted(page)), 'initiator_receipt_conflict')
+    return value, receipt
+
+
+def publication_effects(conn: sqlite3.Connection, org_slug: str, source: str, result_id: int,
+                        budget: _ReadBudget) -> tuple[dict, dict] | None:
+    """Independently bind the committed action before result publication."""
+    from runtime.workflows.sequential_source_questions import source_rows
+
+    receipts = _rows(conn, 'workflow_seq_consumption_receipts', budget,
+                     'result_id=? AND initiator_task_id=?', (result_id, source))
+    _require(len(receipts) == 1, 'initiator_receipt_missing')
+    row = receipts[0]
+    principal, session = row['principal'], row['session_id']
+    tasks = source_rows(conn, source, budget)
+    _require(len(tasks) == 1, 'initiator_identity_conflict')
+    task = tasks[0]
+    budget.work(5)
+    if ((task['assigned_agent'], task['current_session_id'], task['status']) != (principal, session, 'in_progress')
+            or task['cancelled_at'] is not None or task['completed_at'] is not None):
+        return None
+    waits = _rows(conn, 'workflow_seq_source_wait_sets', budget, 'source_task_id=?', (source,))
+    _require(len(waits) == 1 and (waits[0]['org_slug'], waits[0]['source_principal']) == (org_slug, principal),
+             'initiator_wait_set_conflict')
+    _require(selected_owner(conn, source, org_slug) == ('seq_source_wait_set', waits[0]['id'], None),
+             'initiator_wait_set_conflict')
+    deliveries = _rows(conn, 'workflow_seq_inbox_deliveries', budget, 'initiator_task_id=? AND session_id=?',
+                       (source, session))
+    _require(len(deliveries) <= 32, 'initiator_page_bounds')
+    budget.reserve(256 + 128 * len(deliveries))
+    page = [delivery['notification_id'] for delivery in deliveries]
+    value, receipt = _receipt_value(conn, row, page, budget)
+    selected = set(receipt['consume_notifications'])
+    _require(selected <= set(page), 'initiator_consume_not_delivered')
+    on_page = _rows(conn, 'workflow_seq_consumed_notifications', budget,
+                    'initiator_task_id=? AND notification_id IN (' + ','.join('?' for _ in page) + ')',
+                    (source, *page)) if page else []
+    spent = _rows(conn, 'workflow_seq_consumed_notifications', budget,
+                  'initiator_task_id=? AND receipt_id=?', (source, row['id']))
+    budget.reserve(128 * (len(spent) + len(on_page)))
+    budget.work(4 * (len(spent) + len(on_page)) + len(selected))
+    _require(all((item['session_id'] == session) == (item['receipt_id'] == row['id']) for item in on_page)
+             and {item['notification_id'] for item in on_page if item['receipt_id'] == row['id']} == selected
+             and {(item['initiator_task_id'], item['notification_id'], item['session_id'], item['receipt_id'])
+                  for item in spent} == {(source, key, session, row['id']) for key in selected},
+             'initiator_consumption_conflict')
+    _validate_receipt_effects(conn, org_slug, waits[0]['id'], row, value, receipt['effects'], budget)
+    return task, receipt['effects']
+
+
+def _validate_receipt_effects(conn: sqlite3.Connection, org_slug: str, wait_id: str,
+                              row: dict, value: dict, effects: dict, budget: _ReadBudget, *,
+                              membership: Callable[..., list[dict]] | None = None) -> None:
+    if membership is None:
+        from runtime.workflows.sequential_source_questions import member_runs
+        membership = member_runs
+
+    source, principal, session, result_id = (
+        row['initiator_task_id'], row['principal'], row['session_id'], row['result_id'])
+    if value.get('action') == 'workflow_wait':
+        _require(effects == {'action': 'workflow_wait'}, 'initiator_effects_invalid')
+    elif value.get('action') == 'workflow_start':
+        commands = value.get('workflows')
+        _require(type(commands) is list and 1 <= len(commands) <= 8, 'initiator_batch_bounds')
+        budget.work(len(commands))
+        run_ids = [_id('run', org_slug, principal, source, command['operation_key']) for command in commands]
+        _require(effects == {'action': 'workflow_start', 'run_ids': run_ids}, 'initiator_effects_invalid')
+        runs = membership(conn, source, wait_id, tuple(run_ids), budget)
+        _require({(run['id'], run['source_result_id'], run['source_session_id']) for run in runs}
+                 == {(key, result_id, session) for key in run_ids}, 'initiator_membership_conflict')
+    else:
+        from runtime.workflows.sequential_control import parse_control
+        _require(value.get('action') == 'workflow_control', 'initiator_effects_invalid')
+        request = _bytes(value['workflow'])
+        command = parse_control(request)
+        _require(len(membership(conn, source, wait_id, (command.run_id,), budget)) == 1,
+                 'initiator_membership_conflict')
+        rows = _rows(conn, 'workflow_seq_controls', budget, 'run_id=? AND operation_key=?',
+                     (command.run_id, command.operation_key))
+        _require(len(rows) == 1, 'control_receipt_conflict')
+        control = rows[0]
+        _require((control['actor_task_id'], control['actor_principal'], control['actor_session_id'],
+                  control['actor_result_id'], control['action']) == (source, principal, session, result_id, command.action)
+                 and _hashed(control['request_bytes'], control['request_digest']) == request, 'control_actor_conflict')
+        events = _rows(conn, 'workflow_seq_events', budget, 'id=? AND run_id=?', (control['event_id'], command.run_id))
+        _require(len(events) == 1 and events[0]['kind'] in ('control', 'cancellation_finished')
+                 and events[0]['operation_key'] == command.operation_key, 'control_receipt_conflict')
+        body = _decode(_hashed(events[0]['event_bytes'], events[0]['event_digest']), budget)
+        _require(body.get('actor') == dict(task_id=source, principal=principal, session_id=session, result_id=result_id)
+                 and body.get('command_digest') == control['request_digest'], 'control_actor_conflict')
+        visit_id = control['new_visit_id']
+        task_id = None
+        if visit_id is not None:
+            visits = _rows(conn, 'workflow_seq_visits', budget, 'id=? AND run_id=? AND predecessor_event_id=?',
+                           (visit_id, command.run_id, control['event_id']))
+            _require(len(visits) == 1 and body.get('new_visit_id') == visit_id, 'control_receipt_conflict')
+            task_id = visits[0]['task_id']
+            outbox = _rows(conn, 'workflow_seq_outbox', budget, 'event_id=? AND kind=?',
+                            (control['event_id'], 'visit_queued'))
+            _require(len(outbox) == 1 and (outbox[0]['run_id'], outbox[0]['visit_id'], outbox[0]['task_id'])
+                     == (command.run_id, visit_id, task_id), 'control_receipt_conflict')
+        expected = dict(format='workflow-sequential-control-receipt@2', run_id=command.run_id,
+                        event_id=control['event_id'], new_visit_id=visit_id, new_task_id=task_id)
+        _require(_hashed(control['receipt_bytes'], control['receipt_digest']) == _bytes(expected)
+                 and effects == expected, 'control_receipt_conflict')
+    budget.check()
+
+
 def validate_session_history(conn: sqlite3.Connection, data: dict, actual: dict,
-                             budget: _ReadBudget) -> set[tuple]:
+                             budget: _ReadBudget, *,
+                             handled: frozenset[str] = frozenset(),
+                             check_effects: Callable[[dict, dict, dict], None] | None = None) -> set[tuple]:
     """Shared unchanged delivery/receipt predicates for complete or exact pages."""
     deliveries = set()
     pages: dict[tuple[str, str], list[str]] = {}
     for row in data['workflow_seq_inbox_deliveries']:
         budget.step()
         body = actual.get(row['notification_id'])
-        _require(body is not None and body['initiator_task_id'] == row['initiator_task_id'], 'initiator_delivery_conflict')
+        _require(row['notification_id'] in handled or
+                 (body is not None and body['initiator_task_id'] == row['initiator_task_id']),
+                 'initiator_delivery_conflict')
         deliveries.add((row['initiator_task_id'], row['session_id'], row['notification_id']))
         pages.setdefault((row['initiator_task_id'], row['session_id']), []).append(row['notification_id'])
     _require(all(len(ids) <= 32 for ids in pages.values()), 'initiator_page_bounds')
     expected_consumed = set()
     for row in data['workflow_seq_consumption_receipts']:
         with budget.record():
-            budget.step()
-            decision = _hashed(row['decision_bytes'], row['decision_digest'])
-            value = _decision(conn, row['initiator_task_id'], row['principal'], row['session_id'], row['result_id'], decision, budget)
-            raw = _hashed(row['receipt_bytes'], row['receipt_digest'])
-            _require(len(raw) <= 49152, 'initiator_receipt_bounds')
-            receipt = _decode(raw, budget)
-            _require(set(receipt) == {'format', 'initiator_task_id', 'principal', 'session_id', 'result_id',
-                'consume_notifications', 'effects'} and receipt['format'] == 'workflow-sequential-decision-receipt@2'
-                and type(receipt['effects']) is dict and _bytes(receipt) == raw
-                and all(receipt[key] == row[key] for key in ('initiator_task_id', 'principal', 'session_id', 'result_id'))
-                and row['id'] == _id('receipt', row['initiator_task_id'], row['session_id'], str(row['result_id'])),
-                'initiator_receipt_conflict')
-            ids = receipt['consume_notifications']
-            _require(type(ids) is list and len(ids) <= 32 and all(type(key) is str for key in ids) and len(set(ids)) == len(ids)
-                and ids == value.get('consume_notifications', sorted(pages.get((row['initiator_task_id'], row['session_id']), []))),
-                'initiator_receipt_conflict')
-            for key in ids:
+            value, receipt = _receipt_value(conn, row, pages.get((row['initiator_task_id'], row['session_id']), []), budget)
+            for key in receipt['consume_notifications']:
                 _require((row['initiator_task_id'], row['session_id'], key) in deliveries, 'initiator_consume_not_delivered')
                 expected_consumed.add((row['initiator_task_id'], key, row['session_id'], row['id']))
     _require({tuple(row[key] for key in ('initiator_task_id', 'notification_id', 'session_id', 'receipt_id'))
         for row in data['workflow_seq_consumed_notifications']} == expected_consumed, 'initiator_consumption_conflict')
+    if check_effects is not None:
+        _require(len(data['workflow_seq_consumption_receipts']) == 1, 'initiator_receipt_conflict')
+        check_effects(row, value, receipt['effects'])
     return expected_consumed
 
 

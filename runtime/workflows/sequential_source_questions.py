@@ -2,9 +2,13 @@
 from __future__ import annotations
 
 import sqlite3
+from typing import TYPE_CHECKING
 
 from contextlib import closing
 from runtime.workflows.sequential_history import _ReadBudget, _require
+
+if TYPE_CHECKING:
+    from runtime.workflows.sequential_source_history import _ValidatedPage
 
 
 def chain_join_ids(conn: sqlite3.Connection, task: dict, budget: _ReadBudget, *, narrow: bool) -> list[str]:
@@ -60,26 +64,32 @@ def member_runs(conn: sqlite3.Connection, source: str, wait_id: str,
     from runtime.workflows.sequential_history import _sql_budget
     budget = _ReadBudget(deadline=budget.deadline)
     with _sql_budget(conn, budget):
-        from runtime.workflows.sequential_engine import _engine_rows
-        from runtime.workflows.sequential_task_history import _data_types
-        waits = _engine_rows(conn, 'workflow_seq_source_wait_sets', budget, 'id=?', (wait_id,))
-        _require(len(waits) == 1 and waits[0]['source_task_id'] == source, 'initiator_wait_set_conflict')
-        selected = []
-        for key in dict.fromkeys(run_ids):
-            rows = _engine_rows(conn, 'workflow_seq_runs', budget, 'id=?', (key,), columns=RUN_COLUMNS)
-            if not rows or rows[0]['source_task_id'] != source:
-                continue
-            run = rows[0]
-            members = _engine_rows(conn, 'workflow_seq_source_memberships', budget, 'run_id=?', (key,))
-            _require(len(members) == 1 and members[0]['wait_set_id'] == wait_id
-                and run['engine_version'] == 2 and run['org_slug'] == waits[0]['org_slug']
-                and run['source_principal'] == waits[0]['source_principal']
-                and (members[0]['source_task_id'], members[0]['source_result_id'], members[0]['start_operation_key']) ==
-                    (source, run['source_result_id'], run['start_operation_key']), 'initiator_membership_conflict')
-            _data_types({'workflow_seq_runs': rows, 'workflow_seq_source_memberships': members}, budget)
-            _require(run['state'] in ('running', 'held', 'finished'), 'initiator_membership_conflict')
-            selected.append(run)
-        return selected
+        return _member_runs(conn, source, wait_id, run_ids, budget)
+
+
+def _member_runs(conn: sqlite3.Connection, source: str, wait_id: str,
+                 run_ids: tuple[str, ...], budget: _ReadBudget) -> list[dict]:
+    """Perform the original probes in the caller's already paid SQL scope."""
+    from runtime.workflows.sequential_engine import _engine_rows
+    from runtime.workflows.sequential_task_history import _data_types
+    waits = _engine_rows(conn, 'workflow_seq_source_wait_sets', budget, 'id=?', (wait_id,))
+    _require(len(waits) == 1 and waits[0]['source_task_id'] == source, 'initiator_wait_set_conflict')
+    selected = []
+    for key in dict.fromkeys(run_ids):
+        rows = _engine_rows(conn, 'workflow_seq_runs', budget, 'id=?', (key,), columns=RUN_COLUMNS)
+        if not rows or rows[0]['source_task_id'] != source:
+            continue
+        run = rows[0]
+        members = _engine_rows(conn, 'workflow_seq_source_memberships', budget, 'run_id=?', (key,))
+        _require(len(members) == 1 and members[0]['wait_set_id'] == wait_id
+            and run['engine_version'] == 2 and run['org_slug'] == waits[0]['org_slug']
+            and run['source_principal'] == waits[0]['source_principal']
+            and (members[0]['source_task_id'], members[0]['source_result_id'], members[0]['start_operation_key']) ==
+                (source, run['source_result_id'], run['start_operation_key']), 'initiator_membership_conflict')
+        _data_types({'workflow_seq_runs': rows, 'workflow_seq_source_memberships': members}, budget)
+        _require(run['state'] in ('running', 'held', 'finished'), 'initiator_membership_conflict')
+        selected.append(run)
+    return selected
 
 
 def has_unfinished(conn: sqlite3.Connection, source: str, budget: _ReadBudget) -> bool:
@@ -127,7 +137,8 @@ def unfinished_page(conn: sqlite3.Connection, source: str, wait_id: str,
 
 def pending_runs(conn: sqlite3.Connection, source: str, session: str | None,
                  wait_id: str, budget: _ReadBudget, metadata: dict, *,
-                 after: int = 0) -> tuple[list[dict], bool, int | None]:
+                 after: int = 0, capture_page: bool = False, ordinary_wake: bool = False
+                 ) -> tuple[list[dict], bool, int | None, _ValidatedPage | None]:
     """Fixed unfinished headers + page custody; run replay belongs to its writer."""
     from runtime.workflows.sequential_engine import _engine_rows
     from runtime.workflows.sequential_run_validation import _read_selected
@@ -143,13 +154,15 @@ def pending_runs(conn: sqlite3.Connection, source: str, session: str | None,
     ids = [run['id'] for run in unfinished]
     keys = [row['notification_id'] for row in pending]
     delivered_ids = set()
+    page = None
     if session:
         deliveries = _engine_rows(conn, 'workflow_seq_inbox_deliveries', budget,
             'initiator_task_id=? AND session_id=?', (source, session))
         _require(len(deliveries) <= 32, 'initiator_page_bounds')
         keys.extend(row['notification_id'] for row in deliveries)
         wait = _engine_rows(conn, 'workflow_seq_source_wait_sets', budget, 'id=?', (wait_id,))[0]
-        validate_session(conn, metadata, wait['org_slug'], source, session, budget)
+        page = validate_session(conn, metadata, wait['org_slug'], source, session, budget,
+                                capture_page=capture_page, ordinary_wake=ordinary_wake)
     for row in pending:
         pending_key(conn, metadata, source, row['notification_id'], budget)
     for key in dict.fromkeys(keys):
@@ -162,7 +175,8 @@ def pending_runs(conn: sqlite3.Connection, source: str, session: str | None,
         _data_types({'workflow_seq_consumed_notifications': consumed}, budget)
         _foreign_keys(conn, 'workflow_seq_consumed_notifications', consumed, budget, schema_budget=budget)
         ids.append(inbox[0]['run_id'])
-        if session and any(row['notification_id'] == key for row in deliveries):
+        if session and (page is None or key not in page.handled) and any(
+                row['notification_id'] == key for row in deliveries):
             delivered_ids.add(inbox[0]['run_id'])
     selected = member_runs(conn, source, wait_id, tuple(ids), budget)
     _require(set(ids) == {run['id'] for run in selected}, 'initiator_membership_conflict')
@@ -177,4 +191,4 @@ def pending_runs(conn: sqlite3.Connection, source: str, session: str | None,
         _require(len(row) == 1, 'initiator_membership_conflict')
         order[run['id']] = row[0][0]
     selected.sort(key=lambda run: order[run['id']])
-    return selected, bool(pending), continuation
+    return selected, bool(pending), continuation, page

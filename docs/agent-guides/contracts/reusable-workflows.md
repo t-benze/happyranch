@@ -735,8 +735,12 @@ all batches, memberships, inbox deliveries/consumption receipts and notification
 document/old-Coding instance namespaces remain distinct; selected ownership
 rejects conflicting cross-family bindings. There is no sequential run FK into
 those retained families. The original Coding discriminator still checks selected
-native task/result metadata on its retained 16 MiB allowance. Unpinned settings
-generations and disconnected retained or sequential data are excluded: their
+native task/result metadata. This task-scoped history reader gives the cumulative
+C ledger 275,478 work steps and 128,030,211 charged bytes. The private saved
+task/result recognizer gives 55,868 steps and 30,272,277 charged bytes, transferred
+once into C, including acquired charges on failure. The earlier absolute deadline,
+row/value and SQL ceilings still apply. Unpinned settings generations and
+disconnected retained or sequential data are excluded: their
 corruption no longer vetoes this task
 GET. This is the accepted trade-off, not an integrity certificate for the org.
 A task with no workflow uses indexed link/existence lookups and returns empty
@@ -2341,8 +2345,10 @@ A is re-entered for native
 metadata. Only one native progress handler is active at a time; nested layout
 and scoped FK/native-column schema inspection restore the enclosing handler.
 Scoped task/write/mixed replay uses its existing A ledger for native ABI and
-schema acquisition; native data discrimination, FK target probes, replay and
-cancellation headroom remain on C with every original cap and deadline intact.
+schema acquisition. C pays for native data discrimination, FK target probes,
+replay and applicable cancellation headroom. Task-scoped history alone uses
+the work and byte ceilings described above. Observed/reference, write and resume
+ledgers keep their existing limits and deadlines.
 Fixed source-literal
 reference construction before the helper yields is unmetered SQL, bracketed only
 by B's deadline checks. Individual cells remain at most 1 MiB; existing
@@ -4422,6 +4428,15 @@ current immutable delivered page retain their order, 32-row page size and
 cursor. Each page notification is checked against its inbox and consumption
 rows and memberships; damage refuses, never means no outstanding work. The
 current-result receipt retains its exact page/consumed-set proof.
+A saved report must match the stored result and the current manager and session.
+The pending-layout reader verifies the full delivered page and the exact receipt
+even while other work is outstanding. Within that same dependency read it
+matches the ordered delivery scope for the receipt check and reconciles consumed
+keys in both directions without reconstructing the same message again.
+Before publishing the saved result, a fresh read binds its decision and receipt
+to the current manager session and checks the recorded effects against that
+action. The existing locked take rechecks the offered handoff and manager
+session before releasing any original cancellation controls.
 
 Clause(c), explicitly changed text: consumed finished source runs are no longer
 replayed or listed by readiness, prompt, done/control/wait. They belong to the
@@ -4436,7 +4451,61 @@ continuation when a 33rd header exists. Every explicitly addressed run is
 authenticated by key even outside the displayed page. Historical source
 session receipts outside the addressed page/result are no longer a source
 question's veto (clause(b)); current-page/current-result custody remains strict.
-Classic, engine-1 and retained paths keep complete source validation.
+On the eligible pending layout, standalone ordinary readiness reads validate
+the current source and pending complement without reconstructing a handled
+notification. This includes passive-owner evaluation, ordinary eligibility,
+ordinary child discovery and prompt preview. The preview keeps the stored
+cursor and omits handled messages before rendering or loading run details.
+Reads nested in an existing database lock scope retain
+full page validation. Each suppressed message must reconcile with the bound native
+result, exact ordered receipt and spend relations in the same read. With an
+unfinished run or ordinary dependency, that binding check grants no final
+continuation. Strict saved-report observations still validate the entire
+delivered page. Classic, engine-1 and retained paths keep complete source
+validation.
+
+On classic storage, the fresh post-insert Start writer validates the complete
+graph before using stock native recognition when a different Start result on the
+same source still has a live run. This consumes the original writer allowance
+before the resulting cancellation reserve. Exact replay and earlier
+prospective validation keep their original paths. Finished runs can still owe
+unspent notices.
+
+#### Offline diagnosis for a named source
+
+Use the audit on a complete, quiescent private copy, including any required WAL.
+From the source checkout with its locked Python environment, run
+`python -m scripts.audit_sequential_task --database COPY --org ORG --task TASK --capture CAPTURE --witness MANIFEST`.
+Supply `--session SID` for a strict diagnosis of one session on the eligible
+pending layout. The read uses one connection and a read transaction with
+foreign keys and query-only mode. The five-second deadline covers witness
+loading, the read, rollback and close.
+
+The manifest is a JSON object of at most 1 MiB containing `org`, `task`,
+`capture`, `coverage` and `sessions`. Verify the capture provenance
+independently before running the audit. Use `coverage: "complete"` for the
+task's full admission and delivery history, or `"selected"` with just the
+requested session. List at most 256 sessions in increasing admission count.
+Each entry records `actor`, `sid`, `count`, `result`, `status`, `action`,
+`receipt_required` and the ordered `page` of up to 32 delivered IDs. Capture
+the result identity and command from independent completion evidence, and
+the page from independent delivery evidence. Include empty pages and sessions
+with a proven absent result, using null result, status and action. A witness
+can also pin `command_digest` to the SHA-256 of stored decision text as UTF-8.
+Surviving receipts alone cannot establish complete coverage.
+
+A clean task audit requires full task history replay and an independent
+comparison of results, deliveries, receipt obligations and effects on the same
+snapshot. Comparison begins after successful replay and uses the audit ledger
+after witness loading and cleanup reservation, including the original receipt
+membership probes. C keeps its progress handler and aggregate row ceiling
+throughout comparison. The row gate and available audit bytes apply before
+each gated fetch. A selected diagnosis keeps its separate membership allowance
+and checks only its stated session. Foreign reverse relations
+outside the named task are outside the claim. Historical damage to handled
+messages can remain undetected until a strict read reaches it. The command
+reports clean (0), reached integrity failure (1), incomplete (2), or
+unavailable (3). It reports no stored payloads and makes no repairs.
 
 `workflow_seq_source_session_results` on native
 `task_results(task_id,agent,session_id)` preserves the exact current-session

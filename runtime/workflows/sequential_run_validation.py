@@ -8,7 +8,7 @@ from __future__ import annotations
 import sqlite3
 from contextlib import closing
 from typing import Any
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 
 from runtime.infrastructure.workflow_schema import _candidate_reserve, _execute_ddl, _schema_snapshot, _structure_cells
 from runtime.infrastructure.workflow_sequential_schema import (
@@ -59,7 +59,8 @@ def _selected_structure(conn: sqlite3.Connection, budget: _Budget) -> tuple[tupl
 
 def _selected_rows(conn: sqlite3.Connection, table: str, metadata: tuple[tuple, ...],
                    budget: _ReadBudget, *, columns: tuple[str, ...],
-                   where: str, args: tuple) -> Iterator[dict]:
+                   where: str, args: tuple,
+                   repeat_probe: tuple[str, int, Callable[[int, int], bool]] | None = None) -> Iterator[dict]:
     # Complete schema was independently matched; names/types are trusted only
     # after that match. Reuse pre-fetch typeof/length gating, never SELECT *.
     # These exact columns were acquired and matched inside this snapshot by
@@ -73,7 +74,8 @@ def _selected_rows(conn: sqlite3.Connection, table: str, metadata: tuple[tuple, 
         return
     kinds = {'TEXT': 'text', 'INTEGER': 'integer', 'BLOB': 'blob'}
     allowed = tuple((kinds[row[2]],) + (() if row[3] else ('null',)) for row in metadata)
-    for row in _bounded_rows(conn, table, names, allowed, budget, where=where, args=args):
+    for row in _bounded_rows(conn, table, names, allowed, budget, where=where, args=args,
+                             repeat_probe=repeat_probe):
         values = row[:len(names)]
         budget.reserve(512 + 128 * len(names) + 2 * sum(
             len(value.encode('utf8')) if type(value) is str else len(value)
@@ -181,9 +183,11 @@ def _selected_settings(data: dict[str, list[dict]], definitions: dict[str, Compi
 
 
 def _read_selected(conn: sqlite3.Connection, metadata: dict, table: str, budget: _ReadBudget,
-                   where: str, args: tuple, *, omit: tuple[str, ...] = ()) -> list[dict]:
+                   where: str, args: tuple, *, omit: tuple[str, ...] = (),
+                   repeat_probe: tuple[str, int, Callable[[int, int], bool]] | None = None) -> list[dict]:
     columns = tuple(row[1] for row in metadata[table] if row[1] not in omit)
-    return list(_selected_rows(conn, table, metadata[table], budget, columns=columns, where=where, args=args))
+    return list(_selected_rows(conn, table, metadata[table], budget, columns=columns, where=where, args=args,
+                               repeat_probe=repeat_probe))
 
 
 def _original_pins(conn: sqlite3.Connection, metadata: dict, *, org_slug: str, definition_id: str,
@@ -271,7 +275,8 @@ def _ownership(conn: sqlite3.Connection, metadata: dict, *, org_slug: str, run: 
 
 def validate_selected_run_uncommitted(conn: sqlite3.Connection, *, org_slug: str, run_id: str,
                                       scope: str, evidence_ids: tuple[str, ...] = (),
-                                      visit_id: str | None = None, event_id: str | None = None) -> _ReadBudget:
+                                      visit_id: str | None = None, event_id: str | None = None,
+                                      fresh_start: bool = False) -> _ReadBudget:
     """Validate selected writes in the caller transaction; return charged work.
 
     Replay selectors name the original accepted visit or transition event.
@@ -279,6 +284,7 @@ def validate_selected_run_uncommitted(conn: sqlite3.Connection, *, org_slug: str
     diagnostic accounting, not authority, behavioral proof or a new allowance.
     """
     _require(conn.in_transaction, 'validation_requires_transaction')
+    _require(not fresh_start or scope == 'admission', 'admission_scope_invalid')
     if scope != 'admission':
         return _validate_lifecycle(conn, org_slug=org_slug, run_id=run_id, scope=scope, evidence_ids=evidence_ids,
                                    visit_id=visit_id, event_id=event_id)
@@ -314,7 +320,8 @@ def validate_selected_run_uncommitted(conn: sqlite3.Connection, *, org_slug: str
             validate_control_write(conn, org_slug=org_slug, deadline=budget.deadline,
                 reserve_cancellation=True, run_ids=frozenset((run_id,)),
                 source_ids=frozenset((run['source_task_id'],)),
-                definition_ids=frozenset((run['definition_id'],)), settings_ids=frozenset((run['settings_id'],)))
+                definition_ids=frozenset((run['definition_id'],)), settings_ids=frozenset((run['settings_id'],)),
+                fresh_start=run if fresh_start else None)
             budget.check()
             return budget
         compiled, settings, snapshot = _original_pins(conn, metadata, org_slug=org_slug,

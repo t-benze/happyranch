@@ -11,8 +11,9 @@ A refused oversized batch is a disabled transition with zero writes.
 `WorkflowContinuation.callback_uncommitted` / `preflight_start_uncommitted` map to
 Admit; `settle_source_runs` to Settle; dispatcher/hold/control to Launch, Hold and
 Recover; `apply_control_uncommitted` / `finish_cancellation_uncommitted` to Cancel
-and Return; result-owned delivery consumption to Drain; native done to Done.
+and Return; result-owned consumption of a selected subset to Drain; native done to Done.
 The source's one genuine terminal transition abstracts its once-only parent wake.
+Done requires cleared run and ordinary dependencies and performs no page acknowledgement.
 
 Capacity is per run; it abstracts an OWN read plus the unchanged reserve, never
 a sum over active runs. NoCountRefusal checks that a legal start remains enabled
@@ -31,3 +32,25 @@ and a distinct task-scratch metadir. The negative config must violate
 SourceFinalOnly when a member return completes its source. TLC results belong in
 the PR/task evidence, not a new CI gate; the bounded renewal is recorded in
 [RESULTS.md](RESULTS.md).
+
+`WorkflowDelivery` models immutable ordered pages with two sessions, three
+notices and a two-key page cap. Arrivals after Take cannot enter its frozen
+page. Omission selects that page. Explicit submission can select any subset,
+including empty. Ack records the receipt and spent keys together. Ordinary
+observation and exact replay change no delivery state. A clean audit requires
+successful replay and a complete independent witness. Historical damage can
+survive ordinary observation. With weak fairness of Take, a pending page is
+eventually offered while another session is available. Acknowledgement remains
+a caller decision.
+
+Use the same pinned TLC command with module `WorkflowDelivery` and
+`delivery-current.cfg`. Use separate metadirs for `delivery-crossed.cfg`,
+`delivery-drop.cfg` and `delivery-stale.cfg`. Crossed authority must violate
+BoundReceipt. Dropping unacknowledged IDs or applying a stale receipt to a new
+page must violate Residual. These are finite state checks of identity and
+delivery conservation. They give no deadline or capacity measurements.
+
+The models cover receipt, delivery and continuation state. They do not model
+reader work or byte limits, SQLite progress and row charging, or classic
+admission exhaustion before the cancellation reserve. Those properties need
+separate evidence on the corresponding runtime paths.

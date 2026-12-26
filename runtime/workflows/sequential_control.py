@@ -430,7 +430,8 @@ def validate_control_write(conn: sqlite3.Connection, *, org_slug: str, deadline:
                            run_ids: frozenset[str] | None = None,
                            source_ids: frozenset[str] = frozenset(),
                            definition_ids: frozenset[str] = frozenset(),
-                           settings_ids: frozenset[str] = frozenset()) -> None:
+                           settings_ids: frozenset[str] = frozenset(),
+                           fresh_start: dict | None = None) -> None:
     """Validate resulting history on the original deadline before commit.
 
     Admission, initiator delivery/consumption/source outer settlement, generic
@@ -448,7 +449,7 @@ def validate_control_write(conn: sqlite3.Connection, *, org_slug: str, deadline:
     first = frozenset((min(run_ids),)) if run_ids else run_ids
     selected = read_write_history(conn, expected_org_slug=org_slug, deadline=deadline,
         run_ids=first, source_ids=source_ids, definition_ids=definition_ids, settings_ids=settings_ids,
-        run_write=bool(run_ids), fresh_fences=fresh_fences)
+        run_write=bool(run_ids), fresh_fences=fresh_fences, fresh_start=fresh_start)
     if selected.run_owned:
         from runtime.workflows.sequential_history_allowance import fresh_capacity, own_counters, require_room
         for key in sorted(run_ids):
