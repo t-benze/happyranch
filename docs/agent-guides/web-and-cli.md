@@ -4443,6 +4443,10 @@ uses prereq `model_provider_mode` and shares Model's draft and Save. Custom
 profiles show a disabled field. The pane labels `invalid_model_provider` errors
 as Model provider. For Pi and OpenCode with a valid explicit provider, an
 empty or null model returns `required` on creation, enrollment and updates.
+With Pi, enter a model such as `zai-org/GLM-5.3` and the provider `sail` in
+separate fields. A leading prefix matching the provider exactly is optional
+and stripped once for launch only. With OpenCode, a slash-qualified model
+must start with the selected provider.
 A stale CLI requires reloading and reapplying provider, model and effort.
 Changing or clearing the provider can prevent pending Codex recovery.
 Whitespace alone in Model returns `blank_model` before

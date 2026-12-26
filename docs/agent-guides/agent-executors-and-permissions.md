@@ -750,6 +750,7 @@ deployment and managed policy determine availability and actual routing.
 | CLI | Model provider | Model | Reasoning effort | What the child requests |
 | --- | --- | --- | --- | --- |
 | [Pi 1.10.0](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/cli.md) | `deepseek` | `deepseek-flash` | `high` | `--provider deepseek --model deepseek-flash --thinking high` |
+| Pi (namespaced model ID) | `sail` | `zai-org/GLM-5.3` | `high` | `--provider sail --model zai-org/GLM-5.3 --thinking high` |
 | [OpenCode 2.0.12](https://opencode.ai/docs/models/) | `openrouter` | `openrouter/anthropic/claude-sonnet-5` | `high` | `-m openrouter/anthropic/claude-sonnet-5#high` in the same standalone workspace |
 | [Codex 0.179.0](https://developers.openai.com/codex/config-reference/) | `lab_a` | optional `gpt-5` | optional | `-c 'model_provider="lab_a"'` on exec and resume. Use a configured ID. Managed requirements can override it. Work Cloud managed local access does not support this option. |
 | [Claude Code 2.1.353](https://code.claude.com/docs/en/third-party-integrations) | `vertex` | optional `sonnet` | optional | Only the child gets `CLAUDE_CODE_USE_VERTEX=1` with the five other switches empty. |
@@ -757,10 +758,14 @@ deployment and managed policy determine availability and actual routing.
 For the first three, use a 1–64 character ASCII ID beginning with a letter or
 digit and continuing with letters, digits, dots, hyphens or underscores.
 An explicit provider limits the authored model to 512 UTF-8 bytes. Pi and
-OpenCode require a model. Give a bare ID or qualify it once with the identical
-provider. For nested IDs use `provider/vendor/model`. Pi also accepts
+OpenCode require a model. Pi sends the provider separately and keeps model
+namespaces such as `zai-org/GLM-5.3` intact. A leading `sail/` is optional
+when the provider is `sail`; HappyRanch removes it once at launch. Repeated
+leading provider prefixes or case-only matches are invalid. Pi also accepts
 `deepseek/deepseek-flash:high` and sends one thinking flag. Pi can match models
-fuzzily. A recognized suffix or OpenCode variant must agree with explicit effort.
+fuzzily. For OpenCode, give a bare ID or qualify it once with the identical
+provider. Use `provider/vendor/model` for nested IDs. A recognized Pi suffix
+or OpenCode variant must agree with explicit effort.
 
 Claude accepts one of `bedrock`, `mantle`, `vertex`, `foundry`, `anthropicAws`
 or `anthropicGoogleCloud`. Use an unversioned `anthropic.` model with Mantle

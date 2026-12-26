@@ -162,8 +162,11 @@ existing synthetic ASGI fixture and decision consumer without lifespan or
 provider launches. It checks admission without effort, every built-in model
 shape, exact configured aliases, unset/custom compatibility, whole-decision
 refusal before child allocation, pinned-model saves and stale saved overrides
-before executor construction. It is outside required lint/static checks,
-retired units, general integration and Product E2E.
+before executor construction. For explicit Pi providers it checks authored
+save/refetch, invalid selections and compatibility with OpenCode model prefixes.
+A deterministic executable Pi stub captures argv and stdin from new and resumed
+launches on the adapter and inline compatibility paths. It is outside required
+lint/static checks, retired units, general integration and Product E2E.
 
 ## Focused harness switch routes (THR-422 PR A)
 

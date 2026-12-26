@@ -1,6 +1,6 @@
 # Optional agent reasoning effort
 
-**Provider selection (THR-445).** Model and effort stay in authored form. A recognized Pi suffix and a matching effort produce one thinking option. OpenCode can use a bare model with a provider and emits one qualified selector. See the [four-CLI guide](../agent-guides/agent-executors-and-permissions.md#model-provider).
+**Provider selection (THR-445).** Provider, model and effort stay in authored form. Pi sends the provider in its own flag and preserves model namespaces. An optional exact provider prefix is removed once at launch. A recognized Pi suffix and a matching effort produce one thinking option. OpenCode can use a bare model with a provider and emits one qualified selector. See the [four-CLI guide](../agent-guides/agent-executors-and-permissions.md#model-provider).
 
 Per-task selection is specified in [THR-356 overrides](2026-11-13-task-model-reasoning-overrides.md); its explicit-task effort membership gate does not change the agent-default grammar below.
 
