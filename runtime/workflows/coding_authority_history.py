@@ -5,7 +5,7 @@ import math
 import re
 import sqlite3
 import sys
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import ClassVar
@@ -41,6 +41,7 @@ class _Budget:
     consumed: int = 0
     accepted_rows: int = 0
     traversed: int = 0
+    _byte_limit: ClassVar[int] = _BYTE_LIMIT
     _settle_records: ClassVar[bool] = False
     _record_opening: ClassVar[tuple[int, int, int] | None] = None
     _record_kept: ClassVar[int] = 0
@@ -120,7 +121,8 @@ class _Budget:
     def step(self) -> None:
         self._alive()
         self.traversed += 1
-        _budget_check(self.traversed <= _TRAVERSAL_LIMIT, _check, self, 'work', 1, _TRAVERSAL_LIMIT - self.traversed + 1)
+        limit = self.traversal_limit
+        _budget_check(self.traversed <= limit, _check, self, 'work', 1, limit - self.traversed + 1)
 
     def candidate(self) -> None:
         self._alive()
@@ -130,7 +132,7 @@ class _Budget:
     @property
     def remaining_bytes(self) -> int:
         self._alive()
-        return _BYTE_LIMIT - self.consumed
+        return self._byte_limit - self.consumed
 
     def _charge_reused(self, consumed: int, accepted_rows: int, traversed: int) -> None:
         """Import already-proved work once into an original default ledger.
@@ -166,7 +168,8 @@ class _Budget:
                 _check(len(value) <= _VALUE_LIMIT)
                 _check(value.decode('utf8').encode('utf8') == value)
                 self.consumed += len(value)
-                _budget_check(self.consumed <= _BYTE_LIMIT, _check, self, 'bytes', len(value), _BYTE_LIMIT - self.consumed + len(value))
+                _budget_check(self.consumed <= self._byte_limit, _check, self, 'bytes',
+                              len(value), self._byte_limit - self.consumed + len(value))
             elif storage == 'real':
                 _check(math.isfinite(value))
         return values
@@ -186,7 +189,8 @@ class _Budget:
                 _check(0 < size <= _VALUE_LIMIT)
                 if not charged:
                     self.consumed += size
-                    _budget_check(self.consumed <= _BYTE_LIMIT, _check, self, 'bytes', size, _BYTE_LIMIT - self.consumed + size)
+                    _budget_check(self.consumed <= self._byte_limit, _check, self, 'bytes',
+                                  size, self._byte_limit - self.consumed + size)
         return values
 
 
@@ -194,7 +198,9 @@ def _bounded_rows(conn: sqlite3.Connection, table: str, columns: tuple[str, ...]
                   allowed: tuple[tuple[str, ...], ...], budget: _Budget, *,
                   where: str = '1', args: tuple = (), maximum: int = _CALL_ROW_LIMIT,
                   with_rowid: bool = False, value_limit: int = _VALUE_LIMIT,
-                  pinned_rowid: bool = False) -> Iterator[tuple]:
+                  pinned_rowid: bool = False,
+                  selected_index: str | None = None,
+                  repeat_probe: tuple[str, int, Callable[[int, int], bool]] | None = None) -> Iterator[tuple]:
     """Private trusted-schema composition; singleton keyset pages, no OFFSET.
 
     Every payload cell is withheld unless the WHOLE row fits its original
@@ -222,16 +228,25 @@ def _bounded_rows(conn: sqlite3.Connection, table: str, columns: tuple[str, ...]
                      f"OR length(CAST({name} AS BLOB))<={value_limit}))")
     shape = ' AND '.join(gates)
     valid = '_scan_shape AND ? > 0 AND _scan_size<=?'
-    query = ('WITH candidate AS (SELECT rowid AS _scan_rowid,' + ','.join(names)
-             + ' FROM ' + quote(table) + ' WHERE (' + where
-             + ') AND rowid>=? ORDER BY rowid LIMIT 1), '
-             + 'measured AS MATERIALIZED (SELECT *,(' + shape + ') AS _scan_shape,('
-             + size + ') AS _scan_size FROM candidate), '
-             + 'gated AS MATERIALIZED (SELECT *,(' + valid + ') AS _scan_valid FROM measured) '
+    select = 'SELECT rowid AS _scan_rowid,' + ','.join(names) + ' FROM ' + quote(table)
+    if selected_index is not None:
+        _check(not pinned_rowid and repeat_probe is None)
+        select += ' INDEXED BY ' + quote(selected_index)
+    ordered = select + ' WHERE (' + where + ') AND rowid>=? ORDER BY rowid LIMIT '
+    projection = ('gated AS MATERIALIZED (SELECT *,(' + valid + ') AS _scan_valid FROM measured) '
              + 'SELECT _scan_rowid,_scan_valid,'
              + ','.join(f'CASE WHEN _scan_valid THEN {name} ELSE NULL END' for name in names)
              + ',' + ','.join(f'typeof({name})' for name in names)
              + ',CASE WHEN _scan_shape THEN _scan_size ELSE NULL END FROM gated')
+
+    def measured(shape: str, size: str) -> str:
+        return ('measured AS MATERIALIZED (SELECT *,(' + shape + ') AS _scan_shape,('
+                + size + ') AS _scan_size FROM candidate), ')
+
+    query = 'WITH candidate AS (' + ordered + '1), ' + measured(shape, size) + projection
+    repeated = None
+    if repeat_probe is not None:
+        _check(not pinned_rowid)
     if pinned_rowid:
         # Only literal-schema rowid tables in an owned, unchanged snapshot.
         # Withhold the entire payload until the scalar gate passes, without
@@ -268,7 +283,7 @@ def _bounded_rows(conn: sqlite3.Connection, table: str, columns: tuple[str, ...]
                     _check(values is not None)
                     row = (identity, fits, *values, *types, total)
                 else:
-                    cursor.execute(query, args + (after, remaining, budget.remaining_bytes))
+                    cursor.execute(repeated or query, args + (after, remaining, budget.remaining_bytes))
                     row = cursor.fetchone()
                 if row is None:
                     return
@@ -298,6 +313,34 @@ def _bounded_rows(conn: sqlite3.Connection, table: str, columns: tuple[str, ...]
             if identity == _INTEGER_MAX:
                 return
             after = identity + 1
+            if repeat_probe is not None:
+                first_column, width, eligible = repeat_probe
+                repeat_probe = None
+                if eligible(len(names), value_limit):
+                    if all(choices[0] in ('text', 'blob', 'integer')
+                           and choices in ((choices[0],), (choices[0], 'null')) for choices in allowed):
+                        typed_gates = []
+                        sizes = []
+                        for name, choices in zip(names, allowed, strict=True):
+                            kind = choices[0]
+                            length = f'length(CAST({name} AS BLOB))'
+                            test = '1' if kind == 'integer' else f'{length}<={value_limit}'
+                            absent = f'{name} IS NULL' if 'null' in choices else '0'
+                            typed_gates.append(f"(CASE typeof({name}) WHEN '{kind}' THEN {test} ELSE {absent} END)")
+                            if kind != 'integer':
+                                sizes.append(f'coalesce({length},0)')
+                        shape, size = ' AND '.join(typed_gates), '+'.join(sizes) or '0'
+                    hit = 'EXISTS(SELECT 1 FROM hit)'
+                    # Declare the stock ordered query first to keep its binding
+                    # positions. The point test reuses its direct arm and L.
+                    lower = f'?{len(args) + 1}'
+                    direct = quote(first_column) + ' IN (' + ','.join(f'?{i}' for i in range(1, width + 1)) + ')'
+                    repeated = ('WITH ordered AS (' + ordered + '(NOT ' + hit + ')), '
+                                + 'hit AS MATERIALIZED (SELECT 1 FROM ' + quote(table)
+                                + ' WHERE rowid=' + lower + ' AND CASE WHEN ' + direct + ' THEN 1 ELSE 0 END), '
+                                + 'candidate AS (' + select + ' WHERE rowid=' + lower + ' AND ' + hit
+                                + ' UNION ALL SELECT * FROM ordered), '
+                                + measured(shape, size) + projection)
     except (sqlite3.Error, UnicodeError, OverflowError):
         raise CodingAuthorityHistoryError(_REFUSAL) from None
     finally:

@@ -1,7 +1,8 @@
 """Stage 2A cases in the supported private schema venue; no daemon/provider."""
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
+from tempfile import TemporaryDirectory
 import hashlib
 import json
 import os
@@ -325,68 +326,271 @@ def _corruption(ns: dict[str, Any], f: Any) -> None:
     _retained(ns, f)
 
 
-def _plans(ns: dict[str, Any], f: Any) -> None:
-    # Match both the ordinary reader and admission's PRAGMA defer_foreign_keys
-    # mode. Deferred parent resolution must use keyed child lookups for both
-    # run and predecessor-event references.
-    event_sql = ("INSERT INTO workflow_seq_events "
-        "(id,run_id,engine_version,sequence,operation_key,kind,prior_digest,event_bytes,event_digest) "
-        "VALUES (?,?,2,1,?,'admitted',?,?,?)")
-    roots = {row[0]: row[1] for row in f.conn.execute(
-        'SELECT rootpage,name FROM sqlite_schema WHERE rootpage>0')}
-    original_deferred = f.conn.execute('PRAGMA defer_foreign_keys').fetchone()[0]
+_SELECTED = 'idx_task_thread_links_selected'
+
+
+def _link_programs(conn: sqlite3.Connection, writer: str, *, run: str | None = None) -> list:
+    roots = {r[0]: r[1] for r in conn.execute('SELECT rootpage,name FROM sqlite_schema WHERE rootpage>0')}
+    fks = [tuple(r) for r in conn.execute('PRAGMA foreign_key_list(task_thread_links)')]
+    indexes = [tuple(r) for r in conn.execute('PRAGMA index_list(task_thread_links)')]
+    columns = {r[1]: [tuple(c) for c in conn.execute(f'PRAGMA index_xinfo("{r[1]}")')] for r in indexes}
+    print('PR2_LINK_LAYOUT', json.dumps(dict(roots=roots, fks=fks, indexes=indexes, columns=columns,
+          table=[tuple(r) for r in conn.execute('PRAGMA table_xinfo(task_thread_links)')])), flush=True)
+    assert {r[3] for r in fks if r[2] == 'tasks' and r[4] == 'id'} == {'root_task_id', 'selected_task_id'}
+    assert not conn.in_transaction and conn.execute('PRAGMA foreign_keys').fetchone()[0] == 1
+    original = conn.execute('PRAGMA defer_foreign_keys').fetchone()[0]
+    statements = {
+        'probe': ('INSERT INTO tasks(id,status,assigned_agent,team,brief,created_at,updated_at) '
+                  'VALUES (?,?,?,?,?,?,?)', ('plan-task', 'pending', 's3_author', 'engineering',
+                  'Plan only', '2026-12-07T00:00:00+00:00', '2026-12-07T00:00:00+00:00')),
+        'writer': (writer, ()),
+    }
+    if run:
+        statements['event'] = (("INSERT INTO workflow_seq_events "
+            "(id,run_id,engine_version,sequence,operation_key,kind,prior_digest,event_bytes,event_digest) "
+            "VALUES (?,?,2,1,?,'admitted',?,?,?)"), ('plan-event', run, 'plan-operation', '0'*64, b'{}', '0'*64))
+    checks = []
+    conn.execute('BEGIN')
     try:
         for deferred in (0, 1):
-            f.conn.execute('PRAGMA defer_foreign_keys=' + str(deferred))
-            explain = 'EXPLAIN /* deferred=' + str(deferred) + ' */ '
-            program = [tuple(row) for row in f.conn.execute(explain + event_sql,
-                ('plan-event', f.ids.run_id, 'plan-operation', '0' * 64, b'{}', '0' * 64))]
-            cursors = {}
-            opened, scans, run_scans = set(), [], []
-            for row in program:
-                if row[1] in ('OpenRead', 'OpenWrite'):
-                    cursors[row[2]] = roots.get(row[3])
-                    opened.add(cursors[row[2]])
-                elif row[1] == 'Rewind' and cursors.get(row[2]) is not None:
-                    scans.append((cursors[row[2]], row))
-                    if cursors[row[2]] == 'workflow_seq_runs':
-                        run_scans.append(row)
-            assert not run_scans, ('event INSERT scans earlier runs for deferred FK', deferred, run_scans)
-            assert not scans, ('event INSERT scans persistent history for deferred FK', deferred, scans)
-            assert 'workflow_seq_runs_last_event' in opened, ('event INSERT missing deferred-FK index', opened)
-            if deferred:
-                assert 'workflow_seq_visits_predecessor' in opened, ('event INSERT missing predecessor index', opened)
-            print('PR2_EVENT_INSERT_PLAN ' + json.dumps(dict(deferred_foreign_keys=deferred,
-                run_table_scans=run_scans, history_scans=scans, program=program)), flush=True)
-            # Admission inserts native tasks while FKs are deferred. Those
-            # parent insertions must resolve every task-reference by key too;
-            # otherwise SQLite scans earlier finished histories implicitly.
-            task_sql = ('INSERT INTO tasks(id,status,assigned_agent,team,brief,created_at,updated_at) '
-                        'VALUES (?,?,?,?,?,?,?)')
-            # Finishing EXPLAIN in autocommit can reset this transaction flag.
-            f.conn.execute('PRAGMA defer_foreign_keys=' + str(deferred))
-            task_program = [tuple(row) for row in f.conn.execute(explain + task_sql,
-                ('plan-task', 'pending', 's3_author', 'engineering', 'Plan only',
-                 '2026-12-07T00:00:00+00:00', '2026-12-07T00:00:00+00:00'))]
-            cursors, task_opened, task_scans = {}, set(), []
-            for row in task_program:
-                if row[1] in ('OpenRead', 'OpenWrite'):
-                    cursors[row[2]] = roots.get(row[3])
-                    task_opened.add(cursors[row[2]])
-                elif row[1] == 'Rewind' and cursors.get(row[2]) is not None:
-                    task_scans.append((cursors[row[2]], row))
-            assert not task_scans, ('task INSERT scans persistent history for deferred FK',
-                                   deferred, task_scans)
-            if deferred:
-                required = {'workflow_seq_controls_actor_task', 'workflow_seq_outbox_task',
-                            'workflow_seq_evidence_task', 'workflow_seq_outputs_task',
-                            'workflow_seq_receipts_initiator'}
-                assert required <= task_opened, ('task INSERT missing deferred-FK indexes',
-                                                required - task_opened)
-            print('PR2_TASK_INSERT_PLAN ' + json.dumps(dict(deferred_foreign_keys=deferred,
-                history_scans=task_scans, program=task_program)), flush=True)
+            for label, (sql, args) in statements.items():
+                conn.execute(f'PRAGMA defer_foreign_keys={deferred}')
+                assert conn.execute('PRAGMA defer_foreign_keys').fetchone()[0] == deferred
+                program = [tuple(r) for r in conn.execute(f'EXPLAIN /* {label} {deferred} */ ' + sql, args)]
+                cursors, opened, scans, links = {}, set(), [], []
+                for start, row in enumerate(program):
+                    pc, op, cursor, page, database, *_ = row
+                    if pc == 0:
+                        cursors.clear()
+                    if op in ('OpenRead', 'OpenWrite', 'ReopenIdx') and database == 0:
+                        name = roots[page]
+                        cursors[cursor] = name
+                        opened.add(name)
+                        if name in ('task_thread_links', _SELECTED):
+                            links.append((name, program[start:start+9]))
+                    elif op in ('Close', 'OpenEphemeral', 'OpenPseudo', 'SorterOpen'):
+                        cursors.pop(cursor, None)
+                    elif op in ('Rewind', 'Last') and cursor in cursors:
+                        scans.append((cursors[cursor], row))
+                print('PR2_' + ('EVENT' if label == 'event' else 'TASK') + '_INSERT_PLAN ' +
+                      json.dumps(dict(label=label, deferred_foreign_keys=deferred, history_scans=scans,
+                                      program=program)), flush=True)
+                print('LINK_PROBES', label, deferred, links, flush=True)
+                checks.append((label, deferred, scans, opened, links, program))
     finally:
-        f.conn.execute('PRAGMA defer_foreign_keys=' + str(original_deferred))
+        conn.rollback()
+        conn.execute(f'PRAGMA defer_foreign_keys={original}')
+    return checks
+
+
+def _check_programs(checks: list, *, run: bool) -> None:
+    for label, deferred, scans, opened, links, program in checks:
+        if label == 'event':
+            assert not [r for name, r in scans if name == 'workflow_seq_runs'], scans
+            assert 'workflow_seq_runs_last_event' in opened
+            if deferred:
+                assert 'workflow_seq_visits_predecessor' in opened
+        elif deferred and run:
+            required = {'workflow_seq_controls_actor_task', 'workflow_seq_outbox_task',
+                        'workflow_seq_evidence_task', 'workflow_seq_outputs_task',
+                        'workflow_seq_receipts_initiator'}
+            assert required <= opened, ('task INSERT missing deferred-FK indexes', required - opened)
+        assert not scans, (label, 'INSERT scans persistent history for deferred FK', deferred, scans)
+        if deferred and label != 'event':
+            key, = [r[3] for r in program if (r[1] == 'Variable' and r[2] == 1)
+                    or (r[1] == 'String8' and r[5] == 'TASK-108')]
+            bounded = set()
+            for name, block in links:
+                cursor = block[0][2]
+                if block[2][1:3] != ('SeekGE', cursor):
+                    continue  # The table also opens for the secondary index's PK lookup.
+                seek, bound = block[2:4]
+                assert bound[1:3] == ('IdxGT', cursor) and seek[3] == bound[3]
+                assert seek[4:6] == bound[4:6] == (key, '1')
+                assert any(r[1] == 'FkCounter' and r[3] == -1 for r in block if r[0] < bound[3])
+                bounded.add(name)
+            assert bounded == {_SELECTED, 'task_thread_links'}, (label, links)
+
+
+def _link_cases(ns: dict[str, Any], f: Any, path: Path) -> None:
+    from runtime.daemon.task_discussions import DiscussionCommit, NewDiscussionThread, _card, _insert as link, _receipt
+    from runtime.infrastructure.thread_mentions import MessageAddresses
+    from runtime.models import TaskRecord
+
+    def task(number: int, parent: str | None = None) -> TaskRecord:
+        return TaskRecord(id=f'TASK-{number}', assigned_agent='reader', brief='Review',
+                          status='in_progress', parent_task_id=parent)
+
+    def snapshot() -> tuple:
+        with closing(sqlite3.connect(path)) as raw:
+            assert not raw.execute('PRAGMA foreign_key_check').fetchall()
+            return ns['storage_snapshot'](raw)
+
+    from runtime.infrastructure.db.task_discussions import Discussion, resolve_task_discussions, settle_task_discussion
+    from runtime.orchestrator.authority import _live_schema_digest, _release_schema_digest, _RELEASE_REFERENCE_HISTORIES
+    from runtime.infrastructure.thread_file_operations import install_thread_file_schema
+    from runtime.infrastructure.thread_message_operations import install_send_schema
+
+    def index(db: Database) -> int:
+        ddl = f'CREATE INDEX {_SELECTED} ON task_thread_links(selected_task_id)'
+        sql, page = db.execute('SELECT sql,rootpage FROM sqlite_schema WHERE name=?', (_SELECTED,)).fetchone()
+        assert sql == ddl
+        assert [tuple(r)[2:] for r in db.execute('PRAGMA index_list(task_thread_links)') if r[1] == _SELECTED] == [(0, 'c', 0)]
+        assert [tuple(r)[2:] for r in db.execute(f'PRAGMA index_xinfo({_SELECTED})') if r[5]] == [
+            ('selected_task_id', 0, 'BINARY', 1)]
+        return page
+
+    with closing(Database(path)) as db:
+        index(db)
+        assert not db.execute("SELECT name FROM sqlite_schema WHERE name GLOB 'workflow_*'").fetchall()
+        db.insert_task(task(100))
+        assert db.execute('PRAGMA foreign_keys').fetchone()[0] == 1
+        for i, (mode, missing) in enumerate(((0, 'child'), (1, 'child'), (1, 'root'),
+                                             (1, 'cure'), (0, ''), (1, ''))):
+            root = task(101 + i*2)
+            child = task(102 + i*2, root.id)
+            if missing != 'root':
+                db.insert_task(root)
+            if not missing:
+                db.insert_task(child)
+            body = DiscussionCommit(question=f'Question {i}', request_key=f'1700000000.{i:016}',
+                preview_digest='a'*64, new=NewDiscussionThread(subject='Review', agent_ids=['reader']))
+            preview = dict(destination=dict(thread_id=None, subject='Review'),
+                audience=dict(founder=True, agents=['reader'], guests=[], archived=False),
+                root=_card('scratch', root), selected=_card('scratch', child), outcome=dict(kind='delayed'))
+            before = snapshot()
+            stage = 'statement'
+            try:
+                with db.shared_artifact_transaction() as conn:
+                    conn.execute(f'PRAGMA defer_foreign_keys={mode}')
+                    assert conn.in_transaction and conn.execute('PRAGMA defer_foreign_keys').fetchone()[0] == mode
+                    receipt, _ = link(db, conn, child.id, body, 'b'*64, preview, MessageAddresses(()))
+                    if missing in ('child', 'cure'):
+                        fk, = [r[0] for r in conn.execute('PRAGMA foreign_key_list(task_thread_links)').fetchall()
+                               if r[3] == 'selected_task_id']
+                        assert [tuple(r) for r in conn.execute('PRAGMA foreign_key_check(task_thread_links)')] == [
+                            ('task_thread_links', None, 'tasks', fk)]
+                    if missing == 'cure':
+                        trace = []
+                        with db.observe_trace(trace.append) as observed:
+                            db._insert_task_uncommitted(child)
+                        assert not observed.failed and not conn.execute('PRAGMA foreign_key_check').fetchall()
+                        writer, = {s for s in trace if s.startswith('INSERT INTO tasks (')}
+                        assert len(writer.split(')')[0].split(',')) == 23
+                    stage = 'commit'
+            except sqlite3.IntegrityError as exc:
+                if missing == 'root':
+                    assert stage == 'statement' and str(exc) == 'task_thread_invalid_root'
+                else:
+                    assert missing == 'child' and exc.sqlite_errorcode == sqlite3.SQLITE_CONSTRAINT_FOREIGNKEY
+                    assert stage == ('commit' if mode else 'statement')
+                assert not db.in_transaction and snapshot() == before
+                print('PR2_LINK_ROLLBACK', missing, mode, stage, exc, flush=True)
+                if missing == 'root':
+                    continue
+                db.insert_task(child)
+                with db.shared_artifact_transaction() as conn:
+                    receipt, _ = link(db, conn, child.id, body, 'b'*64, preview, MessageAddresses(()))
+                missing = 'retry'
+            assert missing in ('', 'cure', 'retry') and not db.in_transaction
+            assert _receipt(db, child.id, body.request_key, 'b'*64) == receipt
+            thread = receipt['thread_id']
+            rows = db.execute('SELECT task_id,agent,action,payload FROM audit_log '
+                              'WHERE task_id IN (?,?) ORDER BY id', (thread, root.id)).fetchall()
+            assert [tuple(r)[:3] for r in rows] == [(thread, 'founder', 'thread_started'),
+                (thread, 'reader', 'thread_reply_wake_created'),
+                (thread, 'founder', 'thread_message_sent'), (root.id, 'founder', 'task_discussion_linked')], [tuple(r)[:3] for r in rows]
+            assert json.loads(rows[2][3]) == dict(seq=receipt['seq'], kind='message')
+            assert json.loads(rows[3][3]) == dict(thread_id=thread, selected_task_id=child.id,
+                                                 message_id=receipt['message_id'])
+            assert snapshot() != before
+            if i == 0:
+                db.update_task(root.id, status='completed')
+                assert settle_task_discussion(db, root.id) == (thread, receipt['seq'] + 1)
+        with f.db._lock:
+            _check_programs(_link_programs(f.conn, writer, run=f.ids.run_id), run=True)
+        installed = snapshot()
+        with db.shared_artifact_transaction() as conn:
+            conn.execute(f'DROP INDEX {_SELECTED}')
+        with db._lock:
+            previous = _link_programs(db._conn, writer)
+        for label, mode, scans, _, links, program in previous:
+            if mode:
+                assert [name for name, _ in scans] == ['task_thread_links']
+                scan, pk = [block for _, block in links]
+                assert [r[1] for r in scan[1:6]] == ['Rewind', 'Column', 'Ne', 'FkCounter', 'Next']
+                assert scan[2][3] == 1 and scan[2][4] == scan[3][4] and scan[3][2] == pk[2][4]
+                assert scan[4][3] == -1 and pk[2][1] == 'SeekGE'
+            else:
+                assert not scans
+    old = snapshot()
+    assert old == (tuple(r for r in installed[0] if r[1] != _SELECTED), installed[1])
+    with closing(Database(path)) as db:
+        page = index(db)
+        assert snapshot() == installed
+        with db._lock:
+            _check_programs(_link_programs(db._conn, writer), run=False)
+    with closing(Database(path)) as db:
+        assert index(db) == page and snapshot() == installed
+        ids = [root.id, child.id]
+        assert resolve_task_discussions(db, ids) == dict.fromkeys(ids, Discussion('manual', root.id, thread))
+        assert _receipt(db, child.id, body.request_key, 'b'*64) == receipt
+        for sql, error in (
+            ("UPDATE task_thread_links SET selected_task_id='TASK-100', state='withheld', "
+             "reason='audience_changed', decided_at='now' WHERE root_task_id=?", 'immutable_task_thread_link'),
+            ('DELETE FROM task_thread_links WHERE root_task_id=?', 'immutable_task_thread_link'),
+            ('INSERT INTO task_thread_links SELECT * FROM task_thread_links WHERE root_task_id=?', 'task_thread_link_conflict'),
+        ):
+            try:
+                with db.shared_artifact_transaction() as conn:
+                    conn.execute(sql, (root.id,))
+            except sqlite3.IntegrityError as exc:
+                assert str(exc) == error
+            else:
+                raise AssertionError(sql)
+            assert snapshot() == installed
+        db.update_task(root.id, status='completed')
+        assert settle_task_discussion(db, root.id) == (thread, receipt['seq'] + 1)
+        posted = snapshot()
+        assert settle_task_discussion(db, root.id) is None and snapshot() == posted
+        msg, = db.execute("SELECT id,seq FROM thread_messages WHERE thread_id=? AND kind='system'", (thread,)).fetchall()
+        assert tuple(db.execute("SELECT delayed_message_id,delayed_seq FROM task_thread_links "
+            "WHERE root_task_id=? AND state='posted'", (root.id,)).fetchone()) == tuple(msg)
+        audit, = db.execute("SELECT payload FROM audit_log WHERE task_id=? AND action='task_discussion_posted'",
+                            (root.id,)).fetchall()
+        assert json.loads(audit[0]) == dict(thread_id=thread, message_id=msg[0])
+        other = 'TASK-109'
+        dest = db.execute('SELECT thread_id FROM task_thread_links WHERE root_task_id=?', (other,)).fetchone()[0]
+        with db.shared_artifact_transaction() as conn:
+            assert db._add_thread_participant_uncommitted(dest, 'extra', added_by='founder')
+            conn.execute("DELETE FROM thread_participants WHERE thread_id=? AND agent_name='extra'", (dest,))
+        db.update_task(other, status='completed')
+        assert settle_task_discussion(db, other) is None
+        assert tuple(db.execute('SELECT state,reason FROM task_thread_links WHERE root_task_id=?', (other,)).fetchone()) == (
+            'withheld', 'audience_changed')
+        assert not db.execute("SELECT 1 FROM thread_messages WHERE thread_id=? AND kind='system'", (dest,)).fetchall()
+        with db.shared_artifact_transaction() as conn:
+            conn.execute(f'DROP INDEX {_SELECTED}')
+            conn.execute(f'CREATE INDEX {_SELECTED} ON task_thread_links(root_task_id)')
+    wrong = snapshot()
+    try:
+        with closing(Database(path)):
+            raise AssertionError('conflicting index accepted')
+    except ValueError as exc:
+        assert str(exc) == f'task_thread_link_schema_mismatch:{_SELECTED}'
+    assert snapshot() == wrong
+    with closing(Database(path.with_name('reference.db'))) as db:
+        initialize_complete_org_schema(db, expected_org_slug='scratch', layout='J', owner_indexed=False)
+        install_thread_file_schema(db)
+        install_send_schema(db)
+        digests = {h: _release_schema_digest('J', h, coding_extension=True) for h in _RELEASE_REFERENCE_HISTORIES}
+        assert 'unavailable' not in digests.values() and _live_schema_digest(db) == digests['fresh'], digests
+    print('PASS PR2 link FK probes, upgrade, refusal, delivery and references', digests, flush=True)
+
+
+def _plans(ns: dict[str, Any], f: Any) -> None:
+    with TemporaryDirectory() as work:
+        _link_cases(ns, f, Path(work) / 'links.db')
     from scripts.workflow_run_baseline import _finish
     _finish(ns, f)
     run_id = f.ids.run_id
@@ -687,6 +891,7 @@ def _metadata_limit(ns: dict[str, Any]) -> None:
     """Keep the classic refusal diagnostic and prove bounded batch metadata."""
     from scripts.workflow_run_baseline import _batch, _finish
     from runtime.workflows import sequential_start_metadata as owner
+    from runtime.workflows.sequential_refusals import HistoryRefusal
     from runtime.workflows._read_exhaustion import ReadExhaustion
     original = owner.recognized_start
     observations = []
@@ -711,29 +916,103 @@ def _metadata_limit(ns: dict[str, Any]) -> None:
                             'read_cancellation_headroom', 'read_sequential_history', 'preflight_start_uncommitted')]))
             pending += [current.__cause__, current.__context__]
         return result
+
+    # _batch commits its synthetic result separately. Capture the actual writer
+    # entry, including that result, before admission acquires its temporary lease.
+    work = _ReadBudget.work
+    entry = ()
+    failed_work = None
+
+    def observe_work(budget: _ReadBudget, units: int) -> None:
+        nonlocal failed_work
+        before = budget.traversed
+        try:
+            work(budget, units)
+        except HistoryRefusal:
+            failed_work = (budget, before, units)
+            raise
+
     with ns['s5fixture'](admitted=False, recoveries=2) as f, patch.object(owner, 'recognized_start', observe):
+        writer = f.org.workflow_authority.admission_writer
+
+        @contextmanager
+        def capture_entry(capture: Any) -> Iterator[sqlite3.Connection]:
+            nonlocal entry
+            assert not f.db.in_transaction
+            with f.db.coherent_read_view() as reader:
+                entry = tuple(reader.iterdump())
+            with writer(capture) as conn, patch.object(_ReadBudget, 'work', observe_work):
+                assert conn.execute('SELECT count(*) FROM workflow_publication_leases').fetchone()[0] == 1
+                try:
+                    yield conn
+                except HistoryRefusal:
+                    assert conn.execute('SELECT count(*) FROM workflow_seq_runs WHERE source_result_id=?',
+                        (f.actor.result_row_id,)).fetchone()[0] == 1
+                    raise
+
         for count in range(1, 33):
+            tag = 'metadata-diagnostic-%06d' % count
             try:
-                _batch(ns, f, 'metadata-diagnostic-%06d' % count)
-                _finish(ns, f)
-                sid = 'metadata-consume-%06d' % count
-                ns['s5newsession'](f, sid)
-                ns['s5page'](f, sid, write=True)
-                ns['s5consume'](f, sid, dict(action='workflow_wait'), lambda: dict(wait=True))
-            except ValueError as exc:
-                assert classic, ('bounded batch metadata refused healthy history', count, str(exc))
-                assert str(exc) == 'workflow_coding_data_unsupported: task_results.decision_json; complete family reader required', str(exc)
-                assert observations, 'refusal lacks original failed allowance'
-                assert f.conn.execute("SELECT count(*) FROM workflow_seq_runs WHERE state!='finished'").fetchone()[0] == 0
-                assert f.conn.execute('SELECT count(*) FROM workflow_seq_inbox').fetchone()[0] == count - 1
-                assert f.conn.execute('SELECT count(*) FROM workflow_seq_consumed_notifications').fetchone()[0] == count - 1
-                print('PR2_METADATA_LIMIT ' + json.dumps(dict(start=count, code=str(exc),
-                    causes=observations, unfinished=f.conn.execute("SELECT count(*) FROM workflow_seq_runs WHERE state IN ('running','held')").fetchone()[0],
-                    unconsumed=f.conn.execute('SELECT count(*) FROM workflow_seq_inbox AS i WHERE NOT EXISTS '
+                if classic and count == 16:
+                    queued = tuple(f.queue._queue._queue)
+                    with patch.object(f.org.workflow_authority, 'admission_writer', capture_entry):
+                        _batch(ns, f, tag)
+                else:
+                    _batch(ns, f, tag)
+            except HistoryRefusal as exc:
+                assert classic and count == 16, (count, str(exc))
+                assert str(exc) == 'workflow_seq_read_work_exhausted', str(exc)
+                assert not observations, observations
+                cause = exc.__cause__
+                assert isinstance(cause, ReadExhaustion) and cause.code == str(exc)
+                assert (cause.dimension, cause.requested, cause.remaining) == ('work', 1, 0)
+                meter = cause.allowance
+                assert type(meter) is _ReadBudget and (meter.traversed, meter.traversal_limit) == (65537, 65536)
+
+                # The prospective reserve and resulting admission share a refusal
+                # code. Only the latter may stop this frozen classic fixture.
+                callers = [frame.name for frame in traceback.extract_tb(exc.__traceback__)]
+                index = callers.index('admit_batch_uncommitted')
+                assert callers[index:index + 5] == ['admit_batch_uncommitted', 'validate_selected_run_uncommitted',
+                    'validate_control_write', '_reserve_generic_cancellation', 'observe_work'], callers
+                assert failed_work is not None and failed_work[0] is meter
+                assert failed_work[1:] == (61758, 4096), failed_work[1:]
+
+                assert not f.db.in_transaction
+                with f.db.coherent_read_view() as reader:
+                    assert tuple(reader.iterdump()) == entry
+                assert tuple(f.queue._queue._queue) == queued
+                with ns['s5reopen'](f) as conn:
+                    assert conn.execute('PRAGMA foreign_keys').fetchone()[0] == 1
+                    assert not conn.execute('PRAGMA foreign_key_check').fetchall()
+                    assert tuple(conn.iterdump()) == entry
+                    assert not conn.execute('SELECT 1 FROM workflow_publication_leases').fetchone()
+                    assert not conn.execute('SELECT 1 FROM workflow_seq_runs WHERE source_result_id=?',
+                        (f.actor.result_row_id,)).fetchone()
+                    assert len(read_sequential_history(conn, expected_org_slug='scratch').run_ids) == count - 1
+                    unfinished = conn.execute("SELECT count(*) FROM workflow_seq_runs WHERE state!='finished' "
+                        "OR terminal_outcome IS NOT 'completed'").fetchone()[0]
+                    assert unfinished == 0
+                    assert conn.execute('SELECT count(*) FROM workflow_seq_inbox').fetchone()[0] == count - 1
+                    assert conn.execute('SELECT count(*) FROM workflow_seq_consumed_notifications').fetchone()[0] == count - 1
+                    unconsumed = conn.execute('SELECT count(*) FROM workflow_seq_inbox AS i WHERE NOT EXISTS '
                         '(SELECT 1 FROM workflow_seq_consumed_notifications AS c '
-                        'WHERE c.initiator_task_id=i.initiator_task_id AND c.notification_id=i.notification_id)').fetchone()[0],
-                    provenance='focused diagnostic of prior baseline; real private writers; unchanged meters/gates')), flush=True)
+                        'WHERE c.initiator_task_id=i.initiator_task_id AND c.notification_id=i.notification_id)').fetchone()[0]
+                    assert unconsumed == 0
+                print('PR2_METADATA_LIMIT ' + json.dumps(dict(start=count, code=str(exc),
+                    causes=[dict(dimension=cause.dimension, requested=cause.requested, remaining=cause.remaining,
+                        meter=type(meter).__module__ + '.' + type(meter).__qualname__,
+                        bytes=meter.consumed, work=meter.traversed, rows=meter.accepted_rows,
+                        work_before=failed_work[1], reserve=failed_work[2], limit=meter.traversal_limit,
+                        result_id=f.actor.result_row_id, callers=callers[index:index + 4])],
+                    unfinished=unfinished, unconsumed=unconsumed,
+                    provenance='classic post-insert cancellation reserve; real private writers; unchanged meters/gates')), flush=True)
                 return
+            _finish(ns, f)
+            sid = 'metadata-consume-%06d' % count
+            ns['s5newsession'](f, sid)
+            ns['s5page'](f, sid, write=True)
+            ns['s5consume'](f, sid, dict(action='workflow_wait'), lambda: dict(wait=True))
         assert not classic, 'diagnostic did not reach the baseline refusal'
         assert not observations, observations
         assert f.conn.execute('SELECT count(*) FROM workflow_seq_runs').fetchone()[0] == 32

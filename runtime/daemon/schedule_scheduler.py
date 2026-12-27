@@ -45,17 +45,9 @@ def schedule_due_schedules(
     (transition armed → firing) so repeated scheduler ticks cannot spawn more
     than one task for the same firing, then enqueue a ScheduleJob.
 
-    Weekly schedules are handled differently to prevent replay/backfill of
-    occurrences missed during daemon downtime. For a weekly schedule whose
-    fire_at is stale (more than ``_WEEKLY_STALE_TOLERANCE`` past ``now``),
-    the fire_at is advanced to the next weekly occurrence or the schedule
-    is expired (when the next occurrence exceeds expires_at). Only weekly
-    schedules within the tolerance window are claimed (armed → firing) and
-    enqueued.
-
-    The claim-and-enqueue within the same tick is the duplicate-fire guard:
-    the scheduler transitions to FIRING before enqueuing, so the next tick
-    (or a restart catch-up) sees FIRING, not ARMED, and skips it.
+    Weekly and native recurring occurrences more than 120 seconds late
+    skip to the next eligible instant without backfill. Revalidate each
+    selection under the writer lock before claiming or resolving a miss.
 
     At startup (``startup=True``), stale FIRING rows from a prior daemon crash
     are recovered first via ``ScheduleStore.recover_firing()``, so the scheduler
@@ -80,11 +72,12 @@ def schedule_due_schedules(
     store = org.db.schedules
     due_records = store.list_due(now)
     count = 0
-    for record in due_records:
+    for selected in due_records:
         try:
-            with native_claim(org.db, record.agent_name):
-                # Weekly no-replay/backfill: if fire_at is stale (missed during
-                # daemon downtime), advance to the next occurrence without firing.
+            with native_claim(org.db, selected.agent_name), store.locked_due(selected, now) as record:
+                if record is None:
+                    continue
+
                 if (
                     record.kind in (ScheduleKind.WEEKLY, ScheduleKind.RECURRING)
                     and record.fire_at < now - _RECURRENCE_STALE_TOLERANCE
@@ -106,16 +99,16 @@ def schedule_due_schedules(
                         and record.indefinite != 1
                         and next_fire > record.expires_at
                     ):
+                        store.update(
+                            record.id,
+                            status=ScheduleStatus.EXPIRED,
+                            active=0,
+                        )
                         org.db.insert_audit_log(
                             task_id=record.id,
                             agent=record.agent_name,
                             action="schedule_expired",
                             payload={"kind": record.kind.value},
-                        )
-                        store.update(
-                            record.id,
-                            status=ScheduleStatus.EXPIRED,
-                            active=0,
                         )
                     elif next_fire is None:
                         store.update(

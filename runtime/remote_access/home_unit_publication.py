@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 from typing import Callable
 
+from runtime.remote_access.source_record import _check_release
 from runtime.remote_access.home_activation import _signature
 from runtime.remote_access.home_activation_coordinator import ActivationRefused
 from runtime.remote_access.installer import ManagedInstaller
@@ -44,6 +45,7 @@ def publish_home_unit(io: ManagedInstaller, name: str, *, legacy: bytes, home: b
             check()
             return
         pending = "." + name + ".pending"
+        _check_release()
         descriptor = os.open(pending, os.O_WRONLY | os.O_CREAT | os.O_EXCL
                              | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=parent)
         try:

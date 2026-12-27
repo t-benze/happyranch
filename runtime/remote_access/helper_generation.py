@@ -130,6 +130,13 @@ class HomeLifecycleClient:
         if method not in ('Enable', 'ReplaceFailed', 'Disable', 'IssueInvite', 'CancelInvite', 'RecoverInvite', 'RetryPolicyRenewal', 'RefreshHomeAddress') or type(uid) is not int or uid < 1000:
             raise GenerationUnavailable()
         self.method, self.uid = method, uid
+        self.activation: tuple[int, int, int] | None = None
+
+    def _bound(self, expected: str | None) -> str:
+        # Keep the private CAS opaque. Never change the persisted snapshot.
+        if self.activation is None:
+            raise GenerationUnavailable()
+        return json.dumps([*self.activation, expected], separators=(',', ':'))
 
     def _call(self, step: str, expected: str | None, remaining: float, *, revoke_succeeded: bool = False) -> dict:
         if type(remaining) not in (int, float) or not math.isfinite(remaining) or remaining <= 0:
@@ -180,7 +187,7 @@ class HomeLifecycleClient:
         return value['snapshot']  # Immutable CAS token, including protected absence.
 
     def effect(self, step: str, expected: str, remaining: float, *, revoke_succeeded: bool = False) -> dict:
-        return self._call(step, expected, remaining, revoke_succeeded=revoke_succeeded)
+        return self._call(step, self._bound(expected), remaining, revoke_succeeded=revoke_succeeded)
 
     def retry_policy(self, expected: str, deadline: float, before_commit: Callable[[], None]) -> dict:
         if self.method != 'RetryPolicyRenewal' or not time.monotonic() < deadline <= time.monotonic() + 120:
@@ -190,7 +197,7 @@ class HomeLifecycleClient:
         else:
             import happyranch_fixed_helper_invite as helper_invite
         return helper_invite.effect(LIFECYCLE_COMMAND, dict(method=self.method, uid=self.uid,
-            step='renew', expected=expected, deadline=deadline), before_commit)
+            step='renew', expected=self._bound(expected), deadline=deadline), before_commit)
 
     def refresh_address(self, expected: str, deadline: float, before_commit: Callable[[], None]) -> dict:
         if self.method != 'RefreshHomeAddress' or not time.monotonic() < deadline <= time.monotonic() + 480:
@@ -200,12 +207,12 @@ class HomeLifecycleClient:
         else:
             import happyranch_fixed_helper_invite as helper_invite
         return helper_invite.effect(LIFECYCLE_COMMAND, dict(method=self.method, uid=self.uid,
-            step='refresh', expected=expected, deadline=deadline), before_commit)
+            step='refresh', expected=self._bound(expected), deadline=deadline), before_commit)
 
     def refresh_settlement(self, remaining: float) -> bool:
         if self.method != 'RefreshHomeAddress':
             raise GenerationUnavailable()
-        value = self._call('settlement', None, min(2.0, remaining))
+        value = self._call('settlement', self._bound(None), min(2.0, remaining))
         if set(value) != {'settled'} or type(value['settled']) is not bool:
             raise GenerationUnavailable()
         return value['settled']
@@ -293,7 +300,7 @@ class HomeLifecycleClient:
         else:
             import happyranch_fixed_helper_invite as helper_invite
         return helper_invite.effect(LIFECYCLE_COMMAND, dict(method=self.method, uid=self.uid,
-            step='recover', expected=expected, deadline=deadline), before_commit)
+            step='recover', expected=self._bound(expected), deadline=deadline), before_commit)
 
     def issue_invite(self, expected: str, deadline: float, before_commit: Callable[[], None]) -> dict:
         if self.method != 'IssueInvite' or not time.monotonic() < deadline <= time.monotonic() + 120:
@@ -303,4 +310,4 @@ class HomeLifecycleClient:
         else:
             import happyranch_fixed_helper_invite as helper_invite
         return helper_invite.effect(LIFECYCLE_COMMAND, dict(method=self.method, uid=self.uid,
-            step='issue', expected=expected, deadline=deadline), before_commit)
+            step='issue', expected=self._bound(expected), deadline=deadline), before_commit)

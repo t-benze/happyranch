@@ -38,7 +38,7 @@ from runtime.remote_access.credentials import (
     DaemonCredentialProvider,
 )
 from runtime.remote_access.authorization import TrustState
-from runtime.remote_access.forwarding import LOOPBACK_HOST, HttpLoopbackForwarder, LoopbackTarget
+from runtime.remote_access.forwarding import LOOPBACK_HOST, HttpLoopbackForwarder, LoopbackTarget, SocketVerifier
 from runtime.remote_access.release_verifier import VerifierClient
 from runtime.remote_access.identity import ConnectorIdentity
 from runtime.remote_access.policy import PolicyError, RoutePolicyConsumer
@@ -98,7 +98,7 @@ class ConnectorReadiness:
         self,
         *,
         daemon_port: int | None,
-        release_verifier: VerifierClient | None = None,
+        release_verifier: SocketVerifier | None = None,
         credential_provider: DaemonCredentialProvider,
         policy: RoutePolicyConsumer | Callable[[], RoutePolicyConsumer] | None,
         policy_failure_category: str | None = None,
@@ -131,12 +131,13 @@ class ConnectorReadiness:
 
     def _gate_daemon_loopback(self) -> GateResult:
         if self._release_verifier is not None:
+            scope = "release" if isinstance(self._release_verifier, VerifierClient) else "source"
             try:
                 HttpLoopbackForwarder(LoopbackTarget(LOOPBACK_HOST, 0),
                                       verifier=self._release_verifier)._connect().close()
             except OSError:
-                return GateResult(False, "daemon_unavailable", "release verification refused")
-            return GateResult(True, "daemon_loopback_ok", "release connection verified")
+                return GateResult(False, "daemon_unavailable", f"{scope} verification refused")
+            return GateResult(True, "daemon_loopback_ok", f"{scope} connection verified")
         port = self._daemon_port
         if port is None or not isinstance(port, int) or isinstance(port, bool) or not (0 <= port <= 65535):
             return GateResult(False, "daemon_unavailable", "daemon port not configured")

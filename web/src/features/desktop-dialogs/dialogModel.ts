@@ -1,20 +1,14 @@
 /**
  * Pure model for the desktop dialog host (THR-387 S6-W1; handoff v2.4 §2-§3).
  *
- * Desktop Main shows at most ONE top-level web dialog: Settings or
- * Connection. Opening either while the other is open replaces it in the same
- * document; nothing here spawns a window. This module has no React or DOM
+ * Settings is a route. Connection is the one top-level desktop dialog.
+ * The native event names still describe both entry points. This module has no React or DOM
  * imports so its rules can be checked by a plain Node test.
  */
 
 /**
- * Settings dialog pages, in nav order (v2.4 §2: This app, This computer,
- * then Runtime). `local` (HappyRanch on this computer, S7-L2) is a
- * desktop-only page with no browser Settings route. `secrets` (org secrets
- * v1) follows Organization and is always present. `task-attributes`
- * (THR-390 PR6) follows Organization and is OPTIONAL: it is a page only when
- * the caller passes it in `enabledOptional` (the build-time flag
- * `task_attributes_ui`; this module stays import-free for its Node test).
+ * Stable Settings path segments. Local service is desktop only and
+ * task attributes follow the build profile supplied by the host.
  */
 export const DESKTOP_SETTINGS_SECTIONS = [
   'preferences',
@@ -58,7 +52,7 @@ function isSection(value: string, enabledOptional: readonly DesktopSettingsSecti
 }
 
 /**
- * The dialog state after an open request. Repeated entry selects the
+ * The foreground surface after an open request. Repeated entry selects the
  * existing dialog/page; a Settings request without a page keeps the page that
  * is already shown, or falls back to the default page.
  */
@@ -73,7 +67,7 @@ export function applyOpenRequest(
 }
 
 /**
- * Map a Main Settings route to the exact dialog page it names.
+ * Resolve the selected Settings page before applying UI-only fragments.
  *
  * `/orgs/:slug/settings/<page>` selects that page. The page route's own
  * redirects are mirrored: the legacy `coding` page selects Organization (which
@@ -102,8 +96,7 @@ export function settingsRequestFromPath(
 }
 
 /**
- * The retired Workflows → Setup URL (`/orgs/:slug/workflows/setup`). On desktop it
- * is a request for the Organization page, never a Main page to return to.
+ * Treat the retired Setup URL as a Settings entry while its redirect resolves.
  */
 export function isWorkflowSetupPath(pathname: string): boolean {
   return /^\/orgs\/[^/]+\/workflows\/setup\/?$/.test(pathname);
@@ -140,7 +133,7 @@ export function parseDialogRequested(data: unknown): 'settings' | 'connection' |
 
 /**
  * The Settings request for a native entry (no page named): keep the page
- * already shown, otherwise Capacity when Main shows an organization and
+ * already shown, otherwise General when Main shows an organization and
  * Language when it does not (as the org-less Settings route does).
  */
 export function nativeDialogRequest(
@@ -151,7 +144,7 @@ export function nativeDialogRequest(
   const inOrg = /^\/orgs\/[^/]+(?:\/|$)/.test(mainPathname);
   return {
     dialog: 'settings',
-    fallbackSection: inOrg ? DEFAULT_ORG_SETTINGS_SECTION : DEFAULT_RECOVERY_SETTINGS_SECTION,
+    fallbackSection: inOrg ? 'organization' : DEFAULT_RECOVERY_SETTINGS_SECTION,
   };
 }
 

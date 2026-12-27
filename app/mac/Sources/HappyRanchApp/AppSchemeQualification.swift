@@ -456,7 +456,7 @@ final class AppSchemeQualification: NSObject, WKScriptMessageHandler, WKScriptMe
                     }
                     try await dialogStep("request-dialog", fields: fields) {
                         if dialog == "main" {
-                            _ = try await view.callAsyncJavaScript("document.querySelector('[data-desktop-dialog] > button[aria-label]')?.click(); return true;",
+                            _ = try await view.callAsyncJavaScript(Self.returnToMain,
                                 arguments: [:], in: nil, contentWorld: .page)
                         } else {
                             for _ in 0..<60 {
@@ -468,7 +468,7 @@ final class AppSchemeQualification: NSObject, WKScriptMessageHandler, WKScriptMe
                     }
                     try await dialogStep("dialog-ready", fields: fields) {
                         for _ in 0..<60 {
-                            let value = try await view.callAsyncJavaScript("const pane = document.querySelector('[data-desktop-dialog]'); return expected === 'main' ? !pane : pane?.getAttribute('data-desktop-dialog') === expected && pane.contains(document.activeElement);",
+                            let value = try await view.callAsyncJavaScript(Self.surfaceReady,
                                 arguments: ["expected": dialog], in: nil, contentWorld: .page)
                             if value as? Bool == true { return }
                             try await Task.sleep(for: .milliseconds(25))
@@ -486,11 +486,11 @@ final class AppSchemeQualification: NSObject, WKScriptMessageHandler, WKScriptMe
                         ]) { _, new in new }) {
                             for _ in 0..<60 {
                                 let value = try await view.callAsyncJavaScript(#"""
-                                    const dialog = document.querySelector('[data-desktop-dialog="settings"]');
-                                    const local = dialog?.querySelector('[data-testid="settings-local"]');
+                                    const page = document.querySelector('main [data-settings-page]');
+                                    const local = page?.querySelector('[data-testid="settings-local"]');
                                     if (!local) {
-                                        const title = zh ? '此电脑上的 HappyRanch' : 'HappyRanch on this computer';
-                                        [...(dialog?.querySelectorAll('nav button') || [])].find(e => e.textContent.trim() === title)?.click();
+                                        const title = zh ? '本地服务' : 'Local service';
+                                        [...(page?.querySelectorAll('a[href$="/settings/local"]') || [])].find(e => e.textContent.trim() === title)?.click();
                                         return false;
                                     }
                                     const action = local.querySelector(stopped ? '[data-testid="local-start"]' : '[data-testid="local-stop"]');
@@ -792,21 +792,21 @@ final class AppSchemeQualification: NSObject, WKScriptMessageHandler, WKScriptMe
                 try await Task.sleep(for: .milliseconds(25))
             }
             guard admitted else { throw AppAPIError.unavailable }
-            try await requireDOM("const pane = document.querySelector('[data-desktop-dialog]'); return pane?.getAttribute('data-desktop-dialog') === expected && pane.contains(document.activeElement);",
+            try await requireDOM(Self.surfaceReady,
                                  arguments: ["expected": dialog])
         }
         @MainActor func closeDialog() async throws {
-            _ = try await view.callAsyncJavaScript("document.querySelector('[data-desktop-dialog] > button[aria-label]')?.click();", arguments: [:], in: nil, contentWorld: .page)
-            try await requireDOM("return !document.querySelector('[data-desktop-dialog]');")
+            _ = try await view.callAsyncJavaScript(Self.returnToMain, arguments: [:], in: nil, contentWorld: .page)
+            try await requireDOM(Self.surfaceReady, arguments: ["expected": "main"])
         }
         try await dialogStep("live-switch-start-en", fields: [:]) {
             try await openDialog("settings")
-            try await requireDOM(#"return document.documentElement.lang === 'en' && document.querySelector('[data-desktop-dialog="settings"] h2')?.textContent.trim() === 'Settings' && document.querySelector('input[name="happyranch-ui-language"][value="en"]')?.checked;"#)
+            try await requireDOM(#"return document.documentElement.lang === 'en' && document.querySelector('main [data-settings-page="preferences"] h1')?.textContent.trim() === 'Settings' && document.querySelector('input[name="happyranch-ui-language"][value="en"]')?.checked;"#)
         }
         log.write("live-switch-step", ["step": "start-en", "locale": "en", "nativeLaunchLocale": preference.launchLocale])
         try await dialogStep("live-switch-control", fields: [:]) {
             let clicked = try await view.callAsyncJavaScript(#"""
-                const control = document.querySelector('[data-desktop-dialog="settings"] input[name="happyranch-ui-language"][value="zh-CN"]');
+                const control = document.querySelector('main [data-settings-page="preferences"] input[name="happyranch-ui-language"][value="zh-CN"]');
                 if (!control || control.disabled || control.checked) return false;
                 control.scrollIntoView({block:'center'}); control.focus();
                 window.__hrLiveSwitchChange = false;
@@ -864,13 +864,34 @@ final class AppSchemeQualification: NSObject, WKScriptMessageHandler, WKScriptMe
         log.write("live-switch-step", ["step": "native-chrome-unchanged", "nativeLaunchLocale": preference.launchLocale, "unchanged": true])
     }
 
+    // The v2 event names are unchanged. Only Connection has a modal root.
+    private static let surfaceReady = #"""
+        const modal = document.querySelector('[data-desktop-dialog]');
+        const page = document.querySelector('main [data-settings-page]');
+        if (expected === 'main') return !modal && !page;
+        if (expected === 'settings') {
+            return !modal && !!page?.querySelector('[aria-current="page"]') && page.contains(document.activeElement);
+        }
+        return modal?.getAttribute('data-desktop-dialog') === expected && modal.contains(document.activeElement);
+        """#
+
+    // Closing Connection restores the page that opened it. The zero-org
+    // qualification fixture returns to Main through the page's Recovery link.
+    private static let returnToMain = #"""
+        document.querySelector('[data-desktop-dialog] > button[aria-label]')?.click();
+        document.querySelector('main [data-settings-page] a[href="/"]')?.click();
+        return true;
+        """#
+
     private static let liveSwitchChineseDOM = #"""
         const checks = {documentLanguage: document.documentElement.lang === 'zh-CN'};
-        const pane = document.querySelector('[data-desktop-dialog]');
+        const modal = document.querySelector('[data-desktop-dialog]');
+        const page = document.querySelector('main [data-settings-page]');
+        const pane = surface === 'settings' ? page : modal;
         if (surface === 'main') {
             const header = document.querySelector('[data-desktop-header]');
             Object.assign(checks, {
-                noDialog: !pane,
+                noDialog: !modal && !page,
                 headerLabel: header?.getAttribute('aria-label') === '窗口控件',
                 headerSettings: header?.querySelector('[data-desktop-header-open="settings"]')?.textContent.trim() === '设置',
                 headerConnection: header?.querySelector('[data-desktop-header-open="connection"]')?.textContent.trim() === '连接',
@@ -880,8 +901,9 @@ final class AppSchemeQualification: NSObject, WKScriptMessageHandler, WKScriptMe
         } else {
             const title = surface === 'settings' ? '设置' : '连接';
             Object.assign(checks, {
-                dialogSurface: pane?.getAttribute('data-desktop-dialog') === surface,
-                dialogTitle: pane?.querySelector('h2')?.textContent.trim() === title,
+                dialogSurface: surface === 'settings' ? !modal && page?.dataset.settingsPage === 'preferences'
+                    : modal?.getAttribute('data-desktop-dialog') === surface,
+                dialogTitle: pane?.querySelector(surface === 'settings' ? 'h1' : 'h2')?.textContent.trim() === title,
                 dialogCopy: (surface === 'settings' ? pane?.textContent.includes('语言') : pane?.textContent.includes('此电脑')) === true,
             });
         }
@@ -1032,7 +1054,6 @@ final class AppSchemeQualification: NSObject, WKScriptMessageHandler, WKScriptMe
       for (let i = 0; i < 100 && location.pathname !== '/onboarding'; i++) await pause(50);
       emit('root', {path:location.pathname, root:document.getElementById('root')?.childElementCount || 0});
       if (location.pathname !== '/onboarding') throw new Error('empty-org redirect');
-      // DesktopSettingsRoute opens a dialog and replaces `/settings` with `/`.
       // `/onboarding` is the stable global deep route for this empty-org fixture.
       // RootRedirect already replaced history with it; reload that history URL.
       sessionStorage.setItem('mac1.reload', '1'); location.reload(); return;
@@ -1181,7 +1202,7 @@ final class AppSchemeQualification: NSObject, WKScriptMessageHandler, WKScriptMe
                     guard queued == 0, window.toolbar == nil else { throw AppAPIError.unavailable }
                     @MainActor func requireDialog(_ expected: String) async throws {
                         while Date() < deadline {
-                            let ready = try await view.callAsyncJavaScript("const pane = document.querySelector('[data-desktop-dialog]'); return pane?.getAttribute('data-desktop-dialog') === expected && pane.contains(document.activeElement);", arguments: ["expected": expected], in: nil, contentWorld: .page) as? Bool
+                            let ready = try await view.callAsyncJavaScript(Self.surfaceReady, arguments: ["expected": expected], in: nil, contentWorld: .page) as? Bool
                             if ready == true { return }
                             try await Task.sleep(for: .milliseconds(25))
                         }

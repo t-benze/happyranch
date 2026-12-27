@@ -4355,6 +4355,165 @@
         ]
       }
     },
+    "/api/v1/orgs/{slug}/settings/memory/change": {
+      "POST": {
+        "params": [
+          [
+            "authorization",
+            "header"
+          ],
+          [
+            "slug",
+            "path"
+          ]
+        ],
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "404",
+          "409",
+          "413",
+          "422",
+          "500",
+          "503",
+          "504"
+        ]
+      }
+    },
+    "/api/v1/orgs/{slug}/settings/memory/confirm": {
+      "POST": {
+        "params": [
+          [
+            "authorization",
+            "header"
+          ],
+          [
+            "slug",
+            "path"
+          ]
+        ],
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "404",
+          "409",
+          "413",
+          "422",
+          "500",
+          "503",
+          "504"
+        ]
+      }
+    },
+    "/api/v1/orgs/{slug}/settings/memory/disable": {
+      "POST": {
+        "params": [
+          [
+            "authorization",
+            "header"
+          ],
+          [
+            "slug",
+            "path"
+          ]
+        ],
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "404",
+          "409",
+          "413",
+          "422",
+          "500",
+          "503",
+          "504"
+        ]
+      }
+    },
+    "/api/v1/orgs/{slug}/settings/memory/remove": {
+      "POST": {
+        "params": [
+          [
+            "authorization",
+            "header"
+          ],
+          [
+            "slug",
+            "path"
+          ]
+        ],
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "404",
+          "409",
+          "413",
+          "422",
+          "500",
+          "503",
+          "504"
+        ]
+      }
+    },
+    "/api/v1/orgs/{slug}/settings/memory/status": {
+      "GET": {
+        "params": [
+          [
+            "authorization",
+            "header"
+          ],
+          [
+            "slug",
+            "path"
+          ]
+        ],
+        "responses": [
+          "200",
+          "401",
+          "404",
+          "409",
+          "422",
+          "500",
+          "503",
+          "504"
+        ]
+      }
+    },
+    "/api/v1/orgs/{slug}/settings/memory/test": {
+      "POST": {
+        "params": [
+          [
+            "X-Memory-Revision",
+            "header"
+          ],
+          [
+            "authorization",
+            "header"
+          ],
+          [
+            "slug",
+            "path"
+          ]
+        ],
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "404",
+          "409",
+          "413",
+          "422",
+          "500",
+          "502",
+          "503",
+          "504"
+        ]
+      }
+    },
     "/api/v1/orgs/{slug}/settings/org": {
       "PUT": {
         "params": [

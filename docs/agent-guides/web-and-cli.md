@@ -699,7 +699,7 @@ fences only its target-backed sections (Capacity, Organization, Secrets, Task
 attributes, Executors) inside the page, so the Settings sub-nav and the client-only
 Preferences section stay visible and usable. Settings → Secrets
 (`/orgs/:slug/settings/secrets`, org secrets v1, `features/settings/secrets/`)
-is a flat sibling after Organization in the page sub-nav and the dialog: it
+appears in Organization after Workflow setup. It
 lists names and updated times only, creates/replaces through a concealed
 value field (no reveal or copy; writes fail closed where the renderer cannot
 conceal), deletes with an inline confirmation, keeps Delete while the key is
@@ -707,32 +707,14 @@ locked, holds an unknown result for Check result without resending, and shows
 named unavailability (its context names the selected remote Host, not this
 computer) with no Secrets request on a remote Host. Sidebar and the AppBar Language
 selector stay reachable, and the index route does not redirect to onboarding.
-A recovery state met before any org is known (startup on `/`) has no org for
-the Sidebar's Settings link, so only while a state is active AND no org is
-active, Sidebar Settings opens the org-less recovery-only Settings at
-`/settings/*` (`RecoverySettingsPage` in `features/settings/SettingsPage.tsx`;
-the AppShell fence is bypassed there too). It shows the same sub-nav; its index
-opens Preferences, which is client-only (reaching it and switching language
-send no request), and the target-backed sections show only the recovery panel
-and mount no panel or query. The AppBar titles it Settings only during
-recovery. Outside a recovery state nothing changes: Sidebar Settings stays
-disabled without an org, and `/settings/*` renders the ordinary not-found page
-and title as before. The page becomes the recovery Settings as soon as it
-observes a state while mounted, at mount or later, so a reload or direct URL
-at `/settings/preferences` (where the startup bootstrap meets the native
-answer only after the first render) opens Preferences once the answer
-arrives; until then it shows the not-found page. It adds no query observer,
-so this entry still sends no request. When Retry/Recheck clears the state
-from inside that page it navigates to `/`, which routes to the first org or
-shows the panel again.
-The full-page Settings descriptions in this paragraph (the in-page sub-nav,
-`RecoverySettingsPage`, its index and Retry navigation) are **browser mode**.
-In the desktop app (native mode, see the dialog section below) the same
-`/orgs/:slug/settings/*` and org-less `/settings/*` URLs, including the
-recovery-only Sidebar entry, open the Settings dialog at that page instead;
-its panes keep the same per-section recovery gates (Language stays usable,
-target-backed sections show the recovery panel), and runtime pages with no
-org in Main show the recovery panel.
+With no organization, desktop recovery still offers Settings in the sidebar.
+The header and native entries work even during bootstrap. The desktop
+`/settings/*` page opens Language by default, shows unavailable General
+without an editor and offers Local service where supported. It shows no
+account identity or stale org data and mounts no org queries. Client connection
+opens Connection and Recovery returns to `/` for Retry or Recheck. A successful
+empty org list still lands on onboarding. In browser mode without an org,
+Settings stays disabled and `/settings/*` remains a not-found route.
 The panel content centers when it fits and otherwise starts at the scroll
 origin (short viewports or page zoom), keeping the action reachable by scroll. Copy (EN and
 zh-CN) follows handoff v2.4 §2/§5: `incompatible` side `host` → update
@@ -745,7 +727,7 @@ owner retries a read that failed with `NativeRecoveryError`, through its own
 generation-fenced path) and refetches active queries; a request that still
 meets the answer shows it again. No other read owner with a latched
 (skipToken/`enabled:false`) failure exists in `web/src`. The panel names
-Connection in copy only; it does not open the desktop dialogs below.
+Connection in copy only. The user opens Connection from the desktop header.
 
 `web/src/lib/apiContract.ts` is the web owner of `CLIENT_CONTRACT = 1`,
 `MIN_DAEMON = 1` and the pure `isCompatible(health)`: compatible iff
@@ -880,45 +862,21 @@ QueryObserver stubs (module coverage). `AppProvider`/`routes.tsx` wiring and
 rendered editors are not executed by them (JSX); live WebKitGTK/native
 behavior is not covered either.
 
-## Desktop Settings and Connection dialogs (THR-387 S6-W1)
+## Desktop Settings and Connection (THR-455 Draft 3)
 
-In the desktop app (handoff v2.4 §2–§3), Settings and Connection are web
-dialogs inside Main, in the same document. `web/src/features/desktop-dialogs/`
-owns the host: `DesktopDialogsProvider` (mounted around `AppRoutes` in
-`routes.tsx`) shows at most ONE top-level dialog; opening the other replaces it
-inside the same Radix root and never spawns a window. The one internal API is
-`useDesktopDialogs()` → `openDesktopDialog(request, invoker?)` /
-`requestDesktopDialogClose({ navigateTo? })`. The close button, Escape and
-in-pane links all go through `requestDesktopDialogClose`, the single seam
-where the S6-W2a contextual owner gate decides (before both closing and any
-Main navigation; see the next section). Backdrop clicks
-do not dismiss. Focus stays inside the dialog (Main is inert), moves to the
-dialog heading on open and on every switch, and returns on final close to the
-recorded invoker, else to the Main recovery control when a recovery panel is
-shown, else to the Main content landmark (`MAIN_CONTENT_ID`). The invoker is
-the Main link the user activated to reach a Settings route (for example the
-Sidebar Settings link), recorded while it is still in the document; a cold
-deep link or native entry has none and uses the fallback, as does an invoker
-removed before close. A same-document link inside a dialog pane (Coding →
-Open Coding setup, Executors → Agents page, and with `work_hours_ui` the
-Organization → Work Hours link) is handled by the host: it sends the close
-request with that destination, so the dialog closes, Main shows the page and
-focus moves to the Main content landmark. Links to another origin, a new tab,
-a download or a modified click are left to the browser. Pure rules
-(one-at-a-time replacement, repeated entry, route-to-page mapping, native
-payload validation, in-pane link targets) live in `dialogModel.ts`; focused
-checks:
+Settings uses [the shared page](#settings). The desktop web header, native
+menu and shortcut remain entry points. The web host in
+`features/desktop-dialogs/DesktopDialogs.tsx` owns Connection, which stays
+modal inside Main. Focus goes to the Connection heading and stays inside.
+Escape and Close return focus to the opener, falling back to a recovery
+control or the Main landmark. Backdrop clicks do nothing. The Settings
+action closes Connection and opens the fresh default without changing the
+connection attempt. Opening Connection from Settings goes through the
+Settings owner gate and leaves the selected page underneath.
+
+Native presentation mode (`isDesktopShell()`) detects the app scheme or the
+`call` and `on` facade. It confers no bridge capability. Focused checks use
 `node --experimental-transform-types --test web/scripts/desktop-dialogs.test.mjs`.
-
-Native mode is `isDesktopShell()`: the `happyranch-app:` scheme or a
-`window.happyranchConnection` `call`/`on` facade. This is presentation only
-and grants no bridge capability. In native mode, Main `/orgs/:slug/settings/*`
-and the org-less `/settings/*` render `DesktopSettingsRoute`: it opens the
-Settings dialog at exactly the requested page (bare, legacy
-`assistant`/`system`/`agents` and unknown org pages select Capacity, as the
-page route redirects; org-less defaults to Language), then replaces the URL
-with the previous Main page of the same org, else `/orgs/:slug/dashboard`
-(or `/`). Browser mode keeps both full-page routes unchanged.
 
 Native entry: in native mode the provider subscribes once, at the Main shell
 (including recovery states), to `app.dialogRequested` through the existing
@@ -927,23 +885,13 @@ data must be exactly `{"schema":2,"dialog":"settings"|"connection"}`
 (`protocol/native-connection-bridge.v2.json#/$defs/dialogRequested`, bridge
 spec “v2 dialog request event”); malformed JSON, missing or extra keys, another
 schema or an unknown dialog are ignored without changing the current dialog.
-A valid event opens the named dialog through `openDesktopDialog` with no
-invoker (focus returns to the Main fallback). Settings keeps the page already
-shown, else opens Capacity when Main shows an org and Language when it does
-not. A shell whose `on()` refuses the event name simply has no native entry.
+A valid event uses `openDesktopDialog` with no invoking control. A direct
+repeat keeps the current Settings editor. Fresh entries open General for
+the selected org or Language without one. A shell whose `on()` refuses the
+event name has no native entry.
 
-The Settings dialog body is `features/settings/SettingsDialogBody.tsx`,
-composed by `routes.tsx` so neither feature imports the other. Its nav follows
-v2.4 §2: This app → Language; This computer → HappyRanch on this computer;
-Runtime settings (with the current org named in full) → Capacity, Executors,
-Organization, Secrets, then Task attributes only with the `task_attributes_ui`
-build flag on (there is no Coding page); Open Connection. Panes are
-the existing sections through `SettingsPane` (same loading/error/recovery
-gates as the page), so there is one Settings editor. Runtime pages with no
-org in Main show the recovery panel during a recovery state, otherwise an
-"open an organization" note. The "This computer" group (S7-L2) lists
-HappyRanch on this computer (`features/settings/local/`, dialog page
-`local`, also reached by `/orgs/:slug/settings/local` or `/settings/local`)
+This computer lists Local service (`features/settings/local/` at
+`/orgs/:slug/settings/local` or `/settings/local`)
 whenever native admits `local.status`; a shell that refuses it
 `unsupportedCommand` (a shell without the S7-L2 local commands) lists nothing and that page says it is not
 available. While a remote target is selected (`app.status` target kind
@@ -1011,7 +959,7 @@ per-PID absence before fallback. These checks do not prove sheet attachment.
 
 The Connection
 dialog body is `features/connection/ConnectionDialogBody.tsx`, composed by
-`routes.tsx` through `renderConnectionBody` exactly like Settings (see
+`routes.tsx` through `renderConnectionBody` (see
 “Connection dialog contents” below). THR-387 seq146: the desktop window header
 is web UI, not native chrome. `features/desktop-dialogs/DesktopHeader.tsx`
 (mounted by `AppShell` only behind the detected native bridge; browser mode is
@@ -1159,8 +1107,8 @@ is a pure registry (one per app document, created by `OwnerGateProvider` in
 hold unsent edits or a sent save registers an owner through
 `useConfigOwner()` (`web/src/shared/owners/`) while it is mounted, with
 `{scope: main|settings, page, subject?, org, computer, section?}`. `settings`
-owners are panes of the desktop Settings dialog (`<OwnerScope>` in
-`SettingsDialogBody`); everything else is `main`. `computer` is null for This
+owners are desktop Settings editors (`<OwnerScope>` in
+`SettingsPage.tsx`); everything else is `main`. `computer` is null for This
 computer (localized at render) until the S5 native status store supplies a
 selected remote name. Status is derived: `pending` (a sent save has no result)
 > `unknown` (transport/authority lost, 5xx, 408, `409 target_changed`,
@@ -1198,26 +1146,33 @@ native (`app.ownersChanged`) and S6-L/S7-L3 use for close/Quit/target commit: `l
 is `hold` when an affected owner is pending/unknown, `prompt` when one is
 dirty/failed, else `none`, plus the affected non-clean owner list.
 
-The ONE gate (`OwnerGateProvider`) is asked before: the desktop dialog close
-request (affects every Settings owner, plus Main owners when an in-pane link
-changes Main's page), a switch to Connection (Settings owners), a Settings
-page change (owners of the page being left), and every in-app navigation
-through a router blocker that is mounted only while some owner is not clean
-(Main owners when the path or query changes; Settings owners too when the org
-changes, so an org switch gathers Main AND Settings owners into one prompt).
+The shared gate (`OwnerGateProvider`) checks every affected owner before
+leaving a page, changing organizations or opening Connection over Settings.
+On desktop, a same-org Main editor with unfinished work stays mounted in its
+own route while Settings is visible. Returning to the same path and query
+keeps that editor. The mounted team escalation policy editor also stays
+on its route when the text is unchanged. An untouched starter can have a
+pending activation, a result awaiting verification or an exact retry.
+Opening Settings dismisses an unsubmitted confirmation. Returning does
+not reopen it or send anything. Only unsent edits require leave consent
+for this editor. Capacity still guards departure from its own Settings
+page. A successful custom skill
+creation behind Settings leaves the selected row and focus alone. Returning
+to the create entry opens the saved detail without another POST. A foreground
+creation opens detail immediately. Leaving for another page checks both
+editors together.
+The assignment link returns to the focused Agents roster without selecting
+the first agent. Changing organizations checks both scopes. Switching
+Organization fragments retains the same editors and their save owners.
 Path, query and org compare the page Main actually shows: while a Health URL
 is current that is the System health panel's background page
 (`lib/healthPanelLocation.ts`, THR-408), so opening or closing the panel over
 an editor (button, Esc/close/overlay, Back/Forward) and Health-only `?evidence=`
 replacements affect no owner and never prompt or hold, while a link out of the
-panel or Back/Forward to a different page still asks the gate. The editors'
-own leave guards (`useOwnNavigationBlocker`: Capacity, the team escalation
-policy page) use the same comparison (`mainPageChanged` in
-`lib/owners/ownerTransitions.ts`), so their private dialog never opens for
-the panel either; every router blocker goes through it.
-Opening a dialog over a Main editor is not consent: while an owner is not
-clean, desktop Main navigation to a Settings route opens the dialog in place
-instead of unmounting Main's page. Outcomes: nothing affected → the
+panel or Back/Forward to a different page still asks the gate. The blocker uses
+the same comparison (`mainPageChanged` in `lib/owners/ownerTransitions.ts`) for Capacity and team
+escalation policy, so their private dialogs also stay closed for the panel.
+Outcomes: nothing affected → the
 transition runs; dirty/failed → one prompt naming each owner's page · computer
 · org, **Keep editing** (default focus, Escape and the close button) or
 **Discard changes and close / open Connection / change page / change
@@ -1227,15 +1182,18 @@ discarded (no close button, Escape does nothing), naming each owner, with
 **Check result** for unknown owners that can reconcile (a fresh same-context
 read) and **Back to {page}** to cancel the transition; when the results arrive
 the gate re-evaluates and runs the transition or shows the prompt. A repeated
-request while the gate is open focuses it; there is never a second prompt. An
+request, including Back or Forward, refocuses the open gate. The original
+destination and action stay bound to the affected owners. Discard requires
+the current owners and draft revisions to match the displayed list. Keep
+or Back to the editor cancels that exit even if a save settles later. An
 old-org draft is never shown or saved under another org, which each editor
-proves individually rather than by assuming an unmount: the desktop Settings
-dialog panes and the browser Settings page panels (Capacity, Organization,
+proves individually rather than by assuming an unmount: the shared Settings
+page panels (Capacity, Organization,
 Executors) are keyed by org; the Main custom-skill create/detail routes remount
 on an org/skill change (`KeyedByParams` in `routes.tsx`, keyed on the route's own
 params, not the root router's real-URL splat, so the Health panel opening over
 them does not remount them); the team escalation
-policy card is keyed by org/agent; and every draft-holding owner resets its
+policy card is keyed by organization, agent and team; and every draft-holding owner resets its
 draft on Discard (`onDiscard`: Organization, Executors binary path, Capacity,
 custom-skill create/metadata/version/eligibility, agent detail including the
 typed Add repository fields, the agent system prompt, skill assignment,
@@ -1246,18 +1204,43 @@ before they can render or save under the new org. A reread (Check result,
 lifecycle, a save's refresh) moves an editor's saved baseline but never
 overwrites a newer unsent draft: custom-skill metadata adopts the reread
 values only while its draft still equals the previous baseline, so a newer
-draft stays dirty and leaving still prompts. React Router honours only the last registered blocker:
-editors with their own leave dialog (Capacity, the team escalation policy
-page, both registered with `ownNavigationGuard`) keep it only while exactly
-one such editor is mounted, it is the only unsaved owner and it has unsent
-edits (`sharedRouterGuardNeeded`). Otherwise the shared blocker mounts,
-re-registers last and covers them too, so a sent pending/unknown Capacity
-save gets the non-discardable hold (Capacity's own dialog also offers no
-Discard then) and the policy draft is never shadowed. A mounted shared
-blocker stays mounted while its gate is open, so the gate's proceed/reset
-always reaches the blocker that blocked the navigation. The Work Hours tier
-and eligibility dialogs ask the gate before their close button, Escape and
-Cancel.
+draft stays dirty and leaving still prompts.
+
+One router blocker handles both the shared gate and editor-specific leave
+dialogs. Capacity and team escalation policy
+register with `ownNavigationGuard`. When exactly one such editor is mounted
+and its unsent edits are the only outstanding work, `useOwnNavigationBlocker`
+presents its own **Stay on page** and **Discard and continue** prompt.
+The shared prompt or hold covers the other cases (`sharedRouterGuardNeeded`),
+including pending and unknown Capacity saves.
+
+The blocker stays mounted through settlement. A repeat, including an otherwise
+allowed history traversal or a desktop Settings or Connection request,
+refocuses Stay in the private dialog. Its original destination, proceed and
+cancel callbacks stay together. Stay and Escape cancel that exit. Discard
+checks the affected editor's identity, draft revision and unsent status again.
+If the draft changed or another affected owner now needs protection, the
+exit is cancelled and the user can request it again.
+
+The policy leave dialog stays available even when the Agents or Teams list
+is loading or fails. The editor keeps the unsent text pair, original
+selector, baseline, revision and unload warning. It also keeps any pending
+submission, result and exact retry, even for an unedited starter. The
+controls, confirmation and policy queries unmount. After a failure behind
+Settings, both list refreshes must settle before the card remounts,
+even if the user returns during recovery. Editing resumes only
+after the lists confirm the same organization, manager and team and the
+policy read succeeds. An interrupted submission is never replayed on
+recovery. Only an explicit exact retry reuses both original request IDs.
+
+A matching receipt waits for eligible authoritative readback. A verified
+save advances the baseline without replacing newer edits or reviving a
+cancelled exit. Confirmed identity or eligibility loss cancels an affected
+exit, including a shared one, and retires the editor and its operation.
+Regaining eligibility starts from the current projection.
+
+The Work Hours tier and eligibility dialogs ask the gate before their close
+button, Escape and Cancel.
 
 Registered editors: Settings Organization form (`settings.organization`) and
 its Work Hours toggle and eligibility editor (`settings.workHours`, all
@@ -3548,7 +3531,31 @@ fidelity.
 
 ### Settings
 
-The Settings surface ships as a full page (`web/src/features/settings/SettingsPage.tsx`) at the `/orgs/:slug/settings/*` route, entered from the footer-pinned **Settings** item in the Sidebar, with four sub-nav links, in this order: Capacity · Organization · Executors · Preferences. Below640px these links wrap above the panel; at640px and wider the existing left rail remains. Preferences keeps full readable copy and a locally bounded panel. The Settings root, retired `assistant`, `system` and `agents` subroutes, and unknown subroutes resolve to Capacity with replace navigation outside the settings data gate. (`SettingsDialog` is retained unmounted for direct tests; it is not an application or prototype entry point.) It shows:
+The browser and desktop share `features/settings/SettingsPage.tsx`.
+The pinned Settings entry opens General. Direct repeats keep the selected
+page. Explicit links select their destination. Under `/orgs/:slug/settings/`
+the bare bookmark, retired `assistant`, `system`, `agents`, unknown and
+disabled destinations replace to `daemon-capacity` before data loads.
+
+- **Organization** names the selected slug. General (`organization`), Work
+  Hours (`organization#work-hours` when enabled), Workflow setup
+  (`organization#workflow-setup`), Secrets, Task attributes when enabled
+  and Storage (`organization#storage`) appear in that order. General and
+  Storage share one draft and save. Work Hours keeps independent writes.
+  The app uses the Organization path with the selected view in router
+  state for Work Hours, Workflow setup and Storage. The browser keeps the
+  literal fragments.
+- **Runtime** applies to all organizations. Capacity precedes Executors.
+  Individual assignment stays in Agents.
+- **Preferences** contains local Language (`preferences`).
+- **This computer** contains Local service where supported.
+
+At 600 CSS pixels and wider, the list and pane scroll independently.
+Tab and Shift+Tab move focus without changing the panel. Enter or click
+activates the row. Below 600 pixels the list wraps above the pane, activation
+focuses the heading with repeated scope, and Shift+Tab returns to the selected row.
+
+Panel behavior follows below.
 
 - **Capacity** — stages the paired daemon-wide `queue_workers` and
   `host_global_session_cap` values for a future operator-controlled restart.
@@ -3712,6 +3719,7 @@ browser control (nor, since THR-336, does `reviewer_agents`, above). Removing th
 | Method | Path | Purpose |
 | --- | --- | --- |
 | `GET` | `/api/v1/orgs/{slug}/settings` | Read-only System + Org snapshot (includes the raw per-tier `working_hours` blocks for the reconciliation view) |
+| `POST` | `/api/v1/orgs/{slug}/settings/memory/test` | [Local owner only](../specs/2026-12-27-memory-connection.md). Remote connectors deny this browser API. Test sends “The orchard opens at dawn.” to the selected embeddings service. Charges may apply. Nothing is enabled or saved. |
 | `PUT` | `/api/v1/orgs/{slug}/settings/org` | Partial-update editable Org settings |
 | `PUT` | `/api/v1/orgs/{slug}/settings/teams` | Worker-membership editing for teams |
 | `GET` | `/api/v1/orgs/{slug}/work-hours/next-wakes` | Preview the next N wake timestamps for an agent's resolved effective schedule |
@@ -3735,7 +3743,7 @@ after each pass and applies changes to undecided owners on its next read.
 Threads and compose read on the next request. Session timeout applies to the
 next session spawn. No daemon restart is required.
 
-The shipped frontend surface is `web/src/features/settings/SettingsPage.tsx` (left sub-nav + field panel per sub-route) with `lib/api/settings.ts`, `hooks/settings.ts`, and a `settings` domain in `DataContext`; the older `SettingsDialog.tsx` is unmounted retained test-only code.
+The shipped frontend surface is `web/src/features/settings/SettingsPage.tsx` (grouped navigation and one active pane) with `lib/api/settings.ts`, `hooks/settings.ts`, and a `settings` domain in `DataContext`; the older `SettingsDialog.tsx` is unmounted retained test-only code.
 
 ### Agents page
 
@@ -7008,8 +7016,7 @@ request. The settings GET's 404 `sequential_settings_not_found` means "nothing s
 yet" and does not fence the org; every other 403/404 keeps the U8a org-wide fence and F6
 applies to the settings read. `/orgs/:slug/settings/coding` no longer edits. Since
 THR-336 the Settings → Coding tab is removed; since THR-424 v4 that URL redirects to
-Settings → Organization (the desktop dialog host also maps the legacy `coding` page to
-Organization; other unknown Settings pages open Capacity). Cleanup B retires the old settings transport and original-key lookup;
+Settings → Organization → Workflow setup in both clients. Other unknown org Settings pages open Capacity. Cleanup B retires the old settings transport and original-key lookup;
 historical saved rows remain dormant. No historical command is converted or resent. See the
 [U8 specification](../specs/2026-11-12-sequential-coding-u8.md).
 
@@ -7745,12 +7752,15 @@ section.
 Setup (Coding Allow/Disable new runs, read-only limits, the setup status card
 and the read-only original-operation panel) renders in Settings → Organization
 under "Workflow setup". There is no workflow choice since THR-436 PR 3.
-In the desktop app both old URLs are Settings dialog requests for the
-Organization page: `/settings/coding` maps to Organization, and
-`/workflows/setup` opens that page over the Workflows list as a stable Main
-page, carrying its query (unread by Setup) and the `#workflow-setup`
-anchor. Main never returns to the redirect URL itself. Inside the dialog,
-Setup mounts under the Main `/orgs/:slug` route it reads its slug from.
+Both clients replace the old URLs with `/orgs/:slug/settings/organization`
+and preserve the query. The browser keeps the literal `#workflow-setup`
+anchor. On `happyranch-app://app`, the same link selects `workflow-setup`
+in the Organization history entry so the document URI stays usable by
+the bridge. When the app receives the document, it maps a direct link before
+the initial status read. Linux rejects a cold document request containing
+a fragment before the web app can run. Reload and same-document history
+traversal retain the mapped selection. Setup ignores the old preset
+query. Back skips the redirect.
 
 Browser authoring and authoring reads require the Founder bearer.
 The separate manager-create endpoint is CLI-only. Read-only rendering is driven by

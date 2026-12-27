@@ -1,4 +1,4 @@
-import { Fragment, useMemo, type ReactNode } from 'react';
+import { Fragment, useLayoutEffect, useMemo, useRef, type ReactNode } from 'react';
 import {
   Navigate,
   Outlet,
@@ -6,7 +6,9 @@ import {
   Routes,
   useLocation,
   useMatch,
+  useOutlet,
   useParams,
+  type Location,
   useSearchParams,
 } from 'react-router-dom';
 import { AppBar } from '@/design-system/layouts/AppShell/AppBar';
@@ -45,18 +47,17 @@ import { DreamsPage } from '@/features/dreams/DreamsPage';
 import { OverviewPage as WorkHoursOverviewPage } from '@/features/work-hours-config/OverviewPage';
 import { WakesView as WorkHoursWakesView } from '@/features/work-hours-config/WakesView';
 import { AgentDetailPage as WorkHoursAgentDetailPage } from '@/features/work-hours-config/AgentDetailPage';
-import { RecoverySettingsPage, SettingsPage } from '@/features/settings/SettingsPage';
-import { SettingsDialogBody } from '@/features/settings/SettingsDialogBody';
+import { SettingsPage } from '@/features/settings/SettingsPage';
 import { ConnectionDialogBody } from '@/features/connection/ConnectionDialogBody';
 import {
   DesktopDialogsProvider,
-  DesktopSettingsRoute,
-  DesktopWorkflowSetupRoute,
   MAIN_CONTENT_ID,
 } from '@/features/desktop-dialogs/DesktopDialogs';
 import { isDesktopShell } from '@/features/desktop-dialogs/desktopShell';
 import { DesktopHeader } from '@/features/desktop-dialogs/DesktopHeader';
-import { OwnerGateProvider } from '@/shared/owners';
+import { isSettingsPath, isWorkflowSetupPath } from '@/features/desktop-dialogs/dialogModel';
+import { selectOwnerBlocking } from '@/lib/owners/ownerRegistry';
+import { MainBehindSettings, OwnerGateProvider, orgOfPath, useOwnerSnapshotReader } from '@/shared/owners';
 import { ThreadsPage } from '@/features/threads/ThreadsPage';
 import { useAttachmentOrgOwner } from '@/features/threads/AttachmentViewer';
 import { TodosPage } from '@/features/todos/TodosPage';
@@ -145,11 +146,63 @@ function OrgLayout(): JSX.Element {
   );
 }
 
-function AppShell(): JSX.Element {
+// Keep a same-org desktop Main editor in its own router location until
+// Settings exits. Ordinary pages, org changes and cold entries need no copy.
+// Use the original outlet (and its params), so a save settling while hidden
+// reaches the same mounted editor. Health already supplies its background.
+function PageOutlet({ desktopMain }: { desktopMain?: { current: Location | null } }): JSX.Element {
+  const page = useLocation();
+  const outlet = useOutlet();
+  const read = useOwnerSnapshotReader();
+  const main = useRef<ReactNode>(null);
+  const settings = isSettingsPath(page.pathname) || isWorkflowSetupPath(page.pathname);
+  const previous = desktopMain?.current;
+  const wasSettings = useRef(settings);
+  const keepEditor = () => {
+    const owners = read().filter(owner => owner.scope === 'main' && !owner.detached);
+    // An untouched policy starter can own a submission or exact retry
+    // without an unsent edit. Its lifetime is independent of leave consent.
+    return owners.some(owner => owner.page === 'agents.escalationPolicy') ||
+      selectOwnerBlocking(owners).level !== 'none';
+  };
+  const retained = settings && previous && orgOfPath(previous.pathname) === orgOfPath(page.pathname)
+    && main.current && (wasSettings.current || keepEditor());
+
+  useLayoutEffect(() => {
+    if (!settings && wasSettings.current) document.getElementById(MAIN_CONTENT_ID)?.focus();
+    wasSettings.current = settings;
+    if (!desktopMain) return;
+    if (!settings) {
+      desktopMain.current = page;
+      main.current = outlet;
+    } else if (!retained) {
+      desktopMain.current = null;
+      main.current = null;
+    }
+  }, [desktopMain, page, settings, outlet, retained]);
+
+  if (!desktopMain) return <>{outlet}</>;
+  return (
+    <>
+      <div hidden={settings} className="contents">
+        {(!settings || retained) && (
+          <MainBehindSettings.Provider value={settings}>
+            <Routes location={settings ? previous! : page}>
+              <Route path="*" element={settings ? main.current : outlet} />
+            </Routes>
+          </MainBehindSettings.Provider>
+        )}
+      </div>
+      {settings && outlet}
+    </>
+  );
+}
+
+function AppShell({ desktopMain }: { desktopMain?: { current: Location | null } }): JSX.Element {
   const location = useLocation();
   // Settings fences only its target-backed sections itself, so local
   // Settings -> Preferences stays usable during a recovery state. The
-  // org-less /settings/* is the recovery-only Settings for startup on `/`.
+  // desktop org-less route also keeps Language reachable during startup.
   const orgSettingsRoute = useMatch('/orgs/:slug/settings/*') !== null;
   const recoverySettingsRoute = useMatch('/settings/*') !== null;
   const settingsRoute = orgSettingsRoute || recoverySettingsRoute;
@@ -175,7 +228,7 @@ function AppShell(): JSX.Element {
                 but keeps it mounted (hidden) so drafts and page state survive. */}
             <NativeRecoveryFence bypass={settingsRoute}>
               <AppShellErrorBoundary resetKey={location.pathname}>
-                <Outlet />
+                <PageOutlet desktopMain={desktopMain} />
               </AppShellErrorBoundary>
             </NativeRecoveryFence>
           </main>
@@ -212,16 +265,14 @@ export function AppRoutes(): JSX.Element {
   const health = resolveHealthBackground(location);
   const healthOpen = health !== null;
   const healthPanel = useMemo(() => ({ open: healthOpen }), [healthOpen]);
-  // THR-387 S6-W1: in the desktop app, Main Settings routes open the one
-  // Settings dialog at that page; browser mode keeps the full-page routes.
-  const desktop = isDesktopShell();
+  const main = useRef<Location | null>(null);
+  const desktopMain = isDesktopShell() ? main : undefined;
   // THR-387 S6-W2a: one owner registry + contextual owner gate per document,
   // in browser and desktop mode alike (it only acts on genuine unsaved edits
   // and outstanding saves).
   return (
-    <OwnerGateProvider>
+    <OwnerGateProvider desktopMain={desktopMain}>
     <DesktopDialogsProvider
-      renderSettingsBody={(slot) => <SettingsDialogBody {...slot} />}
       renderConnectionBody={(slot) => <ConnectionDialogBody {...slot} />}
     >
       <HealthPanelContext.Provider value={healthPanel}>
@@ -231,7 +282,7 @@ export function AppRoutes(): JSX.Element {
             and OrgSlugContext — keeping mock-only behaviour fully isolated
             from the daemon-backed routes. */}
         {!PROTOTYPES_DISABLED && prototypeRoutes()}
-        <Route element={<AppShell />}>
+        <Route element={<AppShell desktopMain={desktopMain} />}>
           <Route index element={<RootRedirect />} />
           <Route path="artifacts" element={<Navigate to="/" replace />} />
           {/* Onboarding is GLOBAL (not org-scoped): the Welcome/create/success
@@ -248,7 +299,7 @@ export function AppRoutes(): JSX.Element {
             <Route path="workflows/new/:draftKey" element={<WorkflowsPage view="createDraft" />} />
             <Route path="workflows/w/:definitionId" element={<WorkflowsPage view="detail" />} />
             <Route path="workflows/w/:definitionId/edit" element={<WorkflowsPage view="edit" />} />
-            <Route path="workflows/setup" element={desktop ? <DesktopWorkflowSetupRoute /> : <WorkflowSetupRedirect />} />
+            <Route path="workflows/setup" element={<WorkflowSetupRedirect />} />
             <Route path="workflows/runs" element={<WorkflowRunsRedirect />} />
             <Route path="workflows/definitions/:definitionId" element={<SequentialWorkflowsPage view="definition" />} />
             <Route path="workflows/runs/:runId" element={<SequentialWorkflowsPage view="run" />} />
@@ -291,15 +342,9 @@ export function AppRoutes(): JSX.Element {
               </>
             )}
             <Route path="artifacts" element={<Navigate to="../threads" replace />} />
-            <Route path="settings/*" element={desktop ? <DesktopSettingsRoute /> : <SettingsPage />} />
+            <Route path="settings/*" element={<SettingsPage />} />
           </Route>
-          {/* THR-387 S1b: recovery-only org-less Settings (Preferences reachable
-              during a startup recovery state with no known org). Outside
-              recovery it renders NotFound, as this URL did before. */}
-          <Route
-            path="settings/*"
-            element={desktop ? <DesktopSettingsRoute /> : <RecoverySettingsPage notFound={<NotFound />} />}
-          />
+          <Route path="settings/*" element={desktopMain ? <SettingsPage /> : <NotFound />} />
           <Route path="*" element={<NotFound />} />
         </Route>
       </Routes>

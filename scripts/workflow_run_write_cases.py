@@ -446,6 +446,32 @@ def _choice_cases(ns: dict[str, Any]) -> None:
 
     _compatibility_queue_cases(ns)
 
+    # The same two active siblings are selected either way. Only full
+    # source validation can retain paid originals and the last compilation.
+    from runtime.workflows.coding_authority_history import _Budget
+    with ns['s5fixture'](recoveries=2) as f:
+        runs = frozenset(ids.run_id for ids in f.batch_ids)
+        assert len(runs) == 2
+        before = tuple(f.conn.iterdump())
+        with f.db.coherent_read_view() as conn:
+            meter = _Budget()
+            costs = []
+            for narrow in (True, False, False):
+                opening = meter.consumed
+                selected = read_write_history(conn, expected_org_slug='scratch',
+                    deadline=time.monotonic() + 5, run_ids=runs, run_write=narrow, retained_budget=meter)
+                assert selected.run_owned == narrow and set(selected.history.run_ids) == runs
+                assert {row['start_operation_key']: row['start_bytes'] for row in selected.data['workflow_seq_runs']} == {
+                    command['operation_key']: ns['s4bytes'](command) for command in f.value['workflows']}
+                costs.append(meter.consumed - opening)
+            # Two canonical reconstructions and one repeated compilation,
+            # less two retained references and two typed key comparisons.
+            saved = 2 * (12 * len(f.decision.decode()) + 4096) + 48 * len(f.compiled.raw) + 512
+            assert costs[0] - costs[1] == saved - 2 * (128 + 1024), (costs, saved)
+            assert costs[1] == costs[2], costs
+        assert tuple(f.conn.iterdump()) == before
+        print('PASS PR2 native plural original and compile charges', costs, flush=True)
+
     def questions(statements: list[str]) -> tuple[int, int]:
         return (sum(sql.startswith('SELECT source_result_id FROM workflow_seq_runs WHERE engine_version=1 LIMIT 1')
                     for sql in statements),
@@ -874,6 +900,7 @@ def _cancel_population(ns: dict[str, Any], seed: Any, admitted: list, mode: str,
 def _admission_bounds(ns: dict[str, Any], mode: str, *, widths: tuple[int, ...] = tuple(range(1, 9))) -> None:
     """D11: enumerate admitted widths; cancel each member from the same state."""
     from runtime.infrastructure.db.tasks import RetryClaim
+    from runtime.workflows.sequential_initiator import consume_decision_uncommitted, snapshot_delivery
     from runtime.workflows.sequential_start import prepare_generic_batch, admit_batch_uncommitted
     from scripts.workflow_run_baseline import _measure, _source
 
@@ -894,7 +921,14 @@ def _admission_bounds(ns: dict[str, Any], mode: str, *, widths: tuple[int, ...] 
                 ns['s5newsession'](f, sid)
                 f.conn.execute('UPDATE tasks SET block_kind=NULL WHERE id=?', (f.source.id,))
                 f.source = f.db.get_task(f.source.id)
-                decision = ns['s4bytes'](dict(action='workflow_start', workflows=group))
+                first = independent or ordinal == 0
+                value = dict(action='workflow_start', workflows=group)
+                if not first:
+                    # Earlier Held notices remain actionable across successive Starts.
+                    page = snapshot_delivery(f.conn, f.source.id, f.source.assigned_agent, sid)
+                    assert len(page['notifications']) == ordinal
+                    value['consume_notifications'] = []
+                decision = ns['s4bytes'](value)
                 result_id = f.conn.execute('INSERT INTO task_results(task_id,agent,session_id,status,decision_json,confidence_score,created_at) '
                     'VALUES (?,?,?,?,?,?,?)', (f.source.id, f.source.assigned_agent, sid, 'completed',
                         decision.decode(), 80, '2026-12-03T00:00:00+00:00')).lastrowid
@@ -902,15 +936,25 @@ def _admission_bounds(ns: dict[str, Any], mode: str, *, widths: tuple[int, ...] 
                 actor = RetryClaim.from_task(f.source, result_row_id=result_id)
                 created = []
                 captures = ()
-                def write(raw: bytes) -> tuple:
+                def write(raw: bytes, *, fresh: bool = False) -> tuple:
                     with f.org.workflow_authority.admission_writer(captures[0].authority) as conn:
-                        return admit_batch_uncommitted(conn, f.db, org_slug='scratch', source=actor,
+                        members = admit_batch_uncommitted(conn, f.db, org_slug='scratch', source=actor,
                             decision=raw, captures=captures, authority=f.org.workflow_authority,
                             remaining=tuple(f.remaining for _ in group))
+                        if fresh:
+                            # Ordinary wake authenticates even an empty Start receipt.
+                            if first:
+                                page = snapshot_delivery(conn, f.source.id, f.source.assigned_agent, sid, later_writer=False)
+                                assert not page['notifications']
+                            consume_decision_uncommitted(conn, initiator_task_id=f.source.id,
+                                principal=f.source.assigned_agent, session_id=sid, result_id=result_id,
+                                decision=raw, apply=lambda: dict(action='workflow_start', run_ids=[m.run_id for m in members]))
+                            assert not conn.execute('SELECT 1 FROM workflow_seq_consumed_notifications').fetchone()
+                        return members
                 def start() -> None:
                     nonlocal captures
                     captures = prepare_generic_batch(f.org, decision=decision, source=actor)
-                    created.extend(write(decision))
+                    created.extend(write(decision, fresh=True))
                 measured = _measure(mode, width, 'start-%d' % ordinal, start)
                 assert measured['status'] == 'returned', (mode, width, measured)
                 assert len(created) == len(group)

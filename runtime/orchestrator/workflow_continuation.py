@@ -15,7 +15,7 @@ from typing import Any
 from runtime.infrastructure.async_work import joined_thread
 from runtime.orchestrator.fanout_dispatch import fanout_join_ready
 
-from runtime.workflows.sequential_history import _bytes, _require
+from runtime.workflows.sequential_history import _ReadBudget, _bytes, _require
 
 
 _control_capture: ContextVar[Any] = ContextVar('workflow_continuation_capture', default=None)
@@ -81,20 +81,39 @@ def decision_schemas() -> list[dict]:
                 items=inline_model(GenericStartCommand))))]
 
 
-def observation(db: Any, task_id: str) -> dict | None:
+def observation(db: Any, task_id: str, *,
+                expected_result: tuple[str, str, int] | None = None,
+                ordinary_wake: bool = False) -> dict | None:
     """One coherent, read-only observation; absence alone retains legacy rules."""
+    ordinary_wake = ordinary_wake and not db._lock._is_owned()
+    with db.coherent_read_view() as conn:
+        value, task = _observe_in_view(conn, db, task_id, expected_result=expected_result,
+                                      ordinary_wake=ordinary_wake)
+    return _observed_disposition(db, value, task)
+
+
+def _observe_in_view(conn: Any, db: Any, task_id: str, *,
+                     expected_result: tuple[str, str, int] | None = None,
+                     ordinary_wake: bool = False, preview: bool = False
+                     ) -> tuple[dict | None, dict | None]:
+    """An ordinary purpose must be selected before entering an owned read."""
     from runtime.workflows.sequential_initiator import observe_dependencies
     from runtime.workflows.sequential_source_questions import source_rows
     from runtime.workflows.sequential_history import _ReadBudget, _sql_budget
-    with db.coherent_read_view() as conn:
-        value = observe_dependencies(conn, db, task_id)
-        if value is not None:
-            budget = _ReadBudget()
-            with _sql_budget(conn, budget):
-                rows = source_rows(conn, task_id, budget)
-                _require(len(rows) == 1, 'initiator_identity_conflict')
-                task = rows[0]
-    if value is not None:
+    value = observe_dependencies(conn, db, task_id, reuse_validated_page=True,
+                                 expected_result=expected_result, ordinary_wake=ordinary_wake,
+                                 preview=preview)
+    if value is None:
+        return None, None
+    budget = _ReadBudget()
+    with _sql_budget(conn, budget):
+        rows = source_rows(conn, task_id, budget)
+        _require(len(rows) == 1, 'initiator_identity_conflict')
+        return value, rows[0]
+
+
+def _observed_disposition(db: Any, value: dict | None, task: dict | None) -> dict | None:
+    if value is not None and task is not None:
         value['disposition'] = 'initiator_terminal' if task['status'] in ('completed', 'failed', 'cancelled', 'superseded') else 'pending'
         value['unavailable_reason'] = None
         if value['disposition'] == 'pending':
@@ -112,11 +131,11 @@ def observation(db: Any, task_id: str) -> dict | None:
     return value
 
 
-def ready(orch: Any, task: Any) -> bool:
+def ready(orch: Any, task: Any, *, ordinary_wake: bool = True) -> bool:
     """Inbox readiness admits its own initiator, never an enclosing parent."""
     import sqlite3
     try:
-        value = observation(orch._db, task.id)
+        value = observation(orch._db, task.id, ordinary_wake=ordinary_wake)
         return bool(value and value['pending'] and value['disposition'] == 'pending' and task.task_type == 'task'
             and task.status == 'in_progress' and task.block_kind == 'delegated'
             and task.cancelled_at is None)
@@ -127,13 +146,15 @@ def ready(orch: Any, task: Any) -> bool:
 def ordinary_children(orch: Any, task: Any) -> list | None:
     """Workflow carriers never enter the ordinary chain/fanout barrier."""
     import sqlite3
+    db = orch._db
+    ordinary_wake = not db._lock._is_owned()
     try:
-        with orch._db.coherent_read_view():
-            value = observation(orch._db, task.id)
+        with db.coherent_read_view() as conn:
+            value = _observed_disposition(db, *_observe_in_view(conn, db, task.id, ordinary_wake=ordinary_wake))
             if value is not None and value['disposition'] == 'unavailable':
                 return None
-            ids = value['ordinary_task_ids'] if value is not None else orch._db.get_children(task.id)
-            return [orch._db.get_task(task_id) for task_id in ids]
+            ids = value['ordinary_task_ids'] if value is not None else db.get_children(task.id)
+            return [db.get_task(task_id) for task_id in ids]
     except (ValueError, TypeError, sqlite3.Error):
         return None
 
@@ -402,9 +423,14 @@ class WorkflowContinuation:
                 captures=captures, authority=self.org.workflow_authority, remaining=remaining)
             if first:
                 # Adoption and its actual empty delivered page belong to this first callback.
-                page = snapshot_delivery(conn, task_id, agent, session_id)
+                page = snapshot_delivery(conn, task_id, agent, session_id, later_writer=False)
                 _require(not page['notifications'], 'workflow_first_delivery_conflict')
             start_effects = dict(action='workflow_start', run_ids=[item.run_id for item in admissions])
+
+        # The Start branch also owns both post-insert validations. Neither
+        # admission nor a new replacement may use historical scan relief.
+        later_writer = start_effects is None and (
+            parsed.action == 'workflow_wait' or parsed.workflow['action'] == 'cancel')
 
         def apply() -> dict:
             result = apply_effects()
@@ -417,7 +443,8 @@ class WorkflowContinuation:
         def apply_effects() -> dict:
             addressed = (tuple(parsed.run_ids) if parsed.action == 'workflow_wait' else
                 (parsed.workflow['run_id'],) if parsed.action == 'workflow_control' else ())
-            state = observe_dependencies(conn, self.db, task_id, addressed_run_ids=addressed)
+            state = observe_dependencies(conn, self.db, task_id, addressed_run_ids=addressed,
+                                         later_writer=later_writer)
             _require(state is not None, 'workflow_dependencies_unavailable')
             if parsed.action == 'workflow_wait':
                 _require(set(parsed.run_ids) <= set(state['run_ids']), 'workflow_run_not_owned')
@@ -455,7 +482,8 @@ class WorkflowContinuation:
             return {'action': parsed.action}
 
         consume_decision_uncommitted(conn, initiator_task_id=task_id, principal=agent,
-            session_id=session_id, result_id=result_id, decision=_bytes(value), apply=apply)
+            session_id=session_id, result_id=result_id, decision=_bytes(value), apply=apply,
+            later_writer=later_writer)
         return True
 
     def prompt_context(self, task: Any) -> str:
@@ -467,16 +495,22 @@ class WorkflowContinuation:
         from runtime.workflows.sequential_control import result_counters, return_limit_target
         from runtime.workflows.sequential_reducer import reduce_generic_control
         from runtime.workflows.sequential_source_questions import source_rows
+        ordinary_wake = not self.db._lock._is_owned()
         with self.db.coherent_read_view() as conn:
             budget = _ReadBudget()
             with _sql_budget(conn, budget):
                 rows = source_rows(conn, task.id, budget)
                 _require(len(rows) == 1, 'initiator_identity_conflict')
                 task = SimpleNamespace(**rows[0])
-            state = observation(self.db, task.id)
+            state = _observed_disposition(self.db, *_observe_in_view(
+                conn, self.db, task.id, ordinary_wake=ordinary_wake, preview=True))
             if state is None:
                 return ''
-            page = delivered_page(conn, task.id, task.assigned_agent, task.current_session_id)
+            page = state.get('preview_page')
+            if page is None:
+                page = delivered_page(conn, task.id, task.assigned_agent, task.current_session_id)
+            else:
+                _require(state['disposition'] == 'pending', 'initiator_agent_unavailable')
             shared = _ReadBudget()
             guidance = {}
             delivered = {item['run_id'] for item in page['notifications']}
@@ -567,8 +601,9 @@ class WorkflowContinuation:
             if receipt is None or not self.db.authority_policy_v2_decision_result_report_binds(
                     root_task_id=task.id, spending_result_id=result_id, report=report):
                 return False
-            observation(self.db, task.id)
-        return True
+            value = observation(self.db, task.id, expected_result=(
+                task.assigned_agent, task.current_session_id, result_id))
+            return value is not None and value['disposition'] == 'pending'
 
     def rediscover(self, *, queue: Any = None, diagnostics: bool = True) -> None:
         """Retry committed publication in bounded, independently fair pages."""
@@ -636,9 +671,24 @@ class WorkflowContinuation:
             except Exception as exc:
                 log.warning('publication_failed org=%s task=%s reason=%s', self.org.slug, task_id, type(exc).__name__)
 
-    def _publish_cancellation(self, result_id: int) -> None:
+    def _publish_cancellation(self, result_id: int, *,
+                              publication: tuple[dict, dict | None, _ReadBudget] | None = None) -> bool:
         """Take one committed member handoff, then Stop outside the DB lock."""
         with self.db._lock:
+            if publication is not None:
+                task, offered, budget = publication
+                if self._cancel_publications.get(result_id) is not offered:
+                    return False
+                budget.step()
+                current = self.db.execute(
+                    "SELECT 1 FROM tasks WHERE id=? AND assigned_agent=? AND current_session_id=? "
+                    "AND orchestration_step_count=? AND team=? AND block_kind IS ? "
+                    "AND status='in_progress' AND cancelled_at IS NULL AND completed_at IS NULL",
+                    (task['id'], task['assigned_agent'], task['current_session_id'],
+                     task['orchestration_step_count'], task['team'], task['block_kind'])).fetchone()
+                budget.check()
+                if current is None:
+                    return False
             cancellation = self._cancel_publications.pop(result_id, None)
         if cancellation is not None:
             failed = False
@@ -650,15 +700,21 @@ class WorkflowContinuation:
                 raise
             finally:
                 cancellation['owners'].seal(failed=failed)
+        return True
 
     def publish_result(self, result_id: int, task_id: str) -> None:
         """Postcommit publication uses only the exact recorded effect receipt."""
-        with self.db.coherent_read_view() as conn:
-            row = conn.execute('SELECT receipt_bytes FROM workflow_seq_consumption_receipts '
-                'WHERE result_id=? AND initiator_task_id=?', (result_id, task_id)).fetchone()
-            _require(row is not None, 'initiator_receipt_missing')
-            effects = json.loads(row[0])['effects']
-        self._publish_cancellation(result_id)
+        from runtime.workflows.sequential_history import _sql_budget
+        from runtime.workflows.sequential_initiator import publication_effects
+        budget = _ReadBudget()
+        with self.db.coherent_read_view() as conn, _sql_budget(conn, budget):
+            verified = publication_effects(conn, self.org.slug, task_id, result_id, budget)
+            if verified is None:
+                return
+            task, effects = verified
+            offered = self._cancel_publications.get(result_id)
+        if not self._publish_cancellation(result_id, publication=(task, offered, budget)):
+            return
         selected = getattr(self.org.orchestrator, '_queue', None)
         # Start entries are released exclusively by their ORIGINAL source settlement.
         if selected is not None and effects.get('new_task_id') is not None:
@@ -733,7 +789,7 @@ class WorkflowContinuation:
             rows = _engine_rows(conn, 'tasks', budget, 'id=?', (task_id,),
                 columns=('id', 'status', 'task_type', 'block_kind', 'cancelled_at'))
         task = SimpleNamespace(**rows[0]) if rows else None
-        if task is None or not ready(self.org.orchestrator, task):
+        if task is None or not ready(self.org.orchestrator, task, ordinary_wake=True):
             return None
         selected = queue or getattr(self.org.orchestrator, '_queue', None)
         if selected is not None:

@@ -26,6 +26,7 @@ import {
   SelectValue,
 } from '@/design-system/primitives/Select';
 import { EmptyState } from '@/design-system/patterns/EmptyState';
+import { useOpenConnection } from '@/shared/connection/openConnection';
 import { useTranslation } from '@/hooks/i18n';
 import type { AgentSummary } from '@/lib/api/types';
 import {
@@ -49,6 +50,7 @@ import { cadenceSummaryFor, classifyWorkHoursError, renderWorkHoursError } from 
 
 export function OverviewPage(): JSX.Element {
   const { t } = useTranslation();
+  const desktop = useOpenConnection() !== null;
   const { slug } = useParams<{ slug: string }>();
   const settingsQuery = useSettings();
   const agentsQuery = useAgentsList();
@@ -136,7 +138,8 @@ export function OverviewPage(): JSX.Element {
           <span className="flex-1" />
 
           <Link
-            to={`/orgs/${slug}/settings/organization`}
+            to={`/orgs/${slug}/settings/organization${desktop ? '' : '#work-hours'}`}
+            state={desktop ? { settingsPage: 'work-hours' } : undefined}
             className="text-accent-text text-xs hover:underline"
           >
             {t('workHours.manageOperatingControl')}

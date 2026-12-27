@@ -2,8 +2,8 @@ import Foundation
 import Testing
 @testable import HappyRanchSupervisor
 
-/// Drift-guard test: asserts that SurfaceAllowList.default matches the
-/// authoritative route classification in tests/contract/route-classification.json.
+/// Check SurfaceAllowList.default against the browser classification and
+/// explicit local-only exceptions.
 ///
 /// This is the SINGLE SOURCE OF TRUTH for route surface classification.
 /// When a daemon route is added or reclassified, update the JSON fixture —
@@ -100,7 +100,47 @@ struct SurfaceAllowListDriftGuardTests {
         "GET /api/v1/auth/bootstrap",
     ]
 
+    private static let memoryOperations = [
+        ("GET", "status"), ("POST", "test"), ("POST", "confirm"),
+        ("POST", "change"), ("POST", "remove"), ("POST", "disable"),
+    ]
+
+    private static let localMemory = Set(memoryOperations.map {
+        "\($0.0) /api/v1/orgs/{slug}/settings/memory/\($0.1)"
+    })
+
     // MARK: - Tests
+
+    @Test("Memory settings are browser-included and local-only across equivalent targets")
+    func memoryConnectionIsLocalOnly() throws {
+        let (included, excluded) = try Self.loadClassification()
+        let routes = try Self.loadOpenAPIRoutes()
+        for route in Self.localMemory {
+            #expect(routes.contains(route))
+            #expect(included.contains(route))
+            #expect(!excluded.contains(route))
+        }
+
+        let policy = SurfaceAllowList.default
+        for prefix in ["/api/v1/orgs/alpha", "/orgs/alpha", "/api/v1", ""] {
+            for (method, action) in Self.memoryOperations {
+                let encoded = String(format: "%%%02X", action.utf8.first!) + String(action.dropFirst())
+                for target in ["/settings/memory/" + action, "/settings/memory/" + encoded,
+                               "/settings%2Fmemory%2f" + action] {
+                    for suffix in ["", "/", "?probe=1", "/?probe=1", "%2F?probe=1"] {
+                        let raw = prefix + target + suffix
+                        let path = DaemonPathNormalizer.stripApiPrefix(
+                            raw.hasSuffix("/") ? String(raw.dropLast()) : raw)
+                        #expect(!policy.isAllowed(method: method, path: path, rawPath: raw),
+                                "\(method) \(raw) should be DENIED")
+                    }
+                }
+            }
+            let settings = prefix + "/settings?next=/settings/memory/test"
+            #expect(policy.isAllowed(method: "GET", path: DaemonPathNormalizer.stripApiPrefix(settings),
+                                     rawPath: settings))
+        }
+    }
 
     @Test("retired review transports including selected-request GET are absent")
     func ownerReviewSelectionClassification() throws {
@@ -269,8 +309,8 @@ struct SurfaceAllowListDriftGuardTests {
         }
     }
 
-    @Test("all INCLUDED routes are ALLOWED by SurfaceAllowList.default (concrete paths, prefixed)")
-    func allIncludedRoutesAllowed() throws {
+    @Test("INCLUDED routes follow the remote policy (concrete paths, prefixed)")
+    func includedRoutesFollowRemotePolicy() throws {
         let (included, _) = try Self.loadClassification()
         let policy = SurfaceAllowList.default
 
@@ -290,7 +330,11 @@ struct SurfaceAllowListDriftGuardTests {
             let normalizedPath = DaemonPathNormalizer.stripApiPrefix(concretePath)
 
             let allowed = policy.isAllowed(method: method, path: normalizedPath, rawPath: concretePath)
-            #expect(allowed, "\(route) (concrete: \(concretePath), normalized: \(normalizedPath)) should be ALLOWED but was DENIED")
+            if Self.localMemory.contains(route) {
+                #expect(!allowed, "\(route) must be DENIED even for a paired device")
+            } else {
+                #expect(allowed, "\(route) (concrete: \(concretePath), normalized: \(normalizedPath)) should be ALLOWED but was DENIED")
+            }
             if method == "GET", ["/tasks", "/workflows/sequential/runs"].contains(normalizedPath) {
                 for form in [concretePath, normalizedPath] {
                     for query in [

@@ -334,3 +334,29 @@ test('W04 own late success settles before acknowledgement and invalidates old ob
   assert.equal(r.completeUnknownCheck(currentCheck), true);
   assert.equal(r.acknowledgeUnknown('a'), true);
 });
+
+test('desktop Settings preserves the same Main editor but gates both on a distinct destination', () => {
+  const loc = (path, org = 'a') => ({ pathname: `/orgs/${org}/${path}`, search: '' });
+  const editor = loc('agents/river');
+  const executors = loc('settings/executors');
+  const main = { scope: 'main' };
+  const settings = { scope: 'settings' };
+  const enter = navigationTransition(editor, executors, editor);
+  assert.equal(enter.affects(main), false, 'the Main prompt stays mounted');
+  const change = navigationTransition(executors, loc('settings/preferences'), editor);
+  assert.equal(change.affects(main), false);
+  assert.equal(change.affects(settings), true);
+  const back = navigationTransition(executors, editor, editor);
+  assert.equal(back.affects(main), false);
+  assert.equal(back.affects(settings), true);
+  for (const dest of [loc('agents'), loc('settings/organization', 'b'), { ...editor, search: '?view=other' }]) {
+    const leave = navigationTransition(executors, dest, editor);
+    assert.equal(leave.affects(main), true);
+    assert.equal(leave.affects(settings), true);
+  }
+  assert.equal(navigationTransition(editor, executors).affects(main), true, 'browser still leaves Main');
+  const org = loc('settings/organization');
+  assert.equal(navigationTransition(org, { ...org, hash: '#storage' }, editor).affects(settings), false);
+  const health = { ...loc('health'), state: { healthBackground: executors } };
+  assert.equal(navigationTransition(executors, health, editor).affects(settings), false);
+});

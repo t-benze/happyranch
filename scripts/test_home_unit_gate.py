@@ -106,6 +106,7 @@ def test_fresh_package_admits_inert_inventory(consumer: str) -> None:
                                  expected_connector_id="connector", expected_generation=7)
         before = filesystem_snapshot(root)
         if consumer == "installer":
+            owner._check_deb_payload()
             assert owner.inventory().state == "clean"
         else:
             home_gate.inspect()

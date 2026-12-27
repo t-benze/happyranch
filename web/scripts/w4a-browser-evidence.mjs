@@ -51,6 +51,7 @@ import { createWorkflowSetupFixture, runWorkflowSetupCases } from './workflow-se
 import { createTaskAttrListFixture, runTaskAttrListCases } from './task-attr-list-browser-cases.mjs';
 import { createTaskAttributeDefinitionFixture, runTaskAttributeDefinitionCases } from './task-attribute-definition-browser-cases.mjs';
 import { createAgentsCreateFixture, runAgentsCreateCases } from './agents-create-autoselect-browser-cases.mjs';
+import { runSettingsNavigationCases } from './settings-navigation-browser-cases.mjs';
 import { createHealthTrendsFixture, runHealthTrendsCases } from './health-trends-browser-cases.mjs';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -87,7 +88,7 @@ const chromeBin = arg('chrome', process.env.CHROME_BIN || 'google-chrome');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const sha256 = (buffer) => createHash('sha256').update(buffer).digest('hex');
 
-const ORG = 'test-org';
+const ORG = arg('slice') === 'settings-navigation' ? 'willow' : 'test-org';
 const LOCALE_KEY = 'happyranch.ui.locale';
 const EXTERNAL_BLOCK = ['https://*', 'http://*.com/*', 'http://*.net/*'];
 const MIME = {
@@ -584,6 +585,13 @@ function startServer(root) {
             response.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
             response.end(JSON.stringify(hostCleanupMetrics(row.served))); return;
           }
+          // The header → Settings draft case mounts AgentKnowledge alongside
+          // the prompt. Its successful history read requires the list shape.
+          if (selectedSlice === 'header-language' && request.method === 'GET'
+              && p === `/api/v1/orgs/${ORG}/agents/lead/knowledge/imports`) {
+            response.writeHead(200, { 'content-type': 'application/json' });
+            response.end(JSON.stringify({ operations: [] })); return;
+          }
           if (selectedSlice === 'header-language' && p === `/api/v1/orgs/${ORG}/tasks/roots`) {
             response.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
             response.end(JSON.stringify({ tasks: [], next_cursor: null })); return;
@@ -651,6 +659,57 @@ function startServer(root) {
             const handled = wfFixture.handle(request, response, p, row);
             if (handled === 'hang') { HUNG.push(response); return; }
             if (handled) return;
+          }
+          if (selectedSlice === 'settings-navigation' && request.method === 'GET') {
+            response.on('finish', () => { row.status = response.statusCode; });
+            if (p === held.emptyPolicy) {
+              const { team, target_manager, can_mutate, bootstrap_template, v2_starter, selector_id } = W4C_POLICY;
+              response.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+              response.end(JSON.stringify({ team, target_manager, can_mutate, bootstrap_template, v2_starter, selector_id,
+                family: 'empty', selector_epoch: 0, bootstrap_required: true }));
+              return;
+            }
+            if (p === held.noManager) {
+              response.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+              response.end(JSON.stringify({ teams: [{ ...API_ROUTES[p].teams[0], manager: null }] }));
+              return;
+            }
+            if (p === held.failedRead) {
+              response.writeHead(503, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+              response.end(JSON.stringify({ detail: 'Unavailable' }));
+              return;
+            }
+          }
+          if (held.policyPosts && request.method === 'POST' &&
+              p === `/api/v1/orgs/${ORG}/agents/lead/team-escalation-policy/v2/releases`) {
+            const posts = held.policyPosts;
+            let raw = '';
+            request.setEncoding('utf8');
+            request.on('data', chunk => { raw += chunk; });
+            request.on('end', () => posts.push({
+              raw,
+              // Terminate with a definite HTTP response. Closing a pooled
+              // socket without headers can trigger a Chromium transport retry.
+              interrupt() {
+                row.status = 503;
+                response.writeHead(503, { 'content-type': 'application/json' });
+                response.end(JSON.stringify({ detail: 'Outcome unavailable' }));
+              },
+            }));
+            return;
+          }
+          if (selectedSlice === 'settings-navigation' && request.method === 'POST' && p === `/api/v1/orgs/${ORG}/custom-skills`) {
+            let body = '';
+            request.on('data', chunk => { body += chunk; });
+            request.on('end', () => {
+              row.body = JSON.parse(body);
+              held.release = () => {
+                delete held.release;
+                response.writeHead(201, { 'content-type': 'application/json' });
+                response.end(JSON.stringify(W4C_CUSTOM));
+              };
+            });
+            return;
           }
           if (selectedSlice === 'work-hours-reachability') {
             const fixture = workHoursFixture(p, ref, { org: ORG, settings: WH_SETTINGS, roster: ROSTER });
@@ -1262,7 +1321,7 @@ const SWITCH_ROUTES = [
     // Shared EligibilityEditorDialog, mounted by Settings > Organization. Draft = a toggled
     // include chip (no text input), so no `draft`; the toggled state is checked via copy
     // (the live result line counts the toggled agent).
-    id: 'eligibility-editor', path: `/orgs/${ORG}/settings/organization`,
+    id: 'eligibility-editor', path: `/orgs/${ORG}/settings/organization#work-hours`,
     open: async (page, h) => {
       const editLabel = (l) => tr(l, 'settings.organization.operating.editEligibility');
       await h.waitTrue(page, `[...document.querySelectorAll('button')].some((b) => b.textContent === ${JSON.stringify(editLabel('en'))})`, 'org section');
@@ -1324,7 +1383,7 @@ const SWITCH_ROUTES = [
 ];
 
 const selectedSlice = arg('slice', 'all');
-if (!['kb-publication', 'all', 'skill-references', 'kb', 'usage', 'usage-fallback', 'work-hours-reachability', 'locale-activation', 'agents-safeguard', 'header-language', 'assistant-retirement', 'feature-flags', 'workflow-setup', 'task-attr-list', 'task-attr-definitions', 'agents-create', 'host-cleanup', 'health-trends'].includes(selectedSlice)) throw new Error('unknown --slice');
+if (!['kb-publication', 'all', 'skill-references', 'kb', 'usage', 'usage-fallback', 'settings-navigation', 'work-hours-reachability', 'locale-activation', 'agents-safeguard', 'header-language', 'assistant-retirement', 'feature-flags', 'workflow-setup', 'task-attr-list', 'task-attr-definitions', 'agents-create', 'host-cleanup', 'health-trends'].includes(selectedSlice)) throw new Error('unknown --slice');
 const expectProfile = arg('expect-profile');
 const buildLog = arg('build-log') && resolve(arg('build-log'));
 if (selectedSlice === 'feature-flags' && (!['production', 'local', 'local-wh-off'].includes(expectProfile) || !buildLog || !existsSync(buildLog))) {
@@ -1335,6 +1394,7 @@ const ffFixture = createFeatureFlagsFixture(WH_SETTINGS, ORG);
 const talFixture = createTaskAttrListFixture(ORG);
 const tadFixture = createTaskAttributeDefinitionFixture(ORG);
 const acFixture = createAgentsCreateFixture(ORG);
+const held = {};
 const htFixture = createHealthTrendsFixture();
 const wfFixture = selectedSlice === 'workflow-setup'
   ? createWorkflowSetupFixture(JSON.parse(readFileSync(arg('workflow-fixture'), 'utf8')), W4C_LEAD, ORG) : null;
@@ -1355,9 +1415,9 @@ const EMPTY_ZONE_SWITCH = {
   shot: 'zh-usage-empty-zone-switch-1440',
 };
 const ACTIVE_VIEWS = selectedSlice === 'kb-publication'
-  ? VIEW_ROUTES.filter(r => /^(retiredKnowledgeLink|knowledgeWithoutQueue|dreamHistoryPublishedLinks|kbScopeFilters|kb-|dreams)/.test(r.id)) : ['work-hours-reachability', 'locale-activation', 'header-language', 'assistant-retirement', 'feature-flags', 'workflow-setup', 'task-attr-list', 'task-attr-definitions', 'agents-create', 'host-cleanup', 'health-trends'].includes(selectedSlice) ? [] : selectedSlice === 'usage-fallback' ? [EMPTY_ZONE_VIEW] : selectedSlice === 'skill-references' ? VIEW_ROUTES.filter(row => row.id === 'skills-custom-detail') : selectedSlice === 'all' ? VIEW_ROUTES : VIEW_ROUTES.filter(row => selectedSlice === 'usage' ? row.id.startsWith('usage-') : row.id.startsWith('kb-') || row.id === 'knowledgeWithoutQueue');
+  ? VIEW_ROUTES.filter(r => /^(retiredKnowledgeLink|knowledgeWithoutQueue|dreamHistoryPublishedLinks|kbScopeFilters|kb-|dreams)/.test(r.id)) : ['settings-navigation', 'work-hours-reachability', 'locale-activation', 'header-language', 'assistant-retirement', 'feature-flags', 'workflow-setup', 'task-attr-list', 'task-attr-definitions', 'agents-create', 'host-cleanup', 'health-trends'].includes(selectedSlice) ? [] : selectedSlice === 'usage-fallback' ? [EMPTY_ZONE_VIEW] : selectedSlice === 'skill-references' ? VIEW_ROUTES.filter(row => row.id === 'skills-custom-detail') : selectedSlice === 'all' ? VIEW_ROUTES : VIEW_ROUTES.filter(row => selectedSlice === 'usage' ? row.id.startsWith('usage-') : row.id.startsWith('kb-') || row.id === 'knowledgeWithoutQueue');
 const ACTIVE_SWITCHES = selectedSlice === 'kb-publication'
-  ? SWITCH_ROUTES.filter(r => /^(kb-retired-link|dream-published-link|kb-compose-draft)/.test(r.id)) : ['work-hours-reachability', 'locale-activation', 'header-language', 'assistant-retirement', 'feature-flags', 'workflow-setup', 'task-attr-list', 'task-attr-definitions', 'agents-create', 'host-cleanup', 'health-trends'].includes(selectedSlice) ? [] : selectedSlice === 'usage-fallback' ? [EMPTY_ZONE_SWITCH] : selectedSlice === 'skill-references' ? SWITCH_ROUTES.filter(row => row.id.startsWith('skills-reference-draft-')) : selectedSlice === 'all' ? SWITCH_ROUTES : SWITCH_ROUTES.filter(row => selectedSlice === 'usage' && row.id.startsWith('usage-'));
+  ? SWITCH_ROUTES.filter(r => /^(kb-retired-link|dream-published-link|kb-compose-draft)/.test(r.id)) : ['settings-navigation', 'work-hours-reachability', 'locale-activation', 'header-language', 'assistant-retirement', 'feature-flags', 'workflow-setup', 'task-attr-list', 'task-attr-definitions', 'agents-create', 'host-cleanup', 'health-trends'].includes(selectedSlice) ? [] : selectedSlice === 'usage-fallback' ? [EMPTY_ZONE_SWITCH] : selectedSlice === 'skill-references' ? SWITCH_ROUTES.filter(row => row.id.startsWith('skills-reference-draft-')) : selectedSlice === 'all' ? SWITCH_ROUTES : SWITCH_ROUTES.filter(row => selectedSlice === 'usage' && row.id.startsWith('usage-'));
 
 /** Resolve a VIEW_ROUTES key spec; a param value '@key' is itself translated. */
 function expected(locale, spec) {
@@ -1738,7 +1798,8 @@ async function main() {
       }
       const absent = `!document.querySelector('[data-assistant-open], [data-testid*="assistant"], [aria-label="Open assistant"], [aria-label="打开助手"]')`;
       const nav = `([...document.querySelectorAll('[data-testid="settings-content"] aside a')].map(a => a.getAttribute('href').split('/').at(-1)))`;
-      const expectedNav = ['daemon-capacity', 'organization', 'executors', 'preferences'];
+      const expectedNav = ['organization', 'organization#workflow-setup', 'secrets', 'task-attributes',
+        'organization#storage', 'daemon-capacity', 'executors', 'preferences'];
       const root = `/orgs/${ORG}/settings`;
       for (const locale of ['en', 'zh-CN']) for (const width of [390, 1440]) {
         retirementSettingsGate = 'loaded';
@@ -1753,7 +1814,7 @@ async function main() {
           if (section === 'daemon-capacity') {
             check('loaded Capacity fields survive', await waitTrue(page, `document.getElementById('capacity-workers')?.value === '6' && document.getElementById('capacity-cap')?.value === '13'`, 'loaded Capacity'), true);
           }
-          check('four surviving navigation links', await evaluate(page, nav), expectedNav);
+          check('production Settings destinations in scope order', await evaluate(page, nav), expectedNav);
           check('requested locale', await evaluate(page, 'document.documentElement.lang'), locale);
           check('no Assistant launcher or dock', await evaluate(page, absent), true);
           check('no Assistant settings link', await evaluate(page, `!document.querySelector('a[href$="/settings/assistant"]')`), true);
@@ -1801,7 +1862,7 @@ async function main() {
             ? `document.getElementById('capacity-workers')?.value === '6' && document.getElementById('capacity-cap')?.value === '13'`
             : gate === 'loading' ? bodyHas(tr(locale, 'settings.page.loading'))
             : gate === 'error' ? bodyHas(tr(locale, 'settings.page.loadError'))
-            : `!document.querySelector('[data-testid="settings-content"]') && !(${bodyHas(tr(locale, 'settings.page.loading'))}) && !(${bodyHas(tr(locale, 'settings.page.loadError'))})`;
+            : `document.querySelector('[data-settings-page="daemon-capacity"]') !== null && !document.getElementById('capacity-workers') && !(${bodyHas(tr(locale, 'settings.page.loading'))}) && !(${bodyHas(tr(locale, 'settings.page.loadError'))})`;
           check('requested Settings gate renders', await waitTrue(page, gateReady, `${gate} Settings gate`), true);
           await capture(page, `retirement-fallback-${locale}-${width}-${gate}-${suffix ? suffix.slice(1) : 'default'}`, { locale, viewport: `${width}x${options.height}`, gate, scope: 'ordinary-dist/synthetic-api' });
           await closePage(page); endCase();
@@ -1994,6 +2055,14 @@ async function main() {
       await runHealthTrendsCases({ ...h, openPage, closePage, capture, check, beginCase, endCase, crossTabSwitch, cdp, ledger: LEDGER, base, tr }, { org: ORG, only: arg('ht-case', '') });
     } else if (selectedSlice === 'feature-flags') {
       await runFeatureFlagsCases({ ...h, openPage, closePage, capture, check, beginCase, endCase, cdp, ledger: LEDGER, base, tr, seedLocale, chineseNavigator: CHINESE_NAVIGATOR, fixture: ffFixture, currentCase: () => current }, { org: ORG, expectProfile, buildLog, distIndexSha256: fingerprint.indexHtmlSha256 });
+    } else if (selectedSlice === 'settings-navigation') {
+      API_ROUTES['/api/v1/orgs'].orgs.push({ slug: 'cedar', root: '/runtime/cedar' });
+      for (const [path, reply] of Object.entries(API_ROUTES)) {
+        if (path.startsWith('/api/v1/orgs/willow/')) API_ROUTES[path.replace('/willow/', '/cedar/')] = reply;
+      }
+      await runSettingsNavigationCases({ ...h, cdp, openPage, closePage, capture, check, beginCase, endCase, ledger: LEDGER, base, seedLocale, tr },
+        { org: ORG, policy: SWITCH_ROUTES.find(row => row.id === 'agent-policy-draft'), skill: W4C_CUSTOM, held,
+          submissionOnly: arg('settings-case') === 'submission', theme: arg('theme', 'light') });
     } else if (selectedSlice === 'work-hours-reachability') {
       await runWorkHoursCases({ ...h, openPage, closePage, capture, check, beginCase, endCase, crossTabSwitch, cdp, ledger: LEDGER, base, tr, seedLocale, chineseNavigator: CHINESE_NAVIGATOR }, { org: ORG, geometryOnly: arg('work-hours-case', 'all') === 'geometry', entryOnly: arg('work-hours-case', 'all') === 'entry', longOnly: arg('work-hours-case', 'all') === 'long-cell', editorOnly: ['editor', 'editor-keyboard'].includes(arg('work-hours-case', 'all')), editorRed: arg('work-hours-case', 'all') === 'editor-red', editorKeyboard: arg('work-hours-case', 'all') === 'editor-keyboard' });
     } else {

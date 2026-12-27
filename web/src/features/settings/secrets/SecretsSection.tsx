@@ -355,7 +355,6 @@ export function SecretsSection(): JSX.Element {
   // ---------------------------------------------------------------- render
   const heading = (
     <header className="mb-4 min-w-0">
-      <h2 className="font-display text-text-primary mb-2 text-2xl break-words">{t('settings.secrets.title')}</h2>
       <p className="sr-only">{t('settings.secrets.context', ctx)}</p>
       <div className="flex min-w-0 flex-wrap items-center gap-2" aria-hidden="true">
         <ContextChip>{slug}</ContextChip>
@@ -603,7 +602,7 @@ export function SecretsSection(): JSX.Element {
 
 function Shell({ children }: { children: ReactNode }): JSX.Element {
   return (
-    <div className="max-w-4xl min-w-0 p-4 sm:p-8" data-testid="secrets-pane">
+    <div className="max-w-4xl min-w-0" data-testid="secrets-pane">
       {children}
     </div>
   );

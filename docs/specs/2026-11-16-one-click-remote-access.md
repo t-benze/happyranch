@@ -79,6 +79,57 @@ pending an approved protected binding flow. The founder-host default `.deb` layo
 8765/`~/.happyranch` is always excluded. Linger remains a separate opt-in; remote enable never sets
 it.
 
+THR-421 #53–56 separately authorizes Linux source startup with the existing
+embedded transport. [Launch proof](../agent-guides/contracts/remote-access-and-remote-jobs.md#linux-source-launch-proof-thr-421-5356)
+is implemented for one new source owner and each accepted loopback socket.
+The user checks both effective runtime selections, including external
+registrations, before loading source state. Only verified config bytes feed
+flagged startup. A lease lost during final checks cannot publish readiness
+or authorize a write on a connected socket.
+Linux [ownership before provisioning](../agent-guides/contracts/remote-access-and-remote-jobs.md#linux-source-home-ownership-before-provisioning)
+adds a staged read-only check and a private root-only intent under the existing
+activation lock. Installed and inert is eligible for this check. Active,
+retained, partial or uncertain custody refuses. Only a freshly verified
+same-operation abandonment before effects can release the claim.
+Both writers must still own the same activation directory and operation
+at each effect. Writers hold the directory and stable parent exclusively,
+then check the literal directory after reading the epoch and before each
+sensitive open or effect. Refresh binds only its designated producer to
+the inherited lock and epoch. Device audit admission refuses contention
+without waiting and retains the admitted locks through settlement.
+Lifecycle workers release admission for their independent child and
+settle under the current audit file lock within the original budget.
+The private comparison token carries the original device, inode and
+retirement epoch into the independently locked child. Verify these before
+holder publication, through producer commit and settlement, and again
+after final blocking checks before signaling completion. A matching
+generation on a different directory cannot authorize a write or a reply.
+Keep the original inode pinned while refresh settlement is unknown.
+Inaccessible installed paths, unlisted Home modules, system-wide service
+drop-ins and incomplete or oversized UFW tables veto ownership. Preserve
+empty root-owned credstore directories and empty service-owned connector
+runtime and state directories at 0700 or 0755. Validate complete operands
+and their relationships for both stored firewall families before claim
+or abandonment. Require compatible protocol, match, selection, flags and
+jump target on each rule.
+
+First inert Headscale preparation holds parent exclusion from absence
+through publication of its locked 0700 directory at epoch zero. It cannot
+adopt a concurrent creation. Observe the pinned parent from before mkdir
+through first open. Require one unambiguous creation and compare the
+locked staging inode again after sync at the no-replace rename.
+Refresh checks ownership after fence reads
+and at native dispatch, including the worker's last check before UFW add
+or remove during rollback. B16 checks the admitted directory and epoch
+through rotation, named-log writes and both syncs. The issuer compares
+that same admission after lineage and journal reads, at lock and pending
+creation, and through publication. This includes uncertainty and B11 recovery
+writes. Leave interrupted evidence in place on loss. A stale log cannot
+settle delivery.
+This build cannot activate source sharing. Installation, fresh admin approval
+after readiness, watcher handoff, loss cleanup and explicit device consent
+remain required. Release selection and its unconditional DEV exclusions stand.
+
 THR-327 seq613: the packaged Linux daemon launcher creates its release data
 folder (`$XDG_DATA_HOME/happyranch`, otherwise `~/.local/share/happyranch`, using
 the existing absolute-XDG resolver) explicitly at 0700 before daemon exec can
@@ -384,8 +435,17 @@ owner. It preserves one attempted issue per minute and invalidates the old
 ceremony before mint. Connector unavailable refuses before mint; lost reserve
 replies leave the existing journal uncertain for B11. Only IssueInvite waits
 for the worker and B16 settlement before its single reply; the original
-120-second deadline includes capture/auth and is checked again after audit.
-The slot remains held through reply; other lifecycle calls keep accepted first.
+120-second deadline includes capture, authorization, audit and message
+construction. After preparing the message and reading the protected
+generation, verify the original caller, activation device, inode and epoch,
+deadline, cancellation, slot and invite expiry at dispatch. Serialize
+matching caller loss with the decision to attempt the reply, independently
+of the mutation lock. Loss during the final ownership read withholds the
+invite and permits one closed uncertainty error. Keep the consumed journal
+and successful mint record. Append uncertainty only under original custody.
+Keep the slot through the attempt. A send cannot prove receipt. A failed
+transport never permits a second reply.
+Other lifecycle calls keep accepted first.
 Terminal success, both child frame and compact D-Bus `(s)` JSON, is exactly
 `{"result":"complete","invite":"<text>","expires_at":<int>}` with the exact
 IssuedInvite text/Unix expiry. Child ready/commit frames stay unchanged; only
@@ -595,8 +655,14 @@ sequenceDiagram
     H->>C: Check availability; reserve undeliverable digest to invalidate old invite
     H->>I: Local mint, never remote admin key
     H->>C: Persist invite digest (private root-peer IPC)
-    H->>H: Persist B16 outcome; recheck original 120 s deadline
-    H-->>L: Sole terminal reply: complete + invite + expires_at (no prior accepted)
+    H->>H: Persist B16 outcome and prepare the reply
+    H->>H: Recheck caller and owner, then check loss, slot, cancellation, deadline and expiry
+    alt Caller loss wins
+        H-->>L: Attempt one closed uncertain error
+    else Invite attempt wins
+        H-->>L: Attempt complete + invite + expires_at once
+    end
+    Note over L,M: Continue only on actual invite receipt
     L-->>M: User transfers invite
     M->>I: Join Headscale with one-use pre-auth key
     M->>C: POST /pair/invite (secret); sidecar attaches WhoIs identity

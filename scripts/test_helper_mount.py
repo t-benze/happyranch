@@ -43,6 +43,12 @@ PREPARATION_TOKENS = ('deb-layout-required', 'issuer-state-uncertain', 'account-
     'ready-restart-failed-turn-off', 'activation-retry-later', 'activation-prepared-retry')
 
 
+def activation_tuple(root: Path) -> tuple[int, int, int]:
+    # Direct transport fixtures start on a packaged host with no source pair.
+    info = (root / 'var/lib/happyranch-remote-access').stat()
+    return info.st_dev, info.st_ino, 0
+
+
 @pytest.mark.parametrize('category', PREPARATION_TOKENS)
 def test_enable_preparation_child_round_trip(
         composition: Any, monkeypatch: pytest.MonkeyPatch, category: str) -> None:
@@ -71,7 +77,9 @@ def test_enable_preparation_child_round_trip(
         return SimpleNamespace(returncode=code, stdout=output.getvalue().encode())
     monkeypatch.setattr(generation.subprocess, 'run', child)
     with pytest.raises(Exception) as failure:
-        generation.HomeLifecycleClient('Enable', os.getuid()).effect('enable', expected, 30)
+        client = generation.HomeLifecycleClient('Enable', os.getuid())
+        client.activation = activation_tuple(v.root)
+        client.effect('enable', expected, 30)
     assert frames == [(1, json.dumps({'preparationFailure': category}, separators=(',', ':')) + '\n', '')]
     assert type(failure.value).__name__ == 'PreparationFailed'
     assert failure.value.category == category
@@ -111,7 +119,8 @@ def test_enable_preparation_provenance_rejected(
         error = HeadscaleServiceError('inventory')
     monkeypatch.setattr(v.io, stage, Mock(side_effect=error))
     monkeypatch.setattr(backend, 'ManagedInstaller', lambda **kw: v.io)
-    request = dict(method='Enable', uid=os.getuid(), step='enable', expected=expected,
+    request = dict(method='Enable', uid=os.getuid(), step='enable',
+                   expected=json.dumps([*activation_tuple(v.root), expected]),
                    deadline=time.monotonic() + 30)
     output, errors = io.StringIO(), io.StringIO()
     with monkeypatch.context() as patch:
@@ -133,7 +142,7 @@ def test_thr327_child_failure_step_journal(composition: Any, monkeypatch: pytest
         raise PermissionError(errno.EACCES, 'synthetic-private-token /private/path https://private.invalid')
     monkeypatch.setattr(backend.HelperLifecycleBackend, 'dispatch', fail)
     monkeypatch.setattr(backend, 'ManagedInstaller', lambda **kw: v.io)
-    request = dict(method=method, uid=os.getuid(), step=step, expected='synthetic',
+    request = dict(method=method, uid=os.getuid(), step=step, expected=json.dumps([*activation_tuple(v.root), 'synthetic']),
                    deadline=time.monotonic() + 30)
     if step == 'cleanup':
         request['revoke_succeeded'] = False
@@ -285,7 +294,9 @@ def test_enable_child_failure_remains_unknown(monkeypatch: pytest.MonkeyPatch, c
             stdout=b'{"preparationFailure":"inventory"}' if case == 'late' else b'')
     monkeypatch.setattr(generation.subprocess, 'run', child)
     with pytest.raises(generation.GenerationUnavailable) as failure:
-        generation.HomeLifecycleClient('Enable', 1000).effect('enable', 'snapshot', 30)
+        client = generation.HomeLifecycleClient('Enable', 1000)
+        client.activation = (1, 2, 0)
+        client.effect('enable', 'snapshot', 30)
     assert failure.value.category == ('timeout' if case in ('timeout', 'late') else 'unknown')
 
 
@@ -332,7 +343,9 @@ def test_enable_preparation_production_trace(
     def effect(step: str, expected: str, remaining: float, **kw: Any) -> dict:
         # Existing bad kernel input, not a changed collector or fake exception.
         v.head.kernel_case = 'truncated'
-        return generation.HomeLifecycleClient('Enable', os.getuid()).effect(step, expected, remaining)
+        client = generation.HomeLifecycleClient('Enable', os.getuid())
+        client.activation = activation_tuple(v.root)
+        return client.effect(step, expected, remaining)
     m.reader.effect.side_effect = effect
     def signal(destination: str, path: str, interface: str, member: str, body: Any) -> None:
         assert m.helper.inflight is not None
@@ -683,7 +696,7 @@ def test_clean_enable_empty_environment_account_tools(
 
     def effect(step: str, expected: str, remaining: float, **kwargs: Any) -> dict:
         request = dict(method='Enable', uid=os.getuid(), step=step,
-            expected=expected, deadline=time.monotonic() + remaining)
+            expected=json.dumps([*activation_tuple(v.root), expected]), deadline=time.monotonic() + remaining)
         output = io.StringIO()
         with monkeypatch.context() as patch:
             patch.setattr(sys, 'argv', ['home_activation_backend.py'])
@@ -776,6 +789,10 @@ def test_enable_child_diagnostic_preserves_closed_exit(
     monkeypatch.setattr(sys, 'argv', ['home_activation_backend.py'])
     request = dict(method='Enable', uid=1000, step='capture', expected=None,
                    deadline=time.monotonic() + 30)
+    state = tmp_path / 'var/lib/happyranch-remote-access'
+    state.mkdir(mode=0o700, parents=True)
+    for parent in (tmp_path / 'var', tmp_path / 'var/lib'):
+        parent.chmod(0o755)
     native = backend.ManagedInstaller(root=tmp_path, root_owner=(os.getuid(), os.getgid()))
     monkeypatch.setattr(backend, 'ManagedInstaller', lambda **_: native)
     monkeypatch.setattr(sys, 'stdin', SimpleNamespace(buffer=io.BytesIO(json.dumps(request).encode())))
@@ -936,6 +953,7 @@ def mount(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> SimpleNamespace:
     spec.loader.exec_module(h)
     helper = h.RemoteAccessHelper.__new__(h.RemoteAccessHelper)
     helper.lock = threading.RLock()
+    helper._invite_lock, helper._lost_invite = threading.Lock(), None
     helper.cursors = {}
     helper.inflight = None
     helper.exit_requested = False
@@ -1662,10 +1680,13 @@ def test_backend_expectations_come_from_protected_store(store: Any, revoked: boo
         request = json.loads(input)
         assert request.pop('deadline') > time.monotonic()
         assert request['revoke_succeeded'] is revoked
-        result = lifecycle.dispatch(**request)
+        with backend._admitted_operation(request):
+            result = lifecycle.dispatch(**request)
         return SimpleNamespace(returncode=0, stdout=json.dumps(result).encode())
     monkeypatch.setattr(helper_generation.subprocess, 'run', child)
-    assert HomeLifecycleClient('Disable', 1000).effect('cleanup', expected, 30,
+    client = HomeLifecycleClient('Disable', 1000)
+    client.activation = activation_tuple(io.root)
+    assert client.effect('cleanup', expected, 30,
         revoke_succeeded=revoked) == {'outcome': 'off', 'residue': []}
     assert io.cleanup_headscale.call_args.kwargs == dict(expected_release_uid=1000, expected_home_id='home',
         expected_control_plane_id='control', expected_connector_id='connector', expected_generation=7,
@@ -2192,6 +2213,17 @@ def issue_mount(mount: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
     from scripts.test_invite_issuer import setup as issuer_setup
     from scripts.test_home_minter import setup as minter_setup
     v = mount
+    # Observe the real serialized delivery at the Gio seam, after construction.
+    del v.helper._reply
+    v.sent = Mock()
+    v.h.Gio.DBusSendMessageFlags = SimpleNamespace(NONE=0)
+
+    class Reply:
+        def set_body(self, variant: Variant) -> None:
+            self.frame = json.loads(variant.unpack()[0])
+
+    v.message.new_method_reply = Reply
+    v.helper.connection.send_message = lambda reply, flags: v.sent(v.message, reply.frame)
     issuer, _, manager, trust, clock = issuer_setup(tmp_path)
     locked, admin, records, admin_clock, events = minter_setup()
     clock.now = admin_clock.now = datetime.now(timezone.utc)
@@ -2220,7 +2252,7 @@ def issue_mount(mount: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
         owned=True, release_uid=1000, generation=trust.snapshot()[1])))
     serving = InviteControl(manager)
     def reserve(generation: int, digest: str, expires: int, deadline: float, commit: Any) -> int:
-        assert held and v.helper.inflight and not v.helper._reply.called
+        assert held and v.helper.inflight and not v.sent.called
         assert len(digest) == 64 and deadline == v.helper.lifecycle_operation.budget.deadline
         assert json.loads(v.helper.audit.path.read_text().splitlines()[-1])['stage'] == 'intent'
         commit()
@@ -2231,7 +2263,7 @@ def issue_mount(mount: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
     v.message.get_member = lambda: 'IssueInvite'
     v.reader.current_generation.side_effect = lambda _: child.capture(1000)
     def issue(expected: str, deadline: float, commit: Any) -> dict:
-        assert not v.helper._reply.called, 'IssueInvite must not send accepted'
+        assert not v.sent.called, 'IssueInvite must not send accepted'
         assert deadline == v.helper.lifecycle_operation.budget.deadline
         assert 0 < deadline - time.monotonic() <= 120
         return child.dispatch('IssueInvite', 1000, 'issue', expected,
@@ -2248,7 +2280,7 @@ def test_issue_invite_single_reply_and_secrecy(issue_mount: Any, monkeypatch: py
                                               caplog: Any, capsys: Any) -> None:
     from runtime.remote_access.invite_v2 import decode
     v = issue_mount
-    original = v.helper._reply
+    original = v.sent
     def reply(message: Any, frame: dict) -> None:
         assert v.helper.inflight and v.record()['outcome'] == 'issued'
         rows = list(map(json.loads, v.helper.audit.path.read_text().splitlines()))
@@ -2314,7 +2346,7 @@ def test_issue_invite_admission_refuses_before_effect(issue_mount: Any, monkeypa
         if change == 'generation': v.token['operation'] = 'e' * 32
         if change == 'deadline': v.helper.clock = lambda: capture.deadline
         v.helper._authorized(v.helper.authority, Variant('', ((change != 'denied', False, {}),)), capture)
-        assert v.helper._error.called and not v.helper._reply.called and v.helper.inflight is None
+        assert v.helper._error.called and not v.sent.called and v.helper.inflight is None
     assert not v.journal.exists() and not v.events and not v.reader.issue_invite.called
     assert not v.helper.audit.path.exists()
 
@@ -2398,14 +2430,14 @@ def test_issue_invite_refusal_uncertainty_and_deadline(issue_mount: Any, case: s
             assert [row['stage'] for row in rows] == ['intent', 'outcome', 'uncertain']
         v.helper._error.side_effect = uncertain_reply
     if case == 'audit_intent': v.helper.audit.intent = Mock(side_effect=OSError('synthetic audit down'))
-    if case == 'reply_loss': v.helper._reply.side_effect = OSError('synthetic lost method reply')
+    if case == 'reply_loss': v.sent.side_effect = OSError('synthetic lost method reply')
     v.admit()
     refused = case in ('unavailable', 'connector_uid', 'minter_refused', 'audit_intent')
     assert v.helper.lifecycle_result['outcome'] == ('refused' if refused else 'uncertain')
     if case == 'reply_loss':
-        assert v.helper._reply.call_count == 1 and not v.helper._error.called
+        assert v.sent.call_count == 1 and not v.helper._error.called
     else:
-        assert not v.helper._reply.called and v.helper._error.call_count == 1
+        assert not v.sent.called and v.helper._error.call_count == 1
         assert v.helper._error.call_args.args[1] == ('unavailable' if refused else 'uncertain')
     assert v.helper.inflight is None
     creates = [event for event in v.events if event[0] == 'create']
@@ -2453,18 +2485,19 @@ def test_issue_invite_refusal_uncertainty_and_deadline(issue_mount: Any, case: s
 def test_issue_invite_rate_limit_no_second_delivery(issue_mount: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     v = issue_mount
     v.admit()
-    assert v.helper._reply.call_count == 1
+    assert v.sent.call_count == 1
     observed_at = v.helper.invite_observation[-1]
     initial = v.journal.read_bytes()
-    v.helper._reply.reset_mock()
+    v.sent.reset_mock()
     v.h.Gio.DBusSendMessageFlags = SimpleNamespace(NONE=0)
     v.message.new_method_error_literal = lambda name, category: SimpleNamespace(name=name, category=category)
     v.helper.connection.send_message = Mock()
     v.helper._error = Mock(wraps=v.h.RemoteAccessHelper._error.__get__(v.helper))
     v.renew()
     v.admit()
-    assert v.helper.lifecycle_result['outcome'] == 'refused' and not v.helper._reply.called
+    assert v.helper.lifecycle_result['outcome'] == 'refused' and not v.sent.called
     v.helper._error.assert_called_once_with(v.message, 'host-state-unrecognized-invite_rate_limited')
+    v.helper.connection.send_message.assert_called_once()
     refusal = v.helper.connection.send_message.call_args.args[0]
     assert refusal.name == v.h.INTERFACE + '.Error.host_state_unrecognized_invite_rate_limited'
     assert len(v.admin.keys) == 1 and v.control.reserve_invite.call_count == 2
@@ -2518,12 +2551,13 @@ def test_issue_invite_real_child_frame_is_bounded_and_validated(issue_mount: Any
               'sys.stdout.write(sys.argv[2]); sys.stdout.flush()')
     monkeypatch.setattr(generation, 'LIFECYCLE_COMMAND', (sys.executable, '-I', '-c', script, str(source), raw))
     client = generation.HomeLifecycleClient('IssueInvite', 1000)
+    client.activation = v.helper._activation()
     v.reader.issue_invite.side_effect = client.issue_invite
     v.admit()
     if case in ('valid_large', 'repeat_ready', 'frame_at_limit'):
-        v.helper._reply.assert_called_once_with(v.message, frame)
+        v.sent.assert_called_once_with(v.message, frame)
     else:
-        assert not v.helper._reply.called
+        assert not v.sent.called
         v.helper._error.assert_called_once_with(v.message, 'uncertain')
         assert v.helper.lifecycle_result['outcome'] == 'uncertain'
     assert v.helper.inflight is None
@@ -3818,7 +3852,8 @@ raise SystemExit(hold_refresh(io,request['deadline'],dispatch))
 
 
 @pytest.mark.parametrize('case', ['lost-reply', 'committed', 'running', 'missing',
-    'digest-drift', 'corrupt', 'lock', 'expired', 'disconnect', 'bad-frame', 'read-error', 'slow-query'])
+    'digest-drift', 'corrupt', 'lock', 'expired', 'disconnect', 'bad-frame', 'read-error', 'slow-query',
+    'owner-loss'])
 def test_refresh_public_adopts_original_settlement(
         refresh_composition: Any, mount: Any, monkeypatch: pytest.MonkeyPatch, case: str) -> None:
     """Lost holder output permits only read-only slot retirement, then fresh auth.
@@ -3874,6 +3909,9 @@ raise SystemExit(backend.helper_main())
     command = (sys.executable, '-I', '-c', script)
     monkeypatch.setattr(generation, 'LIFECYCLE_COMMAND', command)
     client = generation.HomeLifecycleClient('RefreshHomeAddress', 1000)
+    if case == 'owner-loss':
+        v.helper.audit.path = host.root / 'var/lib/happyranch-remote-access/fixture-audit.jsonl'
+    client.activation = activation_tuple(host.root)
     v.reader.refresh_settlement = Mock(side_effect=client.refresh_settlement)
     v.message.get_member = lambda: 'RefreshHomeAddress'
     v.reader.refresh_address.side_effect = lambda expected, deadline, commit: v.h._helper_invite.effect(
@@ -3902,6 +3940,12 @@ raise SystemExit(backend.helper_main())
                             else Mock(side_effect=generation.GenerationUnavailable()))
     lock = os.open(proof.parent, os.O_RDONLY | os.O_DIRECTORY) if case == 'lock' else None
     if lock is not None: fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    if case == 'owner-loss':
+        displaced = proof.parent.with_name('retained')
+        proof.parent.rename(displaced)
+        proof.parent.mkdir(mode=0o700)
+        for path in displaced.iterdir():
+            path.rename(proof.parent / path.name)
     audit, before = v.helper.audit.path.read_bytes(), staged_inventory(host.fixture)
     assert [json.loads(row)['stage'] for row in audit.splitlines()] == ['intent', 'uncertain']
     loop = SimpleNamespace(quit=Mock())
@@ -3931,6 +3975,16 @@ raise SystemExit(backend.helper_main())
         else:
             v.helper._idle(loop)
         assert staged_inventory(host.fixture) == before, 'observation wrote application or fence state'
+        if case == 'owner-loss':
+            assert v.helper.inflight is capture and not loop.quit.called
+            assert any(os.path.samestat(path.stat(), displaced.stat())
+                       for path in Path('/proc/self/fd').iterdir() if path.exists()), 'original inode unpinned'
+            for path in proof.parent.iterdir():
+                path.rename(displaced / path.name)
+            proof.parent.rename(displaced.with_name('other'))
+            displaced.rename(proof.parent)
+            v.helper._idle(loop)
+            assert v.helper.refresh_pin is None
         if blocked:
             assert v.helper.inflight is capture and not loop.quit.called and v.helper.name_owned
             assert v.helper.refresh_observer is None
@@ -3956,7 +4010,8 @@ raise SystemExit(backend.helper_main())
 @pytest.mark.parametrize('cut', ['success', 'ordinary-error', 'producer-exit', 'lost-reply',
     'disconnect', 'cancel', 'deadline', 'uid-drift', 'audit-outcome', 'terminal-signal', 'lost-cancel-reply', 'preexisting-uncertain', 'member-exit', 'rollback-exit',
     'history-closed', 'history-rollback', 'history-rollback-closed', 'no-invite-history',
-    'reboot-committed', 'reboot-nonterminal', 'reboot-rolled_back'])
+    'reboot-committed', 'reboot-nonterminal', 'reboot-rolled_back',
+    'owner-intent', 'owner-child', 'owner-epoch', 'owner-outcome', 'owner-signal'])
 def test_refresh_public_generation_recovery(refresh_composition: Any, mount: Any,
         monkeypatch: pytest.MonkeyPatch, tmp_path: Path, cut: str) -> None:
     """R7-I/L/S: actual generation and original custody compose with fresh auth.
@@ -4029,6 +4084,7 @@ def test_refresh_public_generation_recovery(refresh_composition: Any, mount: Any
     host.loaded_observation = observed
     clock_offset = [0.0]
     v.helper.clock = lambda: time.monotonic() + clock_offset[0]
+    v.helper.audit.path = host.root / 'var/lib/happyranch-remote-access/home-audit.jsonl'
     v.message.get_member = lambda: 'RefreshHomeAddress'
     v.message.get_serial = lambda: 17
     v.helper.connection.get_unique_name = lambda: ':1.100'
@@ -4071,6 +4127,8 @@ def test_refresh_public_generation_recovery(refresh_composition: Any, mount: Any
     class ForkedChild:
         def __init__(self, command: Any, **kw: Any) -> None:
             assert command == ('fixture-refresh-holder',)
+            if cut in ('owner-child', 'owner-epoch'):
+                displace()
             assert kw == dict(stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                               stderr=subprocess.DEVNULL, env={}, cwd='/')
             incoming, to_child = os.pipe()
@@ -4084,7 +4142,6 @@ def test_refresh_public_generation_recovery(refresh_composition: Any, mount: Any
                     os.close(from_child)
                     sys.stdin = os.fdopen(incoming, 'r')
                     sys.stdout = os.fdopen(outgoing, 'w', buffering=1)
-                    request = json.loads(sys.stdin.buffer.readline())
                     load_native()
                     # Holder observes the native owner's persisted state after
                     # its forked producer exits, independently of that producer.
@@ -4096,13 +4153,9 @@ def test_refresh_public_generation_recovery(refresh_composition: Any, mount: Any
                                 return
                             original_print(*args, **options)
                         __import__('builtins').print = lost
-                    def dispatch() -> int:
-                        value = backend.HelperLifecycleBackend(host.io).dispatch(
-                            'RefreshHomeAddress', os.getuid(), 'refresh', request['expected'],
-                            deadline=request['deadline'], before_commit=lambda: helper_invite.confirm(request['deadline']))
-                        print(json.dumps(value), flush=True)
-                        return 0
-                    code = refresh.hold_refresh(host.io, request['deadline'], dispatch)
+                    sys.argv = ['home_activation_backend.py']
+                    backend.ManagedInstaller = lambda **kw: host.io
+                    code = backend.helper_main()
                 except BaseException as error:
                     diagnostic.write_text(type(error).__name__)
                 os._exit(code)
@@ -4125,6 +4178,8 @@ def test_refresh_public_generation_recovery(refresh_composition: Any, mount: Any
             if self.poll() is None: os.kill(self.pid, signal.SIGTERM)
 
     monkeypatch.setattr(helper_invite, 'subprocess', SimpleNamespace(**(dict(vars(subprocess)) | {'Popen': ForkedChild})))
+    from runtime.remote_access import helper_generation
+    monkeypatch.setattr(helper_generation, 'LIFECYCLE_COMMAND', ('fixture-refresh-holder',))
     def transport(expected: str, deadline: float, commit: Any) -> dict:
         def live() -> None:
             if phase[0] == 'first' and reached.exists():
@@ -4136,8 +4191,10 @@ def test_refresh_public_generation_recovery(refresh_composition: Any, mount: Any
                 if cut == 'uid-drift':
                     v.helper.connection.call_sync.return_value = Variant('', (os.getuid() + 1,))
             commit()
-        return helper_invite.effect(('fixture-refresh-holder',), dict(method='RefreshHomeAddress',
-            expected=expected, deadline=deadline), live)
+        assert deadline == v.helper.lifecycle_operation.budget.deadline
+        client = helper_generation.HomeLifecycleClient('RefreshHomeAddress', os.getuid())
+        client.activation = v.reader.activation
+        return client.refresh_address(expected, deadline, live)
     v.reader.refresh_address.side_effect = transport
     # Real serving B10 owns trust changes across helper/producer replacement.
     now, control = host.invite_clock(), host.initial.control_plane_id
@@ -4181,6 +4238,51 @@ def test_refresh_public_generation_recovery(refresh_composition: Any, mount: Any
     stable = {path: host.path(path).read_bytes() for path in stable_paths}
     members = {path: host.path(path).read_bytes() for path in refresh.MEMBERS}
     trust = copy.deepcopy(host.trust.load())
+    if cut.startswith('owner-'):
+        from runtime.remote_access.source_record import Intent, STATE, MEMBERS
+        state = host.root / STATE
+        old = state.with_name('retained')
+        audit = v.helper.audit
+        retired = Intent(os.getuid(), '1'*32, 123, 321, 815, '2'*32, 1,
+                         '3'*32, '4'*32, '5'*32, '6'*32, 'abandoned')
+        for name, data in zip(MEMBERS, (retired.encode(), retired.anchor())):
+            (state / name).write_bytes(data)
+            (state / name).chmod(0o600)
+        owner = v.helper._activation()
+        deadlines = []
+        commands = list(host.calls)
+
+        def displace() -> None:
+            assert v.helper.inflight is not None
+            deadlines.append(v.helper.lifecycle_operation.budget.deadline)
+            if cut == 'owner-epoch':
+                from dataclasses import replace
+                advanced = replace(retired, generation=2)
+                for name, data in zip(MEMBERS, (advanced.encode(), advanced.anchor())):
+                    (state / name).write_bytes(data)
+                assert v.helper._activation() == (*owner[:2], 2)
+                return
+            state.rename(old)
+            state.mkdir(mode=0o700)
+            for path in old.iterdir():
+                if path.name in MEMBERS:
+                    (state / path.name).write_bytes(path.read_bytes())
+                    (state / path.name).chmod(0o600)
+                else:
+                    path.rename(state / path.name)
+            assert v.helper._activation() != owner and v.helper._activation()[-1] == owner[-1] == 1
+
+        if cut not in ('owner-child', 'owner-epoch'):
+            target, name = {'owner-intent': (v.helper, '_admit_intent'),
+                            'owner-outcome': (audit, 'outcome'),
+                            'owner-signal': (v.helper.connection, 'get_unique_name')}[cut]
+            original = getattr(target, name)
+            def after(*args: Any, **kwargs: Any) -> Any:
+                value = original(*args, **kwargs)
+                if not old.exists():
+                    displace()
+                return value
+            monkeypatch.setattr(target, name, after)
     if cut == 'audit-outcome':
         outcome = v.helper.audit.outcome
         def failed_outcome(*args: Any, **kw: Any) -> None:
@@ -4195,7 +4297,26 @@ def test_refresh_public_generation_recovery(refresh_composition: Any, mount: Any
     try:
         if cut == 'preexisting-uncertain':
             inventory, commands = staged_inventory(host.fixture), list(host.calls)
+            # B16 now shares the actual activation directory. Advance the
+            # expected log only for the two exact append operations. All
+            # other writes, including writes between those appends, fail.
+            log = str(v.helper.audit.path.relative_to(host.root))
+            append, records = v.helper.audit.append, []
+            def observe_append(record: Any) -> None:
+                previous = inventory[log]
+                assert staged_inventory(host.fixture)[log] == previous
+                append(record)
+                current = staged_inventory(host.fixture)[log]
+                assert current[:6] == previous[:6]
+                assert current[-1] == previous[-1] + v.h._home_audit.encode(record)
+                inventory[log] = current
+                records.append(record)
+            monkeypatch.setattr(v.helper.audit, 'append', observe_append)
             v.admit()
+            assert [(row.event.value, row.stage.value) for row in records] == [
+                ('refresh', 'intent'), ('uncertain', 'uncertain')]
+            assert records[0].intent_id == records[1].intent_id
+            assert records[0].operation_id == records[1].operation_id
             assert v.helper.lifecycle_result == {'outcome': 'uncertain'}
             assert v.helper.inflight is None and refresh.original_settled(host.io, os.getuid())
             assert refresh.read_record(host.io) is None and host.fence.read() is None
@@ -4212,6 +4333,38 @@ def test_refresh_public_generation_recovery(refresh_composition: Any, mount: Any
             return
         v.admit()
         assert not diagnostic.exists(), diagnostic.read_text() if diagnostic.exists() else ''
+        if cut.startswith('owner-'):
+            assert deadlines == [v.helper.lifecycle_operation.budget.deadline]
+            assert all(process.poll() == 0 for process in processes)
+            assert len(processes) == (0 if cut == 'owner-intent' else 1)
+            assert v.helper.inflight is None and v.helper.refresh_recovery is None
+            assert v.helper.lifecycle_result['outcome'] == ('refused' if cut == 'owner-intent' else 'uncertain')
+            assert not v.helper.connection.emit_signal.called
+            early = cut in ('owner-intent', 'owner-child', 'owner-epoch')
+            if cut == 'owner-epoch':
+                from dataclasses import replace
+                retired = replace(retired, generation=2)
+            for directory in ((state,) if cut == 'owner-epoch' else (state, old)):
+                rows = [json.loads(line) for suffix in ('.1', '') if
+                        (log := directory / (audit.path.name + suffix)).exists()
+                        for line in log.read_bytes().splitlines()]
+                stages = [row['stage'] for row in rows if row['event'] == 'refresh']
+                assert stages == ([] if directory == old else ['intent'] if early else ['intent', 'outcome'])
+                assert not any(row['stage'] == 'uncertain' for row in rows)
+                assert (directory / MEMBERS[0]).read_bytes() == retired.encode()
+                assert (directory / MEMBERS[1]).read_bytes() == retired.anchor()
+            load_native()
+            if early:
+                assert refresh.read_record(host.io) is None and refresh._holder_record(host.io) is None
+                assert host.calls == commands and host.fence.read() is None
+                assert host.receipts.current() == host.initial
+                assert {path: host.path(path).read_bytes() for path in members} == members
+                assert json.loads(issuer_path.read_bytes()) == issuer_before and host.trust.load() == trust
+            else:
+                assert refresh.read_record(host.io)['phase'] == 'committed'
+                assert host.receipts.current().dial_ip == '192.168.1.41'
+                assert refresh.original_settled(host.io, os.getuid())
+            return
         assert processes and all(process.poll() == 0 for process in processes)
         if cut != 'success': assert reached.read_text() == cut
         first = v.helper.lifecycle_result
@@ -4432,3 +4585,636 @@ def test_refresh_public_generation_recovery(refresh_composition: Any, mount: Any
         for process in processes:
             if process.poll() is None: process.terminate()
             process.wait()
+
+
+@pytest.mark.parametrize('outcome', ['refused', 'uncertain'])
+def test_issue_invite_competing_writer(mount: Any, tmp_path: Path, outcome: str,
+                                       monkeypatch: pytest.MonkeyPatch) -> None:
+    """The child must be able to take the real lock, then settle while a new writer holds it."""
+    v = mount
+    state = tmp_path / 'var/lib/happyranch-remote-access'
+    state.mkdir(mode=0o700, parents=True)
+    for parent in (tmp_path / 'var', tmp_path / 'var/lib'):
+        parent.chmod(0o755)
+    io = backend.ManagedInstaller(root=tmp_path, root_owner=(os.getuid(), os.getgid()))
+    v.helper.audit.path = state / 'home-audit.jsonl'
+    v.message.get_member = lambda: 'IssueInvite'
+    synced = []
+    fsync = os.fsync
+
+    def observe(fd: int) -> None:
+        if stat.S_ISREG(os.fstat(fd).st_mode):
+            probe = os.open(v.helper.audit.path, os.O_RDONLY)
+            try:
+                assert os.path.samestat(os.fstat(fd), os.fstat(probe))
+                with pytest.raises(BlockingIOError):
+                    fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                synced.append(json.loads(v.helper.audit.path.read_text().splitlines()[-1])['stage'])
+            finally:
+                os.close(probe)
+        fsync(fd)
+
+    monkeypatch.setattr(os, 'fsync', observe)
+    entered, finish = threading.Event(), threading.Event()
+    clock = [100.]
+    v.helper.clock = lambda: clock[0]
+
+    def child(expected: str, deadline: float, commit: Any) -> dict:
+        assert deadline == 220 and v.helper.inflight
+        with io._release_operation():
+            assert json.loads(v.helper.audit.path.read_text())['stage'] == 'intent'
+            commit()
+        entered.set()
+        assert finish.wait(3)
+        if outcome == 'uncertain':
+            raise OSError('synthetic lost reply')
+        return {'result': 'refused'}
+
+    v.reader.issue_invite = Mock(side_effect=child)
+    worker = REAL_THREAD(target=v.admit)
+    worker.start()
+    try:
+        assert entered.wait(3)
+        with io._release_operation():
+            clock[0] = 219.
+            finish.set()
+            worker.join(.75)
+            assert not worker.is_alive(), 'reply blocked by competing installer'
+            rows = list(map(json.loads, v.helper.audit.path.read_text().splitlines()))
+            assert [r['stage'] for r in rows] == ['intent', 'outcome' if outcome == 'refused' else 'uncertain']
+            assert synced == [r['stage'] for r in rows]
+            assert rows[0]['event'] == 'invite_issued' and rows[1]['outcome'] == outcome
+            assert rows[0]['intent_id'] == rows[1]['intent_id']
+            assert rows[0]['operation_id'] == rows[1]['operation_id']
+            assert v.helper.inflight is None and v.helper.lifecycle_result['outcome'] == outcome
+            v.helper._error.assert_called_once_with(v.message, 'unavailable' if outcome == 'refused' else outcome)
+            assert not v.helper._reply.called and not v.effects
+            assert 'synthetic lost reply' not in v.helper.audit.path.read_text()
+            assert {p.name for p in state.iterdir()} == {'home-audit.jsonl'}
+    finally:
+        finish.set()
+        worker.join(3)
+    assert not worker.is_alive()
+
+
+@pytest.mark.parametrize('cut', ['stable', 'rotate', 'pread', 'fsync', 'rotate-loss', 'reply', 'log'])
+def test_issue_invite_settlement_custody(issue_mount: Any, tmp_path: Path, cut: str,
+                                         monkeypatch: pytest.MonkeyPatch) -> None:
+    from runtime.remote_access.source_record import STATE
+    v = issue_mount
+    state = tmp_path / STATE
+    old = state.with_name('retired')
+    log = v.helper.audit.path = state / 'home-audit.jsonl'
+    backup = log.with_suffix('.jsonl.1')
+    owner = v.helper._activation()
+    reached = []
+    deadlines = []
+    attempts = []
+
+    def observe(*args: Any) -> None:
+        attempts.append((v.helper.inflight is not None, v.helper.lifecycle_operation.budget.deadline))
+
+    v.helper._error.side_effect = v.sent.side_effect = observe
+    intent = v.helper.audit.intent
+    def admitted(*args: Any, **kwargs: Any) -> Any:
+        record = intent(*args, **kwargs)
+        deadlines.append(v.helper.lifecycle_operation.budget.deadline)
+        if cut in ('rotate', 'rotate-loss'):
+            # Fill the current generation after intent, leaving the row last.
+            data = log.read_bytes()
+            log.write_bytes(b'\n' * ((1 << 20) - len(data)) + data)
+        return record
+
+    def stages(path: Path) -> list[str]:
+        return [json.loads(line)['stage'] for line in path.read_bytes().splitlines() if line]
+
+    def displace() -> None:
+        assert v.journal.exists() and not reached
+        reached.append(cut)
+        if cut == 'log':
+            log.rename(state / 'previous')
+            log.write_bytes((state / 'previous').read_bytes())
+        else:
+            state.rename(old)
+            state.mkdir(mode=0o700)
+            (old / 'home-issuer').rename(state / 'home-issuer')
+            log.write_bytes((old / log.name).read_bytes().lstrip().splitlines()[0] + b'\n')
+        log.chmod(0o600)
+
+    def current(fd: int) -> bool:
+        return not reached and v.journal.exists() and log.exists() and os.path.samestat(log.stat(), os.fstat(fd))
+
+    pread, fsync = os.pread, os.fsync
+    def tail(fd: int, size: int, offset: int) -> bytes:
+        result = pread(fd, size, offset)
+        if cut in ('pread', 'rotate-loss', 'log') and current(fd):
+            displace()
+        return result
+
+    def sync(fd: int) -> None:
+        fsync(fd)
+        if cut == 'fsync' and current(fd) and stages(log) == ['intent', 'outcome']:
+            displace()
+
+    validate = v.h._helper_invite.validate_issued
+    def validated(frame: dict) -> Any:
+        value = validate(frame)
+        if cut == 'reply' and not reached and stages(log) == ['intent', 'outcome']:
+            displace()
+        return value
+
+    monkeypatch.setattr(v.helper.audit, 'intent', admitted)
+    monkeypatch.setattr(v.h._helper_invite, 'validate_issued', validated)
+    monkeypatch.setattr(os, 'pread', tail)
+    monkeypatch.setattr(os, 'fsync', sync)
+    v.admit()
+    assert v.record()['outcome'] == 'issued' and v.control.reserve_invite.call_count == 2
+    assert attempts == [(True, deadlines[0])] and v.helper.inflight is None
+    assert deadlines == [v.reader.issue_invite.call_args.args[1]]
+    if cut in ('stable', 'rotate'):
+        assert not reached and not v.helper._error.called and v.sent.call_count == 1
+        assert v.helper.lifecycle_result['outcome'] == 'complete'
+        if cut == 'rotate':
+            assert stages(backup) == ['intent'] and stages(log) == ['outcome']
+        else:
+            assert stages(log) == ['intent', 'outcome']
+        return
+    assert reached == [cut]
+    assert not v.sent.called and v.helper.lifecycle_result['outcome'] == 'uncertain'
+    v.helper._error.assert_called_once_with(v.message, 'uncertain')
+    if cut == 'log':
+        assert stages(state / 'previous') == ['intent']
+        assert stages(log) == ['intent']
+    else:
+        assert v.helper._activation() != owner and stages(log) == ['intent']
+        assert stages(old / log.name) == (['intent', 'outcome'] if cut in ('fsync', 'reply') else ['intent'])
+        assert not (old / backup.name).exists()
+
+
+@pytest.mark.parametrize('method', ['Enable', 'ReplaceFailed', 'Disable', 'RetryPolicyRenewal',
+                                    'CancelInvite', 'RecoverInvite', 'IssueInvite'])
+def test_lifecycle_displaced_after_intent(mount: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                         method: str) -> None:
+    v = mount
+    state, retained = tmp_path / 'activation', tmp_path / 'retained'
+    state.mkdir(mode=0o700)
+    v.helper.audit.path = state / 'home-audit.jsonl'
+    v.message.get_member = lambda: method
+    v.message.get_serial = lambda: 17
+    v.helper.connection.get_unique_name = lambda: ':1.100'
+    v.helper.connection.emit_signal = Mock()
+    v.reader.retry_policy = Mock(return_value={'outcome': 'complete'})
+    v.reader.recover_invite = Mock(return_value={'outcome': 'complete', 'invite': 'none', 'cleanup': 'not_needed'})
+    v.reader.issue_invite = Mock(return_value={'result': 'refused'})
+    admitted = v.helper._admit_intent
+
+    def move(*args: Any, **kw: Any) -> Any:
+        record = admitted(*args, **kw)
+        state.rename(retained)
+        state.mkdir(mode=0o700)
+        return record
+
+    monkeypatch.setattr(v.helper, '_admit_intent', move)
+    v.admit()
+    assert not v.effects and not v.helper.control.revoke_all.called
+    for effect in (v.reader.effect, v.reader.retry_policy, v.reader.recover_invite, v.reader.issue_invite):
+        effect.assert_not_called()
+    assert not list(state.iterdir()) and v.helper.inflight is None
+    assert [json.loads(row)['stage'] for row in (retained / 'home-audit.jsonl').read_bytes().splitlines()] == ['intent']
+    assert not v.helper.connection.emit_signal.called
+    if method == 'IssueInvite':
+        assert not v.helper._reply.called and v.helper._error.call_count == 1
+
+
+def _admitted_invite(v: Any, method: str = 'IssueInvite') -> Any:
+    """Bind the existing in-process child double like helper_main. Keep both histories."""
+    from dataclasses import replace
+    from runtime.remote_access import helper_generation, source_record as sr
+
+    h = v.helper
+    v.message.get_member = lambda: method
+    state = v.journal.parent.parent
+    prior = state.with_name('prior')
+    h.audit.path = state / 'home-audit.jsonl'
+    retired = sr.Intent(os.getuid(), '1'*32, 123, 321, 815, '2'*32, 1, '3'*32, '4'*32, '5'*32, '6'*32, 'abandoned')
+
+    def pair(intent: sr.Intent) -> None:
+        for name, data in zip(sr.MEMBERS, (intent.encode(), intent.anchor())):
+            (state / name).write_bytes(data)
+            (state / name).chmod(0o600)
+
+    pair(retired)
+    owner = h._activation()
+    admission = SimpleNamespace(owner=owner, prior=prior, state=state)
+    client = helper_generation.HomeLifecycleClient(method, 1000)
+    step = 'issue' if method == 'IssueInvite' else 'recover'
+    transport = v.reader.issue_invite if step == 'issue' else v.reader.recover_invite
+    dispatch = transport.side_effect
+
+    def admitted(expected: str, deadline: float, commit: Any) -> dict:
+        admission.slot, admission.deadline = h.inflight, deadline
+        client.activation = v.reader.activation
+        assert client.activation == owner and admission.slot.activation == owner
+        request = dict(step=step, expected=client._bound(expected))
+        with sr._admitted_operation(request):
+            return dispatch(request['expected'], deadline, commit)
+
+    def displace(cut: str) -> None:
+        assert h.inflight is admission.slot and h._activation() == owner
+        if cut == 'epoch':
+            pair(replace(retired, generation=2))
+            assert h._activation() == (*owner[:2], 2)
+            return
+        state.rename(prior)
+        state.mkdir(mode=0o700)
+        pair(retired)
+        for path in prior.iterdir():
+            if path.name in sr.MEMBERS:
+                continue
+            if cut == 'fresh' and path.name == 'home-issuer':
+                v.journal.parent.mkdir(mode=0o700)
+                assert not path.samefile(v.journal.parent)
+            else:
+                path.rename(state / path.name)
+        assert h._activation() != owner and h._activation()[2] == owner[2]
+
+    def history() -> list[dict]:
+        def rows(base: Path) -> list[dict]:
+            return [json.loads(line) for suffix in ('.1', '') if (p := base / (h.audit.path.name + suffix)).exists()
+                    for line in p.read_bytes().splitlines()]
+        current = rows(state)
+        assert not rows(prior)
+        assert len({(r['operation_id'], r['intent_id']) for r in current}) == 1
+        event = {'IssueInvite': 'invite_issued', 'CancelInvite': 'invite_cancelled', 'RecoverInvite': 'invite_recovered'}
+        assert all(r['event'] == ('uncertain' if r['stage'] == 'uncertain' else event[method]) for r in current)
+        return current
+
+    transport.side_effect = admitted
+    admission.displace, admission.history = displace, history
+    return admission
+
+
+@pytest.mark.parametrize('cut', ['stable', 'inode', 'epoch', 'deadline', 'cancel', 'slot', 'expiry',
+                                 'caller', 'caller-read', 'generation', 'construction', 'transport'])
+def test_issue_invite_native_dispatch(issue_mount: Any, monkeypatch: pytest.MonkeyPatch, cut: str,
+                                      caplog: Any, capsys: Any) -> None:
+    v = issue_mount
+    h = v.helper
+    a = _admitted_invite(v)
+    clock, lag = h.clock, [0.]
+    h.clock = lambda: clock() + lag[0]
+    successor = object()
+    attempts = []
+    reached = []
+    journal = []
+
+    class Reply:
+        def set_body(self, variant: Variant) -> None:
+            frame = json.loads(variant.unpack()[0])
+            assert set(frame) == {'result', 'invite', 'expires_at'} and frame['result'] == 'complete'
+            assert v.record()['outcome'] == 'issued' and v.record()['expires_at'] == frame['expires_at']
+            assert [row['stage'] for row in a.history()] == ['intent', 'outcome']
+            journal.append(v.journal.read_bytes())
+            reached.append(cut)
+            if cut in ('inode', 'epoch'):
+                a.displace(cut)
+            if cut == 'deadline':
+                lag[0] = 121
+            if cut == 'expiry':
+                expires = frame['expires_at']
+                monkeypatch.setattr(time, 'time', lambda: expires)
+            if cut == 'cancel':
+                h._cancel('disconnected')
+            if cut == 'slot':
+                h.inflight = successor
+            if cut == 'caller':
+                h.connection.call_sync.return_value = Variant('', (1001,))
+            if cut == 'caller-read':
+                generation = v.reader.current_generation.side_effect
+
+                def changed(*args: Any) -> str:
+                    value = generation(*args)
+                    h.connection.call_sync.return_value = Variant('', (1001,))
+                    return value
+
+                v.reader.current_generation.side_effect = changed
+            if cut == 'generation':
+                v.token['operation'] = 'f' * 32
+            if cut == 'construction':
+                raise OSError('synthetic construction failure')
+
+    def send(reply: Any, flags: int) -> None:
+        attempts.append(('invite' if isinstance(reply, Reply) else reply, h._activation() == a.owner,
+                         h.inflight is a.slot, h.clock() < a.deadline, time.time() < v.record()['expires_at']))
+        if cut == 'transport':
+            raise OSError('synthetic transport loss')
+
+    v.h.Gio.DBusSendMessageFlags = SimpleNamespace(NONE=0)
+    v.message.new_method_reply = Reply
+    v.message.new_method_error_literal = lambda name, category: category
+    h.connection.send_message = send
+    h._error = type(h)._error.__get__(h)
+    v.admit()
+    assert reached == [cut] and journal == [v.journal.read_bytes()]
+    assert h.lifecycle_operation.budget.deadline == a.deadline
+    assert attempts == [('invite' if cut in ('stable', 'transport') else 'uncertain',
+                         cut not in ('inode', 'epoch'), cut != 'slot', cut != 'deadline', cut != 'expiry')]
+    assert h.inflight is (successor if cut == 'slot' else None)
+    rows = a.history()
+    assert rows[1]['outcome'] == 'succeeded'
+    assert [r['stage'] for r in rows] == (['intent', 'outcome'] if cut in ('stable', 'inode', 'epoch')
+                                          else ['intent', 'outcome', 'uncertain'])
+    assert h.lifecycle_result['outcome'] == ('complete' if cut == 'stable' else 'uncertain')
+    assert h.invite_observation[2]['invite'] == ('issued' if cut == 'stable' else 'uncertain')
+    retained = repr((rows, journal, h.lifecycle_result, h.invite_observation)) + caplog.text + ''.join(capsys.readouterr())
+    assert 'hrinvite2:' not in retained
+
+
+@pytest.mark.parametrize('cut', ['stable', 'unrelated', 'body', 'loss', 'foreign', 'transport', 'successor'])
+def test_issue_invite_caller_loss(issue_mount: Any, monkeypatch: pytest.MonkeyPatch, cut: str,
+                                  caplog: Any, capsys: Any) -> None:
+    """Race the subscribing context against the accepted worker on separate threads."""
+    from dataclasses import replace
+    from runtime.remote_access.invite_v2 import decode
+
+    v = issue_mount
+    h, a = v.helper, _admitted_invite(v)
+    sr = v.h._source_record
+    sender = ':1.43' if cut == 'unrelated' else ':1.42'
+    h.cursors = {sender: 'cursor', ':1.44': 'other'}
+    waiting = threading.Event()
+    workers, attempts, steps, journal = [], [], [], []
+    mutation = h.lock
+
+    class ObservedLock:
+        # Keep the real RLock. Resume the read only when the signal has
+        # unpacked the loss and reached the contended cursor cleanup.
+        acquire, release = mutation.acquire, mutation.release
+
+        def __enter__(self) -> None:
+            if threading.current_thread() is signal and not waiting.is_set():
+                if mutation.acquire(blocking=False):
+                    mutation.release()
+                    raise AssertionError('worker did not hold the mutation lock')
+                waiting.set()
+            assert mutation.acquire(timeout=5)
+
+        def __exit__(self, *args: Any) -> None:
+            mutation.release()
+
+    signal = REAL_THREAD(target=h._owner_changed, daemon=True, args=(
+        None, 'org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus',
+        'NameOwnerChanged', Variant('(sss)', (sender, sender, '')), None))
+    h.lock = ObservedLock()
+
+    def lose_sender() -> None:
+        if sender == a.slot.sender:
+            h.connection.call_sync.side_effect = OSError('sender gone')
+        signal.start()
+        assert waiting.wait(5)
+        steps.append('loss')
+
+    def worker(**kwargs: Any) -> threading.Thread:
+        workers.append(REAL_THREAD(**kwargs))
+        return workers[-1]
+
+    def uid(*args: Any) -> Variant:
+        if journal:
+            assert args[3] == 'GetConnectionUnixUser' and args[4].unpack() == (a.slot.sender,)
+            steps.append('uid')
+        return Variant('(u)', (1000,))
+
+    read = sr._read
+
+    def observe(directory: int, owner: tuple, name: str) -> bytes | None:
+        data = read(directory, owner, name)
+        if steps == ['body', 'uid', 'uid'] and name == sr.NAME:
+            assert data and os.fstat(directory).st_ino == a.owner[1]
+            steps.append('intent')
+            if cut in ('loss', 'foreign', 'unrelated'):
+                lose_sender()
+                if cut == 'foreign':
+                    a.displace('inode')
+        elif name == sr.ANCHOR and 'intent' in steps and 'anchor' not in steps:
+            assert data
+            steps.append('anchor')
+        return data
+
+    class Reply:
+        def set_body(self, variant: Variant) -> None:
+            frame = json.loads(variant.unpack()[0])
+            assert set(frame) == {'result', 'invite', 'expires_at'} and frame['result'] == 'complete'
+            self.frame = frame
+            assert v.record()['outcome'] == 'issued' and v.record()['expires_at'] == frame['expires_at']
+            journal.append(v.journal.read_bytes())
+            steps.append('body')
+            if cut == 'body':
+                lose_sender()
+
+    def send(reply: Any, flags: int) -> None:
+        steps.append('attempt')
+        attempts.append(('invite' if isinstance(reply, Reply) else reply, h.inflight is a.slot,
+                         h._activation() == a.owner, h.clock() < a.deadline, time.time() < v.record()['expires_at']))
+        if isinstance(reply, Reply):
+            decoded = decode(reply.frame['invite'], now=int(time.time()))
+            assert decoded.expires_at == reply.frame['expires_at']
+        if cut in ('transport', 'successor'):
+            lose_sender()
+            if cut == 'successor':
+                h.inflight = a.successor = replace(a.slot)
+            raise OSError('synthetic lost transport')
+
+    monkeypatch.setattr(v.h.threading, 'Thread', worker)
+    monkeypatch.setattr(sr, '_read', observe)
+    h.connection.call_sync.side_effect = uid
+    h.connection.send_message = send
+    h._error = type(h)._error.__get__(h)
+    v.message.new_method_reply = Reply
+    v.message.new_method_error_literal = lambda name, category: (name, category)
+    v.admit()
+    assert len(workers) == 1
+    workers[0].join(10)
+    assert not workers[0].is_alive()
+    if cut != 'stable':
+        assert signal.ident is not None
+        signal.join(5)
+        assert not signal.is_alive() and h.cursors == {':1.44': 'other'}
+    early = cut in ('loss', 'foreign', 'unrelated')
+    late = cut in ('transport', 'successor')
+    if cut == 'body':
+        assert steps == ['body', 'loss', 'attempt']
+    else:
+        assert steps == (['body', 'uid', 'uid', 'intent'] + ['loss'] * early
+                         + ['anchor', 'attempt'] + ['loss'] * late)
+    closed = ('ai.happyranch.RemoteAccess1.Error.uncertain', 'uncertain')
+    assert attempts == [(closed if cut in ('body', 'loss', 'foreign') else 'invite', True, cut != 'foreign', True, True)]
+    assert h.inflight is (a.successor if cut == 'successor' else None)
+    if cut in ('stable', 'unrelated', 'successor'):
+        assert not h.cancelled
+    assert h.lifecycle_operation.budget.deadline == a.deadline
+    assert journal == [v.journal.read_bytes()] and v.record()['outcome'] == 'issued'
+    assert v.control.reserve_invite.call_count == 2 and sum(e[0] == 'create' for e in v.events) == 1
+    rows = a.history()
+    success = cut in ('stable', 'unrelated')
+    assert rows[1]['outcome'] == 'succeeded'
+    assert [r['stage'] for r in rows] == (['intent', 'outcome'] if success or cut == 'foreign'
+                                          else ['intent', 'outcome', 'uncertain'])
+    assert h.lifecycle_result['outcome'] == ('complete' if success else 'uncertain')
+    observed = SimpleNamespace(generation=7, operation='b' * 32, release_uid=1000)
+    invite, _ = h._invite_status(1000, observed, time.monotonic() + 2)
+    assert invite.state.value == ('issued' if success else 'uncertain')
+    assert invite.deadline_utc_seconds == (v.record()['expires_at'] if success else None)
+    retained = repr((attempts, rows, journal, h.lifecycle_result, h.invite_observation, invite))
+    assert 'hrinvite2:' not in retained + caplog.text + ''.join(capsys.readouterr())
+
+
+@pytest.mark.parametrize('cut', ['stable', 'lineage', 'fresh', 'epoch', 'open', 'read', 'timeout', 'pending',
+                                 'sync', 'issued', 'published', 'uncertain', 'recovery'])
+def test_issue_invite_issuer_custody(issue_mount: Any, monkeypatch: pytest.MonkeyPatch, cut: str) -> None:
+    from runtime.remote_access import invite_issuer as core
+    v = issue_mount
+    h = v.helper
+    a = _admitted_invite(v)
+    reached, writes = [], []
+    directory = v.journal.parent
+    original = directory.stat()
+    pending = directory / 'invite-issuer.pending'
+    lineage, acquire, read = v.child._lineage, core._directory, core.HomeInviteIssuer._read
+    reserve = v.control.reserve_invite.side_effect
+    opened, sync, publish = os.open, os.fsync, os.replace
+
+    def intervene() -> None:
+        a.displace(cut)
+        reached.append(cut)
+
+    def after_lineage() -> Any:
+        value = lineage()
+        if cut in ('lineage', 'fresh', 'epoch'):
+            intervene()
+        return value
+
+    @contextmanager
+    def after_open(path: Path) -> Any:
+        with acquire(path) as parent:
+            if cut == 'open' and not reached:
+                intervene()
+            yield parent
+
+    def after_read(*args: Any) -> Any:
+        value = read(*args)
+        if not reached and (cut == 'read' or (cut == 'recovery' and value is not None)):
+            intervene()
+        if cut == 'timeout' and not reached:
+            from runtime.remote_access import invite_recovery
+            monkeypatch.setattr(invite_recovery, 'time', SimpleNamespace(monotonic=lambda: a.deadline))
+            h.lifecycle_operation.budget.clock = lambda: a.deadline
+            reached.append(cut)
+        return value
+
+    def creating(name: Any, flags: int, *args: Any, **kwargs: Any) -> int:
+        fd = opened(name, flags, *args, **kwargs)
+        if flags & os.O_CREAT and name in ('invite-issuer.pending', 'invite-issuer.lock'):
+            writes.append((name, h._activation() == a.owner and not (cut == 'timeout' and reached)))
+            if cut == 'pending' and name == pending.name and not reached:
+                intervene()
+        return fd
+
+    def synced(fd: int) -> None:
+        sync(fd)
+        if os.path.samestat(os.fstat(fd), original):
+            writes.append(('directory sync', h._activation() == a.owner))
+        if pending.exists() and os.path.samestat(os.fstat(fd), pending.stat()) and not reached:
+            if cut == 'sync' or (cut == 'issued' and v.journal.exists()):
+                intervene()
+
+    def renamed(name: str, *args: Any, **kwargs: Any) -> None:
+        if name == pending.name:
+            writes.append((v.journal.name, h._activation() == a.owner and not (cut == 'timeout' and reached)))
+        publish(name, *args, **kwargs)
+        if cut == 'published' and name == pending.name and v.record()['outcome'] == 'issued':
+            intervene()
+
+    def reserved(*args: Any) -> int:
+        result = reserve(*args)
+        if cut in ('uncertain', 'recovery') and v.control.reserve_invite.call_count == 2:
+            if cut == 'uncertain':
+                intervene()
+            raise OSError('synthetic lost reservation')
+        return result
+
+    monkeypatch.setattr(v.child, '_lineage', after_lineage)
+    monkeypatch.setattr(core, '_directory', after_open)
+    monkeypatch.setattr(core.HomeInviteIssuer, '_read', after_read)
+    monkeypatch.setattr(os, 'open', creating)
+    monkeypatch.setattr(os, 'fsync', synced)
+    monkeypatch.setattr(os, 'replace', renamed)
+    v.control.reserve_invite.side_effect = reserved
+    v.admit()
+    assert reached == ([] if cut == 'stable' else [cut])
+    assert os.path.samestat(original, ((a.prior / directory.name) if cut == 'fresh' else directory).stat())
+    assert not (a.prior / directory.name).exists() or not list((a.prior / directory.name).iterdir())
+    assert all(current for _, current in writes), writes
+    early = cut in ('lineage', 'fresh', 'epoch', 'open')
+    names = [] if early else ['invite-issuer.lock']
+    if cut in ('pending', 'sync', 'issued'):
+        names.append(pending.name)
+        assert (pending.stat().st_size == 0 if cut == 'pending' else
+                json.loads(pending.read_bytes())['outcome'] == ('issued' if cut == 'issued' else 'minting'))
+    late = cut in ('stable', 'issued', 'published', 'uncertain', 'recovery')
+    if late:
+        names.append(v.journal.name)
+        assert v.record()['outcome'] == ('issued' if cut in ('stable', 'published') else 'minting')
+    assert sorted(p.name for p in directory.iterdir()) == sorted(names)
+    assert v.control.reserve_invite.call_count == (2 if late else 0)
+    assert len([e for e in v.events if e[0] == 'create']) == int(late)
+    assert late or not v.events
+    assert h.inflight is None
+    assert (v.sent.call_count, h._error.call_count) == ((1, 0) if cut == 'stable' else (0, 1))
+    assert h.lifecycle_result['outcome'] == ('complete' if cut == 'stable' else 'uncertain')
+    stages = ['intent', 'outcome'] if cut == 'stable' else ['intent']
+    assert [r['stage'] for r in a.history()] == (['intent', 'uncertain'] if cut == 'timeout' else stages)
+
+
+@pytest.mark.parametrize('method', ['CancelInvite', 'RecoverInvite'])
+@pytest.mark.parametrize('cut', ['lineage', 'first', 'final'])
+def test_recovery_issuer_custody(invite_mount: Any, monkeypatch: pytest.MonkeyPatch,
+                                 method: str, cut: str) -> None:
+    v = invite_mount
+    a = _admitted_invite(v, method)
+    journal = v.record()
+    lineage, sync = v.child._lineage, os.fsync
+    pending = v.journal.with_suffix('.pending')
+    reached = []
+
+    def after_lineage() -> Any:
+        value = lineage()
+        if cut == 'lineage':
+            (v.journal.parent / 'invite-issuer.lock').unlink()
+            a.displace('fresh')
+            reached.append(cut)
+        return value
+
+    def synced(fd: int) -> None:
+        sync(fd)
+        if not reached and pending.exists() and os.path.samestat(os.fstat(fd), pending.stat()):
+            phase = json.loads(pending.read_bytes())['outcome']
+            if (cut, phase) in (('first', 'uncertain'), ('final', 'recovered')):
+                a.displace(cut)
+                reached.append(cut)
+
+    monkeypatch.setattr(v.child, '_lineage', after_lineage)
+    monkeypatch.setattr(os, 'fsync', synced)
+    v.admit()
+    assert reached == [cut]
+    if cut == 'lineage':
+        assert not list(v.journal.parent.iterdir())
+        previous = a.prior / 'home-issuer' / v.journal.name
+        assert json.loads(previous.read_bytes()) == journal
+    else:
+        assert v.record() == journal | {'outcome': 'uncertain' if cut == 'final' else 'issued'}
+        assert json.loads(pending.read_bytes()) == journal | {'outcome': 'recovered' if cut == 'final' else 'uncertain'}
+    assert bool(v.control.calls) == bool(v.events) == (cut == 'final')
+    assert (v.trust.load().invite_record is None) == (cut == 'final')
+    assert len(v.original.calls) == 1 and v.helper.inflight is None
+    assert v.helper.lifecycle_result['outcome'] == 'uncertain'
+    assert [r['stage'] for r in a.history()] == ['intent']

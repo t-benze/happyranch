@@ -28,8 +28,8 @@ flag above. Use the original harness directly for `on-demand` work. Each
 enumerate accepted spellings, with comma-separated values for a common flag.
 Update classifications alongside selector changes and rerun `--check`.
 
-The 789 spellings include 129 full selectors, 1 conditional selector,
-15 on-demand selectors, 536 subsets and 108 aliases. Five additional classic
+The 791 spellings include 129 full selectors, 1 conditional selector,
+15 on-demand selectors, 538 subsets and 108 aliases. Five additional classic
 pairs bring the default plan to 134 processes, or 135 with `--notifications`.
 
 The no-argument harness is a serial subset of this pass. Its cases run via
@@ -399,7 +399,10 @@ separate evidence.
 `--pr2-run=choice` traces the two compatibility questions across real run
 validators and cancel, checks a new transaction acquires them again, compares
 classic/engine-1/retained fallback data and costs, and propagates a denied
-question. Its paired cost connections disable prepared-statement caching so
+question. It also compares native bytes for the same two active siblings
+under run-owned and full-source replay and repeats the full read on the
+same ledger to check that compilation starts cold.
+Its paired cost connections disable prepared-statement caching so
 cumulative VM tick phases match; product meters and nested accounting remain
 unchanged. `--pr2-run=mixed-pins` requires a healthy two-definition original
 batch to admit atomically, retaining native metadata and all original batch pin checks.
@@ -423,7 +426,7 @@ log event while another source continues. These reuse the private schema venue,
 not a new execution venue; no production test seam or cap change.
 
 PR2 shared native journal selectors in the same private schema venue are
-`--pr2-run=journal-once` (also an unchanged-main failing control),
+`--pr2-run=journal-once` (unchanged journal text charged once),
 `journal-fresh`, `journal-fitting`, `journal-exhausted` and `journal-unknown`
 with the same `--pr2-run=` prefix. They observe unchanged product meters,
 native control-row creation/Save/update invalidation, fresh session and entry
@@ -433,9 +436,25 @@ route, original clean-close retry, and three unchanged unknown retry/sweep
 cycles. Native preparations and real workflow writers use synthetic private
 orgs and closure inputs; no provider/systemd launch occurs. Rollback probes
 abort only after a fitting real fence; they never inject exhaustion. Finished
-carrier repeat keeps unchanged main's409 and exact storage. Source questions
-and the history allowance use their separate selectors below. Run the
+carrier repeat preserves the unclassified 409 with zero charge and exact storage.
+Source questions and the history allowance use their separate selectors below. Run the
 [goal-end pass](#goal-end-workflow-schema-pass) and local CI as durable jobs.
+
+Active preparations reserve space for later cleanup. Five 60,000-byte prompt
+owners occupy 303,840 bytes but reserve a peak of 960,235. The sixth must defer
+before registration. Releasing one original owner lets the deferred invocation prepare.
+Fifteen precommit unknowns fit and the sixteenth defers. A separate ordinary
+leaf proves that even a promise with all flags false retains liability after a
+failed cleanup. With that promise four more preparations fit, versus five without.
+
+For retained storage the cases use failed cleanups and measure actual diagnostic
+growth on original producer tails. Each of sizes 16–18 has a separate private
+store and queue. The probes compare reservations, promises, live owners and
+queue state independently of database restoration. Classic history must reach
+a real journal byte refusal on both the acquisition and served paths. The
+first failed request must exceed the remaining bytes on its own ledger.
+Only the newest clean original may enable the successful same-target retry.
+Unknown owners must survive three more refusal, settlement and drain cycles.
 
 The two history selectors split their inputs by storage layout. The pending
 half accepts a real 1,048,576-byte document, then attempts the original
@@ -475,10 +494,14 @@ It measures identical query answers and VM/byte counts across 100, 1,000 and
 run-to-last-event and visit-to-predecessor-event foreign keys must use their
 new-layout indexes without scanning earlier runs or visits. The case compiles
 both ordinary and deferred-foreign-key modes, matching the real admission writer.
-It also compiles native task INSERT in each mode and requires keyed lookups of
-controls, outbox, evidence, outputs and consumption receipts, with no persistent
-history scan. Each mode is compiled separately and its transaction flag is
-reapplied before compilation, because completing EXPLAIN in autocommit can reset it.
+It compiles both the seven-column task probe and the traced native task INSERT
+in separate ordinary and deferred programs. Deferred lookups must use keys for
+controls, outbox, evidence, outputs and consumption receipts. Root lookup uses
+the task discussion link primary key. The selected child uses the full nonunique
+`idx_task_thread_links_selected` index. Neither program may scan persistent
+history. The same case compares populated storage before and after installation,
+checks statement and commit failures, deferred repair and rollback, and verifies
+reopen, schema conflict refusal, ordered audits, posting and withholding.
 The complete real-writer notification selector below checks the operations at scale; the plan alone is not that acceptance result.
 
 The same venue supports `--pr2-run=allowance-interrupt`: it interrupts the real
@@ -909,6 +932,7 @@ stale-selection rejection at the reducer boundary, with zero persisted changes.
 | compose, assignments, admission, batch | Actual CLI compose@2, role/step overrides, authentic thread-origin native admission, mixed identities, second-member rollback and D33 atomic admission at widths four and eight on both layouts. |
 | addressed_output, returned_findings, exhaustion | Addressed immutable document and private recipient, canonical review approval, attributed REQUEST_CHANGES/history/invalidation, authored two-return exhaustion and lower revision1 exhaustion before attempt3. Source later done owns parent release. |
 | callback_bounds | Actual callback parser/actor/SID negatives, native INTEGER result identity and reducer output-result/stale-selection negatives, exact1MiB document/48KiB JSON acceptance through settlement/progression, +1-byte refusal and undeclared REVISE hold. |
+| ordinary_return | Check ordinary child return, intact and periodic continuation, and recovery after loss at dequeue. |
 | controls, mixed_return, replay | BLOCK/timeout holds, genuine initiator controls and final return, Coding QA REVISE coexistence, both completion orders and ordinary chain/fanout barriers, later wait-set reuse, original replay after Save/Disable and private reopen. |
 | ledgers | Actual mixed resource/selection ledgers under unchanged caps and SQL/row/work/byte/deadline refusal, no DDL/version changes. Retain `--fresh-catalog=registration`, `--bootstrap-startup`, and `--start2=native_bounds` for startup/populated qualification. |
 | retired_routes | Fourteen retired document routes return 404, six removed CLI verbs fail parsing and retained history reads without writes. |
@@ -1121,8 +1145,10 @@ The existing `WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load
 selection (also Python3.12) covers default G and explicit G/H/I/J initialization,
 the exact reviewed initializer bytes, preservation of the constructor's pristine
 shared-artifact singleton, and transactional refusal of every non-default field,
-alternate/extra IDs and unrelated native task data. The J exception changes no
-constructor seed or native-work emptiness guard.
+alternate/extra IDs and unrelated native task data. It checks both complete
+remote markers, UTC timestamps, cutover seeds, re-entry refusal and cursor
+release while a borrower retains the original error. It also checks exclusive
+creation and the current combined layout against independent references.
 
 ## Focused pre-session task scratch cleanup (THR-307 seq388/389)
 
@@ -1551,6 +1577,24 @@ successor token/range/retry state. Run alongside the observation/service selecti
 The former Python suite and ad hoc Product E2E remain excluded; this adds no CI
 trigger or required check. Static lint does not establish behavioral acceptance.
 
+## Linux source launch proof
+
+From a guarded checkout with the frozen system-Python environment, Gio,
+dbus-daemon, procfs and pidfds, use this standalone Linux selection with
+task-private TMPDIR. It runs a private bus, an ordinary uv daemon and synthetic
+managed Unix ingress. The fixture maps passwd, outer ancestry, helper and
+service UID and supplies the future method wiring. It does not contact a
+live service or authorize Home. Cases include fresh config imports, external
+packaged registration, stale history, private creation and retry with caller
+umasks 0002 and 0022, and expiry during the last process check after health
+and during connected confirmation. Run the separate release verifier selection
+for packaged exclusions.
+
+```sh
+uv run --frozen --python /usr/bin/python3 python -B -m unittest scripts.test_source_home -v
+uv run --frozen pytest scripts/test_release_verifier.py -v
+```
+
 ## Focused daemon lifetime lock
 
 ```sh
@@ -1752,6 +1796,32 @@ exercise public adapter rendering/bootstrap with existing and missing indexes;
 entry files remain unchanged and only valid IDs receive digest attribution.
 No daemon, provider or live workspace is written. This venue is outside retired
 Python units and adds no required check or E2E trigger.
+
+## Focused Memory Settings connection test
+
+From a guarded checkout after `uv sync --frozen`, run
+`.venv/bin/python -B -m unittest scripts.test_memory_connection -v`.
+This standalone ASGI check uses disposable org state and a fake keyring.
+It maps synthetic DNS and socket destinations to ephemeral loopback TLS
+listeners and rejects other connections. It covers owner and org denials,
+the exact preset and Custom requests, response validation, screening,
+cancellation and a concurrent Settings read. It also exercises paired gateway
+denial, one-use review, local changes, note creation order, late responses,
+a fresh interpreter reading the two encrypted stores with synthetic OS state,
+and reattachment of a closed fixture. The desktop case passes JSON through
+the Linux local request filter. The ordering cases hold DNS, provider replies
+and both file syncs, interleave the first legacy read with grant capture,
+and compare published IDs against temporary and backup files. They also
+abort a queued save, hold final validation beyond timeout while a reply
+and a note write progress, and replace a definition during preparation.
+For rotation and addition, they hold a single definition read past timeout
+and verify task allocation, resolving replies, consumed invocations and audit
+from a separate SQLite connection before release. They also check cold
+consent after drain, refuse ambiguous migration states and check
+that stale Tests preserve a fresh proof on both transports. Native macOS
+transport execution needs a Mac. Run in a disposable, loopback-only
+environment. No daemon lifespan, external provider, paid request or additional
+CI check is involved.
 
 ## Focused memory digest ranking and audit shape
 
@@ -2514,10 +2584,15 @@ sizes, positive and empty compatibility answers and sparse/empty pending answers
 through 100,000 notifications. Bulk rows are SQL-valid query inputs only, never
 passed to replay, operations or load. They do not prove flat operation cost.
 `metadata-limit` asserts 32 real batches finish and are consumed without hidden
-metadata exhaustion on the eligible run reader. The classic input retains the
-baseline's separate finished-history refusal with the original failed allowance
-and callers. Neither input changes a gate or declares its observed run count a
-product contract.
+metadata exhaustion on the eligible run reader. On the classic fixture before #2256,
+Start 14 exhausted 32,768 units during native metadata recognition and returned
+`workflow_coding_data_unsupported: task_results.decision_json; complete family reader required`.
+Reusing verified finished history lets Starts 14 and 15 complete. Start 16 now
+reaches the post-insert cancellation reserve. Only 3,778 of 4,096 work units
+fit after 61,758. The check requires `workflow_seq_read_work_exhausted` with its
+original `ReadExhaustion`, rollback to writer entry without dispatch, and all
+15 completed runs and consumed notices readable after reopen. These counts
+describe the fixture. Product limits and admission guarantees are unchanged.
 Fresh initialization creates the pending layout. Existing classic orgs stay
 on the classic layout and currently have no supported upgrade path to pending.
 The [goal-end pass](#goal-end-workflow-schema-pass) and local CI use durable jobs.
@@ -2711,7 +2786,7 @@ against the current two-pin export. Older three-pin and stale responses use
 the withdrawn definition from retained run history. A retired browser case
 fails before any case runs. D01 covers `?workflow=draft-review` landing on
 Settings → Organization, legacy `/workflows/setup`, `/settings/coding`, reload/back
-and the desktop Settings dialog (en/zh-CN × 390/1440) with zero writes and no Draft
+and the shared desktop Settings page (en/zh-CN × 390/1440) with zero writes and no Draft
 request, then a deliberate Coding-only action; D02 an orphaned Draft claim locks the
 org and Coding conflict adoption keeps its floor; D03 simulated three-pin, current two-pin,
 stale cached, missing Coding, custom-only, empty, malformed, loading, denied and error
@@ -6585,8 +6660,9 @@ retain kind/body conflicts, latest CAS, role/independence, uncertain publication
 and post-INSERT rollback coverage. The rollback fault now intercepts the real
 scoped target-validation seam; its persisted rollback assertions are unchanged.
 `--fresh-catalog=historical` extends the native-pristine table with a valid but
-nonempty owned workflow target: exclusive fresh creation must refuse and roll
-back. Existing `--fresh-catalog=route` / `registration` retain real POST creation,
+nonempty owned workflow target. Raw reopen after refusal must retain committed
+historical J and its seeds while the entire sequential transaction rolls back.
+Existing `--fresh-catalog=route` / `registration` retain real POST creation,
 exact catalog delta, native safety and lost-authority checks. No new CI lane or
 required check. The [goal-end pass](#goal-end-workflow-schema-pass) remains for the final serial head.
 
@@ -7083,7 +7159,10 @@ fingerprint/ownership checks retain the brief/note values they actually use.
 
 The same private schema venue adds `--pr2-run=source-questions`,
 `--pr2-run=source-damage`, `--pr2-run=source-payload-cancel` and
-`--pr2-run=unit-costs` on Python3.14. Source-question vectors retain all nested
+`--pr2-run=unit-costs` on Python3.14. The source-damage case also checks the
+actor of a delivery without a result, a rehashed Boolean receipt ID against
+native result 1, and missing-spend refusal without rebuilding the selected
+notice. Source-question vectors retain all nested
 meters. Real writers build1/2/40 finished-consumed sessions; private native
 inputs vary terminal siblings and prior sessions1/40/10000, and three source
 text columns0/100000/1000000 bytes each. The existing read-only reopen fixture
@@ -7209,7 +7288,12 @@ of a damaged install event on the disposable fixture.
 8000-row caller ledger in default/startup modes, repeats bounded metadata beyond
 8192 cumulative transient rows, preserves incoming credit, and verifies the
 retained native-row cap plus nested/sticky exhaustion on both existing ledgers.
-`--s6b=history_ledger` also retains explicitly kept row charges alongside bytes.
+The fresh fixture accounts for 50 sequential identities, four decision
+candidates, four source rereads and four completion audits. The caller
+finishes at 8112 rows. `--s6b=history_ledger` compares default and selected
+decision traversal, including nested keys and values at 512 and 513
+characters, and checks cumulative exhaustion alongside retained
+row and byte charges.
 
 Use the existing private schema-shell selector:
 

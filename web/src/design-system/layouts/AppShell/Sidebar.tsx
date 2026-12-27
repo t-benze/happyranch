@@ -35,6 +35,7 @@ import { Avatar } from '@/design-system/primitives/Avatar';
 import { useOrgsList } from '@/hooks/orgs';
 import { useNativeRecovery } from '@/hooks/nativeRecovery';
 import { useThreadRoutes } from '@/hooks/threads';
+import { useOpenConnection } from '@/shared/connection/openConnection';
 import { useOrgSlugOptional } from '@/lib/orgSlug';
 import { features } from '@/config/features';
 
@@ -77,6 +78,10 @@ export function Sidebar(): JSX.Element {
   // Ordinary browser mode never has a recovery state, so it is unchanged.
   const recovery = useNativeRecovery();
 
+  const desktop = useOpenConnection() !== null;
+  const onSettings = /^(?:\/orgs\/[^/]+)?\/settings(?:\/|$)/.test(location.pathname);
+  const settingsEntry = activeSlug ? `/orgs/${activeSlug}/settings/organization` : '/settings/preferences';
+
   // BUG-08: Day-N comes from the SAME dashboard-summary query DashboardPage
   // consumes — React Query dedupes by key, so this is not a new data path.
   // The hook self-gates on the active org slug, so non-org routes issue no
@@ -109,7 +114,7 @@ export function Sidebar(): JSX.Element {
     // list capture the outgoing ready owner before this navigation can reuse
     // it for an uncached org's loading content.
     window.dispatchEvent(new Event('threads:before-org-change'));
-    navigate(section ? `/orgs/${target}/${section}` : `/orgs/${target}/dashboard`);
+    navigate(section ? `/orgs/${target}/${section === 'settings' ? 'settings/organization' : section}` : `/orgs/${target}/dashboard`);
   };
 
   return (
@@ -247,15 +252,15 @@ export function Sidebar(): JSX.Element {
           Pasture `.side-foot`: 10px 12px padding from md up, gap 4px. */}
       <div className="border-border-default mt-auto flex shrink-0 flex-col gap-1 border-t px-0 py-2.5 md:px-3">
         <SidebarNavItem
-          {...(!activeSlug && recovery
-            ? { to: '/settings', enabled: !isPrototype }
-            : sidebarLink('settings', true))}
+          state={onSettings ? location.state : undefined}
+          to={onSettings ? location.pathname + location.search + location.hash : settingsEntry}
+          enabled={!isPrototype && (!!activeSlug || !!recovery || (desktop && onSettings))}
           icon={Settings}
         >
           {t('shell.nav.settings')}
         </SidebarNavItem>
         {/* Account row — avatar + the human Founder's current name. */}
-        <AccountRow />
+        {(activeSlug || !desktop) && <AccountRow />}
       </div>
 
       {!isPrototype && <AddOrgDialog open={addOrgOpen} onOpenChange={setAddOrgOpen} />}
@@ -400,12 +405,14 @@ function Brandmark(): JSX.Element {
 
 export function SidebarNavItem({
   to,
+  state,
   enabled,
   children,
   icon: Icon,
   tooltip,
 }: {
   to: string;
+  state?: unknown;
   enabled: boolean;
   children: React.ReactNode;
   icon: LucideIcon | React.ComponentType<LucideProps>;
@@ -432,6 +439,7 @@ export function SidebarNavItem({
   return (
     <NavLink
       to={to}
+      state={state}
       className={({ isActive }) =>
         // THR-376 PR2: Pasture `[data-dir="a"] .nav-item.active` — accent-soft
         // fill, accent-text ink, weight 600, no left bar; rows 13.5px/500.

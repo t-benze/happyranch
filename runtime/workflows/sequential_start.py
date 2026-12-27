@@ -880,5 +880,6 @@ def admit_batch_uncommitted(conn: sqlite3.Connection, db: Any, *, org_slug: str,
             ids.append(admission)
         conn.execute("UPDATE tasks SET block_kind='delegated' WHERE id=?", (source.task_id,))
     for admission in ids:
-        validate_selected_run_uncommitted(conn, org_slug=org_slug, run_id=admission.run_id, scope='admission')
+        validate_selected_run_uncommitted(conn, org_slug=org_slug, run_id=admission.run_id,
+                                          scope='admission', fresh_start=True)
     return tuple(ids)

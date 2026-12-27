@@ -1,5 +1,5 @@
 import { useInfiniteQuery, useMutation, useQueries, useQueryClient } from '@tanstack/react-query';
-import { useEffect } from 'react';
+import { useEffect, useLayoutEffect, useRef } from 'react';
 import { useParams } from 'react-router-dom';
 import * as authorityPolicyApi from '@/lib/api/authorityPolicy';
 import { useTeamsList } from '@/hooks/teams';
@@ -84,10 +84,18 @@ export const realAuthorityPolicyApi: AuthorityPolicyApi = {
   useCreateTeamEscalationPolicyV2Release: () => {
     const { slug = '' } = useParams<{ slug: string }>();
     const qc = useQueryClient();
+    // Mutation callbacks can outlive their editor. A retired operation
+    // must not refresh a replacement manager's projection or history.
+    const mounted = useRef(false);
+    useLayoutEffect(() => {
+      mounted.current = true;
+      return () => { mounted.current = false; };
+    }, []);
     return useMutation({
       mutationFn: ({ agentName, body }) =>
         authorityPolicyApi.createAndActivateTeamEscalationPolicyV2(slug, agentName, body),
       onSuccess: async (_data, { agentName }) => {
+        if (!mounted.current) return;
         // The paired control selects a v2 family, so the current projection and
         // the family-specific v2 history change; the legacy stream is untouched
         // and keeps its own independent pagination.

@@ -181,6 +181,7 @@ class HelperBindings(Protocol):
 
     def _uid(self, sender: str) -> int: ...
     def _binding(self, uid: int) -> object: ...
+    def _activation(self) -> tuple[int, int, int]: ...
     def try_claim(self, capture: object) -> bool: ...
     def effect_guard(self, capture: object) -> ContextManager[None]: ...
     def release(self, capture: object) -> None: ...
@@ -238,6 +239,7 @@ class LifecycleCapture:
     deadline: float = 0.0
     cancellation_id: str = ''
     message: object = None
+    activation: tuple[int, int, int] | None = None
 
     @classmethod
     def take(cls, method: str, sender: str, helper: HelperBindings,
@@ -313,7 +315,8 @@ class LifecycleOperation:
         budget.remaining()
         if (self.helper._uid(self.capture.sender) != self.capture.uid
                 or self.helper._binding(self.capture.uid) != self.capture.owner
-                or self.generations.current_generation(budget.remaining()) != self.capture.generation):
+                or self.generations.current_generation(budget.remaining()) != self.capture.generation
+                or (self.capture.activation is not None and self.helper._activation() != self.capture.activation)):
             raise LifecycleRefused()
         budget.remaining()  # Reads may consume the remainder.
 

@@ -670,6 +670,51 @@ struct HomeConnectorTests {
         try assertDenied(path: path, method: "POST")
     }
 
+    @Test("paired Memory setup stops at the surface gate while Settings still relays")
+    func deniesPairedMemoryConnectionTest() throws {
+        let bindPort = try allocatePortPair().bind
+        let daemon = FakeDaemonServer()
+        try daemon.start()
+        defer { daemon.stop() }
+
+        let provider = FakeCredentialProvider(token: "test-token")
+        let store = RealPairingStore()
+        let code = store.generatePairingCode()
+        let credential = try #require(store.pair(usingCode: code, deviceName: "test-client"))
+        let headers = ["X-HappyRanch-Device-Credential": credential, "Content-Type": "application/json"]
+        let settings = "/api/v1/orgs/alpha/settings"
+        let body = #"{"provider":"openai","model":"text-embedding-3-small","api_key":"fixture-only"}"#
+
+        try withConnector(daemonPort: daemon.port, bindPort: bindPort, credentialProvider: provider,
+                          pairedDeviceStore: store) { connector in
+            for action in ["status", "test", "confirm", "change", "remove", "disable"] {
+                let method = action == "status" ? "GET" : "POST"
+                let encoded = String(format: "%%%02X", action.utf8.first!) + String(action.dropFirst())
+                for path in [settings + "/memory/" + action, settings + "/memory%2F" + encoded + "/?probe=1"] {
+                    let denied = try sendHTTPRequest(connector: connector, daemon: daemon,
+                        host: "127.0.0.1", port: bindPort, path: path, method: method, headers: headers,
+                        body: method == "GET" ? nil : body)
+                    #expect(denied.status == 403)
+                    #expect(denied.body.contains("surface not available remotely"))
+                    #expect(provider.credentialCallCount == 0)
+                    #expect(daemon.receivedConnectionCount == 0)
+                    #expect(daemon.receivedRequests.isEmpty)
+                }
+            }
+
+            let allowed = try sendHTTPRequest(connector: connector, daemon: daemon,
+                host: "127.0.0.1", port: bindPort, path: settings, headers: headers)
+            #expect(allowed.status == 200)
+            #expect(provider.credentialCallCount == 1)
+            #expect(daemon.receivedConnectionCount == 1)
+            #expect(daemon.receivedRequests.count == 1)
+            let request = try #require(daemon.receivedRequests.first)
+            let relayed = request.hasPrefix("GET \(settings) HTTP/1.1")
+            let authenticated = request.contains("Authorization: Bearer \(provider.token)\r\n")
+            #expect(relayed && authenticated)
+        }
+    }
+
     @Test("denies /report-completion with 403")
     func deniesReportCompletion() throws {
         try assertDenied(path: "/report-completion")

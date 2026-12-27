@@ -6,10 +6,13 @@ from pathlib import Path
 from pydantic import Field, field_validator
 from pydantic_settings import (
     BaseSettings,
+    InitSettingsSource,
     PydanticBaseSettingsSource,
     SettingsConfigDict,
     YamlConfigSettingsSource,
 )
+
+from runtime import config_input
 
 
 # Founder-approved THR-200 breaker policy. These values are deliberately not
@@ -133,12 +136,16 @@ class Settings(BaseSettings):
     ) -> tuple[PydanticBaseSettingsSource, ...]:
         # Priority order (earlier wins): init args > env vars > config.yaml > secrets.
         # Dropping dotenv_settings disables .env loading by design.
+        if config_input.source_yaml is None:
+            config = YamlConfigSettingsSource(settings_cls, yaml_file=_daemon_home() / "config.yaml")
+        else:
+            import yaml
+
+            config = InitSettingsSource(settings_cls, yaml.safe_load(config_input.source_yaml.decode()) or {})
         return (
             init_settings,
             env_settings,
-            YamlConfigSettingsSource(
-                settings_cls, yaml_file=_daemon_home() / "config.yaml"
-            ),
+            config,
             file_secret_settings,
         )
 
