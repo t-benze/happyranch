@@ -1004,10 +1004,12 @@ revision before proceeding once. A late save result cannot resume a
 cancelled exit.
 
 A failed Agents or Teams reread keeps the policy leave decision operable,
-including behind Settings. Keep the unsent pair and its revision while
-withholding the editor. Restore it only for the same eligible organization,
-manager and team after a successful policy read. Confirmed eligibility loss
-or identity change cancels an affected exit before retiring the draft.
+including behind Settings. Keep the unsent pair, its revision and any
+pending activation, result or exact retry. Unmount policy queries and
+controls until the same organization, manager and team are eligible.
+Require successful policy readback before reporting success. Recovery must
+never resend a write. Confirmed eligibility loss or identity change cancels
+an affected exit before retiring the draft and operation.
 
 Never infer discard or save consent from an event. See the
 [owner rules](../agent-guides/web-and-cli.md#config-owner-registry-and-contextual-owner-gate-thr-387-s6-w2a).

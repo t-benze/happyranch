@@ -673,6 +673,24 @@ function startServer(root) {
               return;
             }
           }
+          if (held.policyPosts && request.method === 'POST' &&
+              p === `/api/v1/orgs/${ORG}/agents/lead/team-escalation-policy/v2/releases`) {
+            const posts = held.policyPosts;
+            let raw = '';
+            request.setEncoding('utf8');
+            request.on('data', chunk => { raw += chunk; });
+            request.on('end', () => posts.push({
+              raw,
+              // Terminate with a definite HTTP response. Closing a pooled
+              // socket without headers can trigger a Chromium transport retry.
+              interrupt() {
+                row.status = 503;
+                response.writeHead(503, { 'content-type': 'application/json' });
+                response.end(JSON.stringify({ detail: 'Outcome unavailable' }));
+              },
+            }));
+            return;
+          }
           if (selectedSlice === 'settings-navigation' && request.method === 'POST' && p === `/api/v1/orgs/${ORG}/custom-skills`) {
             let body = '';
             request.on('data', chunk => { body += chunk; });
@@ -2036,7 +2054,8 @@ async function main() {
         if (path.startsWith('/api/v1/orgs/willow/')) API_ROUTES[path.replace('/willow/', '/cedar/')] = reply;
       }
       await runSettingsNavigationCases({ ...h, cdp, openPage, closePage, capture, check, beginCase, endCase, ledger: LEDGER, base, seedLocale, tr },
-        { org: ORG, policy: SWITCH_ROUTES.find(row => row.id === 'agent-policy-draft'), skill: W4C_CUSTOM, held, theme: arg('theme', 'light') });
+        { org: ORG, policy: SWITCH_ROUTES.find(row => row.id === 'agent-policy-draft'), skill: W4C_CUSTOM, held,
+          submissionOnly: arg('settings-case') === 'submission', theme: arg('theme', 'light') });
     } else if (selectedSlice === 'work-hours-reachability') {
       await runWorkHoursCases({ ...h, openPage, closePage, capture, check, beginCase, endCase, crossTabSwitch, cdp, ledger: LEDGER, base, tr, seedLocale, chineseNavigator: CHINESE_NAVIGATOR }, { org: ORG, geometryOnly: arg('work-hours-case', 'all') === 'geometry', entryOnly: arg('work-hours-case', 'all') === 'entry', longOnly: arg('work-hours-case', 'all') === 'long-cell', editorOnly: ['editor', 'editor-keyboard'].includes(arg('work-hours-case', 'all')), editorRed: arg('work-hours-case', 'all') === 'editor-red', editorKeyboard: arg('work-hours-case', 'all') === 'editor-keyboard' });
     } else {

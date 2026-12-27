@@ -1173,12 +1173,18 @@ If the draft changed or another affected owner now needs protection, the
 exit is cancelled and the user can request it again.
 
 The policy leave dialog stays available even when the Agents or Teams list
-is loading or fails. The page keeps the unsent text pair, its original
-selector and baseline, draft revision and unload warning. The editor and
-its queries unmount. Editing resumes only after the lists confirm the same
-organization, manager and team and the policy read succeeds. A policy read
-error also withholds the fields. A confirmed loss or change of that identity
-cancels an affected exit, including a shared one, and retires the old draft.
+is loading or fails. The editor keeps the unsent text pair, original
+selector, baseline, revision and unload warning. It also keeps any pending
+submission, result and exact retry, even for an unedited starter. The
+controls, confirmation and policy queries unmount. Editing resumes only
+after the lists confirm the same organization, manager and team and the
+policy read succeeds. An interrupted submission is never replayed on
+recovery. Only an explicit exact retry reuses both original request IDs.
+
+A matching receipt waits for eligible authoritative readback. A verified
+save advances the baseline without replacing newer edits or reviving a
+cancelled exit. Confirmed identity or eligibility loss cancels an affected
+exit, including a shared one, and retires the editor and its operation.
 Regaining eligibility starts from the current projection.
 
 The Work Hours tier and eligibility dialogs ask the gate before their close

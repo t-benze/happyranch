@@ -1,5 +1,5 @@
 /** Compiled W4a routes, with only the desktop facade and HTTP replies simulated. */
-export async function runSettingsNavigationCases(h, { org, policy, skill, held, theme }) {
+export async function runSettingsNavigationCases(h, { org, policy, skill, held, theme, submissionOnly }) {
   const { openPage, closePage, beginCase, endCase, evaluate, check, capture, clickSrc, waitTrue, ledger, base } = h;
   const root = `/orgs/${org}/`;
   const create = 'skills/custom/new';
@@ -55,6 +55,91 @@ export async function runSettingsNavigationCases(h, { org, policy, skill, held, 
   const settings = q('aside a[href$="/settings/organization"]');
   const preferences = q('.settings-row[href$="/preferences"]');
   const policySave = button(h.tr('en', 'agents.policy.save'));
+
+  // Keep the original POST open across a real list failure. Dispatch reconnect
+  // events without breaking the transport carrying the deliberately held POST.
+  const policyField = '[data-testid="team-escalation-policy"] textarea';
+  const policyPage = policy.path.slice(root.length);
+  const projection = '/api/v1' + policy.path;
+  const release = projection + '/v2/releases';
+  const saving = button(h.tr('en', 'agents.policy.saving'));
+  const retry = button(h.tr('en', 'agents.policy.retryExact'));
+  const warning = JSON.stringify(h.tr('en', 'agents.policy.msg.unknown'));
+  const statusText = q('[data-testid="team-escalation-policy"] [role=status]');
+  const unknown = `[${statusText}?.innerText === ${warning}, ${retry}?.disabled, ${policySave}?.disabled]`;
+  const pending = `[${saving}?.disabled, !!${policySave}, !!${retry}]`;
+  for (const [id, interrupt, desktop] of [
+    ['policy-pending', false, true],
+    ['policy-unknown', true, true],
+    ['policy-browser-pending', false, false],
+  ]) {
+    const list = `/api/v1/orgs/${org}/${desktop ? 'teams' : 'agents'}`;
+    const posts = [];
+    held.policyPosts = posts;
+    await open(id, 'An unresolved activation keeps its identity through list loss', policyPage, policyField, desktop);
+    await fill(policyField, policy.draft);
+    await click(policySave);
+    await click(button(h.tr('en', 'agents.policy.confirmSave')));
+    check('one pending activation', [posts.length, await read(pending)], [1, [true, false, false]]);
+    const first = posts[0];
+    const body = JSON.parse(first.raw);
+    check('distinct request IDs', !!body.create_request_id && !!body.activation_request_id &&
+      body.create_request_id !== body.activation_request_id, true);
+    check('edited pair and active selector', [body.team, body.action, body.what_to_escalate, body.what_not_to_escalate,
+      body.based_on_selector_id, body.expected_selector_id],
+      ['eng', 'activate', policy.draft, 'Continue «raw» ordinary work.', 'APS-' + 'b'.repeat(64), 'APS-' + 'b'.repeat(64)]);
+    if (interrupt) {
+      first.interrupt();
+      await pause();
+      check('unknown before navigation', await read(unknown), [true, false, false]);
+    }
+    await capture(page, id + '-initial', { theme });
+    if (desktop) {
+      check('live subscription', await read("events.has('app.dialogRequested')"), true);
+      await act('settingsRequest()');
+      await click(preferences);
+      check('Language selected', await read(`[location.pathname, ${q(selected)}?.innerText]`), [root + language, 'Language']);
+    }
+    for (const status of [503, 200]) {
+      const from = ledger.length;
+      if (status === 503) held.failedRead = list;
+      await act(`(() => {
+        Date.now = ((now) => () => now() + 310000)(Date.now);
+        dispatchEvent(new Event('offline'));
+      })()`);
+      await act("dispatchEvent(new Event('online'))");
+      delete held.failedRead;
+      const statuses = path => ledger.slice(from).filter(r => r.method === 'GET' && r.path === path).map(r => r.status);
+      check('list reread ' + status, statuses(list), [status]);
+      if (status === 503) {
+        check('no unavailable controls', await read(`[!!${q(policyField)}, !!${saving}, !!${policySave}, !!${retry},
+          document.body.textContent.includes('Back to agents')]`), [false, false, false, false, true]);
+      } else {
+        check('eligible policy reread', statuses(projection), [200]);
+      }
+    }
+    if (desktop) await act('history.go(-2)');
+    check('same editor without automatic retry', [posts.length, await read(`[location.pathname, ${policy.control}?.value]`)],
+      [1, [policy.path, policy.draft]]);
+    await read(`${q('[data-testid="team-escalation-policy"] button')}?.scrollIntoView({ block: 'center' })`);
+    check('visible policy action', await read(`${q('[data-testid="team-escalation-policy"] button')}?.checkVisibility()`), true);
+    if (!interrupt) check('still pending after return', await read(pending), [true, false, false]);
+    await capture(page, id + '-return', { theme });
+    if (!interrupt) {
+      first.interrupt();
+      await pause();
+    }
+    check('original warning and available actions', await read(unknown), [true, false, false]);
+    check('one attempt until explicit retry', posts.length, 1);
+    await capture(page, id + '-settled', { theme });
+    if (await read(`!!${retry}`)) await click(retry);
+    check('identical retry body', posts[1]?.raw === first.raw, true);
+    check('retry is pending', await read(`${saving}?.disabled`), true);
+    posts[1]?.interrupt();
+    await finish([['POST', release, undefined], ['POST', release, undefined]]);
+    delete held.policyPosts;
+  }
+  if (submissionOnly) return;
 
   await open('history', 'Forward during a prompt cannot change the consented target', create, name);
   await click(settings);
@@ -117,8 +202,6 @@ export async function runSettingsNavigationCases(h, { org, policy, skill, held, 
   const capacityRow = q('.settings-row[href$="/daemon-capacity"]');
   const generalRow = q('.settings-row[href$="/organization"]');
   const workers = '#capacity-workers';
-  const policyField = '[data-testid="team-escalation-policy"] textarea';
-  const policyPage = policy.path.slice(root.length);
   const stay = button('Stay on page');
   const leave = button('Discard and continue');
   const dialogs = `[...document.querySelectorAll('[role=dialog], [role=alertdialog]')]`;
