@@ -5101,7 +5101,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                     if boundary == 'P2-unproved':
                         fixture = s5fixture(width=1, source_root=True)
                     elif boundary in worker_rows:
-                        fixture = s5fixture()
+                        fixture = s5fixture(start_receipt=True)
                     else:
                         fixture = s4fixture()
                     with fixture as f:
@@ -5618,7 +5618,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
             action='continue_same_root', confidence=0.5, uncertainty_codes=[])
 
     @contextmanager
-    def s5fixture(*, admitted=True, annotated=False, recoveries=0, packaged=False, layout='J', maximum_identities=False, document=False, width=2, source_root=False):
+    def s5fixture(*, admitted=True, start_receipt=False, annotated=False, recoveries=0, packaged=False, layout='J', maximum_identities=False, document=False, width=2, source_root=False):
         definition = s3_definition()
         if document:
             for node in definition['nodes']:
@@ -5652,18 +5652,31 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
             f.conn.commit()
             f.remaining = GenericLimits(max_visits=3 * width, max_events=8 * width, max_recoveries=width * recoveries, node_revisions={})
             f.captures = prepare_generic_batch(f.org, decision=f.decision, source=f.actor)
-            def batch(*, captures=None, remaining=None):
+            def batch(*, first=False, captures=None, remaining=None):
                 selected = captures or f.captures
                 with f.org.workflow_authority.admission_writer(selected[0].authority) as writer:
-                    return admit_batch_uncommitted(writer, f.db, org_slug='scratch', source=f.actor,
+                    members = admit_batch_uncommitted(writer, f.db, org_slug='scratch', source=f.actor,
                         decision=f.decision, captures=selected, authority=f.org.workflow_authority,
                         remaining=remaining or f.remaining)
+                    # Admission alone is intentional for batch-only and damaged seeds.
+                    # A completed Start used for wake must also receipt this result.
+                    if start_receipt:
+                        actor = f.actor
+                        if first:
+                            page = snapshot_delivery(writer, actor.task_id, actor.assigned_agent,
+                                actor.current_session_id, later_writer=False)
+                            assert not page['notifications']
+                        consume_decision_uncommitted(writer, initiator_task_id=actor.task_id,
+                            principal=actor.assigned_agent, session_id=actor.current_session_id,
+                            result_id=actor.result_row_id, decision=f.decision,
+                            apply=lambda: dict(action='workflow_start', run_ids=[item.run_id for item in members]))
+                    return members
             f.batch = batch
             f.dispatcher = f.org.workflow_sequential_dispatch
             f.queue = TaskQueue()
             f.org.orchestrator._queue = f.queue
             if admitted:
-                f.batch_ids = batch()
+                f.batch_ids = batch(first=True)
                 f.ids = f.batch_ids[0]
             yield f
 
@@ -6285,7 +6298,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
             from runtime.daemon.__main__ import discover_completed_workflow_handoffs
             from runtime.daemon.zombie_reaper import zombie_reaper_loop
             from runtime.daemon.sessions import SessionTracker
-            with s5fixture() as f:
+            with s5fixture(start_receipt=case in ('settlement_startup', 'settlement_delivery')) as f:
                 s5release(f)
                 state = SimpleNamespace(queue=f.queue, orgs_snapshot=lambda: {'scratch': f.org},
                     metrics_registry=SimpleNamespace(record_loop_tick=lambda *args: None))
@@ -7009,8 +7022,8 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
         return f.db.get_task(child.id)
 
     @contextmanager
-    def s6fixture(*, hold=True, recoveries=0, layout='J', width=2):
-        with s5fixture(recoveries=recoveries, layout=layout, width=width) as f:
+    def s6fixture(*, hold=True, start_receipt=False, recoveries=0, layout='J', width=2):
+        with s5fixture(start_receipt=start_receipt, recoveries=recoveries, layout=layout, width=width) as f:
             s5release(f)
             # These are the actual initially published visit IDs. Dequeue them
             # without driving providers; later assertions inspect new queue IDs.
@@ -7474,7 +7487,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 finally:
                     other.close()
         elif case in ('chain_preserved', 'fanout_not_joined'):
-            with s6fixture(hold=False) as f:
+            with s6fixture(hold=False, start_receipt=True) as f:
                 # A returned wake owns the same ordinary-chain/fanout join
                 # boundary without abandoning a currently Held member.
                 s4closed(f,f.ids.visit_id,summary=s4bsummary('finish'),terminal='success');s4baccept(f)
@@ -7591,7 +7604,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 else:
                     raise AssertionError('canonical workflow decoding accepted native JSON')
         elif case == 'manager_event_race':
-            with s6fixture() as f:
+            with s6fixture(start_receipt=True) as f:
                 bridge = f.db._workflow_continuation
                 barrier = Barrier(3)
                 errors = []
@@ -7697,7 +7710,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                         assert not any(sql.lstrip().split(' ', 1)[0].upper() in {'INSERT','UPDATE','DELETE','CREATE','REPLACE'} for sql in reads)
                         assert derive_child_wait(f.db, f.db.get_task(parent.id), ChildWaitBudget(inspected=1000))['state'] == 'unavailable'
         elif case == 'initiator_event_run_B_live':
-            with s6fixture() as f:
+            with s6fixture(start_receipt=True) as f:
                 bridge = f.db._workflow_continuation
                 assert bridge.wake(f.source.id)
                 assert s6queue(f) == [f.source.id]
@@ -7752,7 +7765,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
             from runtime.orchestrator.run_step import _run_step_owned
             from runtime.workflows.recovery import classify_task
             import asyncio
-            with s6fixture() as f:
+            with s6fixture(start_receipt=True) as f:
                 root_id = 's5-parent'
                 source = f.db.get_task(f.source.id)
                 store = f.db._task_pause_store
@@ -7793,7 +7806,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
             from runtime.orchestrator.task_pause import discover_root_pause_work
             from runtime.workflows.recovery import classify_task
             import asyncio
-            with s6fixture(hold=False) as f:
+            with s6fixture(hold=False, start_receipt=True) as f:
                 for ids in f.batch_ids:
                     f.ids = ids
                     s4closed(f, ids.visit_id, summary=s4bsummary('finish'), terminal='success')
@@ -8000,7 +8013,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                     assert f.conn.execute('SELECT count(*) FROM workflow_seq_consumed_notifications').fetchone()[0] == 0
         elif case == 'settled_history_not_veto':
             from runtime.orchestrator.workflow_continuation import ordinary_children
-            with s6fixture(hold=False) as f:
+            with s6fixture(hold=False, start_receipt=True) as f:
                 for index in range(260):
                     s6ordinary(f, parent=f.source.id, task_id='s6-history-' + str(index),
                         status=('completed', 'failed', 'cancelled', 'superseded')[index % 4])
@@ -9339,7 +9352,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                     assert s5snap(f) == before, case + ': terminal rediscovery duplicated writes'
                     assert f.conn.execute('SELECT count(*) FROM workflow_seq_consumed_notifications').fetchone()[0] == 0
         elif case == 'initiator_unavailable':
-            with s6fixture() as f:
+            with s6fixture(start_receipt=True) as f:
                 from runtime.orchestrator import prompt_loader
                 real = prompt_loader.load_agent
                 before = s5snap(f)
@@ -12650,6 +12663,12 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                         commands = [dict(deepcopy(f.command), operation_key='group-a-later' + (str(i) if later_width > 1 else ''))
                             for i in range(later_width)]
                         f.value = dict(action='workflow_start', workflows=commands)
+                        if prior:
+                            # Deliver the earlier Held notice once to this SID. Starting
+                            # more work must leave that notice outstanding.
+                            [notice] = s5page(f, sid, write=True)['notifications']
+                            assert notice['kind'] == 'held' and notice['run_id'] == f.batch_ids[0].run_id
+                            f.value['consume_notifications'] = []
                         f.decision = s4bytes(f.value)
                         result = f.conn.execute('INSERT INTO task_results(task_id,agent,session_id,status,decision_json,created_at) VALUES (?,?,?,?,?,?)',
                             (f.source.id, f.source.assigned_agent, sid, 'completed', f.decision.decode(), '2026-11-20T00:00:00+00:00')).lastrowid
@@ -12658,6 +12677,8 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                         f.remaining = GenericLimits(max_visits=24, max_events=64, max_recoveries=0, node_revisions={})
                         f.captures = prepare_generic_batch(f.org, decision=f.decision, source=f.actor)
                         later = f.batch()
+                        if prior:
+                            assert not f.conn.execute('SELECT 1 FROM workflow_seq_consumed_notifications').fetchone()
                         current = list(later)
                         f.batch_ids = (*f.batch_ids, *later)
                         if case == 'source_outer_earlier':
@@ -12829,9 +12850,9 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                     with s5fixture(width=4) as f:
                         source_outer_case(f, 4)
                 if case == 'source_outer_replay':
-                    with s5fixture(width=3) as f:
+                    with s5fixture(start_receipt=True, width=3) as f:
                         source_outer_case(f, 3, prior=True)
-                    with s5fixture(width=1) as f:
+                    with s5fixture(start_receipt=True, width=1) as f:
                         source_outer_case(f, 1, prior=True, later_width=3)
                         first = f.batch_ids[0].run_id
                         assert s4row(f, 'workflow_seq_runs', first)['state'] == 'held'
