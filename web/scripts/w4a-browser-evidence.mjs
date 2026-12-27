@@ -660,6 +660,19 @@ function startServer(root) {
             if (handled === 'hang') { HUNG.push(response); return; }
             if (handled) return;
           }
+          if (selectedSlice === 'settings-navigation' && request.method === 'GET') {
+            response.on('finish', () => { row.status = response.statusCode; });
+            if (p === held.noManager) {
+              response.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+              response.end(JSON.stringify({ teams: [{ ...API_ROUTES[p].teams[0], manager: null }] }));
+              return;
+            }
+            if (p === held.failedRead) {
+              response.writeHead(503, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+              response.end(JSON.stringify({ detail: 'Unavailable' }));
+              return;
+            }
+          }
           if (selectedSlice === 'settings-navigation' && request.method === 'POST' && p === `/api/v1/orgs/${ORG}/custom-skills`) {
             let body = '';
             request.on('data', chunk => { body += chunk; });

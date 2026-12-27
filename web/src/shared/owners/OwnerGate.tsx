@@ -6,8 +6,8 @@
  * that can hide or retire an editor asks the gate first:
  * - opening Connection from Settings (the desktop host requests the
  *   transition for Settings owners, leaving retained Main owners alone);
- * - in-app navigation (a router blocker, mounted only while some owner is
- *   not clean), including org switches;
+ * - in-app navigation including org switches (the router blocker stays mounted
+ *   for private guards, non-clean owners and active decisions);
  * - native close/quit/relaunch (`app.lifecycleRequested`, S6-W2b): every owner;
  *   `NativeOwnersBridge` also pushes the all-owner summary (`app.ownersChanged`).
  *
@@ -104,6 +104,7 @@ interface PrivatePrompt {
 
 interface OwnerGateContextValue {
   privatePrompt: PrivatePrompt | null;
+  cancelAffectedExit: (id: string) => void;
   desktopMain: DesktopMain;
   refocusActiveGate: () => boolean;
   registry: OwnerRegistry;
@@ -150,6 +151,7 @@ export function OwnerGateProvider({ children, desktopMain }: { children: ReactNo
   const [active, setActive] = useState<GateRequest | null>(null);
   const activeRef = useRef<GateRequest | null>(null);
   const gateRef = useRef<HTMLDivElement | null>(null);
+  const invoker = useRef<Element | null>(null);
 
   const focusGate = useCallback(() => {
     const target = gateRef.current?.querySelector<HTMLElement>('[data-owner-gate-default]');
@@ -169,6 +171,7 @@ export function OwnerGateProvider({ children, desktopMain }: { children: ReactNo
         transition.proceed();
         return true;
       }
+      invoker.current = document.activeElement;
       activeRef.current = transition;
       setActive(transition);
       return false;
@@ -179,6 +182,7 @@ export function OwnerGateProvider({ children, desktopMain }: { children: ReactNo
   const finish = useCallback((run: boolean) => {
     const transition = activeRef.current;
     activeRef.current = null;
+    invoker.current = null;
     setActive(null);
     if (!transition) return;
     if (run) transition.proceed();
@@ -200,6 +204,19 @@ export function OwnerGateProvider({ children, desktopMain }: { children: ReactNo
     focusGate();
     return true;
   }, [focusGate]);
+
+  const cancelAffectedExit = useCallback((id: string) => {
+    const transition = activeRef.current;
+    if (transition && registry.getSnapshot().some(owner => owner.id === id && transition.affects(owner))) {
+      // A shared dialog normally restores focus in its own Cancel handler.
+      // Private cancellation already restores it through the router.
+      const target = transition.privateOwner ? null : invoker.current;
+      finish(false);
+      if (target instanceof HTMLElement) {
+        requestAnimationFrame(() => { if (target.isConnected) target.focus(); });
+      }
+    }
+  }, [registry, finish]);
 
   const privatePrompt = useMemo<PrivatePrompt | null>(() => {
     const shown = active?.privateOwner;
@@ -226,8 +243,8 @@ export function OwnerGateProvider({ children, desktopMain }: { children: ReactNo
   }, [active, registry, handlers, finish]);
 
   const value = useMemo(
-    () => ({ registry, handlers, requestOwnerTransition, desktopMain, refocusActiveGate, privatePrompt }),
-    [registry, handlers, requestOwnerTransition, desktopMain, refocusActiveGate, privatePrompt],
+    () => ({ registry, handlers, requestOwnerTransition, desktopMain, refocusActiveGate, privatePrompt, cancelAffectedExit }),
+    [registry, handlers, requestOwnerTransition, desktopMain, refocusActiveGate, privatePrompt, cancelAffectedExit],
   );
 
   return (
@@ -263,8 +280,13 @@ function OwnerRouterGuard({ holding }: { holding: boolean }): JSX.Element | null
 }
 
 /** Render only the editor's own decision, never React Router's latest attempt. */
-export function useOwnNavigationBlocker(id: string): PrivatePrompt | null {
-  const { privatePrompt } = useOwnerGateContext();
+export function useOwnNavigationBlocker(id: string, invalidated = false): PrivatePrompt | null {
+  const { privatePrompt, cancelAffectedExit } = useOwnerGateContext();
+  // Losing an eligible identity is not a save. Cancel before useConfigOwner
+  // publishes a clean record, even when another editor made the gate shared.
+  useLayoutEffect(() => {
+    if (invalidated) cancelAffectedExit(id);
+  }, [invalidated, id, cancelAffectedExit]);
   return privatePrompt?.id === id ? privatePrompt : null;
 }
 

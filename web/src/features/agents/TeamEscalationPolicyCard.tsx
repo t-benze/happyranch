@@ -34,7 +34,7 @@ interface V2Draft {
   whatNotToEscalate: string;
 }
 
-interface V2EditorState {
+export interface V2EditorState {
   draft: V2Draft;
   baseline: string;
   basedOnSelectorId: string | null;
@@ -59,16 +59,18 @@ export function TeamEscalationPolicyEntryCard({ agent }: { agent: { name: string
 
 export function TeamEscalationPolicyCard({
   agent,
+  initialEditor,
   onDraftChange,
 }: {
   agent: { name: string; team: string; role: string };
-  onDraftChange?: (unsavedKey: string | null) => void;
+  initialEditor: V2EditorState | null;
+  onDraftChange: (editor: V2EditorState | null, key: string | null) => void;
 }): JSX.Element {
   const query = useTeamEscalationPolicy(agent);
   const { t, render } = useTranslation();
   const createV2Release = useCreateTeamEscalationPolicyV2Release();
   const v2History = useTeamEscalationPolicyV2History(agent);
-  const [editor, setEditor] = useState<V2EditorState | null>(null);
+  const [editor, setEditor] = useState(initialEditor);
   const [message, setMessage] = useState<PolicyMessage | null>(null);
   const [confirm, setConfirm] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -92,17 +94,8 @@ export function TeamEscalationPolicyCard({
   const key = editor ? draftKey(editor.draft) : null;
   const dirty = key !== null && key !== editor?.baseline;
   useEffect(() => {
-    onDraftChange?.(dirty ? key : null);
-  }, [dirty, key, onDraftChange]);
-  useEffect(() => {
-    if (!dirty) return;
-    const warn = (event: BeforeUnloadEvent) => {
-      event.preventDefault();
-      event.returnValue = true;
-    };
-    window.addEventListener('beforeunload', warn);
-    return () => window.removeEventListener('beforeunload', warn);
-  }, [dirty]);
+    onDraftChange(dirty ? editor : null, dirty ? key : null);
+  }, [dirty, editor, key, onDraftChange]);
 
   if (query.isLoading) return <PolicyShell><p className="text-text-muted text-sm">{t('agents.policy.loading')}</p></PolicyShell>;
   if (query.isError || !data) {

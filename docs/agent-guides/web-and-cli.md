@@ -1143,7 +1143,7 @@ Executors) are keyed by org; the Main custom-skill create/detail routes remount
 on an org/skill change (`KeyedByParams` in `routes.tsx`, keyed on the route's own
 params, not the root router's real-URL splat, so the Health panel opening over
 them does not remount them); the team escalation
-policy card is keyed by org/agent; and every draft-holding owner resets its
+policy card is keyed by organization, agent and team; and every draft-holding owner resets its
 draft on Discard (`onDiscard`: Organization, Executors binary path, Capacity,
 custom-skill create/metadata/version/eligibility, agent detail including the
 typed Add repository fields, the agent system prompt, skill assignment,
@@ -1171,6 +1171,15 @@ cancel callbacks stay together. Stay and Escape cancel that exit. Discard
 checks the affected editor's identity, draft revision and unsent status again.
 If the draft changed or another affected owner now needs protection, the
 exit is cancelled and the user can request it again.
+
+The policy leave dialog stays available even when the Agents or Teams list
+is loading or fails. The page keeps the unsent text pair, its original
+selector and baseline, draft revision and unload warning. The editor and
+its queries unmount. Editing resumes only after the lists confirm the same
+organization, manager and team and the policy read succeeds. A policy read
+error also withholds the fields. A confirmed loss or change of that identity
+cancels an affected exit, including a shared one, and retires the old draft.
+Regaining eligibility starts from the current projection.
 
 The Work Hours tier and eligibility dialogs ask the gate before their close
 button, Escape and Cancel.

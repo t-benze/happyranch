@@ -147,6 +147,108 @@ export async function runSettingsNavigationCases(h, { org, policy, skill, held, 
     await pause();
   };
 
+  const reconnect = async () => {
+    await read('Date.now = ((now) => () => now() + 310000)(Date.now)');
+    for (const offline of [true, false]) {
+      await h.cdp.send('Network.emulateNetworkConditions', {
+        offline, latency: 0, downloadThroughput: -1, uploadThroughput: -1,
+      }, page.sessionId);
+    }
+    await pause();
+  };
+
+  // Reconnect through the real query client. Both lists have a five-minute
+  // stale time. Browser Main has no retained Settings or Connection facade.
+  for (const [list, before] of [['teams', true], ['teams', false], ['agents', false]]) {
+    const desktop = list === 'teams';
+    const id = 'policy-' + list + (before ? '-before' : '-during');
+    await open(id, 'A failed reread cannot orphan a leave decision or its draft', policyPage, policyField, desktop);
+    const path = desktop ? root + language : policy.path;
+    const row = desktop ? 'Language' : null;
+    const endpoint = `/api/v1/orgs/${org}/${list}`;
+    const pair = `[...document.querySelectorAll('${policyField}')].map(el => el.value)`;
+    const prompt = `[location.pathname, ${q(selected)}?.innerText ?? null,
+      ${dialogs}.map(el => el.querySelector('h2')?.textContent), document.activeElement === ${stay},
+      [${stay}, ${leave}].every(b => b && !b.disabled && b.checkVisibility())]`;
+    const expected = [path, row, ['Discard unsaved policy changes?'], true, true];
+    const other = 'Keep this second line.\n  Exact spacing.';
+    if (!desktop) {
+      await click(settings);
+      await act('history.back()');
+    }
+    await fill(policyField, policy.draft);
+    await fill('[data-testid="team-escalation-policy"] label:nth-of-type(2) textarea', other);
+    if (desktop) {
+      check('subscribed before Settings', await read("events.has('app.dialogRequested')"), true);
+      await act('settingsRequest()');
+      await click(preferences);
+    }
+    if (!before) {
+      await click(skills);
+      check('focused before failure', await read(prompt), expected);
+    }
+    const from = ledger.length;
+    held.failedRead = endpoint;
+    await reconnect();
+    delete held.failedRead;
+    check('failed list reread', ledger.slice(from).filter(r => r.path === endpoint).map(r => [r.method, r.status]), [['GET', 503]]);
+    check('unavailable editor withheld', await read(`[${pair}, !!${policySave}, document.body.textContent.includes('Back to agents')]`),
+      [[], false, true]);
+    if (before) await click(skills);
+    check('operable after failure', await read(prompt), expected);
+    await capture(page, id, { theme });
+    for (const request of desktop ? ['history.back()', 'connectionRequest()'] : ['history.forward()']) {
+      await read(`${leave}?.focus()`);
+      await act(request);
+      check('refocused after ' + request, await read(prompt), expected);
+    }
+    await read('arrivals.length = 0');
+    if (before && await read(`!!${stay}`)) await click(stay);
+    else await escape();
+    check('cancel restores Skills focus without replay', await read(`[location.pathname, arrivals, ${dialogs}.length,
+      document.activeElement === ${skills}]`), [path, [], 0, true]);
+    const recovery = ledger.length;
+    await reconnect();
+    check('fresh successful read', ledger.slice(recovery).filter(r => r.path === endpoint).map(r => [r.method, r.status]), [['GET', 200]]);
+    check('same draft and no deferred action', await read(`[location.pathname, ${pair}, ${dialogs}.length, arrivals]`),
+      [path, [policy.draft, other], 0, []]);
+    await click(skills);
+    check('fresh decision', await read(prompt), expected);
+    if (await read(`!!${leave}`)) {
+      await click(leave);
+      await arrival(root + 'skills');
+      await act(desktop ? 'history.go(-3)' : 'history.back()');
+      check('only saved pair on return', await read(`[location.pathname, ${pair}, ${dialogs}.length, ${policySave}?.disabled]`),
+        [policy.path, ['Escalate «raw» scope changes.', 'Continue «raw» ordinary work.'], 0, true]);
+    }
+    await finish();
+  }
+
+  // A clean Capacity editor makes the policy decision shared. Removing its
+  // last dirty owner is not evidence that the user agreed to leave.
+  await open('policy-registration-lost', 'Confirmed eligibility loss cancels a shared exit', policyPage, policyField);
+  await fill(policyField, policy.draft);
+  await act('settingsRequest()');
+  await click(capacityRow);
+  await click(skills);
+  check('only policy blocks the shared exit', await read(labels),
+    [`Team escalation policy for lead on This computer · ${org}: unsaved changes`]);
+  const teams = `/api/v1/orgs/${org}/teams`;
+  const lossStart = ledger.length;
+  await read('arrivals.length = 0');
+  held.noManager = teams;
+  await reconnect();
+  delete held.noManager;
+  check('received updated teams', ledger.slice(lossStart).filter(r => r.path === teams).map(r => [r.method, r.status]),
+    [['GET', 200]]);
+  check('no silent departure or stale consent', await read(`[location.pathname, ${q(selected)}?.innerText, arrivals,
+    ${dialogs}.length, !!${q(policyField)}, ${q(workers)}?.value, document.activeElement === ${skills}]`),
+      [root + capacity, 'Capacity', [], 0, false, '6', true]);
+  await reconnect();
+  check('renewed eligibility does not resurrect a retired draft', await read(`[location.pathname, ${policy.control}?.value, ${dialogs}.length]`),
+    [root + capacity, 'Escalate «raw» scope changes.', 0]);
+  await finish();
+
   await open('policy-forward', 'Forward cannot substitute Agents for Skills', policyPage, policyField);
   await click(settings);
   await click(q('aside a[href$="/agents"]'));
