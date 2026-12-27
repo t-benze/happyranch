@@ -193,7 +193,8 @@ class MemoryConnection(unittest.IsolatedAsyncioTestCase):
 
     async def initialize_settings(self):
         # First GET reconciles Shared Artifacts. Separate its own policy/audit
-        # writes from Test, then compare every table and file without exclusions.
+        # writes from Test, then compare all table rows, selected file trees and
+        # dream queue size. Teardown separately scans logs and files for markers.
         self.assertEqual((await self.client.get(PREFIX + "/settings")).status_code, 200)
         current = publication_state(self.org)
         self.assertTrue(self.before[0] == current[0])

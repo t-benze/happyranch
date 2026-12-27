@@ -2,8 +2,8 @@ import Foundation
 import Testing
 @testable import HappyRanchSupervisor
 
-/// Drift-guard test: asserts that SurfaceAllowList.default matches the
-/// authoritative route classification in tests/contract/route-classification.json.
+/// Check SurfaceAllowList.default against the browser classification and
+/// explicit local-only exceptions.
 ///
 /// This is the SINGLE SOURCE OF TRUTH for route surface classification.
 /// When a daemon route is added or reclassified, update the JSON fixture —
@@ -100,7 +100,34 @@ struct SurfaceAllowListDriftGuardTests {
         "GET /api/v1/auth/bootstrap",
     ]
 
+    private static let memoryConnectionTest = "POST /api/v1/orgs/{slug}/settings/memory/test"
+
     // MARK: - Tests
+
+    @Test("Memory Test is browser-included and local-only across equivalent targets")
+    func memoryConnectionIsLocalOnly() throws {
+        let (included, excluded) = try Self.loadClassification()
+        let routes = try Self.loadOpenAPIRoutes()
+        #expect(routes.contains(Self.memoryConnectionTest))
+        #expect(included.contains(Self.memoryConnectionTest))
+        #expect(!excluded.contains(Self.memoryConnectionTest))
+
+        let policy = SurfaceAllowList.default
+        for prefix in ["/api/v1/orgs/alpha", "/orgs/alpha", "/api/v1", ""] {
+            for target in ["/settings/memory/test", "/settings/memory/%74est", "/settings%2Fmemory%2ftest"] {
+                for suffix in ["", "/", "?probe=1", "/?probe=1", "%2F?probe=1"] {
+                    let raw = prefix + target + suffix
+                    let path = DaemonPathNormalizer.stripApiPrefix(
+                        raw.hasSuffix("/") ? String(raw.dropLast()) : raw)
+                    #expect(!policy.isAllowed(method: "POST", path: path, rawPath: raw),
+                            "POST \(raw) should be DENIED")
+                }
+            }
+            let settings = prefix + "/settings?next=/settings/memory/test"
+            #expect(policy.isAllowed(method: "GET", path: DaemonPathNormalizer.stripApiPrefix(settings),
+                                     rawPath: settings))
+        }
+    }
 
     @Test("retired review transports including selected-request GET are absent")
     func ownerReviewSelectionClassification() throws {
@@ -269,8 +296,8 @@ struct SurfaceAllowListDriftGuardTests {
         }
     }
 
-    @Test("all INCLUDED routes are ALLOWED by SurfaceAllowList.default (concrete paths, prefixed)")
-    func allIncludedRoutesAllowed() throws {
+    @Test("INCLUDED routes follow the remote policy (concrete paths, prefixed)")
+    func includedRoutesFollowRemotePolicy() throws {
         let (included, _) = try Self.loadClassification()
         let policy = SurfaceAllowList.default
 
@@ -290,7 +317,11 @@ struct SurfaceAllowListDriftGuardTests {
             let normalizedPath = DaemonPathNormalizer.stripApiPrefix(concretePath)
 
             let allowed = policy.isAllowed(method: method, path: normalizedPath, rawPath: concretePath)
-            #expect(allowed, "\(route) (concrete: \(concretePath), normalized: \(normalizedPath)) should be ALLOWED but was DENIED")
+            if route == Self.memoryConnectionTest {
+                #expect(!allowed, "\(route) must be DENIED even for a paired device")
+            } else {
+                #expect(allowed, "\(route) (concrete: \(concretePath), normalized: \(normalizedPath)) should be ALLOWED but was DENIED")
+            }
             if method == "GET", ["/tasks", "/workflows/sequential/runs"].contains(normalizedPath) {
                 for form in [concretePath, normalizedPath] {
                     for query in [

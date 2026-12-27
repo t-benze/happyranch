@@ -73,6 +73,8 @@ public struct SurfaceAllowList: Sendable {
         // ── Exact-match routes (no template placeholders) ──────────────────
         // These are denied for specific methods only.
         let exactDenies: [(String, String)] = [
+            // Only the local owner may initiate a potentially billable embedding test.
+            ("POST", "/settings/memory/test"),
             // CLI-only live-agent secret reads (route classification, THR-400 seq65).
             ("POST", "/secrets/get"),
             ("POST", "/secrets/list"),
@@ -299,11 +301,11 @@ public struct SurfaceAllowList: Sendable {
         guard rawPath.hasPrefix("/"), !rawPath.hasPrefix("//"), !rawPath.contains("#") else {
             return false
         }
-        // Compare CLI-only secret, workflow and guest families with one-pass
+        // Compare local-only actions and route families with one-pass
         // denial normalization. Wildcards match one ID only; no extra allows.
         for candidate in [rawPath, path].map(Self.stageDenialCandidate) {
             if method == "POST",
-               ["/secrets/get", "/secrets/list", "/guests/mcp",
+               ["/settings/memory/test", "/secrets/get", "/secrets/list", "/guests/mcp",
                 "/workflows/sequential/cancel-close-never-launched"].contains(candidate),
                deniedMethods.contains("POST \(candidate)") {
                 return false

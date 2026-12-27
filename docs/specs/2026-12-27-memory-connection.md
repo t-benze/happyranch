@@ -17,8 +17,13 @@ key. TLS verifies endpoint identity. Review the provider’s data handling separ
 
 Use one explicit `POST /api/v1/orgs/{slug}/settings/memory/test` with the existing
 founder bearer and an available org. The current shared OS account and daemon
-bearer do not distinguish people. Roles and session IDs grant no authority. The
-route stays outside the remote access allowlist.
+bearer do not distinguish people. Roles and session IDs grant no authority.
+
+This browser API is local to the owner's machine. The Python gateway has no
+allowlist entry for the POST. On macOS, `HomeConnector` uses `SurfaceAllowList`
+to reject the POST with HTTP 403 before reading the daemon credential or
+forwarding a request, even for a paired device. Remote Settings reads remain
+available.
 
 Submit a UTF-8 JSON object of at most 16 KiB. Supply `provider`, `model` and a
 fresh dedicated `api_key` of 1–4096 visible ASCII characters without spaces.
