@@ -2165,10 +2165,13 @@ limits. Other authoring, revise, slice and total-step rules stay unchanged.
 
 - **Multi-org runtime.** See [daemon architecture](project-layout.md#architecture-summary)
   for shared workers, eligible orgs and request routing.
-- **Org content model.** Each org loads a charter, `teams.yaml`, agent
-  definitions and `config.yaml` from [its own directory](project-layout.md#runtime-container).
-  See [org configuration](../../runtime/orchestrator/org_config.py),
-  [teams](../../runtime/orchestrator/teams.py) and [agents](../../runtime/orchestrator/agent_def.py).
+- **Org content model.** Without an example, [`_seed_skeleton`](../../runtime/daemon/routes/orgs.py)
+  creates [`org/`](project-layout.md#runtime-container) with an empty
+  [`agents/`](../../runtime/orchestrator/agent_def.py) directory and a
+  [`teams.yaml`](../../runtime/orchestrator/teams.py) roster. Examples can
+  supply agent definitions and extra files such as `charter.md`. The org's
+  `config.yaml` is optional. [`load_org_config`](../../runtime/orchestrator/org_config.py)
+  returns `OrgConfig` defaults when the file is absent.
 - **Org portability (Slice A).** CLI-only, relocation-only preflight + reconciliation. See [Org Portability](#org-portability-thr-187-slice-a) below. Impl `runtime/portability/` (pure classifier + eligibility), `runtime/daemon/routes/portability.py`, `cli/commands/runtime.py`.
 - **Token-usage tracking.** Per-task, per-agent, thread-scoped, dream-scoped, and work-hour-scoped token accounting with two complementary legacy metrics: **churn** (`churn_tokens` = input + normalized output, the cache-excluded value used for existing ranking/thresholds) and **context** (`context_tokens` = churn + cache_read + cache_creation). Codex ingest keeps issue #216's net-of-cache input normalization and now preserves integer `cache_write_input_tokens` exactly, including `0`; absence/non-integer stays `NULL`. The thread writer withholds all five counts for unsupported built-in Codex REPLY resumes, including declines. The Usage v1 pure normalizer distinguishes reported zero from `not_reported`, exposes uncached-only Fresh input as partial when cache write is absent, and counts reasoning once from declared parser semantics. Task token usage keeps the executor that produced each result, including a separate Codex completion recovery turn. Changing the agent’s executor before accounting leaves that attribution intact. Lifecycle cohort identity is captured when a run starts: thread rows carry nullable executor/model, task `session_start` carries session ID, actual spawn purpose, executor/model, and `dream_started` carries executor/model. `thread_invocations.reply_message_seq` is the nullable, transaction-owned link to the one persisted reply message; NULL means “reply outcome not recorded” (legacy or no persisted message), never an inferred negative. Missing configured models and pre-change history stay unattributed/NULL and are never guessed or backfilled. The lifecycle-first Workload/Efficiency read model is exposed through bearer-authenticated `GET /usage/workload` and `GET /usage/efficiency`; Workload rows require current-window activity, Replies count only linked consumed REPLY wakes, recorded/total-consumed reply outcome coverage is explicit, and any unknown outcome withholds only the Replies comparison. Missing/ambiguous usage remains in lifecycle denominators, and dream usage correlates by dream ID + agent rather than provider session ID. It never consumes legacy churn. Legacy totals reuse the same output normalizer and each harness's declared reasoning semantics, including historical Claude rows: Claude/Codex/Pi reasoning is already in output; OpenCode reasoning remains separate. Historical Claude rows with nonzero reasoning therefore drop the duplicated addend to match Usage v1; zero/NULL-reasoning Claude totals stay unchanged. Unknown/empty/missing executors preserve input + output + reasoning when normalized Output is not reported; no rows are rewritten. Specs `docs/specs/2026-05-05-token-usage-tracking-design.md`, `docs/specs/2026-06-08-thread-talk-token-usage-scope-design.md`, and `docs/specs/2026-09-30-usage-v1-design.md`; APIs `runtime/daemon/routes/tokens.py` and `runtime/daemon/routes/usage.py`; CLI `happyranch tokens` (issue #216).
 ### Web & CLI
@@ -3229,15 +3232,26 @@ Traps:
 - **Coalescing (GH-688 Phase 1).** A burst creates at most one unstarted `REPLY` per pair; new queue tokens are enqueued only after the arrival transaction commits. An arrival while queued or running only advances `required_through_seq`. A successful reply/decline acknowledges **only the claimed coverage** (the immutable `running_through_seq` snapshot at claim); arrivals during the run yield exactly one post-settlement follow-on. Failure/timeout never hot-loop: the range stays unacknowledged, projects `retry_required`, and the next conversational arrival covers the retained plus new range.
 - **Runner claim (GH-688 Phase 1).** A conversational `REPLY` first reserves its native INTEGER/SID/preparation owner and exact abort control before materialization; the final launch commitment revalidates its captured range and performs the durable queued→running CAS (`claim_conversational_reply`). Stale/duplicate notifications cannot launch. The per-`(thread, agent)` in-memory lock remains for process-local serialization only — it is not the durability mechanism. The prompt explicitly states the claimed inclusive `[running_from_seq, running_through_seq]` range and renders each required message in order.
 - **Settlement is exactly-once.** Route reply/decline and every runner terminal path (clean-no-callback, provider failure, timeout, materialization failure, runner crash) settle through the store. Abort/archive/participant-removal discard through an explicit boundary (`discard_reply_delivery`); discarded wakes never resurrect and a later message starts after the boundary.
-- **Startup recovery (GH-688 Phase 1).** `_sweep_on_startup` retains and
-  requeues a valid pending, unstarted `REPLY` for the same thread and agent.
-  For an eligible interrupted running `REPLY`, recovery fails the old attempt
-  with `daemon_restart` and queues one replacement. If a queued slot points
-  to a started receipt, recovery retires the pair's owned pending replies
-  with `invalid_queued_started_on_recovery`, clears the slot and queues
-  nothing. The preserved `required_through_seq` lets the next conversational
-  arrival cover the range. See [restart limits](project-layout.md#what-survives-a-restart)
-  for protected invocations, `BOOTSTRAP` and `TASK_FOLLOWUP`.
+- **Startup recovery (GH-688 Phase 1).** During `_sweep_on_startup`,
+  [`recover_reply_delivery_state`](../../runtime/infrastructure/db/reply_delivery.py)
+  skips protected `(thread, agent)` pairs. For an eligible pair with only
+  the queued slot occupied, the receipt determines the outcome.
+  - A pending, unstarted `REPLY` for that thread and agent keeps its token
+    and is requeued.
+  - A pending, **started** `REPLY` for that thread and agent triggers
+    `invalid_queued_started_on_recovery`. Recovery retires every pending
+    `REPLY` owned by the pair and clears the slot without a replacement.
+    It preserves `required_through_seq` so a later arrival can cover the range.
+  - If the receipt was consumed or belongs to another pair, recovery clears
+    the slot with `invalid_queued_token_on_recovery` even if the receipt
+    shows a start. This branch also handles missing receipts and other
+    purposes. It does not sweep the pair's pending replies.
+
+  For an eligible interrupted **running** `REPLY`, recovery fails the old
+  attempt with `daemon_restart` and queues one replacement. The startup
+  sweep separately reaps unprotected orphaned replies. See
+  [restart limits](project-layout.md#what-survives-a-restart) for protected
+  invocations, `BOOTSTRAP` and `TASK_FOLLOWUP`.
 - **Wire contract (GH-688 Phase 1).** `GET /threads/{id}` and `GET /threads/{id}/messages` carry a pair-level `reply_delivery` projection (running | queued | held | retry_required, inclusive `from_seq`/`through_seq`, store-computed `coalesced_message_count`, `started_at`, `last_terminal_reason`). Precedence is running > queued > held > retry_required > settled omission. Held requires BOTH an OPEN `thread_reply_exchange` and the participant's matching HELD `thread_exchange_deferrals` row; released/suppressed/closed/missing-half history never masks a genuine retry. Terminal reason is historical metadata, exposed only on a genuine current retry and never classification proof or fault copy for held. The projection is never fabricated from per-message rows and never claims a subprocess exists beyond `started_at`. Historical per-message `responder_status` strips are unchanged in shape and now ALSO carry the authoritative invocation `purpose` (`reply` | `task_followup`; BOOTSTRAP stays excluded from the grouped query) so wire classification never has to infer purpose from the triggering row kind — a coalesced REPLY delivery range can anchor on a SYSTEM row (the follow-on mint keys the first unacknowledged sequence, which may be a system divider).
 - **UI presentation (GH-688 Phase 1 Slice C).** The thread detail rail shows a compact "Reply delivery" section driven ONLY by the store projection: current `running` pairs stay individually visible first with full wrapping agent identities; `queued` pairs are visually distinct and grouped behind a native keyboard/screen-reader disclosure with truthful singular/plural counts; `held` stays visible as healthy neutral "waiting for current exchange" and is never typing, an active subprocess, or a fault; `retry_required` stays visible as an amber diagnostic. Detail captions preserve the inclusive range: queued reads "N message(s) coalesced · message(s) F–T" (static — never an active subprocess), running reads "replying · messages F–T" (the only subprocess evidence is `started_at`), held reads "waiting for current exchange · messages F–T", and retry-required reads "retry required · messages F–T" plus at most one bounded short caption derived from the required nullable `current_failure_category` (`no callback`, `no callback after reprompt`, or `infra fail`). Compact consumers never render or derive copy from raw `last_terminal_reason`; raw terminal detail remains confined to the existing detail-wire/audit surfaces. Fully settled pairs remain absent from this live store projection; their truthful terminal evidence remains in the per-message responder history rather than being recreated in the rail. The transcript tail's live indicator (TypingBubble) is driven only by queued/running pair projection; held and retry_required remain rail-only. Inferred per-message rows remain only for special-purpose wakes (BOOTSTRAP / TASK_FOLLOWUP) that are intentionally outside `reply_delivery` — preserved even when the same agent concurrently holds a conversational REPLY pair. Inferred-row suppression is purpose-aware (the wire `purpose`, never the triggering row's kind): a REPLY whose coalesced range anchors on a system row still reads `purpose=reply` and is masked by its pair row — exactly one replying bubble — while a same-agent TASK_FOLLOWUP stays visible (never agent-name-only). Per-message terminal responder history is unchanged (and now also renders under SYSTEM rows, so a settled system-row-anchored REPLY range shows its terminal `replied` marker). SSE tail events and the send/invite/remove/archive/resume/abort mutations invalidate the thread-detail query so the projection stays fresh — no new wire events were added.
 - **Audit lifecycle (GH-688 Phase 1 Slice C).** The six approved actions — `thread_reply_wake_created`, `thread_reply_wake_coalesced`, `thread_reply_wake_claimed`, `thread_reply_wake_settled`, `thread_reply_wake_cancelled`, `thread_reply_wake_recovered` — are emitted ATOMICALLY inside the store transitions (`record_conversational_arrival`, `claim_conversational_reply`, `settle_conversational_reply`, `discard_reply_delivery`, `recover_reply_delivery_state`) using the existing `audit_log.task_id = THR-*` scope convention. Duplicate queue notifications and idempotent recovery can never fabricate events (stale claim CAS no-ops, `seq <= required` idempotent arrivals, and pure slot-clears emit nothing). Payloads carry only truthfully observed fields — agent, inclusive range, 8-char token prefix, outcome/reason/follow-on — never full single-use tokens.
@@ -3439,9 +3453,11 @@ Traps:
 - **GH-688 Phase 1 isolation.** `mint_followup_invocation_with_cap_extend`
   creates a separate `TASK_FOLLOWUP` receipt even with a reply backlog on
   the same pair. Conversational coalescing, claim and settlement skip it.
-- **Daemon lifespan ordering (THR-109).** `_attach_thread_queue_wiring`
-  runs before `ensure_workers_started` and job-wait recovery so even a fast
-  completion can post to the org's thread queue. Missing queue or loop
+- **Daemon lifespan ordering (THR-109).** The [startup sweep](../../runtime/daemon/__main__.py)
+  can enqueue a waiting task before wiring if all its jobs are terminal.
+  During [lifespan startup](../../runtime/daemon/app.py), `_attach_thread_queue_wiring`
+  runs before `ensure_workers_started` and the job-wait recheck, so even a
+  fast completion can post to the org's thread queue. Missing queue or loop
   references produce `enqueue_unavailable`. A later
   [runnable check](../../runtime/daemon/thread_breaker_scheduler.py) can
   rediscover eligible pending invocations.

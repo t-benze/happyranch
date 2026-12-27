@@ -603,17 +603,23 @@ Daemon home: `~/.happyranch/` contains `auth_token`, `runtimes.yaml`, `daemon.lo
 
 Machine-wide operations such as executor removal use
 [`runtime-audit.db`](../../runtime/daemon/routes/executors.py) in the daemon home.
-Each org keeps its own audit history. [`RuntimeDir.load`](../../runtime/runtime.py)
-accepts only schema version 2.
+The [host cleanup spool](../../runtime/infrastructure/host_cleanup_store.py)
+also lives there, under `host-cleanup/`. Each org keeps its own audit history.
+
+This map shows selected paths in a runtime. [`RuntimeDir.load`](../../runtime/runtime.py)
+accepts only schema version 2. When constructed with a runtime,
+[`DaemonState`](../../runtime/daemon/state.py) uses that runtime's root for
+`direct_connect_authority.db` and `metrics.db`.
 
 ```text
 <runtime-dir>/                         # created by `happyranch init <path>`
 |-- happyranch.yaml                    # schema_version: 2, type: multi-org-runtime
+|-- direct_connect_authority.db        # Direct Connect authority store
 |-- metrics.db                         # daemon-global metrics snapshots (THR-066; append-only, ~60s cadence, 30-day retention; route-template labels, format-versioned; physical compaction ONLY via `python -m runtime.daemon --maintenance` startup-only one-shot)
 `-- orgs/<slug>/                       # created by `happyranch orgs init <slug> [--from <example>]`
     |-- happyranch.db                  # per-org SQLite
     |-- org/                           # editable org content
-    |   |-- charter.md, escalation-rules.md, teams.yaml, config.yaml
+    |   |-- teams.yaml                 # team roster
     |   `-- agents/                    # active `<name>.md`; legacy-only `_pending/<name>.md`
     |-- workspaces/<agent>/            # agent.yaml (legacy, THR-095), regular AGENTS.md + raw relative CLAUDE.md -> AGENTS.md, .claude|.agents, repos, memory/, task_history.md
     |-- kb/                            # per-org KB
@@ -621,6 +627,12 @@ accepts only schema version 2.
     |-- jobs/                          # JOB-NNN.out and JOB-NNN.err (captured output)
     `-- artifacts/                     # shared file bytes; ownership/expiry/generations in org SQLite
 ```
+
+Without an example, `org/` starts with just `teams.yaml` and an empty
+`agents/` directory. An [example](../../examples/orgs/hk-macau-tourism/org/)
+can also include `charter.md` and `escalation-rules.md`. If the optional
+`org/config.yaml` is absent, [`load_org_config`](../../runtime/orchestrator/org_config.py)
+returns defaults.
 
 `SharedArtifactService` owns shared-file metadata, admission, quota and grants;
 `ArtifactStore` owns bytes without policy. See the [Shared Artifacts contract](contracts/shared-artifacts.md)
