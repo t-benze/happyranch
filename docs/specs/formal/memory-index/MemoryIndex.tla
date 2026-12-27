@@ -2,15 +2,16 @@
 EXTENDS Naturals, TLC
 CONSTANT Fault
 VARIABLES grant, current, phase, permit, sends, stopped, retries, boot,
-          disk, lead, wait, violation, retained
+          disk, lead, wait, violation, retained, anchor, reader
 
-vars == <<grant, current, phase, permit, sends, stopped, retries, boot,
+core == <<grant, current, phase, permit, sends, stopped, retries, boot,
           disk, lead, wait, violation, retained>>
+vars == <<core, anchor, reader>>
 
 Init == /\ grant = 1 /\ current = TRUE /\ phase = "reviewed"
         /\ permit = 1 /\ sends = 0 /\ retries = 0 /\ boot = 0
         /\ stopped = FALSE /\ retained \in {0, 1} /\ disk = retained /\ lead = 0 /\ wait = 2
-        /\ violation = "none"
+        /\ violation = "none" /\ anchor = "none" /\ reader = "idle"
 
 Allowed == current /\ grant = permit /\ ~stopped
 Usable == current /\ disk = grant /\ grant # 0
@@ -18,14 +19,36 @@ Advance(a, b) ==
     /\ phase = a /\ Allowed /\ phase' = b
     /\ UNCHANGED <<grant, current, permit, sends, stopped, retries, boot, disk, lead, wait, violation>>
 
-\* One known creation or reviewed version. A second audited PUT can
-\* arrive before admission of the first. No other edit can extend it.
-Edit == /\ retained = 0 /\ phase \in {"reviewed", "edited"} /\ Allowed
+\* A tracked predecessor or an overlapping authorized creation. The first
+\* audit invalidates old credit. A second PUT requires the exact prior stamp.
+Editing == phase \in {"edited", "linked"}
+Edit == /\ phase \in {"reviewed", "edited"} /\ Allowed
         /\ phase' = IF phase = "reviewed" THEN "edited" ELSE "linked"
-        /\ UNCHANGED <<grant, current, permit, sends, stopped, retries, boot, disk, lead, wait, violation>>
+        /\ anchor' = IF phase = "edited" THEN anchor
+                      ELSE IF retained = 1 THEN "ledger" ELSE "creation"
+        /\ retained' = 0 /\ disk' = 0 /\ lead' = 0
+        /\ UNCHANGED <<grant, current, permit, sends, stopped, retries, boot, wait, violation, reader>>
+
+Poll == /\ Editing /\ Allowed /\ reader # "waiting"
+        /\ anchor' = IF anchor = "ledger"
+                      THEN IF Fault = "poll" THEN "none" ELSE "receipt"
+                      ELSE anchor
+        /\ UNCHANGED <<core, reader>>
+
+CancelAdmission == /\ Editing /\ phase' = "unfinished" /\ anchor' = "none"
+                   /\ UNCHANGED <<grant, current, permit, sends, stopped, retries, boot,
+                                  disk, lead, wait, violation, retained, reader>>
+
+\* One representative native reader. Cancellation releases the async
+\* caller but the slot stays charged until actual native retirement.
+BeginRead == /\ reader = "idle" /\ grant = 1 /\ reader' = "waiting"
+CancelRead == /\ reader = "waiting" /\ reader' = "cancelled"
+Retire == /\ reader # "idle" /\ reader' = "idle"
+ReadStep == /\ (BeginRead \/ CancelRead \/ Retire) /\ UNCHANGED <<core, anchor>>
 
 Enqueue == /\ phase \in {"reviewed", "edited", "linked"} /\ Allowed
-           /\ phase' = IF phase = "linked" /\ Fault = "chain" THEN "lost" ELSE "queued"
+           /\ phase' = IF (phase = "linked" /\ Fault = "chain") \/ (Editing /\ anchor = "none")
+                        THEN "lost" ELSE "queued"
            /\ disk' = IF Fault = "replace" THEN 0 ELSE disk
            /\ UNCHANGED <<grant, current, permit, sends, stopped, retries, boot, lead, wait, violation>>
 
@@ -63,7 +86,8 @@ Invalidate == /\ current /\ current' = FALSE
               /\ UNCHANGED <<grant, phase, permit, sends, stopped, retries, boot, disk, lead, wait, violation>>
 
 Revoke == /\ grant = 1
-          /\ grant' = IF Fault = "key" /\ phase = "opening" THEN 1 ELSE 0
+          /\ grant' = IF (Fault = "key" /\ phase = "opening")
+                       \/ (Fault = "mutex" /\ reader = "waiting") THEN 1 ELSE 0
           /\ violation' = IF grant' # 0 THEN "blocked" ELSE violation
           /\ UNCHANGED <<current, phase, permit, sends, stopped, retries, boot, disk, lead, wait>>
 
@@ -93,12 +117,14 @@ Use == /\ lead # 0 /\ wait > 0 /\ (Usable \/ Fault = "use")
 Tick == /\ wait > 0 /\ Fault # "deadline" /\ wait' = wait - 1
         /\ UNCHANGED <<grant, current, phase, permit, sends, stopped, retries, boot, disk, lead, violation>>
 
-Next == /\ UNCHANGED retained
-        /\ (Edit \/ Enqueue \/ OpenKey \/ Prepare \/ Validate
-             \/ Send \/ Return \/ Fail \/ Stop \/ Retry \/ Invalidate \/ Revoke \/ Restore
-             \/ Restart \/ Choose \/ Use \/ Tick \/ Purge)
-Clock == Tick /\ UNCHANGED retained
-Cleanup == Purge /\ UNCHANGED retained
+Normal == /\ UNCHANGED <<retained, reader>>
+          /\ (\/ /\ reader # "waiting"
+                 /\ (Enqueue \/ OpenKey \/ Prepare \/ Send \/ Validate \/ Return \/ Fail \/ Retry)
+              \/ Stop \/ Invalidate \/ Revoke \/ Restore \/ Restart \/ Choose \/ Use \/ Tick \/ Purge)
+          /\ anchor' = IF Editing' /\ Allowed' THEN anchor ELSE "none"
+Next == Normal \/ Edit \/ Poll \/ CancelAdmission \/ ReadStep
+Clock == Tick /\ UNCHANGED <<retained, reader, anchor>>
+Cleanup == Purge /\ UNCHANGED <<retained, reader, anchor>>
 Spec == Init /\ [][Next]_vars /\ WF_vars(Clock) /\ WF_vars(Cleanup)
 CurrentOnly == /\ violation = "none" /\ phase # "lost"
                /\ (retained = 1 /\ grant = permit /\ current => Usable)

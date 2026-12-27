@@ -9,10 +9,22 @@ retry and two abstract ticks. A second retry and third send are available
 to fault controls. Other entries and agents compose independently here.
 The ASGI and TLS tests exercise mixed batches and shared limits.
 
-* Two exact writes can link to the tracked predecessor before enqueue.
-  The model assumes these stamps belong to one authorized chain. An
-  unproved edit, loss of access or matching secret is an invalidation.
-* A key read may remain in `opening` forever. Revoke can still commit.
+* A first `Edit` clears old credit and any selected lead. Its anchor is
+  the prior enrollment or a witnessed creation. `Poll` can run after
+  either audit. It transfers the ledger anchor to the live receipt. A
+  second exact write inherits that evidence. `Enqueue` must retain the
+  latest admission opportunity while eligible. The model assumes one
+  exact stamp chain for this agent, grant and note. An untracked rewrite,
+  lost access or a matching secret invalidates it. Cancellation of the
+  admission, grant loss or restart also ends continuity.
+* `BeginRead` represents a stalled content screen, including progress
+  competing with admission, transfer or receipt. The representative
+  native slot stays occupied after caller cancellation until `Retire`.
+  Retirement has no effect on disk or sends. Other callers may proceed
+  after cancellation. There is no fairness assumption for that read.
+  A key read may likewise remain in `opening` forever. Revoke can still
+  commit in either case. The one-slot abstraction does not check pool
+  capacity, mutex internals or real timeouts.
   Preparation and response validation permit intervening changes.
   `Send` models one synchronous handoff to the authenticated transport.
   `Return` models the ledger rename after staging. Each orders atomically
@@ -43,17 +55,19 @@ checks run outside CI. Each control below deliberately introduces a fault.
 
 | Config | Exit | Generated / distinct | Observation |
 | --- | --- | --- | --- |
-| current | 0 | 12830 / 4176 | Depth 19, queue empty, no error |
-| dispatch | 12 | 610 / 283 | Stop after preparation, then Send |
-| publish | 12 | 1725 / 663 | Stop after validation, then Return |
-| screen | 12 | 612 / 286 | Invalidate after preparation, then Send |
-| credit | 12 | 1727 / 666 | Invalidate after validation, then Return |
-| key | 12 | 96 / 64 | Revoke leaves the grant live during OpenKey |
-| chain | 12 | 75 / 53 | Two linked edits lose the latest enqueue |
-| replace | 12 | 9 / 9 | Enqueue erases the current success |
-| retry | 12 | 5781 / 2044 | Two failures consume the same retry twice |
-| replay | 12 | 7 / 7 | Restart queues work without a new review |
-| restore | 12 | 31 / 27 | Revoke and restore reuse the old permit |
-| use | 12 | 225 / 128 | Choose, Invalidate, Use accepts a stale candidate |
-| purge | 13 | 7490 / 2646 | A revoked retry result survives restoration forever |
-| deadline | 13 | 5204 / 2217 | Restart and restoration allow indefinite stuttering without fallback |
+| current | 0 | 52640 / 12618 | Depth 21, queue empty, no error |
+| dispatch | 12 | 1243 / 499 | Stop after preparation, then Send |
+| publish | 12 | 4634 / 1450 | Stop after validation, then Return |
+| screen | 12 | 1246 / 503 | Invalidate after preparation, then Send |
+| credit | 12 | 4637 / 1454 | Invalidate after validation, then Return |
+| key | 12 | 119 / 78 | Revoke leaves the grant live during OpenKey |
+| mutex | 12 | 54 / 41 | BeginRead, Revoke leaves the grant live |
+| poll | 12 | 421 / 214 | Edit, Poll loses the sole ledger anchor, Enqueue loses the edit |
+| chain | 12 | 218 / 126 | Two linked edits lose the latest enqueue |
+| replace | 12 | 10 / 10 | Enqueue erases the current success |
+| retry | 12 | 18310 / 5009 | Two failures consume the same retry twice |
+| replay | 12 | 6 / 6 | Restart queues work without a new review |
+| restore | 12 | 30 / 28 | Revoke and restore reuse the old permit |
+| use | 12 | 363 / 193 | Choose, Invalidate, Use accepts a stale candidate |
+| purge | 13 | 31724 / 8028 | A revoked success survives invalidation, restart and restore |
+| deadline | 13 | 25916 / 7563 | Revoke, restart, invalidate, restore and stutter without fallback |

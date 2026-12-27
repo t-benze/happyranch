@@ -248,9 +248,15 @@ the cutoff, and the actual raw revision matching the written record.
 A PUT must continue an already tracked file instance or an overlapping
 authorized creation. While the note writer still owns serialization,
 each successful audit links the prior and resulting file stamps under
-one grant. Overlapping edits can continue that exact chain until admission
-settles. The chain is volatile and cannot bridge a missing stamp, a grant
-change or a restart. A matching number, timestamp, slug or edit alone
+one grant. For overlapping edits, progress discards the obsolete vector
+and ledger credit. Before it does, it can transfer the enrolled predecessor
+stamp to the live audited write for this exact agent, grant and note. The
+next audited PUT must start at that write's resulting stamp. Only the
+latest matching receipt can admit work. Unfinished or interrupted first
+attempts supply no enrollment. Settlement, cancellation of that admission,
+Stop, invalidation, grant loss and restart end the volatile proof. It cannot
+bridge an untracked rewrite, even with identical text.
+A matching number, timestamp, slug or edit alone
 cannot establish consent. Titles and bodies
 are sent as the parsed title, one newline and the parsed body, preserving
 its final newline. There is no task context, metadata, transcript, attachment,
@@ -258,14 +264,24 @@ proposal or KB lookup. Require unambiguous regular files, private agent
 scope, recorded valid lifecycle, experiential or reflective provenance and
 no promotion or inheritance. Legacy unknowns stay on keywords.
 
-The per-org index lock serializes history work, ledger changes and consent
-publication. Open the Memory key before acquiring this lock. Compare the
-encrypted snapshot again under the lock before trusting a result, including
-cold cleanup. A changed snapshot permits one local reopen for the same
-grant. Index reads have a one-second budget per open. The earlier creation
-witness retains its half-second budget. At most four of these lookups per
-org can occupy native workers, including timed-out reads until they exit.
-Disable needs no usable key. A late lookup cannot purge a restored grant.
+Open the Memory key and screen notes outside the review and index locks.
+A status probe or first secret creation may stall the Org Secrets mutex.
+Neither a pending transfer nor a progress poll waiting on it owns the
+writer needed for revocation. One gate serializes local screening to avoid
+competing for the store's exclusive read lease. At most four speculative
+reads per attachment occupy native workers, including cancelled and
+timed-out reads until they actually exit. The creation witness has half a
+second. Key opens and single-note screens each have one second, subject
+to the enclosing deadline. Full scans share the five-second route budget.
+
+The index writer serializes ledger changes, Stop and consent publication.
+Under this writer compare the sealed snapshot again, reload the ledger,
+verify the scanned IDs for tracked-set controls and recheck the attachment,
+roster and inventory. A control must still match the exact owner revision.
+Check attempt and pending state for each transfer. A changed snapshot
+permits one local reopen for the same grant. Stop fences pending work
+before refreshing progress. Disable needs no usable key. A late lookup
+cannot purge a restored grant or write a speculative ledger back.
 
 Each transfer checks the original attachment, roster, definition,
 credential, grant, current raw bytes, file identity and fresh content screening
@@ -315,7 +331,7 @@ For `queue_full`, wait for progress before reviewing missed items. For
 restore storage and review remaining work. For `reindex`, preview the
 reindex selection. A damaged ledger returns `index_unavailable`. Without a
 trustworthy ledger, remove the affected grant and enroll afresh if desired,
-then explicitly review history. Missing records never authorize an edit.
+then explicitly review history. An absent record alone never authorizes an edit.
 Other provider and storage issues use the recovery table above.
 
 See the [bounded index model and counterexamples](formal/memory-index/README.md).

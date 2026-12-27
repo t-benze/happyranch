@@ -582,12 +582,14 @@ async def _control(request: Request, org: OrgDep, operation: str,
                    model: type[_Remove] = _Remove) -> Progress:
     body = await _body(request, TypeAdapter(model))
     reviews = _reviews(org)
-    async with reviews.lock:
-        reviews.check(await asyncio.to_thread(store.snapshot, org.root), body.revision)
-        return await index_for(org).control(
-            request.app.state.daemon, body.agent, operation,
-            body.proof if isinstance(body, (_Start, _Retry)) else None,
-            body.mode if isinstance(body, _Preview) else "history")
+    # The index writer compares these exact bytes again before acting.
+    # No review or consent mutation needs to wait for content screening.
+    data = await asyncio.to_thread(store.snapshot, org.root)
+    reviews.check(data, body.revision)
+    return await index_for(org).control(
+        request.app.state.daemon, body.agent, operation,
+        body.proof if isinstance(body, (_Start, _Retry)) else None,
+        body.mode if isinstance(body, _Preview) else "history", data)
 
 
 @router.post("/settings/memory/preview", responses=_BODY_ERRORS, openapi_extra=_schema(_Preview))

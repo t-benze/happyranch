@@ -3838,7 +3838,7 @@ async def add_learning(
     async with org.db_lock:
         # Cancellation must not release serialization before writes and audits.
         result, written = await _finish_consumer_write(write_and_audit())
-        receipt = memory_index.audited(org, store, grant, written)
+        receipt = memory_index.audited(org, store, agent_name, grant, written)
     await memory_index.committed(request, org, store, agent_name, grant, written, receipt)
     return result
 
@@ -3907,7 +3907,7 @@ async def update_learning(
             id=written.id,
             slug_changed=prior_slug is not None and prior_slug != written.slug,
         )
-        receipt = memory_index.audited(org, store, grant, written, prior)
+        receipt = memory_index.audited(org, store, agent_name, grant, written, prior)
     await memory_index.committed(request, org, store, agent_name, grant, written, receipt)
     return _entry_to_dict(written)
 

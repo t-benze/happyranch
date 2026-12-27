@@ -1720,9 +1720,11 @@ preview and confirmation for earlier notes. Use the
 to inspect progress, stop unfinished work, retry failures or rebuild damaged
 vectors. During a rebuild, a valid vector still counts as usable while its
 replacement is pending, failed or unfinished. Review interrupted replacements
-in reindex mode. Disable can revoke while a background key read is stalled.
-Restart cleans revoked files without resuming sends. Task briefs stay local
-on this path.
+in reindex mode. Polling progress between overlapping audited edits drops
+old credit while the latest linked edit remains eligible for admission.
+A stalled OS service can delay a key read or content screening during
+progress and transfer. Disable can still revoke the grant. Restart cleans
+revoked files without resuming sends. Task briefs stay local on this path.
 
 A stale Test leaves the current review usable. A cancelled save can veto
 queued work until the worker starts the rename. After an uncertain outcome,
