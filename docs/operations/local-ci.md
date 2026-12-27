@@ -28,8 +28,8 @@ flag above. Use the original harness directly for `on-demand` work. Each
 enumerate accepted spellings, with comma-separated values for a common flag.
 Update classifications alongside selector changes and rerun `--check`.
 
-The 789 spellings include 129 full selectors, 1 conditional selector,
-15 on-demand selectors, 536 subsets and 108 aliases. Five additional classic
+The 791 spellings include 129 full selectors, 1 conditional selector,
+15 on-demand selectors, 538 subsets and 108 aliases. Five additional classic
 pairs bring the default plan to 134 processes, or 135 with `--notifications`.
 
 The no-argument harness is a serial subset of this pass. Its cases run via
@@ -399,7 +399,10 @@ separate evidence.
 `--pr2-run=choice` traces the two compatibility questions across real run
 validators and cancel, checks a new transaction acquires them again, compares
 classic/engine-1/retained fallback data and costs, and propagates a denied
-question. Its paired cost connections disable prepared-statement caching so
+question. It also compares native bytes for the same two active siblings
+under run-owned and full-source replay and repeats the full read on the
+same ledger to check that compilation starts cold.
+Its paired cost connections disable prepared-statement caching so
 cumulative VM tick phases match; product meters and nested accounting remain
 unchanged. `--pr2-run=mixed-pins` requires a healthy two-definition original
 batch to admit atomically, retaining native metadata and all original batch pin checks.
@@ -909,6 +912,7 @@ stale-selection rejection at the reducer boundary, with zero persisted changes.
 | compose, assignments, admission, batch | Actual CLI compose@2, role/step overrides, authentic thread-origin native admission, mixed identities, second-member rollback and D33 atomic admission at widths four and eight on both layouts. |
 | addressed_output, returned_findings, exhaustion | Addressed immutable document and private recipient, canonical review approval, attributed REQUEST_CHANGES/history/invalidation, authored two-return exhaustion and lower revision1 exhaustion before attempt3. Source later done owns parent release. |
 | callback_bounds | Actual callback parser/actor/SID negatives, native INTEGER result identity and reducer output-result/stale-selection negatives, exact1MiB document/48KiB JSON acceptance through settlement/progression, +1-byte refusal and undeclared REVISE hold. |
+| ordinary_return | Check ordinary child return, intact and periodic continuation, and recovery after loss at dequeue. |
 | controls, mixed_return, replay | BLOCK/timeout holds, genuine initiator controls and final return, Coding QA REVISE coexistence, both completion orders and ordinary chain/fanout barriers, later wait-set reuse, original replay after Save/Disable and private reopen. |
 | ledgers | Actual mixed resource/selection ledgers under unchanged caps and SQL/row/work/byte/deadline refusal, no DDL/version changes. Retain `--fresh-catalog=registration`, `--bootstrap-startup`, and `--start2=native_bounds` for startup/populated qualification. |
 | retired_routes | Fourteen retired document routes return 404, six removed CLI verbs fail parsing and retained history reads without writes. |
@@ -7101,7 +7105,10 @@ fingerprint/ownership checks retain the brief/note values they actually use.
 
 The same private schema venue adds `--pr2-run=source-questions`,
 `--pr2-run=source-damage`, `--pr2-run=source-payload-cancel` and
-`--pr2-run=unit-costs` on Python3.14. Source-question vectors retain all nested
+`--pr2-run=unit-costs` on Python3.14. The source-damage case also checks the
+actor of a delivery without a result, a rehashed Boolean receipt ID against
+native result 1, and missing-spend refusal without rebuilding the selected
+notice. Source-question vectors retain all nested
 meters. Real writers build1/2/40 finished-consumed sessions; private native
 inputs vary terminal siblings and prior sessions1/40/10000, and three source
 text columns0/100000/1000000 bytes each. The existing read-only reopen fixture
@@ -7227,7 +7234,12 @@ of a damaged install event on the disposable fixture.
 8000-row caller ledger in default/startup modes, repeats bounded metadata beyond
 8192 cumulative transient rows, preserves incoming credit, and verifies the
 retained native-row cap plus nested/sticky exhaustion on both existing ledgers.
-`--s6b=history_ledger` also retains explicitly kept row charges alongside bytes.
+The fresh fixture accounts for 50 sequential identities, four decision
+candidates, four source rereads and four completion audits. The caller
+finishes at 8112 rows. `--s6b=history_ledger` compares default and selected
+decision traversal, including nested keys and values at 512 and 513
+characters, and checks cumulative exhaustion alongside retained
+row and byte charges.
 
 Use the existing private schema-shell selector:
 

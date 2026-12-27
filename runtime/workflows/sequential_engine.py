@@ -301,7 +301,8 @@ class TransitionIds:
 
 def _engine_rows(conn: sqlite3.Connection, table: str, budget: _ReadBudget,
                  where: str, args: tuple, *, omit: tuple[str, ...] = (),
-                 columns: tuple[str, ...] | None = None) -> list[dict]:
+                 columns: tuple[str, ...] | None = None,
+                 descriptors: dict | None = None) -> list[dict]:
     # Bounded native metadata, then pre-fetch typeof/length gating. The complete
     # independently constructed schema comparison remains the final validator.
     from runtime.infrastructure.workflow_schema import _structure_cells
@@ -309,9 +310,21 @@ def _engine_rows(conn: sqlite3.Connection, table: str, budget: _ReadBudget,
 
     snapshot = budget._snapshot
     metadata = snapshot[1].get(table) if snapshot is not None and snapshot[0] is conn else None
+    # A caller may retain xinfo only inside one cumulative loop. Never
+    # borrow a descriptor from another connection, ledger or settled record.
+    if descriptors is not None and metadata is None and not budget._settle_records:
+        budget.step()
+        prior = descriptors.get(table)
+        if prior is not None and prior[0] is conn and prior[1] is budget:
+            metadata = prior[2]
     if metadata is None:
         metadata = tuple(_structure_cells(conn, 'SELECT * FROM pragma_table_xinfo(?)',
             ('cid', 'name', 'type', 'notnull', 'dflt_value', 'pk', 'hidden'), ('cid',), budget, (table,)))
+        if descriptors is not None and not budget._settle_records:
+            # Acquisition paid for the immutable tuple. Prepay the retained
+            # reference and its release, including on a later failed fetch.
+            budget.reserve(256)
+            descriptors[table] = (conn, budget, metadata)
     requested = columns
     columns = tuple(row[1] for row in metadata if row[1] not in omit
         and (requested is None or row[1] in requested))

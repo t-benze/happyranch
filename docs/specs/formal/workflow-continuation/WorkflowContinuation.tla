@@ -59,13 +59,16 @@ Return(r) == /\ phase[r] \in {"running","cancelling"} /\ r \in closed
              /\ sourceDone' = IF ReturnCompletesSource THEN TRUE ELSE sourceDone
              /\ UNCHANGED <<batch,results,receipts,released,closed,recovered,consumed,
                              allowed,ordinary,genuineDone>>
-Drain == /\ consumed # inbox /\ consumed' = inbox
+Drain == /\ ~sourceDone
+         /\ \E selected \in SUBSET (inbox \ consumed) :
+               /\ selected # {}
+               /\ consumed' = consumed \cup selected
          /\ UNCHANGED <<phase,batch,results,receipts,released,closed,recovered,carrierDone,
                          inbox,allowed,ordinary,sourceDone,genuineDone>>
 OrdinaryDone == /\ ordinary /\ ordinary' = FALSE
                 /\ UNCHANGED <<phase,batch,results,receipts,released,closed,recovered,carrierDone,
                                 inbox,consumed,allowed,sourceDone,genuineDone>>
-Done == /\ ~sourceDone /\ ~ordinary /\ Active = {} /\ results # {} /\ consumed = inbox
+Done == /\ ~sourceDone /\ ~ordinary /\ Active = {} /\ results # {}
         /\ sourceDone' = TRUE /\ genuineDone' = TRUE
         /\ UNCHANGED <<phase,batch,results,receipts,released,closed,recovered,carrierDone,
                         inbox,consumed,allowed,ordinary>>
@@ -89,6 +92,6 @@ NoCountRefusal == (~sourceDone /\ allowed /\ results # {1,2}
                   ENABLED (\E S \in SUBSET Runs, b \in 1..2 : Admit(S,b))
 CarrierDrained == carrierDone = {r \in Runs : phase[r] = "finished"}
 OriginalSourceRelease == \A r \in Runs : phase[r] \in {"running","held","cancelling"} => batch[r] \in released
-SourceFinalOnly == sourceDone => genuineDone /\ ~ordinary /\ Active = {} /\ consumed = inbox
+SourceFinalOnly == sourceDone => genuineDone /\ ~ordinary /\ Active = {}
 Spec == Init /\ [][Next]_vars
 =============================================================================
