@@ -1187,18 +1187,20 @@ function ViewerContent({ attachment, slug, threadId }: { attachment: ThreadAttac
     );
   };
 
-  // F7 / D8: initial focus is on the (non-tabbable) title; Shift+Tab from it
-  // wraps to the last focusable control in the dialog.
-  const onTitleKeyDown = (event: React.KeyboardEvent<HTMLParagraphElement>) => {
+  // Initial focus is on the title. Radix can focus the surface itself when
+  // Download becomes disabled. Neither is in the normal Tab sequence.
+  const onSurfaceKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
     if (event.key !== 'Tab' || !event.shiftKey) return;
-    const surface = surfaceRef.current;
-    if (!surface) return;
+    const surface = event.currentTarget;
+    if (event.target !== surface && event.target !== titleRef.current) return;
     const candidates = Array.from(surface.querySelectorAll<HTMLElement>(
       'a[href], button, input, select, textarea, audio[controls], video[controls], [tabindex]',
     )).filter((el) => el.tabIndex >= 0 && !el.hasAttribute('disabled') && el.getClientRects().length > 0);
     const last = candidates[candidates.length - 1];
     if (last) {
       event.preventDefault();
+      // Don't let the dialog loop wrap again from the newly focused control.
+      event.stopPropagation();
       last.focus();
     }
   };
@@ -1447,6 +1449,7 @@ function ViewerContent({ attachment, slug, threadId }: { attachment: ThreadAttac
         aria-modal="true"
         data-window-full={display.windowMode || undefined}
         onEscapeKeyDown={display.onEscapeKeyDown}
+        onKeyDownCapture={onSurfaceKeyDown}
         className="attachment-viewer bg-surface-overlay border-border-default shadow-pasture-lg overflow-hidden overscroll-contain sm:rounded-lg sm:border focus:outline-none"
         onOpenAutoFocus={(event) => {
           event.preventDefault();
@@ -1480,7 +1483,6 @@ function ViewerContent({ attachment, slug, threadId }: { attachment: ThreadAttac
             <p
               ref={titleRef}
               tabIndex={-1}
-              onKeyDown={onTitleKeyDown}
               data-area="title"
               className="text-body text-text-primary focus-visible:ring-ring flex min-w-0 rounded-sm font-semibold focus:outline-none focus-visible:ring-2"
               title={title}
