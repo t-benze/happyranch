@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+from dataclasses import dataclass
 import fcntl
 import os
 from pathlib import Path
 import secrets
 import stat
+import time
 from typing import Iterator
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -50,11 +52,33 @@ class Consent(BaseModel):
     grants: dict[str, Grant] = Field(min_length=1, max_length=256)
 
 
-def new_grants(root: Path, agents: set[str]) -> dict[str, Grant]:
-    """Caller owns teams_lock and the same db_lock as note publication.
+# Check both directory identity and the atomically regenerated index. These
+# detect changes, never establish a note's age or its eligibility.
+Stamp = tuple[int, int, int, int, int]
+Inventory = dict[Path, Stamp | None]
 
-    Mirror MemoryStore.next_id's shared number line. Never migrate on setup,
-    use dates, parse note contents or infer an empty directory on read failure.
+
+def _stamp(info: os.stat_result) -> Stamp:
+    return info.st_dev, info.st_ino, info.st_ctime_ns, info.st_mtime_ns, info.st_size
+
+
+def _observe(path: Path) -> Stamp | None:
+    try:
+        return _stamp(path.lstat())
+    except FileNotFoundError:
+        return None
+
+
+def check_inventory(inventory: Inventory) -> None:
+    if any(_observe(path) != expected for path, expected in inventory.items()):
+        raise ConsentError("history_unavailable")
+
+
+def new_grants(root: Path, agents: set[str], inventory: Inventory) -> dict[str, Grant]:
+    """Snapshot the allocator's published filenames without invoking migration.
+
+    A first GET can migrate outside the note writer gate. Record absence as
+    well as presence, then validate both names together before publication.
     """
     grants = {}
     remaining = _MAX_ENTRIES
@@ -64,22 +88,30 @@ def new_grants(root: Path, agents: set[str]) -> dict[str, Grant]:
             raise ConsentError("history_unavailable")
         high = 0
         for name in ("memory", "learnings"):
+            path = workspace / name
             try:
-                directory = os.open(workspace / name, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY)
+                directory = os.open(path, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY)
             except FileNotFoundError:
+                inventory[path] = None
                 continue
             try:
+                inventory[path] = _stamp(os.fstat(directory))
+                index = path / "_index.md"
+                inventory[index] = _observe(index)
                 with os.scandir(directory) as entries:
                     for entry in entries:
                         remaining -= 1
                         if remaining < 0:
                             raise ConsentError("history_limit")
+                        if not entry.name.endswith(".md"):
+                            continue
                         match = MemoryStore._ID_FILE_RE.match(entry.name)
                         if match:
                             high = max(high, int(match[1]))
             finally:
                 os.close(directory)
         grants[agent] = Grant(after=high)
+    check_inventory(inventory)
     return grants
 
 
@@ -172,8 +204,24 @@ def initial_cipher(root: Path, expected: bytes) -> Cipher:
     return AESGCM(key), ring.account.encode()
 
 
-def publish(root: Path, expected: bytes, consent: Consent | None,
-            cipher: Cipher | None) -> bytes:
+@dataclass
+class Publication:
+    directory: int
+    temporary: str
+    data: bytes
+    replaced: bool = False
+
+    def replace(self, deadline: float) -> None:
+        # The caller has authorized only this rename, not a deferred save.
+        if time.monotonic() >= deadline:
+            raise TimeoutError
+        os.replace(self.temporary, _FILE, src_dir_fd=self.directory, dst_dir_fd=self.directory)
+        self.replaced = True
+
+
+@contextmanager
+def stage(root: Path, expected: bytes, consent: Consent | None,
+          cipher: Cipher | None) -> Iterator[Publication]:
     # A fresh tombstone invalidates stale tabs even across identical re-enable.
     if consent is None:
         data = b"D" + os.urandom(32)
@@ -189,6 +237,7 @@ def publish(root: Path, expected: bytes, consent: Consent | None,
         if directory is None or _read(directory) != expected:
             raise ConsentError("stale_revision")
         temporary = ".memory-" + secrets.token_hex(16)
+        publication = Publication(directory, temporary, data)
         fd = os.open(temporary, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW,
                      0o600, dir_fd=directory)
         try:
@@ -196,12 +245,14 @@ def publish(root: Path, expected: bytes, consent: Consent | None,
                 file.write(data)
                 file.flush()
                 os.fsync(file.fileno())
-            os.replace(temporary, _FILE, src_dir_fd=directory, dst_dir_fd=directory)
-        except Exception:
-            os.unlink(temporary, dir_fd=directory)
-            raise
-        try:
-            os.fsync(directory)
-        except OSError:
-            raise ConsentError("check_status", 503) from None
-    return data
+            if _read(directory) != expected:
+                raise ConsentError("stale_revision")
+            yield publication
+        finally:
+            if publication.replaced:
+                try:
+                    os.fsync(directory)
+                except OSError:
+                    raise ConsentError("check_status", 503) from None
+            else:
+                os.unlink(temporary, dir_fd=directory)

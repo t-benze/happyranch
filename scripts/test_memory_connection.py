@@ -552,6 +552,212 @@ class MemoryConnection(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(disabled["enabled"] or disabled["agents"])
         self.assertEqual(await self.status_for(), disabled)
 
+    async def test_desktop_review(self) -> None:
+        import importlib.util
+        from unittest.mock import Mock
+
+        scheme = Path(__file__).resolve().parents[1] / "packaging/linux/desktop/app_scheme.py"
+        spec = importlib.util.spec_from_file_location("app_scheme", scheme)
+        desktop = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(desktop)
+        local = desktop.LocalDaemon(8080)
+        local._compatibility = ""
+        local._bearer = self.client.headers["authorization"].split()[1]
+
+        async def send(body: dict) -> Any:
+            connection = Mock()
+            connection.getresponse.return_value.status = 200
+            local.send(connection, "POST", ROUTE, {"Content-Type": "application/json"},
+                       json.dumps(body).encode())
+            self.assertEqual(connection.request.call_count, 1)
+            args, sent = connection.request.call_args
+            return await self.client.request(*args, headers=sent["headers"], content=sent["body"])
+
+        revision = (await self.status_for())["revision"]
+        request = dict(self.payload, revision=revision)
+        result = await send(request)
+        self.assertEqual(result.status_code, 200)
+        self.clean(result)
+        self.assertTrue(set(result.json()) == {"proof", "dimensions"})
+        self.assertEqual(len(self.requests), 1)
+        self.assertTrue(self.requests[0][3]["input"] == SAMPLE)
+        confirm = dict(result.json(), agents=["worker"], selection=self.payload, revision=revision)
+        await self.action("confirm", dict(confirm, selection=request), expected=422)
+        await self.action("confirm", confirm)
+        await self.action("confirm", confirm, expected=409)
+        self.error(await send(request), 409, "stale_revision")
+        self.error(await send(dict(request, revision=None)), 422, "invalid_request")
+        self.error(await self.client.post(ROUTE, json=request, headers={"X-Memory-Revision": revision}),
+                   422, "invalid_request")
+        self.assertEqual(len(self.requests), 1)
+        self.assertEqual((await send(self.payload)).json(), {"dimensions": 2})
+        self.assertEqual(len(self.requests), 2)
+
+    async def test_before_send(self) -> None:
+        active = await self.action("confirm", await self.review())
+        resolve = socket.getaddrinfo
+        for operation in ("control", "disable", "restore", "supersede", "rotate"):
+            with self.subTest(operation=operation):
+                entered, resume = threading.Event(), threading.Event()
+
+                def hold(*args: Any, **kwargs: Any) -> list:
+                    if not entered.is_set():
+                        entered.set()
+                        resume.wait(4)
+                    return resolve(*args, **kwargs)
+
+                with patch.object(socket, "getaddrinfo", hold):
+                    pending = asyncio.create_task(self.client.post(ROUTE, json=self.payload,
+                        headers={"X-Memory-Revision": active["revision"]}))
+                    try:
+                        self.assertTrue(await asyncio.to_thread(entered.wait, 2))
+                        if operation in ("disable", "restore"):
+                            active = await self.action("disable", {"revision": active["revision"]})
+                            if operation == "restore":
+                                active = await self.action("confirm", await self.review())
+                        elif operation == "supersede":
+                            self.error(await self.post(dict(self.payload, api_key="")), 422, "invalid_request")
+                        elif operation == "rotate":
+                            active = await self.action("confirm", await self.review(
+                                dict(self.payload, api_key=self.keys[1])))
+                        self.assertFalse(pending.done())
+                        before = len(self.requests)
+                    finally:
+                        resume.set()
+                    result = await pending
+                if operation == "control":
+                    self.assertEqual(result.status_code, 200)
+                    self.assertTrue("proof" in result.json())
+                    self.assertEqual(len(self.requests), before + 1)
+                else:
+                    if operation == "disable":
+                        active = await self.action("confirm", await self.review())
+                    self.assertEqual(len(self.requests), before + int(operation == "disable"),
+                                     "old sample reached receiver after release")
+                    self.error(result, 409, "stale_review")
+                self.assertEqual(await self.status_for(), active)
+
+    async def test_save_order(self) -> None:
+        await self.initialize_settings()
+        active = await self.action("confirm", await self.review())
+        path = self.org.root / "secrets/memory-v1.bin"
+        original = path.read_bytes()
+        loop = asyncio.get_running_loop()
+        sync = os.fsync
+        for order in ("cancel", "deadline", "competing_add", "committed"):
+            with self.subTest(order=order):
+                replacement = await self.review(dict(self.payload, api_key=self.keys[1]))
+                held, release = threading.Event(), threading.Event()
+                calls = 0
+
+                def hold(fd: int) -> None:
+                    nonlocal calls
+                    calls += 1
+                    if calls == (2 if order == "committed" else 1):
+                        held.set()
+                        release.wait(8)
+                    sync(fd)
+
+                with patch.object(os, "fsync", hold):
+                    start = loop.time()
+                    task = asyncio.create_task(self.client.post(PREFIX + "/settings/memory/confirm",
+                                                               json=replacement))
+                    try:
+                        self.assertTrue(await asyncio.to_thread(held.wait, 2))
+                        if order == "cancel":
+                            task.cancel()
+                        if order in ("deadline", "committed"):
+                            await asyncio.sleep(5.05)
+                        gates_free = not (self.org.teams_lock.locked() or self.org.db_lock.locked())
+                        probe = loop.time()
+                        if gates_free:
+                            async with asyncio.timeout(1):
+                                async with self.org.teams_lock, self.org.db_lock:
+                                    await asyncio.sleep(0.01)
+                                if order == "competing_add":
+                                    added = await self.client.post(PREFIX + "/agents/worker/memory/entries/",
+                                        json=dict(slug="racing", title="Fruit", topic="notes", body="Pear"))
+                                    self.assertEqual(added.status_code, 201)
+                        latency = loop.time() - probe
+                        self.assertFalse(task.done())
+                    finally:
+                        release.set()
+                    if order == "cancel":
+                        with self.assertRaises(asyncio.CancelledError):
+                            await task
+                    else:
+                        result = await task
+                print(order, "free", gates_free, "probe/drain ms", round(latency * 1000, 2),
+                      round((loop.time() - start) * 1000, 2))
+                self.assertFalse(list(path.parent.glob(".memory-*")))
+                if order == "committed":
+                    self.error(result, 503, "check_status")
+                    self.persisted(self.org, self.keys[1])
+                    self.assertNotEqual((await self.status_for())["revision"], active["revision"])
+                else:
+                    self.assertTrue(original == path.read_bytes(), "cancelled or stale save replaced active bytes")
+                    self.assertEqual(await self.status_for(), active)
+                    self.persisted(self.org, self.keys[0])
+                    if order == "deadline":
+                        self.error(result, 504, "timeout")
+                    if order == "competing_add":
+                        self.error(result, 409, "history_unavailable")
+                self.assertTrue(gates_free)
+                self.assertLess(latency, 1)
+        self.assertEqual(len(self.requests), 5)
+
+    async def test_first_read_migration(self) -> None:
+        workspace = self.org.root / "workspaces/worker"
+        memory = workspace / "memory"
+        legacy = workspace / "learnings"
+        memory.rename(legacy)
+        (legacy / "LRN-104-legacy.md").write_text(
+            "---\nid: LRN-104\nslug: legacy\ntitle: Apple\ntopic: fruit\n---\nOld.\n")
+        url = PREFIX + "/agents/worker/memory/entries/"
+        entered, resume = threading.Event(), threading.Event()
+        original = os.open
+
+        def pause(path: Any, *args: Any, **kwargs: Any) -> int:
+            try:
+                return original(path, *args, **kwargs)
+            except FileNotFoundError:
+                if path == memory:
+                    entered.set()
+                    resume.wait(3)
+                raise
+
+        draft = await self.review()
+        with patch.object(os, "open", pause):
+            task = asyncio.create_task(self.client.post(PREFIX + "/settings/memory/confirm", json=draft))
+            try:
+                self.assertTrue(await asyncio.to_thread(entered.wait, 2))
+                self.assertFalse(memory.exists())
+                result = await self.client.get(url)
+                self.assertEqual(result.status_code, 200)
+                self.assertTrue((memory / "MEM-104-legacy.md").is_file())
+                self.assertFalse(legacy.exists())
+                self.assertFalse(task.done())
+            finally:
+                resume.set()
+            response = await task
+        if response.status_code == 409:
+            self.error(response, 409, "history_unavailable")
+            self.assertFalse((self.org.root / "secrets/memory-v1.bin").exists())
+            await self.action("confirm", draft)
+        else:
+            self.assertEqual(response.status_code, 200)
+        grant = self.persisted(self.org, self.keys[0])["grants"]["worker"]
+        self.assertEqual(grant["after"], 104)
+        note = dict(slug="legacy", title="Apple", topic="fruit", body="Edited.")
+        with patch("runtime.infrastructure.learnings_store.command_time",
+                   return_value=datetime(2026, 1, 1, tzinfo=timezone.utc)):
+            self.assertEqual((await self.client.put(url + "MEM-104", json=note)).status_code, 200)
+            new = await self.client.post(url, json=dict(note, slug="fresh"))
+            self.assertEqual(new.status_code, 201)
+            self.assertEqual(new.json()["id"], "MEM-105")
+        self.assertEqual(self.persisted(self.org, self.keys[0])["grants"]["worker"], grant)
+        self.assertEqual(len(self.requests), 1)
+
     async def test_verified_review(self) -> None:
         off = await self.status_for()
         draft = await self.review()
@@ -607,6 +813,9 @@ class MemoryConnection(unittest.IsolatedAsyncioTestCase):
             first = await self.client.post(url, json=note)
             self.assertEqual(first.status_code, 201)
             self.assertEqual(first.json()["id"], "MEM-105")
+            debris = [memory / "MEM-106-new.abcdefgh.tmp", memory / "LRN-999-old.md.bak"]
+            for path in debris:
+                path.write_text("residue")
             draft = await self.review()
             creates = self.ring.creates
             await self.action("confirm", dict(draft, agents=["unknown"]), expected=409)
@@ -617,6 +826,7 @@ class MemoryConnection(unittest.IsolatedAsyncioTestCase):
             second = await self.client.post(url, json=dict(note, slug="new"))
             self.assertEqual(second.status_code, 201)
             self.assertEqual(second.json()["id"], "MEM-106")
+            self.assertTrue(all(path.read_text() == "residue" for path in debris))
             self.assertEqual(first.json()["authored_at"], second.json()["authored_at"])
         self.assertEqual((await self.client.put(url + "MEM-105", json=dict(note, body="revised"))).status_code, 200)
         before = MemoryStore(memory).read_revision(memory / "MEM-105-old.md")

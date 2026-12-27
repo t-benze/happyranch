@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import ExitStack
 import hmac
 import secrets
 import time
@@ -127,9 +128,17 @@ def _reviews(org: OrgDep) -> _Reviews:
 
 _INPUTS = (_OpenAI, _Qwen, _Custom)
 _ADAPTER = TypeAdapter(_OpenAI | _Qwen | _Custom)
-_BODY = {"required": True, "content": {"application/json": {
-    "schema": {"oneOf": [model.model_json_schema() for model in _INPUTS]},
-}}}
+
+
+def _selection_schema(*, test: bool) -> dict:
+    shapes = [model.model_json_schema() for model in _INPUTS]
+    if test:
+        for shape in shapes:
+            shape["properties"]["revision"] = TypeAdapter(_Token).json_schema()
+    return {"oneOf": shapes}
+
+
+_BODY = {"required": True, "content": {"application/json": {"schema": _selection_schema(test=True)}}}
 
 
 def _error(status: int, code: str) -> JSONResponse:
@@ -144,10 +153,14 @@ class _ConnectionRoute(APIRoute):
 
         async def guarded(request: Request) -> Response:
             try:
+                request.state.memory_deadline = time.monotonic() + TIMEOUT_SECONDS
                 async with asyncio.timeout(TIMEOUT_SECONDS):
                     response = await handler(request)
             except TimeoutError:
-                response = _error(504, "timeout")
+                if getattr(request.state, "memory_replaced", False):
+                    response = _error(503, "check_status")
+                else:
+                    response = _error(504, "timeout")
             except HTTPException as exc:
                 code = {401: "unauthorized", 404: "not_found", 409: "org_unavailable"}.get(
                     exc.status_code, "request_refused")
@@ -210,7 +223,17 @@ async def _test(request: Request, org: OrgDep, selection: _Selection, ticket: ob
             raise ConsentError("stale_review")
         current, _ = await asyncio.to_thread(store.open_consent, org.root, data)
         target = await _screen(request, org.root, selection, current)
-    width = len(await embed(target, selection.api_key, _SAMPLE))
+
+    async def before_send() -> None:
+        # Writers and superseding Tests also take this lock. No suspension
+        # between releasing it and writer.write on the same event loop.
+        async with reviews.lock:
+            if reviews.latest is not ticket or await asyncio.to_thread(store.snapshot, org.root) != data:
+                raise ConsentError("stale_review")
+            if current is not None:
+                await asyncio.to_thread(store.open_consent, org.root, data)
+
+    width = len(await embed(target, selection.api_key, _SAMPLE, before_send=before_send))
     async with reviews.lock:
         if reviews.latest is not ticket or await asyncio.to_thread(store.snapshot, org.root) != data:
             raise ConsentError("stale_review")
@@ -251,19 +274,29 @@ async def test_memory_connection(request: Request, org: OrgDep) -> ConnectionRes
     """Send one fixed sample to the selected service. Charges may apply.
 
     Requires a fresh dedicated key. No save or opt-in. Include the current
-    X-Memory-Revision for a one-time proof to present on confirmation.
+    revision in the JSON body for a one-time proof. Direct callers may
+    alternatively supply X-Memory-Revision. Never supply both.
     """
     # Claim the review before reading a possibly slow or invalid body. A later
     # attempt must supersede this one even if its own validation fails.
     reviews = _reviews(org)
     ticket = object()
-    revision = request.headers.get("x-memory-revision")
+    headers = request.headers.getlist("x-memory-revision")
+    revision = headers[0] if headers else None
     async with reviews.lock:
         data = await asyncio.to_thread(store.snapshot, org.root)
-        if revision is not None:
-            reviews.check(data, revision)
         reviews.latest, reviews.binding = ticket, None
-    selection = await _body(request, _ADAPTER)
+    fields = await _body(request, TypeAdapter(dict[str, object]))
+    try:
+        if len(headers) > 1 or (headers and "revision" in fields):
+            raise ValueError
+        if "revision" in fields:
+            revision = TypeAdapter(_Token).validate_python(fields.pop("revision"), strict=True)
+        selection = _ADAPTER.validate_python(fields)
+    except ValueError:
+        raise ConsentError("invalid_request", 422) from None
+    if revision is not None:
+        reviews.check(data, revision)
 
     # The body is drained. The next ASGI event is a disconnect. Join both
     # tasks on every exit so abandoning a test cannot start a delayed POST.
@@ -309,12 +342,12 @@ def _check_agents(org: OrgDep, selected: set[str]) -> None:
         raise ConsentError("unknown_agent")
 
 
-def _prepare(org: OrgDep, body: _Revision, current: Consent | None) -> Consent | None:
-    """Capture roster and creation boundaries under the normal writer gates."""
+def _prepare(org: OrgDep, body: _Revision, current: Consent | None,
+             inventory: store.Inventory) -> Consent | None:
+    """Collect proposed boundaries for validation under the writer gates."""
     updated = None
     if isinstance(body, _Change):
         selected = set(body.agents)
-        _check_agents(org, selected)
         if isinstance(body, _Confirm):
             fields = body.selection.model_dump(exclude={"api_key"})
             version = current.connection.version if current else 0
@@ -329,7 +362,7 @@ def _prepare(org: OrgDep, body: _Revision, current: Consent | None) -> Consent |
             if current is None or not current.grants.keys() < selected:
                 raise ConsentError("invalid_selection")
             connection, key, grants = current.connection, current.api_key, current.grants.copy()
-        grants.update(store.new_grants(org.root, selected - grants.keys()))
+        grants.update(store.new_grants(org.root, selected - grants.keys(), inventory))
         updated = Consent(connection=connection, api_key=key, grants=grants)
     elif isinstance(body, _Remove):
         if current is None or body.agent not in current.grants:
@@ -355,22 +388,40 @@ async def _save(request: Request, org: OrgDep, model: type[_Revision]) -> Memory
             current, cipher = await asyncio.to_thread(store.open_consent, org.root, data)
         if isinstance(body, _Confirm):
             await _screen(request, org.root, body.selection, current)
-            if current is None:
-                # Reject unknown agents before allocating even a wrapping key.
-                async with org.teams_lock:
+        if isinstance(body, _Change):
+            async with org.teams_lock:
+                await joined_thread(_check_agents, org, set(body.agents))
+            if current is None and isinstance(body, _Confirm):
+                cipher = await joined_thread(store.initial_cipher, org.root, data)
+
+        # Neither the scan nor either fsync holds an org gate. The review
+        # lock and file lock stay owned until the last worker has drained.
+        inventory: store.Inventory = {}
+        updated = await joined_thread(_prepare, org, body, current, inventory)
+        stack = ExitStack()
+        try:
+            staged = await joined_thread(stack.enter_context, store.stage(org.root, data, updated, cipher))
+            async with org.teams_lock, org.db_lock:
+                if isinstance(body, _Change):
                     await joined_thread(_check_agents, org, set(body.agents))
-                cipher = await asyncio.to_thread(store.initial_cipher, org.root, data)
-        # Match the note allocation and roster writer order. No SQLite
-        # transaction. Cancellation before this final interval cannot publish.
-        async with org.teams_lock, org.db_lock:
-            updated = await joined_thread(_prepare, org, body, current)
-            if isinstance(body, _Confirm):
-                reviews.verify(body)
-            if await request.is_disconnected():
-                raise ConsentError("disconnected", 400)
-            saved = await joined_thread(store.publish, org.root, data, updated, cipher)
-            reviews.latest = reviews.binding = None
-            return _status(reviews, saved, updated)
+                    await joined_thread(store.check_inventory, inventory)
+                if await request.is_disconnected():
+                    raise ConsentError("disconnected", 400)
+                deadline = request.state.memory_deadline
+                if isinstance(body, _Confirm):
+                    reviews.verify(body)
+                    deadline = min(deadline, reviews.expires)
+                # Until this decision cancellation can only discard the
+                # temporary. Once dispatched, join the rename to know who won.
+                try:
+                    await joined_thread(staged.replace, deadline)
+                finally:
+                    if staged.replaced:
+                        request.state.memory_replaced = True
+                        reviews.latest = reviews.binding = None
+            return _status(reviews, staged.data, updated)
+        finally:
+            await joined_thread(stack.close)
 
 
 def _schema(model: type[_Revision]) -> dict:
@@ -379,7 +430,7 @@ def _schema(model: type[_Revision]) -> dict:
         # Inline the existing Test shape. Local #/$defs refs would otherwise
         # resolve against the root of the OpenAPI document.
         schema.pop("$defs")
-        schema["properties"]["selection"] = _BODY["content"]["application/json"]["schema"]
+        schema["properties"]["selection"] = _selection_schema(test=False)
     return {"requestBody": {"required": True, "content": {"application/json": {"schema": schema}}}}
 
 

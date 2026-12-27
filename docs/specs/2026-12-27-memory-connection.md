@@ -77,10 +77,14 @@ limit is 256 KiB including framing. Require HTTP 200, the selected model and
 one data item with integer index zero and a finite numeric vector of the
 expected width with finite nonzero norm.
 
-Without a revision header success still returns only the observed width,
-for example `{"dimensions": 1024}`. That result cannot be confirmed. For a
-reviewable Test add `X-Memory-Revision` from status. Success then also returns
-a random `proof`. Test never saves a credential, vector or opt-in.
+For a reviewable Test, include the `revision` string from status in the
+top-level JSON object. Both desktop transports carry this field. Direct
+clients can still use the optional `X-Memory-Revision` header instead.
+Do not supply both. A stale revision sends nothing. Success returns the
+observed width and a random `proof`. The browser API fails closed if the
+requested proof is missing and never retries Test. Omit the revision for
+the original dimensions-only result, for example `{"dimensions": 1024}`.
+That result cannot be confirmed. Test never saves a credential, vector or opt-in.
 Responses use `Cache-Control: no-store`. On failure read `detail.code`.
 
 | Code | Action |
@@ -107,7 +111,7 @@ client declarations of success, empty lists and repeated agents are refused.
 | --- | --- |
 | GET `/status` | Returns `revision`, `enabled`, `agents` (permanent IDs), `connection` and `issue`. The connection contains provider, model, region or Custom base where applicable, observed dimensions and a version number. No key or proof. |
 | POST `/test` | The explicit exchange above. Only this action contacts the provider. |
-| POST `/confirm` | Send `revision`, `proof`, observed `dimensions`, the unchanged Test object as `selection` and the full explicit `agents` list. Rechecks locally, saves the credential and replaces the selected set. Also used for rotation and switching. |
+| POST `/confirm` | Send `revision`, `proof`, observed `dimensions`, the unchanged provider input as `selection` (omit the Test-only revision inside it) and the full explicit `agents` list. Rechecks locally, saves the credential and replaces the selected set. Also used for rotation and switching. |
 | POST `/change` | Send `revision` and a strict superset of current IDs as `agents`. Additions keep the current connection and all continuing grants. |
 | POST `/remove` | Send `revision` and one enrolled permanent ID as `agent`. Revoke its grant. Last removal disables. |
 | POST `/disable` | Send `revision`. Discard all grants and the saved credential. A fresh disabled record invalidates stale revisions. |
@@ -133,8 +137,11 @@ supersedes the old attempt even if input validation fails. A successful review
 expires after 300 seconds. The server checks a private keyed binding of the
 random proof, current revision, exact typed input including credential, and
 observed width. The revision binds the complete encrypted snapshot to that
-loaded org. Detach or restart drops the binding. A change while waiting rejects
-the late result. No provider request occurs during save. After any successful
+loaded org. Detach or restart drops the binding. After resolution and TLS,
+the server rechecks the latest Test, the saved snapshot and access to the
+active key before the first authenticated write. A superseding attempt or
+committed change wins against a pending send. A change after send discards
+the late result without undoing the charge. No provider request occurs during save. After any successful
 write all old tabs must refresh. A numeric connection version is a label only.
 
 Memory uses a separate OS service and account based on the canonical installed
@@ -145,15 +152,26 @@ from Org Secrets records, discovery and session injection. Portability already
 excludes that directory. One AES-GCM record binds the credential, configuration
 and grants to the account. Reads are bounded to 256 KiB. A stable no-follow
 writer lock, byte comparison, private temporary file, fsync and atomic replace
-publish one revision. Failure before replace leaves the prior record intact.
-An unused OS wrapping key can remain after a failed first save. After a lost
-response or uncertain directory sync, read status before acting again.
+publish one revision. The owner waits for any worker to finish, even after
+cancellation. Neither file sync holds the roster or note writer gates. After
+temporary sync, recheck the roster, new grants, disconnect, review and
+deadline before dispatching the rename. Cancellation during staging discards
+the temporary. Failure before replace leaves the prior record intact.
+An unused OS wrapping key can remain after a failed first save. A timeout
+after replace or a directory sync failure returns `check_status`. After
+this error or any lost response, reload status before acting again. Do not
+assume rollback or automatically repeat the operation.
 
-There are at most 256 agents per selection. Under the roster and note writer
-gates, each new grant captures a random ID and the highest allocated number
-across MEM and LRN filenames in both structured directories. Counting at most
-100,000 directory entries per change bounds work. Exhaustion refuses the whole
-change. No migration, audit scan or date comparison occurs. Edits, equal ticks
+There are at most 256 agents per selection. Each new grant captures a random
+ID and the highest published MEM or LRN number among `.md` filenames in
+`memory/` and `learnings/`. All entries count toward the shared 100,000
+visit budget, including temporary files and backups. Only published names
+advance the cutoff. The scan records directory absence, identity and change
+metadata plus the regenerated index identity. It checks them again after
+the scan and under the roster and note writer gates before publication.
+This catches a first GET moving legacy notes across the scan and additions
+during sync. A changed inventory or exhausted budget refuses the entire save.
+Setup never migrates notes, scans audit or uses note dates for eligibility. Edits, equal ticks
 and missing dates cannot move the boundary. A future consumer must separately
 prove actual new creation beyond this cutoff, current ownership and revision.
 Imported or ambiguous notes do not acquire authorization from their numbers.

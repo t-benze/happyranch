@@ -1708,7 +1708,9 @@ version-aware readers exclude human principals from executable membership.
 
 [Memory connection and consent](../specs/2026-12-27-memory-connection.md)
 uses local owner routes under `/api/v1/orgs/{slug}/settings/memory`. Read
-`/status` before Test and edits. Only Test sends a fixed sample. Confirm,
+`/status` before Test and edits. Pass its `revision` in the Test JSON for
+a one-use proof. Only Test sends a fixed sample. Read status again after
+an interrupted save or `check_status` before taking further action. Confirm,
 change, remove and disable operate locally. The encrypted per-org snapshot
 starts absent, has its own OS account and never enters the general Settings
 snapshot, agent environment or `org_settings`. No startup work or automatic

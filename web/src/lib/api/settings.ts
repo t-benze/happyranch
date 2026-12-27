@@ -1,4 +1,4 @@
-import { request } from './client';
+import { ApiError, request } from './client';
 import type { SettingsSnapshot, OrgSettingsPatch, NextWakesResponse, DaemonCapacitySnapshot, DaemonCapacityWrite } from './types';
 
 // ── Registration token mint (THR-052 PR-3) ──
@@ -72,19 +72,24 @@ export const getMemoryConnection = (slug: string): Promise<MemoryConnectionStatu
   request(`/orgs/${encodeURIComponent(slug)}/settings/memory/status`, localMemory);
 
 // Only an explicit owner action may send this request. Never cache or replay the body.
-export const testMemoryConnection = (
+export const testMemoryConnection = async (
   slug: string,
   body: MemoryConnectionTest,
   signal?: AbortSignal,
   revision?: string,
-): Promise<{ dimensions: number; proof?: string }> =>
-  request(`/orgs/${encodeURIComponent(slug)}/settings/memory/test`, {
+): Promise<{ dimensions: number; proof?: string }> => {
+  const result = await request<{ dimensions: number; proof?: string }>(`/orgs/${encodeURIComponent(slug)}/settings/memory/test`, {
     method: 'POST',
-    body,
+    // Both desktop adapters forward JSON and filter nonstandard headers.
+    body: revision === undefined ? body : { ...body, revision },
     signal,
     ...localMemory,
-    headers: revision === undefined ? undefined : { 'X-Memory-Revision': revision },
   });
+  if (revision !== undefined && !result.proof) {
+    throw new ApiError(409, 'stale_review', { code: 'stale_review' });
+  }
+  return result;
+};
 
 export const confirmMemoryConnection = (
   slug: string,
