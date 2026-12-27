@@ -1506,7 +1506,8 @@ function ViewerContent({ attachment, slug, threadId, onClose }: {
 
   return (
     <DialogPortal>
-      <DialogOverlay />
+      {/* Prevent the browser from blurring the focused control even when dismissal is blocked. */}
+      <DialogOverlay onMouseDown={(event) => event.preventDefault()} />
       <DialogSurface
         ref={surfaceRef}
         aria-modal="true"

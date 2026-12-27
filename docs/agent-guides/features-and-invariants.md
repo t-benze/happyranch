@@ -3646,7 +3646,8 @@ downloads. Download is an explicit button in the viewer header. Contract:
   the app window on denial or missing support. Exit full screen, one Esc or
   system exit returns to the open preview. Close or a separate normal-mode
   Esc restores opener focus without moving the transcript or changing the
-  draft. Backdrop clicks do nothing. For Markdown and text, the
+  draft. Pressing the backdrop keeps the viewer open and focus inside it,
+  including after a return from full screen. For Markdown and text, the
   reading scroller itself is a focusable named region (Tab reaches it,
   PageDown/arrows scroll it); wide Markdown tables/code blocks and wide source
   lines scroll inside their own focusable region. Narrow screens (< 640px) use

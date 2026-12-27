@@ -1030,6 +1030,8 @@ API, storage, limits, preview budgets and access rules are unchanged.
   Preserve the latest deliberate position through late resizes, even when
   a breakpoint changes scale or a scrollbar appears or disappears. Keep
   the final line visible on return and honor subsequent movement.
+  A backdrop press must leave focus inside the open viewer, including
+  on the Full screen button when it has focus after Exit or Esc.
   Close or a separate normal Esc, including from a focused HTML field,
   restores opener focus and keeps the transcript, rail and draft intact.
   Explicit .html and .htm files have a self-contained file notice under the
