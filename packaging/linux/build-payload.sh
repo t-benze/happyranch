@@ -250,11 +250,11 @@ cp "$WORK/source/web/public/happyranch-icon-clay.svg" "$PAYLOAD/share/icons/hico
 "$PAYLOAD/python/bin/python3" -I - "$PAYLOAD" "$SOURCE_SHA" "$ARCH" <<'PYCHECK'
 import importlib.metadata, json, platform, sys
 from pathlib import Path
+payload = Path(sys.argv[1])
 import runtime, cli.main
 from runtime.remote_access import source_ownership, source_inventory, source_record
 for module in (source_ownership, source_inventory, source_record):
-    assert Path(module.__file__).is_relative_to(payload / 'python')
-payload = Path(sys.argv[1])
+    assert Path(module.__file__).resolve().is_relative_to(payload / 'python'), module.__name__
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 import cryptography, _cffi_backend, cffi, pycparser, secretstorage, jeepney
 for module in (cryptography, _cffi_backend, cffi, pycparser, secretstorage, jeepney):

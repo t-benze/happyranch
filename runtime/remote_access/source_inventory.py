@@ -223,7 +223,7 @@ def _services(package):
         for line in lines:
             if 'happyranch' in line.lower():
                 fields = line.split()
-                _require(command != 'list-jobs' and len(fields) >= 4
+                _require(package != 'absent' and command != 'list-jobs' and len(fields) >= 4
                          and fields[0] in INERT and fields[1:3] == ['loaded', 'inactive'],
                          'resident-helper' if HELPER in line else 'active-or-queued')
     if package != 'absent':
@@ -237,6 +237,18 @@ def _services(package):
                                        FragmentPath='/' + UNIT_PATH + name, DropInPaths=''), 'unit-drift')
 
 
+def _account_lookup(database, key):
+    # Some NSS sources resolve named or numeric keys without enumerating them.
+    try:
+        rows = _query('/usr/bin/getent', database, key).splitlines()
+    except subprocess.CalledProcessError as error:
+        if error.returncode == 2 and error.stdout == b'':
+            return []
+        raise
+    _require(len(rows) == 1, 'foreign-account')
+    return [rows[0].split(':')]
+
+
 def _accounts():
     users = [line.split(':') for line in _query('/usr/bin/getent', 'passwd').splitlines()]
     groups = [line.split(':') for line in _query('/usr/bin/getent', 'group').splitlines()]
@@ -244,6 +256,8 @@ def _accounts():
     result = {}
     for name in ('happyranch', 'happyranch-headscale'):
         u, g = ([row for row in rows if row[0] == name] for rows in (users, groups))
+        _require(_account_lookup('passwd', name) == u and _account_lookup('group', name) == g,
+                 'foreign-account')
         if not u and not g:
             continue
         _require(len(u) == len(g) == 1, 'foreign-account')
@@ -255,9 +269,11 @@ def _accounts():
                  and user[6] in ('/bin/false', '/usr/sbin/nologin', '/sbin/nologin')
                  and user[5] == '/nonexistent'
                  and [r for r in users if int(r[2]) == uid or int(r[3]) == gid] == u
-                 and [r for r in groups if int(r[2]) == gid] == g, 'foreign-account')
+                 and [r for r in groups if int(r[2]) == gid] == g
+                 and _account_lookup('passwd', str(uid)) == u
+                 and _account_lookup('group', str(gid)) == g, 'foreign-account')
         shadow = _query('/usr/bin/passwd', '-S', name).split()
-        _require(shadow[:2] == [name, 'L'], 'foreign-account')
+        _require(len(shadow) == 7 and shadow[:2] == [name, 'L'], 'foreign-account')
         result[name] = (uid, gid)
     return result
 
@@ -307,9 +323,11 @@ def _network():
             if 'ufw.lock' in _names(_directory('run')):
                 lock = os.open(_ROOT / 'run/ufw.lock', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
                 info = os.fstat(lock)
-                _require(stat.S_ISREG(info.st_mode) and info.st_uid == _OWNER[0] and info.st_nlink == 1,
+                _require(stat.S_ISREG(info.st_mode) and info.st_uid == _OWNER[0] and info.st_nlink == 1
+                         and not info.st_mode & 0o022,
                          'firewall-unverified')
-                fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                # The distro UFW worker uses POSIX record locks, independent of flock.
+                fcntl.lockf(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
             for name in ('user.rules', 'user6.rules'):
                 data = _file(path / name).lower()
                 tag = b'happyranch-home-headscale'

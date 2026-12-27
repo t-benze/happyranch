@@ -1,4 +1,5 @@
 """C1/C3. Real temporary custody and independent Linux flock owners, no live services."""
+import fcntl
 import hashlib
 import inspect
 import io
@@ -50,6 +51,8 @@ def native(*args):
         return 'root:x:0:0::/root:/bin/sh'
     if args == ('/usr/bin/getent', 'group'):
         return 'root:x:0:'
+    if args[0] == '/usr/bin/getent' and len(args) == 3:
+        raise subprocess.CalledProcessError(2, args, output=b'')
     raise AssertionError('unexpected native operation')
 
 
@@ -187,7 +190,7 @@ def test_claim_restart_and_delayed_release(host, monkeypatch):
     ('foreign', 'foreign-account'), ('pending', 'source-uncertain'), ('malformed', 'source-uncertain'),
     ('mixed', 'mixed-package'), ('link', 'unit-residue'), ('job', 'active-or-queued'),
     ('listener', 'occupied-port'), ('firewall', 'firewall-residue'), ('partial', 'partial-state'),
-    ('unknown', 'unverified'), ('anchor', 'source-uncertain')])
+    ('unknown', 'unverified'), ('anchor', 'source-uncertain'), ('nss', 'foreign-account')])
 def test_admission_inventory(host, monkeypatch, fault, expected):
     v = host
     if fault == 'off':
@@ -227,6 +230,8 @@ def test_admission_inventory(host, monkeypatch, fault, expected):
                 return '12 happyranch-managed.target start waiting'
             if fault == 'foreign' and 'group' in args:
                 return 'happyranch:x:800:'
+            if fault == 'nss' and args == ('/usr/bin/getent', 'passwd', 'happyranch'):
+                return 'happyranch:x:890:890::/nonexistent:/usr/sbin/nologin'
             return native(*args)
         monkeypatch.setattr(inventory, '_query', observe)
     before = metadata(v.root)
@@ -238,6 +243,39 @@ def test_admission_inventory(host, monkeypatch, fault, expected):
             v.store().claim(v.intent, lambda: v.intent)
         assert 'daemon.token' not in reads
     assert metadata(v.root) == before and v.calls == calls
+
+
+def test_busy_firewall_preserves_manual_rules(host):
+    v = host
+    lock = v.root / 'run/ufw.lock'
+    put(lock, b'')
+    manual = b'*filter\n-A ufw-user-input -p tcp --dport 28443 -j ACCEPT\nCOMMIT\n'
+    for path in ('user.rules', 'user6.rules'):
+        put(v.root / 'etc/ufw' / path, manual)
+    (v.root / 'etc/ufw').chmod(0o755)
+    before = metadata(v.root)
+    assert status(v) == 'free-matching'
+    context = multiprocessing.get_context('fork')
+    reader, writer = context.Pipe(duplex=False)
+
+    def inspect_while_busy():
+        writer.send(status(v))
+        with pytest.raises(Conflict):
+            v.store().claim(v.intent, lambda: v.intent)
+
+    with lock.open('r+b') as owner:
+        fcntl.lockf(owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        process = context.Process(target=inspect_while_busy)
+        process.start()
+        process.join(8)
+        if process.is_alive():
+            process.kill()
+            process.join(5)
+        assert reader.poll(1) and reader.recv() == 'busy'
+        assert process.exitcode == 0
+    assert status(v) == 'free-matching'
+    assert before == metadata(v.root)
+    assert all((v.root / 'etc/ufw' / name).read_bytes() == manual for name in ('user.rules', 'user6.rules'))
 
 
 @pytest.mark.parametrize('winner', ['source', 'release'])
@@ -345,11 +383,12 @@ def test_writer_loss(host, monkeypatch, cut):
 # Execute the unedited package entry under isolated system Python. Simulate
 # root ownership only above scratch and in the staging tree. No host query.
 DRIVER = r"""
-import builtins, os, runpy, stat, sys
+import builtins, os, runpy, stat, subprocess, sys
 from pathlib import Path
 stage, root = map(Path, sys.argv[1:3])
 entry = stage / 'opt/happyranch-desktop/bin/source-home-inspect'
-sys.argv = [str(entry), *sys.argv[3:]]
+units = sys.argv[3]
+sys.argv = [str(entry), *sys.argv[4:]]
 os.geteuid = lambda: 0
 original = Path.lstat
 def custody(path):
@@ -382,6 +421,19 @@ def imports(name, *args, **kwargs):
     return module
 builtins.__import__ = imports
 def query(*args):
+    if 'list-units' in args:
+        return units
+    # Matching/older packages may retain a locked, unused service account.
+    if (root / 'opt').exists():
+        if args == ('/usr/bin/passwd', '-S', 'happyranch'):
+            return 'happyranch L 01/01/2026 0 99999 7 -1'
+        if args[0] == '/usr/bin/getent':
+            row = {'group': 'happyranch:x:810:',
+                   'passwd': 'happyranch:x:810:810::/nonexistent:/usr/sbin/nologin'}[args[1]]
+            if len(args) == 2:
+                return native(*args) + '\n' + row
+            if args[2] in ('happyranch', '810'):
+                return row
     if args[0].endswith('dpkg-query'):
         if not (root / 'opt').exists():
             return 'base installed 1\n'
@@ -409,13 +461,13 @@ def test_shipped_entry(tmp_path):
     kernel(root)
     put(tmp_path / 'source_inventory.py', b'raise AssertionError("foreign import")')
 
-    def check(state, *args):
+    def check(state, *args, units=''):
         for path in tmp_path.rglob('*'):
             if not path.is_symlink() and path.is_dir() and path.stat().st_mode & 0o022:
                 path.chmod(0o755)
         before = metadata(tmp_path)
         result = subprocess.run(['/usr/bin/python3', '-ISB', '-c', inspect.getsource(native) + DRIVER,
-                                 stage, root, *args], env={'PYTHONPATH': str(tmp_path)},
+                                 stage, root, units, *args], env={'PYTHONPATH': str(tmp_path)},
                                 cwd=tmp_path, timeout=8, capture_output=True)
         assert result.stdout == (state + '\n').encode() and result.stderr == b''
         assert result.returncode == (0 if state.startswith('free-') else 1)
@@ -423,6 +475,7 @@ def test_shipped_entry(tmp_path):
 
     check('invalid-invocation', '--target')
     check('free-absent')
+    check('resident-helper', units='happyranch-remote-access-helper.service loaded inactive dead')
     payload(root)
     (root / STATE).mkdir(mode=0o700, parents=True)
     check('free-matching')
