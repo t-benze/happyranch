@@ -40,9 +40,8 @@ export function orgOfPath(pathname: string): string | null {
  * Whether a navigation changes the page Main actually shows (path or query),
  * comparing Health URLs by their background page (../healthPanelLocation.ts).
  * Opening or closing the Health panel, Back/Forward over the same background
- * and Health-only query replacements return false. Every router blocker uses
- * this: the shared one below and the editors' own leave guards
- * (`useOwnNavigationBlocker`), so neither prompts for the panel.
+ * and Health-only query replacements return false. Both the shared prompt
+ * and the editors' own leave dialogs use this comparison.
  */
 export function mainPageChanged(currentLocation: PathLike, nextLocation: PathLike): boolean {
   const current = mainPageLocation(currentLocation);
@@ -51,27 +50,26 @@ export function mainPageChanged(currentLocation: PathLike, nextLocation: PathLik
 }
 
 /**
- * Owners a Main navigation affects: Main owners when the page (path or query)
- * changes; Settings owners only when the org changes (the Settings dialog
- * follows Main's org).
- *
- * Both sides compare the page Main actually shows: while a Health URL is
- * current that is the panel's background page (../healthPanelLocation.ts).
- * Opening or closing the Health panel over a page (button, Esc/close/overlay,
- * Back/Forward) and Health-only query replacements therefore leave every
- * owner alone; navigation that swaps the page under Main (a link out of the
- * panel, or Back/Forward to a different page) still affects them.
+ * Desktop may keep the previous same-org Main editor mounted under Settings.
+ * Compare exits to that editor, not to the Settings URL. Browser editors are
+ * Main owners and follow ordinary navigation. Health resolves on both sides.
  */
 export function navigationTransition(
   currentLocation: PathLike,
   nextLocation: PathLike,
+  desktopMain?: PathLike | null,
 ): { effect: OwnerGateEffect; affects: (owner: OwnerRecord) => boolean } {
   const current = mainPageLocation(currentLocation);
   const next = mainPageLocation(nextLocation);
   const orgChange = orgOfPath(current.pathname) !== orgOfPath(next.pathname);
   const pageChange = mainPageChanged(currentLocation, nextLocation);
+  const settings = (path: string) => /^\/(?:orgs\/[^/]+\/)?settings(?:\/|$)/.test(path)
+    || /^\/orgs\/[^/]+\/workflows\/setup\/?$/.test(path);
+  const fromSettings = desktopMain !== undefined && settings(current.pathname);
+  const toSettings = desktopMain !== undefined && settings(next.pathname);
+  const leaveMain = !toSettings && (!fromSettings || !desktopMain || mainPageChanged(desktopMain, next));
   return {
-    effect: orgChange ? 'changeOrg' : 'leave',
-    affects: (owner) => (owner.scope === 'main' ? pageChange : orgChange),
+    effect: orgChange ? 'changeOrg' : fromSettings && toSettings ? 'changePage' : 'leave',
+    affects: (owner) => orgChange || (pageChange && (owner.scope === 'main' ? leaveMain : fromSettings)),
   };
 }

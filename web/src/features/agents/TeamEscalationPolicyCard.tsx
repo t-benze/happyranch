@@ -1,5 +1,5 @@
 import { useIdentityPresentation } from '@/hooks/identities';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { AlertCircle } from 'lucide-react';
 import { Button } from '@/design-system/primitives/Button';
@@ -15,6 +15,7 @@ import {
   useTeamEscalationPolicyV2History,
 } from '@/hooks/authorityPolicy';
 import { useAgentsRoutes } from '@/hooks/agents';
+import { MainBehindSettings } from '@/shared/owners';
 import { useTranslation } from '@/hooks/i18n';
 import type { MessageKey, MessageParams } from '@/lib/i18n';
 import { formatDateShapeFor } from '@/lib/i18n/format';
@@ -57,64 +58,30 @@ export function TeamEscalationPolicyEntryCard({ agent }: { agent: { name: string
   );
 }
 
-export function TeamEscalationPolicyCard({
-  agent,
-  onDirtyChange,
-}: {
-  agent: { name: string; team: string; role: string };
-  onDirtyChange?: (dirty: boolean) => void;
-}): JSX.Element {
-  const query = useTeamEscalationPolicy(agent);
-  const { t, render } = useTranslation();
+export function usePolicyEditor(available: boolean, onDraftChange: (key: string | null) => void) {
   const createV2Release = useCreateTeamEscalationPolicyV2Release();
-  const v2History = useTeamEscalationPolicyV2History(agent);
   const [editor, setEditor] = useState<V2EditorState | null>(null);
   const [message, setMessage] = useState<PolicyMessage | null>(null);
-  const [confirm, setConfirm] = useState(false);
   const [submitting, setSubmitting] = useState(false);
-  const [reviewingConflict, setReviewingConflict] = useState(false);
   const [conflict, setConflict] = useState(false);
   const [retryRequest, setRetryRequest] = useState<V2PairedControlRequest | null>(null);
+  const [verification, setVerification] = useState<{
+    request: V2PairedControlRequest;
+    control: V2AuthorityPolicyControlResponse;
+  } | null>(null);
   const submittingRef = useRef(false);
-
-  const data = query.data;
+  const pending = submitting || createV2Release.isPending || verification !== null;
+  const key = editor ? draftKey(editor.draft) : null;
+  const dirty = key !== null && key !== editor?.baseline;
   useEffect(() => {
-    if (!data) return;
-    const next = editorFromProjection(data);
-    setEditor((current) => {
-      if (!current) return next;
-      if (current.sourceKey === next.sourceKey) return current;
-      if (draftKey(current.draft) !== current.baseline) return current;
-      return next;
-    });
-  }, [data]);
+    onDraftChange(dirty ? key : null);
+  }, [dirty, key, onDraftChange]);
 
-  const dirty = editor ? draftKey(editor.draft) !== editor.baseline : false;
+  // A pristine pair belongs to the current projection. Only an edit or
+  // an outstanding operation can outlive the corresponding read.
   useEffect(() => {
-    onDirtyChange?.(dirty);
-  }, [dirty, onDirtyChange]);
-  useEffect(() => {
-    if (!dirty) return;
-    const warn = (event: BeforeUnloadEvent) => {
-      event.preventDefault();
-      event.returnValue = true;
-    };
-    window.addEventListener('beforeunload', warn);
-    return () => window.removeEventListener('beforeunload', warn);
-  }, [dirty]);
-
-  if (query.isLoading) return <PolicyShell><p className="text-text-muted text-sm">{t('agents.policy.loading')}</p></PolicyShell>;
-  if (query.isError || !data) {
-    return <PolicyShell><div role="alert" className="text-tier-red flex flex-wrap items-center gap-2 text-sm"><AlertCircle size={14} /><span>{renderAgentError(classifyAgentError(query.error, 'agents.policy.loadError'), t)}</span><Button size="sm" variant="ghost" onClick={() => void query.refetch()}>{t('common.retry')}</Button></div></PolicyShell>;
-  }
-  if (!editor) {
-    return <PolicyShell><p className="text-text-muted text-sm">{t('agents.policy.preparing')}</p></PolicyShell>;
-  }
-
-  const validationError = validateV2Draft(editor.draft);
-  const v2HistoryItems = v2History.data?.pages.flatMap((page) => page.items) ?? [];
-  const pending = submitting || createV2Release.isPending;
-  const canSave = data.family === 'empty' || dirty;
+    if (!available && !dirty && !pending) setEditor(null);
+  }, [available, dirty, pending]);
 
   const updateText = (field: 'whatToEscalate' | 'whatNotToEscalate', value: string) => {
     setEditor((current) => current ? { ...current, draft: { ...current.draft, [field]: value } } : current);
@@ -123,53 +90,20 @@ export function TeamEscalationPolicyCard({
     setMessage(null);
   };
 
-  const buildRequest = (): V2PairedControlRequest => ({
-    team: data.team,
-    policy_id: editor.draft.policyId,
-    title: editor.draft.title,
-    create_request_id: crypto.randomUUID(),
-    activation_request_id: crypto.randomUUID(),
-    based_on_selector_id: editor.basedOnSelectorId,
-    expected_selector_id: editor.basedOnSelectorId,
-    action: editor.action,
-    what_to_escalate: editor.draft.whatToEscalate,
-    what_not_to_escalate: editor.draft.whatNotToEscalate,
-    acknowledge_shared_credential_attribution: true,
-  });
-
-  const submit = async (exactRequest?: V2PairedControlRequest) => {
-    if (submittingRef.current || validationError) return;
-    const request = exactRequest ?? buildRequest();
+  const send = async (agentName: string, request: V2PairedControlRequest) => {
+    if (submittingRef.current || pending) return;
     submittingRef.current = true;
     setSubmitting(true);
-    setConfirm(false);
     setConflict(false);
     setMessage({ key: 'agents.policy.msg.saving' });
     try {
-      const control = await createV2Release.mutateAsync({ agentName: agent.name, body: request });
+      const control = await createV2Release.mutateAsync({ agentName, body: request });
       if (!receiptMatchesRequest(control, request)) {
         setRetryRequest(request);
         setMessage({ key: 'agents.policy.msg.receiptMismatch' });
         return;
       }
-      const refetched = await query.refetch();
-      const readback = refetchedData(refetched);
-      if (!readback || !readbackMatches(control, request, readback)) {
-        setRetryRequest(request);
-        setMessage({ key: 'agents.policy.msg.readbackMismatch' });
-        return;
-      }
-      setEditor(editorFromProjection(readback));
-      setRetryRequest(null);
-      setMessage({
-        key: 'agents.policy.msg.saved',
-        params: {
-          release: control.receipt.release_id,
-          activation: control.receipt.activation_id,
-          selector: control.receipt.selector_id,
-          digest: control.receipt.policy_digest,
-        },
-      });
+      setVerification({ request, control });
     } catch (error) {
       const api = error instanceof ApiError ? error : null;
       if (isOrgSecretContentRefused(api)) {
@@ -193,11 +127,124 @@ export function TeamEscalationPolicyCard({
     }
   };
 
+  const finishVerification = useCallback((readback: TeamEscalationPolicyResponse | undefined) => {
+    if (!verification) return;
+    const { request, control } = verification;
+    setVerification(null);
+    if (!readback || !readbackMatches(control, request, readback)) {
+      setRetryRequest(request);
+      setMessage({ key: 'agents.policy.msg.readbackMismatch' });
+      return;
+    }
+    // Adopt the verified baseline and selector, keeping later keystrokes.
+    const saved = editorFromProjection(readback);
+    setEditor((latest) => latest ? { ...saved, draft: latest.draft } : saved);
+    setRetryRequest(null);
+    setMessage({
+      key: 'agents.policy.msg.saved',
+      params: {
+        release: control.receipt.release_id,
+        activation: control.receipt.activation_id,
+        selector: control.receipt.selector_id,
+        digest: control.receipt.policy_digest,
+      },
+    });
+  }, [verification]);
+
+  return {
+    editor, setEditor, dirty, pending, updateText, send, retryRequest,
+    conflict, setConflict, setMessage, finishVerification, verifying: verification !== null,
+    message: dirty && message?.key === 'agents.policy.msg.saved' ? null : message,
+  };
+}
+
+export function TeamEscalationPolicyCard({ agent, session }: {
+  agent: { name: string; team: string; role: string };
+  session: ReturnType<typeof usePolicyEditor>;
+}): JSX.Element {
+  const { t, render } = useTranslation();
+  const query = useTeamEscalationPolicy(agent);
+  const v2History = useTeamEscalationPolicyV2History(agent);
+  const behindSettings = useContext(MainBehindSettings);
+  const [confirm, setConfirm] = useState(false);
+  // The confirmation portal is outside hidden Main. Dismiss it on entry
+  // without changing the submission or reopening it on return.
+  useEffect(() => {
+    if (behindSettings) setConfirm(false);
+  }, [behindSettings]);
+  const [reviewingConflict, setReviewingConflict] = useState(false);
+  const {
+    editor, setEditor, dirty, message, setMessage, conflict, setConflict,
+    pending, updateText, retryRequest, send, verifying, finishVerification,
+  } = session;
+
+  const mounted = useRef(false);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+
+  const { data, refetch } = query;
+  useLayoutEffect(() => {
+    if (!data || pending) return;
+    const next = editorFromProjection(data);
+    setEditor((current) => {
+      if (!current) return next;
+      if (current.sourceKey === next.sourceKey) return current;
+      if (draftKey(current.draft) !== current.baseline) return current;
+      return next;
+    });
+  }, [data, pending, setEditor]);
+
+  // Never call a detached query's refetch. A matching receipt waits for
+  // eligible controls, including when a list fails during verification.
+  useLayoutEffect(() => {
+    if (!verifying) return;
+    let current = true;
+    void refetch().then(refetchedData, () => undefined).then((readback) => {
+      if (current) finishVerification(readback);
+    });
+    return () => { current = false; };
+  }, [verifying, refetch, finishVerification]);
+
+  if (query.isLoading) return <PolicyShell><p className="text-text-muted text-sm">{t('agents.policy.loading')}</p></PolicyShell>;
+  if (query.isError || !data) {
+    return <PolicyShell><div role="alert" className="text-tier-red flex flex-wrap items-center gap-2 text-sm"><AlertCircle size={14} /><span>{renderAgentError(classifyAgentError(query.error, 'agents.policy.loadError'), t)}</span><Button size="sm" variant="ghost" onClick={() => void query.refetch()}>{t('common.retry')}</Button></div></PolicyShell>;
+  }
+  if (!editor) {
+    return <PolicyShell><p className="text-text-muted text-sm">{t('agents.policy.preparing')}</p></PolicyShell>;
+  }
+
+  const validationError = validateV2Draft(editor.draft);
+  const v2HistoryItems = v2History.data?.pages.flatMap((page) => page.items) ?? [];
+  const canSave = data.family === 'empty' || dirty;
+
+  const buildRequest = (): V2PairedControlRequest => ({
+    team: data.team,
+    policy_id: editor.draft.policyId,
+    title: editor.draft.title,
+    create_request_id: crypto.randomUUID(),
+    activation_request_id: crypto.randomUUID(),
+    based_on_selector_id: editor.basedOnSelectorId,
+    expected_selector_id: editor.basedOnSelectorId,
+    action: editor.action,
+    what_to_escalate: editor.draft.whatToEscalate,
+    what_not_to_escalate: editor.draft.whatNotToEscalate,
+    acknowledge_shared_credential_attribution: true,
+  });
+
+  const submit = (exactRequest?: V2PairedControlRequest) => {
+    if (pending || validationError) return;
+    setConfirm(false);
+    void send(agent.name, exactRequest ?? buildRequest());
+  };
+
   const reviewCurrentSelector = async () => {
     if (reviewingConflict) return;
     setReviewingConflict(true);
     try {
       const result = await query.refetch();
+      if (!mounted.current) return;
       const current = refetchedData(result);
       if (!current) {
         setMessage({ key: 'agents.policy.msg.selectorLoadFailed' });
@@ -218,6 +265,7 @@ export function TeamEscalationPolicyCard({
       setConflict(false);
       setMessage({ key: 'agents.policy.msg.selectorLoaded' });
     } catch {
+      if (!mounted.current) return;
       setMessage({ key: 'agents.policy.msg.selectorLoadFailed' });
     } finally {
       setReviewingConflict(false);
@@ -258,7 +306,7 @@ export function TeamEscalationPolicyCard({
       </label>
 
       {(validationError || message) && <p role="status" className={`mt-3 break-all text-xs ${validationError ? 'text-tier-red' : 'text-text-secondary'}`}>{validationError ? renderValidation(validationError, t) : message ? t(message.key, message.params) : null}</p>}
-      <Dialog open={confirm} onOpenChange={(open) => { if (!pending) setConfirm(open); }}>
+      {!behindSettings && <Dialog open={confirm} onOpenChange={(open) => { if (!pending) setConfirm(open); }}>
         <DialogContent aria-label={t('agents.policy.confirmAria')} closeLabel={t('common.close')}>
           <DialogHeader>
             <DialogTitle>{t('agents.policy.confirmTitle')}</DialogTitle>
@@ -269,7 +317,7 @@ export function TeamEscalationPolicyCard({
             <Button size="sm" variant="ghost" disabled={pending} onClick={() => setConfirm(false)}>{t('common.cancel')}</Button>
           </DialogFooter>
         </DialogContent>
-      </Dialog>
+      </Dialog>}
       <div className="mt-4 flex flex-wrap gap-2">
         <Button size="sm" disabled={!canSave || !!validationError || pending} onClick={() => setConfirm(true)}>{pending ? t('agents.policy.saving') : t('agents.policy.save')}</Button>
         {retryRequest && <Button size="sm" variant="ghost" disabled={pending} onClick={() => void submit(retryRequest)}>{t('agents.policy.retryExact')}</Button>}
@@ -370,6 +418,7 @@ function hasUnpairedSurrogate(value: string): boolean {
 
 function refetchedData(value: unknown): TeamEscalationPolicyResponse | undefined {
   if (typeof value !== 'object' || value === null || !('data' in value)) return undefined;
+  if ('isError' in value && value.isError) return undefined;
   return (value as { data?: TeamEscalationPolicyResponse }).data;
 }
 

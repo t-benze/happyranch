@@ -100,7 +100,6 @@ export function TaskAttributesSection(): JSX.Element {
   const header = (
     <div className="mb-4 flex min-w-0 flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
       <div className="min-w-0">
-        <h2 className="font-display mb-1 text-lg font-semibold">{t('settings.taskAttributes.list.title')}</h2>
         <p className="text-text-secondary text-sm">{t('settings.taskAttributes.list.intro')}</p>
         <p className="text-text-secondary mt-1 text-xs">{t('settings.taskAttributes.list.org', { org: slug })}</p>
       </div>
@@ -120,7 +119,7 @@ export function TaskAttributesSection(): JSX.Element {
 
   if (list.isLoading || (!data && !list.isError)) {
     return (
-      <div className="max-w-3xl min-w-0 p-4 sm:p-8">
+      <div className="max-w-3xl min-w-0">
         {header}
         <Toolbar tab={tab} setTab={setTab} q={q} setQ={setQ} disabled counts={null} />
         <div aria-busy="true" className="border-border-default bg-surface-raised mt-3 rounded-lg border">
@@ -139,7 +138,7 @@ export function TaskAttributesSection(): JSX.Element {
 
   if (!data) {
     return (
-      <div className="max-w-3xl min-w-0 p-4 sm:p-8">
+      <div className="max-w-3xl min-w-0">
         {header}
         <div role="alert" className="border-border-default bg-surface-raised flex flex-col items-center gap-2 rounded-lg border px-4 py-10 text-center">
           <h3 className="font-display text-text-primary text-lg">{t('settings.taskAttributes.list.loadError')}</h3>
@@ -151,7 +150,7 @@ export function TaskAttributesSection(): JSX.Element {
   }
 
   return (
-    <div className="max-w-3xl min-w-0 p-4 sm:p-8">
+    <div className="max-w-3xl min-w-0">
       {header}
       <div role="status" aria-live="polite" className="empty:hidden mb-3">
         {notice && (

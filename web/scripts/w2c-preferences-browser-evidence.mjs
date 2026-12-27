@@ -94,8 +94,8 @@ const RAW_REMOVE = 'Could not remove this profile.';
 const FALLBACK_ZH = { register: '无法注册此路径。', remove: '无法移除此配置。' };
 
 const COPY = {
-  en: { heading: 'Preferences', durable: 'Saved in this browser.', failed: 'Could not save in this browser. The language applies to this session only.' },
-  'zh-CN': { heading: '偏好设置', durable: '已保存在此浏览器中。', failed: '无法保存在此浏览器中。该语言仅在本次会话中生效。' },
+  en: { heading: 'Language', durable: 'Saved in this browser.', failed: 'Could not save in this browser. The language applies to this session only.' },
+  'zh-CN': { heading: '语言', durable: '已保存在此浏览器中。', failed: '无法保存在此浏览器中。该语言仅在本次会话中生效。' },
 };
 
 const MIME = {
@@ -483,8 +483,8 @@ async function main() {
       const panel = document.querySelector(${JSON.stringify(PANEL)});
       return [
         tag('panel', panel),
-        // PreferencesPanel owns the heading; its responsive padding is presentation.
-        tag('heading', panel && panel.parentElement && panel.parentElement.querySelector('h2')),
+        // The shared Settings pane owns the heading; its responsive padding is presentation.
+        tag('heading', panel?.closest('#settings-pane')?.querySelector('h2')),
         tag('radio-en', document.querySelector(${JSON.stringify(radioSel('en'))})),
         tag('radio-zh-CN', document.querySelector(${JSON.stringify(radioSel('zh-CN'))})),
       ].every(Boolean);
@@ -492,7 +492,7 @@ async function main() {
 
     const STATE = `(() => {
       const panel = document.querySelector(${JSON.stringify(PANEL)});
-      const container = panel && panel.parentElement;
+      const container = panel && panel.closest('#settings-pane');
       const h2 = container && container.querySelector('h2');
       const status = document.querySelector(${JSON.stringify(STATUS)});
       const checked = document.querySelector(${JSON.stringify(RADIO + ':checked')});
@@ -566,7 +566,7 @@ async function main() {
     const GEOMETRY = `(() => {
       const r = (el) => { const b = el.getBoundingClientRect(); return { w: b.width, h: b.height, left: b.left, right: b.right }; };
       const panel = document.querySelector(${JSON.stringify(PANEL)});
-      const container = panel.parentElement;
+      const container = panel.closest('#settings-pane');
       const heading = container.querySelector('h2');
       const labels = [...panel.querySelectorAll('label')];
       const zhSpan = panel.querySelector('span[lang="zh-CN"]');
@@ -621,8 +621,8 @@ async function main() {
         pathname: location.pathname,
         panel: Boolean(document.querySelector(${JSON.stringify(PANEL)})),
         radios: document.querySelectorAll(${JSON.stringify(RADIO)}).length,
-        prefsLinks: [...document.querySelectorAll('aside a')].filter((a) => a.getAttribute('href') === ${JSON.stringify(PREFS_PATH)}).length,
-        subNavLinks: [...document.querySelectorAll('aside a')].map((a) => a.textContent.trim()),
+        prefsLinks: [...document.querySelectorAll('[data-settings-page] aside a')].filter((a) => a.getAttribute('href') === ${JSON.stringify(PREFS_PATH)}).length,
+        subNavLinks: [...document.querySelectorAll('[data-settings-page] aside a')].map((a) => a.textContent.trim()),
         navLang: navigator.language,
         navLanguages: [...navigator.languages],
       }))()`);
@@ -650,7 +650,7 @@ async function main() {
         const initial = await evaluate(page, STATE);
         check('initial lang en', initial.lang, 'en');
         check('initial heading', initial.heading, COPY.en.heading);
-        const subnav = await evaluate(page, `[...document.querySelectorAll('aside a')].some((a) => a.getAttribute('href') === ${JSON.stringify(PREFS_PATH)})`);
+        const subnav = await evaluate(page, `[...document.querySelectorAll('[data-settings-page] aside a')].some((a) => a.getAttribute('href') === ${JSON.stringify(PREFS_PATH)})`);
         check('sub-nav lists Preferences', subnav, true);
         check('all nodes tagged', await evaluate(page, TAG_NODES), true);
         await assertSwitch(page, { label: 'en→zh-CN', target: 'zh-CN', input: 'mouse', expectStatus: COPY['zh-CN'].durable });
@@ -857,13 +857,17 @@ async function main() {
     /** Open Organization, enable Work Hours via a real click → banner; then type a dirty value. */
     async function openOrgWithBanner(server, locale, theme = 'light', { width = 1440, height = 900 } = {}) {
       SYNTH.settingsMode = 'ok';
-      const page = await openPage({ url: `${server.url}${ORG_PATH}`, init: `${seedLocale(locale)}\n${seedTheme(theme)}`, width, height });
+      const page = await openPage({ url: `${server.url}${ORG_PATH}#work-hours`, init: `${seedLocale(locale)}\n${seedTheme(theme)}`, width, height });
       await waitForValue(page, `Boolean(document.querySelector(${JSON.stringify(WH_SWITCH)}))`, 'organization panel');
       await evaluate(page, `(() => { window.__hrLoadMarker = 'load-' + Math.random().toString(36).slice(2); return true; })()`);
       const putsBefore = SYNTH.ledger.filter((r) => r.method === 'PUT').length;
       await mouseClick(page, WH_SWITCH);
       await waitForValue(page, PRED_H.banner(locale), `banner visible in ${locale}`, 8000).catch(() => null);
       await sleep(300);
+      // The same draft is now edited on General. Keep the Work Hours
+      // banner mounted and recheck it on return to its visible panel.
+      await mouseClick(page, 'a.settings-row[href$="/organization"]');
+      await waitForValue(page, `location.hash === '' && !!document.querySelector('${TIMEOUT_INPUT}')?.getClientRects().length`, 'General');
       // A dirty field AFTER the save (the save response resyncs the form).
       await evaluate(page, `(() => { document.querySelector(${JSON.stringify(TIMEOUT_INPUT)}).focus(); return true; })()`);
       await cdp.send('Input.insertText', { text: '120' }, page.sessionId);
@@ -899,6 +903,8 @@ async function main() {
         check(`${step} zero /api requests (any method) in switch window`, zeroApiPredicate(delta), true);
         current.switchWindows = [...(current.switchWindows || []), { label: step, input: 'storage-event', delta }];
       }
+      await mouseClick(page, 'a.settings-row[href$="#work-hours"]');
+      check(`${label} original banner visible on return`, await waitForValue(page, `(${BANNER_EXPR})[0]?.getClientRects().length > 0`, 'Work Hours return'), true);
       const puts = SYNTH.ledger.filter((r) => r.method === 'PUT').length - putsBefore;
       check(`${label} exactly one PUT (no resave on switch)`, puts, 1);
       return page;
@@ -995,6 +1001,7 @@ async function main() {
       for (const [produced, shown] of [['en', 'zh-CN'], ['zh-CN', 'en']]) {
         for (const theme of ['light', 'dark']) {
           const { page } = await openOrgWithBanner(preview, produced, theme);
+          await mouseClick(page, 'a.settings-row[href$="#work-hours"]');
           await setTheme(page, theme);
           await crossTabSwitch(page, preview, shown);
           await waitForValue(page, PRED_H.banner(shown), 'banner relocalized', 3000).catch(() => null);

@@ -2749,7 +2749,7 @@ against the current two-pin export. Older three-pin and stale responses use
 the withdrawn definition from retained run history. A retired browser case
 fails before any case runs. D01 covers `?workflow=draft-review` landing on
 Settings → Organization, legacy `/workflows/setup`, `/settings/coding`, reload/back
-and the desktop Settings dialog (en/zh-CN × 390/1440) with zero writes and no Draft
+and the shared desktop Settings page (en/zh-CN × 390/1440) with zero writes and no Draft
 request, then a deliberate Coding-only action; D02 an orphaned Draft claim locks the
 org and Coding conflict adoption keeps its floor; D03 simulated three-pin, current two-pin,
 stale cached, missing Coding, custom-only, empty, malformed, loading, denied and error

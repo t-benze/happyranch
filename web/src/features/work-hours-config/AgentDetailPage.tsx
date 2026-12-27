@@ -12,6 +12,7 @@ import { useNextWakes } from '@/hooks/settings';
 import { useAgentsList } from '@/hooks/agents';
 import { Button } from '@/design-system/primitives/Button';
 import { EmptyState } from '@/design-system/patterns/EmptyState';
+import { useOpenConnection } from '@/shared/connection/openConnection';
 import { useTranslation } from '@/hooks/i18n';
 import { formatDateShapeFor } from '@/lib/i18n';
 import type { AgentSummary } from '@/lib/api/types';
@@ -35,6 +36,7 @@ import { classifyWorkHoursError, renderWorkHoursError } from './strings';
 
 export function AgentDetailPage(): JSX.Element {
   const { t, render } = useTranslation();
+  const desktop = useOpenConnection() !== null;
   const { slug, agent } = useParams<{ slug: string; agent: string }>();
   const settingsQuery = useSettings();
   const agentsQuery = useAgentsList();
@@ -150,7 +152,8 @@ export function AgentDetailPage(): JSX.Element {
                 {t('workHours.detail.editAgent')}
               </Button>
               <Link
-                to={`/orgs/${slug}/settings/organization`}
+                to={`/orgs/${slug}/settings/organization${desktop ? '' : '#work-hours'}`}
+                state={desktop ? { settingsPage: 'work-hours' } : undefined}
                 className="text-accent-text text-xs hover:underline self-center"
               >
                 {t('workHours.manageOperatingControl')}

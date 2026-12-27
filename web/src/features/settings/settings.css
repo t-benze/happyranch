@@ -1,0 +1,76 @@
+@reference "../../design-system/tokens/tokens.css";
+
+/* The browser and embedded client use the same CSS viewport threshold. */
+.settings-wrap { @apply flex h-full min-h-0 flex-col; }
+.settings-title { @apply mb-6 shrink-0; }
+.settings-split { @apply min-h-0 flex-1 overflow-hidden; }
+.settings-rail {
+  @apply max-h-full basis-52 self-start overflow-auto border-r px-3 pt-3.75 pb-4.5 scroll-py-1.5;
+}
+.settings-group { @apply px-2.5 pb-1.5; }
+.settings-group span { @apply mt-0.5; }
+.settings-rail section + section { @apply border-border-default mt-3.25 border-t pt-3.5; }
+.settings-rail li + li { @apply mt-0.5; }
+.settings-row { @apply min-h-7.5 gap-2 px-button-sm-inline py-button-sm-block; }
+.settings-row:focus-visible,
+.settings-heading:focus-visible { @apply outline-accent-text outline-2 outline-offset-1; }
+.settings-pane { @apply min-h-0 flex-1 overflow-y-auto; container-type: inline-size; }
+.settings-box { @apply px-7 pt-4 pb-8; }
+.settings-heading { @apply text-2xl leading-7.25; }
+.settings-scope { @apply hidden; }
+
+@container (width <= 620px) {
+  .settings-box { @apply px-4; }
+  .settings-box :is(button, input, textarea) { @apply max-w-full; }
+  .settings-box :is(pre, code) { @apply whitespace-pre-wrap wrap-anywhere; }
+}
+@container (width <= 480px) {
+  .settings-box { @apply px-3 pb-7.5; }
+  .settings-box :is(.flex.items-center, .flex.items-start) { @apply flex-wrap; }
+  .settings-box button:not([role="switch"]) { @apply h-auto whitespace-normal wrap-anywhere; }
+}
+@media (width <= 1040px) {
+  .settings-wrap { @apply p-4; }
+  .settings-title { @apply mb-3; }
+  .settings-rail { @apply basis-46.5 px-2.25; }
+}
+@media (width >= 600px) and (height > 570px) {
+  .settings-rail:has(a[href$="/settings/local"]) { @apply pb-2.5; }
+  .settings-rail:has(a[href$="/settings/local"]) section + section { @apply mt-2.75 pt-3; }
+}
+@media (width >= 600px) and (height <= 570px) {
+  .settings-group { @apply pb-0.75; }
+  .settings-rail section + section { @apply mt-2 pt-2; }
+  .settings-row { @apply min-h-6.75 py-0.75; }
+  .settings-wrap { @apply py-2; }
+  .settings-title { @apply mb-1.5; }
+}
+@media (width >= 600px) and (height <= 377px) {
+  .settings-title { @apply sr-only; }
+  .settings-wrap { @apply py-1; }
+}
+@media (width < 600px) {
+  .settings-wrap { @apply block h-auto px-2 py-3; }
+  .settings-title { @apply mx-2 mb-2.5; }
+  .settings-split { @apply flex-col overflow-visible; }
+  .settings-rail { @apply w-full max-h-none basis-auto overflow-visible border-r-0 border-b p-2.5; }
+  .settings-group { @apply flex flex-wrap items-baseline gap-x-2 gap-y-0.5 px-1.25 pb-1; }
+  .settings-group span { @apply mt-0 text-xs leading-tight; }
+  .settings-rail ul { @apply flex flex-wrap gap-x-0.75 gap-y-0.5; }
+  .settings-rail li + li { @apply mt-0; }
+  .settings-rail section + section, .settings-rail > div { @apply mt-1.75 pt-2; }
+  .settings-row, .settings-rail button {
+    @apply gap-1.5 px-button-gap py-1;
+    font-size: var(--text-body-sm);
+  }
+  .settings-pane { @apply w-full flex-none overflow-visible; }
+  .settings-heading { @apply text-h1 font-medium leading-6.5; }
+  .settings-scope { @apply -mt-0.75 mb-3 block text-xs leading-4.25; }
+}
+@media (width < 600px) and (height <= 420px) {
+  .settings-box.settings-local { @apply pt-2.5 pb-3.5; }
+}
+@media (width < 768px) {
+  [data-settings-bar] { @apply min-h-11 gap-1 px-2.5 py-1.5; }
+  [data-settings-bar] > div:last-child { @apply gap-1; }
+}

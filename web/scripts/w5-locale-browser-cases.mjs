@@ -40,6 +40,7 @@ function readableBounds(selector) {
     if (!root) return { missing: true, measurements: [], over: ['missing root'] };
     const rect = r => ({left:r.left,right:r.right,top:r.top,bottom:r.bottom});
     const measurements = [], over = [];
+    let scope = null;
     for (const el of root.querySelectorAll('h2,h3,p,legend,label,input,span,a')) {
       el.scrollIntoView({block:'center',inline:'nearest'});
       const limits = [{name:'viewport',x:true,y:true,left:0,right:innerWidth,top:0,bottom:innerHeight}];
@@ -56,12 +57,23 @@ function readableBounds(selector) {
         for (const r of range.getClientRects()) ranges.push(rect(r));
       }
       const r = rect(el.getBoundingClientRect());
-      for (const [kind,box] of [['child',r],...ranges.map(box=>['text',box])]) for (const limit of limits) {
+      // The repeated heading description has no layout box in split view.
+      // Check that state explicitly instead of treating (0,0) as its position.
+      if (el.id === 'settings-scope') {
+        scope = {
+          text: el.textContent,
+          describedBy: root.querySelector('h2')?.getAttribute('aria-describedby'),
+          display: getComputedStyle(el).display,
+          hasBox: r.right > r.left && r.bottom > r.top && ranges.length > 0,
+        };
+      }
+      const boxes = el.id === 'settings-scope' && scope.display === 'none' ? [] : [['child',r]];
+      for (const [kind,box] of [...boxes,...ranges.map(box=>['text',box])]) for (const limit of limits) {
         if ((limit.x && (box.left<limit.left-1 || box.right>limit.right+1)) || (limit.y && (box.top<limit.top-1 || box.bottom>limit.bottom+1))) over.push({tag:el.tagName,text:el.textContent,kind,box,limit});
       }
       measurements.push({tag:el.tagName,text:el.textContent,rect:r,ranges,limits});
     }
-    return {missing:false,measurements,over};
+    return {missing:false,measurements,over,scope};
   })()`;
 }
 
@@ -189,7 +201,13 @@ export async function runLocaleActivationCases(h) {
     check(`${locale}/${width}: no document overflow`,geometry.documentOverflow,false);
     check(`${locale}/${width}: actual child/range measurements`,geometry.children.length>0&&geometry.ranges.length>0,true);
     check(`${locale}/${width}: accessible description/live status`,Boolean(geometry.description)&&geometry.live==='polite',true);
-    const clipping = await evaluate(page, readableBounds('[data-testid="settings-content"] main'));
+    const clipping = await evaluate(page, readableBounds('#settings-pane'));
+    check(`${locale}/${width}: heading describes local scope, repeated only in stacked view`,clipping.scope,{
+      text: `${tr(locale,'settings.nav.preferences')} · ${tr(locale,'settings.nav.localOnly')}`,
+      describedBy: 'settings-scope',
+      display: width < 600 ? 'block' : 'none',
+      hasBox: width < 600,
+    });
     check(`${locale}/${width}: heading/help/disclosure/endonyms/status inside every clipping ancestor`,clipping.over,[]);
     check(`${locale}/${width}: complete clipping measurements`,clipping.measurements.length>0,true);
     await cdp.send('DOM.enable',{},page.sessionId);await cdp.send('CSS.enable',{},page.sessionId);
@@ -242,8 +260,8 @@ export async function runLocaleActivationCases(h) {
 
   if (h.geometryOnly) return;
 
-  beginCase('W5-settings-navigation', 'four surviving shared Settings routes and active links at390/1440 in both locales');
-  const sections=['daemon-capacity','organization','executors','preferences'];
+  beginCase('W5-settings-navigation', 'grouped production Settings routes and active links at390/1440 in both locales');
+  const sections=['organization','organization#workflow-setup','secrets','task-attributes','organization#storage','daemon-capacity','executors','preferences'];
   for (const locale of ['en','zh-CN']) for (const width of [390,1440]) {
     await seed(locale);
     const page=await openPage(`${base}${PATH}`,{init:observe(['zh-CN','zh']),width,height:width===390?844:900});
@@ -274,20 +292,20 @@ export async function runLocaleActivationCases(h) {
     for (const section of sections) {
       const href=`/orgs/test-org/settings/${section}`;
       await clickSrc(page,`document.querySelector('[data-testid="settings-content"] aside a[href="${href}"]')`);
-      check(`${locale}/${width}/${section}: original route reachable`,await waitTrue(page,`location.pathname==='${href}'&&Boolean(document.querySelector('[data-testid="settings-content"] aside a[aria-current="page"][href="${href}"]'))`,'active Settings route'),true);
-      const layout=await evaluate(page,`(() => {const content=document.querySelector('[data-testid="settings-content"]'),nav=content.querySelector('aside').getBoundingClientRect(),panel=content.querySelector('main').getBoundingClientRect();return {stacked:nav.bottom<=panel.top+1,rail:nav.right<=panel.left+1,panelWidth:panel.width};})()`);
-      check(`${locale}/${width}/${section}: responsive shared nav/panel arrangement`,width<640?layout.stacked:layout.rail,true);
+      check(`${locale}/${width}/${section}: original route reachable`,await waitTrue(page,`location.pathname+location.hash==='${href}'&&Boolean(document.querySelector('[data-testid="settings-content"] aside a[aria-current="page"][href="${href}"]'))`,'active Settings route'),true);
+      const layout=await evaluate(page,`(() => {const content=document.querySelector('[data-testid="settings-content"]'),nav=content.querySelector('aside').getBoundingClientRect(),panel=content.querySelector('#settings-pane').getBoundingClientRect();return {stacked:nav.bottom<=panel.top+1,rail:nav.right<=panel.left+1,panelWidth:panel.width};})()`);
+      check(`${locale}/${width}/${section}: responsive shared nav/panel arrangement`,width<600?layout.stacked:layout.rail,true);
       check(`${locale}/${width}/${section}: panel has usable width`,layout.panelWidth>250,true);
       const nav=await evaluate(page,`(() => {const links=[...document.querySelectorAll('[data-testid="settings-content"] aside a')];return {hrefs:links.map(a=>a.getAttribute('href')),labels:links.map(a=>a.textContent.trim()),icons:links.every(a=>Boolean(a.querySelector('svg'))),active:links.filter(a=>a.getAttribute('aria-current')==='page').map(a=>a.getAttribute('href')),shell:document.documentElement.lang};})()`);
-      check(`${locale}/${width}/${section}: four surviving links in canonical order`,nav.hrefs,sections.map(key=>`/orgs/test-org/settings/${key}`));
+      check(`${locale}/${width}/${section}: production destinations in scope order`,nav.hrefs,sections.map(key=>`/orgs/test-org/settings/${key}`));
       check(`${locale}/${width}/${section}: single active link`,nav.active,[href]);
-      check(`${locale}/${width}/${section}: unchanged translated labels`,nav.labels,['settings.nav.daemonCapacity','settings.nav.organization','settings.nav.executors','settings.nav.preferences'].map(key=>tr(locale,key)));
+      check(`${locale}/${width}/${section}: localized page names`,nav.labels,['settings.panel.organization.title','settings.workflowSetup.title','settings.nav.secrets','settings.nav.taskAttributes','settings.organization.storage.heading','settings.nav.daemonCapacity','settings.nav.executors','desktopDialogs.settings.nav.language'].map(key=>tr(locale,key)));
       check(`${locale}/${width}/${section}: icons and shell locale`,nav.icons&&nav.shell===locale,true);
       const bounds=await evaluate(page,readableBounds('[data-testid="settings-content"] aside'));
       check(`${locale}/${width}/${section}: all existing nav child/text bounds`,bounds.over,[]);
       check(`${locale}/${width}/${section}: feature remains unmounted`,await evaluate(page,retiredDom),true);
       check(`${locale}/${width}/${section}: no assistant transport`,(await evaluate(page,state)).transports.filter(row=>row.url.includes('/assistant')),[]);
-      if (section==='daemon-capacity'||section==='preferences') await capture(page,`w5-settings-nav-${locale}-${width}`,{locale,viewport:`${width}x${width===390?844:900}`,nav,bounds,keyboardInitialHttp:initialHttp});
+      if (section==='daemon-capacity'||section==='preferences') await capture(page,`w5-settings-nav-${section}-${locale}-${width}`,{locale,viewport:`${width}x${width===390?844:900}`,nav,bounds,keyboardInitialHttp:initialHttp});
     }
     await closePage(page);
   }

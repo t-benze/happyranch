@@ -107,8 +107,11 @@ read must be strictly newer than the refused basis; for `operation_conflict` it
 may equal that basis (both also respect the committed floor). The former
 Settings → Coding tab was removed (THR-336): `/orgs/:slug/settings/coding`
 redirects to Settings → Organization, which hosts workflow Setup since THR-424 v4
-(`/orgs/:slug/workflows/setup` redirects there too; on desktop both open the
-Settings dialog at Organization). Cleanup B also retires the old settings routes,
+(`/orgs/:slug/workflows/setup` redirects there too). Both clients keep the
+query and open Workflow setup on the shared Settings page. Browser URLs
+keep `organization#workflow-setup`. The app records the anchor as
+`location.state.settingsPage` on the Organization entry so native calls see
+a fragment-free document URI. Cleanup B also retires the old settings routes,
 client/DTOs and original-key lookup; historical rows remain dormant. See
 `docs/specs/2026-11-12-sequential-coding-u8.md`.
 
@@ -251,13 +254,10 @@ Organization hooks stay unconditional, and the general Save never sends
 
 `task_attributes_ui` (THR-390 PR6; development `true`; production `true`
 since PR9, kept in the registry until the founder confirms v1 release
-acceptance) gates Settings › Task attributes: the web `SettingsSubNav` item
-(between Organization and Executors), the `/orgs/:slug/settings/task-attributes`
-route (off: it falls through to the Capacity redirect), the org-less recovery
-route, the desktop Settings dialog `RUNTIME_ITEMS` entry (after Organization)
-and its page id (`dialogModel` treats `task-attributes` as an optional page the
-host enables, so with the flag off `isSection` is false and the default page
-opens). The daemon task-attribute routes exist either way.
+acceptance) gates Settings › Task attributes: the shared Organization group
+lists it after Secrets and before Storage in browser and desktop. Turning
+it off hides the entry and redirects `/orgs/:slug/settings/task-attributes`
+to Capacity. Org-less Settings never lists it. The daemon task-attribute routes exist either way.
 
 To add a flag, add a registry entry with all three metadata fields, add the key
 to BOTH profiles (production `false` until release), and read it only through

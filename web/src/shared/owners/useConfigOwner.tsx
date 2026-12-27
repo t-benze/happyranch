@@ -29,7 +29,7 @@
  * second `track` is refused.
  *
  * Scope: an editor inside `<OwnerScope scope="settings" section=...>` (the
- * desktop Settings dialog pane) is a `settings` owner; anywhere else it is a
+ * desktop Settings pane) is a `settings` owner; anywhere else it is a
  * `main` owner.
  */
 import { createContext, useCallback, useContext, useEffect, useId, useRef, useState, type ReactNode } from 'react';
@@ -55,7 +55,7 @@ interface OwnerScopeValue {
 
 const OwnerScopeContext = createContext<OwnerScopeValue>({ scope: 'main', section: null, computer: null });
 
-/** Mark editors below as panes of the desktop Settings dialog page `section`. */
+/** Mark editors below as panes of the desktop Settings page `section`. */
 export function OwnerScope({
   scope,
   section = null,
@@ -92,7 +92,7 @@ export interface ConfigOwnerOptions {
   onAcknowledgeUnknown?: () => void;
   /** Current readback displayed by the shared hold panel for this opted-in owner. */
   unknownObservation?: () => ReactNode;
-  /** The editor keeps its own router leave guard (see `OwnerIdentity`). */
+  /** The editor keeps its own leave dialog (see `OwnerIdentity`). */
   ownNavigationGuard?: boolean;
 }
 

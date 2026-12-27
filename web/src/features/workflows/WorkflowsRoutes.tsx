@@ -5,6 +5,7 @@
  * Organization. The old sub-tab URLs redirect.
  */
 import { Navigate, useLocation, useParams } from 'react-router-dom';
+import { workflowSetupDestination } from '@/lib/workflowSetupLocation';
 import { ContentWrap } from '@/design-system/layouts/ContentWrap/ContentWrap';
 import { WorkflowList } from './authoring/WorkflowList';
 import { WorkflowDetail } from './authoring/WorkflowDetail';
@@ -29,7 +30,7 @@ export function WorkflowsPage({ view }: { view: keyof typeof VIEWS }): JSX.Eleme
 export function WorkflowSetupRedirect(): JSX.Element {
   const { slug = '' } = useParams();
   const { search } = useLocation();
-  return <Navigate replace to={`/orgs/${slug}/settings/organization${search}#workflow-setup`} />;
+  return <Navigate replace {...workflowSetupDestination(`/orgs/${slug}/settings`, search)} />;
 }
 
 /** /workflows/runs → Workflows. Runs are followed on their initiating tasks. */

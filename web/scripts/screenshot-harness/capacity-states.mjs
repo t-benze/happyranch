@@ -929,7 +929,7 @@ const KEYBOARD_SCENARIOS = [
       const final = await page.evaluate(READ_EDITOR);
       // The guard is clean after the save: a real keyboard navigation departs
       // without the leave dialog.
-      const link = page.getByRole('link', { name: 'Organization', exact: true });
+      const link = page.getByRole('link', { name: 'General', exact: true });
       await link.focus();
       await page.keyboard.press('Enter');
       let departed = false;
@@ -974,7 +974,7 @@ const KEYBOARD_SCENARIOS = [
       await page.fill('#capacity-cap', '12');
       await page.fill('#capacity-reason', 'retained exact draft');
       await page.check('#capacity-override input[type=checkbox]');
-      const link = page.getByRole('link', { name: 'Organization', exact: true });
+      const link = page.getByRole('link', { name: 'General', exact: true });
       await link.focus();
       await page.keyboard.press('Enter');
       await page.locator(LEAVE_DIALOG).waitFor({ timeout: 15000 });
@@ -1026,11 +1026,11 @@ const KEYBOARD_SCENARIOS = [
             && afterStay.ack === true
             // Focus returned to the navigation trigger, not lost to <body>.
             && afterStay.activeTag === 'A'
-            && afterStay.activeText === 'Organization',
+            && afterStay.activeText === 'General',
         });
       }
       // Reopen and confirm departure really completes.
-      const link = page.getByRole('link', { name: 'Organization', exact: true });
+      const link = page.getByRole('link', { name: 'General', exact: true });
       await link.focus();
       await page.keyboard.press('Enter');
       await page.locator(LEAVE_DIALOG).waitFor({ timeout: 15000 });
@@ -1668,7 +1668,7 @@ const CONTRAST_FN = () => {
   // That is exactly why its focus failure was invisible to this gate. It is a
   // capacity-owned surface, so it is measured with the rest of the panel.
   const roots = [
-    document.querySelector('#capacity-panel-heading')?.closest('div'),
+    document.querySelector('[data-settings-page="daemon-capacity"] #settings-pane'),
     document.querySelector('[role="dialog"][aria-labelledby]'),
   ].filter((node) => node !== null && node !== undefined);
   const candidates = roots.flatMap((panel) => [...panel.querySelectorAll('*')].filter((node) => {
@@ -1980,7 +1980,7 @@ const RING_PROBE = () => {
   // They are still recorded and reported — just in the non-gated bucket, the
   // same split the contrast rollups already use. The capacity panel and its
   // PORTALLED dialog are both in scope.
-  const capacityRoot = document.querySelector('#capacity-panel-heading')?.closest('div') ?? null;
+  const capacityRoot = document.querySelector('[data-settings-page="daemon-capacity"] #settings-pane');
   const dialogRoot = document.querySelector('[role="dialog"][aria-labelledby]');
   const inScope = Boolean((capacityRoot && capacityRoot.contains(el))
     || (dialogRoot && dialogRoot.contains(el)));
@@ -2361,7 +2361,7 @@ try {
           waitUntil: state.settle === 'loading' ? 'domcontentloaded' : 'networkidle',
         });
         try {
-          await page.waitForSelector('#capacity-panel-heading', { timeout: 15000 });
+          await page.waitForSelector('[data-settings-page="daemon-capacity"] #settings-pane #settings-heading', { timeout: 15000 });
         } catch (error) {
           const body = (await page.textContent('body')) ?? '';
           console.error(`state ${state.name} never rendered the panel. body head: ${body.slice(0, 500)}`);
@@ -2603,7 +2603,7 @@ try {
       await dlgPage.fill('#capacity-cap', '12');
       await dlgPage.fill('#capacity-reason', 'retained exact draft');
       await dlgPage.check('#capacity-override input[type=checkbox]');
-      const navLink = dlgPage.getByRole('link', { name: 'Organization', exact: true });
+      const navLink = dlgPage.getByRole('link', { name: 'General', exact: true });
       await navLink.focus();
       await dlgPage.keyboard.press('Enter');
       await dlgPage.locator(LEAVE_DIALOG).waitFor({ timeout: 15000 });

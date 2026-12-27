@@ -360,16 +360,16 @@ async function main() {
       for (const r of (await listMeta(ORG))?.secrets ?? []) await seedDelete(ORG, r.name);
 
       if (want('C01')) {
-        begin('C01', 'Nav: Secrets is a flat sibling after Organization; route and heading');
+        begin('C01', 'Nav: Secrets follows Workflow setup in Organization; route and heading');
         const page = await openPage(`/orgs/${ORG}/settings/daemon-capacity`);
         await waitTrue(page, `Array.from(document.querySelectorAll('aside a')).some(a => a.textContent.trim() === 'Secrets')`, 'nav');
         const nav = await ev(page, `Array.from(document.querySelectorAll('aside a')).map(a => a.textContent.trim())`);
-        check('nav order (Organization → Secrets)', nav.indexOf('Secrets') === nav.indexOf('Organization') + 1, true);
+        check('nav order (Workflow setup → Secrets)', nav.includes('Workflow setup') && nav.indexOf('Secrets') === nav.indexOf('Workflow setup') + 1, true);
         const from = LEDGER.length;
         await click(page, byText('aside a', 'Secrets'));
         await paneReady(page);
         check('URL', await ev(page, 'location.pathname'), `/orgs/${ORG}/settings/secrets`);
-        check('heading', await ev(page, `(${q('[data-testid=secrets-pane] h2')}||{}).textContent`), 'Org Secrets');
+        check('heading', await ev(page, `(${q('[data-settings-page=secrets] h2')}||{}).textContent`), 'Org Secrets');
         check('one GET /secrets after nav', gets(from, /\/secrets$/).length >= 1, true);
         check('S3 shapes', LEDGER.slice(from).filter((r) => r.shapeOk === false).length, 0);
         await closePage(page); end();
@@ -755,7 +755,7 @@ async function main() {
         const VA = track(sentinel('A'));
         await fillNew(page, 'EXAMPLE_DRAFT', VA);
         const from = LEDGER.length;
-        await click(page, byText('aside a', 'Organization'));
+        await click(page, byText('aside a', 'General'));
         await sleep(300);
         check('nav → prompt', await gateOpen(page), true);
         check('Keep editing focused', await ev(page, `document.activeElement?.textContent?.trim()`), 'Keep editing');
@@ -773,7 +773,7 @@ async function main() {
         await sleep(300);
         // Enter activates the focused Keep editing button (the default).
         check('C19 Enter = Keep editing; value intact; 0 requests', [await gateOpen(page), (await value(page)) === VA, muts(from).length], [false, true, 0]);
-        await click(page, byText('aside a', 'Organization'));
+        await click(page, byText('aside a', 'General'));
         await sleep(300);
         await key(page, 'Tab', 'Tab', 9);
         check('focus trapped in prompt', await ev(page, `!!document.activeElement.closest('[role=dialog],[role=alertdialog]')`), true);
@@ -840,9 +840,9 @@ async function main() {
             const other = await openPage('/__blank');
             await ev(other, `(localStorage.setItem(${JSON.stringify(LOCALE_KEY)}, ${JSON.stringify(locale)}), true)`);
             await closePage(other);
-            await waitTrue(page, `document.documentElement.lang === ${JSON.stringify(locale)} || ${q('[data-testid=secrets-pane] h2')}.textContent === ${JSON.stringify(locale === 'en' ? 'Org Secrets' : '组织密钥')}`, `locale ${locale}`);
+            await waitTrue(page, `document.documentElement.lang === ${JSON.stringify(locale)} || ${q('[data-settings-page=secrets] h2')}.textContent === ${JSON.stringify(locale === 'en' ? 'Org Secrets' : '组织密钥')}`, `locale ${locale}`);
             await sleep(300);
-            const st = await ev(page, `(() => { const el = ${q('[data-secret-value]')}; return { sameEditor: el === window.__ed, sameForm: ${q('[data-testid=secrets-form]')} === window.__form, focus: document.activeElement === el, sel: [el.selectionStart, el.selectionEnd], heading: ${q('[data-testid=secrets-pane] h2')}.textContent }; })()`);
+            const st = await ev(page, `(() => { const el = ${q('[data-secret-value]')}; return { sameEditor: el === window.__ed, sameForm: ${q('[data-testid=secrets-form]')} === window.__form, focus: document.activeElement === el, sel: [el.selectionStart, el.selectionEnd], heading: ${q('[data-settings-page=secrets] h2')}.textContent }; })()`);
             check(`${view} → ${locale} identity/focus/selection`, [st.sameEditor, st.sameForm, st.focus, st.sel], [true, true, true, [2, 5]]);
             check(`${view} → ${locale} value unchanged`, (await value(page)) === VA, true);
             if (locale === 'zh-CN') {
@@ -918,7 +918,7 @@ async function main() {
             check('P4 leak (editor only)', await leak(page), editorOnly);
             // C45: Enter in the read-only editor and a nav attempt send nothing; nav is held.
             await click(page, q('[data-secret-value]')); await enter(page);
-            await click(page, byText('aside a', 'Organization'));
+            await click(page, byText('aside a', 'General'));
             await sleep(400);
             check('C21b nav held (hold panel, no discard)', [await holdOpen(page), await ev(page, `Array.from(document.querySelectorAll('[role=dialog] button,[role=alertdialog] button')).some(b => /^(Discard|放弃)/.test(b.textContent.trim()))`), await ev(page, 'location.pathname')], [true, false, `/orgs/${ORG}/settings/secrets`]);
             await capture(page, '9-held-nav-unknown-P-V1-L-en', { state: 'unknown hold panel on nav', view, theme, locale, evidence: 'fixture FX-LOST' });
@@ -1108,7 +1108,7 @@ async function main() {
       }
 
       if (want('C21')) {
-        begin('C21', 'Pending save holds same-org settings navigation (Organization link); on release the result lands, then the navigation completes', 'fixture');
+        begin('C21', 'Pending save holds same-org settings navigation (General link); on release the result lands, then the navigation completes', 'fixture');
         for (const [view, locale] of [['V1', 'en'], ['V1', 'zh-CN'], ['V4', 'en'], ['V4', 'zh-CN']]) {
           const page = await openSecrets({ view, locale });
           const name = `EXAMPLE_PENDING_${view}_${locale.replace('-', '')}`.toUpperCase();
@@ -1120,7 +1120,7 @@ async function main() {
           await capture(page, `9-pending-P-${view}-L-${locale}`, { state: 'OS07 pending', view, theme: 'light', locale, evidence: 'fixture FX-DELAY' });
           if (view === 'V1' && locale === 'en') {
             check('Saving… shown; no Cancel', [(await text(page)).includes('Saving…'), await ev(page, `Array.from(${q('[data-testid=secrets-form]')}.querySelectorAll('button')).some(b => b.textContent.trim() === 'Cancel')`)], [true, false]);
-            await click(page, byText('aside a', 'Organization'));
+            await click(page, byText('aside a', 'General'));
             await sleep(400);
             check('nav held with no Discard', [await holdOpen(page), await ev(page, `Array.from(document.querySelectorAll('[role=dialog] button,[role=alertdialog] button')).some(b => /^(Discard|放弃)/.test(b.textContent.trim()))`)], [true, false]);
             release(); fixture = null;

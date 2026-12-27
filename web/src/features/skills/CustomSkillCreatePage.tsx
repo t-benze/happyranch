@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useContext, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { ArrowLeft, Shield, TriangleAlert } from 'lucide-react';
 import { EmptyState } from '@/design-system/patterns/EmptyState';
@@ -6,7 +6,7 @@ import { Button } from '@/design-system/primitives/Button';
 import { Input } from '@/design-system/primitives/Input';
 import { Textarea } from '@/design-system/primitives/Textarea';
 import { isCustomSkillForbidden, useCreateCustomSkill, useCustomSkillsCatalog } from '@/hooks/custom-skills';
-import { OwnerSaveNotice, useConfigOwner } from '@/shared/owners';
+import { MainBehindSettings, OwnerSaveNotice, useConfigOwner } from '@/shared/owners';
 import { useTranslation } from '@/hooks/i18n';
 import { classifySkillError, renderSkillErrorInContext } from './strings';
 import { skillMdHash } from './skillMdHash';
@@ -57,6 +57,17 @@ export function CustomSkillCreatePage(): JSX.Element {
   // S8-2b: creating a custom skill is configuration. On a remote Host this
   // page (incl. deep links) stays visible, read-only: "Change this on {Host}".
   const readOnlyHost = useRemoteReadOnly(REMOTE_OPS.createCustomSkill);
+  // Keep a successful result with this mounted editor. If it settled behind
+  // Settings, replace the create entry with detail only on explicit return.
+  const behindSettings = useContext(MainBehindSettings);
+  const [created, setCreated] = useState<string | null>(null);
+  const deferred = useRef(false);
+  useEffect(() => {
+    if (!created) return;
+    if (behindSettings) deferred.current = true;
+    else navigate(created, { replace: deferred.current });
+  }, [created, behindSettings, navigate]);
+
   const submit = async (e: React.FormEvent) => {
     e.preventDefault(); if (readOnlyHost !== null) return; setError(null);
     // THR-262: a trimmed-blank optional description is omitted from the
@@ -71,7 +82,7 @@ export function CustomSkillCreatePage(): JSX.Element {
     if (ticket === null) return;
     sent.current = { body, hash: skillMdHash(skillMd) };
     const result = await owner.track(() => create.mutateAsync(body), undefined, ticket);
-    if (result.ok) navigate(`/orgs/${slug ?? ''}/skills/custom/${encodeURIComponent(result.value.skill_id)}`);
+    if (result.ok) setCreated(`/orgs/${slug ?? ''}/skills/custom/${encodeURIComponent(result.value.skill_id)}`);
     else if (!isRemoteReadOnlyError(result.error)) setError(result.error);
   };
   // Receipt admission counts as pending, like the request itself.
