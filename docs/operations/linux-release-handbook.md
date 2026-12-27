@@ -2558,8 +2558,11 @@ archive. Neither package extraction nor installation claims Home.
 In an exclusive maintenance window, an administrator independently verifies
 the deb, version and build-info source SHA, then extracts its filesystem
 without running maintainer scripts into a **fresh** root-owned 0700 directory,
-for example `/root/hr-inspect`. Use trusted, non-writable ancestors, keep
-the original hierarchy and modes, and reject extra files or overlays.
+for example `/root/hr-inspect`. Use a private parent and only root-owned
+ancestors with no group or other write access.
+Extraction can restore the archive root's 0755 mode. Set and verify 0700
+on the fresh staging directory after extraction. Keep its contents at
+the packaged paths and modes, and reject extra files or overlays.
 Use an already clean administrative shell with no inherited user startup
 files, loader settings or user-controlled working directory. From `/`, run
 
