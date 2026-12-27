@@ -18784,6 +18784,68 @@ if sys.argv[1:] in ([], ['--fresh-catalog']):
         assert _layout(db._conn) == before, 'A2 fixture failed exact trigger/layout restoration'
 
     if a2_case in (None, 'historical'):
+        from concurrent.futures import ThreadPoolExecutor
+        from datetime import datetime, timedelta
+
+        def a2_native(conn: sqlite3.Connection) -> list:
+            markers = [tuple(r) for r in conn.execute('SELECT * FROM remote_runner_schema_migrations ORDER BY name')]
+            assert [r[:2] for r in markers] == [('generic_remote_jobs_s2_v1', 'complete'),
+                                                ('generic_remote_runner_identity_enrollment_v1', 'complete')]
+            assert all(datetime.fromisoformat(r[2]).utcoffset() == timedelta(0) for r in markers)
+            assert [tuple(r) for r in conn.execute('SELECT * FROM shared_artifact_org_state')] == [
+                (1, 0, 0, 'incomplete', None, None, None, None, 0)]
+            return markers
+
+        def a2_pristine(conn: sqlite3.Connection, expected: str, *, current: bool = False) -> None:
+            reference = (_canonical_sequential_layout('J', coding_extension=True, owner_indexed=True,
+                ownership=2, schema_version=2, pending=True, authoring=True) if current else
+                _canonical_layout(expected, coding_extension=expected == 'J', owner_indexed=True))
+            assert _layout(conn) == reference
+            a2_native(conn)
+            state, = conn.execute('SELECT * FROM workflow_cutover_state').fetchall()
+            stamp = state[-1]
+            assert datetime.fromisoformat(stamp).utcoffset() == timedelta(0)
+            digest = hashlib.sha256(b'{"event":"adapter_installed","schema_version":1,"state_after":"installed_legacy_only","state_before":null}').hexdigest()
+            seeds = dict(workflow_adapter_versions=[(1,)], workflow_draft_adapter_versions=[(1,)],
+                workflow_submission_schema_versions=[(1,)], workflow_cutover_state=[
+                    (1, 1, 'installed_legacy_only', 'workflow_cutover_reconciler', 1, None, None, stamp)],
+                workflow_cutover_events=[('cutover-event-1', 1, None, 'installed_legacy_only', None, digest, stamp)])
+            if current:
+                seeds['workflow_seq_schema_versions'] = [(2,)]
+            for table, *_ in reference[1]:
+                assert [tuple(r) for r in conn.execute(f'SELECT * FROM "{table}"')] == seeds.pop(table, []), table
+            assert not seeds and not conn.execute('PRAGMA foreign_key_check').fetchall()
+            assert conn.execute('PRAGMA integrity_check').fetchone()[0] == 'ok'
+
+        def a2_reject(db: Database, code: str, *, borrow: bool = False) -> None:
+            with db._lock:
+                conn = db._conn
+                before = a2_inventory(conn)
+                dump = list(conn.iterdump())
+                if borrow:
+                    conn.create_function('a2_probe', 0, lambda: 1)
+            try:
+                initialize_complete_org_schema(db, expected_org_slug='scratch', layout='J')
+            except ValueError as exc:
+                assert str(exc) == code, (code, str(exc))
+                with db._lock:
+                    assert not conn.in_transaction and list(conn.iterdump()) == dump
+                    assert a2_inventory(conn) == before
+                with closing(sqlite3.connect(db.db_path)) as other:
+                    assert a2_inventory(other) == before
+                    if borrow:
+                        other.execute('UPDATE shared_artifact_org_state SET crossing_sequence=42')
+                        other.commit()
+                        def borrower() -> tuple:
+                            with db._lock:
+                                conn.create_function('a2_probe', 0, lambda: 2)
+                                return tuple(conn.execute('SELECT a2_probe(), crossing_sequence FROM shared_artifact_org_state').fetchone())
+                        with ThreadPoolExecutor(max_workers=1) as pool:
+                            assert pool.submit(borrower).result(timeout=5) == (2, 42)
+                        assert exc.__traceback__ is not None
+            else:
+                raise AssertionError(('A2 accepted invalid fresh input', code))
+
         # Constructor metadata is the sole non-marker populated-table exception.
         # Observe the production initializer and rollback; do not mock its guard.
         state_cases = (
@@ -18792,44 +18854,59 @@ if sys.argv[1:] in ([], ['--fresh-catalog']):
             ('last_completed_window', 'window'), ('preview_acceptance', '{}'),
             ('inventory_review_id', 'review'), ('source_protection_verified', 1),
             ('id', 2), ('extra_row', 2), ('unrelated_task', None),
+            ('missing', None), ('third', None), ('stage', 'create_runner_tables'),
+            ('naive', '2026-01-01T00:00:00'), ('offset', '2026-01-01T00:00:00+01:00'),
         )
         with tempfile.TemporaryDirectory(prefix='a2-native-state-') as scratch:
             for field, value in state_cases:
-                db = Database(Path(scratch) / (field + '.db'))
-                try:
-                    conn = db._conn
-                    if field == 'unrelated_task':
-                        db.insert_task(TaskRecord(id='TASK-synthetic', assigned_agent='synthetic',
-                            team='synthetic', brief='Existing native work'))
-                    else:
-                        # Only synthetic corrupt input construction needs this;
-                        # native CHECK enforcement is restored before the owner.
-                        conn.execute('PRAGMA ignore_check_constraints=ON')
-                        if field == 'extra_row':
-                            conn.execute('INSERT INTO shared_artifact_org_state(id) VALUES (?)', (value,))
+                with closing(Database(Path(scratch) / (field + '.db'))) as db:
+                    marker = field in ('missing', 'third', 'stage', 'naive', 'offset')
+                    with db._lock:
+                        conn = db._conn
+                        a2_native(conn)
+                        if marker:
+                            jobs = " WHERE name='generic_remote_jobs_s2_v1'"
+                            if field == 'missing':
+                                conn.execute('DELETE FROM remote_runner_schema_migrations' + jobs)
+                            elif field == 'third':
+                                conn.execute("INSERT INTO remote_runner_schema_migrations SELECT 'extra', stage, updated_at "
+                                             "FROM remote_runner_schema_migrations" + jobs)
+                            else:
+                                column = 'stage' if field == 'stage' else 'updated_at'
+                                conn.execute(f'UPDATE remote_runner_schema_migrations SET {column}=?' + jobs, (value,))
+                            conn.commit()
+                        elif field == 'unrelated_task':
+                            db.insert_task(TaskRecord(id='TASK-synthetic', assigned_agent='synthetic',
+                                team='synthetic', brief='Existing native work'))
                         else:
-                            conn.execute('UPDATE shared_artifact_org_state SET "' + field + '"=?', (value,))
-                        conn.commit()
-                        conn.execute('PRAGMA ignore_check_constraints=OFF')
-                    assert conn.execute('PRAGMA ignore_check_constraints').fetchone()[0] == 0
-                    before = list(conn.iterdump())
-                    try:
-                        initialize_complete_org_schema(db, expected_org_slug='scratch', layout='J')
-                    except ValueError as exc:
-                        assert str(exc) == 'workflow_coding_fresh_creation_requires_empty_native_database', (field, str(exc))
-                    else:
-                        raise AssertionError('A2 fresh J accepted non-default native state: ' + field)
-                    assert list(conn.iterdump()) == before, 'A2 refusal changed native rows/schema: ' + field
+                            conn.execute('PRAGMA ignore_check_constraints=ON')
+                            try:
+                                if field == 'extra_row':
+                                    conn.execute('INSERT INTO shared_artifact_org_state(id) VALUES (?)', (value,))
+                                else:
+                                    conn.execute('UPDATE shared_artifact_org_state SET "' + field + '"=?', (value,))
+                                conn.commit()
+                            finally:
+                                conn.execute('PRAGMA ignore_check_constraints=OFF')
+                        assert conn.execute('PRAGMA ignore_check_constraints').fetchone()[0] == 0
+                    a2_reject(db, 'workflow_coding_fresh_creation_native_marker_mismatch' if marker else
+                              'workflow_coding_fresh_creation_requires_empty_native_database', borrow=field == 'quota_above')
                     print('PASS A2-J refuses non-default native state with rollback:', field, flush=True)
-                finally:
-                    db.close()
 
         # A valid but nonempty workflow table cannot certify a fresh target.
         # The old complete reader accepted this unused reviewed definition.
-        from runtime.infrastructure import workflow_task_ownership as fresh_owner
+        from runtime.infrastructure import workflow_schema as fresh_schema, workflow_task_ownership as fresh_owner
         original_fresh_owner = fresh_owner.initialize_fresh_sequential_ownership
-        def nonpristine(conn):
+        committed_j = []
+        def observe_historical(db, **kwargs):
+            initialize_complete_org_schema(db, **kwargs)
+            assert not db.in_transaction
+            with closing(sqlite3.connect(db.db_path)) as raw:
+                committed_j.append(a2_inventory(raw))
+
+        def nonpristine(conn: sqlite3.Connection) -> None:
             original_fresh_owner(conn)
+            assert conn.in_transaction
             compiled = read_coding_release()
             pin = compiled.pin
             conn.execute('INSERT INTO workflow_seq_definitions VALUES (?,?,?,?,?,?,?,?,?,?)',
@@ -18837,14 +18914,17 @@ if sys.argv[1:] in ([], ['--fresh-catalog']):
                  pin.source_digest, pin.compiler, pin.validator, pin.interpreter, pin.capabilities))
         with tempfile.TemporaryDirectory(prefix='a2-nonpristine-') as scratch:
             path = Path(scratch)/'new.db'
-            with patch.object(fresh_owner, 'initialize_fresh_sequential_ownership', nonpristine):
+            with patch.object(fresh_schema, 'initialize_complete_org_schema', observe_historical), \
+                 patch.object(fresh_owner, 'initialize_fresh_sequential_ownership', nonpristine):
                 try:
                     initialize_fresh_org_database(path, expected_org_slug='scratch')
                 except ValueError as exc:
                     assert str(exc) == 'workflow_fresh_creation_requires_empty_workflow_layout', str(exc)
                 else:
                     raise AssertionError('fresh initializer accepted nonpristine workflow data')
-            with sqlite3.connect(path) as conn:
+            with closing(sqlite3.connect(path)) as conn:
+                assert committed_j == [a2_inventory(conn)], 'late refusal changed the committed historical database'
+                a2_pristine(conn, 'J')
                 assert not conn.execute("SELECT 1 FROM sqlite_schema WHERE name='workflow_seq_definitions'").fetchone(), 'nonpristine creation left partial sequential schema'
             print('PASS A2-J nonpristine owned workflow data refuses and rolls back', flush=True)
 
@@ -18852,20 +18932,44 @@ if sys.argv[1:] in ([], ['--fresh-catalog']):
             # Historical constructor defaults are observed independently of the
             # new owner and the literal combined target.
             for requested, expected in ((None, 'G'), ('G', 'G'), ('H', 'H'), ('I', 'I'), ('J', 'J')):
-                db = Database(Path(scratch) / (expected + str(requested) + '.db'))
-                try:
+                path = Path(scratch) / (expected + str(requested) + '.db')
+                with closing(Database(path)) as db, db._lock:
                     assert not _layout(db._conn)[0], 'A2 generic Database installed workflow storage'
-                    default_state = [(1, 0, 0, 'incomplete', None, None, None, None, 0)]
-                    assert [tuple(row) for row in db._conn.execute('SELECT * FROM shared_artifact_org_state')] == default_state
+                    native = a2_native(db._conn)
                     kwargs = {} if requested is None else dict(layout=requested)
                     initialize_complete_org_schema(db, expected_org_slug='scratch', **kwargs)
                     assert validate_workflow_schema(db._conn, expected_org_slug='scratch') == expected, 'A2 historical default changed'
-                    assert _layout(db._conn) == _canonical_layout(expected, coding_extension=expected == 'J', owner_indexed=True)
                     assert not read_sequential_history(db._conn, expected_org_slug='scratch').layout.sequential
-                    assert [tuple(row) for row in db._conn.execute('SELECT * FROM shared_artifact_org_state')] == default_state
-                finally:
-                    db.close()
-            assert hashlib.sha256(inspect.getsource(initialize_complete_org_schema).encode()).hexdigest() == '2b57c1701843fc7001a24b7c7271ff4b4c79cff6d957e9de6215b490950f9339', 'A2 reviewed initializer bytes changed'
+                    assert a2_native(db._conn) == native
+                    installed = a2_inventory(db._conn)
+                with closing(sqlite3.connect(path)) as raw:
+                    assert a2_inventory(raw) == installed
+                    a2_pristine(raw, expected)
+                with closing(Database(path)) as db:
+                    a2_reject(db, 'workflow_fresh_creation_requires_empty_workflow_layout')
+                print('PASS A2-H historical seeds and re-entry refusal', requested, expected, flush=True)
+
+            path = Path(scratch) / 'direct.db'
+            with closing(initialize_fresh_org_database(path, expected_org_slug='scratch')) as db, db._lock:
+                info = path.lstat()
+                assert stat.S_ISREG(info.st_mode) and stat.S_IMODE(info.st_mode) == 0o600
+                direct = a2_inventory(db._conn)
+            with closing(sqlite3.connect(path)) as raw:
+                raw.row_factory = sqlite3.Row
+                assert info.st_ino == path.lstat().st_ino and a2_inventory(raw) == direct
+                a2_pristine(raw, 'J', current=True)
+                assert read_sequential_history(raw, expected_org_slug='scratch').layout.sequential
+            empty = Path(scratch) / 'empty.db'
+            empty.touch()
+            for existing in (empty, path):
+                prior = existing.lstat(), existing.read_bytes()
+                try:
+                    with closing(initialize_fresh_org_database(existing, expected_org_slug='scratch')):
+                        raise AssertionError('A2 reused an existing file')
+                except FileExistsError:
+                    assert existing.lstat().st_ino == prior[0].st_ino and existing.read_bytes() == prior[1]
+            print('PASS A2 direct empty combined schema, native seeds and exclusive creation', flush=True)
+            assert hashlib.sha256(inspect.getsource(initialize_complete_org_schema).encode()).hexdigest() == '519abb6e7cf60d6722e4f3f19e8bc7a48db0984c42512744f424ef9eaff2840b', 'A2 reviewed initializer bytes changed'
             print('PASS A2-H historical default G and explicit G/H/I/J; pristine singleton preserved; independent references; exact reviewed initializer bytes', flush=True)
 
     async def a2_route_registration():

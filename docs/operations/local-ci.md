@@ -426,7 +426,7 @@ log event while another source continues. These reuse the private schema venue,
 not a new execution venue; no production test seam or cap change.
 
 PR2 shared native journal selectors in the same private schema venue are
-`--pr2-run=journal-once` (also an unchanged-main failing control),
+`--pr2-run=journal-once` (unchanged journal text charged once),
 `journal-fresh`, `journal-fitting`, `journal-exhausted` and `journal-unknown`
 with the same `--pr2-run=` prefix. They observe unchanged product meters,
 native control-row creation/Save/update invalidation, fresh session and entry
@@ -436,9 +436,25 @@ route, original clean-close retry, and three unchanged unknown retry/sweep
 cycles. Native preparations and real workflow writers use synthetic private
 orgs and closure inputs; no provider/systemd launch occurs. Rollback probes
 abort only after a fitting real fence; they never inject exhaustion. Finished
-carrier repeat keeps unchanged main's409 and exact storage. Source questions
-and the history allowance use their separate selectors below. Run the
+carrier repeat preserves the unclassified 409 with zero charge and exact storage.
+Source questions and the history allowance use their separate selectors below. Run the
 [goal-end pass](#goal-end-workflow-schema-pass) and local CI as durable jobs.
+
+Active preparations reserve space for later cleanup. Five 60,000-byte prompt
+owners occupy 303,840 bytes but reserve a peak of 960,235. The sixth must defer
+before registration. Releasing one original owner lets the deferred invocation prepare.
+Fifteen precommit unknowns fit and the sixteenth defers. A separate ordinary
+leaf proves that even a promise with all flags false retains liability after a
+failed cleanup. With that promise four more preparations fit, versus five without.
+
+For retained storage the cases use failed cleanups and measure actual diagnostic
+growth on original producer tails. Each of sizes 16–18 has a separate private
+store and queue. The probes compare reservations, promises, live owners and
+queue state independently of database restoration. Classic history must reach
+a real journal byte refusal on both the acquisition and served paths. The
+first failed request must exceed the remaining bytes on its own ledger.
+Only the newest clean original may enable the successful same-target retry.
+Unknown owners must survive three more refusal, settlement and drain cycles.
 
 The two history selectors split their inputs by storage layout. The pending
 half accepts a real 1,048,576-byte document, then attempts the original
@@ -478,10 +494,14 @@ It measures identical query answers and VM/byte counts across 100, 1,000 and
 run-to-last-event and visit-to-predecessor-event foreign keys must use their
 new-layout indexes without scanning earlier runs or visits. The case compiles
 both ordinary and deferred-foreign-key modes, matching the real admission writer.
-It also compiles native task INSERT in each mode and requires keyed lookups of
-controls, outbox, evidence, outputs and consumption receipts, with no persistent
-history scan. Each mode is compiled separately and its transaction flag is
-reapplied before compilation, because completing EXPLAIN in autocommit can reset it.
+It compiles both the seven-column task probe and the traced native task INSERT
+in separate ordinary and deferred programs. Deferred lookups must use keys for
+controls, outbox, evidence, outputs and consumption receipts. Root lookup uses
+the task discussion link primary key. The selected child uses the full nonunique
+`idx_task_thread_links_selected` index. Neither program may scan persistent
+history. The same case compares populated storage before and after installation,
+checks statement and commit failures, deferred repair and rollback, and verifies
+reopen, schema conflict refusal, ordered audits, posting and withholding.
 The complete real-writer notification selector below checks the operations at scale; the plan alone is not that acceptance result.
 
 The same venue supports `--pr2-run=allowance-interrupt`: it interrupts the real
@@ -1125,8 +1145,10 @@ The existing `WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load
 selection (also Python3.12) covers default G and explicit G/H/I/J initialization,
 the exact reviewed initializer bytes, preservation of the constructor's pristine
 shared-artifact singleton, and transactional refusal of every non-default field,
-alternate/extra IDs and unrelated native task data. The J exception changes no
-constructor seed or native-work emptiness guard.
+alternate/extra IDs and unrelated native task data. It checks both complete
+remote markers, UTC timestamps, cutover seeds, re-entry refusal and cursor
+release while a borrower retains the original error. It also checks exclusive
+creation and the current combined layout against independent references.
 
 ## Focused pre-session task scratch cleanup (THR-307 seq388/389)
 
@@ -6638,8 +6660,9 @@ retain kind/body conflicts, latest CAS, role/independence, uncertain publication
 and post-INSERT rollback coverage. The rollback fault now intercepts the real
 scoped target-validation seam; its persisted rollback assertions are unchanged.
 `--fresh-catalog=historical` extends the native-pristine table with a valid but
-nonempty owned workflow target: exclusive fresh creation must refuse and roll
-back. Existing `--fresh-catalog=route` / `registration` retain real POST creation,
+nonempty owned workflow target. Raw reopen after refusal must retain committed
+historical J and its seeds while the entire sequential transaction rolls back.
+Existing `--fresh-catalog=route` / `registration` retain real POST creation,
 exact catalog delta, native safety and lost-authority checks. No new CI lane or
 required check. The [goal-end pass](#goal-end-workflow-schema-pass) remains for the final serial head.
 
