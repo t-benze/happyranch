@@ -438,9 +438,13 @@ for the worker and B16 settlement before its single reply; the original
 120-second deadline includes capture, authorization, audit and message
 construction. After preparing the message and reading the protected
 generation, verify the original caller, activation device, inode and epoch,
-deadline, cancellation, slot and invite expiry at dispatch. Keep the slot
-through the single transport attempt. A failure before that attempt can
-return one closed error. A lost send never permits a second reply.
+deadline, cancellation, slot and invite expiry at dispatch. Serialize
+matching caller loss with the decision to attempt the reply, independently
+of the mutation lock. Loss during the final ownership read withholds the
+invite and permits one closed uncertainty error. Keep the consumed journal
+and successful mint record. Append uncertainty only under original custody.
+Keep the slot through the attempt. A send cannot prove receipt. A failed
+transport never permits a second reply.
 Other lifecycle calls keep accepted first.
 Terminal success, both child frame and compact D-Bus `(s)` JSON, is exactly
 `{"result":"complete","invite":"<text>","expires_at":<int>}` with the exact
@@ -652,8 +656,13 @@ sequenceDiagram
     H->>I: Local mint, never remote admin key
     H->>C: Persist invite digest (private root-peer IPC)
     H->>H: Persist B16 outcome and prepare the reply
-    H->>H: Recheck caller, owner, slot, cancellation, original 120 s deadline and invite expiry
-    H-->>L: Sole terminal reply: complete + invite + expires_at (no prior accepted)
+    H->>H: Recheck caller and owner, then check loss, slot, cancellation, deadline and expiry
+    alt Caller loss wins
+        H-->>L: Attempt one closed uncertain error
+    else Invite attempt wins
+        H-->>L: Attempt complete + invite + expires_at once
+    end
+    Note over L,M: Continue only on actual invite receipt
     L-->>M: User transfers invite
     M->>I: Join Headscale with one-use pre-auth key
     M->>C: POST /pair/invite (secret); sidecar attaches WhoIs identity

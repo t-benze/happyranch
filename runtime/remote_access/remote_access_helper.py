@@ -102,6 +102,8 @@ class RemoteAccessHelper:
         self.exit_requested = False
         self.name_owned = False
         self.lock = threading.RLock()
+        self._invite_lock = threading.Lock()
+        self._lost_invite: LifecycleCapture | None = None
         self.cursors: dict[str, str] = {}
         self.inflight: Capture | LifecycleCapture | None = None
         self.generations = _helper_generation.HomeGenerationReader()
@@ -1188,10 +1190,14 @@ class RemoteAccessHelper:
                     if self._uid(capture.sender) != capture.uid:
                         raise Refused('disconnected')
                     self.audit.check_owner()
-                    operation.budget.remaining()
-                    if self.cancelled or self.inflight is not capture or time.time() >= frame['expires_at']:
-                        raise Refused('unavailable')
-                    reply_attempted = True
+                    # Commit once against loss published during any blocking read.
+                    # Only clock and in-memory checks here. Send outside this lock.
+                    with self._invite_lock:
+                        operation.budget.remaining()
+                        if (self._lost_invite is capture or self.cancelled or self.inflight is not capture
+                                or time.time() >= frame['expires_at']):
+                            raise Refused('unavailable')
+                        reply_attempted = True
 
                 self._reply(capture.message, frame, before_send=before_send)
                 result = {'outcome': 'complete', 'invite': 'issued', 'cleanup': 'not_needed',
@@ -1411,11 +1417,19 @@ class RemoteAccessHelper:
 
     def _owner_changed(self, connection: Gio.DBusConnection, sender: str, path: str,
                        interface: str, signal: str, parameters: GLib.Variant, data: object) -> None:
+        capture = self.inflight
         name, old, new = parameters.unpack()
         if name.startswith(':') and old and not new:
+            matches = isinstance(capture, (Capture, _helper_lifecycle.LifecycleCapture)) and capture.sender == name
+            if matches and capture.method == 'IssueInvite':
+                # effect_guard holds self.lock through dispatch. Publish loss first,
+                # then drop the decision lock before cursor and polkit cleanup.
+                with self._invite_lock:
+                    if self.inflight is capture:
+                        self._lost_invite = capture
             with self.lock:
                 self.cursors.pop(name, None)
-                if isinstance(self.inflight, (Capture, _helper_lifecycle.LifecycleCapture)) and self.inflight.sender == name:
+                if matches and self.inflight is capture:
                     self._cancel('disconnected')
 
 

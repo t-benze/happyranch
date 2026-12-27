@@ -209,15 +209,36 @@ def validate_home_ownership(root: Path, command: list[str]) -> None:
     expect("checked Home dispatch, ownership and rules", command, 0)
     issuer = "runtime/remote_access/invite_issuer.py"
     invites = "runtime/remote_access/helper_invite_backend.py"
-    send = ("def _reply():\n    reply.set_body(body)\n    if before_send is not None:\n"
-            "        before_send()\n    self.connection.send_message(reply, flags)\n"
-            "def _run_issue_invite():\n    def before_send():\n"
-            "        before_commit()\n        _helper_invite.validate_issued(frame)\n"
-            "        if self._uid(capture.sender) != capture.uid:\n            raise Refused('disconnected')\n"
-            "        self.audit.check_owner()\n        operation.budget.remaining()\n"
-            "        if self.cancelled or self.inflight is not capture or time.time() >= frame['expires_at']:\n"
-            "            raise Refused('unavailable')\n        reply_attempted = True\n"
-            "    self._reply(capture.message, frame, before_send=before_send)\n")
+    prefix = ("def _reply():\n    reply.set_body(body)\n    if before_send is not None:\n"
+              "        before_send()\n    self.connection.send_message(reply, flags)\n"
+              "def _run_issue_invite():\n    def before_send():\n"
+              "        before_commit()\n        _helper_invite.validate_issued(frame)\n"
+              "        if self._uid(capture.sender) != capture.uid:\n            raise Refused('disconnected')\n"
+              "        self.audit.check_owner()\n")
+    reply = "    self._reply(capture.message, frame, before_send=before_send)\n"
+    unsafe = ("        operation.budget.remaining()\n"
+              "        if self.cancelled or self.inflight is not capture or time.time() >= frame['expires_at']:\n"
+              "            raise Refused('unavailable')\n        reply_attempted = True\n")
+    blocked = ("def _owner_changed():\n    name, old, new = parameters.unpack()\n"
+               "    if name.startswith(':') and old and not new:\n"
+               "        with self.lock:\n            self._cancel('disconnected')\n")
+    write(root, helper, blocked + prefix + unsafe + reply)
+    expect("loss blocked behind invite dispatch", command, 1, (
+        f"{helper}:2 -> HOME003", f"{helper}:13 -> HOME003", "publish", "attempt"))
+    loss = ("def _owner_changed():\n    capture = self.inflight\n    name, old, new = parameters.unpack()\n"
+            "    if name.startswith(':') and old and not new:\n"
+            "        matches = isinstance(capture, (Capture, _helper_lifecycle.LifecycleCapture))"
+            " and capture.sender == name\n"
+            "        if matches and capture.method == 'IssueInvite':\n"
+            "            with self._invite_lock:\n                if self.inflight is capture:\n"
+            "                    self._lost_invite = capture\n"
+            "        with self.lock:\n            self.cursors.pop(name, None)\n"
+            "            if matches and self.inflight is capture:\n                self._cancel('disconnected')\n")
+    send = prefix + (
+        "        with self._invite_lock:\n            operation.budget.remaining()\n"
+        "            if (self._lost_invite is capture or self.cancelled or self.inflight is not capture"
+        " or time.time() >= frame['expires_at']):\n"
+        "                raise Refused('unavailable')\n            reply_attempted = True\n") + reply
     write(root, helper, send.replace("    reply.set_body(body)\n", "").replace(
           "    self.connection", "    reply.set_body(body)\n    self.connection").replace(
           "operation.budget.remaining()", "read()").replace(", before_send=before_send", ""))
@@ -229,12 +250,16 @@ def validate_home_ownership(root: Path, command: list[str]) -> None:
               "    os.fsync(fd)\n    self._check_owner(parent)\n    os.replace('invite-issuer.pending', journal)\n")
     write(root, issuer, writes.replace("self._check_owner(parent)", "read()"))
     expect("invite admission lost before use", command, 1, (
-        f"{helper}:6 -> HOME003", f"{helper}:8 -> HOME003", f"{helper}:18 -> HOME003",
+        f"{helper}:6 -> HOME003", f"{helper}:8 -> HOME003", f"{helper}:19 -> HOME003",
         f"{invites}:3 -> HOME003", f"{issuer}:4 -> HOME003", f"{issuer}:7 -> HOME003",
         f"{issuer}:10 -> HOME003", "before_send", "_issuer_guard", "_check_owner(parent)"))
-    write(root, helper, send)
+    write(root, helper, send.replace("with self._invite_lock:", "with self.lock:") +
+          loss.replace("with self._invite_lock:", "with self.lock:"))
     write(root, invites, composition + composition.replace("_issue(", "_recover("))
     write(root, issuer, writes)
+    expect("mutation lock cannot serialize loss", command, 1, (
+        f"{helper}:8 -> HOME003", f"{helper}:20 -> HOME003", "publish", "attempt"))
+    write(root, helper, send + loss)
     expect("guarded invite dispatch and journal", command, 0)
     for relative in (firewall, inventory, refresh, installer, helper, backend, issuer, invites):
         (root / relative).unlink()

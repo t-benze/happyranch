@@ -11,7 +11,8 @@ None == 5
 Init == /\ lock = 0 /\ intent = 0 /\ witness = 0 /\ pending = FALSE
         /\ release = FALSE /\ snapshot = 0 /\ lost = FALSE /\ bad = FALSE
         /\ directory \in {0,1} /\ origin = IF directory = 0 THEN "absent" ELSE "existing"
-        /\ settlement = [stage |-> 0, child |-> 0, cut |-> 0, expired |-> 0, path |-> 0, epoch |-> None]
+        /\ settlement = [stage |-> 0, child |-> 0, cut |-> 0, expired |-> 0,
+                          path |-> 0, epoch |-> None, callerLoss |-> 0, replies |-> 0]
         /\ observed = None /\ tried = FALSE /\ resumed = FALSE
         /\ old = [writer |-> 0, path |-> 0, epoch |-> None, anchor |-> None]
 \* 1 and 3 are intent for launches 1 and 2. 2 and 4 are abandoned.
@@ -62,7 +63,7 @@ Valid(path,seen,anchor) == seen # None /\ seen = anchor /\ (~PinDirectory \/ pat
 \* Check that lock before the holder's first write (8), then the producer
 \* checks again at publication. Never replace the admitted tuple.
 Admit == /\ lock = 3 /\ settlement.stage = 0 /\ Valid(directory,observed,witness)
-         /\ settlement' = [stage |-> 7, child |-> 0, cut |-> 0, expired |-> 0, path |-> directory, epoch |-> observed]
+         /\ settlement' = [settlement EXCEPT !.stage = 7, !.path = directory, !.epoch = observed]
          /\ lock' = 0 /\ observed' = None
          /\ UNCHANGED <<intent,witness,pending,release,lost,bad,snapshot>>
 SettledOwner == settlement.path = directory /\ settlement.epoch = intent /\ Consistent
@@ -118,8 +119,23 @@ Resume == /\ old.writer # 0 /\ ~resumed /\ resumed' = TRUE
 \* A release operation is admitted. Return from lineage (9), acquire
 \* the issuer lock and read (10), create and sync pending (11), publish.
 \* Observe the audit tail (1), append (2), sync (3), validate (4),
-\* construct (12), then attempt delivery (5). Loss settles uncertain (6).
-Outstanding == settlement.stage \in (1..4 \cup 9..12)
+\* construct (12), recheck UID (13), commit the invite attempt (5).
+\* 6 is refusal or uncertainty before an invite attempt, 14 failed transport.
+Outstanding == settlement.stage \in (1..4 \cup 9..13)
+\* The matching signal can run during the final owner read or after
+\* committing the attempt. A blocked callback misses the first ordering.
+CheckCaller == TRUE
+BlockCallback == FALSE
+CallerLoss ==
+    /\ settlement.stage \in {13,5} /\ settlement.callerLoss = 0
+    /\ settlement' = [settlement EXCEPT !.callerLoss = settlement.stage]
+    /\ UNCHANGED <<lock,intent,witness,pending,release,snapshot,lost,bad,directory,
+                   observed,old,tried,resumed,origin>>
+TransportFailure ==
+    /\ settlement.stage = 5
+    /\ settlement' = [settlement EXCEPT !.stage = 14]
+    /\ UNCHANGED <<lock,intent,witness,pending,release,snapshot,lost,bad,directory,
+                   observed,old,tried,resumed,origin>>
 \* A single original deadline. No transition refreshes the budget.
 CheckDeadline == TRUE
 IgnoreDeadline == FALSE
@@ -136,15 +152,18 @@ Advance ==
     /\ Outstanding
     /\ LET inTime == settlement.expired = 0
            use == (~PinDirectory \/ SettledOwner) /\ (~CheckDeadline \/ inTime)
+                  /\ (~CheckCaller \/ settlement.callerLoss = 0)
            next == CASE settlement.stage = 11 -> 1
                      [] settlement.stage = 4 -> 12
-                     [] settlement.stage = 12 -> 5
+                     [] settlement.stage = 13 -> 5
                      [] OTHER -> settlement.stage + 1
-       IN /\ settlement' = [settlement EXCEPT !.stage = IF use THEN next ELSE 6]
+       IN /\ settlement' = [settlement EXCEPT !.stage = IF use THEN next ELSE 6,
+                    \* At the final decision commit one invite or one closed error.
+                    !.replies = IF settlement.stage = 13 THEN @ + 1 ELSE @]
           /\ bad' = (bad \/ (use /\ (~SettledOwner \/ ~inTime)))
     /\ UNCHANGED <<lock,intent,witness,pending,release,snapshot,lost,directory,observed,old,
                    tried,resumed,origin>>
-Next == Stage \/ First \/ Advance \/ ReplaceDuringSettlement \/ Expire
+Next == CallerLoss \/ TransportFailure \/ Stage \/ First \/ Advance \/ ReplaceDuringSettlement \/ Expire
         \/ (Stable /\ UNCHANGED <<directory,old,tried,resumed,origin>>)
         \/ ((Displace \/ Contend \/ Resume) /\ UNCHANGED <<origin,settlement>>)
 Spec == Init /\ [][Next]_vars /\ WF_vars(Next)
@@ -163,6 +182,13 @@ NoForeignOpen == origin # "foreignOpen"
 NoForeignSync == origin # "foreignSync"
 NoChildAdoption == ~(settlement.stage = 8 /\ settlement.epoch = 2 /\ settlement.child # settlement.path)
 NoChildRefusal == ~(settlement.stage = 6 /\ settlement.epoch = 2 /\ ~release /\ directory = 2)
+NoCallerSend == settlement.callerLoss = 13 => settlement.stage \notin {5,14}
+SingleReply == /\ settlement.replies <= 1
+               /\ (settlement.stage \in {5,14} \/ (settlement.stage = 6 /\ settlement.callerLoss = 13))
+                  => settlement.replies = 1
+NoCallerRefusal == ~(settlement.stage = 6 /\ settlement.callerLoss = 13 /\ SettledOwner
+                     /\ settlement.expired = 0 /\ settlement.replies = 1)
+NoFailedAttempt == ~(settlement.stage = 14 /\ settlement.callerLoss = 5 /\ settlement.replies = 1)
 NoLateReply == settlement.stage = 5 => SettledOwner
 NoFinalDelivery == ~(settlement.stage = 5 /\ settlement.cut = 4)
 NoStaleLock == ~(settlement.cut = 9 /\ settlement.stage = 10)

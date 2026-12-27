@@ -953,6 +953,7 @@ def mount(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> SimpleNamespace:
     spec.loader.exec_module(h)
     helper = h.RemoteAccessHelper.__new__(h.RemoteAccessHelper)
     helper.lock = threading.RLock()
+    helper._invite_lock, helper._lost_invite = threading.Lock(), None
     helper.cursors = {}
     helper.inflight = None
     helper.exit_requested = False
@@ -4927,6 +4928,144 @@ def test_issue_invite_native_dispatch(issue_mount: Any, monkeypatch: pytest.Monk
     assert h.invite_observation[2]['invite'] == ('issued' if cut == 'stable' else 'uncertain')
     retained = repr((rows, journal, h.lifecycle_result, h.invite_observation)) + caplog.text + ''.join(capsys.readouterr())
     assert 'hrinvite2:' not in retained
+
+
+@pytest.mark.parametrize('cut', ['stable', 'unrelated', 'body', 'loss', 'foreign', 'transport', 'successor'])
+def test_issue_invite_caller_loss(issue_mount: Any, monkeypatch: pytest.MonkeyPatch, cut: str,
+                                  caplog: Any, capsys: Any) -> None:
+    """Race the subscribing context against the accepted worker on separate threads."""
+    from dataclasses import replace
+    from runtime.remote_access.invite_v2 import decode
+
+    v = issue_mount
+    h, a = v.helper, _admitted_invite(v)
+    sr = v.h._source_record
+    sender = ':1.43' if cut == 'unrelated' else ':1.42'
+    h.cursors = {sender: 'cursor', ':1.44': 'other'}
+    waiting = threading.Event()
+    workers, attempts, steps, journal = [], [], [], []
+    mutation = h.lock
+
+    class ObservedLock:
+        # Keep the real RLock. Resume the read only when the signal has
+        # unpacked the loss and reached the contended cursor cleanup.
+        acquire, release = mutation.acquire, mutation.release
+
+        def __enter__(self) -> None:
+            if threading.current_thread() is signal and not waiting.is_set():
+                if mutation.acquire(blocking=False):
+                    mutation.release()
+                    raise AssertionError('worker did not hold the mutation lock')
+                waiting.set()
+            assert mutation.acquire(timeout=5)
+
+        def __exit__(self, *args: Any) -> None:
+            mutation.release()
+
+    signal = REAL_THREAD(target=h._owner_changed, daemon=True, args=(
+        None, 'org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus',
+        'NameOwnerChanged', Variant('(sss)', (sender, sender, '')), None))
+    h.lock = ObservedLock()
+
+    def lose_sender() -> None:
+        if sender == a.slot.sender:
+            h.connection.call_sync.side_effect = OSError('sender gone')
+        signal.start()
+        assert waiting.wait(5)
+        steps.append('loss')
+
+    def worker(**kwargs: Any) -> threading.Thread:
+        workers.append(REAL_THREAD(**kwargs))
+        return workers[-1]
+
+    def uid(*args: Any) -> Variant:
+        if journal:
+            assert args[3] == 'GetConnectionUnixUser' and args[4].unpack() == (a.slot.sender,)
+            steps.append('uid')
+        return Variant('(u)', (1000,))
+
+    read = sr._read
+
+    def observe(directory: int, owner: tuple, name: str) -> bytes | None:
+        data = read(directory, owner, name)
+        if steps == ['body', 'uid', 'uid'] and name == sr.NAME:
+            assert data and os.fstat(directory).st_ino == a.owner[1]
+            steps.append('intent')
+            if cut in ('loss', 'foreign', 'unrelated'):
+                lose_sender()
+                if cut == 'foreign':
+                    a.displace('inode')
+        elif name == sr.ANCHOR and 'intent' in steps and 'anchor' not in steps:
+            assert data
+            steps.append('anchor')
+        return data
+
+    class Reply:
+        def set_body(self, variant: Variant) -> None:
+            frame = json.loads(variant.unpack()[0])
+            assert set(frame) == {'result', 'invite', 'expires_at'} and frame['result'] == 'complete'
+            self.frame = frame
+            assert v.record()['outcome'] == 'issued' and v.record()['expires_at'] == frame['expires_at']
+            journal.append(v.journal.read_bytes())
+            steps.append('body')
+            if cut == 'body':
+                lose_sender()
+
+    def send(reply: Any, flags: int) -> None:
+        steps.append('attempt')
+        attempts.append(('invite' if isinstance(reply, Reply) else reply, h.inflight is a.slot,
+                         h._activation() == a.owner, h.clock() < a.deadline, time.time() < v.record()['expires_at']))
+        if isinstance(reply, Reply):
+            decoded = decode(reply.frame['invite'], now=int(time.time()))
+            assert decoded.expires_at == reply.frame['expires_at']
+        if cut in ('transport', 'successor'):
+            lose_sender()
+            if cut == 'successor':
+                h.inflight = a.successor = replace(a.slot)
+            raise OSError('synthetic lost transport')
+
+    monkeypatch.setattr(v.h.threading, 'Thread', worker)
+    monkeypatch.setattr(sr, '_read', observe)
+    h.connection.call_sync.side_effect = uid
+    h.connection.send_message = send
+    h._error = type(h)._error.__get__(h)
+    v.message.new_method_reply = Reply
+    v.message.new_method_error_literal = lambda name, category: (name, category)
+    v.admit()
+    assert len(workers) == 1
+    workers[0].join(10)
+    assert not workers[0].is_alive()
+    if cut != 'stable':
+        assert signal.ident is not None
+        signal.join(5)
+        assert not signal.is_alive() and h.cursors == {':1.44': 'other'}
+    early = cut in ('loss', 'foreign', 'unrelated')
+    late = cut in ('transport', 'successor')
+    if cut == 'body':
+        assert steps == ['body', 'loss', 'attempt']
+    else:
+        assert steps == (['body', 'uid', 'uid', 'intent'] + ['loss'] * early
+                         + ['anchor', 'attempt'] + ['loss'] * late)
+    closed = ('ai.happyranch.RemoteAccess1.Error.uncertain', 'uncertain')
+    assert attempts == [(closed if cut in ('body', 'loss', 'foreign') else 'invite', True, cut != 'foreign', True, True)]
+    assert h.inflight is (a.successor if cut == 'successor' else None)
+    if cut in ('stable', 'unrelated', 'successor'):
+        assert not h.cancelled
+    assert h.lifecycle_operation.budget.deadline == a.deadline
+    assert journal == [v.journal.read_bytes()] and v.record()['outcome'] == 'issued'
+    assert v.control.reserve_invite.call_count == 2 and sum(e[0] == 'create' for e in v.events) == 1
+    rows = a.history()
+    success = cut in ('stable', 'unrelated')
+    assert rows[1]['outcome'] == 'succeeded'
+    assert [r['stage'] for r in rows] == (['intent', 'outcome'] if success or cut == 'foreign'
+                                          else ['intent', 'outcome', 'uncertain'])
+    assert h.lifecycle_result['outcome'] == ('complete' if success else 'uncertain')
+    observed = SimpleNamespace(generation=7, operation='b' * 32, release_uid=1000)
+    invite, _ = h._invite_status(1000, observed, time.monotonic() + 2)
+    assert invite.state.value == ('issued' if success else 'uncertain')
+    assert invite.deadline_utc_seconds == (v.record()['expires_at'] if success else None)
+    retained = repr((attempts, rows, journal, h.lifecycle_result, h.invite_observation, invite))
+    assert 'hrinvite2:' not in retained + caplog.text + ''.join(capsys.readouterr())
 
 
 @pytest.mark.parametrize('cut', ['stable', 'lineage', 'fresh', 'epoch', 'open', 'read', 'timeout', 'pending',

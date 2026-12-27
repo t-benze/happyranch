@@ -343,18 +343,32 @@ def home_ownership(relative: str, tree: ast.Module) -> list[str]:
                             and not any(k.arg == "before_send" and ast.unparse(k.value) == "before_send"
                                         for k in call.keywords)):
                         reject(call, "HOME003: pass before_send=before_send for the sole invite reply")
+            if func.name == "_owner_changed":
+                loss = func.body[-1]
+                if ([ast.unparse(s) for s in func.body[:-1]] != [
+                        "capture = self.inflight", "name, old, new = parameters.unpack()"]
+                        or not isinstance(loss, ast.If)
+                        or [ast.unparse(s) for s in loss.body[:2]] != [
+                            "matches = isinstance(capture, (Capture, _helper_lifecycle.LifecycleCapture))"
+                            " and capture.sender == name",
+                            "if matches and capture.method == 'IssueInvite':\n"
+                            "    with self._invite_lock:\n        if self.inflight is capture:\n"
+                            "            self._lost_invite = capture"]):
+                    reject(func, "HOME003: publish matching caller loss under _invite_lock for the same capture "
+                                 "before taking the mutation lock for cleanup")
             if func.name == "before_send":
-                tail = [ast.unparse(s) for s in func.body[-7:]]
-                if tail != [
+                if [ast.unparse(s) for s in func.body[-5:]] != [
                     "before_commit()", "_helper_invite.validate_issued(frame)",
                     "if self._uid(capture.sender) != capture.uid:\n    raise Refused('disconnected')",
-                    "self.audit.check_owner()", "operation.budget.remaining()",
-                    "if self.cancelled or self.inflight is not capture or time.time() >= frame['expires_at']:"
-                    "\n    raise Refused('unavailable')",
-                    "reply_attempted = True",
+                    "self.audit.check_owner()",
+                    "with self._invite_lock:\n    operation.budget.remaining()\n"
+                    "    if self._lost_invite is capture or self.cancelled or self.inflight is not capture"
+                    " or (time.time() >= frame['expires_at']):\n        raise Refused('unavailable')\n"
+                    "    reply_attempted = True",
                 ]:
-                    reject(func, "HOME003: in before_send revalidate caller, frame, owner, original budget, "
-                                 "cancellation, slot and expiry before marking the invite attempt")
+                    reject(func, "HOME003: after caller, frame and owner validation, check original budget, "
+                                 "caller loss, cancellation, slot and expiry and commit the attempt together "
+                                 "under _invite_lock before transport")
             if func.name == "_emit_enable_terminal":
                 for index, stmt in enumerate(func.body):
                     if (isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call)

@@ -4585,13 +4585,19 @@ commands wired in I5c. I4a mounts IssueInvite as specified below; B14 remains I4
 
 I4a mounted issuance transport (manager T1–T4):
 
-- **T1 timing:** IssueInvite alone sends no pre-worker accepted reply. Its sole
-  authenticated D-Bus reply follows worker return and B16 outcome persistence.
+- **T1 timing:** IssueInvite alone sends no pre-worker accepted reply. The worker
+  attempts the authenticated D-Bus success reply only after the issuer
+  returns and B16 persists the outcome.
   Construct the entire message first. After the blocking generation read,
   recheck the caller, admitted activation identity and epoch, original
-  120-second budget, cancellation, captured slot and invite expiry. Count
-  the attempt immediately before transport dispatch. The helper slot stays
-  held through that reply attempt. The native transport still allows
+  120-second budget, cancellation, captured slot and invite expiry.
+  A matching NameOwnerChanged publishes loss for the original capture
+  before waiting for the mutation lock. The worker uses the same short
+  lock to check loss and commit the sole attempt after blocking reads.
+  No I/O occurs under this lock. Cursor removal and polkit cancellation
+  follow outside it, with cancellation restricted to the original capture.
+  The helper slot stays held through the attempt. A successful send
+  does not establish receipt. The native transport still allows
   approximately 122 seconds. Enable/ReplaceFailed/Disable/CancelInvite/RecoverInvite keep
   accepted-before-effects. Refusal before effects uses a closed existing error;
   lost, late, malformed or expired post-dispatch results use the private
@@ -4614,10 +4620,12 @@ I4a mounted issuance transport (manager T1–T4):
   noninteger (including Boolean) expiry or expiry outside `(now, now+300]`.
   Validation and the original deadline are checked again after B16 settlement
   and the final blocking revalidation read, immediately before the secret reply.
-  Loss during construction or the final read withholds the invite. Send one
-  closed uncertainty error if no transport attempt has begun. Retain the
-  consumed issuer journal and settled B16 outcome. Append B16 uncertainty
-  only with the original custody. Never roll back or re-mint.
+  Caller loss published before the attempt, including between the final
+  intent and anchor reads, withholds the invite. Attempt one closed
+  uncertainty error and report uncertainty for this operation and its
+  same-generation observation. Retain the consumed issuer journal and
+  settled B16 outcome. Append B16 uncertainty only with the original
+  custody. Never roll back or re-mint.
 - **T4 secrecy:** text exists only in memory and that one authenticated reply;
   never in StatusV2, retained B16 audit, issuer journal, logs, exception/error
   text or stderr. Child stderr remains DEVNULL. Error mapping uses categories,
