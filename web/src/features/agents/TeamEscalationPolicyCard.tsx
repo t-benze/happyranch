@@ -59,10 +59,10 @@ export function TeamEscalationPolicyEntryCard({ agent }: { agent: { name: string
 
 export function TeamEscalationPolicyCard({
   agent,
-  onDirtyChange,
+  onDraftChange,
 }: {
   agent: { name: string; team: string; role: string };
-  onDirtyChange?: (dirty: boolean) => void;
+  onDraftChange?: (unsavedKey: string | null) => void;
 }): JSX.Element {
   const query = useTeamEscalationPolicy(agent);
   const { t, render } = useTranslation();
@@ -89,10 +89,11 @@ export function TeamEscalationPolicyCard({
     });
   }, [data]);
 
-  const dirty = editor ? draftKey(editor.draft) !== editor.baseline : false;
+  const key = editor ? draftKey(editor.draft) : null;
+  const dirty = key !== null && key !== editor?.baseline;
   useEffect(() => {
-    onDirtyChange?.(dirty);
-  }, [dirty, onDirtyChange]);
+    onDraftChange?.(dirty ? key : null);
+  }, [dirty, key, onDraftChange]);
   useEffect(() => {
     if (!dirty) return;
     const warn = (event: BeforeUnloadEvent) => {

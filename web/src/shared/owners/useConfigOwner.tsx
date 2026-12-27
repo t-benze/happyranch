@@ -92,7 +92,7 @@ export interface ConfigOwnerOptions {
   onAcknowledgeUnknown?: () => void;
   /** Current readback displayed by the shared hold panel for this opted-in owner. */
   unknownObservation?: () => ReactNode;
-  /** The editor keeps its own router leave guard (see `OwnerIdentity`). */
+  /** The editor keeps its own leave dialog (see `OwnerIdentity`). */
   ownNavigationGuard?: boolean;
 }
 

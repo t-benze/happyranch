@@ -9,11 +9,13 @@ export async function runSettingsNavigationCases(h, { org, policy, skill, held, 
   const timeout = '[data-testid="organization-fields"] input[type=number]';
   const selected = '.settings-row[aria-current=page]';
   const gate = '[data-owner-gate]';
-  const init = `${h.seedLocale('en')}
+  const browser = `${h.seedLocale('en')}
     localStorage.setItem('happyranch.theme', ${JSON.stringify(theme)});
-    const events = new Map();
     window.arrivals = [];
-    navigation.addEventListener('currententrychange', () => arrivals.push(location.pathname));
+    navigation.addEventListener('currententrychange', () => arrivals.push(location.pathname));`;
+  const init = `${browser}
+    const events = new Map();
+    window.connectionRequest = () => events.get('app.dialogRequested')?.('{"schema":2,"dialog":"connection"}');
     window.settingsRequest = () => events.get('app.dialogRequested')?.('{"schema":2,"dialog":"settings"}');
     window.happyranchConnection = {
       on(key, fn) { events.set(key, fn); return () => events.delete(key); },
@@ -26,10 +28,10 @@ export async function runSettingsNavigationCases(h, { org, policy, skill, held, 
   const read = expression => evaluate(page, expression);
   const click = async expression => { await clickSrc(page, expression); await pause(); };
   const act = async expression => { await read(expression); await pause(); };
-  const open = async (id, title, path, selector) => {
+  const open = async (id, title, path, selector, desktop = true, prefix = root) => {
     beginCase(id, title);
     start = ledger.length;
-    page = await openPage(base + root + path, { init, width: 1280, height: 820 });
+    page = await openPage(base + prefix + path, { init: desktop ? init : browser, width: 1280, height: 820 });
     check('editor ready', await waitTrue(page, `!!${q(selector)}`, selector), true);
     check('theme', await read('document.documentElement.dataset.theme'), theme);
   };
@@ -110,6 +112,133 @@ export async function runSettingsNavigationCases(h, { org, policy, skill, held, 
       ['Escalate «raw» scope changes.', false, true]);
   }
   await finish();
+
+  const capacity = 'settings/daemon-capacity';
+  const capacityRow = q('.settings-row[href$="/daemon-capacity"]');
+  const generalRow = q('.settings-row[href$="/organization"]');
+  const workers = '#capacity-workers';
+  const policyField = '[data-testid="team-escalation-policy"] textarea';
+  const policyPage = policy.path.slice(root.length);
+  const stay = button('Stay on page');
+  const leave = button('Discard and continue');
+  const dialogs = `[...document.querySelectorAll('[role=dialog], [role=alertdialog]')]`;
+  const repeat = async (id, request, path, row, field, draft) => {
+    const prompt = `[location.pathname, ${q(selected)}?.innerText ?? null, ${q(field)}?.value,
+      ${dialogs}.map(el => el.querySelector('h2')?.textContent), document.activeElement === ${stay}]`;
+    const title = field === workers ? 'Discard unsaved capacity changes?' : 'Discard unsaved policy changes?';
+    const expected = [path, row, draft, [title], true];
+    check('one private prompt', await read(prompt), expected);
+    await read(`${leave}.focus()`);
+    check('moved off safe default', await read(`document.activeElement === ${leave}`), true);
+    await act(request);
+    check('repeat keeps first decision', await read(prompt), expected);
+    await capture(page, id, { theme });
+    // A blocked POP visits and restores a history entry. Count new arrivals
+    // from consent separately, including any redirect to a different page.
+    await read('arrivals.length = 0');
+  };
+  const arrival = async (path) => {
+    check('only original destination', await read(`[location.pathname, arrivals, ${dialogs}.length]`), [path, [path], 0]);
+  };
+  const escape = async () => {
+    for (const type of ['keyDown', 'keyUp']) {
+      await h.cdp.send('Input.dispatchKeyEvent', { type, key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 }, page.sessionId);
+    }
+    await pause();
+  };
+
+  await open('policy-forward', 'Forward cannot substitute Agents for Skills', policyPage, policyField);
+  await click(settings);
+  await click(q('aside a[href$="/agents"]'));
+  await act('history.back()');
+  await act('history.back()');
+  await fill(policyField, policy.draft);
+  await act('history.forward()');
+  await click(skills);
+  await repeat('policy-forward', 'history.forward()', root + general, 'General', policyField, policy.draft);
+  await click(leave);
+  await arrival(root + 'skills');
+  await act('history.go(-2)');
+  check('only saved policy on return', await read(`[location.pathname, ${policy.control}?.value, ${dialogs}.length]`),
+    [policy.path, 'Escalate «raw» scope changes.', 0]);
+  await finish();
+
+  for (const desktop of [true, false]) {
+    const id = desktop ? 'policy-back' : 'policy-browser';
+    await open(id, 'An otherwise allowed Back cannot dismiss a private exit', policyPage, policyField, desktop);
+    // Browser Settings is a real departure. Seed a Forward entry before editing.
+    if (!desktop) {
+      await click(settings);
+      await act('history.back()');
+    }
+    await fill(policyField, policy.draft);
+    if (desktop) {
+      await act('settingsRequest()');
+      await click(preferences);
+    }
+    await click(skills);
+    const path = desktop ? root + language : policy.path;
+    await repeat(id, desktop ? 'history.back()' : 'history.forward()', path, desktop ? 'Language' : null, policyField, policy.draft);
+    if (await read(`!!${stay}`)) {
+      await click(stay);
+      check('Stay cancels and keeps edit', await read(`[location.pathname, ${policy.control}?.value, arrivals, ${dialogs}.length]`),
+        [path, policy.draft, [], 0]);
+      await click(skills);
+      await click(leave);
+      await arrival(root + 'skills');
+    }
+    await finish();
+  }
+
+  for (const desktop of [true, false]) {
+    const id = desktop ? 'capacity-back' : 'capacity-browser';
+    const cedar = '/orgs/cedar/';
+    await open(id, 'Back cannot substitute Language for General', language, '.settings-row', desktop, cedar);
+    await click(capacityRow);
+    await fill(workers, '01');
+    await click(generalRow);
+    await repeat(id, 'history.back()', cedar + capacity, 'Capacity', workers, '01');
+    await click(stay);
+    check('Stay retains invalid input', await read(`[location.pathname, ${q(workers)}?.value, arrivals, ${dialogs}.length]`),
+      [cedar + capacity, '01', [], 0]);
+    await click(generalRow);
+    await repeat(id + '-discard', 'history.back()', cedar + capacity, 'Capacity', workers, '01');
+    await click(leave);
+    await arrival(cedar + general);
+    // If the broken exit used Back, another Back would leave the document.
+    if (await read("location.pathname === '/orgs/cedar/settings/organization'")) {
+      await act('history.back()');
+      check('clean Capacity on return', await read(`[location.pathname, ${q(workers)}?.value, ${dialogs}.length]`),
+        [cedar + capacity, '6', 0]);
+    }
+    await finish();
+  }
+
+  for (const choice of ['Stay', 'Escape', 'Discard']) {
+    const id = 'capacity-connection-' + choice;
+    await open(id, 'Connection cannot stack or replace a Capacity exit', general, '.settings-row');
+    await click(capacityRow);
+    await fill(workers, '01');
+    await click(preferences);
+    check('subscribed Connection request', await read("events.has('app.dialogRequested')"), true);
+    await repeat(id, 'connectionRequest()', root + capacity, 'Capacity', workers, '01');
+    if (await read(`${dialogs}.length === 1`)) {
+      if (choice === 'Escape') await escape();
+      else await click(choice === 'Stay' ? stay : leave);
+      if (choice === 'Discard') {
+        await arrival(root + language);
+        await act('history.back()');
+      }
+      check('no stale prompt or deferred Connection', await read(`[location.pathname, ${q(workers)}?.value, ${dialogs}.length]`),
+        [root + capacity, choice === 'Discard' ? '6' : '01', 0]);
+      await act('connectionRequest()');
+      if (choice !== 'Discard') await click(button('Discard changes and open Connection'));
+      check('fresh Connection', await read(`${dialogs}.map(el => el.dataset.desktopDialog)`), ['connection']);
+      await escape();
+      check('closed cleanly', await read(`[location.pathname, ${q(workers)}?.value, ${dialogs}.length]`), [root + capacity, '6', 0]);
+    }
+    await finish();
+  }
 
   for (const hidden of [true, false]) {
     await open(hidden ? 'hidden' : 'foreground', 'Create success opens detail only with Main in front', create, name);

@@ -92,8 +92,8 @@ export interface OwnerIdentity {
   /** For `settings` owners: the Settings dialog page that shows it. */
   section?: string | null;
   /**
-   * True for an editor with its own router leave guard (Capacity's documented
-   * leave dialog, the team escalation policy page). See
+   * True for an editor with its own leave dialog (Capacity, team escalation
+   * policy). See
    * `sharedRouterGuardNeeded`; dialog/page/org gates always count it.
    */
   ownNavigationGuard?: boolean;
@@ -197,14 +197,9 @@ export function selectOwnerBlocking(
 }
 
 /**
- * Whether the shared router blocker must be mounted. React Router consults
- * only the LAST registered blocker, so editors with their own leave guard
- * (`ownNavigationGuard`: Capacity, the team escalation policy page) keep
- * theirs only while exactly one such editor is mounted, it is the only
- * non-clean owner and its state is dirty/failed. In every other case the
- * shared blocker mounts (re-registered last) and evaluates every owner:
- * a sent pending/unknown save is never left to a private Discard, and two
- * private guards never shadow each other.
+ * Use an editor's own leave dialog only for a sole mounted self-guarded
+ * editor with unsent edits and no other non-clean owner. The same router
+ * blocker handles both presentations, including holds for sent work.
  */
 export function sharedRouterGuardNeeded(owners: readonly OwnerRecord[]): boolean {
   const selfGuarded = owners.filter((owner) => owner.ownNavigationGuard && !owner.detached);
@@ -256,6 +251,15 @@ export interface OwnerRegistry {
   subscribe: (listener: () => void) => () => void;
 }
 
+export const sameOwnerIdentity = (owner: OwnerIdentity, identity: OwnerIdentity): boolean =>
+  owner.scope === identity.scope &&
+  owner.page === identity.page &&
+  (owner.subject ?? null) === (identity.subject ?? null) &&
+  owner.org === identity.org &&
+  owner.computer === identity.computer &&
+  (owner.section ?? null) === (identity.section ?? null) &&
+  (owner.ownNavigationGuard ?? false) === (identity.ownNavigationGuard ?? false);
+
 export function createOwnerRegistry(): OwnerRegistry {
   const owners = new Map<string, MutableOwner>();
   const listeners = new Set<() => void>();
@@ -288,15 +292,6 @@ export function createOwnerRegistry(): OwnerRegistry {
     for (const listener of [...listeners]) listener();
   };
 
-  const sameIdentity = (owner: MutableOwner, identity: OwnerIdentity): boolean =>
-    owner.scope === identity.scope &&
-    owner.page === identity.page &&
-    (owner.subject ?? null) === (identity.subject ?? null) &&
-    owner.org === identity.org &&
-    owner.computer === identity.computer &&
-    (owner.section ?? null) === (identity.section ?? null) &&
-    (owner.ownNavigationGuard ?? false) === (identity.ownNavigationGuard ?? false);
-
   /** Forget a detached owner once nothing is outstanding. */
   const dropResolved = (owner: MutableOwner): void => {
     if (owner.detached && owner.inFlight.size === 0 && owner.unknownSeqs.size === 0) owners.delete(owner.id);
@@ -306,7 +301,7 @@ export function createOwnerRegistry(): OwnerRegistry {
     register(id, identity) {
       const existing = owners.get(id);
       if (existing) {
-        if (!sameIdentity(existing, identity)) {
+        if (!sameOwnerIdentity(existing, identity)) {
           Object.assign(existing, identity);
           publish();
         }
@@ -333,7 +328,7 @@ export function createOwnerRegistry(): OwnerRegistry {
     },
     identify(id, identity) {
       const owner = owners.get(id);
-      if (!owner || sameIdentity(owner, identity)) return;
+      if (!owner || sameOwnerIdentity(owner, identity)) return;
       Object.assign(owner, identity);
       publish();
     },

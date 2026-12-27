@@ -1119,11 +1119,9 @@ is current that is the System health panel's background page
 (`lib/healthPanelLocation.ts`, THR-408), so opening or closing the panel over
 an editor (button, Esc/close/overlay, Back/Forward) and Health-only `?evidence=`
 replacements affect no owner and never prompt or hold, while a link out of the
-panel or Back/Forward to a different page still asks the gate. The editors'
-own leave guards (`useOwnNavigationBlocker`: Capacity, the team escalation
-policy page) use the same comparison (`mainPageChanged` in
-`lib/owners/ownerTransitions.ts`), so their private dialog never opens for
-the panel either; every router blocker goes through it.
+panel or Back/Forward to a different page still asks the gate. The blocker uses
+the same comparison (`mainPageChanged` in `lib/owners/ownerTransitions.ts`) for Capacity and team
+escalation policy, so their private dialogs also stay closed for the panel.
 Outcomes: nothing affected → the
 transition runs; dirty/failed → one prompt naming each owner's page · computer
 · org, **Keep editing** (default focus, Escape and the close button) or
@@ -1156,18 +1154,26 @@ before they can render or save under the new org. A reread (Check result,
 lifecycle, a save's refresh) moves an editor's saved baseline but never
 overwrites a newer unsent draft: custom-skill metadata adopts the reread
 values only while its draft still equals the previous baseline, so a newer
-draft stays dirty and leaving still prompts. React Router honours only the last registered blocker:
-editors with their own leave dialog (Capacity, the team escalation policy
-page, both registered with `ownNavigationGuard`) keep it only while exactly
-one such editor is mounted, it is the only unsaved owner and it has unsent
-edits (`sharedRouterGuardNeeded`). Otherwise the shared blocker mounts,
-re-registers last and covers them too, so a sent pending/unknown Capacity
-save gets the non-discardable hold (Capacity's own dialog also offers no
-Discard then) and the policy draft is never shadowed. A mounted shared
-blocker stays mounted while its gate is open, so the gate's proceed/reset
-always reaches the blocker that blocked the navigation. The Work Hours tier
-and eligibility dialogs ask the gate before their close button, Escape and
-Cancel.
+draft stays dirty and leaving still prompts.
+
+One router blocker handles both the shared gate and editor-specific leave
+dialogs. Capacity and team escalation policy
+register with `ownNavigationGuard`. When exactly one such editor is mounted
+and its unsent edits are the only outstanding work, `useOwnNavigationBlocker`
+presents its own **Stay on page** and **Discard and continue** prompt.
+The shared prompt or hold covers the other cases (`sharedRouterGuardNeeded`),
+including pending and unknown Capacity saves.
+
+The blocker stays mounted through settlement. A repeat, including an otherwise
+allowed history traversal or a desktop Settings or Connection request,
+refocuses Stay in the private dialog. Its original destination, proceed and
+cancel callbacks stay together. Stay and Escape cancel that exit. Discard
+checks the affected editor's identity, draft revision and unsent status again.
+If the draft changed or another affected owner now needs protection, the
+exit is cancelled and the user can request it again.
+
+The Work Hours tier and eligibility dialogs ask the gate before their close
+button, Escape and Cancel.
 
 Registered editors: Settings Organization form (`settings.organization`) and
 its Work Hours toggle and eligibility editor (`settings.workHours`, all

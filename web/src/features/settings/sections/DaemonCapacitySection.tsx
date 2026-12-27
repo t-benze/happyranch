@@ -381,7 +381,6 @@ export function DaemonCapacitySection(): JSX.Element {
   const reasonRef = useRef<HTMLTextAreaElement>(null);
   const ackRef = useRef<HTMLInputElement>(null);
   const reconciledRef = useRef<HTMLDivElement>(null);
-  const restoreFocusRef = useRef<HTMLElement | null>(null);
 
   const classification = useMemo(
     () => (query.data === undefined ? null : classifySnapshot(query.data)),
@@ -551,7 +550,7 @@ export function DaemonCapacitySection(): JSX.Element {
   const writeLocked = unresolved;
 
   // THR-387 S6-W2a: config owner `settings.capacity`. Its documented leave
-  // dialog stays the router guard only while Capacity is the only unsaved
+  // dialog handles the decision only while Capacity is the only unsaved
   // owner AND has unsent edits (dirty/failed). A sent pending/unknown save
   // goes to the shared hold (no Discard); the shared owner gate also covers
   // dialog close/switch, page and org changes (`sharedRouterGuardNeeded`).
@@ -565,7 +564,7 @@ export function DaemonCapacitySection(): JSX.Element {
     onDiscard: () => discardDraft(),
     ownNavigationGuard: true,
   });
-  const blocker = useOwnNavigationBlocker(dirty, owner.record);
+  const blocker = useOwnNavigationBlocker(owner.id);
   const ownerRef = useRef(owner);
   ownerRef.current = owner;
   // S6-W2b R1: a synchronous save latch, set BEFORE the native receipt is
@@ -695,12 +694,6 @@ export function DaemonCapacitySection(): JSX.Element {
     window.addEventListener('beforeunload', warn);
     return () => window.removeEventListener('beforeunload', warn);
   }, [dirty]);
-
-  useEffect(() => {
-    if (blocker.state === 'blocked' && restoreFocusRef.current === null) {
-      restoreFocusRef.current = document.activeElement as HTMLElement | null;
-    }
-  }, [blocker.state]);
 
   const consequence = useMemo(() => {
     if (snapshot === null || draftPair === null) return null;
@@ -1687,13 +1680,8 @@ export function DaemonCapacitySection(): JSX.Element {
         )}
       </details>
 
-      <Dialog
-        open={blocker.state === 'blocked'}
-        onOpenChange={(open) => {
-          if (!open && blocker.state === 'blocked') blocker.reset();
-        }}
-      >
-        <DialogContent className={DIALOG_FOCUS_RING} closeLabel={t('common.close')}>
+      <Dialog open={!!blocker} onOpenChange={(open) => { if (!open) blocker?.reset(); }}>
+        <DialogContent ref={blocker?.ref} data-owner-gate="prompt" className={DIALOG_FOCUS_RING} closeLabel={t('common.close')}>
           <DialogHeader>
             <DialogTitle>{t('settings.capacity.dialog.title')}</DialogTitle>
             <DialogDescription>
@@ -1705,12 +1693,8 @@ export function DaemonCapacitySection(): JSX.Element {
               size="sm"
               variant="ghost"
               className={FOCUS_RING}
-              onClick={() => {
-                if (blocker.state === 'blocked') blocker.reset();
-                const restore = restoreFocusRef.current;
-                restoreFocusRef.current = null;
-                queueMicrotask(() => restore?.focus());
-              }}
+              data-owner-gate-default
+              onClick={blocker?.reset}
             >
               {t('settings.capacity.dialog.stay')}
             </Button>
@@ -1720,10 +1704,7 @@ export function DaemonCapacitySection(): JSX.Element {
               <Button
                 size="sm"
                 className={`${PRIMARY_TONE} ${FOCUS_RING}`}
-                onClick={() => {
-                  restoreFocusRef.current = null;
-                  if (blocker.state === 'blocked') blocker.proceed();
-                }}
+                onClick={blocker?.proceed}
               >
                 {t('settings.capacity.dialog.discardContinue')}
               </Button>

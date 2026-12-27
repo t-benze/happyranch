@@ -994,9 +994,14 @@ contextual gate names affected pages, computers, organizations and edits.
 Keep editing is the safe default. Discard rechecks current context and covers
 only named unsent generations. Pending and unknown saves hold transitions
 that would hide or retire their owners, with waiting or Check result UI.
-A repeated request or history traversal refocuses the active gate. Keep the
-original transition until it runs or the user cancels it. A late save result
-cannot resume a cancelled exit.
+Repeated requests refocus the safe default of the active prompt or hold.
+The Capacity and team escalation policy leave dialogs share this decision.
+While either is open, another Settings or Connection event or a history
+traversal refocuses Stay on page, including a traversal normally allowed
+without consent. Never stack or replay a request. Keep the original action
+and cancellation together. Discard rechecks the affected owner and unsent
+revision before proceeding once. A late save result cannot resume a
+cancelled exit.
 Never infer discard or save consent from an event. See the
 [owner rules](../agent-guides/web-and-cli.md#config-owner-registry-and-contextual-owner-gate-thr-387-s6-w2a).
 

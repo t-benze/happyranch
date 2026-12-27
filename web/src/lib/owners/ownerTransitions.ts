@@ -40,9 +40,8 @@ export function orgOfPath(pathname: string): string | null {
  * Whether a navigation changes the page Main actually shows (path or query),
  * comparing Health URLs by their background page (../healthPanelLocation.ts).
  * Opening or closing the Health panel, Back/Forward over the same background
- * and Health-only query replacements return false. Every router blocker uses
- * this: the shared one below and the editors' own leave guards
- * (`useOwnNavigationBlocker`), so neither prompts for the panel.
+ * and Health-only query replacements return false. Both the shared prompt
+ * and the editors' own leave dialogs use this comparison.
  */
 export function mainPageChanged(currentLocation: PathLike, nextLocation: PathLike): boolean {
   const current = mainPageLocation(currentLocation);

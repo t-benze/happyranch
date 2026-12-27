@@ -16,11 +16,8 @@ export function TeamEscalationPolicyPage(): JSX.Element {
   const routes = useAgentsRoutes();
   const { t, render } = useTranslation();
   const teams = useTeamsList();
-  const [dirty, setDirty] = useState(false);
-  // THR-387 S6-W2a: the policy draft is a Main config owner. Its own leave
-  // dialog stays the router guard while it is the only unsaved owner; when
-  // another owner is unsaved too the shared gate (registered last) names it
-  // with the others, so the shared blocker never shadows this draft.
+  // Consecutive unsaved edits must have distinct owner revisions.
+  const [unsavedKey, setUnsavedKey] = useState<string | null>(null);
   // Discard remounts the card (its draft lives there), e.g. on an org change
   // that keeps this route mounted.
   const [draftKey, setDraftKey] = useState(0);
@@ -28,16 +25,16 @@ export function TeamEscalationPolicyPage(): JSX.Element {
     page: 'agents.escalationPolicy',
     subject: agentName ?? null,
     org: slug ?? null,
-    dirty,
-    draft: dirty,
+    dirty: unsavedKey !== null,
+    draft: unsavedKey,
     ownNavigationGuard: true,
     onDiscard: () => {
-      setDirty(false);
+      setUnsavedKey(null);
       setDraftKey((key) => key + 1);
     },
   });
 
-  const blocker = useOwnNavigationBlocker(dirty, owner.record);
+  const blocker = useOwnNavigationBlocker(owner.id);
 
   if (agents.isLoading || teams.isLoading) return <div className="text-text-muted p-8">{t('agents.policy.loadingAgent')}</div>;
   const agent = agents.data?.agents.find((item) => item.name === agentName);
@@ -57,17 +54,17 @@ export function TeamEscalationPolicyPage(): JSX.Element {
           <h1 id="team-policy-page-heading" className="font-display text-text-primary text-2xl font-medium">{t('agents.policy.title')}</h1>
           <p className="text-text-muted mt-1 text-sm">{policyAgent.team} · <IdentityName canonicalId={policyAgent.name} /></p>
         </header>
-        <TeamEscalationPolicyCard key={`${slug ?? ''}/${policyAgent.name}/${draftKey}`} agent={policyAgent} onDirtyChange={setDirty} />
+        <TeamEscalationPolicyCard key={`${slug ?? ''}/${policyAgent.name}/${draftKey}`} agent={policyAgent} onDraftChange={setUnsavedKey} />
       </section>
-      <Dialog open={blocker.state === 'blocked'} onOpenChange={(open) => { if (!open && blocker.state === 'blocked') blocker.reset(); }}>
-        <DialogContent aria-label={t('agents.policy.discardAria')} closeLabel={t('common.close')}>
+      <Dialog open={!!blocker} onOpenChange={(open) => { if (!open) blocker?.reset(); }}>
+        <DialogContent ref={blocker?.ref} data-owner-gate="prompt" aria-label={t('agents.policy.discardAria')} closeLabel={t('common.close')}>
           <DialogHeader>
             <DialogTitle>{t('agents.policy.discardTitle')}</DialogTitle>
             <DialogDescription>{t('agents.policy.discardBody')}</DialogDescription>
           </DialogHeader>
           <DialogFooter>
-            <Button size="sm" variant="ghost" onClick={() => blocker.state === 'blocked' && blocker.reset()}>{t('agents.policy.stay')}</Button>
-            <Button size="sm" onClick={() => blocker.state === 'blocked' && blocker.proceed()}>{t('agents.policy.discard')}</Button>
+            <Button size="sm" variant="ghost" data-owner-gate-default onClick={blocker?.reset}>{t('agents.policy.stay')}</Button>
+            <Button size="sm" onClick={blocker?.proceed}>{t('agents.policy.discard')}</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

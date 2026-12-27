@@ -88,7 +88,7 @@ const chromeBin = arg('chrome', process.env.CHROME_BIN || 'google-chrome');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const sha256 = (buffer) => createHash('sha256').update(buffer).digest('hex');
 
-const ORG = 'test-org';
+const ORG = arg('slice') === 'settings-navigation' ? 'willow' : 'test-org';
 const LOCALE_KEY = 'happyranch.ui.locale';
 const EXTERNAL_BLOCK = ['https://*', 'http://*.com/*', 'http://*.net/*'];
 const MIME = {
@@ -2018,7 +2018,11 @@ async function main() {
     } else if (selectedSlice === 'feature-flags') {
       await runFeatureFlagsCases({ ...h, openPage, closePage, capture, check, beginCase, endCase, cdp, ledger: LEDGER, base, tr, seedLocale, chineseNavigator: CHINESE_NAVIGATOR, fixture: ffFixture, currentCase: () => current }, { org: ORG, expectProfile, buildLog, distIndexSha256: fingerprint.indexHtmlSha256 });
     } else if (selectedSlice === 'settings-navigation') {
-      await runSettingsNavigationCases({ ...h, openPage, closePage, capture, check, beginCase, endCase, ledger: LEDGER, base, seedLocale, tr },
+      API_ROUTES['/api/v1/orgs'].orgs.push({ slug: 'cedar', root: '/runtime/cedar' });
+      for (const [path, reply] of Object.entries(API_ROUTES)) {
+        if (path.startsWith('/api/v1/orgs/willow/')) API_ROUTES[path.replace('/willow/', '/cedar/')] = reply;
+      }
+      await runSettingsNavigationCases({ ...h, cdp, openPage, closePage, capture, check, beginCase, endCase, ledger: LEDGER, base, seedLocale, tr },
         { org: ORG, policy: SWITCH_ROUTES.find(row => row.id === 'agent-policy-draft'), skill: W4C_CUSTOM, held, theme: arg('theme', 'light') });
     } else if (selectedSlice === 'work-hours-reachability') {
       await runWorkHoursCases({ ...h, openPage, closePage, capture, check, beginCase, endCase, crossTabSwitch, cdp, ledger: LEDGER, base, tr, seedLocale, chineseNavigator: CHINESE_NAVIGATOR }, { org: ORG, geometryOnly: arg('work-hours-case', 'all') === 'geometry', entryOnly: arg('work-hours-case', 'all') === 'entry', longOnly: arg('work-hours-case', 'all') === 'long-cell', editorOnly: ['editor', 'editor-keyboard'].includes(arg('work-hours-case', 'all')), editorRed: arg('work-hours-case', 'all') === 'editor-red', editorKeyboard: arg('work-hours-case', 'all') === 'editor-keyboard' });
