@@ -34,6 +34,7 @@ from typing import TYPE_CHECKING, Iterator
 
 if TYPE_CHECKING:
     from runtime.daemon.lifetime_lock import LockProof
+    from runtime.daemon.source_home import Launch
     from runtime.daemon.thread_delivery_release_service import _StartupThreadReleases
     from runtime.daemon.preparation_recovery import StartupPreparations
 
@@ -55,6 +56,18 @@ if __name__ == '__main__' and sys.argv[1:2] == ['--cleanup-helper']:
 if __name__ == '__main__' and sys.argv[1:2] == ['--remote-access']:
     from runtime.remote_access.frozen_entry import main as connector_main
     raise SystemExit(connector_main(sys.argv[2:]))
+
+# runtime.config constructs Settings at import. The flagged interpreter
+# must pin the checked file first, including before transitive imports.
+_source_launch = None
+if __name__ == "__main__" and "--source-home-v1" in sys.argv[1:]:
+    if sys.argv[1:] != ["--reader-guarded-start=online-team-move@3", "--source-home-v1"]:
+        raise SystemExit(2)
+    from runtime.daemon.source_home import Launch
+    try:
+        _source_launch = Launch()
+    except Exception:
+        raise SystemExit("Source launch refused before startup.") from None
 
 import uvicorn
 
@@ -704,10 +717,7 @@ def _publish_v2_generations_on_startup(org, queue: TaskQueue) -> None:
         )
 
 
-@_startup_span("build_state")
-def _build_state(settings: Settings, *, lock_proof: LockProof | None = None) -> DaemonState:
-    from runtime.workflows.sequential_history import prepare_layout_references
-    prepare_layout_references()
+def _ordinary_runtime() -> RuntimeDir | None:
     reg = runtimes.load()
     if reg.active is None:
         # Auto-provision a default runtime on first launch so the daemon
@@ -730,8 +740,24 @@ def _build_state(settings: Settings, *, lock_proof: LockProof | None = None) -> 
             # fall back to idle rather than raising. This path should be
             # unreachable in practice.
             logger.error("runtime auto-provision failed — starting in idle mode")
-            return DaemonState.idle(settings)
-    runtime = RuntimeDir.load(reg.active)
+            return None
+    return RuntimeDir.load(reg.active)
+
+
+@_startup_span("build_state")
+def _build_state(settings: Settings, *, lock_proof: LockProof | None = None,
+                 source: Launch | None = None) -> DaemonState:
+    from runtime.workflows.sequential_history import prepare_layout_references
+    prepare_layout_references()
+    if source is None:
+        runtime = _ordinary_runtime()
+    else:
+        try:
+            runtime = source.load_runtime()
+        except Exception:
+            raise SystemExit("Source registration refused during state construction.") from None
+    if runtime is None:
+        return DaemonState.idle(settings)
     owner = {"runtime": runtime, "candidate": None}
     try:
         state = DaemonState.from_runtime(runtime, settings,
@@ -1046,6 +1072,7 @@ def _build_parser() -> argparse.ArgumentParser:
             "and requires a fresh explicit invocation for retry."
         ),
     )
+    parser.add_argument("--source-home-v1", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--reader-guarded-start", nargs="?", const="online-team-move@1",
         choices=("online-team-move@1", "online-team-move@2", "online-team-move@3"),
         help="Accepted for launcher compatibility; no effect.")
@@ -1061,6 +1088,7 @@ class _DiagnosticServer(uvicorn.Server):
         self._startup_origin = startup_origin
         self._diagnostic_app = app
         self._diagnostic_signalled = False
+        self.source_launch = None
 
     async def startup(self, sockets=None) -> None:
         from runtime.daemon.__main__ import _startup_span, _startup_log, _startup_clock, _STARTUP_PARTITION
@@ -1122,6 +1150,8 @@ class _DiagnosticServer(uvicorn.Server):
         # ASGI/listener startup endpoint returns. It grants no readiness.
         from runtime.daemon.metrics_store import start_metrics_persistence
         start_metrics_persistence(self._diagnostic_app.state.daemon)
+        if self.source_launch is not None:
+            self.source_launch.serving()
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1142,6 +1172,10 @@ def main(argv: list[str] | None = None) -> int:
     # throw: a hostile/malformed daemon home must never leak an uncaught
     # traceback out of an otherwise-controlled invocation.
     args = _build_parser().parse_args(argv)
+
+    source = _source_launch
+    if args.source_home_v1 != (source is not None):
+        return 2
 
     if args.cleanup_helper is not None:
         from runtime.daemon.cleanup_helpers import DISPATCH_HELPERS, dispatch
@@ -1184,6 +1218,12 @@ def main(argv: list[str] | None = None) -> int:
         # Do not close this fd on main's return/error tail: kernel process exit
         # releases it after all shutdown work. Helpers dispatched above skip it.
         proof = lifetime_lock.proof
+        if source is not None:
+            try:
+                source.locked()
+            except Exception:
+                logger.error("source registration changed under lock")
+                return 1
         _install_stack_dump()
         logger.info("daemon_lock path=%s proof=%s transition_boot=%s reason=%s previous_pid=%s",
                     paths.daemon_home() / "daemon.lock",
@@ -1203,10 +1243,24 @@ def main(argv: list[str] | None = None) -> int:
         # executor is constructed (issue #254).
         from runtime.orchestrator.executors import _normalize_path
         _normalize_path()
-        state = _build_state(settings, lock_proof=proof)
+        if source is not None:
+            try:
+                source.locked()
+            except Exception:
+                logger.error("source registration changed before state construction")
+                return 1
+            state = _build_state(settings, lock_proof=proof, source=source)
+        else:
+            state = _build_state(settings, lock_proof=proof)
         monitor.bind(state)
         app = create_app(state)
 
+        if source is not None:
+            try:
+                source.before_bind(settings, state)
+            except Exception:
+                logger.error("source registration or bind refused")
+                return 1
         record_daemon_pid(paths.daemon_home())
         sock, port = _bind_port(settings.daemon_bind_host, settings.daemon_port)
         paths.port_file().write_text(str(port))
@@ -1220,6 +1274,7 @@ def main(argv: list[str] | None = None) -> int:
             app, log_level="info", lifespan="on", timeout_graceful_shutdown=5,
         )
         server = _DiagnosticServer(config, app, startup_origin=startup_origin)
+        server.source_launch = source
         # Hand the bound socket to uvicorn so we don't race the port number.
         server.run(sockets=[sock])
         return 0 if state._shutdown_complete else 1

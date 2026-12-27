@@ -612,6 +612,15 @@ The connector rereads this evidence per connection; refusals log a short machine
 reason and return HTTP 503, with no fixed-port fallback. DEV 8765 and
 `~/.happyranch` are never modified. Random startup and desktop changes are PR-D.
 
+**Linux source checkout.** The reserved `scripts/daemon.sh start --home`
+path has [launch proof only](../agent-guides/contracts/remote-access-and-remote-jobs.md#linux-source-launch-proof-thr-421-5356).
+This build supplies no matching installed companion or source activation.
+On a missing, old or incomplete companion stop here. Do not point the
+release configuration at DEV, run the checkout as root, copy a token or
+start a second service. For a timed-out attempt check local status and
+authenticated data separately before retrying. Only plain start is available
+for local use. No source invite or device approval is available yet.
+
 A retained manual-install release record uses this same owner-binding format;
 its age and installation origin do not invalidate it. The helper also requires
 exact keys, the authenticated caller's passwd user/UID, a canonical supported

@@ -1,6 +1,23 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Intercept Home requests before legacy verbs (which ignore extra arguments).
+home_request=no
+for arg in "$@"; do
+    case "$arg" in
+        -[Hh][Oo][Mm]*|--[Hh][Oo][Mm]*|---[Hh][Oo][Mm]*|--h|--ho)
+            if [[ $# != 2 || $1 != start || ${2:-} != --home ]]; then
+                echo "Usage: scripts/daemon.sh start --home" >&2
+                exit 2
+            fi
+            if [[ $EUID == 0 || $UID == 0 || $OSTYPE != linux* ]]; then
+                echo "Home refused. Use an ordinary Linux desktop account. No local launch attempted." >&2
+                exit 1
+            fi
+            home_request=yes ;;
+    esac
+done
+
 HAPPYRANCH_HOME="${HAPPYRANCH_DAEMON_HOME:-$HOME/.happyranch}"
 PID_FILE="$HAPPYRANCH_HOME/daemon.pid"
 PORT_FILE="$HAPPYRANCH_HOME/daemon.port"
@@ -96,6 +113,32 @@ _preflight_uv() {
         return 1
     fi
 }
+
+if [[ $home_request == yes ]]; then
+    # Only the versioned, installed system-Python entry can own this request.
+    launcher=/opt/happyranch-desktop/bin/happyranch-source-home-v1
+    files=/opt/happyranch-desktop/bin/source_files.py
+    probe=/opt/happyranch-desktop/bin/source_health.py
+    for part in /opt /opt/happyranch-desktop /opt/happyranch-desktop/bin "$launcher" "$files" "$probe"; do
+        if [[ -L $part || ! -e $part ]] ||
+           ! mode=$(/usr/bin/stat -c '%u:%a' -- "$part" 2>/dev/null) ||
+           [[ ! $mode =~ ^0:[0-7]?[0-7][0145][0145]$ ]]; then
+            echo "Home requires a matching installed companion. No local launch attempted." >&2
+            exit 1
+        fi
+    done
+    if [[ ! -s $launcher || ! -f $launcher || ! -f $files || ! -s $probe || ! -f $probe || ! -x /usr/bin/python3 ]]; then
+        echo "Home companion incomplete. No local launch attempted." >&2
+        exit 1
+    fi
+    export HAPPYRANCH_LAUNCHER_START_EPOCH="${EPOCHREALTIME:-$(date +%s)}"
+    cd "$SCRIPT_DIR"
+    if ! _preflight_uv >/dev/null 2>&1; then
+        echo "Home refused. Check the checkout uv environment. No local launch attempted." >&2
+        exit 1
+    fi
+    exec /usr/bin/python3 -I "$launcher"
+fi
 
 cmd_start() {
     local launcher_start_epoch="${EPOCHREALTIME:-}"

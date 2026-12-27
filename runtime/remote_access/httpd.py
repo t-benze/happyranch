@@ -160,7 +160,7 @@ def send_json(handler: BaseHTTPRequestHandler, status: int, payload: dict) -> No
 
 def serve_decision(handler: BaseHTTPRequestHandler, decision: Decision) -> None:
     """Serve one gateway ``Decision`` to the wire. Denials are 403 with the
-    stable category only (503 for release verification refusal, fixed 502/503
+    stable category only (503 for managed verification refusal, fixed 502/503
     for attachment overflow/busy); allowed HTTP relays the loopback response; allowed
     SSE pumps the tracked stream until EOF/closure (fail closed on
     revocation — the sealed handle raises and the pump terminates)."""
@@ -179,7 +179,7 @@ def serve_decision(handler: BaseHTTPRequestHandler, decision: Decision) -> None:
             handler.wfile.write(body)
             handler.wfile.flush()
             return
-        status = 503 if decision.denied and decision.denied.reason == "release_verification_refused" else _DENY_STATUS
+        status = 503 if reason in {"release_verification_refused", "source_verification_refused"} else _DENY_STATUS
         send_json(handler, status, {"error": category})
         return
     if decision.response is not None:

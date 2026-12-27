@@ -25,6 +25,7 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from runtime.remote_access.release_verifier import VerificationRefused
+from runtime.remote_access.source_proof import SourceRefused
 from runtime.remote_access.attachment_reads import (
     AttachmentExchange, AttachmentReadsBusy, AttachmentSlot, AttachmentTooLarge, guards_attachment,
 )
@@ -73,6 +74,8 @@ def _forward_failure(exc: BaseException) -> DeniedOutcome:
     category; credential-shaped outbound material is its own category; any
     other failure is redacted to internal. Raw exception text never survives.
     """
+    if isinstance(exc, SourceRefused):
+        return _deny("local_daemon", "daemon_unavailable", "source_verification_refused")
     if isinstance(exc, VerificationRefused):
         return _deny("local_daemon", "daemon_unavailable", "release_verification_refused")
     if isinstance(exc, OutboundLeakError):

@@ -1461,6 +1461,98 @@ The release daemon's dynamically resolved port must also pass those exclusions.
 A managed Linux system configuration must omit the old `daemon_port` field;
 other platforms and the existing DIY/lab providers retain their fixed targets.
 
+#### Linux source launch proof (THR-421 #53–56)
+
+This tree implements launch and per-connection proof only. No source bus object,
+polkit action, launcher installation, activation, watcher, enrollment or service
+selection ships here. The exact shell spelling is reserved. Without the matching
+installed companion it refuses before local launch. There is no fallback to
+ordinary start or to the release verifier. The existing packaged exclusions,
+credential reader, pairing and policy remain in force.
+
+**Fixed interface for the companion.** The future package must install the
+reviewed `runtime/remote_access/source_launcher.py` as
+`/opt/happyranch-desktop/bin/happyranch-source-home-v1`, with the fixed
+`source_files.py`, `source_health.py` and `source_proof.py` siblings. Use
+system Python `-I`. Keep every privileged import and executable in a verified
+root-owned payload outside the checkout. The launcher runs as the invoking
+user in the checkout. Only that user executes uv and reads their YAML.
+
+1. Open a private connection to the system bus at `/run/dbus/system_bus_socket`.
+   Require the root-owned unique owner of `ai.happyranch.RemoteAccess1` and
+   introspect `/ai/happyranch/RemoteAccess1/Source`, interface
+   `ai.happyranch.RemoteAccess1.Source1`. Both methods take zero inputs.
+   Reject extra arguments, FDs, stale builds, partial inventory, nondefault
+   release layouts or conflicts before Arm. The companion must verify all
+   installed siblings and dependencies, including the probe, active desktop
+   and fresh admin path, and hold its idle exit while an attempt is live.
+   No root-facing path, host, port, PID, unit, option or YAML parameter exists.
+2. The future method owner serializes one slot. `Arm() → (sss)` constructs
+   `source_proof.Arm(connection, invocation_sender)` and returns its one-shot
+   `reply()` privately. The profile is `source-launch-v1`. The address suffix
+   and independent challenge are each 64 lowercase hex characters. Never log
+   these values. No authorization or effect occurs at Arm. Bind the original
+   unique caller, bus owner, authenticated UID/PID, unique passwd row (UID
+   at least 1000), boot, start ticks, pidfd and evidence across mount views.
+   Use a 120 s monotonic lease. Expire and close the slot even if Verify never
+   arrives. Sender disappearance, cancellation and teardown call `close()`.
+3. The launcher preflights the same effective Settings and ordinary active,
+   first or default registration as the daemon. Both user processes check the
+   private home and read at most 1 MiB of config from a verified descriptor
+   before importing settings. All Settings instances use that process's
+   checked bytes with the ordinary environment and constructor precedence.
+   The launcher passes address, challenge
+   and a 64-character selection fingerprint in one private stdin pipe write
+   through ordinary uv. The child detaches stdin and rechecks before startup,
+   under the actual lifetime lock, at runtime selection and before bind.
+   The flagged uv child starts with umask 0077. Existing modes stay intact.
+   Both registries are bounded to 64 KiB and 128 entries each. Compare safe
+   names and opened directory identities, including ancestors, against the
+   packaged home, its default runtime and its effective selection even if
+   external. Only the user reads registry YAML. No packaged credential is
+   needed. Missing inactive entries retain name checks. A missing registered
+   selection refuses. Only an empty source registry permits default creation.
+   Load the checked source selection and validate its marker through the
+   checked descriptor. Recheck ownership at readiness and on every channel
+   query. Only successful ASGI
+   startup with the accepting socket opens the non-inheritable abstract
+   `SOCK_SEQPACKET` channel. Peer credentials and a fresh direct child or
+   observed uv parent establish the new owner. The one-use challenge is
+   followed only by single-byte liveness queries and replies. All participants
+   must share host PID, user and network namespaces. Private mount views must
+   agree on the pinned objects.
+4. `Verify() → (s)` calls `arm.verify(invocation_sender)` off the dispatch loop.
+   Return `local-ready` only on success, otherwise a closed error. Verify the
+   process set, named lock inode and exclusive kernel FLOCK holder, fresh PID,
+   sidecar and port, token metadata, registration, single listener and reverse
+   accepted socket before sending even the health GET. Only the fixed
+   unprivileged probe receives the confirmed socket on stdin. It requires
+   bounded HTTP 200 JSON, status ok, an active runtime and compatibility with
+   client contract 1 (minimum daemon 1). No proxy, redirect, credentials or
+   marker-only health. Recheck after the probe. Local readiness confers no
+   consent. The launcher reports separate outcomes and exits nonzero here.
+5. `arm.resolve()` and `arm.confirm(local_port, daemon_port)` implement the
+   internal socket verifier for the existing readiness and HTTP forwarder
+   seams during this live attempt. Each new connection repeats the checks.
+   Resolve proves ownership of the listener on literal 127.0.0.1. Confirm
+   requires the reverse ESTABLISHED four-tuple's inode in that same process
+   (250 ms accept grace, 4096 descriptors, 16384 TCP rows). Never reopen a
+   confirmed connection, including uploads. An admitted request refused
+   by source proof returns 503 `daemon_unavailable`. Transport failures keep
+   their own classification. Check the monotonic lease and loss after the
+   final process and channel observations before health traffic, readiness
+   or returning either socket permission. Expiry and loss are terminal.
+
+Before actual Enable the installed owner must recheck the live attempt and
+obtain fresh source-specific admin authorization, then recheck before effects
+and publication. A future generation-bound watcher must assume lifetime proof
+before launcher exit and fence opens and live streams on loss. Require explicit
+protected provenance when selecting that verifier at startup and rebuild.
+Never use a retained port or a release record as source authority. Token
+staging and equality, network activation, recovery, device consent and sharing
+controls remain separate work. Same-UID source code is not attested.
+See the [bounded model](../../specs/formal/source-home/README.md).
+
 #### Linux release ownership verification (THR-327 seq425/428, PR-C)
 
 Release data belongs in `$XDG_DATA_HOME/happyranch` (default
