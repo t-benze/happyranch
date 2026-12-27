@@ -11,7 +11,7 @@
  */
 import { ApiError } from './api/client';
 
-/** How an attachment is previewed. `html` is shown as source text, never rendered. */
+/** Only explicit .html and .htm names enter the HTML isolation checks. */
 export type PreviewFamily =
   | 'markdown'
   | 'text'
@@ -62,7 +62,7 @@ const TEXT_EXT = new Set([
   'java', 'kt', 'swift', 'c', 'h', 'cc', 'cpp', 'hpp', 'cs', 'rb', 'php', 'pl', 'lua', 'sql', 'css', 'scss',
   'vue', 'svelte', 'r', 'scala', 'dart', 'gradle', 'properties', 'gitignore', 'dockerfile', 'makefile', 'rst', 'tex',
 ]);
-const HTML_EXT = new Set(['html', 'htm', 'xhtml']);
+const HTML_EXT = new Set(['html', 'htm']);
 const IMAGE_EXT = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp']);
 const AUDIO_EXT = new Set(['mp3', 'wav']);
 const VIDEO_EXT = new Set(['mp4', 'webm']);
@@ -94,6 +94,7 @@ export function previewFamily(name: string, contentType: string | null | undefin
   const ext = extensionOf(name);
   if (MARKDOWN_EXT.has(ext)) return 'markdown';
   if (HTML_EXT.has(ext)) return 'html';
+  if (ext === 'xhtml') return 'text';
   if (ext === 'svg') return 'svg';
   if (IMAGE_EXT.has(ext)) return 'image';
   if (ext === 'pdf') return 'pdf';
@@ -103,7 +104,7 @@ export function previewFamily(name: string, contentType: string | null | undefin
 
   const type = baseType(contentType);
   if (type === 'text/markdown' || type === 'text/x-markdown') return 'markdown';
-  if (type === 'text/html' || type === 'application/xhtml+xml') return 'html';
+  if (type === 'text/html' || type === 'application/xhtml+xml') return 'text';
   if (type === 'image/svg+xml') return 'svg';
   if (IMAGE_TYPES.has(type)) return 'image';
   if (type === 'application/pdf') return 'pdf';

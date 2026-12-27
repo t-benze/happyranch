@@ -161,7 +161,8 @@ interface GrantDone {
 
 /**
  * Lifecycle notice + explicit Renew/Restore for one shared attachment.
- * `onRestored` runs after a successful Restore (the viewer re-checks access).
+ * `onRestored` reports a successful Restore. Expired HTML requires a new
+ * open to check access. Other refused formats can retry in this viewer.
  * `sourceGone` is true while the viewer's own read of the file was refused
  * as expired/deleted (410).
  */

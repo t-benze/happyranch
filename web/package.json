@@ -9,7 +9,7 @@
     "build": "tsc -b && vite build",
     "build:local": "tsc -b && node scripts/build-local.mjs",
     "preview": "vite preview",
-    "lint": "eslint src connection/src",
+    "lint": "eslint src connection/src public/thread-viewer-v1.html",
     "typecheck": "tsc -b --noEmit",
     "storybook": "STORYBOOK_DISABLE_TELEMETRY=1 storybook dev -p 6006",
     "build-storybook": "CI=1 STORYBOOK_DISABLE_TELEMETRY=1 storybook build --output-dir storybook-static",
