@@ -9,6 +9,7 @@ import importlib.util
 import json
 import logging
 import os
+import stat
 import sys
 import threading
 import time
@@ -42,7 +43,7 @@ _OWNER_SPEC.loader.exec_module(_owner)
 bootstrap_owner, OwnerRefused, Owner = _owner.bootstrap_owner, _owner.OwnerRefused, _owner.Owner
 
 # Stdlib-only package siblings; the receipt owner runs only in bundled Python -I.
-for _name in ('status_v2', 'home_audit', 'helper_generation', 'helper_lifecycle', 'helper_invite'):
+for _name in ('source_record', 'status_v2', 'home_audit', 'helper_generation', 'helper_lifecycle', 'helper_invite'):
     _spec = importlib.util.spec_from_file_location(
         'happyranch_fixed_' + _name, Path(__file__).with_name(_name + '.py'))
     _module = importlib.util.module_from_spec(_spec)
@@ -427,6 +428,18 @@ class RemoteAccessHelper:
             raise Refused('disconnected') from None
 
     def _binding(self, uid: int) -> Owner:
+        # Same fixed protected parent as B16. Refuse before probing release
+        # metadata or connecting to the control socket, also on revalidation.
+        try:
+            directory = self.audit._directory()
+            try:
+                if stat.S_IMODE(os.fstat(directory).st_mode) != 0o700:
+                    raise Refused('unavailable')
+                _source_record.release_epoch(directory, (self.audit.uid, self.audit.gid))
+            finally:
+                os.close(directory)
+        except (OSError, _home_audit.AuditRefused, _source_record.Conflict):
+            raise Refused('unavailable') from None
         owner = bootstrap_owner(uid)
         if self.release_uid is not None and owner.uid != self.release_uid:
             raise Refused('wrong-uid')

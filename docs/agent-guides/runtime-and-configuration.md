@@ -3428,6 +3428,9 @@ arguments still override environment, then YAML, then defaults.
 The launcher uses the configured startup timeout within the helper
 lease, with no curl, log tail or PID/port fallback. A failed or late attempt
 can leave a working local daemon. Verify local state before another start.
+The separate [Linux source Home inspection](../operations/remote-access-runbook.md#linux-source-home-inspection)
+is advisory. Private ownership exclusion adds no command for claiming,
+configuration key, startup behavior or source activation.
 See the [source proof contract](contracts/remote-access-and-remote-jobs.md#linux-source-launch-proof-thr-421-5356).
 The following startup behavior describes ordinary start.
 

@@ -86,6 +86,11 @@ The user checks both effective runtime selections, including external
 registrations, before loading source state. Only verified config bytes feed
 flagged startup. A lease lost during final checks cannot publish readiness
 or authorize a write on a connected socket.
+Linux [ownership before provisioning](../agent-guides/contracts/remote-access-and-remote-jobs.md#linux-source-home-ownership-before-provisioning)
+adds a staged read-only check and a private root-only intent under the existing
+activation lock. Installed and inert is eligible for this check. Active,
+retained, partial or uncertain custody refuses. Only a freshly verified
+same-operation abandonment before effects can release the claim.
 This build cannot activate source sharing. Installation, fresh admin approval
 after readiness, watcher handoff, loss cleanup and explicit device consent
 remain required. Release selection and its unconditional DEV exclusions stand.

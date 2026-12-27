@@ -1,0 +1,111 @@
+"""Closed source intent and independent publication witness. Stdlib-only helper sibling."""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import stat
+from dataclasses import asdict, dataclass
+
+STATE = 'var/lib/happyranch-remote-access'
+NAME = 'source-home.json'
+ANCHOR = 'source-home.anchor'
+MEMBERS = (NAME, ANCHOR)
+
+
+class Conflict(ValueError):
+    def __init__(self):
+        super().__init__('source ownership uncertain')
+
+
+@dataclass(frozen=True, repr=False)
+class Intent:
+    uid: int
+    boot: str
+    pid: int
+    start: int
+    listener: int
+    launch: str
+    generation: int
+    operation: str
+    home_id: str
+    control_plane_id: str
+    connector_id: str
+    phase: str = 'intent'
+
+    def encode(self) -> bytes:
+        if (any(type(n) is not int or not 0 < n < 2**63 for n in
+                (self.uid, self.pid, self.start, self.listener, self.generation))
+                or not 1000 <= self.uid < 2**32 - 1 or self.pid >= 2**31
+                or self.phase not in ('intent', 'abandoned')
+                or any(type(s) is not str or not re.fullmatch('[0-9a-f]{32}', s) for s in
+                       (self.boot, self.launch, self.operation, self.home_id,
+                        self.control_plane_id, self.connector_id))):
+            raise Conflict()
+        return json.dumps(dict(format='source-home@1', **asdict(self)),
+                          sort_keys=True, separators=(',', ':')).encode()
+
+    @classmethod
+    def parse(cls, data: bytes) -> Intent:
+        try:
+            fields = json.loads(data)
+            fields.pop('format')
+            result = cls(**fields)
+            if result.encode() == data:
+                return result
+        except (ValueError, AttributeError, TypeError, KeyError, RecursionError):
+            pass
+        raise Conflict()
+
+    def anchor(self) -> bytes:
+        return hashlib.sha256(self.encode()).hexdigest().encode()
+
+
+def _read(directory, owner, name):
+    try:
+        before = os.stat(name, dir_fd=directory, follow_symlinks=False)
+    except FileNotFoundError:
+        return None
+    if (not stat.S_ISREG(before.st_mode) or before.st_nlink != 1 or before.st_size > 1024
+            or stat.S_IMODE(before.st_mode) != 0o600 or (before.st_uid, before.st_gid) != owner):
+        raise Conflict()
+    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=directory)
+    try:
+        data = os.read(fd, 1025)
+        for info in (os.fstat(fd), os.stat(name, dir_fd=directory, follow_symlinks=False)):
+            if (info[:7] != before[:7] or info.st_ctime_ns != before.st_ctime_ns
+                    or info.st_mtime_ns != before.st_mtime_ns or len(data) != before.st_size):
+                raise Conflict()
+        return data
+    finally:
+        os.close(fd)
+
+
+def current(directory, owner) -> Intent | None:
+    try:
+        for name in MEMBERS:
+            try:
+                os.stat('.' + name + '.pending', dir_fd=directory, follow_symlinks=False)
+            except FileNotFoundError:
+                continue
+            raise Conflict()
+        data = _read(directory, owner, NAME)
+        anchor = _read(directory, owner, ANCHOR)
+        if data is None and anchor is None:
+            return None
+        record = Intent.parse(data)
+        if record.anchor() != anchor:
+            raise Conflict()
+        return record
+    except OSError:
+        raise Conflict() from None
+
+
+def release_epoch(directory, owner):
+    record = current(directory, owner)
+    if record is None:
+        return 0
+    if record.phase != 'abandoned':
+        raise Conflict()
+    return record.generation

@@ -285,6 +285,7 @@ class HomeActivationStore:
         with self._io._publication_parent(relative) as (parent, revalidate):
             if path == ACTIVATION_PATH:
                 self._io._check_directory(parent, relative, (0o700, self._io.root_owner))
+                self._io._release_epoch(parent)
             yield parent, revalidate
 
     def _read_at(self, parent: int, name: str) -> bytes:

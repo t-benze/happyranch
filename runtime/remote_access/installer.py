@@ -25,6 +25,10 @@ import ssl
 import stat
 import sys
 import uuid
+import threading
+from functools import wraps
+
+from runtime.remote_access import source_record
 from contextlib import ExitStack, contextmanager
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
@@ -265,6 +269,15 @@ def managed_units(layout: str = "source", *, connector_config: dict | None = Non
     }
 
 
+def _release_writer(method):
+    """One release exclusion through the last effect, including nested cleanup."""
+    @wraps(method)
+    def guarded(self, *args, **kwargs):
+        with self._release_operation():
+            return method(self, *args, **kwargs)
+    return guarded
+
+
 class ManagedInstaller:
     """Root operator installer with injectable commands and account lookup.
 
@@ -294,6 +307,56 @@ class ManagedInstaller:
         self._service_owner: tuple[int, int] | None = None
         self._headscale_owner: tuple[int, int] | None = None
         self._headscale_preparing = False
+        self._operation = threading.local()
+
+    def _release_epoch(self, directory: int) -> int:
+        try:
+            return source_record.release_epoch(directory, self.root_owner)
+        except source_record.Conflict:
+            raise InstallerError("source ownership uncertain") from None
+
+    @contextmanager
+    def _borrow_release(self, directory: int | None) -> Iterator[int | None]:
+        # Only the same thread of this installer, inside this operation.
+        previous = getattr(self._operation, "held", None)
+        self._operation.held = (os.getpid(), directory)
+        try:
+            yield directory
+        finally:
+            self._operation.held = previous
+
+    @contextmanager
+    def _release_operation(self) -> Iterator[int | None]:
+        from runtime.remote_access.home_activation_txn import HomeActivationTransactionStore
+
+        held = getattr(self._operation, "held", None)
+        if held is not None:
+            pid, directory = held
+            if pid != os.getpid():
+                raise InstallerError("activation owner changed")
+            if directory is not None:
+                self._release_epoch(directory)
+            yield directory
+            return
+        store = HomeActivationTransactionStore(root=self.root, root_owner=self.root_owner)
+        with ExitStack() as stack:
+            try:
+                try:
+                    parent = stack.enter_context(store._exclusive())
+                except FileNotFoundError:
+                    # Legacy operator layouts have no activation directory.
+                    # Serialize its absence without manufacturing package state.
+                    # A racing creation must see this lock or win before recheck.
+                    base = stack.enter_context(self._directory("var/lib", create=True))
+                    fcntl.flock(base, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    self._refuse_provision_entry(base, Path(headscale.INSTALLER_STATE).name)
+                    parent = None
+                if parent is not None:
+                    self._release_epoch(parent)
+            except (OSError, ValueError):
+                raise InstallerError("activation ownership unavailable") from None
+            with self._borrow_release(parent):
+                yield parent
 
     def _inventory_files(
         self, relative: str, allowed: dict[str, tuple[tuple[int, int] | None, int | tuple[int, ...], bool | None]],
@@ -1025,6 +1088,7 @@ class ManagedInstaller:
             os.unlink(name, dir_fd=parent)
             os.fsync(parent)
 
+    @_release_writer
     def begin_replacement(self, *, expected_release_uid: int, expected_generation: str) -> None:
         """Bind inventory and derived release owner before the additive first intent.
 
@@ -1158,6 +1222,7 @@ class ManagedInstaller:
             finally:
                 os.close(fd)
 
+    @_release_writer
     def replace_failed(self) -> None:
         """Resume exact config quarantine, then fixed state/enrollment removal.
 
@@ -1736,6 +1801,7 @@ class ManagedInstaller:
             if hashlib.sha256(self._read_file(parent, entry, owner=owner, mode=mode)).hexdigest() != digest:
                 raise InstallerError("replacement fixed file changed before mutation")
 
+    @_release_writer
     def stop_and_confirm(self, *, _replacement_transaction: bytes | None = None,
                          disabling: bool = False) -> InstallInventory:
         """Stop only recognized remote units and prove manager quiescence.
@@ -2682,7 +2748,9 @@ class ManagedInstaller:
                                 root=self.root, root_owner=self.root_owner)
             store = activation.HomeActivationStore(root=self.root, root_owner=self.root_owner)
             transactions = HomeActivationTransactionStore(root=self.root, root_owner=self.root_owner)
-            with transactions.locked() as activation_directory:
+            with self._release_operation() as activation_directory:
+                if activation_directory is None:
+                    raise InstallerError("missing activation directory")
                 audit = home_audit.HomeAudit(self.root / headscale.INSTALLER_STATE / "home-audit.jsonl",
                     uid=self.root_owner[0], gid=self.root_owner[1], directory_fd=activation_directory)
                 current = store.read(expected_generation=generation)
@@ -2947,6 +3015,9 @@ class ManagedInstaller:
                         for index, item in enumerate(entries):
                             if index >= 64:
                                 raise InstallerError("cleanup evidence inventory")
+                            if item.name in source_record.MEMBERS:
+                                self._release_epoch(parent)
+                                continue
                             if item.name in ('home-refresh-txn.json', 'home-refresh-custody.json'):
                                 from runtime.remote_access.home_refresh_fence import require_inventory
                                 require_inventory(self)
@@ -3109,6 +3180,7 @@ class ManagedInstaller:
             self._headscale_preparing = False
         raise headscale.HeadscaleServiceError("partial-cleanup-uncertain" if partial else "cleanup-uncertain")
 
+    @_release_writer
     def cleanup_headscale(
         self, *, expected_release_uid: int | None = None, expected_home_id: str | None = None,
         expected_control_plane_id: str | None = None, expected_connector_id: str | None = None,
@@ -3337,6 +3409,7 @@ class ManagedInstaller:
             finally:
                 os.close(descriptor)
 
+    @_release_writer
     def prepare_headscale(self) -> dict[str, str]:
         """Explicit inert root-step, separate from all connector activation.
 
@@ -4299,6 +4372,13 @@ class ManagedInstaller:
     def _refuse_install_transaction(self) -> None:
         """Any transaction inventory is inert until its recovery owner ships."""
         from runtime.remote_access.home_address_refresh import refuse_unsettled
+        if os.geteuid() == 0:
+            try:
+                with self._directory(headscale.INSTALLER_STATE) as directory:
+                    self._check_directory(directory, headscale.INSTALLER_STATE, (0o700, self.root_owner))
+                    self._release_epoch(directory)
+            except FileNotFoundError:
+                pass  # Pre-companion operator layout.
         refuse_unsettled(self)
         try:
             with self._directory("etc/happyranch") as parent:
@@ -4381,13 +4461,20 @@ class ManagedInstaller:
         composition uses omitted inputs; service-owned state/log/runtime
         directories are left to systemd. Existing directories remain checked.
         """
+        generated = connector_config is None and sidecar_config is None and policy_file is None
+        if not generated and any(path is None for path in (connector_config, sidecar_config, policy_file)):
+            raise InstallerError("provide all three config inputs or omit all three for staged generation")
+        if generated and daemon_token_source is not None:
+            raise InstallerError("generated bundle requires the fixed release-home token source")
+        with self._release_operation():
+            self._provision(connector_config, sidecar_config, policy_file, release_user,
+                            data_home, daemon_token_source)
+
+    def _provision(self, connector_config, sidecar_config, policy_file, release_user,
+                   data_home, daemon_token_source):
         try:
             self._refuse_install_transaction()
-            generated = connector_config is None and sidecar_config is None and policy_file is None
-            if not generated and any(path is None for path in (connector_config, sidecar_config, policy_file)):
-                raise InstallerError("provide all three config inputs or omit all three for staged generation")
-            if generated and daemon_token_source is not None:
-                raise InstallerError("generated bundle requires the fixed release-home token source")
+            generated = connector_config is None
             release = self._release_record(release_user, data_home)
             daemon_token_source = daemon_token_source or Path(release['data_home']) / 'daemon.token'
             files = self._generated_configs() if generated else {name: self._input(path) for name, path in (
@@ -4594,6 +4681,7 @@ class ManagedInstaller:
             try:
                 fcntl.flock(borrowed, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 check()
+                self._release_epoch(borrowed)
                 yield borrowed
                 check()
             finally:
@@ -4879,6 +4967,9 @@ class ManagedInstaller:
                 # other names (including minter/B7/pending evidence) veto admission.
                 with os.scandir(parent) as entries:
                     for index, item in enumerate(entries):
+                        if index < 64 and item.name in source_record.MEMBERS:
+                            self._release_epoch(parent)
+                            continue
                         if index < 64 and not clean and item.name in (
                                 'home-refresh-txn.json', 'home-refresh-custody.json'):
                             from runtime.remote_access.home_refresh_fence import require_inventory
@@ -5121,6 +5212,7 @@ class ManagedInstaller:
             except FileNotFoundError:
                 pass
 
+    @_release_writer
     def install(self, *, enrollment_key_file: Path | None = None) -> dict[str, str]:
         """Start then verify READY/drift; always discard staged enrollment input."""
         home = self._refuse_staged_identity()
@@ -5227,6 +5319,7 @@ class ManagedInstaller:
             raise InstallerError(f"cannot verify post-start unit drift: {exc}") from exc
         return digests
 
+    @_release_writer
     def uninstall(self, *, purge: bool = False) -> dict[str, str]:
         """Wait for services before unit removal. Only purge removes service state."""
         self._refuse_install_transaction()

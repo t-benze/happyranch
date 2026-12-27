@@ -1463,7 +1463,8 @@ other platforms and the existing DIY/lab providers retain their fixed targets.
 
 #### Linux source launch proof (THR-421 #53–56)
 
-This tree implements launch and per-connection proof only. No source bus object,
+This tree implements launch and per-connection proof, a staged Linux host
+inspector and private ownership exclusion. No source bus object,
 polkit action, launcher installation, activation, watcher, enrollment or service
 selection ships here. The exact shell spelling is reserved. Without the matching
 installed companion it refuses before local launch. There is no fallback to
@@ -1552,6 +1553,42 @@ Never use a retained port or a release record as source authority. Token
 staging and equality, network activation, recovery, device consent and sharing
 controls remain separate work. Same-UID source code is not attested.
 See the [bounded model](../../specs/formal/source-home/README.md).
+
+#### Linux source Home ownership before provisioning
+
+The [operator preflight](../../operations/remote-access-runbook.md#linux-source-home-inspection)
+uses the same fixed system inventory as the private bundled owner. Missing
+evidence refuses. A matching inert package is required to claim. A resident
+helper cannot yet prove its build, so it blocks this step. An advisory free
+result never authorizes a write. Only a future trusted caller can supply the
+independent live launch and fresh authorization check to `_SourceStore`.
+No source claimant ships on the bus, in a command or in package installation.
+
+Use the same nonblocking flock on the pinned 0700 root-owned
+`/var/lib/happyranch-remote-access` as packaged Home. Before publishing,
+repeat the inventory under lock and verify the exact operation again.
+`source-home.json` records format `source-home@1`, source UID, boot, PID,
+start tick, listener inode, launch, increasing generation and operation,
+Home, control plane and connector IDs. Its `source-home.anchor` witnesses
+the exact canonical bytes. Both are root-only 0600 single-link files
+published by the existing fsynced CAS writer. An interrupted write, pending
+entry, mismatched witness, unsafe file or intent blocks release, including
+after process loss. A witness detects a one-sided rollback. Neither file
+protects against a privileged rollback of the entire filesystem.
+
+Only the same live, verified and authorized operation with a new empty-effect
+inventory can change intent to abandoned. Keep that pair so an old Enable
+capture cannot match restored absence. There is no offline retirement,
+adoption, repair or post-provision cleanup here. Any later provisioning
+must first make that transition unavailable. Keep release records separate.
+
+Direct installer mutation, replacement, cleanup, system connector lifecycle,
+helper dispatch, recovery, renewal and publication all respect exclusion.
+Nested installer work borrows the held description. Only unattended renewal
+can wait up to 20 seconds. Older operator installs without the mountpoint
+serialize its absence on the parent directory, rechecking the missing name.
+A newly opened activation directory must also pass a nonblocking shared
+parent probe. The service process does not gain access to root-only records.
 
 #### Linux release ownership verification (THR-327 seq425/428, PR-C)
 

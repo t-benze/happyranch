@@ -178,29 +178,41 @@ class HomeActivationTransactionStore(HomeActivationStore):
 
     @contextmanager
     def locked(self, *, wait: float = 0.0) -> Iterator[int]:
+        try:
+            with self._exclusive(wait=wait) as parent:
+                self._io._release_epoch(parent)
+                yield parent
+        except (OSError, InstallerError, HeadscaleServiceError):
+            raise HomeActivationError("state") from None
+
+    @contextmanager
+    def _exclusive(self, *, wait: float = 0.0) -> Iterator[int]:
         """One directory lock spans both records and every effect.
 
         Nonblocking by default; only unattended renewal opts into bounded wait.
         """
         if type(wait) not in (int, float) or not 0 <= wait <= 20.0:
             raise HomeActivationError("state")
-        try:
-            with self._parent(TRANSACTION_PATH) as (parent, revalidate):
-                deadline = time.monotonic() + wait
-                while True:
-                    try:
-                        fcntl.flock(parent, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                        break
-                    except BlockingIOError:
-                        remaining = deadline - time.monotonic()
-                        if remaining <= 0:
-                            raise
-                        time.sleep(min(0.25, remaining))
-                revalidate()
+        with self._parent(TRANSACTION_PATH) as (parent, revalidate):
+            deadline = time.monotonic() + wait
+            while True:
+                try:
+                    fcntl.flock(parent, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise
+                    time.sleep(min(0.25, remaining))
+            # The mountpoint may just have appeared under an older-layout
+            # installer. Once it exists no new absence lock can pass recheck.
+            with self._io._directory("var/lib") as base:
+                fcntl.flock(base, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            revalidate()
+            try:
                 yield parent
+            finally:
                 revalidate()
-        except (OSError, InstallerError, HeadscaleServiceError):
-            raise HomeActivationError("state") from None
 
     def read_optional(self) -> HomeActivationTransaction | None:
         try:

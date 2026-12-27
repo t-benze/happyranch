@@ -109,7 +109,9 @@ with tempfile.TemporaryDirectory(prefix='happyranch-deb-') as temporary:
         if path.is_symlink() and not path.resolve(strict=True).is_relative_to(payload):
             parser.error('payload symlink escapes its prefix')
     for required in ('bin/happyranch', 'bin/happyranch-daemon', 'bin/happyranch-app',
-                     'bin/happyranch-remote-access-helper',
+                     'bin/happyranch-remote-access-helper', 'bin/source-home-inspect',
+                     'libexec/remote-access/source_inventory.py',
+                     'libexec/remote-access/source_record.py',
                      'bin/happyranch-remote-access-policy-renew',
                      'libexec/remote-access/remote_access_helper.py',
                      'libexec/remote-access/helper_owner.py',
@@ -134,6 +136,22 @@ with tempfile.TemporaryDirectory(prefix='happyranch-deb-') as temporary:
                      'share/applications/happyranch.desktop.in', 'licenses/HappyRanch-LICENSE'):
         if not (payload / required).is_file():
             parser.error('incomplete desktop payload: ' + required)
+
+    # Only the trusted packager defines paths. Never import the input archive.
+    inventory = packaging.parent.parent / 'runtime/remote_access'
+    worker = payload / 'python/lib/python3.12/site-packages/runtime/remote_access'
+    for source in (*inventory.glob('*.py'), inventory / 'route_policy.json'):
+        copy = worker / source.name
+        if copy.is_symlink() or not copy.is_file() or copy.read_bytes() != source.read_bytes():
+            parser.error('mixed Home worker payload')
+    for copy in (payload / 'libexec/remote-access').glob('*.py'):
+        source = inventory / copy.name
+        if copy.is_symlink() or not source.is_file() or copy.read_bytes() != source.read_bytes():
+            parser.error('mixed Home helper payload')
+    inspector = payload / 'bin/source-home-inspect'
+    if (inspector.is_symlink() or not inspector.stat().st_mode & 0o111
+            or inspector.read_bytes() != (packaging / 'bin/source-home-inspect').read_bytes()):
+        parser.error('unsafe Home inspector')
 
     # Use the packager's trusted validator, never execute supplied payload code.
     try:
@@ -255,6 +273,22 @@ with tempfile.TemporaryDirectory(prefix='happyranch-deb-') as temporary:
         if not path.is_symlink():
             path.chmod(0o755 if path.is_dir() or path.stat().st_mode & 0o111 else 0o644)
     helper_state.chmod(0o700)
+    # Hash the complete Home implementation and native registrations after
+    # mode normalization. Use only local trusted constants on foreign builds.
+    sys.path.insert(0, str(inventory))
+    rules = runpy.run_path(str(inventory / 'source_inventory.py'))
+    members = set(rules['FIXED'] + rules['NEW'])
+    for base in (rules['SIBLINGS'], rules['WORKER']):
+        members.update(str(p.relative_to(stage)) for p in (stage / base).glob('*.py'))
+    manifest = {}
+    for name in sorted(members):
+        path = stage / name
+        if path.is_symlink() or not path.is_file() or path.resolve() != path:
+            parser.error('missing or unsafe Home payload member')
+        manifest[name] = [path.stat().st_mode & 0o777, hashlib.sha256(path.read_bytes()).hexdigest()]
+    with (prefix / rules['MANIFEST']).open('x') as target:
+        json.dump(dict(version=debversion, members=manifest), target, sort_keys=True)
+    (prefix / rules['MANIFEST']).chmod(0o644)
     files = sorted(path for path in stage.rglob('*')
                    if path.is_file() and not path.is_symlink() and not path.is_relative_to(control))
     (control / 'md5sums').write_text(''.join(

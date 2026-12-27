@@ -32,6 +32,7 @@ import argparse
 import json
 import signal
 import sys
+from contextlib import ExitStack
 from pathlib import Path
 
 from runtime.remote_access.lab_provider import LAB_ONLY_BANNER
@@ -140,7 +141,15 @@ def main(argv: list[str] | None = None) -> int:
             print("error: config carries managed sidecar ingress; pass --managed", file=sys.stderr)
             return 1
 
+    locks = ExitStack()
     try:
+        # The alternate per-unit lifecycle can also touch managed system
+        # units, backups and state. Keep the lock through command completion.
+        if sys.platform == "linux" and config.system and args.command in {
+                "install", "uninstall", "start", "stop", "restart", "enable", "disable",
+                "upgrade", "rollback", "pair", "revoke", "remove-device", "recovery"}:
+            from runtime.remote_access.installer import ManagedInstaller
+            locks.enter_context(ManagedInstaller()._release_operation())
         if sys.platform == "darwin" and config.managed is not None:
             # The managed installer owns the pair. Source DIY/lab and Linux
             # retain their existing per-unit lifecycle. Foreground run is shared.
@@ -211,6 +220,8 @@ def main(argv: list[str] | None = None) -> int:
     except (ConnectorConfigError, ServiceManagerError, OSError, RuntimeError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
+    finally:
+        locks.close()
     return 1
 
 

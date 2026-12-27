@@ -37,3 +37,31 @@ Stale trace starts with Arm 1 → Boot → Consume → Resolve → Confirm.
 Loss replaces listener 1 with 2. Write with proof 1 violates NoStaleWrite.
 The witness instead loses Arm 1, closes, then arms and verifies 2 through
 health. These deliberate counterexamples are separate from the safety run.
+
+## T1 ownership extension
+
+`SourceOwnership` starts at the live verified operation boundary after
+`SourceHome.Health` and the future independent consent check. Each of two
+launches has a distinct operation. Lock 3 is the packaged writer. A capture
+may wait across claim and abandonment. Even states are free, odd states are
+intent and the witness must agree. Prepare and rename expose both loss
+windows. Crash releases the lock without repairing anything. A blocked
+inconsistent state must admit no transition. The release flag represents
+any first persistent packaged effect including a retained Off provision.
+No post-provision source effect or automatic retirement is modeled.
+
+Use the pinned command above with `SourceOwnership`, a fresh metadir and
+each config. Java 21.0.13.1, TLC 2.19 revision 5a47802, one worker, seed 1,
+fingerprint polynomial 0.
+
+| Config | Exit | Generated / distinct | Depth | Result |
+| --- | ---: | ---: | ---: | --- |
+| ownership.cfg | 0 | 169 / 120 | 22 | Exclusive, NoForeignOrStale and Blocked hold |
+| stale-release.cfg | 12 | 43 / 32 | 7 | Omitting revalidation lets a captured release publish after source Prepare and Crash |
+| recovery.cfg | 12 | 168 / 120 | 22 | Both authorized operations claim and abandon, a release writer crashes, then release publishes |
+| residue.cfg | 12 | 22 / 19 | 5 | Crash after Rename leaves a mismatched witness and no owner able to proceed |
+
+The last three rows are deliberate counterexamples. The two negated
+reachability checks establish witnesses only. Persistent data and native
+inventory correctness, proof freshness and lifetime supervision require
+separate execution evidence. No formal run is a CI gate.

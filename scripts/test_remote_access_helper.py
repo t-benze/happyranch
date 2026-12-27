@@ -1642,3 +1642,13 @@ def test_status_v2_responds_while_mutation_context_is_busy(venue: Any, monkeypat
     finally:
         release.set()
     assert not authority.calls and not operations.effects
+
+
+def test_source_pending_blocks_packaged_bus_before_prompt(venue: Any) -> None:
+    helper, authority, operations, client, _ = venue
+    pending = helper.audit.path.with_name('.source-home.json.pending')
+    pending.touch(mode=0o600)
+    for method in ('ApprovePending', 'Enable', 'Disable', 'ReplaceFailed'):
+        Call(client, method).finish('unavailable')
+    assert not authority.calls and not operations.effects
+    assert not helper.audit.path.exists() and pending.exists()

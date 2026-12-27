@@ -55,6 +55,7 @@ class _OperationTransactions(HomeActivationTransactionStore):
 
     def __init__(self, *, io: ManagedInstaller) -> None:
         super().__init__(root=io.root, root_owner=io.root_owner)
+        self._installer = io
         self._mutex = threading.RLock()
         self._depth = 0
         self._directory: int | None = None
@@ -69,7 +70,7 @@ class _OperationTransactions(HomeActivationTransactionStore):
                     raise ActivationRefused()
                 yield self._directory
             else:
-                with super().locked() as parent:
+                with super().locked() as parent, self._installer._borrow_release(parent):
                     self._depth = 1
                     self._directory = parent
                     try:
@@ -405,6 +406,9 @@ class HelperLifecycleBackend:
             and (candidate.journal_generation or candidate.inventory_generation) is not None)}
 
     def capture(self, method: str, uid: int) -> str:
+        with self.store._parent(ACTIVATION_PATH) as (parent, check):
+            epoch = self.io._release_epoch(parent)
+            check()
         if method == 'RefreshHomeAddress':
             from runtime.remote_access.home_address_refresh import HomeAddressRefresh
             return HomeAddressRefresh.capture(self.io, uid)
@@ -509,7 +513,7 @@ class HelperLifecycleBackend:
                     prestate = candidate.detail
                 with self.io._home_preparation_custody():
                     inventory = hashlib.sha256(json.dumps(dict(
-                        inventory=self.io._replacement_snapshot(),
+                        source_epoch=epoch, inventory=self.io._replacement_snapshot(),
                         headscale=self.io._headscale_publication(), issuer=self.io._issuer_receipt()),
                         sort_keys=True, separators=(',', ':')).encode()).hexdigest()
             generation = 0
@@ -590,6 +594,8 @@ class HelperLifecycleBackend:
     def dispatch(self, method: str, uid: int, step: str, expected: str | None, *,
                  revoke_succeeded: bool = False, deadline: float | None = None,
                  before_commit: Callable[[], None] | None = None) -> dict:
+        with self.store._parent(ACTIVATION_PATH) as (_, check):
+            check()
         if method not in ('Enable', 'ReplaceFailed', 'Disable', 'RetryPolicyRenewal', 'RefreshHomeAddress') or type(uid) is not int or uid < 1000:
             raise ActivationRefused()
         if type(revoke_succeeded) is not bool or (revoke_succeeded and (method, step) != ('Disable', 'cleanup')):
@@ -645,20 +651,26 @@ class HelperLifecycleBackend:
             return {'outcome': 'complete'}
         snapshot = json.loads(expected)
         if method == 'Disable' and step == 'cleanup':
-            residue = self._policy_quiescence()
-            if residue:
-                return {'outcome': 'partial_cleanup', 'residue': residue}
-            receipt = self.store.current()
-            if receipt is None:
-                raise ActivationRefused()
             cleanup_backend = HomeActivationBackend(io=self.io, deadline=deadline)
-            with cleanup_backend._transactions.locked():
-                cleanup_backend._firewall().cleanup()
-            result = self.io.cleanup_headscale(expected_release_uid=uid,
-                expected_home_id=snapshot['activation']['home_id'],
-                expected_control_plane_id=snapshot['activation']['control_plane_id'],
-                expected_connector_id=snapshot['activation']['connector_id'], expected_generation=snapshot['generation'],
-                expected_operation_id=snapshot['activation']['operation'], revoke_succeeded=revoke_succeeded)
+            with self.io._release_operation() as directory:
+                if directory is None or self.capture(method, uid) != expected:
+                    raise ActivationRefused()
+                residue = self._policy_quiescence()
+                if residue:
+                    return {'outcome': 'partial_cleanup', 'residue': residue}
+                if self.store.current() is None:
+                    raise ActivationRefused()
+                # The short-lived firewall owner also lends this description to UFW.
+                cleanup_backend._transactions._directory = directory
+                try:
+                    cleanup_backend._firewall().cleanup()
+                finally:
+                    cleanup_backend._transactions._directory = None
+                result = self.io.cleanup_headscale(expected_release_uid=uid,
+                    expected_home_id=snapshot['activation']['home_id'],
+                    expected_control_plane_id=snapshot['activation']['control_plane_id'],
+                    expected_connector_id=snapshot['activation']['connector_id'], expected_generation=snapshot['generation'],
+                    expected_operation_id=snapshot['activation']['operation'], revoke_succeeded=revoke_succeeded)
             if result.get('state') == 'partial_cleanup':
                 return {'outcome': 'partial_cleanup', 'residue': ['owned units: reset unconfirmed']}
             if result.get('state') != 'removed':
@@ -668,9 +680,9 @@ class HelperLifecycleBackend:
         with backend._transactions.locked() as directory:
             from runtime.remote_access.home_address_refresh import refuse_unsettled, _refresh_pending
             refuse_unsettled(self.io)
-            _refresh_pending(self.io, retire=True)
             if self.capture(method, uid) != expected:
                 raise ActivationRefused()
+            _refresh_pending(self.io, retire=True)
             if method == 'Enable' and step == 'enable':
                 from runtime.remote_access.policy_renew_units import SERVICE_NAME, render_previous_service, render_service
                 from runtime.remote_access.home_unit_publication import publish_home_unit
