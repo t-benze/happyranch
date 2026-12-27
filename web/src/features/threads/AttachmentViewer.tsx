@@ -1447,7 +1447,7 @@ function ViewerContent({ attachment, slug, threadId }: { attachment: ThreadAttac
         aria-modal="true"
         data-window-full={display.windowMode || undefined}
         onEscapeKeyDown={display.onEscapeKeyDown}
-        className="attachment-viewer bg-surface-overlay border-border-default shadow-pasture-lg sm:rounded-lg sm:border focus:outline-none"
+        className="attachment-viewer bg-surface-overlay border-border-default shadow-pasture-lg overflow-hidden overscroll-contain sm:rounded-lg sm:border focus:outline-none"
         onOpenAutoFocus={(event) => {
           event.preventDefault();
           titleRef.current?.focus();
