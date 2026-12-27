@@ -191,7 +191,9 @@ export async function runHeaderLanguageCases(h) {
     await clickSrc(page,`[...window.__section.querySelectorAll('button')].find(b=>b.textContent.trim()==='Cancel')`);
     check('original Cancel removes authored draft',await waitTrue(page,`!document.querySelector('main textarea')`,'Cancel'),true);
     check('Cancel issues no PUT',ledger.slice(from).filter(r=>r.method==='PUT'),[]);
-    await clickSrc(page,`document.querySelector('aside[role="navigation"] a[href="/orgs/test-org/settings/organization"]')`);
+    const settingsLinks = `[...document.querySelectorAll('aside[role="navigation"] a')].filter(a => a.textContent.trim() === ${JSON.stringify(tr('en', 'shell.nav.settings'))})`;
+    check('one Settings entry links to General', await evaluate(page, `${settingsLinks}.map(a => a.getAttribute('href'))`), ['/orgs/test-org/settings/organization']);
+    await clickSrc(page, `${settingsLinks}[0]`);
     check('Settings opens General',await waitTrue(page,`location.pathname==='/orgs/test-org/settings/organization' && document.querySelector('[data-settings-page="organization"] [aria-current=page]')?.getAttribute('href')===location.pathname`,'navigation'),true);
     await closePage(other);await closePage(page);endCase();
   }
