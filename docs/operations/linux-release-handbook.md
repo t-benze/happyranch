@@ -2578,6 +2578,11 @@ Never install, reload or start a service to perform the check.
 
 Exit 0 means `free-absent` or `free-matching` at the time of inspection.
 A strictly older intact Debian package can return `replace-only` with exit 1.
+Require executable Home tools and bundled interpreter even when a manifest
+matches. The inspector checks the older package's Home files against the dpkg
+inventory in both directions. A running desktop using system Python also
+blocks replacement. Only bounded interpreter and script identification is
+needed. Do not collect argument or environment dumps.
 The existing dpkg file checksums detect drift only. They are not the
 independent package authenticity check. Same-version different builds,
 partial packages, unverified resident code or unknown native evidence must

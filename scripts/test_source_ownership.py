@@ -76,6 +76,8 @@ def payload(root):
             put(path, (Path('runtime/remote_access') / path.name).read_bytes())
         elif not path.exists():
             put(path, b'inert package fixture')
+        if ('/bin/' in name or name.endswith(('/headscale', '/happyranch-home-ca', '/happyranch-home-admin'))):
+            path.chmod(0o755)
         members[name] = [stat.S_IMODE(path.stat().st_mode), hashlib.sha256(path.read_bytes()).hexdigest()]
     python = root / inventory.PREFIX / 'python/bin/python3'
     if not python.is_symlink():
@@ -249,9 +251,8 @@ def test_busy_firewall_preserves_manual_rules(host):
     v = host
     lock = v.root / 'run/ufw.lock'
     put(lock, b'')
-    manual = b'*filter\n-A ufw-user-input -p tcp --dport 28443 -j ACCEPT\nCOMMIT\n'
     for path in ('user.rules', 'user6.rules'):
-        put(v.root / 'etc/ufw' / path, manual)
+        put(v.root / 'etc/ufw' / path, rules(path == 'user6.rules'))
     (v.root / 'etc/ufw').chmod(0o755)
     before = metadata(v.root)
     assert status(v) == 'free-matching'
@@ -275,7 +276,7 @@ def test_busy_firewall_preserves_manual_rules(host):
         assert process.exitcode == 0
     assert status(v) == 'free-matching'
     assert before == metadata(v.root)
-    assert all((v.root / 'etc/ufw' / name).read_bytes() == manual for name in ('user.rules', 'user6.rules'))
+    assert all((v.root / 'etc/ufw' / name).read_bytes() == rules(name == 'user6.rules') for name in ('user.rules', 'user6.rules'))
 
 
 @pytest.mark.parametrize('winner', ['source', 'release'])
@@ -482,9 +483,7 @@ def test_shipped_entry(tmp_path):
     put(root / 'etc/happyranch/daemon.token', b'fixture', 0o600)
     check('partial-state')
     (root / 'etc/happyranch/daemon.token').unlink()
-    sums = ''.join(hashlib.md5((root / name).read_bytes()).hexdigest() + '  ' + name + '\n'
-                   for name in inventory.FIXED + inventory.NEW)
-    put(root / 'var/lib/dpkg/info/happyranch.md5sums', sums.encode())
+    older(root)
     check('replace-only')
 
 
@@ -563,3 +562,282 @@ def test_release_first_excludes_process(host, monkeypatch, operation):
             process.kill()
             process.join(5)
     assert process.exitcode == 0 and calls and not (v.root / STATE / NAME).exists()
+
+
+@pytest.mark.parametrize('parked', ['claim', 'anchor', 'provision', 'nested'])
+def test_displaced_writer(host, parked):
+    from runtime.remote_access import source_record
+
+    v = host
+    context = multiprocessing.get_context('fork')
+    ready, resume = context.Event(), context.Event()
+    directory = v.root / STATE
+    effects = []
+
+    def pause():
+        effects.append((list(v.calls), list(v.account_creations), list(v.mints)))
+        ready.set()
+        assert resume.wait(10)
+        return v.intent
+
+    def provision():
+        v.io.provision(release_user=v.fixture.user, data_home=v.fixture.home)
+
+    def first():
+        store = v.store()
+        with pytest.raises((InstallerError, HomeActivationError, Conflict)):
+            if parked == 'claim':
+                store.claim(v.intent, pause)
+            elif parked == 'anchor':
+                publish = store._publish_record
+
+                def pause_second(path, *args, **kwargs):
+                    if path.endswith(source_record.ANCHOR):
+                        pause()
+                    publish(path, *args, **kwargs)
+
+                store._publish_record = pause_second
+                store.claim(v.intent, lambda: v.intent)
+            elif parked == 'nested':
+                with v.io._release_operation():
+                    pause()
+                    provision()
+            else:
+                write = v.io._write_provision_file
+
+                def publish_first(*args, **kwargs):
+                    if not ready.is_set():
+                        pause()
+                    write(*args, **kwargs)
+
+                v.io._write_provision_file = publish_first
+                provision()
+        assert effects == [(v.calls, v.account_creations, v.mints)]
+
+    child = context.Process(target=first)
+    child.start()
+    release = parked in ('claim', 'anchor')
+    try:
+        assert ready.wait(8)
+        directory.rename(directory.with_name('retained-fixture'))
+        directory.mkdir(mode=0o700)
+        if release:
+            provision()
+        else:
+            v.store().claim(v.intent, lambda: v.intent)
+        before = metadata(v.root)
+    finally:
+        resume.set()
+        child.join(10)
+        if child.is_alive():
+            child.kill()
+            child.join(3)
+    assert child.exitcode == 0
+    files = {'connector.json', 'sidecar.json', 'policy.json', 'daemon.token',
+             'release-daemon.json', 'provision.json'}
+    assert {p.name for p in (v.root / 'etc/happyranch').glob('*')} == (files if release else set())
+    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        assert source_record.current(fd, v.io.root_owner) == (None if release else v.intent)
+    finally:
+        os.close(fd)
+    assert metadata(v.root) == before
+    assert status(v) == ('retained-provision' if release else 'source-intent')
+
+
+@pytest.mark.parametrize('alias', ['etc/ufw/user.rules', 'run/ufw.lock', 'etc/systemd/system/other.service'])
+def test_aliased_credential_never_opened(host, monkeypatch, alias):
+    v = host
+    token = v.root / 'etc/happyranch/daemon.token'
+    if 'systemd' in alias:
+        # A synthetic release-home credential outside config inventory.
+        token = v.fixture.home / 'daemon.token'
+    put(token, b'', 0o600)
+    (v.root / 'etc/ufw').mkdir(mode=0o755)
+    if 'systemd' in alias:
+        for name in ('user.rules', 'user6.rules'):
+            put(v.root / 'etc/ufw' / name, rules(name == 'user6.rules'))
+    target = v.root / alias
+    target.parent.mkdir(parents=True, exist_ok=True)
+    os.link(token, target)
+    for parent in target.parents:
+        if parent == v.root:
+            break
+        parent.chmod(0o755)
+    opened = []
+    original = os.open
+    inode = token.stat()
+
+    def trace(*args, **kwargs):
+        fd = original(*args, **kwargs)
+        if os.path.samestat(os.fstat(fd), inode):
+            opened.append(fd)
+        return fd
+
+    monkeypatch.setattr(os, 'open', trace)
+    assert status(v) == 'unverified'
+    with pytest.raises(Conflict):
+        v.store().claim(v.intent, lambda: v.intent)
+    assert opened == []
+
+
+@pytest.mark.parametrize('retire', [False, True])
+@pytest.mark.parametrize('drift', ['wants', 'drop-in', 'activation', 'audit', 'backup', 'config',
+                                    'comments', 'incomplete', 'wrong-family'])
+def test_inventory_drift(host, drift, retire):
+    v = host
+    if retire:
+        v.store().claim(v.intent, lambda: v.intent)
+    if drift in ('wants', 'drop-in', 'activation'):
+        leaf = {'wants': 'etc/systemd/system/maintenance.target',
+                'drop-in': 'usr/lib/systemd/system/other.service.d/home.conf',
+                'activation': 'usr/share/dbus-1/system-services/other.service'}[drift]
+        put(v.root / leaf, (b'[D-BUS Service]\nSystemdService=' if drift == 'activation'
+                            else b'[Unit]\nWants=') + b'happyranch-headscale.service\n')
+    elif drift in ('audit', 'backup'):
+        put(v.root / STATE / ('home-audit.jsonl' + ('.1' if drift == 'backup' else '')),
+            b' ' * (1048576 + 1), 0o600)
+    elif drift == 'config':
+        (v.root / 'etc/happyranch').mkdir(mode=0o700)
+    else:
+        put(v.root / 'etc/ufw/user.rules', rules(False))
+        put(v.root / 'etc/ufw/user6.rules', {'comments': b'# *filter\n# COMMIT\n',
+            'incomplete': b'*filter\nCOMMIT\n', 'wrong-family': rules(False)}[drift])
+    for path in v.root.rglob('*'):
+        if not path.is_symlink() and path.is_dir() and path.stat().st_mode & 0o022:
+            path.chmod(0o755)
+    before = metadata(v.root)
+    if not retire:
+        assert status(v) not in ('free-absent', 'free-matching', 'replace-only')
+    with pytest.raises(Conflict):
+        (v.store().abandon if retire else v.store().claim)(v.intent, lambda: v.intent)
+    assert metadata(v.root) == before
+    if retire:
+        assert status(v) == 'source-intent'
+
+
+def rules(ipv6):
+    chain = b'ufw6-user-' if ipv6 else b'ufw-user-'
+    definitions = b''.join(b':' + chain + name + b' - [0:0]\n' for name in (b'input', b'output', b'forward'))
+    return b'*filter\n' + definitions + b'-A ' + chain + b'input -p tcp --dport 28443 -j ACCEPT\nCOMMIT\n'
+
+
+def test_query_capture(monkeypatch):
+    limit = 4 << 20
+    children = []
+    popen = subprocess.Popen
+
+    def produce(*args, **kwargs):
+        child = popen(*args, **kwargs)
+        children.append(child)
+        return child
+
+    monkeypatch.setattr(subprocess, 'Popen', produce)
+    python = '/usr/bin/python3'
+    assert len(inventory._query(python, '-I', '-c', f"print('x'*{limit},end='')")) == limit
+    # The overflow byte precedes a delay. A post-capture check will time out.
+    with pytest.raises(inventory._Stop):
+        inventory._query(python, '-I', '-c', f"import time; print('x'*{limit},flush=True); time.sleep(5)")
+    with pytest.raises(subprocess.CalledProcessError) as error:
+        inventory._query(python, '-I', '-c', 'raise SystemExit(2)')
+    assert error.value.returncode == 2 and error.value.stdout == b''
+    with pytest.raises(subprocess.TimeoutExpired):
+        inventory._query(python, '-I', '-c', 'import time; time.sleep(5)')
+    assert len(children) == 4 and all(child.returncode is not None for child in children)
+
+
+def older(root):
+    generation = inventory.SIBLINGS + 'helper_generation.py'
+    put(root / generation, Path('runtime/remote_access/helper_generation.py').read_bytes())
+    names = sorted({*inventory.FIXED, *inventory.NEW, inventory.PREFIX + '/' + inventory.MANIFEST, generation})
+    sums = ''.join(hashlib.md5((root / name).read_bytes()).hexdigest() + '  ' + name + '\n'
+                   for name in names)
+    put(root / 'var/lib/dpkg/info/happyranch.md5sums', sums.encode())
+
+
+@pytest.mark.parametrize('fault', ['mode', 'old-mode', 'missing', 'extra', 'drift', 'desktop', 'bundled', 'unknown'])
+def test_package_eligibility(host, monkeypatch, fault):
+    v = host
+    stage = v.root / 'trusted'
+    stage.mkdir(mode=0o700)
+    for name in (*inventory.FIXED, *inventory.NEW, inventory.PREFIX + '/' + inventory.MANIFEST):
+        path = v.root / name
+        put(stage / name, path.read_bytes(), stat.S_IMODE(path.stat().st_mode))
+    (stage / inventory.PREFIX / 'python/bin/python3').symlink_to('python3.12')
+    for directory in stage.rglob('*'):
+        if not directory.is_symlink() and directory.is_dir():
+            directory.chmod(0o755)
+    if fault == 'mode':
+        assert inventory.inspect(stage / inventory.PREFIX) == 'free-matching'
+        for root in (stage, v.root):
+            path = root / inventory.PREFIX / inventory.MANIFEST
+            spec = json.loads(path.read_bytes())
+            key = inventory.PREFIX + '/python/bin/python3.12'
+            spec['members'][key][0] = 0o644
+            (root / key).chmod(0o644)
+            put(path, json.dumps(spec).encode())
+    else:
+        def query(*args):
+            if args[0].endswith('dpkg-query'):
+                return 'happyranch installed 1-1\n'
+            if args == ('/usr/bin/dpkg', '--compare-versions', '1-1', 'lt', '2-1'):
+                return ''
+            return native(*args)
+
+        monkeypatch.setattr(inventory, '_query', query)
+        older(v.root)
+        for path in (v.root / 'var/lib/dpkg', v.root / 'var/lib/dpkg/info'):
+            path.chmod(0o755)
+        assert inventory.inspect(stage / inventory.PREFIX) == 'replace-only'
+        sibling = v.root / inventory.SIBLINGS / 'helper_generation.py'
+        if fault == 'missing':
+            sibling.unlink()
+        elif fault == 'extra':
+            put(sibling.with_name('unexpected.py'), b'')
+        elif fault == 'drift':
+            put(sibling, b'outdated')
+        elif fault == 'old-mode':
+            (v.root / inventory.PREFIX / 'python/bin/python3.12').chmod(0o644)
+        else:
+            proc = v.root / 'proc/711'
+            put(proc / 'status', b'Uid:\t1001 1001 1001 1001\n')
+            (proc / 'exe').symlink_to('/opt/happyranch-desktop/python/bin/python3.12'
+                                      if fault == 'bundled' else '/usr/bin/python3.12')
+            if fault != 'unknown':
+                put(proc / 'cmdline', b'/usr/bin/python3\0-I\0/opt/happyranch-desktop/share/happyranch/'
+                                      b'desktop/happyranch_window.py\0--prefix\0/opt/happyranch-desktop\0')
+    before = metadata(v.root)
+    result = inventory.inspect(stage / inventory.PREFIX)
+    if fault in ('desktop', 'bundled'):
+        assert result == 'active-package'
+    else:
+        assert result in ('mixed-package', 'unverified')
+    assert metadata(v.root) == before
+
+
+@pytest.mark.parametrize('change', ['legacy', 'epoch'])
+def test_changed_release_admission(host, change):
+    from runtime.remote_access.source_record import ANCHOR
+
+    v = host
+    directory = v.root / STATE
+    if change == 'legacy':
+        directory.rename(directory.with_name('prior'))
+    with pytest.raises(InstallerError):
+        with v.io._release_operation():
+            if change == 'legacy':
+                directory.mkdir(mode=0o700)
+                fd = os.open(directory.parent, os.O_RDONLY | os.O_DIRECTORY)
+                try:
+                    with pytest.raises(BlockingIOError):
+                        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                finally:
+                    os.close(fd)
+            else:
+                retired = replace(v.intent, phase='abandoned')
+                put(directory / NAME, retired.encode(), 0o600)
+                put(directory / ANCHOR, retired.anchor(), 0o600)
+            before = metadata(v.root)
+            v.io.provision(release_user=v.fixture.user, data_home=v.fixture.home)
+    assert metadata(v.root) == before
+    assert not v.calls and not v.account_creations and not v.mints

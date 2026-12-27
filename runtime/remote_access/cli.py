@@ -35,6 +35,7 @@ import sys
 from contextlib import ExitStack
 from pathlib import Path
 
+from runtime.remote_access.source_record import _check_release
 from runtime.remote_access.lab_provider import LAB_ONLY_BANNER
 from runtime.remote_access.managed_provider import LINUX_IDENTITY_PROFILE
 from runtime.remote_access.pairing import PairingError, PairingManager
@@ -166,6 +167,7 @@ def main(argv: list[str] | None = None) -> int:
                                             and config.managed.profile == LINUX_IDENTITY_PROFILE)
             ) else None,
         )
+        _check_release()
         if args.command == "run":
             return _run_foreground(supervisor)
         if args.command == "install":
@@ -303,6 +305,7 @@ def _factory_reset(supervisor: ConnectorSupervisor) -> int:
     for path in (snapshot, anchor):
         try:
             if path.exists() or path.is_symlink():
+                _check_release()
                 path.unlink()
                 removed.append(str(path))
         except OSError as exc:

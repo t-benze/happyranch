@@ -3431,6 +3431,8 @@ can leave a working local daemon. Verify local state before another start.
 The separate [Linux source Home inspection](../operations/remote-access-runbook.md#linux-source-home-inspection)
 is advisory. Private ownership exclusion adds no command for claiming,
 configuration key, startup behavior or source activation.
+A changed activation directory invalidates the writer even if its old
+descriptor remains locked. Leave interrupted state for the owning operator.
 See the [source proof contract](contracts/remote-access-and-remote-jobs.md#linux-source-launch-proof-thr-421-5356).
 The following startup behavior describes ordinary start.
 

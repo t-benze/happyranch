@@ -10,6 +10,7 @@ import time
 from dataclasses import replace
 from ipaddress import ip_interface
 
+from runtime.remote_access.source_record import _check_release
 from runtime.remote_access import headscale_service, host_firewall
 from runtime.remote_access.home_activation import HomeActivationError
 from runtime.remote_access.home_activation_txn import HomeActivationTransaction, HomeActivationTransactionStore
@@ -268,8 +269,10 @@ class HomeLANFirewall:
         directory = getattr(self.transactions, '_directory', None)
         if directory is None and action != 'inspect':
             with self.transactions.locked() as directory:
+                _check_release()
                 return _ufw(action, txn.firewall.subnet, txn.dial_ip, index, timeout=timeout,
                             deadline=self.deadline, custody_fd=directory)
+        _check_release()
         return _ufw(action, txn.firewall.subnet, txn.dial_ip, index, timeout=timeout,
                     deadline=self.deadline, custody_fd=directory)
 

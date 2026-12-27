@@ -631,6 +631,11 @@ from the checkout or from an old installation.
 | `source-intent`, `source-uncertain` | Keep the fence and both records. No manual removal, offline trust deletion or release takeover. |
 | Any other result, error or missing output | Stop. Have the administrator verify host and package custody and recheck in a new exclusive window. |
 
+Stop if the activation directory changes, a unit or drop-in refers to Home,
+either retained audit file exceeds 1 MiB, or either stored UFW table is
+incomplete. The inspector limits each native reply to 4 MiB and four seconds.
+Treat an incomplete result as unknown. Keep any interrupted intent intact.
+
 Inspect immediately before and after an authorized change. Never adopt a
 listener, assume a tagged allow belongs to this host, stop or purge release
 services, or change manual rules to obtain a free result. The inspector

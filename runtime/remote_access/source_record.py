@@ -6,12 +6,37 @@ import json
 import os
 import re
 import stat
+import threading
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass
+from typing import Callable, Iterator
 
 STATE = 'var/lib/happyranch-remote-access'
 NAME = 'source-home.json'
 ANCHOR = 'source-home.anchor'
 MEMBERS = (NAME, ANCHOR)
+
+
+# Several stores participate in one synchronous activation. Propagate only
+# the veto to nested writers, never authority to borrow another owner's lock.
+_release_checks = threading.local()
+
+
+def _check_release() -> None:
+    for check in getattr(_release_checks, 'active', ()):
+        check()
+
+
+@contextmanager
+def _guard_release(check: Callable[[], None]) -> Iterator[None]:
+    previous = getattr(_release_checks, 'active', ())
+    _release_checks.active = (*previous, check)
+    try:
+        _check_release()
+        yield
+        _check_release()
+    finally:
+        _release_checks.active = previous
 
 
 class Conflict(ValueError):
@@ -70,8 +95,18 @@ def _read(directory, owner, name):
     if (not stat.S_ISREG(before.st_mode) or before.st_nlink != 1 or before.st_size > 1024
             or stat.S_IMODE(before.st_mode) != 0o600 or (before.st_uid, before.st_gid) != owner):
         raise Conflict()
-    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=directory)
+    pin = os.open(name, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=directory)
     try:
+        pinned = os.fstat(pin)
+        if pinned[:7] != before[:7] or pinned.st_ctime_ns != before.st_ctime_ns:
+            raise Conflict()
+        fd = os.open(f'/proc/self/fd/{pin}', os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+    finally:
+        os.close(pin)
+    try:
+        opened = os.fstat(fd)
+        if opened[:7] != before[:7] or opened.st_ctime_ns != before.st_ctime_ns:
+            raise Conflict()
         data = os.read(fd, 1025)
         for info in (os.fstat(fd), os.stat(name, dir_fd=directory, follow_symlinks=False)):
             if (info[:7] != before[:7] or info.st_ctime_ns != before.st_ctime_ns

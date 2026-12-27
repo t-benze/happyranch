@@ -1576,6 +1576,22 @@ entry, mismatched witness, unsafe file or intent blocks release, including
 after process loss. A witness detects a one-sided rollback. Neither file
 protects against a privileged rollback of the entire filesystem.
 
+Both source publications compare the destination with the locked directory
+before creating a pending file. The release writer pins the original directory
+and retirement generation through nested work. It checks again after blocking
+reads and before publication, cleanup and native effects. A displaced writer
+must stop even if the replacement has the expected mode. Keep any interrupted
+evidence for the owning administrator. These checks assume cooperating writers
+and an exclusive maintenance window. A privileged writer can still change the
+filesystem during a syscall.
+
+The fixed inventory checks literal metadata before opening a data descriptor
+and verifies the pinned inode. Unit contents, dependencies, drop-ins and bus
+activation references can all block admission. Both retained audit generations
+must meet B16 custody and size limits. An existing configuration directory
+requires root ownership and mode 0755. Stored UFW evidence needs recognizable
+IPv4 and IPv6 filter tables. Any ambiguity also blocks abandonment.
+
 Only the same live, verified and authorized operation with a new empty-effect
 inventory can change intent to abandoned. Keep that pair so an old Enable
 capture cannot match restored absence. There is no offline retirement,
@@ -5171,6 +5187,14 @@ persistence fails after an effect, attempt uncertain and return the fixed unavai
 error; no successful audit acknowledgement is inferred. Intent persistence failure
 prevents the effect. IDs are local random audit correlation labels, never the target
 StableID, record ID, activation operation ID or a digest. Read calls emit no audits.
+The helper takes the audit directory flock nonblocking at intent admission.
+Device calls revalidate the captured directory and source epoch under this
+lock after authorization and borrow that same description through connector
+commit and outcome or uncertainty. Contention refuses before intent or device
+mutation. The original deadline still governs the reply. A lifecycle worker
+releases the intent lock before the separate activation child takes its own
+lock. Required B16 settlement and the ordinary durable append path remain.
+
 I3a privately brackets activation/replacement with activation intents and each
 Disable revoke/stop/B6 step with turn_off component intents. An acknowledged
 step records succeeded, a proven pre-dispatch refusal records refused, and lost

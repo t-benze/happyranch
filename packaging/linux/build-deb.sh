@@ -137,6 +137,10 @@ with tempfile.TemporaryDirectory(prefix='happyranch-deb-') as temporary:
         if not (payload / required).is_file():
             parser.error('incomplete desktop payload: ' + required)
 
+    python_link = payload / 'python/bin/python3'
+    if not python_link.is_symlink() or os.readlink(python_link) != 'python3.12':
+        parser.error('unsafe Home executable: python/bin/python3')
+
     # Only the trusted packager defines paths. Never import the input archive.
     inventory = packaging.parent.parent / 'runtime/remote_access'
     worker = payload / 'python/lib/python3.12/site-packages/runtime/remote_access'
@@ -285,6 +289,8 @@ with tempfile.TemporaryDirectory(prefix='happyranch-deb-') as temporary:
         path = stage / name
         if path.is_symlink() or not path.is_file() or path.resolve() != path:
             parser.error('missing or unsafe Home payload member')
+        if name in rules['EXECUTABLES'] and path.stat().st_mode & 0o777 != 0o755:
+            parser.error('unsafe Home executable: ' + name)
         manifest[name] = [path.stat().st_mode & 0o777, hashlib.sha256(path.read_bytes()).hexdigest()]
     with (prefix / rules['MANIFEST']).open('x') as target:
         json.dump(dict(version=debversion, members=manifest), target, sort_keys=True)

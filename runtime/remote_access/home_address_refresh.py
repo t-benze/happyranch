@@ -26,6 +26,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable, Iterator
 
+from runtime.remote_access.source_record import _check_release
 from runtime.remote_access import headscale_service as headscale, home_refresh_fence
 from runtime.remote_access.home_activation import ACTIVATION_PATH, HomeActivationReceipt, _signature
 from runtime.remote_access.home_activation_txn import (
@@ -337,6 +338,7 @@ def _refresh_pending(io: ManagedInstaller, *, retire: bool = False) -> None:
                     check()
                     if _signature(os.stat(leaf, dir_fd=parent, follow_symlinks=False)) != signature:
                         raise RefreshRefused()
+                    _check_release()
                     os.unlink(leaf, dir_fd=parent)
             # Repeat durability even after an interrupted unlink acknowledgement.
             os.fsync(parent)
@@ -549,8 +551,10 @@ def _write_holder(io: ManagedInstaller, value: dict, *, expected: dict | None) -
             check()
             if _signature(os.stat(pending, dir_fd=parent, follow_symlinks=False)) != signature:
                 raise RefreshRefused()
+            _check_release()
             os.unlink(pending, dir_fd=parent)
             os.fsync(parent)
+        _check_release()
         descriptor = os.open(pending, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
                              0o600, dir_fd=parent)
         try:
@@ -563,6 +567,7 @@ def _write_holder(io: ManagedInstaller, value: dict, *, expected: dict | None) -
             check()
             if _holder_record(io) != expected:
                 raise RefreshRefused()
+            _check_release()
             os.replace(pending, _HOLDER_NAME, src_dir_fd=parent, dst_dir_fd=parent)
             os.fsync(parent)
             check()
@@ -756,7 +761,7 @@ class HomeAddressRefresh:
                 self.backend._transactions._directory = outer
                 self.backend._transactions._depth = 1
                 try:
-                    with self.backend._transactions.locked() as directory:
+                    with self.io._pin_release(outer), self.backend._transactions.locked() as directory:
                         yield directory
                 finally:
                     self.backend._transactions._directory = None
@@ -849,8 +854,10 @@ class HomeAddressRefresh:
                 check()
                 if _signature(os.stat(pending, dir_fd=parent, follow_symlinks=False)) != signature:
                     raise RefreshRefused()
+                _check_release()
                 os.unlink(pending, dir_fd=parent)
                 os.fsync(parent)
+            _check_release()
             descriptor = os.open(pending, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
                                  0o600, dir_fd=parent)
             try:
@@ -861,6 +868,7 @@ class HomeAddressRefresh:
                     stream.flush()
                     os.fsync(descriptor)
                 check()
+                _check_release()
                 os.replace(pending, NAME, src_dir_fd=parent, dst_dir_fd=parent)
                 os.fsync(parent)
                 check()
@@ -916,6 +924,7 @@ class HomeAddressRefresh:
             check()
             if _signature(os.stat(pending, dir_fd=parent, follow_symlinks=False)) != _signature(named):
                 raise RefreshRefused()
+            _check_release()
             os.unlink(pending, dir_fd=parent)
             os.fsync(parent)
             check()
@@ -939,6 +948,7 @@ class HomeAddressRefresh:
             if current == target:
                 check()
                 return
+            _check_release()
             descriptor = os.open(pending, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
                                  item['mode'], dir_fd=parent)
             try:
@@ -1159,6 +1169,7 @@ class HomeAddressRefresh:
             props = self._settle_unit(name)
             if props['ActiveState'] == 'inactive':
                 continue
+            _check_release()
             self.io.manager.stop(name, timeout=self._budget(50))
             self._settle_unit(name, inactive=True)
         # Dependency-induced work on an earlier unit cannot authorize restore.
@@ -1309,6 +1320,7 @@ class HomeAddressRefresh:
                     if _signature(os.stat(name, dir_fd=parent, follow_symlinks=False)) != _signature(named):
                         raise RefreshRefused()
                     self._budget()
+                    _check_release()
                     os.unlink(name, dir_fd=parent)
                     os.fsync(parent)
                     check()
@@ -1399,6 +1411,7 @@ class HomeAddressRefresh:
             self._live()
             if self._settle_unit(name)['ActiveState'] == 'active':
                 continue
+            _check_release()
             self.io.manager.start(name, timeout=self._budget(250))
             if self._settle_unit(name)['ActiveState'] != 'active':
                 raise RefreshRefused()

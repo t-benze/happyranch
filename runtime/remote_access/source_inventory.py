@@ -6,8 +6,10 @@ import hashlib
 import json
 import os
 import re
+import selectors
 import stat
 import subprocess
+import time
 from pathlib import Path
 
 if __package__:
@@ -39,8 +41,15 @@ FIXED = (*REGISTRATION, *(UNIT_PATH + name for name in INERT),
          PREFIX + '/bin/happyranch-remote-access-helper', PREFIX + '/bin/happyranch-remote-access-policy-renew',
          PREFIX + '/bin/happyranch-tsnet-sidecar', PREFIX + '/python/bin/python3.12',
          PREFIX + '/libexec/headscale/headscale', SIBLINGS + 'happyranch-home-ca',
-         SIBLINGS + 'happyranch-home-admin', SIBLINGS + 'remote_access_helper.py',
+         SIBLINGS + 'happyranch-home-admin',
+         *(SIBLINGS + module + '.py' for module in (
+             'remote_access_helper', 'helper_owner', 'helper_control', 'release_verifier',
+             'status_v2', 'home_audit', 'helper_generation', 'helper_lifecycle', 'helper_invite')),
          WORKER + 'home_activation_backend.py', WORKER + 'installer.py', WORKER + 'route_policy.json')
+EXECUTABLES = (PREFIX + '/bin/source-home-inspect', PREFIX + '/bin/happyranch-remote-access-helper',
+               PREFIX + '/bin/happyranch-remote-access-policy-renew', PREFIX + '/bin/happyranch-tsnet-sidecar',
+               PREFIX + '/python/bin/python3.12', PREFIX + '/libexec/headscale/headscale',
+               SIBLINGS + 'happyranch-home-ca', SIBLINGS + 'happyranch-home-admin')
 NEW = (PREFIX + '/bin/source-home-inspect', SIBLINGS + 'source_inventory.py',
        SIBLINGS + 'source_record.py', WORKER + 'source_ownership.py',
        WORKER + 'source_inventory.py', WORKER + 'source_record.py')
@@ -56,27 +65,73 @@ def _require(condition, state='unverified'):
 
 
 def _query(*command):
-    result = subprocess.run(command, cwd='/', env={'LC_ALL': 'C', 'PATH': '/usr/sbin:/usr/bin:/sbin:/bin'},
-                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                            stderr=subprocess.DEVNULL, timeout=4, check=True)
-    _require(len(result.stdout) <= 4 * 1024 * 1024)
-    return result.stdout.decode()
+    limit = 4 << 20
+    data = bytearray()
+    env = {'LC_ALL': 'C', 'PATH': '/usr/sbin:/usr/bin:/sbin:/bin'}
+    with subprocess.Popen(command, cwd='/', env=env, stdin=subprocess.DEVNULL,
+                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as child:
+        deadline = time.monotonic() + 4
+        try:
+            with selectors.DefaultSelector() as selector:
+                selector.register(child.stdout, selectors.EVENT_READ)
+                while True:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0 or not selector.select(remaining):
+                        raise subprocess.TimeoutExpired(command, 4)
+                    chunk = os.read(child.stdout.fileno(), min(65536, limit + 1 - len(data)))
+                    if not chunk:
+                        break
+                    data.extend(chunk)
+                    _require(len(data) <= limit)
+            code = child.wait(timeout=max(0, deadline - time.monotonic()))
+        finally:
+            if child.poll() is None:
+                child.kill()
+                child.wait()
+    if code:
+        raise subprocess.CalledProcessError(code, command, output=bytes(data))
+    return data.decode()
 
 
-def _file(path, *, digest=None, mode=None):
-    # Never follow an installed override or read arbitrary configuration contents.
+def _same(before: os.stat_result, after: os.stat_result) -> None:
+    _require(before[:7] == after[:7] and before.st_ctime_ns == after.st_ctime_ns
+             and before.st_mtime_ns == after.st_mtime_ns)
+
+
+def _open_fixed(path: Path, *, mode: int | None = None, limit: int = 4 << 20) -> int:
+    # Reject aliases before any data-capable open. Pin the inspected inode
+    # with O_PATH so even a last-moment name substitution cannot redirect it.
     parents = list(path.parents)
     if _ROOT in parents:
         parents = parents[:parents.index(_ROOT)]
     for parent in reversed(parents):
         info = parent.lstat()
         _require(stat.S_ISDIR(info.st_mode) and info.st_uid == _OWNER[0] and not info.st_mode & 0o022)
-    fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK)
+    info = path.lstat()
+    _require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and (info.st_uid, info.st_gid) == _OWNER
+             and not info.st_mode & 0o7022 and info.st_size <= limit
+             and (mode is None or stat.S_IMODE(info.st_mode) == mode))
+    pin = os.open(path, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        _same(info, os.fstat(pin))
+        fd = os.open(f'/proc/self/fd/{pin}', os.O_RDONLY | os.O_CLOEXEC | os.O_NONBLOCK)
+        try:
+            _same(info, os.fstat(fd))
+            _same(info, path.lstat())
+            return fd
+        except BaseException:
+            os.close(fd)
+            raise
+    finally:
+        os.close(pin)
+
+
+def _file(path, *, digest=None, mode=None, limit=None):
+    limit = limit or (256 << 20 if digest else 4 << 20)
+    fd = _open_fixed(path, mode=mode, limit=limit)
     try:
         info = os.fstat(fd)
-        _require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_uid == _OWNER[0]
-                 and not info.st_mode & 0o022 and (mode is None or stat.S_IMODE(info.st_mode) == mode))
-        _require(info.st_size <= (256 << 20 if digest else 4 << 20))
+        _require(info.st_size <= limit and info.st_nlink == 1)
         result = hashlib.new(digest) if digest else bytearray()
         remaining = info.st_size
         while remaining:
@@ -87,14 +142,14 @@ def _file(path, *, digest=None, mode=None):
                 result.update(chunk)
             else:
                 result.extend(chunk)
-        after = path.lstat()
-        _require(info[:7] == after[:7] and info.st_ctime_ns == after.st_ctime_ns)
+        _same(info, os.fstat(fd))
+        _same(info, path.lstat())
         return result.hexdigest() if digest else bytes(result)
     finally:
         os.close(fd)
 
 
-def _directory(relative, owner=None):
+def _directory(relative, owner=None, mode=None):
     path = _ROOT
     for part in Path(relative).parts:
         path /= part
@@ -105,6 +160,8 @@ def _directory(relative, owner=None):
         expected = owner if path == _ROOT / relative and owner else _OWNER
         _require(stat.S_ISDIR(info.st_mode) and (info.st_uid, info.st_gid) == expected
                  and not info.st_mode & 0o022, 'foreign-path')
+    if mode is not None:
+        _require(stat.S_IMODE(info.st_mode) == mode, 'foreign-path')
     return path
 
 
@@ -119,6 +176,13 @@ def _names(path):
         return result
 
 
+def _python_link(prefix: Path) -> None:
+    link = prefix / 'python/bin/python3'
+    info = link.lstat()
+    _require(stat.S_ISLNK(info.st_mode) and (info.st_uid, info.st_gid) == _OWNER and info.st_nlink == 1
+             and os.readlink(link) == 'python3.12', 'mixed-package')
+
+
 def _package(prefix):
     expected = _file(prefix / MANIFEST)
     spec = json.loads(expected)
@@ -130,13 +194,14 @@ def _package(prefix):
                  re.fullmatch('[A-Za-z0-9_]+[.]py', name[len(base):]) for base in (WORKER, SIBLINGS)),
                  'mixed-package')
     for name, (mode, digest) in members.items():
+        _require(name not in EXECUTABLES or mode == 0o755, 'mixed-package')
         _require(_file(prefix.parent.parent / name, digest='sha256', mode=mode) == digest,
                  'mixed-package')
     staged = _file(prefix / 'build-info.json')
     _require(re.fullmatch('[a-f0-9]{40}', json.loads(staged)['source_sha'])
              and _file(prefix.parent.parent / 'usr/share/doc/happyranch/build-info.json') == staged,
              'mixed-package')
-    _require(os.readlink(prefix / 'python/bin/python3') == 'python3.12', 'mixed-package')
+    _python_link(prefix)
     rows = _query('/usr/bin/dpkg-query', '-W', '-f=${Package} ${db:Status-Status} ${Version}\\n').splitlines()
     _require(rows and all(len(line.split()) in (2, 3) for line in rows))
     installed = [line.split()[1:] for line in rows if line.split()[0] == 'happyranch']
@@ -147,7 +212,7 @@ def _package(prefix):
             _require(Path(name).name not in _names(parent), 'partial-package')
         return 'absent'
     _require(len(installed) == 1 and installed[0][0] == 'installed', 'partial-package')
-    _require(os.readlink(_ROOT / PREFIX / 'python/bin/python3') == 'python3.12', 'mixed-package')
+    _python_link(_ROOT / PREFIX)
     version = installed[0][1]
     if version != spec['version']:
         # No execution of installed code. Only a strictly older, intact Debian
@@ -155,17 +220,31 @@ def _package(prefix):
         _require(re.fullmatch(r'[0-9][a-zA-Z0-9.+:~-]*', version))
         _query('/usr/bin/dpkg', '--compare-versions', version, 'lt', spec['version'])
         sums = _file(_ROOT / 'var/lib/dpkg/info/happyranch.md5sums').decode().splitlines()
-        old = {line[34:]: line[:32] for line in sums}
-        _require(len(old) == len(sums) and set(FIXED) <= old.keys(), 'mixed-package')
-        for name in (*FIXED, *NEW):
+        _require(len(sums) <= 65536, 'mixed-package')
+        old = {}
+        for line in sums:
+            _require(len(line) <= 4096 and re.fullmatch('[0-9a-f]{32}  [^\\x00]+', line)
+                     and line[34:] not in old, 'mixed-package')
+            old[line[34:]] = line[:32]
+        _require(set(FIXED) <= old.keys(), 'mixed-package')
+        # No checksum entry may select an arbitrary file to read. Validate
+        # the entire old Home namespace, including entries absent on disk.
+        additions = {*NEW, PREFIX + '/' + MANIFEST}
+        _require(not additions.intersection(old) or additions <= old.keys(), 'mixed-package')
+        relevant = {name for name in old if name.startswith((SIBLINGS, WORKER))}
+        _require(len(relevant) <= 512, 'mixed-package')
+        for base in (SIBLINGS, WORKER):
+            actual = {base + leaf for leaf in _names(_directory(base))}
+            _require(actual == {name for name in relevant if name.startswith(base)}, 'mixed-package')
+            for name in actual:
+                _require(name in FIXED + NEW or re.fullmatch('[A-Za-z0-9_]+[.]py', name[len(base):]),
+                         'mixed-package')
+        for name in relevant.union(FIXED, NEW, (PREFIX + '/' + MANIFEST,)):
             if name in old:
-                _require(_file(_ROOT / name, digest='md5') == old[name], 'mixed-package')
+                mode = 0o755 if name in EXECUTABLES else None
+                _require(_file(_ROOT / name, digest='md5', mode=mode) == old[name], 'mixed-package')
             else:
                 _require(Path(name).name not in _names(_directory(str(Path(name).parent))), 'mixed-package')
-        for base in (SIBLINGS, WORKER):
-            for name in _names(_directory(base)):
-                if name.endswith(('.py', '.pyc', '.so')):
-                    _require(old.get(base + name) == _file(_ROOT / base / name, digest='md5'), 'mixed-package')
         return 'older'
     _require(_file(_ROOT / PREFIX / MANIFEST) == expected, 'mixed-package')
     if prefix != _ROOT / PREFIX:
@@ -192,24 +271,40 @@ def _units(package):
             _require(os.readlink(_ROOT / 'lib') in ('usr/lib', '/usr/lib'))
         else:
             paths.append('lib/systemd/system')
-    for relative in paths:
+    # Same search roots, file/depth limits and activation references as
+    # ManagedInstaller._headscale_cleanup_links. Never follow an alias.
+    remaining = 65536
+
+    def scan(relative: str, depth: int = 0, dbus: bool = False) -> None:
+        nonlocal remaining
+        _require(depth <= 32)
         path = _directory(relative)
         for name in _names(path):
-            if relative + '/' + name in allowed:
+            remaining -= 1
+            _require(remaining >= 0)
+            key = relative + '/' + name
+            if key in allowed or (dbus and package != 'absent' and key in REGISTRATION):
                 continue
-            _require(name not in MANAGED and 'happyranch' not in name.lower(), 'unit-residue')
+            state = 'mixed-package' if dbus else 'unit-residue'
+            _require(name not in MANAGED and 'happyranch' not in name.lower(), state)
             entry = path / name
-            if stat.S_ISLNK(entry.lstat().st_mode):
-                _require('happyranch' not in os.readlink(entry).lower(), 'unit-residue')
-            elif name.endswith(('.wants', '.requires', '.upholds')):
-                for link in _names(_directory(relative + '/' + name)):
-                    _require('happyranch' not in link.lower() and
-                             'happyranch' not in os.readlink(entry / link).lower(), 'unit-residue')
+            info = entry.lstat()
+            if relative.endswith(('.wants', '.requires', '.upholds')):
+                _require(stat.S_ISLNK(info.st_mode), state)
+            if stat.S_ISLNK(info.st_mode):
+                _require('happyranch' not in os.readlink(entry).lower(), state)
+            elif stat.S_ISDIR(info.st_mode):
+                scan(key, depth + 1, dbus)
+            elif (dbus or name.endswith(('.service', '.socket', '.target', '.device', '.mount',
+                                         '.automount', '.swap', '.timer', '.path', '.slice', '.scope'))
+                  or (relative.endswith('.d') and name.endswith('.conf'))):
+                _require(b'happyranch' not in _file(entry, limit=65536).lower(), state)
+
+    for relative in paths:
+        scan(relative)
     for path in ('etc/dbus-1/system-services', 'usr/local/share/dbus-1/system-services',
                  'etc/dbus-1/system.d', 'usr/share/dbus-1/system-services', 'usr/share/dbus-1/system.d'):
-        for name in _names(_directory(path)):
-            _require('happyranch' not in name.lower() or
-                     (package != 'absent' and path + '/' + name in REGISTRATION), 'mixed-package')
+        scan(path, dbus=True)
 
 
 def _services(package):
@@ -278,8 +373,9 @@ def _accounts():
     return result
 
 
-def _consumers(accounts):
-    # No argv, environ, credential, or process-memory reads.
+def _consumers(accounts, *, replacing):
+    # Only for replacement, identify the system Python script operand.
+    # Never inspect environment, script arguments or unrelated executables.
     uids = {uid for uid, _ in accounts.values()}
     processes = _names(_ROOT / 'proc')
     _require('1' in processes)
@@ -287,14 +383,60 @@ def _consumers(accounts):
         if not name.isdecimal() or int(name) == os.getpid():
             continue
         process = _ROOT / 'proc' / name
+        status = b''
         try:
             with (process / 'status').open('rb') as stream:
-                ids = re.search(rb'^Uid:\s*(\d+)\s+(\d+)\s+(\d+)\s+(\d+)$', stream.read(65536), re.M)
+                status = stream.read(65536)
+                ids = re.search(rb'^Uid:\s*(\d+)\s+(\d+)\s+(\d+)\s+(\d+)$', status, re.M)
             _require(ids and not uids.intersection(map(int, ids.groups())), 'active-account')
             exe = os.readlink(process / 'exe')
         except (FileNotFoundError, ProcessLookupError):
+            if replacing and process.exists():
+                _require(re.search(rb'^(Kthread:\s*1$|State:\s*Z\b)', status, re.M))
             continue  # exited, zombie or kernel thread
         _require(not exe.startswith(('/' + PREFIX + '/', '/opt/happyranch/')), 'active-package')
+
+        if replacing and exe.startswith(('/usr/bin/python3', '/bin/python3')):
+            _require(re.fullmatch(r'/(usr/)?bin/python3(?:[.][0-9]+)?', exe))
+            with (process / 'cmdline').open('rb', buffering=0) as stream:
+                for index in range(8):
+                    field = bytearray()
+                    while len(field) <= 256:
+                        byte = stream.read(1)
+                        _require(byte)
+                        if byte == b'\0':
+                            break
+                        field.extend(byte)
+                    _require(0 < len(field) <= 256)
+                    _require(b'/opt/happyranch' not in field, 'active-package')
+                    if index == 0:
+                        continue
+                    if field in (b'-c', b'-m') or not field.startswith(b'-'):
+                        break
+                    _require(field in (b'-I', b'-B', b'-S', b'-s', b'-E', b'-u', b'-O', b'--'))
+                else:
+                    raise _Stop('unverified')
+            _require(os.readlink(process / 'exe') == exe)
+
+
+def _rules(data: bytes, ipv6: bool) -> None:
+    tag = b'happyranch-home-headscale'
+    _require(tag not in data.lower() and tag.hex().encode() not in data.lower(), 'firewall-residue')
+    lines = [line.strip() for line in data.splitlines() if line.strip() and not line.lstrip().startswith(b'#')]
+    _require(lines and lines[0] == b'*filter' and lines[-1] == b'COMMIT', 'firewall-unverified')
+    prefix = b'ufw6-user-' if ipv6 else b'ufw-user-'
+    chains = set()
+    for line in lines[1:-1]:
+        match = re.fullmatch(rb':([\w-]+) - \[\d+:\d+\]', line)
+        if match:
+            chain = match[1]
+            _require(chain.startswith(prefix) and chain not in chains, 'firewall-unverified')
+            chains.add(chain)
+        else:
+            fields = line.split()
+            _require(len(fields) >= 4 and fields[0] == b'-A' and fields[1] in chains
+                     and b'-j' in fields[2:-1], 'firewall-unverified')
+    _require(all(prefix + name in chains for name in (b'input', b'output', b'forward')), 'firewall-unverified')
 
 
 def _network():
@@ -321,18 +463,13 @@ def _network():
         lock = None
         try:
             if 'ufw.lock' in _names(_directory('run')):
-                lock = os.open(_ROOT / 'run/ufw.lock', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-                info = os.fstat(lock)
-                _require(stat.S_ISREG(info.st_mode) and info.st_uid == _OWNER[0] and info.st_nlink == 1
-                         and not info.st_mode & 0o022,
-                         'firewall-unverified')
+                lock = _open_fixed(_ROOT / 'run/ufw.lock')
                 # The distro UFW worker uses POSIX record locks, independent of flock.
                 fcntl.lockf(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
             for name in ('user.rules', 'user6.rules'):
-                data = _file(path / name).lower()
-                tag = b'happyranch-home-headscale'
-                _require(tag not in data and tag.hex().encode() not in data, 'firewall-residue')
-                _require(b'*filter' in data and b'commit' in data, 'firewall-unverified')
+                _rules(_file(path / name), name == 'user6.rules')
+            if lock is not None:
+                _same(os.fstat(lock), (_ROOT / 'run/ufw.lock').lstat())
         finally:
             if lock is not None:
                 os.close(lock)
@@ -340,12 +477,13 @@ def _network():
 
 def _effects(accounts):
     for relative in ('etc/happyranch', 'opt/happyranch', 'run/happyranch-release-verifier'):
-        names = _names(_directory(relative))
+        names = _names(_directory(relative, mode=0o755))
         if {'release-daemon.json', 'provision.json', 'daemon.token'} <= names:
             raise _Stop('retained-provision')
         _require(not names, 'partial-state')
     for relative in ('etc/credstore', 'etc/credstore.encrypted', 'run/credstore'):
-        _require(not any('happyranch' in n for n in _names(_directory(relative))), 'credential-residue')
+        directory = _directory(relative, mode=0o700 if relative == 'etc/credstore' else None)
+        _require(not any('happyranch' in n for n in _names(directory)), 'credential-residue')
     # Ubuntu may give syslog group write on var/log. Inspect names only.
     logs = _ROOT / 'var/log'
     if 'log' in _names(_directory('var')):
@@ -356,7 +494,8 @@ def _effects(accounts):
     for account in ('happyranch-headscale', 'happyranch-connector', 'happyranch-tsnet-sidecar'):
         owner = accounts.get('happyranch-headscale' if account == 'happyranch-headscale' else 'happyranch')
         for base in ('run/', 'var/lib/'):
-            path = _directory(base + account, owner)
+            private = account == 'happyranch-headscale' or (base == 'var/lib/' and account.endswith('sidecar'))
+            path = _directory(base + account, owner, 0o700 if private else 0o755)
             _require(path is None or (owner and not _names(path)), 'service-residue')
 
 
@@ -386,9 +525,10 @@ def _state(package, held, expected):
             _require(claim.phase == 'abandoned', 'source-intent')
         for name in _names(fd) - set(record.MEMBERS):
             _require(name in ('home-audit.jsonl', 'home-audit.jsonl.1'), 'activation-residue')
+            # Mirror HomeAudit._file_info without importing a staged audit writer.
             info = os.stat(name, dir_fd=fd, follow_symlinks=False)
             _require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and stat.S_IMODE(info.st_mode) == 0o600
-                     and (info.st_uid, info.st_gid) == _OWNER, 'foreign-path')
+                     and (info.st_uid, info.st_gid) == _OWNER and info.st_size <= 1 << 20, 'foreign-path')
     finally:
         os.close(fd)
 
@@ -400,7 +540,7 @@ def inspect(prefix, *, held=None, expected=None):
         _services(package)
         _state(package, held, expected)
         accounts = _accounts()
-        _consumers(accounts)
+        _consumers(accounts, replacing=package == 'older')
         _network()
         _effects(accounts)
         _units(package)

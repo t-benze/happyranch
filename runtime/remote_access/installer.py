@@ -28,7 +28,6 @@ import uuid
 import threading
 from functools import wraps
 
-from runtime.remote_access import source_record
 from contextlib import ExitStack, contextmanager
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
@@ -39,6 +38,8 @@ from urllib.parse import urlsplit
 from runtime.remote_access import headscale_service as headscale
 from runtime.remote_access import home_headscale
 from runtime.remote_access.helper_lifecycle import log_lifecycle_failure
+from runtime.remote_access import source_record
+from runtime.remote_access.source_record import _check_release
 from runtime.remote_access.service_manager import ServiceManagerError, SystemdServiceManager
 from runtime.remote_access.systemd_unit import (
     VERIFIER_FILESYSTEM_HARDENING,
@@ -316,6 +317,35 @@ class ManagedInstaller:
             raise InstallerError("source ownership uncertain") from None
 
     @contextmanager
+    def _pin_release(self, directory: int | None, *, base: int | None = None) -> Iterator[None]:
+        """Fence a release writer to its original flock, including legacy absence."""
+        held = base if directory is None else directory
+        if held is None:
+            raise InstallerError("missing activation lock")
+        pid = os.getpid()
+        identity = os.fstat(held)
+        relative = "var/lib" if directory is None else headscale.INSTALLER_STATE
+        epoch = None if directory is None else self._release_epoch(directory)
+
+        def check() -> None:
+            try:
+                with self._directory(relative) as current:
+                    if (os.getpid() != pid or not os.path.samestat(identity, os.fstat(held))
+                            or not os.path.samestat(identity, os.fstat(current))):
+                        raise InstallerError("activation directory changed")
+                    if directory is None:
+                        self._refuse_provision_entry(current, Path(headscale.INSTALLER_STATE).name)
+                    else:
+                        self._check_directory(current, relative, (0o700, self.root_owner))
+                        if self._release_epoch(current) != epoch:
+                            raise InstallerError("source operation changed")
+            except OSError:
+                raise InstallerError("activation ownership unavailable") from None
+
+        with source_record._guard_release(check):
+            yield
+
+    @contextmanager
     def _borrow_release(self, directory: int | None) -> Iterator[int | None]:
         # Only the same thread of this installer, inside this operation.
         previous = getattr(self._operation, "held", None)
@@ -334,11 +364,11 @@ class ManagedInstaller:
             pid, directory = held
             if pid != os.getpid():
                 raise InstallerError("activation owner changed")
-            if directory is not None:
-                self._release_epoch(directory)
+            _check_release()
             yield directory
             return
         store = HomeActivationTransactionStore(root=self.root, root_owner=self.root_owner)
+        base = None
         with ExitStack() as stack:
             try:
                 try:
@@ -355,7 +385,7 @@ class ManagedInstaller:
                     self._release_epoch(parent)
             except (OSError, ValueError):
                 raise InstallerError("activation ownership unavailable") from None
-            with self._borrow_release(parent):
+            with self._pin_release(parent, base=base), self._borrow_release(parent):
                 yield parent
 
     def _inventory_files(
@@ -638,6 +668,7 @@ class ManagedInstaller:
                             or props.get("SubState") not in {"dead", "failed"}):
                         raise InstallerError("reset quiescence unconfirmed")
                     if props["ActiveState"] == "failed":
+                        _check_release()
                         self.manager.reset_failed(name)
                     after = self.manager.show_properties(name, keys)
                     if (any(after.get(key) != value for key, value in expected.items())
@@ -679,6 +710,7 @@ class ManagedInstaller:
                     raise InstallerError("Headscale reset quiescence unconfirmed")
                 if props["ActiveState"] == "failed":
                     require()
+                    _check_release()
                     self.manager.reset_failed(name)
                 after = self.manager.show_properties(name, keys)
                 if (any(after.get(key) != value for key, value in expected.items())
@@ -1085,6 +1117,7 @@ class ManagedInstaller:
             fields = ("st_dev", "st_ino", "st_uid", "st_gid", "st_mode", "st_nlink", "st_size", "st_mtime_ns", "st_ctime_ns")
             if any(getattr(before, field) != getattr(after, field) for field in fields):
                 raise InstallerError("replacement pending metadata changed before discard")
+            _check_release()
             os.unlink(name, dir_fd=parent)
             os.fsync(parent)
 
@@ -1167,6 +1200,7 @@ class ManagedInstaller:
                 self._input(Path(release["data_home"]) / "daemon.token", token=True, source_uid=release["uid"])
                 self._confirm_quiescent()
                 revalidate()
+                _check_release()
                 os.mkdir("happyranch", mode=0o700, dir_fd=parent)
                 directory = os.open("happyranch", _DIR_FLAGS, dir_fd=parent)
                 try:
@@ -1191,6 +1225,7 @@ class ManagedInstaller:
             self._input(Path(release["data_home"]) / "daemon.token", token=True, source_uid=release["uid"])
             self._refuse_provision_entry(parent, "install-transaction.json")
             name = ".install-transaction.json.pending"
+            _check_release()
             fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
                          0o600, dir_fd=parent)
             try:
@@ -1549,6 +1584,7 @@ class ManagedInstaller:
                     if inventory.state != "known-failed-or-partial":
                         raise InstallerError("replacement closure inventory changed: " + ", ".join(inventory.paths))
                     revalidate()
+                    _check_release()
                     self.manager.daemon_reload()
                     for name in self._reload_removed_units(transaction):
                         # Inactive units need no effect. Retained failures get a
@@ -1561,6 +1597,7 @@ class ManagedInstaller:
                             raise InstallerError("replacement reload inventory changed before reset")
                         revalidate()
                         if self._reload_unit_state(name) == "failed":
+                            _check_release()
                             self.manager.reset_failed(name)
                     # Never publish retirement while any absent unit is failed.
                     # Use the unchanged ordinary inactive check, without the
@@ -1583,6 +1620,7 @@ class ManagedInstaller:
             fields = ("st_dev", "st_ino", "st_uid", "st_gid", "st_mode", "st_nlink", "st_size", "st_mtime_ns", "st_ctime_ns")
             if any(getattr(before, field) != getattr(after, field) for field in fields):
                 raise InstallerError(str(self.root / "etc/happyranch/install-transaction.json"))
+            _check_release()
             os.unlink("install-transaction.json", dir_fd=parent)
             os.fsync(parent)
 
@@ -1649,6 +1687,7 @@ class ManagedInstaller:
                               "st_size", "st_mtime_ns", "st_ctime_ns")
                     if any(getattr(before, field) != getattr(after, field) for field in fields):
                         raise InstallerError("unit removal entry changed")
+                    _check_release()
                     (os.rmdir if kind == "directory" else os.unlink)(name, dir_fd=parent)
                     os.fsync(parent)
             except FileNotFoundError:
@@ -1703,6 +1742,7 @@ class ManagedInstaller:
                         self._confirm_quiescent()
                         if phase not in (*_CONFIG_REMOVAL_PHASES, *_ALL_STAGING_PHASES):
                             self._check_replacement_member(relative, transaction)
+                    _check_release()
                     os.unlink(name, dir_fd=parent)
                     os.fsync(parent)
             except FileNotFoundError:
@@ -1817,6 +1857,7 @@ class ManagedInstaller:
             try:
                 props = self.manager.show_properties(name, ("LoadState",))
                 if props.get("LoadState") != "not-found":
+                    _check_release()
                     self.manager.stop(name, timeout=50.0)
             except (ServiceManagerError, OSError):
                 raise InstallerError(f"quiescence unconfirmed: {self.root / _UNIT_DIR / name}") from None
@@ -1851,6 +1892,7 @@ class ManagedInstaller:
         except KeyError:
             if not create:
                 return None
+            _check_release()
             code, _ = self._run([
                 "useradd", "--system", "--user-group", "--no-create-home",
                 "--home-dir", "/nonexistent", "--shell", "/usr/sbin/nologin", "happyranch",
@@ -2090,6 +2132,7 @@ class ManagedInstaller:
             if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
                     or (info.st_uid, info.st_gid) != self.root_owner or stat.S_IMODE(info.st_mode) != 0o755):
                 raise headscale.HeadscaleServiceError("materializer-uncertain")
+        _check_release()
         code, output = self._run(["/" + headscale.MATERIALIZER, verb], timeout=30.0)
         if code or type(output) is not str or len(output) > 4096 or len(output.splitlines()) != 1:
             raise headscale.HeadscaleServiceError("materializer-uncertain")
@@ -2491,6 +2534,7 @@ class ManagedInstaller:
         if not present:
             with self._publication_parent(headscale.INSTALLER_STATE) as (parent, revalidate):
                 self._refuse_provision_entry(parent, "home-issuer")
+                _check_release()
                 os.mkdir(".home-issuer.pending", mode=0o700, dir_fd=parent)
                 fd = os.open(".home-issuer.pending", _DIR_FLAGS, dir_fd=parent)
                 try:
@@ -2546,6 +2590,7 @@ class ManagedInstaller:
                     # A partial unlink must not make the next call mistake a
                     # surviving lock/empty directory for a complete operation.
                     marker = "invite-issuer.cleanup.pending"
+                    _check_release()
                     fd = os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
                                  0o600, dir_fd=directory)
                     partial = True
@@ -2569,6 +2614,7 @@ class ManagedInstaller:
                                 or (name.endswith(".json") and self._read_file(directory, name,
                                     owner=self.root_owner, mode=0o600) != data)):
                             raise InstallerError("issuer changed")
+                        _check_release()
                         os.unlink(name, dir_fd=directory)
                         os.fsync(directory)
                     revalidate()
@@ -2577,8 +2623,10 @@ class ManagedInstaller:
                             or self._issuer_signature(os.stat(marker, dir_fd=directory, follow_symlinks=False))
                             != self._issuer_signature(marker_info)):
                         raise InstallerError("issuer cleanup changed")
+                    _check_release()
                     os.unlink(marker, dir_fd=directory)
                     os.fsync(directory)
+                    _check_release()
                     os.rmdir("home-issuer", dir_fd=parent)
                     os.fsync(parent)
             return
@@ -2672,6 +2720,7 @@ class ManagedInstaller:
                         if self._issuer_signature(record_info(directory, name)) != self._issuer_signature(info):
                             raise InstallerError("home minter changed")
                         removing()
+                        _check_release()
                         os.unlink(name, dir_fd=directory)
 
                     # All users were validated before the first effect. Recheck
@@ -2701,6 +2750,7 @@ class ManagedInstaller:
                     fcntl.flock(directory, fcntl.LOCK_UN)
                     check_base()
                     removing()
+                    _check_release()
                     os.rmdir(user, dir_fd=base)
                     os.fsync(base)
 
@@ -2716,6 +2766,7 @@ class ManagedInstaller:
                 if nonempty or os.fstat(base).st_nlink != 2:
                     raise InstallerError("home minter not empty")
                 removing()
+                _check_release()
                 os.rmdir("home-minter", dir_fd=parent)
                 os.fsync(parent)
 
@@ -2864,6 +2915,7 @@ class ManagedInstaller:
                                                                   follow_symlinks=False)) != activation._signature(info):
                                     raise InstallerError("live member changed before removal")
                                 partial = True  # An attempted unlink/fsync can have an uncertain outcome.
+                                _check_release()
                                 (os.rmdir if kind == "directory" else os.unlink)(relative.name, dir_fd=parent)
                                 os.fsync(parent)
                             return True
@@ -2917,6 +2969,7 @@ class ManagedInstaller:
                     nonlocal partial
                     require()
                     partial = True
+                    _check_release()
                     self.manager.disable(headscale.UNIT)
 
                 gate.disable_owned_link(disable)
@@ -2983,6 +3036,7 @@ class ManagedInstaller:
                         with self._publication_parent(headscale.INSTALLER_STATE) as (parent, check):
                             check()
                             removing()
+                            _check_release()
                             os.unlink("home-activation-txn.json", dir_fd=parent)
                             os.fsync(parent)
                     retire("subject-activation-evidence", remove_transaction)
@@ -3005,6 +3059,7 @@ class ManagedInstaller:
                         with self._publication_parent(headscale.INSTALLER_STATE) as (parent, check):
                             check()
                             removing()
+                            _check_release()
                             os.unlink(_ISSUER_RECEIPT, dir_fd=parent)
                             os.fsync(parent)
                     retire("subject-issuer-custody", remove_issuer_receipt)
@@ -3051,6 +3106,7 @@ class ManagedInstaller:
                     partial = partial or not user
                     if user:
                         require()
+                        _check_release()
                         code, _ = self._run(["userdel", headscale.ACCOUNT], timeout=30.0)
                         if code:
                             raise InstallerError("userdel uncertain")
@@ -3060,6 +3116,7 @@ class ManagedInstaller:
                     if user:
                         raise InstallerError("user remains")
                     if group and receipt["group_created_with_user"]:
+                        _check_release()
                         code, _ = self._run(["groupdel", headscale.ACCOUNT], timeout=30.0)
                         if code:
                             raise InstallerError("groupdel uncertain")
@@ -3084,6 +3141,7 @@ class ManagedInstaller:
                                                                       follow_symlinks=False)) != signature:
                                         raise InstallerError("custody not empty")
                                     partial = True
+                                    _check_release()
                                     os.unlink(name, dir_fd=opened)
                                 if diagnostics:
                                     os.fsync(opened)
@@ -3098,6 +3156,7 @@ class ManagedInstaller:
                                 parent_check()
                                 partial = True
                                 try:
+                                    _check_release()
                                     os.rmdir(relative.name, dir_fd=parent)
                                 except OSError as error:
                                     # ProtectSystem=strict leaves these parents read-only.
@@ -3106,6 +3165,7 @@ class ManagedInstaller:
                                     if error.errno != errno.EROFS or str(relative.parent) not in ("var/lib", "run"):
                                         raise
                                     try:
+                                        _check_release()
                                         code, _ = self._run(
                                             ["/usr/bin/systemd-run", "--quiet", "--wait", "--collect",
                                              "-p", "CapabilityBoundingSet=", "-p", "AmbientCapabilities=",
@@ -3131,6 +3191,7 @@ class ManagedInstaller:
                         pass
                 cleanup_directory = 0
                 require()
+                _check_release()
                 self.manager.daemon_reload()
                 require()
                 inventory()
@@ -3167,6 +3228,7 @@ class ManagedInstaller:
                         self._headscale_no_pending(parent, name)
                         check()
                         partial = True
+                        _check_release()
                         os.unlink(name, dir_fd=parent)
                         os.fsync(parent)
                 return {"state": "removed" if receipt else "preserved",
@@ -3246,8 +3308,10 @@ class ManagedInstaller:
                     if self._read_file(parent, headscale.UNIT, owner=self.root_owner,
                                        mode=0o644) != render_headscale_unit().encode():
                         raise headscale.HeadscaleServiceError("cleanup-uncertain")
+                _check_release()
                 self.manager.stop(headscale.UNIT, timeout=50.0)
                 self._headscale_cleanup_links()
+                _check_release()
                 self.manager.disable(headscale.UNIT)
             self._headscale_stopped()
             user, group = self._headscale_cleanup_identity(receipt)
@@ -3277,12 +3341,14 @@ class ManagedInstaller:
                                                   owner=self.root_owner, mode=0o600)) != publication:
                         raise headscale.HeadscaleServiceError("cleanup-uncertain")
                     revalidate()
+                    _check_release()
                     os.unlink(headscale.PUBLICATION, dir_fd=parent)
                     os.fsync(parent)
                 self._headscale_inventory()
             if receipt:
                 partial = partial or not user
                 if user:
+                    _check_release()
                     code, _ = self._run(["userdel", headscale.ACCOUNT], timeout=30.0)
                     if code:
                         raise headscale.HeadscaleServiceError("cleanup-uncertain")
@@ -3292,6 +3358,7 @@ class ManagedInstaller:
                 if user:
                     raise headscale.HeadscaleServiceError("cleanup-uncertain")
                 if group and receipt["group_created_with_user"]:
+                    _check_release()
                     code, _ = self._run(["groupdel", headscale.ACCOUNT], timeout=30.0)
                     if code:
                         raise headscale.HeadscaleServiceError("cleanup-uncertain")
@@ -3310,6 +3377,7 @@ class ManagedInstaller:
                             if self._read_file(directory, "policy.hujson", owner=self._headscale_owner,
                                                mode=0o600) != headscale.render_policy():
                                 raise headscale.HeadscaleServiceError("cleanup-uncertain")
+                            _check_release()
                             os.unlink("policy.hujson", dir_fd=directory)
                             os.fsync(directory)
                         with self._directory(str(Path(path).parent)) as parent:
@@ -3317,6 +3385,7 @@ class ManagedInstaller:
                             opened = os.fstat(directory)
                             if (named.st_dev, named.st_ino) != (opened.st_dev, opened.st_ino):
                                 raise headscale.HeadscaleServiceError("cleanup-uncertain")
+                            _check_release()
                             os.rmdir(Path(path).name, dir_fd=parent)
                             os.fsync(parent)
                 except FileNotFoundError:
@@ -3331,10 +3400,12 @@ class ManagedInstaller:
                     if self._read_file(parent, headscale.UNIT, owner=self.root_owner,
                                        mode=0o644) != render_headscale_unit().encode():
                         raise headscale.HeadscaleServiceError("cleanup-uncertain")
+                    _check_release()
                     os.unlink(headscale.UNIT, dir_fd=parent)
                     os.fsync(parent)
             except FileNotFoundError:
                 pass
+            _check_release()
             self.manager.daemon_reload()
             self._headscale_stopped()
             self._headscale_inventory()
@@ -3350,6 +3421,7 @@ class ManagedInstaller:
                         or self._headscale_receipt() != receipt):
                     raise headscale.HeadscaleServiceError("cleanup-uncertain")
                 with self._directory(headscale.INSTALLER_STATE) as parent:
+                    _check_release()
                     os.unlink(headscale.RECEIPT, dir_fd=parent)
                     os.fsync(parent)
             return {"state": "removed" if receipt else "preserved",
@@ -3377,6 +3449,7 @@ class ManagedInstaller:
                     if (named.st_dev, named.st_ino) != (info.st_dev, info.st_ino):
                         raise headscale.HeadscaleServiceError("cleanup-uncertain")
                     revalidate()
+                    _check_release()
                     os.rmdir(name, dir_fd=parent)
             else:
                 owner, mode = self._headscale_members("directories" in publication)[path]
@@ -3384,6 +3457,7 @@ class ManagedInstaller:
                 if hashlib.sha256(value).hexdigest() != publication["files"][path]:
                     raise headscale.HeadscaleServiceError("cleanup-uncertain")
                 revalidate()
+                _check_release()
                 os.unlink(name, dir_fd=parent)
             os.fsync(parent)
 
@@ -3392,6 +3466,7 @@ class ManagedInstaller:
         with self._publication_parent(str(path.parent)) as (parent, revalidate):
             self._refuse_provision_entry(parent, path.name)
             pending = "." + path.name + ".pending"
+            _check_release()
             os.mkdir(pending, mode=0o700, dir_fd=parent)
             descriptor = os.open(pending, _DIR_FLAGS, dir_fd=parent)
             try:
@@ -3447,6 +3522,7 @@ class ManagedInstaller:
                     pass
                 # No pre-useradd intent. A crash before receipt publication leaves
                 # an unowned account, never later adoption/deletion authority.
+                _check_release()
                 code, _ = self._run([
                     "useradd", "--system", "--user-group", "--no-create-home",
                     "--home-dir", "/nonexistent", "--shell", "/usr/sbin/nologin", headscale.ACCOUNT,
@@ -3505,6 +3581,7 @@ class ManagedInstaller:
                                                       owner=self.root_owner, mode=0o600)) != publication:
                             raise headscale.HeadscaleServiceError("publication-uncertain")
                         revalidate()
+                        _check_release()
                         os.unlink(headscale.PUBLICATION, dir_fd=parent)
                         os.fsync(parent)
                 files = {f"/{headscale.CUSTODY[0]}/{name}": data
@@ -3593,6 +3670,7 @@ class ManagedInstaller:
                     mode, owner = expected or (0o755, self.root_owner)
                     if owner is None:
                         raise InstallerError("cannot create service directories without a validated happyranch account")
+                    _check_release()
                     os.mkdir(part, mode=0o700, dir_fd=descriptor)
                     child = os.open(part, _DIR_FLAGS, dir_fd=descriptor)
                     try:
@@ -3922,6 +4000,7 @@ class ManagedInstaller:
                 descriptor = child
 
             def revalidate() -> None:
+                _check_release()
                 try:
                     for ancestor, name, child, before in parents:
                         named = os.stat(name, dir_fd=ancestor, follow_symlinks=False)
@@ -3934,6 +4013,7 @@ class ManagedInstaller:
                 except OSError:
                     raise InstallerError("publication parent unavailable before rename") from None
 
+            _check_release()
             yield descriptor, revalidate
         finally:
             for descriptor in reversed(opened):
@@ -4051,6 +4131,7 @@ class ManagedInstaller:
                     fields = ("st_dev", "st_ino", "st_uid", "st_gid", "st_mode", "st_nlink", "st_size", "st_mtime_ns", "st_ctime_ns")
                     if pending[name] != tuple(getattr(info, field) for field in fields):
                         raise InstallerError("policy renewal pending changed before discard")
+                    _check_release()
                     os.unlink(entry, dir_fd=parent)
                     os.fsync(parent)
             if current[name] != files[name]["new_bytes"]:
@@ -4069,6 +4150,7 @@ class ManagedInstaller:
             fields = ("st_dev", "st_ino", "st_uid", "st_gid", "st_mode", "st_nlink", "st_size", "st_mtime_ns", "st_ctime_ns")
             if any(getattr(before, field) != getattr(after, field) for field in fields):
                 raise InstallerError("policy renewal journal changed")
+            _check_release()
             os.unlink("install-transaction.json", dir_fd=parent)
             os.fsync(parent)
 
@@ -4232,6 +4314,7 @@ class ManagedInstaller:
             else:
                 self._refuse_provision_entry(parent, name)
             pending = f".{name}.pending"
+            _check_release()
             descriptor = os.open(pending, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
                                  0o600, dir_fd=parent)
             created = os.fstat(descriptor)
@@ -4293,6 +4376,7 @@ class ManagedInstaller:
                     pass
                 else:
                     if (named.st_dev, named.st_ino) == (created.st_dev, created.st_ino):
+                        _check_release()
                         os.unlink(pending, dir_fd=parent)
                         os.fsync(parent)
 
@@ -4304,6 +4388,7 @@ class ManagedInstaller:
             rename = ctypes.CDLL(None, use_errno=True).renameat2
         except AttributeError:
             raise InstallerError("atomic no-replace rename is unavailable") from None
+        _check_release()
         rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
         rename.restype = ctypes.c_int
         if rename(parent, os.fsencode(source), parent, os.fsencode(target), 0 if updating else 1):
@@ -4493,6 +4578,7 @@ class ManagedInstaller:
             self._validate_configs(files, staged=True)
             if any(not 0 < len(data) <= 65536 for data in files.values()):
                 raise InstallerError("rendered provisioning config exceeds publication bound")
+            _check_release()
             token = self._input(daemon_token_source, token=True, source_uid=release['uid'])
             self._check_deb_payload()
             self._service_owner = self._account(create=False)
@@ -4503,6 +4589,7 @@ class ManagedInstaller:
                         self._refuse_provision_entry(parent, name)
             except FileNotFoundError:
                 pass
+            _check_release()
             self._service_owner = self._account(create=True)
             self._preflight()
             self._check_deb_payload()
@@ -4631,6 +4718,7 @@ class ManagedInstaller:
         with self._directory(_UNIT_DIR, create=True) as parent:
             for name, text in self.units.items():
                 try:
+                    _check_release()
                     descriptor = os.open(
                         name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
                         0o600, dir_fd=parent,
@@ -4681,8 +4769,8 @@ class ManagedInstaller:
             try:
                 fcntl.flock(borrowed, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 check()
-                self._release_epoch(borrowed)
-                yield borrowed
+                with self._pin_release(borrowed):
+                    yield borrowed
                 check()
             finally:
                 os.close(borrowed)
@@ -4827,6 +4915,7 @@ class ManagedInstaller:
                             continue
                         self._home_unit_provisioning(config_parent, provenance, reuse=False,
                                                      require_current=_activation_directory is None)
+                        _check_release()
                         descriptor = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL
                             | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=parent)
                         try:
@@ -4841,6 +4930,7 @@ class ManagedInstaller:
                         finally:
                             os.close(descriptor)
                     check()
+                _check_release()
                 self.manager.daemon_reload()
                 for name in units:
                     expected = dict(FragmentPath=str(self.root / _UNIT_DIR / name), DropInPaths="",
@@ -5179,10 +5269,12 @@ class ManagedInstaller:
         # unlinks/fsyncs the source first, so a surviving source remains visible
         # to restart admission even if staging or cleanup is interrupted.
         with self._directory(_CREDSTORE) as parent:
+            _check_release()
             os.symlink(str(self.root / _ENROLLMENT), _CREDENTIAL_NAME, dir_fd=parent)
             os.chown(_CREDENTIAL_NAME, *self.root_owner, dir_fd=parent, follow_symlinks=False)
             os.fsync(parent)
         with self._directory("etc/happyranch") as parent:
+            _check_release()
             descriptor = os.open(
                 "enrollment.key", os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
                 0o600, dir_fd=parent,
@@ -5205,6 +5297,7 @@ class ManagedInstaller:
             try:
                 with self._directory(str(Path(relative).parent)) as parent:
                     try:
+                        _check_release()
                         os.unlink(Path(relative).name, dir_fd=parent)
                     except FileNotFoundError:
                         pass
@@ -5222,10 +5315,13 @@ class ManagedInstaller:
             if self.inventory().state != "owned-activated":
                 raise InstallerError("home inventory drift")
             self._refuse_staged_identity()
+            _check_release()
             self.manager.enable(UNITS[3])
             self._refuse_staged_identity()
+            _check_release()
             self.manager.enable(UNITS[2])
             self._refuse_staged_identity()
+            _check_release()
             self.manager.start(UNITS[2], timeout=250.0)
             return self.check_drift()
         if enrollment_key_file is None:
@@ -5242,6 +5338,7 @@ class ManagedInstaller:
                 self._check_provisioning()
             if self._check_enrollment():
                 raise InstallerError("enrollment residue exists; inspect and uninstall before retrying with a fresh key")
+            _check_release()
             self._service_owner = self._account(create=True)
             self._preflight()
             self._check_deb_payload()
@@ -5251,15 +5348,20 @@ class ManagedInstaller:
             self._write_units()
             staged = True
             self._write_enrollment(data)
+            _check_release()
             self.manager.daemon_reload()
+            _check_release()
             self.manager.enable(UNITS[3])
+            _check_release()
             self.manager.enable(UNITS[2])
             try:
                 # Connector then sidecar each have TimeoutStartSec=120.
+                _check_release()
                 self.manager.start(UNITS[2], timeout=250.0)
                 return self.check_drift()
             except (InstallerError, ServiceManagerError, OSError) as exc:
                 try:
+                    _check_release()
                     self.manager.stop(UNITS[2], timeout=50.0)
                 except ServiceManagerError as stop_exc:
                     raise InstallerError(f"{exc}; stopping the target also failed: {stop_exc}") from exc
@@ -5331,14 +5433,20 @@ class ManagedInstaller:
             self._service_owner = self._account(create=False)
             self._preflight()
             self._remove_enrollment()
+            _check_release()
             self.manager.stop(UNITS[2], timeout=50.0)
             # PartOf propagates stop, but the target's job finishes first.
             # Keep RuntimeDirectory loaded until each service has shut down.
             for name in reversed(UNITS[:2]):
+                _check_release()
                 self.manager.stop(name, timeout=50.0)
+            _check_release()
             self.manager.stop(UNITS[3], timeout=5.0)
+            _check_release()
             self.manager.stop(UNITS[4], timeout=5.0)
+            _check_release()
             self.manager.disable(UNITS[3])
+            _check_release()
             self.manager.disable(UNITS[2])
             try:
                 with self._directory(_UNIT_DIR) as parent:
@@ -5347,6 +5455,7 @@ class ManagedInstaller:
                             self._read_unit(parent, name)
                         except FileNotFoundError:
                             continue
+                        _check_release()
                         os.unlink(name, dir_fd=parent)
                     os.fsync(parent)
             except FileNotFoundError:
@@ -5358,10 +5467,12 @@ class ManagedInstaller:
                     except FileNotFoundError:
                         pass
                     else:
+                        _check_release()
                         os.unlink('release-daemon.json', dir_fd=parent)
                         os.fsync(parent)
             except FileNotFoundError:
                 pass
+            _check_release()
             self.manager.daemon_reload()
             if purge:
                 if self._service_owner is None:
@@ -5371,6 +5482,7 @@ class ManagedInstaller:
                         with self._directory(path) as descriptor:
                             self._purge_contents(descriptor)
                         with self._directory(str(Path(path).parent)) as parent:
+                            _check_release()
                             os.rmdir(Path(path).name, dir_fd=parent)
                     except FileNotFoundError:
                         pass
@@ -5389,8 +5501,10 @@ class ManagedInstaller:
                     self._purge_contents(child)
                 finally:
                     os.close(child)
+                _check_release()
                 os.rmdir(name, dir_fd=descriptor)
             elif stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
+                _check_release()
                 os.unlink(name, dir_fd=descriptor)
             else:
                 raise InstallerError(f"refusing to purge linked or special state entry: {name}")

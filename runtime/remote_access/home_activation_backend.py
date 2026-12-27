@@ -19,6 +19,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Callable, Iterator
 
+from runtime.remote_access.source_record import _check_release
 from runtime.remote_access.home_activation import (
     ACTIVATION_PATH, IDENTITY_KEYS, INVITE_CONFIG_PATH, HomeActivationReceipt, HomeActivationStore, _generation,
 )
@@ -68,6 +69,7 @@ class _OperationTransactions(HomeActivationTransactionStore):
             if self._depth:
                 if self._directory is None:
                     raise ActivationRefused()
+                _check_release()
                 yield self._directory
             else:
                 with super().locked() as parent, self._installer._borrow_release(parent):
@@ -272,6 +274,7 @@ class HelperLifecycleBackend:
                 if name == TIMER_NAME:
                     timer_owned = True
                 if loaded:
+                    _check_release()
                     self.io.manager.stop(name, timeout=50.0)
             except Exception as error:
                 log_lifecycle_failure(error, action='disable', step='policy-stop',
@@ -279,6 +282,7 @@ class HelperLifecycleBackend:
                 residue.append(name + ': stop unconfirmed')
         if timer_owned:
             try:
+                _check_release()
                 self.io.manager.disable(TIMER_NAME)
             except Exception as error:
                 log_lifecycle_failure(error, action='disable', step='policy-disable')
@@ -408,6 +412,7 @@ class HelperLifecycleBackend:
     def capture(self, method: str, uid: int) -> str:
         with self.store._parent(ACTIVATION_PATH) as (parent, check):
             epoch = self.io._release_epoch(parent)
+            identity = os.fstat(parent)
             check()
         if method == 'RefreshHomeAddress':
             from runtime.remote_access.home_address_refresh import HomeAddressRefresh
@@ -513,7 +518,8 @@ class HelperLifecycleBackend:
                     prestate = candidate.detail
                 with self.io._home_preparation_custody():
                     inventory = hashlib.sha256(json.dumps(dict(
-                        source_epoch=epoch, inventory=self.io._replacement_snapshot(),
+                        source_epoch=(identity.st_dev, identity.st_ino, epoch),
+                        inventory=self.io._replacement_snapshot(),
                         headscale=self.io._headscale_publication(), issuer=self.io._issuer_receipt()),
                         sort_keys=True, separators=(',', ':')).encode()).hexdigest()
             generation = 0
@@ -547,6 +553,7 @@ class HelperLifecycleBackend:
 
     def _enable_staging(self, uid: int, prestate: str, directory: int, deadline: float | None) -> None:
         def check() -> None:
+            _check_release()
             if deadline is None or not time.monotonic() < deadline:
                 raise ActivationRefused()
 
@@ -708,6 +715,7 @@ class HelperLifecycleBackend:
                 if previous != render_service().encode():
                     publish_home_unit(self.io, SERVICE_NAME, legacy=render_previous_service().encode(),
                                       home=render_service().encode(), require=require_upgrade)
+                    _check_release()
                     self.io.manager.daemon_reload()
                 current = self.store.current()
                 if current is not None and current.phase == 'ready':
@@ -737,6 +745,7 @@ class HelperLifecycleBackend:
                         if units[UNITS[0]] != current_unit:
                             publish_home_unit(self.io, UNITS[0], legacy=previous_connector_unit(current_unit).encode(),
                                               home=current_unit.encode(), require=require_ready)
+                            _check_release()
                             self.io.manager.daemon_reload()
                             require_ready()
                             coordinator._owner._managed_fragments(require_home=True)
@@ -747,6 +756,7 @@ class HelperLifecycleBackend:
                                 info = os.stat(TIMER_NAME, dir_fd=parent, follow_symlinks=False)
                             except FileNotFoundError:
                                 require_ready()
+                                _check_release()
                                 self.io.manager.enable(TIMER_NAME)
                                 info = os.stat(TIMER_NAME, dir_fd=parent, follow_symlinks=False)
                             if (not stat.S_ISLNK(info.st_mode) or info.st_nlink != 1
@@ -777,6 +787,7 @@ class HelperLifecycleBackend:
                                     if target not in allowed:
                                         raise ActivationRefused()
                                     check()
+                                _check_release()
                                 self.io.manager.start(name, timeout=45 if name.endswith('headscale.service') else 250)
                         if coordinator._owner.verify('joined', current) is not True:
                             raise ActivationRefused()
@@ -798,6 +809,7 @@ class HelperLifecycleBackend:
 
                         if not timer_active():
                             require_ready()
+                            _check_release()
                             self.io.manager.start(TIMER_NAME)
                         require_ready()
                         if not timer_active():
@@ -871,6 +883,7 @@ class HelperLifecycleBackend:
                             or props.get('FragmentPath') != (str(self.io.root / 'etc/systemd/system' / name) if loaded else '')):
                         raise ActivationRefused()
                     if loaded:
+                        _check_release()
                         self.io.manager.stop(name, timeout=50.0)
                     self.io._headscale_stopped()
                 except Exception as error:
@@ -884,6 +897,7 @@ class HelperLifecycleBackend:
                             raise ActivationRefused()
                         self.io._confirm_quiescent()
                         if self.io.manager.show_properties(name, ('LoadState',)).get('LoadState') != 'not-found':
+                            _check_release()
                             self.io.manager.disable(name)
                     self.io._confirm_quiescent()
                     self.io._headscale_stopped()

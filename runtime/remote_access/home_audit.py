@@ -11,7 +11,10 @@ import json
 import os
 import re
 import stat
+import threading
 import time
+from contextlib import contextmanager
+from typing import Iterator
 from dataclasses import asdict, dataclass, replace
 from enum import Enum
 from pathlib import Path
@@ -189,6 +192,25 @@ class HomeAudit:
             raise AuditRefused('custody')
         self.uid, self.gid = uid, gid
         self._directory_fd = directory_fd
+        self._admitted = threading.local()
+
+    @contextmanager
+    def admission(self) -> Iterator[None]:
+        """Helper admission only. Keep the actual flock through the guarded work."""
+        directory = self._directory()
+        try:
+            try:
+                fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                raise AuditRefused('unavailable') from None
+            previous = getattr(self._admitted, 'directory', None)
+            self._admitted.directory = directory
+            try:
+                yield
+            finally:
+                self._admitted.directory = previous
+        finally:
+            os.close(directory)
 
     def intent(self, event: Event, *, intent_id: str, operation_id: str,
                subject_id: str | None = None, phase: Phase | None = None,
@@ -225,13 +247,16 @@ class HomeAudit:
             if (not stat.S_ISDIR(info.st_mode) or info.st_uid != self.uid
                     or info.st_gid != self.gid or info.st_mode & 0o022):
                 raise AuditRefused('custody')
-            if self._directory_fd is not None:
-                held = os.fstat(self._directory_fd)
+            directory = getattr(self._admitted, 'directory', None)
+            if directory is None:
+                directory = self._directory_fd
+            if directory is not None:
+                held = os.fstat(directory)
                 if (held.st_dev, held.st_ino) != (info.st_dev, info.st_ino):
                     raise AuditRefused('custody')
                 # dup retains the activation owner's open file description:
                 # flock below reuses its lock instead of blocking on ourselves.
-                borrowed = os.dup(self._directory_fd)
+                borrowed = os.dup(directory)
                 os.close(descriptor)
                 descriptor = borrowed
             return descriptor
@@ -269,7 +294,10 @@ class HomeAudit:
         directory = descriptor = None
         try:
             directory = self._directory()
-            fcntl.flock(directory, fcntl.LOCK_EX)
+            # Admission lends this exact locked open description. Never drop
+            # the lock or block on a separate descriptor between appends.
+            admitted = getattr(self._admitted, 'directory', None) is not None
+            fcntl.flock(directory, fcntl.LOCK_EX | (fcntl.LOCK_NB if admitted else 0))
             descriptor = self._open(directory)
             size = os.fstat(descriptor).st_size
             # Preserve a failed append's torn bytes as a separate evidence line.

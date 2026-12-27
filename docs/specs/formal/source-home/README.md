@@ -56,12 +56,22 @@ fingerprint polynomial 0.
 
 | Config | Exit | Generated / distinct | Depth | Result |
 | --- | ---: | ---: | ---: | --- |
-| ownership.cfg | 0 | 169 / 120 | 22 | Exclusive, NoForeignOrStale and Blocked hold |
-| stale-release.cfg | 12 | 43 / 32 | 7 | Omitting revalidation lets a captured release publish after source Prepare and Crash |
-| recovery.cfg | 12 | 168 / 120 | 22 | Both authorized operations claim and abandon, a release writer crashes, then release publishes |
-| residue.cfg | 12 | 22 / 19 | 5 | Crash after Rename leaves a mismatched witness and no owner able to proceed |
+| ownership.cfg | 0 | 1095 / 600 | 26 | Exclusive, NoForeignOrStale and Blocked hold |
+| stale-release.cfg | 12 | 117 / 72 | 7 | An unchecked capture admits a stale release after loss |
+| recovery.cfg | 12 | 1020 / 568 | 22 | Both launches retire and release publishes after a crash |
+| residue.cfg | 12 | 33 / 27 | 5 | A crash between publications leaves blocked residue |
+| unpinned.cfg | 12 | 113 / 76 | 7 | A stale source writer commits a witnessed intent beside release |
+| resume-source.cfg | 12 | 122 / 76 | 7 | Source resumes after release wins and leaves release alone |
+| resume-release.cfg | 12 | 214 / 127 | 9 | Release resumes after source wins and leaves the pair alone |
 
-The last three rows are deliberate counterexamples. The two negated
-reachability checks establish witnesses only. Persistent data and native
-inventory correctness, proof freshness and lifetime supervision require
-separate execution evidence. No formal run is a CI gate.
+`Displace` replaces the directory once before the first source witness or
+packaged effect. The old descriptor stays locked. A rival can take the new
+lock while the stale writer is suspended. `Resume` records the old writer
+returning (4 for source, 5 for release). With pinning, it cannot change
+ownership. `Blocked` excludes ordinary transitions on interrupted residue
+even when an old descriptor can still be discarded. The six exit-12 runs
+are intentional counterexamples, including the two negated reachability
+checks for displacement. The model abstracts the check and its effect as
+one step. It does not cover malicious root interference inside a syscall,
+rollback of a committed pair, native inventory accuracy, or supervision.
+No formal run is a CI gate.

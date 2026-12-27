@@ -91,6 +91,9 @@ adds a staged read-only check and a private root-only intent under the existing
 activation lock. Installed and inert is eligible for this check. Active,
 retained, partial or uncertain custody refuses. Only a freshly verified
 same-operation abandonment before effects can release the claim.
+Both writers must still own the same activation directory and operation
+at each effect. Device audit admission refuses contention without waiting
+and retains the admitted lock through settlement.
 This build cannot activate source sharing. Installation, fresh admin approval
 after readiness, watcher handoff, loss cleanup and explicit device consent
 remain required. Release selection and its unconditional DEV exclusions stand.

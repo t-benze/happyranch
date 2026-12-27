@@ -50,11 +50,13 @@ class _SourceStore(HomeActivationTransactionStore):
             observed = verify()
             if type(observed) is not Intent or observed.encode() != intent.encode():
                 raise Conflict()
+            if source_record.current(parent, self._io.root_owner) != previous:
+                raise Conflict()
             self._publish_record('/' + STATE + '/' + NAME, result.encode(),
-                                 expected=previous, parse=Intent.parse)
+                                 expected=previous, parse=Intent.parse, held=parent)
             # Losing the writer between publications leaves an irrevocable veto.
             self._publish_record('/' + STATE + '/' + ANCHOR, result.anchor(),
-                                 expected=previous.anchor() if previous else None, parse=bytes)
+                                 expected=previous.anchor() if previous else None, parse=bytes, held=parent)
             if source_record.current(parent, self._io.root_owner) != result:
                 raise Conflict()
 

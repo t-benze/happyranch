@@ -180,8 +180,8 @@ class HomeActivationTransactionStore(HomeActivationStore):
     def locked(self, *, wait: float = 0.0) -> Iterator[int]:
         try:
             with self._exclusive(wait=wait) as parent:
-                self._io._release_epoch(parent)
-                yield parent
+                with self._io._pin_release(parent):
+                    yield parent
         except (OSError, InstallerError, HeadscaleServiceError):
             raise HomeActivationError("state") from None
 
@@ -205,14 +205,14 @@ class HomeActivationTransactionStore(HomeActivationStore):
                         raise
                     time.sleep(min(0.25, remaining))
             # The mountpoint may just have appeared under an older-layout
-            # installer. Once it exists no new absence lock can pass recheck.
+            # installer. Keep absence excluded even if this directory moves.
             with self._io._directory("var/lib") as base:
                 fcntl.flock(base, fcntl.LOCK_SH | fcntl.LOCK_NB)
-            revalidate()
-            try:
-                yield parent
-            finally:
                 revalidate()
+                try:
+                    yield parent
+                finally:
+                    revalidate()
 
     def read_optional(self) -> HomeActivationTransaction | None:
         try:

@@ -85,6 +85,7 @@ class Capture:
     deadline: float
     cancellation_id: str
     message: Gio.DBusMessage
+    activation: tuple[int, int, int]
 
 
 class RemoteAccessHelper:
@@ -427,7 +428,7 @@ class RemoteAccessHelper:
         except Exception:
             raise Refused('disconnected') from None
 
-    def _binding(self, uid: int) -> Owner:
+    def _activation(self) -> tuple[int, int, int]:
         # Same fixed protected parent as B16. Refuse before probing release
         # metadata or connecting to the control socket, also on revalidation.
         try:
@@ -435,11 +436,16 @@ class RemoteAccessHelper:
             try:
                 if stat.S_IMODE(os.fstat(directory).st_mode) != 0o700:
                     raise Refused('unavailable')
-                _source_record.release_epoch(directory, (self.audit.uid, self.audit.gid))
+                info = os.fstat(directory)
+                epoch = _source_record.release_epoch(directory, (self.audit.uid, self.audit.gid))
+                return info.st_dev, info.st_ino, epoch
             finally:
                 os.close(directory)
         except (OSError, _home_audit.AuditRefused, _source_record.Conflict):
             raise Refused('unavailable') from None
+
+    def _binding(self, uid: int) -> Owner:
+        self._activation()
         owner = bootstrap_owner(uid)
         if self.release_uid is not None and owner.uid != self.release_uid:
             raise Refused('wrong-uid')
@@ -546,6 +552,7 @@ class RemoteAccessHelper:
                 if self.exit_requested:
                     raise Refused('unavailable')
                 uid = self._uid(sender)
+                activation = self._activation()
                 owner = self._binding(uid)
                 if method in MUTATIONS and (busy_on_arrival or self.inflight is not None):
                     raise Refused('busy')
@@ -578,7 +585,7 @@ class RemoteAccessHelper:
                     return False
                 record = self._target(method, sender, snapshot)
                 capture = Capture(method, sender, uid, owner, snapshot, record, self.clock() + self.deadline,
-                                  uuid.uuid4().hex, message)
+                                  uuid.uuid4().hex, message, activation)
                 self.inflight, self.cancelled = capture, False
                 self.authorization_terminal = False
                 public = record.public()
@@ -798,6 +805,13 @@ class RemoteAccessHelper:
             cancellable.cancel()
             context.pop_thread_default()
 
+    def _admit_intent(self, event: object, **fields: object) -> object:
+        # The separate lifecycle child must acquire its own activation lock.
+        # Keep settlement on the normal durable B16 path after child return.
+        with self.audit.admission():
+            self._activation()
+            return self.audit.intent(event, **fields)
+
     def _run_lifecycle(self, operation: object) -> None:
         if operation.capture.method == 'RefreshHomeAddress':
             self._run_address_refresh(operation)
@@ -847,7 +861,7 @@ class RemoteAccessHelper:
                 label = '-'.join(str(byte) for byte in os.urandom(12))
                 kwargs = ({'component': component} if capture.method == 'Disable' else
                           {'phase': _home_audit.Phase.ACTIVATING})
-                intent = self.audit.intent(_home_audit.Event.TURN_OFF if capture.method == 'Disable'
+                intent = self._admit_intent(_home_audit.Event.TURN_OFF if capture.method == 'Disable'
                     else _home_audit.Event.ACTIVATION, intent_id='intent-' + label,
                     operation_id='op-' + label, **kwargs)
                 dispatched = False
@@ -976,7 +990,7 @@ class RemoteAccessHelper:
             with self.effect_guard(capture):
                 operation._revalidate()
                 label = '-'.join(str(byte) for byte in os.urandom(12))
-                intent = self.audit.intent(_home_audit.Event.REFRESH,
+                intent = self._admit_intent(_home_audit.Event.REFRESH,
                     intent_id='intent-' + label, operation_id='op-' + label)
 
                 def before_commit() -> None:
@@ -1047,7 +1061,7 @@ class RemoteAccessHelper:
             with self.effect_guard(capture):
                 operation._revalidate()
                 label = '-'.join(str(byte) for byte in os.urandom(12))
-                intent = self.audit.intent(_home_audit.Event.POLICY_RENEW,
+                intent = self._admit_intent(_home_audit.Event.POLICY_RENEW,
                     intent_id='intent-' + label, operation_id='op-' + label)
 
                 def before_commit() -> None:
@@ -1098,7 +1112,7 @@ class RemoteAccessHelper:
             with self.effect_guard(capture):
                 operation._revalidate()
                 label = '-'.join(str(byte) for byte in os.urandom(12))
-                intent = self.audit.intent(_home_audit.Event.INVITE_ISSUED,
+                intent = self._admit_intent(_home_audit.Event.INVITE_ISSUED,
                     intent_id='intent-' + label, operation_id='op-' + label)
 
                 def before_commit() -> None:
@@ -1163,7 +1177,7 @@ class RemoteAccessHelper:
                 label = '-'.join(str(byte) for byte in os.urandom(12))
                 event = (_home_audit.Event.INVITE_CANCELLED if capture.method == 'CancelInvite'
                          else _home_audit.Event.INVITE_RECOVERED)
-                intent = self.audit.intent(event, intent_id='intent-' + label, operation_id='op-' + label)
+                intent = self._admit_intent(event, intent_id='intent-' + label, operation_id='op-' + label)
 
                 def before_commit() -> None:
                     if self.cancelled or self.inflight is not capture:
@@ -1260,26 +1274,34 @@ class RemoteAccessHelper:
                          'RevokeSelected': _home_audit.Event.DEVICE_REVOKED}[capture.method]
                 # Local random correlation, never a node ID or digest prefix.
                 label = '-'.join(str(byte) for byte in os.urandom(12))
-                intent = self.audit.intent(event, intent_id='intent-' + label, operation_id='op-' + label)
-                dispatched = False
-                def before_commit() -> None:
-                    nonlocal dispatched
-                    self._before_commit(capture)
-                    dispatched = True  # commit may be sent; loss can no longer prove refusal.
-                try:
-                    self.control.mutate(capture.method, capture.snapshot, capture.record, capture.deadline,
-                                        before_commit)
-                except Exception:
-                    if dispatched:
+                with self.audit.admission():
+                    if self._activation() != capture.activation:
+                        raise Refused('changed')
+                    if self.clock() >= capture.deadline:
+                        raise Refused('expired')
+                    intent = self.audit.intent(event, intent_id='intent-' + label, operation_id='op-' + label)
+                    dispatched = False
+                    def before_commit() -> None:
+                        nonlocal dispatched
+                        self._before_commit(capture)
+                        dispatched = True  # commit may be sent; loss can no longer prove refusal.
+                    try:
+                        self.control.mutate(capture.method, capture.snapshot, capture.record, capture.deadline,
+                                            before_commit)
+                    except Exception:
+                        if dispatched:
+                            self.audit.uncertain(intent)
+                        else:
+                            self.audit.outcome(intent, _home_audit.Outcome.REFUSED)
+                        raise
+                    try:
+                        self.audit.outcome(intent, _home_audit.Outcome.SUCCEEDED)
+                    except Exception:
                         self.audit.uncertain(intent)
-                    else:
-                        self.audit.outcome(intent, _home_audit.Outcome.REFUSED)
-                    raise
-                try:
-                    self.audit.outcome(intent, _home_audit.Outcome.SUCCEEDED)
-                except Exception:
-                    self.audit.uncertain(intent)
-                    raise
+                        raise
+                    if self.clock() >= capture.deadline:
+                        self.audit.uncertain(intent)
+                        raise Refused('expired')
                 self._reply(capture.message, 'ok')
             except Exception as error:
                 if isinstance(error, Refused) and error.category == 'expired':
@@ -1297,7 +1319,7 @@ class RemoteAccessHelper:
             raise Refused('wrong-uid')
         if self._binding(capture.uid) != capture.owner:
             raise Refused('changed')
-        if self.inflight is not capture or self.cancelled:
+        if self.inflight is not capture or self.cancelled or self._activation() != capture.activation:
             raise Refused('changed')
         if self.clock() >= capture.deadline:
             raise Refused('expired')

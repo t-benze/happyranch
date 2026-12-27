@@ -1652,3 +1652,59 @@ def test_source_pending_blocks_packaged_bus_before_prompt(venue: Any) -> None:
         Call(client, method).finish('unavailable')
     assert not authority.calls and not operations.effects
     assert not helper.audit.path.exists() and pending.exists()
+
+
+@pytest.mark.parametrize('venue', [{'deadline': .5}], indirect=True)
+@pytest.mark.parametrize('late', [False, True])
+def test_direct_writer_device_admission(venue: Any, tmp_path: Path, late: bool,
+                                        monkeypatch: pytest.MonkeyPatch) -> None:
+    from runtime.remote_access.installer import InstallerError, ManagedInstaller
+
+    helper, authority, operations, client, _ = venue
+    state = tmp_path / 'var/lib/happyranch-remote-access'
+    state.mkdir(mode=0o700, parents=True)
+    for parent in (tmp_path / 'var', tmp_path / 'var/lib'):
+        parent.chmod(0o755)
+    helper.audit.path = state / 'home-audit.jsonl'
+    io = ManagedInstaller(root=tmp_path, root_owner=(os.getuid(), os.getgid()))
+    authorized, resume = threading.Event(), threading.Event()
+    if late:
+        snapshot = helper._snapshot
+
+        def pause_after_grant(uid: int) -> Any:
+            result = snapshot(uid)
+            if authority.calls:
+                authorized.set()
+                assert resume.wait(2)
+            return result
+
+        monkeypatch.setattr(helper, '_snapshot', pause_after_grant)
+        call = Call(client, 'ApprovePending')
+        assert authorized.wait(1)
+    with io._release_operation():
+        start = time.monotonic()
+        if late:
+            resume.set()
+        else:
+            call = Call(client, 'ApprovePending')
+        answered = call.done.wait(.4)
+        elapsed = time.monotonic() - start
+        assert not helper.audit.path.exists() and not operations.effects
+    assert call.done.wait(2)
+    call.thread.join(1)
+    assert answered and elapsed < .5
+    call.finish('unavailable')
+    assert not helper.audit.path.exists() and not operations.effects
+    authority.mode = 'grant'
+    original = helper.control.mutate
+
+    def held_through_effect(*args: Any) -> Any:
+        with pytest.raises(InstallerError, match='ownership unavailable'), io._release_operation():
+            pytest.fail('direct writer admitted after device intent')
+        return original(*args)
+
+    monkeypatch.setattr(helper.control, 'mutate', held_through_effect)
+    assert Call(client, 'ApprovePending').finish() == 'ok'
+    rows = [json.loads(line) for line in helper.audit.path.read_bytes().splitlines()]
+    assert [(row['stage'], row['outcome']) for row in rows] == [('intent', None), ('outcome', 'succeeded')]
+    assert len(operations.effects) == 1

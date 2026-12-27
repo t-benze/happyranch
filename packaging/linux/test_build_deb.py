@@ -525,7 +525,7 @@ class DebPackageTests(unittest.TestCase):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text)
             path.chmod(0o755 if name.startswith('bin/') or (name.startswith('libexec/') and not name.endswith('.py')) or name in (
-                'python/lib/libpython3.12.so.1.0', 'licenses/nested/NOTICE') else 0o644)
+                'python/bin/python3.12', 'python/lib/libpython3.12.so.1.0', 'licenses/nested/NOTICE') else 0o644)
         (payload / 'share/happyranch/desktop/native-connection-bridge.v2.json').write_bytes(
             (BUILDER.parents[2] / 'protocol/native-connection-bridge.v2.json').read_bytes())
         for name in ('python/bin/python3.12', 'python/lib/libpython3.12.so.1.0'):
@@ -917,6 +917,7 @@ class DebPackageTests(unittest.TestCase):
                 self.assertIn('happyranch (0.1.0-1)', gzip.decompress((doc / 'changelog.Debian.gz').read_bytes()).decode())
                 self.assertEqual(len(list((installed / 'usr/share/icons/hicolor').rglob('happyranch.*'))), 8)
                 prefix = installed / 'opt/happyranch-desktop'
+                self.assertEqual((prefix / 'python/bin/python3.12').stat().st_mode & 0o777, 0o755)
                 manifest = prefix / 'source-home-manifest.json'
                 self.assertTrue(manifest.is_file())
                 inventory = json.loads(manifest.read_bytes())
@@ -968,6 +969,17 @@ class DebPackageTests(unittest.TestCase):
                 self.assertNotEqual(repeated.returncode, 0)
                 self.assertIn('output already exists', repeated.stderr)
                 self.assertEqual(deb.read_bytes(), before)
+
+    def test_nonexecutable_interpreter_refused(self) -> None:
+        archive = self.payload()
+        root = self.work / 'happyranch-0.1.0-linux-x86_64'
+        (root / 'python/bin/python3.12').chmod(0o644)
+        with tarfile.open(archive, 'w:gz') as stream:
+            stream.add(root, arcname=root.name)
+        result = self.build(archive)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('unsafe Home executable', result.stderr)
+        self.assertFalse(list((self.work / 'dist').glob('*.deb')))
 
     def test_incomplete_headscale_payload_is_refused(self) -> None:
         for index, missing in enumerate(('libexec/headscale/headscale', 'licenses/headscale-LICENSE',
