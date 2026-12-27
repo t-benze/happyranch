@@ -24,7 +24,7 @@ from contextlib import ExitStack
 # the connector package initializer. The installed files are trusted siblings.
 if __package__:
     from . import source_files as _files
-else:
+elif "_files" not in globals():
     _spec = importlib.util.spec_from_file_location("source_files", Path(__file__).with_name("source_files.py"))
     _files = importlib.util.module_from_spec(_spec)
     _spec.loader.exec_module(_files)
@@ -235,6 +235,7 @@ class Lifetime(_LiveProof):
         self._ready = False
         self._channel = self._stack.enter_context(channel)
         self._stack.callback(os.close, pidfd)
+        self._pidfd = pidfd
         try:
             self._pid, self.uid, _ = struct.unpack("3i", channel.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
             self._home = Path(_files.passwd_entry(self.uid).pw_dir) / ".happyranch"

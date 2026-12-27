@@ -1,9 +1,9 @@
 """Source1. Only the original bus sender can advance one bounded attempt."""
 from __future__ import annotations
 
-import importlib.util
 import os
 from pathlib import Path
+import select
 import socket
 import threading
 import time
@@ -51,12 +51,8 @@ def _launcher(pid: int, module: Any) -> None:
         _require(os.path.samefile(process / 'root' / name, '/' + name))
 
 
-def _installed() -> Any:
-    spec = importlib.util.spec_from_file_location('happyranch_fixed_source_watcher',
-                                                 Path(__file__).with_name('source_watcher.py'))
-    watcher = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(watcher)
-    return watcher
+# The fixed entry supplies the verified watcher and its dependencies.
+watcher: Any
 
 
 class Attempt:
@@ -78,6 +74,7 @@ class Attempt:
         self.pending = False
         self.pin = None
         self.consumer = None
+        self.monitor = None
 
     def current(self) -> None:
         _require(not self.lost.is_set() and self.helper.inflight is self
@@ -98,6 +95,7 @@ class Attempt:
             _require(state == 'free-matching')
         finally:
             os.close(fd)
+        helper.check_service_mounts(self.method)
         _launcher(self.pid, module)
         _require(self.desktop == _desktop(helper.connection, self.uid, self.pid))
         _require(self.authority and helper.authority.get_name_owner() == self.authority
@@ -114,7 +112,7 @@ class Attempt:
 
     def _arm(self) -> tuple[str, ...]:
         helper = self.helper
-        self.module = _installed()
+        self.module = watcher
         self.build = helper.source_build
         _require(self.build is not None and self.module.build() == self.build)
         self.uid, self.pid = self.module.proof._sender(helper.connection, self.sender)
@@ -137,6 +135,17 @@ class Attempt:
             self.current()
             return self.arm.reply()
 
+    def _intact(self) -> bool:
+        # Never consume a reply intended for a worker or the receiving watcher.
+        # A zero-time poll also covers loss queued before main-loop dispatch.
+        if self.monitor is None:
+            return True
+        pidfd, channel = self.monitor
+        poll = select.poll()
+        poll.register(pidfd, select.POLLIN)
+        poll.register(channel, select.POLLRDHUP)
+        return not poll.poll(0)
+
     def _commit(self, peer: socket.socket, operation: bytes) -> None:
         self.arm._current()
         # Cancellation and the sole nonblocking commit packet are ordered
@@ -144,6 +153,7 @@ class Attempt:
         with self.decision:
             self.current()
             self.arm._valid()
+            _require(self._intact())
             _require(peer.send(b'C' + operation, socket.MSG_DONTWAIT) == 17)
             self.committed = True
 
@@ -153,6 +163,7 @@ class Attempt:
                 result = self._arm()
             elif phase == 'Verify':
                 self.arm.verify(self.sender)
+                self.monitor = self.arm._pidfd, self.arm._channel.fileno()
                 with self.helper.audit.admission():
                     self.check()
                 result = ('local-ready',)
@@ -186,7 +197,7 @@ class Attempt:
             return False
         try:
             self.current()
-            _require(result is not None)
+            _require(result is not None and (self.committed or self._intact()))
             if phase == 'Enable':
                 self._prompt()
                 return False
@@ -210,6 +221,7 @@ class Attempt:
         self.current()
         _require(self.helper.authority.get_name_owner() == self.authority)
         timeout = max(1, int((self.deadline - time.monotonic()) * 1000))
+        _require(self._intact())
         self.phase = 'authorizing'
         self.helper.authority.call('CheckAuthorization', GLib.Variant('((sa{sv})sa{ss}us)', (
             ('system-bus-name', {'name': GLib.Variant('s', self.sender)}),
@@ -224,13 +236,13 @@ class Attempt:
             self.cancel()
             return
         self.pending = False
-        if granted and not self.lost.is_set() and time.monotonic() < self.deadline:
+        if granted and not self.lost.is_set() and self._intact() and time.monotonic() < self.deadline:
             self.start('Transfer', self.message)
         else:
             self.finish()
 
     def _tick(self) -> bool:
-        if time.monotonic() >= self.deadline or self.helper.connection.is_closed():
+        if time.monotonic() >= self.deadline or self.helper.connection.is_closed() or not self._intact():
             self.cancel()
         return self.helper.inflight is self
 

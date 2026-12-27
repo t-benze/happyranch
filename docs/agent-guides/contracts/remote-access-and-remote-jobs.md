@@ -1487,6 +1487,12 @@ user in the checkout. Only that user executes uv and reads their YAML.
    installed siblings and dependencies, including the probe, active desktop
    and fresh admin path, and hold its idle exit while an attempt is live.
    No root-facing path, host, port, PID, unit, option or YAML parameter exists.
+   The common helper always loads the release ownership guard, including
+   `source_record`. The optional Source1 extension requires the entry's
+   pinned manifest, root custody and matching modes and hashes. The helper
+   executes the checked module bytes directly, including the worker's
+   dependencies. Missing, invalid or mixed source files leave packaged
+   StatusV2 and Disable subject to their usual release gates.
 2. Source1 uses the global helper mutation slot. `Arm() → (sss)` constructs
    `source_proof.Arm(connection, invocation_sender)` and returns its one-shot
    `reply()` privately. The profile is `source-launch-v1`. The address suffix
@@ -1496,6 +1502,10 @@ user in the checkout. Only that user executes uv and reads their YAML.
    at least 1000), boot, start ticks, pidfd and evidence across mount views.
    Use a 120 s monotonic lease. Expire and close the slot even if Verify never
    arrives. Sender disappearance, cancellation and teardown call `close()`.
+   Before permitting spawn and again before consent and transfer, the
+   worker checks B8's six optional service mounts. An absent path or
+   otherwise eligible writable empty directory is fine. A read-only or
+   indeterminate mount refuses the attempt and retires the helper.
 3. The launcher preflights the same effective Settings and ordinary active,
    first or default registration as the daemon. Both user processes check the
    private home and read at most 1 MiB of config from a verified descriptor
@@ -1550,6 +1560,11 @@ user in the checkout. Only that user executes uv and reads their YAML.
    fresh active `auth_admin`, without retention. A missing prerequisite,
    denial or cancellation cannot issue a transfer. Unsettled cancellation
    seals the slot until a terminal result or cancellation acknowledgment.
+   From verified health, poll the daemon pidfd and channel hangup without
+   reading any proof traffic. Check queued results again on dispatch, on
+   the 200 ms timer, at grant and at commit. Loss suppresses a queued
+   prompt and cancels the exact pending authorization ID. Neither a late
+   grant nor a cancellation callback can advance a different attempt.
    The 120 s Arm deadline still bounds the whole exchange. Neither the
    prompt nor waiting for PID 1 renews it. Blocking checks run off dispatch.
 7. After grant the helper starts only the installed static
@@ -1571,9 +1586,14 @@ user in the checkout. Only that user executes uv and reads their YAML.
    lifetime handling. It is absent in this release. The watcher has no
    public verifier or restart adoption. It checks continuously and on
    each resolve and connected confirm. Death, channel loss or mismatch
-   ends proof independently of an outstanding consumer. A
-   `proof-transferred` reply confers no serving authority. All launcher
-   outcomes in this version exit nonzero. A lost reply leaves the result
+   ends proof independently of an outstanding consumer. Precommit EOF
+   from the authenticated live helper discards the offer. On ordinary
+   shutdown the watcher fences proof first and allows up to three seconds
+   for confirmed exit on the same daemon pidfd. Both retire cleanly.
+   Unconfirmed loss and consumer faults fail the unit. A new launch must
+   pass independent inventory after quiescence. Failed, queued, active
+   or mixed units still block. A `proof-transferred` reply confers no
+   serving authority. All launcher outcomes in this version exit nonzero. A lost reply leaves the result
    unconfirmed. Never adopt or stop a late local winner.
 
 The later activation owner must bind this exact operation before serving,

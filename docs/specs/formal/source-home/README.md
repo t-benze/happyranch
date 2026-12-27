@@ -137,7 +137,11 @@ supervision or B16 timing. No formal run is a CI gate.
 ## T1 transfer before provisioning
 
 `SourceTransfer` starts at successful launch health. Two operation identities
-may reuse one port. Prompt and grant require live ownership. Offer passes
+may reuse one port. Queue separates worker success from prompt dispatch.
+Prompt and grant each require live ownership. Cancel retains the slot
+through settlement. Settle represents a terminal reply or an acknowledged
+cancellation. One delayed grant can arrive during a successor attempt
+without changing its state. Offer passes
 the original private channel and pidfd. Pin includes independent observations
 and acknowledgment. Commit is the helper's single decision against loss.
 Receipt permits the old mutation slot to clear. Exit represents withdrawal
@@ -146,7 +150,11 @@ normal launcher or helper exit afterward. Loss can replace the daemon
 immediately. Die removes the watcher. A suspended consumer may have resolved
 a connection before either event. Confirm requires current proof again.
 
-Weak fairness for Fence assumes bounded checks and worker settlement.
+Fence distinguishes a clean retirement from watcher failure. Quiesce
+abstracts a fresh free inventory, including inactive units and no queued
+work. A failed unit cannot return to idle. Weak fairness for Fence, Cancel
+and Settle assumes bounded checks and eventual terminal reply or cancellation
+acknowledgment. With unresolved transport the real slot stays sealed.
 The model abstracts kernel observation, authentication, lock and build
 checks as predicates. It grants no provisioning or serving authority.
 Use the pinned command above with module `SourceTransfer` and a fresh
@@ -155,6 +163,7 @@ Java 21.0.13.1, one worker, seed 1, fingerprint polynomial 0.
 
 | Config | Exit | Generated / distinct | Depth | Result |
 | --- | ---: | ---: | ---: | --- |
-| transfer.cfg | 0 | 475 / 163 | 15 | Authorization, overlap and eventual fencing hold |
-| transfer-stale.cfg | 12 | 96 / 58 | 8 | Without rechecking, Pin → Exit → Commit violates Authorized |
-| transfer-exit.cfg | 12 | 200 / 93 | 10 | Expected reachability witness against NoSurvivor through Commit → Receipt → Exit → Resolve |
+| transfer.cfg | 0 | 915 / 297 | 20 | Authorization, overlap and eventual fencing hold |
+| transfer-prompt.cfg | 12 | 26 / 22 | 5 | Without the dispatch check, Queue → Loss → Prompt violates Authorized |
+| transfer-stale.cfg | 12 | 132 / 75 | 9 | Without rechecking, Pin → Exit → Commit violates Authorized |
+| transfer-exit.cfg | 12 | 245 / 120 | 11 | Expected reachability witness against NoSurvivor through Commit → Receipt → Exit → Resolve |

@@ -8,6 +8,7 @@ import json
 import os
 from contextlib import ExitStack
 from pathlib import Path
+import select
 import socket
 import struct
 import sys
@@ -36,8 +37,9 @@ if __name__ == '__main__':
         _boot_build = hashlib.sha256(stream.read((4 << 20) + 1)).digest()
 if 'happyranch_fixed_source_record' not in sys.modules:
     _load('source_record', HERE / 'source_record.py')
-inventory = _load('source_inventory', HERE / 'source_inventory.py')
-proof = _load('source_proof', PREFIX / 'bin/source_proof.py')
+if 'inventory' not in globals():  # Standalone PID 1 entry, outside the helper snapshot.
+    inventory = _load('source_inventory', HERE / 'source_inventory.py')
+    proof = _load('source_proof', PREFIX / 'bin/source_proof.py')
 require = proof.require
 HELPER, WATCHER = inventory.HELPER, inventory.WATCHER
 
@@ -102,7 +104,7 @@ def transfer(arm: proof.Arm, pinned: bytes, operation: bytes,
         live()
 
 
-def _receive(peer: socket.socket, pinned: bytes, live: Callable) -> tuple[proof.Lifetime, bytes]:
+def _receive(peer: socket.socket, pinned: bytes, live: Callable) -> tuple[proof.Lifetime, bytes] | None:
     fds = array.array('i')
     frame, ancillary, flags, _ = peer.recvmsg(FRAME.size, socket.CMSG_SPACE(2 * fds.itemsize),
                                               socket.MSG_CMSG_CLOEXEC)
@@ -110,6 +112,9 @@ def _receive(peer: socket.socket, pinned: bytes, live: Callable) -> tuple[proof.
         for level, kind, data in ancillary:
             if (level, kind) == (socket.SOL_SOCKET, socket.SCM_RIGHTS):
                 fds.frombytes(data)
+        if not frame and not ancillary and not flags & (socket.MSG_TRUNC | socket.MSG_CTRUNC):
+            live()
+            return None
         require(len(fds) == 2 and len(ancillary) == 1 and not flags & (socket.MSG_TRUNC | socket.MSG_CTRUNC))
         build_id, evidence, operation, expires = FRAME.unpack(frame)
         require(build_id == pinned == build() and time.monotonic() < expires)
@@ -124,8 +129,14 @@ def _receive(peer: socket.socket, pinned: bytes, live: Callable) -> tuple[proof.
     try:
         require(time.monotonic() < expires)
         peer.sendall(b'A' + operation)
-        # EOF, cancellation or a different attempt before commit is terminal.
-        require(peer.recv(18) == b'C' + operation and time.monotonic() < expires)
+        # Only a live, authenticated helper can withdraw an uncommitted
+        # offer cleanly. Malformed packets and timeouts remain failures.
+        packet = peer.recv(18)
+        if not packet:
+            owner.close()
+            live()
+            return None
+        require(packet == b'C' + operation and time.monotonic() < expires)
         owner.resolve()
         require(pinned == build() and time.monotonic() < expires)
         peer.sendall(b'T' + operation)
@@ -146,21 +157,46 @@ def watch() -> None:
         _, live = _peer(peer, HELPER, stack)
         inventory.running_unit(WATCHER, os.getpid())
         consumer = backend(pinned)
-        owner, operation = _receive(peer, pinned, live)
+        received = _receive(peer, pinned, live)
+        if received is None:
+            return
+        owner, operation = received
+        exit_fd = os.dup(owner._pidfd)
     try:
         # No listening socket, replay, restart recovery or generic verifier
         # protocol. Only the fixed in-process consumer can use this proof.
-        worker = threading.Thread(target=consumer.hold, args=(owner, operation), daemon=True)
+        failed = threading.Event()
+
+        def hold() -> None:
+            try:
+                consumer.hold(owner, operation)
+            except BaseException:
+                failed.set()
+
+        worker = threading.Thread(target=hold, daemon=True)
         worker.start()
         while worker.is_alive():
             worker.join(0.25)
-            owner.resolve()
+            try:
+                owner.resolve()
+            except proof.SourceRefused:
+                # Shutdown can close the channel and unlink markers before
+                # exit. Fence first. Only the exact pidfd can prove retirement.
+                owner.close()
+                require(select.select([exit_fd], [], [], 3)[0] and not failed.is_set())
+                return
+        require(not failed.is_set())
     finally:
         owner.close()
+        os.close(exit_fd)
 
 
-if __name__ == '__main__':
+def main() -> None:
     try:
         watch()
     except Exception:
         raise SystemExit(1) from None
+
+
+if __name__ == '__main__':
+    main()

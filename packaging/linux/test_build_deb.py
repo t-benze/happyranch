@@ -926,12 +926,21 @@ class DebPackageTests(unittest.TestCase):
                 self.assertTrue(manifest.is_file())
                 inventory = json.loads(manifest.read_bytes())
                 self.assertEqual(inventory['version'], '0.1.0-1')
-                check = '''import runpy, sys
+                check = '''import hashlib, os, runpy, sys
 from pathlib import Path
 prefix = Path(sys.argv[1])
 entry = prefix / 'bin/happyranch-source-home-v1'
 launcher = runpy.run_path(str(entry))
-helper = runpy.run_path(str(prefix / 'libexec/remote-access/remote_access_helper.py'))
+lstat = Path.lstat
+def mapped(path):
+    info = lstat(path)
+    assert path.is_relative_to(prefix.parent)
+    return os.stat_result((*info[:4], 0, 0, *info[6:]))
+pin = hashlib.sha256((prefix / 'source-home-manifest.json').read_bytes()).digest()
+Path.lstat = mapped
+helper = runpy.run_path(str(prefix / 'libexec/remote-access/remote_access_helper.py'),
+                        init_globals={'_source_build': pin})
+Path.lstat = lstat
 watcher = runpy.run_path(str(prefix / 'libexec/remote-access/source_watcher.py'))
 assert launcher['OBJECT'] == helper['_source_service'].OBJECT
 assert Path(watcher['proof'].__file__) == prefix / 'bin/source_proof.py'

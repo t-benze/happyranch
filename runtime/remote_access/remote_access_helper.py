@@ -5,6 +5,7 @@ home before connector reads or authorization. Lifecycle calls use the same fixed
 """
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import logging
@@ -17,6 +18,7 @@ import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
+from types import ModuleType
 from typing import TYPE_CHECKING, Callable, Iterator
 
 from gi.repository import Gio, GLib
@@ -43,13 +45,83 @@ _OWNER_SPEC.loader.exec_module(_owner)
 bootstrap_owner, OwnerRefused, Owner = _owner.bootstrap_owner, _owner.OwnerRefused, _owner.Owner
 
 # Fixed system-Python siblings. The receipt owner runs only in bundled Python -I.
-for _name in ('source_record', 'source_service', 'status_v2', 'home_audit', 'helper_generation', 'helper_lifecycle', 'helper_invite'):
+for _name in ('source_record', 'status_v2', 'home_audit', 'helper_generation', 'helper_lifecycle', 'helper_invite'):
     _spec = importlib.util.spec_from_file_location(
         'happyranch_fixed_' + _name, Path(__file__).with_name(_name + '.py'))
     _module = importlib.util.module_from_spec(_spec)
     sys.modules[_spec.name] = _module
     _spec.loader.exec_module(_module)
     globals()['_' + _name] = _module
+
+
+def _source_extension() -> ModuleType | None:
+    """Optional. Execute only bytes from the entry's pinned, root-owned build."""
+    pinned = globals().get('_source_build')
+    if pinned is None:
+        return None
+    here = Path(__file__).parent
+    prefix = here.parent.parent
+
+    def read(path: Path) -> tuple[bytes, int]:
+        info = path.lstat()
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_mode & 0o7022
+                or (info.st_uid, info.st_gid) != (0, 0) or info.st_size > 4 << 20):
+            raise ValueError
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as stream:
+            if not os.path.samestat(info, os.fstat(stream.fileno())):
+                raise ValueError
+            data = stream.read(info.st_size + 1)
+        after = path.lstat()
+        if (len(data) != info.st_size or info[:7] != after[:7]
+                or info.st_ctime_ns != after.st_ctime_ns or info.st_mtime_ns != after.st_mtime_ns):
+            raise ValueError
+        return data, stat.S_IMODE(info.st_mode)
+
+    try:
+        for parent in (prefix.parent, prefix, prefix / 'bin', here.parent, here):
+            info = parent.lstat()
+            if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+                return None
+        manifest, _ = read(prefix / 'source-home-manifest.json')
+        if hashlib.sha256(manifest).digest() != pinned:
+            return None
+        members = json.loads(manifest)['members']
+        code = {}
+        for path in (here / 'remote_access_helper.py', here / 'source_record.py',
+                     here / 'source_service.py', here / 'source_inventory.py', here / 'source_watcher.py',
+                     prefix / 'bin/source_proof.py', prefix / 'bin/source_files.py',
+                     prefix / 'bin/source_health.py', prefix / 'bin/happyranch-source-home-v1'):
+            data, mode = read(path)
+            name = str(path.relative_to(prefix.parent.parent))
+            if members[name] != [mode, hashlib.sha256(data).hexdigest()]:
+                return None
+            if path.name not in ('remote_access_helper.py', 'source_record.py'):
+                code[path] = compile(data, str(path), 'exec', dont_inherit=True)
+
+        # Use this snapshot also for worker imports. Never reopen unverified
+        # siblings (or bytecode caches) after a resident helper sees an upgrade.
+        def load(path: Path, **bindings: ModuleType) -> ModuleType:
+            module = ModuleType('happyranch_fixed_' + path.stem)
+            module.__file__ = str(path)
+            module.__dict__.update(bindings)
+            exec(code[path], module.__dict__)
+            return module
+
+        files = load(prefix / 'bin/source_files.py')
+        proof = load(prefix / 'bin/source_proof.py', _files=files)
+        inventory = load(here / 'source_inventory.py')
+        watcher = load(here / 'source_watcher.py', inventory=inventory, proof=proof)
+        service = load(here / 'source_service.py', watcher=watcher)
+        Gio.DBusNodeInfo.new_for_xml(service.XML).interfaces[0]
+        if (service.OBJECT == '/ai/happyranch/RemoteAccess1/Source' and isinstance(service.Attempt, type)
+                and callable(service.owner_changed) and callable(service.dispatch)):
+            return service
+    except (Exception, SystemExit):
+        pass
+    return None
+
+
+_source_service = _source_extension()
 
 SYSTEM_BUS_ADDRESS = 'unix:path=/run/dbus/system_bus_socket'
 BUS_NAME = 'ai.happyranch.RemoteAccess1'
@@ -127,13 +199,14 @@ class RemoteAccessHelper:
         self.subscription = connection.signal_subscribe('org.freedesktop.DBus',
             'org.freedesktop.DBus', 'NameOwnerChanged', '/org/freedesktop/DBus', None,
             Gio.DBusSignalFlags.NONE, self._owner_changed, None)
-        self.source_subscription = connection.signal_subscribe('org.freedesktop.DBus',
-            'org.freedesktop.DBus', 'NameOwnerChanged', '/org/freedesktop/DBus', None,
-            Gio.DBusSignalFlags.NONE, _source_service.owner_changed, self)
         info = Gio.DBusNodeInfo.new_for_xml(INTROSPECTION).interfaces[0]
         self.registration = connection.register_object(OBJECT_PATH, info, None, None, None)
-        source = Gio.DBusNodeInfo.new_for_xml(_source_service.XML).interfaces[0]
-        self.source_registration = connection.register_object(_source_service.OBJECT, source, None, None, None)
+        if _source_service is not None:
+            self.source_subscription = connection.signal_subscribe('org.freedesktop.DBus',
+                'org.freedesktop.DBus', 'NameOwnerChanged', '/org/freedesktop/DBus', None,
+                Gio.DBusSignalFlags.NONE, _source_service.owner_changed, self)
+            source = Gio.DBusNodeInfo.new_for_xml(_source_service.XML).interfaces[0]
+            self.source_registration = connection.register_object(_source_service.OBJECT, source, None, None, None)
         result = connection.call_sync('org.freedesktop.DBus', '/org/freedesktop/DBus',
             'org.freedesktop.DBus', 'RequestName', GLib.Variant('(su)', (BUS_NAME, 4)),
             GLib.VariantType.new('(u)'), Gio.DBusCallFlags.NONE, 2000, None)
@@ -214,12 +287,13 @@ class RemoteAccessHelper:
         self.exit_requested = True
         if isinstance(self.inflight, (Capture, _helper_lifecycle.LifecycleCapture)):
             self._cancel('unavailable')
-        if isinstance(self.inflight, _source_service.Attempt):
+        if _source_service is not None and isinstance(self.inflight, _source_service.Attempt):
             self.inflight.cancel()
         self._release_name()
-        self.connection.unregister_object(self.source_registration)
         self.connection.remove_filter(self.filter_id)
-        self.connection.signal_unsubscribe(self.source_subscription)
+        if _source_service is not None:
+            self.connection.unregister_object(self.source_registration)
+            self.connection.signal_unsubscribe(self.source_subscription)
         self.connection.signal_unsubscribe(self.subscription)
         self.connection.unregister_object(self.registration)
         self.cursors.clear()
@@ -227,7 +301,7 @@ class RemoteAccessHelper:
     def _filter(self, connection: Gio.DBusConnection, message: Gio.DBusMessage,
                 incoming: bool, data: object) -> Gio.DBusMessage | None:
         if (incoming and message.get_message_type() == Gio.DBusMessageType.METHOD_CALL
-                and message.get_path() == _source_service.OBJECT
+                and _source_service is not None and message.get_path() == _source_service.OBJECT
                 and message.get_interface() != 'org.freedesktop.DBus.Introspectable'):
             slot = self.inflight
             GLib.idle_add(_source_service.dispatch, self, message, (slot, getattr(slot, 'phase', None)))
@@ -662,19 +736,7 @@ class RemoteAccessHelper:
         self.authorization_terminal = False
         self.last_activity = self.clock()
 
-    def _start_lifecycle(self, message: Gio.DBusMessage) -> None:
-        """Capture and authorize a fixed public lifecycle action before effects."""
-        method, sender = message.get_member(), message.get_sender()
-        fds = message.get_unix_fd_list()
-        if (method not in LIFECYCLE_ACTIONS or message.get_interface() != INTERFACE
-                or message.get_signature() or (fds is not None and fds.get_length())):
-            raise Refused('invalid-request')
-        if self.inflight is not None:
-            raise Refused('busy')
-        if self.exit_requested:
-            raise Refused('unavailable')
-        budget = _helper_lifecycle.OperationBudget.lifecycle(method, self.clock)
-        admission = budget.bounded(_helper_lifecycle.CALL_SECONDS)
+    def check_service_mounts(self, method: str) -> None:
         # Optional ReadWritePaths absent at helper start are not mounted RW.
         # Observe each path before capture/polkit/B16; absence needs no cleanup.
         try:
@@ -690,6 +752,21 @@ class RemoteAccessHelper:
                 _helper_lifecycle.log_enable_refusal(error)
             self.exit_requested = True
             raise Refused('unavailable') from None
+
+    def _start_lifecycle(self, message: Gio.DBusMessage) -> None:
+        """Capture and authorize a fixed public lifecycle action before effects."""
+        method, sender = message.get_member(), message.get_sender()
+        fds = message.get_unix_fd_list()
+        if (method not in LIFECYCLE_ACTIONS or message.get_interface() != INTERFACE
+                or message.get_signature() or (fds is not None and fds.get_length())):
+            raise Refused('invalid-request')
+        if self.inflight is not None:
+            raise Refused('busy')
+        if self.exit_requested:
+            raise Refused('unavailable')
+        budget = _helper_lifecycle.OperationBudget.lifecycle(method, self.clock)
+        admission = budget.bounded(_helper_lifecycle.CALL_SECONDS)
+        self.check_service_mounts(method)
         uid = self._uid(sender)
         client = _helper_generation.HomeLifecycleClient(method, uid)
         activation = self._activation()
@@ -1314,7 +1391,7 @@ class RemoteAccessHelper:
             # A polkit error reply is terminal too; a transport timeout/loss is not.
             remote = Gio.DBusError.get_remote_error(error) if isinstance(error, GLib.Error) else None
             terminal = terminal or bool(remote and remote.startswith('org.freedesktop.PolicyKit1.Error.'))
-        if isinstance(capture, _source_service.Attempt):
+        if _source_service is not None and isinstance(capture, _source_service.Attempt):
             capture.authorized(terminal, granted)
             return
         if isinstance(capture, _helper_lifecycle.LifecycleCapture):
@@ -1430,7 +1507,7 @@ class RemoteAccessHelper:
             proxy.call_finish(result)
         except Exception:
             return  # Seal while the outstanding check has no terminal reply or cancellation acknowledgement.
-        if isinstance(capture, _source_service.Attempt):
+        if _source_service is not None and isinstance(capture, _source_service.Attempt):
             capture.finish()
             return
         with self.lock:
