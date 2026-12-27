@@ -2547,10 +2547,15 @@ sizes, positive and empty compatibility answers and sparse/empty pending answers
 through 100,000 notifications. Bulk rows are SQL-valid query inputs only, never
 passed to replay, operations or load. They do not prove flat operation cost.
 `metadata-limit` asserts 32 real batches finish and are consumed without hidden
-metadata exhaustion on the eligible run reader. The classic input retains the
-baseline's separate finished-history refusal with the original failed allowance
-and callers. Neither input changes a gate or declares its observed run count a
-product contract.
+metadata exhaustion on the eligible run reader. On the classic fixture before #2256,
+Start 14 exhausted 32,768 units during native metadata recognition and returned
+`workflow_coding_data_unsupported: task_results.decision_json; complete family reader required`.
+Reusing verified finished history lets Starts 14 and 15 complete. Start 16 now
+reaches the post-insert cancellation reserve. Only 3,778 of 4,096 work units
+fit after 61,758. The check requires `workflow_seq_read_work_exhausted` with its
+original `ReadExhaustion`, rollback to writer entry without dispatch, and all
+15 completed runs and consumed notices readable after reopen. These counts
+describe the fixture. Product limits and admission guarantees are unchanged.
 Fresh initialization creates the pending layout. Existing classic orgs stay
 on the classic layout and currently have no supported upgrade path to pending.
 The [goal-end pass](#goal-end-workflow-schema-pass) and local CI use durable jobs.

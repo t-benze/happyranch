@@ -687,6 +687,7 @@ def _metadata_limit(ns: dict[str, Any]) -> None:
     """Keep the classic refusal diagnostic and prove bounded batch metadata."""
     from scripts.workflow_run_baseline import _batch, _finish
     from runtime.workflows import sequential_start_metadata as owner
+    from runtime.workflows.sequential_refusals import HistoryRefusal
     from runtime.workflows._read_exhaustion import ReadExhaustion
     original = owner.recognized_start
     observations = []
@@ -711,29 +712,103 @@ def _metadata_limit(ns: dict[str, Any]) -> None:
                             'read_cancellation_headroom', 'read_sequential_history', 'preflight_start_uncommitted')]))
             pending += [current.__cause__, current.__context__]
         return result
+
+    # _batch commits its synthetic result separately. Capture the actual writer
+    # entry, including that result, before admission acquires its temporary lease.
+    work = _ReadBudget.work
+    entry = ()
+    failed_work = None
+
+    def observe_work(budget: _ReadBudget, units: int) -> None:
+        nonlocal failed_work
+        before = budget.traversed
+        try:
+            work(budget, units)
+        except HistoryRefusal:
+            failed_work = (budget, before, units)
+            raise
+
     with ns['s5fixture'](admitted=False, recoveries=2) as f, patch.object(owner, 'recognized_start', observe):
+        writer = f.org.workflow_authority.admission_writer
+
+        @contextmanager
+        def capture_entry(capture: Any) -> Iterator[sqlite3.Connection]:
+            nonlocal entry
+            assert not f.db.in_transaction
+            with f.db.coherent_read_view() as reader:
+                entry = tuple(reader.iterdump())
+            with writer(capture) as conn, patch.object(_ReadBudget, 'work', observe_work):
+                assert conn.execute('SELECT count(*) FROM workflow_publication_leases').fetchone()[0] == 1
+                try:
+                    yield conn
+                except HistoryRefusal:
+                    assert conn.execute('SELECT count(*) FROM workflow_seq_runs WHERE source_result_id=?',
+                        (f.actor.result_row_id,)).fetchone()[0] == 1
+                    raise
+
         for count in range(1, 33):
+            tag = 'metadata-diagnostic-%06d' % count
             try:
-                _batch(ns, f, 'metadata-diagnostic-%06d' % count)
-                _finish(ns, f)
-                sid = 'metadata-consume-%06d' % count
-                ns['s5newsession'](f, sid)
-                ns['s5page'](f, sid, write=True)
-                ns['s5consume'](f, sid, dict(action='workflow_wait'), lambda: dict(wait=True))
-            except ValueError as exc:
-                assert classic, ('bounded batch metadata refused healthy history', count, str(exc))
-                assert str(exc) == 'workflow_coding_data_unsupported: task_results.decision_json; complete family reader required', str(exc)
-                assert observations, 'refusal lacks original failed allowance'
-                assert f.conn.execute("SELECT count(*) FROM workflow_seq_runs WHERE state!='finished'").fetchone()[0] == 0
-                assert f.conn.execute('SELECT count(*) FROM workflow_seq_inbox').fetchone()[0] == count - 1
-                assert f.conn.execute('SELECT count(*) FROM workflow_seq_consumed_notifications').fetchone()[0] == count - 1
-                print('PR2_METADATA_LIMIT ' + json.dumps(dict(start=count, code=str(exc),
-                    causes=observations, unfinished=f.conn.execute("SELECT count(*) FROM workflow_seq_runs WHERE state IN ('running','held')").fetchone()[0],
-                    unconsumed=f.conn.execute('SELECT count(*) FROM workflow_seq_inbox AS i WHERE NOT EXISTS '
+                if classic and count == 16:
+                    queued = tuple(f.queue._queue._queue)
+                    with patch.object(f.org.workflow_authority, 'admission_writer', capture_entry):
+                        _batch(ns, f, tag)
+                else:
+                    _batch(ns, f, tag)
+            except HistoryRefusal as exc:
+                assert classic and count == 16, (count, str(exc))
+                assert str(exc) == 'workflow_seq_read_work_exhausted', str(exc)
+                assert not observations, observations
+                cause = exc.__cause__
+                assert isinstance(cause, ReadExhaustion) and cause.code == str(exc)
+                assert (cause.dimension, cause.requested, cause.remaining) == ('work', 1, 0)
+                meter = cause.allowance
+                assert type(meter) is _ReadBudget and (meter.traversed, meter.traversal_limit) == (65537, 65536)
+
+                # The prospective reserve and resulting admission share a refusal
+                # code. Only the latter may stop this frozen classic fixture.
+                callers = [frame.name for frame in traceback.extract_tb(exc.__traceback__)]
+                index = callers.index('admit_batch_uncommitted')
+                assert callers[index:index + 5] == ['admit_batch_uncommitted', 'validate_selected_run_uncommitted',
+                    'validate_control_write', '_reserve_generic_cancellation', 'observe_work'], callers
+                assert failed_work is not None and failed_work[0] is meter
+                assert failed_work[1:] == (61758, 4096), failed_work[1:]
+
+                assert not f.db.in_transaction
+                with f.db.coherent_read_view() as reader:
+                    assert tuple(reader.iterdump()) == entry
+                assert tuple(f.queue._queue._queue) == queued
+                with ns['s5reopen'](f) as conn:
+                    assert conn.execute('PRAGMA foreign_keys').fetchone()[0] == 1
+                    assert not conn.execute('PRAGMA foreign_key_check').fetchall()
+                    assert tuple(conn.iterdump()) == entry
+                    assert not conn.execute('SELECT 1 FROM workflow_publication_leases').fetchone()
+                    assert not conn.execute('SELECT 1 FROM workflow_seq_runs WHERE source_result_id=?',
+                        (f.actor.result_row_id,)).fetchone()
+                    assert len(read_sequential_history(conn, expected_org_slug='scratch').run_ids) == count - 1
+                    unfinished = conn.execute("SELECT count(*) FROM workflow_seq_runs WHERE state!='finished' "
+                        "OR terminal_outcome IS NOT 'completed'").fetchone()[0]
+                    assert unfinished == 0
+                    assert conn.execute('SELECT count(*) FROM workflow_seq_inbox').fetchone()[0] == count - 1
+                    assert conn.execute('SELECT count(*) FROM workflow_seq_consumed_notifications').fetchone()[0] == count - 1
+                    unconsumed = conn.execute('SELECT count(*) FROM workflow_seq_inbox AS i WHERE NOT EXISTS '
                         '(SELECT 1 FROM workflow_seq_consumed_notifications AS c '
-                        'WHERE c.initiator_task_id=i.initiator_task_id AND c.notification_id=i.notification_id)').fetchone()[0],
-                    provenance='focused diagnostic of prior baseline; real private writers; unchanged meters/gates')), flush=True)
+                        'WHERE c.initiator_task_id=i.initiator_task_id AND c.notification_id=i.notification_id)').fetchone()[0]
+                    assert unconsumed == 0
+                print('PR2_METADATA_LIMIT ' + json.dumps(dict(start=count, code=str(exc),
+                    causes=[dict(dimension=cause.dimension, requested=cause.requested, remaining=cause.remaining,
+                        meter=type(meter).__module__ + '.' + type(meter).__qualname__,
+                        bytes=meter.consumed, work=meter.traversed, rows=meter.accepted_rows,
+                        work_before=failed_work[1], reserve=failed_work[2], limit=meter.traversal_limit,
+                        result_id=f.actor.result_row_id, callers=callers[index:index + 4])],
+                    unfinished=unfinished, unconsumed=unconsumed,
+                    provenance='classic post-insert cancellation reserve; real private writers; unchanged meters/gates')), flush=True)
                 return
+            _finish(ns, f)
+            sid = 'metadata-consume-%06d' % count
+            ns['s5newsession'](f, sid)
+            ns['s5page'](f, sid, write=True)
+            ns['s5consume'](f, sid, dict(action='workflow_wait'), lambda: dict(wait=True))
         assert not classic, 'diagnostic did not reach the baseline refusal'
         assert not observations, observations
         assert f.conn.execute('SELECT count(*) FROM workflow_seq_runs').fetchone()[0] == 32
