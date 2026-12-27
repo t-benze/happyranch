@@ -24,18 +24,33 @@ preserving normal FastAPI routing semantics for every method on every path.
 """
 from __future__ import annotations
 
+import hashlib
 import os
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from fastapi import FastAPI, Request
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 if TYPE_CHECKING:
     from runtime.config import Settings
 
+
+_VIEWER = "thread-viewer-v1.html"
+_VIEWER_SHA256 = "64ea94aa65f6dbd7f2a5ab946d70018d5205a57fd7467fe374ecbcdfbec8992a"
+_VIEWER_HEADERS = {
+    "Content-Security-Policy": (
+        "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
+        "img-src data:; font-src data:; connect-src 'none'; frame-src 'none'; worker-src 'none'; "
+        "object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'; sandbox allow-scripts"
+    ),
+    "Connection-Allowlist": "();report-to=localcheck",
+    "Referrer-Policy": "no-referrer",
+    "Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff",
+}
 
 _PLACEHOLDER_HTML = """<!doctype html>
 <html><head><meta charset="utf-8"><title>HappyRanch — web UI not built</title>
@@ -88,6 +103,21 @@ def register(app: FastAPI, settings: "Settings | None" = None) -> None:
     Call this AFTER all API routers are registered.
     """
     dist = _resolve_dist_dir(settings=settings)
+
+    # Reserve the data-free document even without a build. Return a response
+    # directly: raising 404 would allow the static or SPA fallback to run.
+    @app.get("/" + _VIEWER, include_in_schema=False)
+    def _thread_viewer() -> Response:
+        if dist is None:
+            return Response(status_code=404)
+        try:
+            with (dist / _VIEWER).open("rb") as source:
+                data = source.read(16_385)
+        except OSError:
+            return Response(status_code=404)
+        if len(data) > 16_384 or hashlib.sha256(data).hexdigest() != _VIEWER_SHA256:
+            return Response(status_code=503)
+        return Response(data, media_type="text/html", headers=_VIEWER_HEADERS)
 
     if dist is not None:
         assets_dir = dist / "assets"

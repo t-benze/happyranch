@@ -1015,10 +1015,18 @@ API, storage, limits, preview budgets and access rules are unchanged.
   guests by their seat label). Shared Artifacts draw a shared glyph.
   Accessible names carry full name, type, size and scope; the sender line is
   the list entry's accessible description.
-- **Viewer.** Two header rows at every width: middle-truncated title with
-  Download and Close (44 px targets), then scope (private files: "Private to
-  this thread", viewer only) · type · size · Details. Details holds full name,
-  exact bytes, MIME type, access and the supported-format help.
+- **Thread detail viewer (THR-458).** The first row holds the truncated name,
+  Full screen for previewable files, permitted Download and Close (44 px targets).
+  The second holds private scope, type, size and Details. Details holds the
+  full name, exact bytes, MIME type, access and format help. Expand the same
+  dialog using native full screen with a window fallback. Exit or one Esc
+  returns to the mounted preview. Keep the active page, zoom and playback.
+  Explicit .html and .htm files have a self-contained file notice under the
+  metadata and a 1 MiB raw limit. Withhold the file unless isolation through
+  interaction is assured. No current host qualifies. Preserve the original
+  Download subject to existing access and transfer rules. See the
+  [viewer contract](../agent-guides/features-and-invariants.md#thread-attachment-viewer-thr-413-phase-1)
+  for completeness, error priority and recovery.
 - **Shared Artifacts retention.** One compact row "Shared with org · Kept until
   …" with Retention details and Renew…/Restore…; the explanation and the
   existing renew/restore forms open in a bounded panel (the whole retention

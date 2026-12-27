@@ -3573,7 +3573,7 @@ downloads. Download is an explicit button in the viewer header. Contract:
   (`artifacts.fetchThreadAttachmentBlob` / `fetchArtifactBlob` →
   `fetchDownloadBlob` in `web/src/lib/api/artifacts.ts`): bearer token, one
   re-send after a 401, pinned-target fencing and `parseArtifactError`. No new
-  route or public URL. Reads are bounded by the family budget
+  attachment route or public file URL. Reads are bounded by the family budget
   (`web/src/lib/attachmentPreview.ts`; the reader is cancelled past it); object
   URLs are revoked on change and close, and a load cancelled by close, change,
   Retry or a refusal stops after its next await and never creates an object
@@ -3583,8 +3583,9 @@ downloads. Download is an explicit button in the viewer header. Contract:
   cap checked again on the final tree after syntax highlighting; syntax
   highlighting only up to 2,000 lines; past any bound it is shown as bounded
   escaped text with the partial notice naming the reached bound, never a
-  half-formatted view), escaped text/code/JSON/CSV/YAML/log/diff and HTML
-  source (≤ 1 MiB fetched, ≤ 200,000 code points / 10,000 lines shown), raster
+  half-formatted view), escaped text/code/JSON/CSV/YAML/log/diff, XHTML
+  and HTML identified by MIME alone (≤ 1 MiB fetched, ≤ 200,000 code points
+  / 10,000 lines shown), raster
   images (≤ 20 MiB, ≤ 40 MP, ≤ 1,000 frames and ≤ 400 M frame-pixels, all read
   from the PNG/JPEG/GIF/WebP header before any byte reaches the decoder;
   over → "too complex", unreadable header → decode failure; with
@@ -3602,16 +3603,30 @@ downloads. Download is an explicit button in the viewer header. Contract:
   network load failure is the retryable preview failure; only a real
   unsupported type/encoding is "can't play this encoding"). Everything else is
   download-only.
+- Thread detail HTML (THR-458). Only explicit final `.html` or `.htm`
+  extensions, case-insensitive, use the self-contained HTML path. Show its
+  limit notice below the metadata. No current host qualifies for execution.
+  Keep the attachment out of the DOM and all frames, explain unavailable
+  isolation and retain permitted original Download. Neither Main gets a probe.
+  Apply the 1 MiB limit to raw bytes. A complete file needs a full 200,
+  no range metadata or content coding, a valid length, agreement with any
+  message size and exact EOF. Show known excess, verified empty (0 bytes
+  or 3-byte UTF-8 BOM), invalid UTF-8 or NUL alongside isolation.
+  Interrupted or conflicting reads get Retry, which starts a fresh access
+  check. Keep Download disabled while checking. A final HTML access refusal
+  clears the preview, notice, Download and preview Retry. Keep Close and
+  preserve any independent incomplete-transfer warning.
 - A source-access result (401 sign-in, 403 denied, 404 missing, 410
   expired/deleted) wins over every renderer fallback; unsupported and
   over-budget files are probed with a zero-byte read first. Sign-in/denied hide
-  the filename and metadata and disable Download with an adjacent reason.
+  the filename and metadata. Other formats keep disabled Download and its
+  adjacent reason. HTML removes the control as described above.
   Each open/Retry is one access generation: a refusal returned by any request
   (preview or Download) ends it, aborts the in-flight preview read and drops
   every older preview/renderer completion, so a late body never restores the
   filename, content or Download; only Retry or reopening starts a fresh
-  attempt. Download stays disabled while access is being checked (until the
-  preview response grants access or settles).
+  attempt. HTML requires a new open after refusal. Download stays disabled
+  during access checks.
 - The viewer selection is bound to the org, thread and native target
   generation it was opened under; a route, thread or target change closes it,
   and the old selection is never fetched against the new source.
@@ -3621,16 +3636,20 @@ downloads. Download is an explicit button in the viewer header. Contract:
   `target="_blank" rel="noopener noreferrer"`); every other target is inert text.
 - Radix dialog with `aria-modal`, focus trap and inert background; initial focus
   on the title, and Shift+Tab from the title wraps to the last dialog control;
-  Esc/Close return focus to the opener without moving the transcript scroll or
-  the reply draft; backdrop clicks do nothing. For Markdown and text, the
+  Full screen requests the entire mounted dialog and falls back to filling
+  the app window on denial or missing support. Exit full screen, one Esc or
+  system exit returns to the open preview. Close or a separate normal-mode
+  Esc restores opener focus without moving the transcript or changing the
+  draft. Backdrop clicks do nothing. For Markdown and text, the
   reading scroller itself is a focusable named region (Tab reaches it,
   PageDown/arrows scroll it); wide Markdown tables/code blocks and wide source
   lines scroll inside their own focusable region. Narrow screens (< 640px) use
   a full-viewport layout with 44px targets.
 - Native shells: both main-app CSPs (macOS `AppScheme.csp`, Linux
   `app_scheme.CSP`) include `media-src 'self' blob:` so blob audio/video plays
-  there (`img-src 'self' data: blob:` covers images and SVG). Browser mode has
-  no CSP.
+  there (`img-src 'self' data: blob:` covers images and SVG). Only the
+  [fixed browser viewer document](web-and-cli.md#thread-viewer-document-thr-458)
+  has its own response policy. The app parent stays unchanged.
 
 The web thread composer (`web/src/design-system/patterns/Composer.tsx`), the thread detail page
 (`web/src/features/threads/ThreadsPage.tsx`) and the new-thread dialog

@@ -22,8 +22,8 @@
 }
 
 /* THR-413 v2 header: two rows at every width — row 1 title + actions
-   (Download, Close at 44 px), row 2 scope · type · size · Details. DOM order
-   (title, Download, Close, metadata, Details) equals the focus order. */
+   (Full screen, Download, Close at 44 px), row 2 scope · type · size · Details. DOM order
+   (title, mode, Download, Close, metadata, Details) equals the focus order. */
 .attachment-viewer-header {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
@@ -73,3 +73,42 @@
 
 /* Details facts: label column sized to content, value column wraps. */
 .attachment-viewer-facts { grid-template-columns: auto minmax(0, 1fr); }
+
+.attachment-viewer:fullscreen,
+.attachment-viewer[data-window-full] {
+  inset: 0;
+  transform: none;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  border-radius: 0;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+}
+.attachment-mode[data-expanded] {
+  color: var(--color-accent-text);
+  border-color: currentColor;
+}
+.attachment-viewer [role="region"] { overflow-anchor: none; overscroll-behavior: contain; }
+
+@media (max-width: 639px) {
+  .attachment-viewer-header { column-gap: calc(2 * var(--spacing)); }
+  .attachment-mode { padding-inline: var(--spacing-button-sm-inline); }
+  .attachment-viewer-header [aria-expanded] {
+    min-height: calc(7 * var(--spacing));
+    margin-block: calc(-0.5 * var(--spacing));
+  }
+}
+@media (max-width: 370px) {
+  .attachment-viewer > header { padding-inline: calc(3 * var(--spacing)) calc(2 * var(--spacing)); }
+  .attachment-mode { padding-inline: calc(2 * var(--spacing)); gap: var(--spacing); }
+  .attachment-mode svg { display: none; }
+  .attachment-viewer-header > [data-area="meta"] { column-gap: var(--spacing); }
+}
+@media (max-height: 440px) {
+  .attachment-viewer > header { padding-block: var(--spacing); }
+  .attachment-viewer-details { max-height: 20%; }
+  .attachment-html-notice { margin-block: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .attachment-viewer button { transition: none; }
+}

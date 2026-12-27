@@ -334,6 +334,8 @@ export interface FetchedBlob {
   blob: Blob;
   /** True when {@link FetchBlobOptions.maxBytes} stopped the read early. */
   truncated: boolean;
+  /** Raw length of a full 200 for a bounded preview, when verifiable. */
+  fullLength?: number;
 }
 
 /** Read at most `maxBytes` of a fenced body; a read finishing after a switch is stale. */
@@ -372,7 +374,12 @@ async function fencedBoundedBlob(fenced: Fenced, maxBytes: number): Promise<Fetc
     else reader.releaseLock();
   }
   const type = fenced.res.headers.get('content-type') ?? '';
-  return { blob: new Blob(chunks, { type }), truncated };
+  const { status, headers } = fenced.res;
+  const length = headers.get('content-length');
+  const fullLength = status === 200 && !headers.has('content-range')
+    && !headers.has('content-encoding') && length !== null && /^\d+$/.test(length)
+    && Number.isSafeInteger(Number(length)) ? Number(length) : undefined;
+  return { blob: new Blob(chunks, { type }), truncated, fullLength };
 }
 
 /**

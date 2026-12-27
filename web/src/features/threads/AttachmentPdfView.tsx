@@ -51,6 +51,7 @@ export default function AttachmentPdfView({
   const [zoom, setZoom] = useState<'fit' | number>('fit');
   const [shownScale, setShownScale] = useState(1);
   const stageRef = useRef<HTMLDivElement>(null);
+  const [fitWidth, setFitWidth] = useState(0);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const failureRef = useRef(onFailure);
   failureRef.current = onFailure;
@@ -88,6 +89,14 @@ export default function AttachmentPdfView({
   }, [data]);
 
   useEffect(() => {
+    const stage = stageRef.current;
+    if (!stage || zoom !== 'fit') return;
+    const observer = new ResizeObserver(([entry]) => setFitWidth(entry.contentRect.width));
+    observer.observe(stage);
+    return () => observer.disconnect();
+  }, [zoom]);
+
+  useEffect(() => {
     if (!doc) return undefined;
     let cancelled = false;
     let renderTask: RenderTask | null = null;
@@ -96,7 +105,7 @@ export default function AttachmentPdfView({
         const pdfPage = await doc.getPage(page);
         if (cancelled) return;
         const base = pdfPage.getViewport({ scale: 1 });
-        const stageWidth = Math.max(160, (stageRef.current?.clientWidth ?? base.width) - 32);
+        const stageWidth = Math.max(160, fitWidth || (stageRef.current?.clientWidth ?? base.width) - 32);
         let scale = zoom === 'fit' ? stageWidth / base.width : zoom;
         const ratio = window.devicePixelRatio || 1;
         // At most 16,000,000 rendered pixels per page (spec budget).
@@ -124,7 +133,7 @@ export default function AttachmentPdfView({
       cancelled = true;
       renderTask?.cancel();
     };
-  }, [doc, page, zoom]);
+  }, [doc, page, zoom, fitWidth]);
 
   const total = doc?.numPages ?? 0;
   const percent = Math.round(shownScale * 100);
