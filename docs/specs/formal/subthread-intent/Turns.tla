@@ -116,6 +116,8 @@ Witness == ~(boots = 2 /\ dropped /\ aborted /\ Len(prefix)=4 /\ terminal="finis
 Assignments == [A |-> [intent |-> 7, child |-> "A", generation |-> 0, deadline |-> 1],
                 B |-> [intent |-> 8, child |-> "B", generation |-> 0, deadline |-> 1]]
 SelectionGuard == TRUE
+SelectionEndGuard == TRUE
+SelectionFirstGuard == TRUE
 CurrentGuard == TRUE
 Disabled == FALSE
 NoPacket == [id |-> "", version |-> 0, phase |-> ""]
@@ -127,7 +129,7 @@ SelectedInit == /\ KeyedInit
                      epoch |-> 0, control |-> TRUE, work |-> 0, window |-> 1,
                      expected |-> 0, response |-> NoPacket, wrong |-> FALSE, stale |-> FALSE,
                      refused |-> FALSE, opened |-> FALSE, pending |-> FALSE,
-                     outcome |-> "", disposed |-> FALSE,
+                     outcome |-> "", disposed |-> FALSE, late |-> FALSE,
                      disposition |-> FALSE, lost |-> FALSE, reopens |-> 0, reads |-> 0]
 
 s == selection
@@ -189,9 +191,18 @@ CommitSelection ==
                  !.outcome = IF changing THEN "committed" ELSE @]
 DisposeSelection ==
     /\ s.stage = "dispose" /\ CurrentSelection
-    /\ IF s.window = 1
-          THEN selection' = [Move("between") EXCEPT !.first = s.loaded]
-          ELSE selection' = [Move("release") EXCEPT !.disposed = TRUE]
+    /\ selection' = [Move("validate") EXCEPT !.disposed = (s.window = 2)]
+ExpireSelection ==
+    /\ s.stage = "validate" /\ ~s.late
+    /\ selection' = [s EXCEPT !.late = TRUE]
+ValidateSelection ==
+    /\ s.stage = "validate" /\ CurrentSelection
+    /\ IF s.late /\ (IF s.window = 1 THEN SelectionFirstGuard ELSE SelectionEndGuard)
+          THEN selection' = [Move("refused") EXCEPT
+                     !.outcome = IF s.window = 2 /\ s.action = "stop" THEN "unknown" ELSE @]
+          ELSE IF s.window = 1
+               THEN selection' = [Move("between") EXCEPT !.first = s.loaded]
+               ELSE selection' = Move("release")
 Between ==
     /\ s.stage = "between" /\ CurrentSelection
     /\ s.action # "stop" \/ s.expected = s.first.version
@@ -227,17 +238,18 @@ AbortSelection ==
     /\ selection' = [s EXCEPT !.stage = "held", !.pending = FALSE, !.outcome = "aborted"]
 UnknownSelection ==
     /\ s.action = "stop" /\ s.pending
-    /\ s.stage \in {"commit", "dispose", "release", "returned"} /\ s.window = 2
+    /\ s.stage \in {"commit", "dispose", "validate", "release", "returned"} /\ s.window = 2
     /\ selection' = [s EXCEPT !.stage = "held", !.response = NoPacket, !.outcome = "unknown"]
 SelectionNext ==
     /\ (Choose("read", "B", 0) \/ Choose("read", "A", 0) \/ Choose("stop", "A", 1)
         \/ Enter \/ Layout \/ Lookup \/ Load \/ Effect \/ CommitSelection \/ DisposeSelection
-        \/ Between \/ ReturnSelection \/ Disposition \/ Withhold \/ SelectionReopen
+        \/ ExpireSelection \/ ValidateSelection \/ Between \/ ReturnSelection \/ Disposition \/ Withhold \/ SelectionReopen
         \/ WorkExpires \/ ControlExpires \/ Revoke \/ Regrant \/ AbortSelection \/ UnknownSelection
         \/ UNCHANGED selection)
     /\ UNCHANGED <<disk,audit,env,wire>>
 SelectionSafety ==
     /\ ~s.wrong
+    /\ (s.late => s.stage \in {"validate", "refused", "held"})
     /\ s.version.B = 1 /\ s.steps.B = 0
     /\ s.version.A = 1 + s.steps.A /\ s.steps.A <= 1
     /\ (s.response # NoPacket => s.disposed /\ s.response = Packet("A", s.version.A))
@@ -247,6 +259,10 @@ SelectionSafety ==
     /\ (s.outcome = "unknown" => s.pending /\ s.response = NoPacket /\ ~s.disposition)
     /\ s.reads <= s.reopens
 SelectionCurrent == ~s.stale
+SelectionLateWitness ==
+    ~(s.stage = "refused" /\ s.late /\ s.pending /\ s.steps.A = 1 /\ s.outcome = "unknown")
+SelectionReadWitness ==
+    ~(s.stage = "refused" /\ s.late /\ s.window = 2 /\ s.action = "read" /\ s.response = NoPacket)
 SelectionWitness ==
     ~(s.refused /\ s.opened /\ s.lost /\ s.reads = 2 /\ s.work = s.bound.deadline)
 
@@ -260,10 +276,21 @@ SecondWindowGuard == TRUE
 StopReleaseGuard == TRUE
 FirstDisposalGuard == TRUE
 SecondDisposalGuard == TRUE
+RetentionGuard == TRUE
+PublishGuard == TRUE
+CellGuard == TRUE
+ConsumeGuard == TRUE
+WriterGuard == TRUE
+ValidationGuard == TRUE
+FirstValidationGuard == TRUE
 HandoffInit ==
     /\ KeyedInit
     /\ selection =
         [versions |-> [a \in Origins |-> 1], custody |-> [a \in Origins |-> 0],
+         evidence |-> [a \in Origins |-> NoReceipt], armed |-> [a \in Origins |-> 0],
+         cut |-> [a \in Origins |-> 0], reserving |-> "", dormant |-> FALSE,
+         matched |-> FALSE, expiredStop |-> FALSE, siblingPending |-> FALSE, competing |-> FALSE, gapRefused |-> FALSE, vetoed |-> FALSE,
+         lateCheck |-> FALSE, badOwner |-> FALSE, rolledDecision |-> FALSE,
          held |-> [a \in Origins |-> NoReceipt], sent |-> [a \in Origins |-> 0],
          transferred |-> [a \in Origins |-> 0], complete |-> [a \in Origins |-> 0],
          retired |-> [a \in Origins |-> 0], finals |-> [a \in Origins |-> <<>>],
@@ -282,14 +309,36 @@ HandoffPending(a) ==
     /\ h.versions[a] = h.custody[a]
     /\ h.versions[a] \in {2, 4}
     /\ h.status[a] = "open"
-    /\ (a # "A" \/ h.stoppedBy = "")
 
-HandoffReserve(a) ==
+\* The evidence tuple identifies the original opaque owner and the slot.
+\* Neither it nor control can produce a sender.
+Bound(a) == h.evidence[a] = <<a, h.custody[a]>>
+Sender(a) == HandoffPending(a) /\ Bound(a) /\ h.armed[a] = h.custody[a] /\ h.cut[a] # h.custody[a]
+Attach(a) ==
     /\ HandoffLive /\ h.stage = "idle" /\ h.status[a] = "open"
     /\ (h.versions[a] = 1 \/ (a = "A" /\ h.versions[a] = 3 /\ h.retired[a] = 2))
-    /\ selection' = [h EXCEPT !.versions[a] = @ + 1, !.custody[a] = h.versions[a] + 1]
+    /\ selection' = [h EXCEPT !.stage = "reserve", !.reserving = a,
+         !.evidence[a] = IF RetentionGuard THEN <<a, h.versions[a]+1>> ELSE @]
+HandoffReserve ==
+    LET a == h.reserving IN
+    /\ h.stage = "reserve" /\ HandoffLive
+    /\ \/ selection' = [h EXCEPT !.stage = "no-effect"]
+       \/ selection' = [h EXCEPT !.stage = "publication", !.versions[a] = @ + 1,
+              !.custody[a] = h.versions[a] + 1,
+              !.armed[a] = IF PublishGuard THEN @ ELSE h.versions[a]+1]
+PublishReservation ==
+    /\ h.stage = "publication" /\ HandoffLive /\ Bound(h.reserving)
+    /\ selection' = [h EXCEPT !.stage = "idle", !.armed[h.reserving] = h.custody[h.reserving],
+                              !.reserving = ""]
+LostReservation ==
+    /\ h.stage = "publication" /\ h.reserving = "A" /\ h.versions.A = 2
+    /\ selection' = [h EXCEPT !.stage = "lost-reserve", !.dormant = TRUE]
+MatchReservation ==
+    /\ h.stage = "lost-reserve" /\ h.control /\ h.generation = 0
+    /\ HandoffPending("A") /\ Bound("A")
+    /\ selection' = [h EXCEPT !.stage = "idle", !.reserving = "", !.matched = TRUE]
 Transfer(a) ==
-    /\ HandoffPending(a) /\ h.transferred[a] # h.custody[a]
+    /\ Sender(a) /\ h.transferred[a] # h.custody[a]
     /\ (a # "A" \/ h.admission # "retired")
     /\ selection' = [h EXCEPT !.transferred[a] = h.custody[a],
                                   !.admission = IF a = "A" THEN "captured" ELSE @]
@@ -302,28 +351,34 @@ DuplicateRefusal ==
 WireRelease(a) ==
     /\ HandoffLive /\ h.transferred[a] = h.custody[a] /\ h.custody[a] # 0
     /\ (a # "A" \/ h.admission # "retired")
-    /\ (HandoffPending(a) \/ (a = "A" /\ h.stoppedBy # "" /\ ~StopReleaseGuard))
+    /\ (Sender(a) \/ (a = "A" /\ h.stoppedBy # "" /\ ~StopReleaseGuard))
     /\ h.complete[a] # h.custody[a]
     /\ selection' = [h EXCEPT !.complete[a] = IF h.sent[a] = h.custody[a] THEN h.custody[a] ELSE @,
             !.sent[a] = h.custody[a],
             !.releaseAfterStop = @ \/ (a = "A" /\ h.stoppedBy # "")]
 ReceiveReceipt(a) ==
-    /\ HandoffLive /\ HandoffPending(a) /\ h.complete[a] = h.custody[a]
+    /\ HandoffLive /\ Sender(a) /\ h.complete[a] = h.custody[a]
     /\ h.held[a] = NoReceipt /\ h.receipt # <<a, h.custody[a]>>
     /\ (~h.denied \/ a = "A")
     /\ selection' = [h EXCEPT !.held[a] = <<a, h.custody[a]>>]
 ConsumeReceipt(a, origin) ==
-    /\ HandoffLive /\ h.stage = "idle" /\ HandoffPending(a)
+    /\ HandoffLive /\ h.stage = "idle"
+    /\ (Sender(a) \/ (~ConsumeGuard /\ a = "A" /\ h.stoppedBy # ""))
     /\ h.held[origin] # NoReceipt /\ (origin = a \/ a = "A")
     /\ IF OriginGuard /\ h.held[origin] # <<a, h.custody[a]>>
           THEN /\ ~h.denied
                /\ selection' = [h EXCEPT !.denied = TRUE]
-          ELSE selection' = [h EXCEPT !.stage = "first_wait", !.receipt = h.held[origin],
+          ELSE selection' = [h EXCEPT !.stage = "gap", !.receipt = h.held[origin], !.staleWork = ~Sender(a),
                              !.recipient = a, !.held[origin] = NoReceipt, !.returned = FALSE]
 OutsideForeignDisposal ==
     /\ h.denied /\ h.held.B # NoReceipt
     /\ selection' = [h EXCEPT !.held.B = NoReceipt, !.foreignDisposed = TRUE]
 
+EnterWriter ==
+    /\ h.stage = "gap" /\ HandoffLive
+    /\ IF WriterGuard /\ ~Sender(h.recipient)
+          THEN selection' = [h EXCEPT !.stage = "held", !.gapRefused = TRUE]
+          ELSE selection' = [h EXCEPT !.stage = "first_wait", !.staleWork = @ \/ ~Sender(h.recipient)]
 HandoffLayout ==
     /\ h.stage \in {"first_wait", "second_wait"}
     /\ HandoffLive \/ IF h.stage = "first_wait" THEN ~WorkGuard ELSE ~SecondWindowGuard
@@ -334,13 +389,20 @@ HandoffLoad ==
     /\ selection' = [h EXCEPT !.stage = "first_dispose", !.anchor = h.versions[h.recipient]]
 FirstDisposal ==
     /\ h.stage = "first_dispose" /\ HandoffLive
-    /\ \/ selection' = [h EXCEPT !.stage = "second_wait"]
+    /\ \/ selection' = [h EXCEPT !.stage = "validate-first"]
        \/ selection' = [h EXCEPT !.firstLate = TRUE,
                          !.stage = IF FirstDisposalGuard THEN "read-refused" ELSE "second_wait"]
+ExpireValidation ==
+    /\ h.stage \in {"validate-first","validate-return"} /\ ~h.lateCheck
+    /\ selection' = [h EXCEPT !.lateCheck = TRUE]
+ValidateFirst ==
+    /\ h.stage = "validate-first" /\ HandoffLive
+    /\ selection' = [h EXCEPT !.stage = IF h.lateCheck /\ FirstValidationGuard
+                                         THEN "read-refused" ELSE "second_wait"]
 HandoffCompare ==
-    /\ h.stage = "compare" /\ HandoffLive /\ HandoffPending(h.recipient)
+    /\ h.stage = "compare" /\ HandoffLive /\ Sender(h.recipient)
     /\ h.anchor = h.versions[h.recipient]
-    /\ selection' = [h EXCEPT !.stage = "tentative"]
+    /\ selection' = [h EXCEPT !.stage = "tentative", !.cut[h.recipient] = h.custody[h.recipient]]
 HandoffCommit ==
     LET a == h.recipient IN
         /\ h.stage = "tentative" /\ HandoffLive
@@ -351,13 +413,18 @@ HandoffCommit ==
             !.status[a] = IF h.custody[a] = 4 THEN "finished" ELSE @]
 HandoffDispose ==
     /\ h.stage = "dispose" /\ HandoffLive
-    /\ \/ selection' = [h EXCEPT !.stage = "return"]
+    /\ \/ selection' = [h EXCEPT !.stage = "validate-return"]
        \/ selection' = [h EXCEPT !.secondLate = TRUE,
                          !.stage = IF SecondDisposalGuard THEN "held" ELSE "return",
                          !.uncertainty = SecondDisposalGuard]
+ValidateReturn ==
+    /\ h.stage = "validate-return" /\ HandoffLive
+    /\ IF h.lateCheck /\ ValidationGuard
+          THEN selection' = [h EXCEPT !.stage = "held", !.uncertainty = TRUE]
+          ELSE selection' = [h EXCEPT !.stage = "return"]
 HandoffReturn ==
     /\ h.stage = "return" /\ HandoffLive
-    /\ selection' = [h EXCEPT !.stage = "idle", !.returned = TRUE, !.lateAcceptance = h.secondLate]
+    /\ selection' = [h EXCEPT !.stage = "idle", !.returned = TRUE, !.lateAcceptance = h.secondLate \/ h.lateCheck]
 OutsideRetirement(a) ==
     /\ HandoffLive /\ h.stage = "idle" /\ h.recipient = a /\ h.returned
     /\ h.versions[a] = h.custody[a] + 1 /\ h.retired[a] # h.custody[a]
@@ -369,22 +436,39 @@ UsefulRead ==
     /\ h.lost /\ h.control /\ h.reads < 2 /\ h.versions.A = 5
     /\ selection' = [h EXCEPT !.reads = @ + 1]
 
-BeginHandoffStop(writer) ==
-    /\ h.control /\ h.generation = 0 /\ h.stage = "idle" /\ HandoffPending("A") /\ h.versions.A = 2
+Writers == {"selected","keyed","invalid","supplied"}
+Logical(w) == w \in {"invalid","supplied"}
+BeginHandoffStop(writer, owner) ==
+    /\ h.control /\ h.generation = 0 /\ h.stage \in {"idle","gap"}
+    /\ HandoffPending("A") /\ h.versions.A = 2 /\ h.stoppedBy = ""
+    /\ (h.stage = "gap" => h.recipient = "A")
+    /\ Bound("A") /\ (~h.dormant \/ h.matched)
+    /\ (Logical(writer) => h.work)
+    /\ (writer # "selected" => owner = "original")
+    /\ (CellGuard => owner = "original")
     /\ selection' = [h EXCEPT !.stage = "stopping", !.stoppedBy = writer,
+                !.cut.A = IF owner = "original" THEN 2 ELSE @, !.badOwner = (owner # "original"),
+                !.competing = (h.stage = "gap"), !.returned = FALSE,
+                !.expiredStop = ~h.work, !.siblingPending = HandoffPending("B"),
                 !.stopAt = IF h.sent.A = 2 /\ h.complete.A # 2 THEN "partial" ELSE h.admission]
 EndHandoffStop ==
     /\ h.stage = "stopping" /\ h.control /\ h.generation = 0
-    /\ \/ selection' = [h EXCEPT !.stage = "idle", !.status.A = "stopped", !.versions.A = 3]
+    /\ \/ /\ (~Logical(h.stoppedBy) \/ h.work)
+          /\ selection' = [h EXCEPT !.stage = IF h.competing THEN "gap" ELSE "idle",
+               !.status.A = IF Logical(h.stoppedBy) THEN "summary" ELSE "stopped", !.versions.A = 3,
+               !.finals.A = IF h.stoppedBy = "supplied" THEN << <<"supplied",2>> >> ELSE @]
        \/ selection' = [h EXCEPT !.stage = "stop-unknown", !.returned = FALSE]
+       \/ /\ h.dormant /\ Logical(h.stoppedBy) /\ h.work /\ ~h.rolledDecision
+          /\ selection' = [h EXCEPT !.stage = "lost-reserve", !.matched = FALSE,
+                                    !.rolledDecision = TRUE, !.stoppedBy = ""]
 StoppedDelivery ==
-    /\ h.stage = "idle" /\ h.status.A = "stopped" /\ h.held.A # NoReceipt
-    /\ selection' = [h EXCEPT !.held.A = NoReceipt, !.lateStopped = TRUE]
+    /\ h.stage = "idle" /\ h.stoppedBy # "" /\ h.held.A # NoReceipt /\ ~h.lateStopped
+    /\ selection' = [h EXCEPT !.lateStopped = TRUE, !.vetoed = ~Sender("A")]
 HandoffRollback ==
     /\ HandoffLive /\ h.stage = "tentative" /\ ~h.rollback
     /\ selection' = [h EXCEPT !.stage = "held", !.rollback = TRUE]
 HandoffUnknown ==
-    /\ h.stage \in {"tentative", "dispose", "return"} /\ ~HandoffLive
+    /\ h.stage \in {"tentative", "dispose", "validate-return", "return"} /\ ~HandoffLive
     /\ selection' = [h EXCEPT !.stage = "held", !.uncertainty = TRUE, !.returned = FALSE]
 WorkExpiry ==
     /\ h.work /\ selection' = [h EXCEPT !.work = FALSE]
@@ -396,12 +480,14 @@ HandoffRegrant ==
     /\ h.generation = 1 /\ selection' = [h EXCEPT !.generation = 2, !.control = TRUE]
 
 HandoffNext ==
-    /\ ((\E a \in Origins : HandoffReserve(a) \/ Transfer(a) \/ WireRelease(a) \/ ReceiveReceipt(a)
+    /\ ((\E a \in Origins : Attach(a) \/ Transfer(a) \/ WireRelease(a) \/ ReceiveReceipt(a)
                          \/ OutsideRetirement(a) \/ (\E o \in Origins : ConsumeReceipt(a,o)))
+        \/ HandoffReserve \/ PublishReservation \/ LostReservation \/ MatchReservation
+        \/ EnterWriter \/ ExpireValidation \/ ValidateFirst \/ ValidateReturn
         \/ FirstAdmissionRefusal \/ DuplicateRefusal \/ OutsideForeignDisposal
         \/ HandoffLayout \/ HandoffLoad \/ FirstDisposal \/ HandoffCompare \/ HandoffCommit
         \/ HandoffDispose \/ HandoffReturn \/ LossOfReturn \/ UsefulRead
-        \/ (\E writer \in {"selected", "keyed"} : BeginHandoffStop(writer))
+        \/ (\E writer \in Writers, owner \in {"original","copy"} : BeginHandoffStop(writer,owner))
         \/ EndHandoffStop \/ StoppedDelivery \/ HandoffRollback \/ HandoffUnknown
         \/ WorkExpiry \/ ControlExpiry \/ HandoffRevoke \/ HandoffRegrant
         \/ UNCHANGED selection)
@@ -409,22 +495,47 @@ HandoffNext ==
 
 HandoffSafety ==
     /\ ~h.crossed /\ ~h.staleWork /\ parent = 0 /\ budget = 2
-    /\ ~h.releaseAfterStop /\ ~h.lateAcceptance
+    /\ ~h.releaseAfterStop /\ ~h.lateAcceptance /\ ~h.badOwner
+    /\ (\A a \in Origins : HandoffPending(a) => Bound(a))
+    /\ (h.stage = "publication" => h.armed[h.reserving] # h.custody[h.reserving])
+    /\ (h.dormant => h.armed.A = 0 /\ h.sent.A = 0 /\ h.held.A = NoReceipt /\ h.custody.A = 2)
+    /\ (h.lateStopped => h.vetoed /\ h.held.A = <<"A",2>>)
+    /\ (h.gapRefused => h.held[h.recipient] = NoReceipt /\ h.versions.A = 3)
+    /\ (h.lateCheck => h.stage \in {"validate-first","validate-return","read-refused","held","return"})
+    /\ (h.stoppedBy # "" => h.cut.A = 2 /\ h.custody.A = 2)
+    /\ (h.status.A = "summary" => h.versions.A = 3 /\ Logical(h.stoppedBy)
+         /\ h.finals.A = IF h.stoppedBy = "supplied" THEN << <<"supplied",2>> >> ELSE <<>>)
+    /\ (h.stage \in {"tentative","dispose","validate-return","return"} =>
+            h.cut[h.recipient] = h.custody[h.recipient])
     /\ (h.firstLate => h.stage = "read-refused")
     /\ (h.admission = "retired" => h.sent.A = 0 /\ h.held.A = NoReceipt)
     /\ (h.stage = "stop-unknown" => h.custody.A = 2 /\ ~h.returned)
-    /\ h.finals.A \in {<<>>, << <<"A",2>> >>, << <<"A",2>>, <<"A",4>> >>}
+    /\ h.finals.A \in {<<>>, << <<"supplied",2>> >>, << <<"A",2>> >>, << <<"A",2>>, <<"A",4>> >>}
     /\ h.finals.B \in {<<>>, << <<"B",2>> >>}
     /\ (h.status.A = "stopped" => h.custody.A = 2 /\ h.versions.A = 3 /\ h.finals.A = <<>>)
     /\ (h.status.A = "finished" => h.versions.A = 5 /\ h.retired.A >= 2 /\ h.support = <<3>>)
     /\ (h.uncertainty => h.stage = "held" /\ ~h.returned /\ h.custody[h.recipient] # 0)
     /\ (h.lost => h.retired.A = 4)
+DormantWitness ==
+    ~(h.dormant /\ h.matched /\ h.stoppedBy = "keyed" /\ h.status.A = "stopped")
+DecisionWitness ==
+    ~(h.rolledDecision /\ h.matched /\ h.stoppedBy = "supplied" /\ h.status.A = "summary")
+InvalidWitness ==
+    ~(h.stoppedBy = "invalid" /\ h.lateStopped /\ h.vetoed /\ h.status.A = "summary")
+SuppliedWitness ==
+    ~(h.stoppedBy = "supplied" /\ h.stopAt = "partial" /\ h.status.A = "summary" /\ h.siblingPending /\ h.versions.B = 3)
+GapWitness ==
+    ~(h.competing /\ h.stoppedBy = "supplied" /\ h.gapRefused /\ h.receipt = <<"A",2>>)
+ExpiredControlWitness ==
+    ~(h.expiredStop /\ h.stoppedBy = "selected" /\ h.status.A = "stopped" /\ h.control /\ h.generation = 0)
+LateValidationWitness ==
+    ~(h.lateCheck /\ h.uncertainty /\ h.versions.A = 3 /\ ~h.returned)
 HandoffWitness ==
     ~(h.denied /\ h.foreignDisposed /\ h.status.A = "finished" /\ h.lost /\ h.reads = 2)
 StopReceiptWitness ==
     ~(h.stoppedBy = "selected" /\ h.lateStopped /\ h.status.A = "stopped" /\ HandoffPending("B"))
 PartialStopWitness(writer) ==
-    ~(h.stoppedBy = writer /\ h.stopAt = "partial" /\ h.status.A = "stopped" /\ h.versions.B = 3)
+    ~(h.stoppedBy = writer /\ h.stopAt = "partial" /\ h.status.A = "stopped" /\ h.siblingPending /\ h.versions.B = 3)
 SelectedPartialWitness == PartialStopWitness("selected")
 KeyedPartialWitness == PartialStopWitness("keyed")
 SavedReadingWitness ==

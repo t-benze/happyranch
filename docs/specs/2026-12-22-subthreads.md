@@ -432,20 +432,35 @@ serializes currentness with each wait return, buffered event, page read
 and write fragment. Bytes already buffered at the receiver count as
 disclosure.
 
-Reserve binds the pending assignment under the owner gate before returning
-a usable reading. A prepared exchange elects one transferee of the original
+Before inserting the reservation step, the keyed owner retains the exact
+prospective claim and its dormant revocation cell under the gate. This
+preserves identity through lost commit acknowledgment, failed disposal or
+late validation. A fresh authorized read can prove a matching committed
+claim. It cannot create a sender. Only the uninterrupted reserve call can
+publish once, after commit, disposal and final validation, as its last
+gated action. Overflow remains dormant. A withheld successful return or
+uncertain release after publication can leave a live sender.
+
+A prepared exchange elects one transferee of the original
 process and three streams before its first admission wait. Only the
 transferee closes those objects on refusal or completion. A duplicate
 leaves the original exchange and streams alone. Local retirement leaves
 independent disposition with the original owner.
 
-Both keyed and selected Stop match the exact pending reservation before
-effect. Unknown ownership withholds the write. A stale or otherwise
-definitely pre-effect refusal preserves eligibility. A potentially
-effective Stop closes eligibility under the gate through commit and
-disposal. Preparation, buffered input, every release fragment and receipt
-delivery share that veto. Independent live control can Stop before
-transfer, after work expiry or after the pipes have drained.
+Keyed Stop, failure and supplied result require the original owner, store
+and exact pending claim. An alternate writer with the same key cannot
+consume it. Selected Stop needs the canonical cell held independently for
+the assignment. Validate the complete action and both sealed views before
+cutting the sender under the common gate, immediately before possible
+effect. Earlier denials leave the sender alone. Preparation, buffered
+input, every release fragment and receipt consumption share this permanent
+veto. Independent live control can Stop a matching dormant reservation,
+before transfer, after work expiry or after drain.
+
+After a confirmed rollback and clean disposal of a logical decision on
+a never-published claim, the original owner may make a separate decision
+with fresh proof and sealed revalidation. The sender stays disabled.
+Uncertainty grants no such action. Neither path rearms or retries work.
 
 After a matching valid final, turn completion and stdout and stderr
 drain, retain the received inner UTF-8 buffer in one private receipt.
@@ -456,12 +471,20 @@ original live grant through both existing checked SQL windows, including
 after each successful BEGIN and before protected layout. Recheck before
 lookup, sealed load and effect. Compare the detached layout anchors,
 neighbor bounds, sealed family, pending claim and rendered admission.
-The writer commits those exact bytes and assigns the reply ID.
+A competitor can win between consumption and writer entry. Revalidate the
+original eligibility at entry without restoring the consumed receipt.
+The checked winner cuts the sender before its own effect and commits those
+exact bytes with a writer-assigned reply ID. Only that call, still under
+writer exclusion, continues to validate the original transport, streams
+and admission through return. It cannot release any further bytes.
 
 Keep the original grant through valid rollback, commit, handle disposal
 and return. Recheck the first SQL window's original end after disposal,
 before replay or the second acquisition. Keep the second original end
-through accepted return. A late writer with a possible effect reports
+through construction and the last owner callback. After all checks, sample
+the applicable wall work deadline and finally require monotonic time
+strictly before every applicable SQL, control, content and exchange end.
+A late read refuses. A late writer with a possible effect reports
 uncertainty. Invalid custody ends application SQL, sync, reversal,
 disposition and handover. Safe handle disposal may still retire a handle.
 An uncertain result keeps its earlier debit, custody and original
@@ -478,7 +501,12 @@ parent, child, operation, original assignment reference and Start seal. A
 child ID only addresses the index. Bind Stop to its own authorization and
 the exact integer version. Match the original generation and work deadline
 while checking the separate live control expiry. The selected context carries
-no raw Start key.
+no raw Start key, work grant, keyed binding, prompt, transport or receipt,
+including through callbacks. The owner retains the current cell independently
+of the request. Match its identity, physical org, database lifetime, gate,
+assignment, scope, cutoff, original seal, generation, deadlines and complete
+replayed reservation before pending Stop. An equal copy cannot revoke work.
+A read or nonpending Stop requires no sender.
 
 Under the existing owner gate, recheck authorization before both SQL windows,
 after acquisition and connection/BEGIN waits before protected layout, and
@@ -491,7 +519,11 @@ append only the selected Stop and update its progress seal by the current
 version and old seal. A read makes no durable change. The private response
 contains only confirmed loaded child identity, phase and version.
 
-Keep authority current through effect, commit, disposal and release. An
+Keep authority current through effect, commit, disposal and release.
+Check the first original SQL end after disposal and validation, before
+replay. Check the second end, content and control expiry after the last
+authorization, operation and version validation under the gate. A late
+read refuses and a possibly committed Stop reports uncertainty. An
 invalidated grant permits no application SQL, sync, reversal, disposition or
 handover. Safe handle retirement still applies. An uncertain write, disposal
 or release leaves outside pending state for fresh authorized inspection.

@@ -153,8 +153,10 @@ supplies the identity and version carried through the detached view and into
 the packet. Enter and the post-wait Layout check guard both windows. Lookup
 and Load verify the association before the stored view is used. Between models
 first disposal, replay, exact Stop version and bounded content validation.
-The second window compares the complete abstract view before Effect. Commit
-and Dispose precede Return, and outside Disposition precedes Withhold.
+The second window compares the complete abstract view before Effect. Both
+windows separate disposal from validation. Expiry during the latter
+refuses a read and keeps an uncertain Stop pending. Return follows final
+validation and outside Disposition precedes Withhold.
 
 Original generation, work deadline and live control are distinct. Work
 expiry allows read and Stop under live control. Revocation and regrant leave
@@ -173,6 +175,8 @@ state directories for each invocation.
 | selectedPath | SelectionWitness fails on a reachable opaque B refusal, A read, committed/disposed A-only Stop, disposition, withheld return and two fresh reads. |
 | selectedIdentity | Removing the association checks admits B under A's binding and violates SelectionSafety. |
 | selectedCurrent | Accepting the regranted control for the old selection violates SelectionCurrent at protected layout after a wait. |
+| selectedLateWitness, selectedReadWitness | Expiry during second validation leaves a committed Stop uncertain or suppresses a read. |
+| selectedFirstValidation, selectedEndGuard | Removing the corresponding validation check allows a late first view or late release. |
 
 This is a finite check of identity, effects and ordering. The focus check
 observes real SQLite returns and coherent typed images before and after
@@ -183,18 +187,30 @@ receipt, physical issue and retirement have separate evidence requirements.
 ### Disconnected received final
 
 The handoff schedule starts with separate A and B assignments. The two
-reservations can be pending at the same version. `Transfer` records a single
+reservations can be pending at the same version. `Attach` retains an opaque
+owner and claim before `HandoffReserve` can take effect. The writer can
+abort, lose the committed return before publication, or publish once.
+`MatchReservation` models fresh sealed inspection of a dormant claim.
+After a proved rollback another logical decision requires a fresh match.
+The sender remains cut. `Transfer` records a single
 owner before admission. `FirstAdmissionRefusal` retires its captured ends
 before any release, and `DuplicateRefusal` preserves the winner's ends.
 `WireRelease` separates a first fragment from the last fragment.
 `BeginHandoffStop` represents each authorized writer closing eligibility
-before a possible effect. `EndHandoffStop` can confirm the Stop or hold
-custody with an uncertain outcome. `ReceiveReceipt` requires the live
+before a possible effect. The same actions cover keyed and
+selected Stop, invalid failure and supplied result. The independent cell
+must belong to the original assignment. `EndHandoffStop` can confirm the
+decision or hold custody with an uncertain outcome. `ReceiveReceipt` requires the live
 original reservation after the last fragment. `ConsumeReceipt` checks
 independent receipt origin against the recipient's pending reservation.
-A rejects B's packet without disposing it. `OutsideForeignDisposal`
-explicitly gives disposal to B's outside owner, as in the fixture's
-separate disposal and fresh B control.
+The fixture observes A rejecting B's packet and a fresh matched control
+advancing. `OutsideForeignDisposal` remains B's independent obligation.
+The fixture does not observe that disposal.
+
+A competing writer can win in the gap before `EnterWriter`. The checked
+writer revalidates before proceeding. Its own veto in `HandoffCompare`
+permits only the in-flight winner to complete validation and return.
+Expiry can intervene between each disposal and its validation.
 The post-wait layout guards hold in both SQL windows. The comparison uses
 a detached first-window version and the original recipient. A late first
 disposal refuses before the second acquisition. A late second disposal
@@ -233,3 +249,10 @@ Use the Turns SANY and TLC commands above with fresh state paths.
 | handoffOrigin | Removing attribution admits a live sibling packet under A and violates handoff safety. |
 | handoffCurrent | Removing the first post-wait work check admits stale protected layout. |
 | handoffCurrentSecond | Removing the second post-wait work check admits stale protected layout after a legitimate first view. |
+| handoffDormantWitness, handoffDecisionWitness | A lost v2 can be stopped. A separately matched supplied decision follows a confirmed dormant rollback. |
+| handoffInvalidWitness, handoffSuppliedWitness | A held receipt is vetoed after failure. A supplied result cuts a partial send and B progresses. |
+| handoffGapWitness, handoffExpiredControlWitness | A supplied result wins the consume gap. Live selected control can Stop after work expires. |
+| handoffLateValidationWitness | Expiry after disposal holds a committed result without returning it. |
+| handoffRetentionGuard, handoffPublishGuard | Losing pre-effect evidence strands a pending claim. Early activation permits a sender before publication. |
+| handoffCellGuard, handoffConsumeGuard, handoffWriterGuard | Removing one check admits a copied cell, stale receipt consumption or a stale writer after the gap. |
+| handoffFirstValidation, handoffValidationGuard | Removing a validation check permits late replay or late acceptance. |

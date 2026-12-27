@@ -33,7 +33,7 @@ from runtime.infrastructure.org_access_fence import org_access
 from runtime.infrastructure.shared_artifact_service import SharedArtifactService
 from runtime.infrastructure.subthread_history import _content
 from runtime.infrastructure.subthread_intent import Authority, IntentStore, Lost, Scope, Scratch, Unavailable, new_key
-from runtime.infrastructure.subthread_turns import Reservation, Turns, _SelectedTurns, _Selection
+from runtime.infrastructure.subthread_turns import Reservation, Turns, _Control, _SelectedTurns, _Selection
 from runtime.infrastructure.workflow_schema import initialize_fresh_org_database
 from runtime.models import ThreadMessageKind, ThreadRecord
 from runtime.org_secrets.output import published_snapshot
@@ -693,6 +693,22 @@ def selected_image(main: Path, outside: Path) -> tuple[tuple, dict[str, Counter]
     return catalog, tables
 
 
+def _selected(org: Any, layout: Scratch, gate: Any, control: Authority, association: _Control,
+              child: str, seal: str, action: str, version: int | None = None) -> _SelectedTurns:
+    """Construct the independent control context without any keyed inputs."""
+    tab = IntentStore(org, layout, gate, lambda: control)
+    selection = _Selection(tab, control, association.assignment, child, seal, action, version,
+                           association.current if action == "stop" else None)
+    selected = _SelectedTurns(tab, control.scope, lambda: selection, association)
+    assert vars(tab) == dict(org=org, db=org.db, scratch=layout, gate=gate, current=tab.current)
+    assert vars(selected) == dict(store=tab, scope=control.scope, current=selected.current, control=association)
+    for provider, expected in ((tab.current, control), (selected.current, selection)):
+        captured, = provider.__closure__
+        assert captured.cell_contents is expected and provider() is expected
+        assert provider.__defaults__ is provider.__kwdefaults__ is None
+    return selected
+
+
 async def test_selected_stop(monkeypatch: Any) -> None:
     # Only this disconnected fixture uses the actual empty, unprobed secret store.
     # The daemon lifetime lock is retained through the test process's waited exit.
@@ -754,6 +770,16 @@ async def test_selected_stop(monkeypatch: Any) -> None:
 
     invitees = (A,)
     with org_access(root, exclusive=True) as fence:
+        fence.assert_held()
+        assert os.path.samestat(os.fstat(home_lock.fd), (home / "daemon.lock").lstat())
+        assert not os.get_inheritable(home_lock.fd) and not os.get_inheritable(fence.fd)
+        assert home_lock.proof.previous_pid is None
+        assert scratch.parent == Path(gettempdir()) and scratch.stat().st_uid == os.getuid()
+        assert tuple(runtime.iter_org_roots()) == (("alpha", root),)
+        for path in (home, root, outside, root / "workspaces" / L, root / "workspaces" / A):
+            assert path.resolve(strict=True) == path and path.is_relative_to(scratch)
+            assert path.stat().st_uid == os.getuid() and stat.S_IMODE(path.stat().st_mode) == 0o700
+        assert not outside.is_relative_to(runtime.root) and not outside.is_relative_to(home)
         with closing(initialize_fresh_org_database(main, expected_org_slug="alpha")):
             pass
         store_inodes = root.stat().st_ino, main.stat().st_ino
@@ -844,12 +870,12 @@ async def test_selected_stop(monkeypatch: Any) -> None:
         expected["st_progress"] = Counter(map(typed, [opening_rows[1], (ref, *stopped, seal)]))
         expected["st_step"] = Counter([typed((ref, *step))])
         selected_child = first.child
+        admitted_control = replace(live)
 
         def selection(db: Database, action: str, version: int | None = None) -> _SelectedTurns:
-            proof = replace(live, expires=monotonic() + 10)
-            tab = IntentStore(reopen(org, db), layout, gate, lambda: proof)
-            binding = _Selection(tab, proof, ref, selected_child, events[ref], action, version)
-            return _SelectedTurns(tab, scope, lambda: binding)
+            proof = replace(admitted_control, expires=monotonic() + 10)
+            return _selected(reopen(org, db), layout, gate, proof, _Control(ref),
+                             selected_child, events[ref], action, version)
 
         def result(reading: Any) -> tuple:
             return reading.child, reading.phase, reading.version
@@ -1037,6 +1063,13 @@ def _received_packet(reserved, store, cwd, child, rows, prefix=(), *, cut=None, 
     thread, turn, sender, raw = sent.pop()
     assert not sent and (thread, turn, sender) == (peer.sid, peer.turn, pipes[1])
     _retired_pipes(tuple(pipes))
+    with store.gate:
+        prepared = binding._prepared
+        assert packet is prepared._receipt and packet.raw == raw and packet.pipes == tuple(pipes)
+        assert (packet.thread, packet.turn) == (thread, turn)
+        assert prepared.process is owner.process and all(stream.closed for stream in prepared._streams)
+        assert prepared.evidence.attempt == claim.attempt and prepared.grant is reserved.admission
+        prepared._live()
     print(f"received {claim.phase}: frames={len(peer.trace) + len(peer.sent)} "
           f"calls={sum(frame.get('method') == 'item/tool/call' for frame in peer.sent)} "
           f"wire={sum(len(wire(frame)) + 1 for frame in peer.trace + peer.sent)} "
@@ -1126,7 +1159,14 @@ def _received_effect(before, after, turn, state, step, raw=None):
     assert after == (catalog, expected)
 
 
-@pytest.mark.parametrize(("excluded", "case"), [(4, "roundtrip"), (12, "roundtrip"), (12, "sibling"),
+@pytest.mark.parametrize(("excluded", "case"), [
+    (12, "dormant"), (12, "release-loss"), (12, "withheld"), (12, "overflow"),
+    (12, "alternate-store"), (12, "alternate-reopen"),
+    (12, "saved-invalid"), (12, "saved-supplied"), (12, "saved-keyed"),
+    (12, "buffer-invalid"), (12, "buffer-supplied"),
+    (12, "direct-invalid"), (12, "direct-supplied"), (12, "direct-keyed"), (12, "direct-selected"),
+    (12, "whole-invalid"), (12, "whole-supplied"), (12, "whole-keyed"), (12, "whole-selected"),
+    (4, "roundtrip"), (12, "roundtrip"), (12, "sibling"),
     (12, "stop"), (12, "buffer-live"), (12, "buffer-loss"), (12, "buffer-expiry"),
     (12, "buffer-selected"), (12, "buffer-keyed"), (12, "saved-reading"),
     (12, "first-occupied"), (12, "first-expired"), (12, "duplicate"),
@@ -1141,6 +1181,7 @@ async def test_received_final(monkeypatch, excluded, case):
     outside.mkdir(mode=0o700)
     outside_identity = outside.stat()
     monkeypatch.setenv("HAPPYRANCH_DAEMON_HOME", str(home))
+    assert home.resolve(strict=True) == home and not list(home.iterdir())
     home_lock = acquire_daemon_lock(home)
     runtime = RuntimeDir.init(scratch / "runtime")
     root = runtime.orgs_dir / "alpha"
@@ -1174,6 +1215,16 @@ async def test_received_final(monkeypatch, excluded, case):
         queue._q.task_done()
 
     with org_access(root, exclusive=True) as fence:
+        fence.assert_held()
+        assert os.path.samestat(os.fstat(home_lock.fd), (home / "daemon.lock").lstat())
+        assert not os.get_inheritable(home_lock.fd) and not os.get_inheritable(fence.fd)
+        assert home_lock.proof.previous_pid is None
+        assert scratch.parent == Path(gettempdir()) and scratch.stat().st_uid == os.getuid()
+        assert tuple(runtime.iter_org_roots()) == (("alpha", root),)
+        for path in (home, root, outside, root / "workspaces" / L, root / "workspaces" / A):
+            assert path.resolve(strict=True) == path and path.is_relative_to(scratch)
+            assert path.stat().st_uid == os.getuid() and stat.S_IMODE(path.stat().st_mode) == 0o700
+        assert not outside.is_relative_to(runtime.root) and not outside.is_relative_to(home)
         with closing(initialize_fresh_org_database(main, expected_org_slug="alpha")) as db:
             with gate, db._lock:
                 fence.assert_held()
@@ -1279,7 +1330,36 @@ async def test_received_final(monkeypatch, excluded, case):
             live = [proof]
             IntentStore(org, layout, gate, lambda: proof).initialize()
             layout = replace(layout, fresh=False)
-            store = IntentStore(org, layout, gate, lambda: live[0])
+            samples = []
+            tracking = None
+            # Synthetic owner attestations only. Never inspect frames, call
+            # SQL or assert in the supplier. Check the snapshots after unwind.
+            def sample(turn: Turns) -> tuple:
+                record = turn._pending
+                if record is None:
+                    return gate.locked(), None
+                cell = record.cell
+                c = cell.coordinates
+                return (gate.locked(), record, cell, turn._control.current, record.turns is turn,
+                        record.published, cell.cut, cell.deciding, record._transport, record._prepared,
+                        record.original.reserved._binding, c.identity, c.assignment, astuple(c.scope),
+                        c.child, c.cutoff, astuple(c.claim), c.generation, c.deadline, c.expires,
+                        c.gate, c.org, c.db)
+
+            # Matched direct-invalid also exercises the successful path.
+            # Initial owner (2), first SQL (6), disposal and replay (2),
+            # history (4), preflight (1), writer through reload (6), then
+            # attached, tentative, precommit, disposed and two release checks.
+            def current() -> Authority:
+                if tracking is not None:
+                    samples.append(sample(tracking))
+                    if len(samples) == {"dormant": 25, "release-loss": 27}.get(case):
+                        live[0] = None
+                if live[0] is None:
+                    raise Unavailable()
+                return live[0]
+
+            store = IntentStore(org, layout, gate, current)
             review = store.review()
             assert review.projection.cutoff == 18 and review.projection.rows == rows
             original_seed = observe(db)[1]
@@ -1333,10 +1413,13 @@ async def test_received_final(monkeypatch, excluded, case):
 
             assert check_seed(original_seed, 18, review) == check_seed(committed, 19, fresh)
 
+            question = "\x01" * 90000 if case == "overflow" else QUESTION
+
             def reserve():
+                nonlocal tracking
                 _, ordinary = observe(db)
                 key = new_key(scope)
-                started = store.start(review, key, QUESTION, (A,))
+                started = store.start(review, key, question, (A,))
                 assert started.status == "started"
                 turn = Turns(store, scope, key, started.child, lambda: None)
                 v1 = observe(db)
@@ -1352,37 +1435,128 @@ async def test_received_final(monkeypatch, excluded, case):
                 assert added["st_text"] == Counter(typed((ref, *row)) for row in rows)
                 assert added["st_role"] == Counter([typed((ref, 0, L)), typed((ref, 1, A))])
                 (family,) = _untyped(added["st_child"])
-                assert family[:8] == (ref, started.child, parent, QUESTION, 18, 17, "policy", proof.deadline)
+                assert family[:8] == (ref, started.child, parent, question, 18, 17, "policy", proof.deadline)
                 identifier_seal = hashlib.sha256(compact([ref, astuple(scope), ["started", started.child],
                                                            family[1:], [A, 1, 2, L, 1], [L, A]])).hexdigest()
                 assert _untyped(added["st_event"]) == [(ref, "started", identifier_seal)]
                 initial = (1, "opening", 1, A, 2, 0)
                 seal = hashlib.sha256(compact([identifier_seal, initial, [], []])).hexdigest()
                 assert _untyped(added["st_progress"]) == [(ref, *initial, seal)]
-                pending = turn.reserve(1)
-                claim = pending.progress.pending
-                _received_effect(v1, observe(db), turn, (2, "opening", 1, A, 2, 0),
-                                 (2, "reserve", 1, A, claim.preparation, claim.session, claim.attempt, ""))
+                assert family[8:] == (compact(astuple(proof.rights)).decode(),
+                    compact(review.projection.members).decode(), review.digest, review.replies, "discussing", 1)
+                existing = [r[0] for r in _untyped(ordinary["st_receipt"]) if r[0][0] == ref[0]]
+                previous = max((k for k in existing if k < ref), default=ref[0])
+                following = min((k for k in existing if k > ref), default="")
+
+                def edge(source: str, target: str) -> tuple:
+                    stamp = hashlib.sha256(compact(("st-edge-v1", source[0], source, target))).hexdigest()
+                    return typed((source, target, stamp))
+
+                assert ordinary["st_occupancy"] - image["st_occupancy"] == Counter([edge(previous, following)])
+                assert added["st_occupancy"] == Counter([edge(previous, ref), edge(ref, following)])
+                assert all(not (ordinary[n] - image[n]) for n in image if n != "st_occupancy")
+                assert v1[0] == baseline[0] and sum(added["st_child"].values()) == 1
+                if case in ("dormant", "release-loss", "direct-invalid"):
+                    denied(turn.reserve, 2)
+                    assert turn._pending is None and observe(db) == v1
+                    tracking = turn
+                try:
+                    pending = turn.reserve(1)
+                except Lost:
+                    with gate:
+                        caught = sample(turn)
+                    assert case in ("dormant", "release-loss") and live[0] is None
+                    assert caught == samples[-1]
+                    pending = None
+                else:
+                    assert case not in ("dormant", "release-loss")
+                finally:
+                    tracking = None
+                v2 = observe(db)
+                event, = [r for r in _untyped(v2[1]["st_step"]) if r[0] == ref]
+                prep, sid, attempt = event[5:8]
+                assert len({prep, sid, attempt}) == 3 and all(re.fullmatch("[0-9a-f]{64}", v)
+                                                            for v in (prep, sid, attempt))
+                claim = Reservation(identifier_seal, 2, 1, "opening", A, prep, sid, attempt)
+                _received_effect(v1, v2, turn, (2, "opening", 1, A, 2, 0),
+                                 (2, "reserve", 1, A, prep, sid, attempt, ""))
+                if samples:
+                    assert len(samples) == (25 if case == "dormant" else 27)
+                    assert samples[:21] == [(True, None)] * 21
+                    record = turn._pending
+                    cell = record.cell
+                    expected = (True, record, cell, cell, True, False, False, False, None, None, None,
+                                turn._control.identity, ref, astuple(scope), started.child, 18, astuple(claim),
+                                17, proof.deadline, proof.expires, gate, id(org), id(db))
+                    assert samples[21:] == [expected] * (len(samples) - 21)
+                    assert record.original.proof is proof and record.claim == claim
+                    assert record.published is (pending is not None)
+                    print(case, "exact dormant record before INSERT through supplier", len(samples), flush=True)
+                if pending is None:
+                    with gate:
+                        verify_custody()
+                        live[0] = replace(proof, expires=monotonic() + 10)
+                        reopened = Database(main, acquisition_timeout=.25)
+                    with closing(reopened):
+                        tab = IntentStore(reopen(org, reopened), layout, gate, lambda: live[0])
+                        pending = Turns(tab, scope, key, started.child, lambda: None).read()
+                    assert pending._binding is None and live[0] is not proof
+                elif case == "withheld":
+                    assert pending._binding is turn._pending and turn._pending.published
+                    del pending
+                    pending = turn.read()
+                    assert pending._binding is None and not turn._pending.cell.cut
+                assert pending.progress.pending == pending.progress.custody == claim
+                assert pending.progress.row() == (2, "opening", 1, A, 2, 0)
+                replay = turn.read()
+                assert replay == pending and replay._binding is None and observe(db) == v2
                 return turn, pending
 
             first, opening = reserve()
-            if case in ("sibling", "stop", "buffer-selected", "buffer-keyed"):
+            if case in ("sibling", "stop", "buffer-selected", "buffer-keyed", "buffer-invalid", "buffer-supplied"):
                 sibling, other = reserve()
             before = observe(db)
             cwd = root / "workspaces" / A
 
             def selected_stop(turn, reservation, *, counterpart=None):
                 control = replace(proof, expires=monotonic() + 10)
-                tab = IntentStore(org, layout, gate, lambda: control)
-                selection = _Selection(tab, control, digest(turn.key), turn.child,
-                                       reservation.progress.pending.original, "stop", 2, reservation._binding)
-                select = _SelectedTurns(tab, scope, lambda: selection)
+                association = turn._control
+                select = _selected(org, layout, gate, control, association, turn.child,
+                                   reservation.progress.pending.original, "stop", 2)
+                selection, tab = select.current(), select.store
+                cell = selection.pending_owner
+                assert cell is not reservation._binding, "Selected control carries keyed binding"
+                assert cell is association.current is reservation._binding.cell
+                assert selection.assignment == digest(turn.key) and cell.coordinates.identity is association.identity
                 assert tab is not store and tab.gate is store.gate and control is not proof
+                assert set(vars(selection)) == {"store", "authority", "assignment", "child", "original_seal",
+                                                "action", "version", "pending_owner"}
+                assert selection.authority is control and selection.store is tab
+                c = cell.coordinates
+                assert c.gate is gate and c.org == id(org) and c.db == id(db)
+                assert c.assignment == association.assignment and c.scope == scope and c.child == turn.child
+                assert c.claim is reservation.progress.pending and (c.cutoff, c.generation) == (18, 17)
+                assert (c.deadline, c.expires) == (proof.deadline, proof.expires)
+                assert set(association.__slots__) == {"assignment", "identity", "current"}
+                assert type(association.identity) is object
+                assert set(cell.__slots__) == {"coordinates", "cut", "deciding"}
+                assert set(cell.coordinates.__slots__) == {"identity", "assignment", "scope", "child", "cutoff",
+                                                           "claim", "generation", "deadline", "expires", "gate",
+                                                           "org", "db"}
                 denied(select.stop, turn.child, 1)
                 if counterpart is not None:
                     denied(select.stop, counterpart.child, 2)
-                missing = replace(selection, pending_owner=None)
-                denied(_SelectedTurns(tab, scope, lambda: missing).stop, turn.child, 2)
+                def reject(wrong: _Selection) -> None:
+                    denied(_SelectedTurns(tab, scope, lambda: wrong, association).stop, turn.child, 2)
+                    assert not cell.cut and not cell.deciding
+
+                reject(replace(selection, pending_owner=None))
+                reject(replace(selection, pending_owner=replace(cell)))
+                reject(replace(selection, original_seal="0" * 64))
+                reject(replace(selection, version=True))
+                if counterpart is not None:
+                    reject(replace(selection, pending_owner=counterpart._control.current))
+                assert select.current() is selection and tab.current() is control
                 result = select.stop(turn.child, 2)
                 assert (result.child, result.phase, result.version) == (turn.child, "stopped", 3)
 
@@ -1408,37 +1582,180 @@ async def test_received_final(monkeypatch, excluded, case):
                                                       pressure=pressure, duplicate=duplicate)
                 advanced = reserved._binding.deliver(packet)
                 reply, = advanced.progress.replies
+                assert advanced.progress.pending is None and re.fullmatch("[0-9a-f]{64}", reply.id)
+                assert reserved._binding._prepared._receipt is None
+                denied(reserved._binding.deliver, packet)
+                assert turn.read().progress == advanced.progress
                 _received_effect(previous, observe(db), turn, (3, "summary", 2, L, 2, 1),
                                  (3, "final", 1, A, "", "", "", reply.id), raw)
                 assert reply.text == _RECEIVED_ANSWER and advanced.progress.custody == reserved.progress.pending
                 return pipes
 
-            if case in ("buffer-selected", "buffer-keyed"):
+            supplied = b'{ "answer" : "distinct supplied answer", "reason" : null, "target": null }'
+            winner = "selected" if case == "saved-reading" else case.split("-")[-1]
+
+            def win() -> tuple:
+                claim = opening.progress.pending
+                assert first.read().progress == opening.progress and observe(db) == before
+                if winner in ("selected", "keyed"):
+                    if winner == "selected":
+                        selected_stop(first, opening, counterpart=sibling if case == "buffer-selected" else None)
+                    else:
+                        denied(first.stop, 1)
+                        assert first.stop(2).progress.row() == (3, "stopped", 1, "", 2, 0)
+                    won = stopped_image()
+                    progress = first.read().progress
+                    assert progress.row() == (3, "stopped", 1, "", 2, 0) and progress.replies == ()
+                else:
+                    assert winner in ("invalid", "supplied")
+                    invalid = winner == "invalid"
+                    progress = (first.fail(claim, "invalid") if invalid else first.result(claim, supplied)).progress
+                    won = observe(db)
+                    assert progress.row() == (3, "summary", 2, L, 2, int(not invalid))
+                    rid = ""
+                    if not invalid:
+                        reply, = progress.replies
+                        rid = reply.id
+                        assert re.fullmatch("[0-9a-f]{64}", rid)
+                        assert (reply.text, reply.speaker) == ("distinct supplied answer", A)
+                    _received_effect(before, won, first, progress.row(),
+                                     (3, "invalid" if invalid else "final", 1, A, "", "", "", rid),
+                                     None if invalid else supplied)
+                assert progress.pending is None and progress.custody == claim and progress.summary is None
+                assert first.read().progress == progress and observe(db) == won
+                assert time() < proof.deadline and monotonic() < proof.expires
+                print(case, "confirmed winner", progress.row(), flush=True)
+                return won
+
+            if case == "overflow":
+                assert opening.overflow and opening._binding is opening.prompt is opening.admission is None
+                assert not first._pending.published
+                claim = opening.progress.pending
+                denied(first.fail, claim, "invalid")
+                denied(first.result, claim, supplied)
+                assert observe(db) == before
+                failed = first.fail(claim, "prompt_too_large")
+                assert failed.progress.custody == claim and failed.progress.pending is None
+                _received_effect(before, observe(db), first, (3, "summary", 2, L, 2, 0),
+                                 (3, "prompt_too_large", 1, A, "", "", "", ""))
+            elif case in ("dormant", "release-loss", "withheld"):
+                assert opening._binding is None and (live[0] is proof) == (case == "withheld")
+                denied(first.reserve, 1)
+                denied(first.reserve, 2)
+                denied(first.stop, 1)
+                denied(Turns(store, scope, first.key, first.child, lambda: None).stop, 2)
+                assert observe(db) == before
+                print(case, "sealed v2 and original custody confirmed before Stop", flush=True)
+                assert first._pending.published is (case == "withheld"), "Sender armed before failed release"
+                progress = first.stop(2).progress
+                assert first._pending.cell.cut
+                stopped = stopped_image()
+                assert progress.pending is None and progress.custody == opening.progress.pending
+                assert progress.replies == () and progress.summary is None and progress.row() == (3, "stopped", 1, "", 2, 0)
+                assert first.read().progress == progress and observe(db) == stopped
+            elif case.startswith("alternate-"):
+                def challenge(tab: IntentStore) -> None:
+                    other_turn = Turns(tab, scope, first.key, first.child, lambda: None)
+                    claim = opening.progress.pending
+                    assert other_turn.read().progress == opening.progress
+                    denied(other_turn.fail, claim, "invalid")
+                    denied(other_turn.result, claim, supplied)
+                    denied(other_turn.stop, 2)
+
+                denied(first.fail, replace(opening.progress.pending, slot=True), "invalid")
+                denied(first.result, opening.progress.pending, b"{}")
+                denied(first.stop, 1)
+
+                def reject_control(target: Any, lock: Any, grant: Authority) -> None:
+                    request = _selected(target, layout, lock, grant, first._control, first.child,
+                                        opening.progress.pending.original, "stop", 2)
+                    denied(request.stop, first.child, 2)
+                    assert not first._pending.cell.cut and observe(db) == before
+
+                control = replace(proof, expires=monotonic() + 10)
+                if case == "alternate-store":
+                    challenge(store)
+                    reject_control(org, Lock(), control)
+                    reject_control(org, gate, replace(control, scope=replace(scope, parent="wrong")))
+                    reject_control(org, gate, replace(control, rights=replace(proof.rights, generation=18)))
+                    reject_control(org, gate, replace(control, deadline=control.deadline + 1))
+                    reject_control(org, gate, replace(control, expires=monotonic()))
+                    admitted = _selected(org, layout, gate, control, first._control, first.child,
+                                         opening.progress.pending.original, "stop", 2)
+                    stale = admitted.current()
+                    changed = replace(stale)
+                    grants = [stale]
+
+                    def stale_selection() -> _Selection:
+                        return grants.pop() if grants else changed
+
+                    denied(_SelectedTurns(admitted.store, scope, stale_selection, first._control).stop, first.child, 2)
+                else:
+                    with gate:
+                        verify_custody()
+                        reopened = Database(main, acquisition_timeout=.25)
+                    with closing(reopened):
+                        challenge(IntentStore(reopen(org, reopened), layout, gate, lambda: proof))
+                        reject_control(reopen(org, reopened), gate, control)
+                assert observe(db) == before
+                advance(first, opening, before)
+            elif case.startswith(("direct-", "whole-")):
+                packet, raw, pipes = _received_packet(opening, store, cwd, first.child, rows)
+                assert raw != supplied
+                binding = opening._binding
+                prepared = binding._prepared
+
+                def outstanding() -> None:
+                    with gate:
+                        verify_custody()
+                        assert binding is first._pending and store.current() is proof
+                        owner = binding._transport
+                        assert owner.lock is gate and prepared.owner is binding and prepared.process is owner.process
+                        assert packet is prepared._receipt and packet.raw == raw and packet.pipes == pipes
+                        assert prepared.grant is opening.admission and owner.admission() == opening.admission
+                        assert owner.current(prepared.process) is prepared.evidence
+                        assert prepared.evidence.attempt == binding.claim.attempt
+                        assert prepared.evidence.generation == proof.rights.generation == 17
+                        prepared.evidence.check()
+                        assert time() < proof.deadline and monotonic() < min(prepared.deadline, proof.expires)
+                    _retired_pipes(pipes)
+
+                outstanding()
+                won = win()
+                outstanding()
+                if case.startswith("direct-"):
+                    denied(prepared._consume, packet)
+                else:
+                    denied(binding.deliver, packet)
+                outstanding()
+                assert observe(db) == won
+                print(case, "receipt still outstanding, no second effect", flush=True)
+            elif case in ("buffer-selected", "buffer-keyed", "buffer-invalid", "buffer-supplied"):
                 from runtime.daemon.subthread_exchange import FRAME, WIRE
 
                 stopped_facts, live_facts = {}, {}
 
-                def stop_at_pressure(binding, transport):
+                def win_at_pressure(binding: Any, transport: Any) -> None:
                     prepared = binding._prepared
                     with gate:
                         prepared._live()
                         assert store.current() is proof and prepared.grant is opening.admission
                         assert prepared.evidence.generation == proof.rights.generation == 17
                         assert transport.current(transport.process) is prepared.evidence
-                    if case == "buffer-selected":
-                        selected_stop(first, opening, counterpart=sibling)
-                    else:
-                        denied(first.stop, 1)
-                        assert first.stop(2).progress.row() == (3, "stopped", 1, "", 2, 0)
+                    outcomes.append(win())
                     assert store.current() is proof and time() < proof.deadline
                     assert monotonic() < min(proof.expires, prepared.deadline)
                     assert sibling.read().progress == other.progress
-                    stopped_image()
+                    assert observe(db) == outcomes[0] and prepared._receipt is None
+                    assert transport.current(transport.process) is prepared.evidence
 
-                pipes = _received_packet(opening, store, cwd, first.child, rows, cut=stop_at_pressure,
+                outcomes = []
+                pipes = _received_packet(opening, store, cwd, first.child, rows, cut=win_at_pressure,
                                          pressure=stopped_facts)
-                stopped = stopped_image()
-                reopen_stopped()
+                stopped, = outcomes
+                assert opening._binding._prepared._receipt is None
+                if winner in ("selected", "keyed"):
+                    reopen_stopped()
                 assert sibling.read().progress == other.progress and observe(db) == stopped
                 sibling_pipes = advance(sibling, other, stopped)
                 match, live_opening = reserve()
@@ -1451,11 +1768,13 @@ async def test_received_final(monkeypatch, excluded, case):
                 assert stopped_facts["disclosed"] == stopped_facts["earlier"] + buffered
                 assert buffered < frame <= FRAME and prior + FRAME <= WIRE
                 print(f"matched full frame={frame}, inferred charge={prior + frame}, inferred withheld={frame-buffered}")
-            elif case == "saved-reading":
-                selected_stop(first, opening)
-                stopped = stopped_image()
+            elif case.startswith("saved-"):
+                stopped = win()
                 unused = _received_packet(opening, store, cwd, first.child, rows, before_admission="caller")
-                reopen_stopped()
+                assert opening._binding._transport is opening._binding._prepared is None
+                assert time() < proof.deadline and monotonic() < proof.expires
+                if winner in ("selected", "keyed"):
+                    reopen_stopped()
                 assert observe(db) == stopped
                 live_turn, live_opening = reserve()
                 live_pipes = advance(live_turn, live_opening, observe(db))
@@ -1486,10 +1805,8 @@ async def test_received_final(monkeypatch, excluded, case):
                     denied(first.read)
                 else:
                     control = replace(proof, expires=monotonic() + 10)
-                    ref = digest(first.key)
-                    tab = IntentStore(org, layout, gate, lambda: control)
-                    selection = _Selection(tab, control, ref, first.child, opening.progress.pending.original, "read")
-                    current = _SelectedTurns(tab, scope, lambda: selection).read(first.child)
+                    current = _selected(org, layout, gate, control, first._control, first.child,
+                                        opening.progress.pending.original, "read").read(first.child)
                     assert (current.phase, current.version) == ("opening", 2)
                     assert observe(db) == before
             elif case == "busy-abort":
@@ -1520,17 +1837,18 @@ async def test_received_final(monkeypatch, excluded, case):
                     assert observe(db) == before, "Foreign receipt changed the committed image"
                     assert refused and first.read().progress == opening.progress
                     assert sibling.read().progress == other.progress
+                    assert first._pending._prepared._receipt is packet
+                    assert sibling._pending._prepared._receipt is foreign
                 if case == "control-expiry":
                     sleep(max(0, proof.expires - monotonic()) + .01)
                     assert time() < proof.deadline
                     denied(opening._binding.deliver, packet)
-                    selection = _Selection(store, proof, digest(first.key), first.child,
-                                           opening.progress.pending.original, "read")
-                    denied(_SelectedTurns(store, scope, lambda: selection).read, first.child)
+                    seal = opening.progress.pending.original
+                    expired = _selected(org, layout, gate, replace(proof), first._control, first.child, seal, "read")
+                    denied(expired.read, first.child)
                     control = replace(proof, expires=monotonic() + 10)
-                    tab = IntentStore(org, layout, gate, lambda: control)
-                    fresh_read = replace(selection, store=tab, authority=control)
-                    visible = _SelectedTurns(tab, scope, lambda: fresh_read).read(first.child)
+                    visible = _selected(org, layout, gate, control, first._control, first.child,
+                                        seal, "read").read(first.child)
                     assert (visible.child, visible.phase, visible.version) == (first.child, "opening", 2)
                     assert observe(db) == before
                 elif case in ("stop", "expired-receipt"):
@@ -1559,6 +1877,12 @@ async def test_received_final(monkeypatch, excluded, case):
                     answer, = accepted.progress.replies
                     assert (answer.id, answer.speaker, answer.text) == (reply_id, A, _RECEIVED_ANSWER)
                     assert accepted.progress.custody == opening.progress.pending and accepted.progress.pending is None
+                    denied(opening._binding.deliver, packet)
+                    denied(first.fail, opening.progress.pending, "invalid")
+                    denied(first.result, opening.progress.pending, supplied)
+                    denied(first.stop, 2)
+                    denied(first.reserve, 3)
+                    assert observe(db) == accepted_image
                     if case == "sibling":
                         assert sibling.read().progress == other.progress
                         fresh_sibling, control = reserve()
@@ -1583,6 +1907,9 @@ async def test_received_final(monkeypatch, excluded, case):
             closure = Reservation(original, 2, retired[3], "opening", *retired[4:8])
             with closing(Database(main, acquisition_timeout=.25)) as db:
                 owner_store = IntentStore(reopen(org, db), layout, gate, lambda: proof)
+                wrong = replace(closure, attempt=closure.session)
+                denied(Turns(owner_store, scope, first.key, first.child, lambda: wrong).reserve, 3)
+                assert observe(db) == closed_prefix
                 successor = Turns(owner_store, scope, first.key, first.child, lambda: closure)
                 reserved = successor.reserve(3)
                 claim = reserved.progress.pending
@@ -1631,3 +1958,8 @@ async def test_received_final(monkeypatch, excluded, case):
         verify_custody()
         with _STORES_LOCK:
             assert _STORES.pop(root) is secret_store
+        lockstat = os.fstat(fence.fd)
+        assert not os.get_inheritable(home_lock.fd) and not os.get_inheritable(fence.fd)
+        assert home_lock.proof.previous_pid is None
+    _retired_pipes(((lockstat.st_dev, lockstat.st_ino), (main_identity.st_dev, main_identity.st_ino)))
+    print(case, "closed image identical, org and DB descriptors retired, home EX to process exit", flush=True)

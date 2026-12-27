@@ -126,13 +126,17 @@ class Prepared:
         require(self.owner.reserve(key) is True)
 
     def _live(self) -> None:
-        current = self.owner.current(self.process)
+        self._validate(self.owner)
+
+    def _validate(self, owner: Owner) -> None:
+        """Validate transport even when the writer has retired its own sender."""
+        current = owner.current(self.process)
         require(type(current) is Evidence)
         current.check()
         if self._streams:
             require(all(getattr(self.process, name) is stream for name, stream in
                         zip(("stdin", "stdout", "stderr"), self._streams, strict=True)))
-        grant = self.owner.admission()
+        grant = owner.admission()
         require(current == self.evidence and type(grant) is Admission and type(grant.remaining) is int
                 and grant == self.grant and monotonic() < self.deadline)
 

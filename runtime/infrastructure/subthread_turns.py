@@ -169,12 +169,16 @@ class _Discussion:
         return Reading(state, grant, prompt)
 
 
-def _load(c: sqlite3.Connection, key: str, proof: Authority, end: float, child: str) -> _Discussion:
-    _neighbors(c, key)
+def _load(c: sqlite3.Connection, key: str, proof: Authority, end: float, child: str,
+          valid: Callable[[], None]) -> tuple[_Discussion, tuple[str, str]]:
+    valid()
+    neighbors = _neighbors(c, key)
+    valid()
     receipt, projection, question, _, ledger = _existing(c, key, proof, end, None)
-    require(ledger is not None and receipt.child == child and projection is not None
-            and ledger.generation == proof.rights.generation and ledger.deadline == proof.deadline)
-    return _Discussion(child, question, projection, _digest(proof.rights, projection), ledger)
+    require(receipt.status == "started" and ledger is not None and receipt.child == child
+            and projection is not None and ledger.generation == proof.rights.generation
+            and ledger.deadline == proof.deadline)
+    return _Discussion(child, question, projection, _digest(proof.rights, projection), ledger), neighbors
 
 
 def _commit(c: sqlite3.Connection, key: str, ledger: Ledger, step: tuple,
@@ -209,6 +213,7 @@ class Turns:
         self.store, self.scope, self.key, self.child = store, scope, key, child
         self.closed = closed
         self._pending: _TurnBinding | None = None
+        self._control: _Control | None = None
 
     def read(self) -> Reading:
         return self._apply("read")
@@ -233,68 +238,78 @@ class Turns:
 
         store = self.store
         committed = False
-        acceptance_end = float("inf")
+        limit = sql_end = float("inf")
+        publish = winner = None
+        work = kind not in ("read", "stop")
 
-        def checked(proof: Authority) -> None:
-            require(monotonic() < acceptance_end)
-            delivery._check_delivery(proof)
+        def validate(proof: Authority) -> None:
+            require(self.store is store and store.org.db is store.db and store.current() == proof)
+            _authorized(proof, self.scope)
+            end = min(limit, sql_end, proof.expires)
+            if delivery is not None:
+                delivery._identity(proof)
+                prepared = delivery._prepared
+                transport = delivery._transport
+                require(prepared is not None and prepared.owner is delivery and transport is not None
+                        and transport.lock is store.gate and prepared._receipt is None)
+                if winner is None:
+                    prepared._live()
+                else:
+                    # This call consumed the receipt and cut its own sender
+                    # under uninterrupted writer exclusion. No general bypass.
+                    require(winner is delivery and winner.cell.cut and winner.cell.deciding)
+                    prepared._validate(transport)
+                end = min(end, prepared.deadline, prepared.evidence.deadline)
+            if publish is not None:
+                publish._owner()
+                require(proof is publish.original.proof and not publish.published and not publish.cell.cut)
+            if work:
+                require(time() < proof.deadline)
+            require(monotonic() < end)
+
+        def owner_check(proof: Authority) -> None:
+            validate(proof)
+            if publish is not None:
+                # Last operation under the gate. No other invocation can arm it.
+                publish.published = True
 
         if delivery is not None:
             require(kind == "final" and delivery.turns is self and claim is delivery.claim)
         try:
-            with store._owner(self.scope, selected=checked if delivery is not None else None) as proof:
+            with store._owner(self.scope, selected=owner_check) as proof:
                 require(type(self.key) is str and re.fullmatch("[0-9a-f]{128}", self.key)
                         and self.key == _correlation(self.scope, self.key[:64]) and identifier(self.child))
                 key = hashlib.sha256(self.key.encode()).hexdigest()
-                def original() -> None:
-                    if delivery is not None:
-                        checked(proof)
-                        require(time() < proof.deadline)
 
-                def family(c, end):
-                    original()
-                    require(delivery is not None and key == delivery.original.assignment)
-                    neighbors = _neighbors(c, key)
-                    original()
-                    receipt, projection, question, _, ledger = _existing(c, key, proof, end, None)
-                    require(receipt.status == "started" and ledger is not None
-                            and receipt.child == self.child and projection is not None
-                            and ledger.original == delivery.claim.original and projection.cutoff == delivery.original.cutoff
-                            and ledger.generation == proof.rights.generation and ledger.deadline == proof.deadline)
-                    original()
-                    return neighbors, _Discussion(self.child, question, projection,
-                                                   _digest(proof.rights, projection), ledger)
+                def valid() -> None:
+                    validate(proof)
 
-                if delivery is None:
-                    with store._transaction(proof) as (c, end):
-                        discussion = _load(c, key, proof, end, self.child)
-                else:
-                    with store._transaction(proof, selected=original) as (c, read_end, anchors):
-                        neighbors, discussion = family(c, read_end)
-                    require(monotonic() < read_end)
-                    original()
+                with store._transaction(proof, selected=valid) as (c, sql_end, anchors):
+                    discussion, neighbors = _load(c, key, proof, sql_end, self.child, valid)
+                valid()
+                sql_end = float("inf")
                 ledger = discussion.ledger
                 state = discussion.replay()
-                original()
-                require(store.current() == proof)
-                _authorized(proof, self.scope)
+                valid()
                 values = None
                 prep = sid = attempt = reply = ""
                 if kind in ("reserve", "stop"):
                     require(type(version) is int and version == state.version)
                     if kind == "reserve":
+                        # A miss cannot release an unconfirmed earlier attempt.
                         require(state.pending is None and state.phase not in _TERMINAL
+                                and (self._pending is None or _matches(self._pending.claim, state.custody))
                                 and (state.custody is None or _matches(self.closed(), state.custody)))
                         prep, sid, attempt = (secrets.token_hex(32) for _ in range(3))
                         prior = {field for row in ledger.steps for field in row[4:7]}
                         require(len({prep, sid, attempt} - prior) == 3)
                 elif kind != "read":
                     require(state.pending is not None and _matches(claim, state.pending))
-                    original()
+                    valid()
                     current = discussion.reading(store, state)
                     require(current.overflow == (kind == "prompt_too_large"))
                     if delivery is not None:
-                        original()
+                        valid()
                         require(current == delivery.original.reserved)
                     if kind == "final":
                         require(type(raw) is bytes and 0 < len(raw) <= 131072)
@@ -309,42 +324,45 @@ class Turns:
                 limit = _content(store.org, discussion.projection,
                                  (discussion.question, ledger.content(), values, step, reading.prompt))
 
-                # Preflight can touch files. Reprove every stored fact on the
-                # one-use writer after it, without crossing another owner.
-                def valid() -> None:
-                    original()
-                    require(store.current() == proof and monotonic() < limit)
-                    _authorized(proof, self.scope)
-                    if kind not in ("read", "stop"):
-                        require(time() < ledger.deadline)
+                def rolled_back() -> None:
+                    # A separate logical action needs new proof and two new
+                    # sealed views. Never undo a sender veto, even on abort.
+                    if winner is not None and not winner.published:
+                        valid()
+                        winner.cell.deciding = False
 
                 valid()
-                if delivery is None:
-                    with store._transaction(proof) as (c, end):
+                with store._transaction(proof, selected=valid, on_rollback=rolled_back) as (c, sql_end, again):
+                    require(again == anchors and _load(c, key, proof, sql_end, self.child, valid)
+                            == (discussion, neighbors))
+                    valid()
+                    if kind == "reserve":
+                        if self._control is None:
+                            self._control = _Control(key)
+                        require(self._control.assignment == key)
+                        record = _TurnBinding(self, proof, key, discussion.projection.cutoff, reading)
+                        self._pending = record
+                        self._control.current = record.cell
                         valid()
-                        require(_load(c, key, proof, end, self.child) == discussion)
-                        if kind != "read":
-                            if kind == "stop":
-                                valid()
-                                require(monotonic() < end)
-                                if state.pending is not None:
-                                    _revoke_pending(self._pending, store, self.scope, key, discussion, state)
-                            _commit(c, key, ledger, step, raw, after)
+                    elif kind != "read" and state.pending is not None:
+                        pending = self._pending
+                        require(type(pending) is _TurnBinding and pending.turns is self)
+                        pending._match(store, key, discussion, state)
+                        if delivery is not None:
+                            require(delivery is pending and pending.published and not pending.cell.cut)
+                        if work:
+                            limit = min(limit, pending.original.proof.expires)
                         valid()
-                else:
-                    with store._transaction(proof, selected=valid) as (c, write_end, again):
-                        require(again == anchors and family(c, write_end) == (neighbors, discussion))
-                        valid()
-                        require(monotonic() < write_end)
+                        pending.cell.veto()
+                        winner = pending
+                    if kind != "read":
                         _commit(c, key, ledger, step, raw, after)
-                        valid()
-                    acceptance_end = write_end
+                    valid()
                 committed = kind != "read"
                 valid()
-                if kind == "reserve":
-                    self._pending = _TurnBinding(self, proof, key, discussion.projection.cutoff, reading)
-                    if not reading.overflow:
-                        reading = replace(reading, _binding=self._pending)
+                if kind == "reserve" and not reading.overflow:
+                    reading = replace(reading, _binding=record)
+                    publish = record
                 return reading
         except Unavailable:
             if committed:
@@ -358,11 +376,63 @@ class _BoundReservation:
     store: IntentStore
     scope: Scope
     db: object
+    org: object
     key: str
     child: str
     assignment: str
     cutoff: int
     reserved: Reading
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class _Coordinates:
+    identity: object
+    assignment: str
+    scope: Scope
+    child: str
+    cutoff: int
+    claim: Reservation
+    generation: int
+    deadline: int
+    expires: float
+    gate: object
+    org: int
+    db: int
+
+
+@dataclass(slots=True, eq=False, repr=False)
+class _Cell:
+    """Control sees only the original coordinates and a one-way sender veto."""
+    coordinates: _Coordinates
+    cut: bool = False
+    deciding: bool = False
+
+    def veto(self) -> None:
+        require(not self.deciding)
+        self.cut = self.deciding = True
+
+
+@dataclass(slots=True, eq=False, repr=False)
+class _Control:
+    assignment: str
+    identity: object = field(default_factory=object)
+    current: _Cell | None = None
+
+    def coordinates(self, cell: _Cell, store: IntentStore, scope: Scope) -> _Coordinates:
+        require(type(cell) is _Cell and cell is self.current)
+        c = cell.coordinates
+        require(c.identity is self.identity and c.assignment == self.assignment and c.scope == scope
+                and c.gate is store.gate and c.org == id(store.org) and c.db == id(store.db)
+                and store.org.db is store.db)
+        return c
+
+    def match(self, cell: _Cell, store: IntentStore, scope: Scope, key: str,
+              discussion: _Discussion, state: Progress) -> None:
+        c, ledger = self.coordinates(cell, store, scope), discussion.ledger
+        require(c.assignment == key and c.child == discussion.child
+                and c.cutoff == discussion.projection.cutoff and c.generation == ledger.generation
+                and c.deadline == ledger.deadline and c.claim.original == ledger.original
+                and _matches(c.claim, state.pending))
 
 
 class _TurnBinding:
@@ -372,22 +442,45 @@ class _TurnBinding:
                  reserved: Reading) -> None:
         require(reserved.progress.pending is not None)
         self.turns, self.lock = turns, turns.store.gate
-        self.original = _BoundReservation(proof, turns.store, turns.scope, turns.store.db,
+        self.original = _BoundReservation(proof, turns.store, turns.scope, turns.store.db, turns.store.org,
                                           turns.key, turns.child, assignment, cutoff, reserved)
         self.claim = reserved.progress.pending
-        self._eligible = True
+        self.published = False
+        self.cell = _Cell(_Coordinates(turns._control.identity, assignment, turns.scope, turns.child,
+                                       cutoff, self.claim, proof.rights.generation, proof.deadline,
+                                       proof.expires, self.lock, id(turns.store.org), id(turns.store.db)))
         self._transport: Owner | None = None
         self._prepared: Prepared | None = None
 
-    def _check(self, proof: Authority) -> None:
+    def _owner(self) -> None:
         original = self.original
-        require(self._eligible and self.turns._pending is self
+        control = self.turns._control
+        require(self.turns._pending is self and control is not None and control.current is self.cell
+                and control.identity is self.cell.coordinates.identity
+                and control.assignment == original.assignment == self.cell.coordinates.assignment
+                and self.claim is self.cell.coordinates.claim
                 and self.turns.store is original.store and original.store.db is original.db
-                and original.store.org.db is original.db and original.store.gate is self.lock
-                and proof is original.proof and original.store.current() is proof
-                and self.turns.scope == original.scope and self.turns.key == original.key
-                and self.turns.child == original.child and time() < proof.deadline)
-        _authorized(proof, original.scope)
+                and original.store.org is original.org and original.org.db is original.db
+                and original.store.gate is self.lock and self.turns.scope == original.scope
+                and self.turns.key == original.key and self.turns.child == original.child)
+
+    def _match(self, store: IntentStore, key: str, discussion: _Discussion, state: Progress) -> None:
+        self._owner()
+        original = self.original
+        require(store is original.store and original.assignment == key
+                and self.claim is self.cell.coordinates.claim and original.cutoff == discussion.projection.cutoff
+                and original.proof.expires == self.cell.coordinates.expires)
+        self.turns._control.match(self.cell, store, original.scope, key, discussion, state)
+
+    def _identity(self, proof: Authority) -> None:
+        self._owner()
+        require(proof is self.original.proof and self.original.store.current() is proof)
+        _authorized(proof, self.original.scope)
+        require(time() < proof.deadline and monotonic() < proof.expires)
+
+    def _check(self, proof: Authority) -> None:
+        require(self.published and not self.cell.cut)
+        self._identity(proof)
 
     def current(self, process: object | None) -> Evidence | None:
         proof = self.original.proof
@@ -401,9 +494,11 @@ class _TurnBinding:
     def admission(self) -> Admission:
         grant = self.original.reserved.admission
         require(self._transport is not None and self._transport.admission() == grant)
+        self._check(self.original.proof)
         return grant
 
     def reserve(self, identity: str) -> bool:
+        self._check(self.original.proof)
         require(self._transport is not None)
         # Prepared independently binds the attempt before reserving it.
         # Its conversation also reserves the matching thread and turn IDs.
@@ -434,36 +529,12 @@ class _TurnBinding:
         require(self._prepared is not None and prompt is not None)
         return self._prepared._exchange(process, expected_prompt=prompt)
 
-    def _check_delivery(self, proof: Authority) -> None:
-        self._check(proof)
-        require(self._prepared is not None)
-        self._prepared._live()
-
     def deliver(self, receipt: _FinalReceipt) -> Reading:
         require(self._prepared is not None)
         raw = self._prepared._consume(receipt)
         # The writer reacquires the same owner gate. It independently reloads
         # the original destination and checks it before using the receipt.
         return self.turns._apply("final", claim=self.claim, raw=raw, delivery=self)
-
-
-def _revoke_pending(owner: _TurnBinding | None, store: IntentStore, scope: Scope, key: str,
-                    discussion: _Discussion, state: Progress) -> None:
-    """Called under the controlling writer's gate, immediately before a possible Stop effect."""
-    require(type(owner) is _TurnBinding and owner.turns._pending is owner and owner._eligible)
-    original = owner.original
-    ledger = discussion.ledger
-    require(owner.lock is store.gate and original.store.gate is store.gate
-            and owner.turns.store is original.store and owner.turns.scope == original.scope
-            and owner.turns.key == original.key and owner.turns.child == original.child
-            and original.db is store.db and original.store.db is store.db and original.store.org.db is store.db
-            and original.scope == scope and original.assignment == key and original.child == discussion.child
-            and original.cutoff == discussion.projection.cutoff and original.proof.rights.generation == ledger.generation
-            and original.proof.deadline == ledger.deadline and owner.claim.original == ledger.original
-            and _matches(state.pending, owner.claim))
-    # A possible effect latches the veto. Transaction failure alone cannot
-    # prove a safe rollback and independent disposition of the original owner.
-    owner._eligible = False
 
 
 @dataclass(frozen=True, repr=False)
@@ -476,7 +547,7 @@ class _Selection:
     original_seal: str
     action: str
     version: int | None = None
-    pending_owner: _TurnBinding | None = None
+    pending_owner: _Cell | None = None
 
 
 @dataclass(frozen=True, repr=False)
@@ -508,8 +579,10 @@ def _selected_family(c: sqlite3.Connection, end: float, binding: _Selection,
 class _SelectedTurns:
     """Read or deliberately Stop one assignment through the private owner."""
 
-    def __init__(self, store: IntentStore, scope: Scope, current: Callable[[], _Selection]) -> None:
+    def __init__(self, store: IntentStore, scope: Scope, current: Callable[[], _Selection],
+                 control: _Control) -> None:
         self.store, self.scope, self.current = store, scope, current
+        self.control = control
 
     def read(self, child: str) -> _SelectedReading:
         return self._apply("read", child, None)
@@ -519,6 +592,7 @@ class _SelectedTurns:
 
     def _apply(self, action: str, child: str, version: int | None) -> _SelectedReading:
         store = self.store
+        control = self.control
         binding = None
         committed = False
         limit = float("inf")
@@ -529,7 +603,7 @@ class _SelectedTurns:
             current = self.current()
             if binding is None:
                 binding = current
-            require(type(binding) is _Selection and current is binding
+            require(type(binding) is _Selection and current is binding and self.store is store
                     and binding.store is store and store.org.db is store.db
                     and binding.authority is proof and store.current() is proof
                     and type(binding.action) is str and binding.action == action
@@ -537,13 +611,19 @@ class _SelectedTurns:
                     and child == binding.child and re.fullmatch("[0-9a-f]{64}", child)
                     and type(binding.assignment) is str and re.fullmatch("[0-9a-f]{64}", binding.assignment)
                     and type(binding.original_seal) is str and re.fullmatch("[0-9a-f]{64}", binding.original_seal)
-                    and monotonic() < min(limit, acceptance_end))
+                    and self.control is control and binding.assignment == control.assignment)
             _authorized(proof, self.scope)
             if action == "stop":
                 require(type(version) is int and type(binding.version) is int
                         and version == binding.version)
+                if binding.pending_owner is not None:
+                    coordinates = control.coordinates(binding.pending_owner, store, self.scope)
+                    require(coordinates.child == child and coordinates.claim.original == binding.original_seal
+                            and coordinates.generation == proof.rights.generation
+                            and coordinates.deadline == proof.deadline and coordinates.claim.version == version)
             else:
                 require(action == "read" and version is None and binding.version is None)
+            require(monotonic() < min(limit, acceptance_end, proof.expires))
 
         try:
             with store._owner(self.scope, selected=checked) as proof:
@@ -552,9 +632,10 @@ class _SelectedTurns:
 
                 valid()
                 with store._transaction(proof, selected=valid) as (c, read_end, anchors):
+                    acceptance_end = read_end
                     first = _selected_family(c, read_end, binding, child, valid)
-                require(monotonic() < read_end)
                 valid()
+                acceptance_end = float("inf")
                 discussion, _, _ = first
                 state = discussion.replay()
                 if action == "stop":
@@ -566,16 +647,17 @@ class _SelectedTurns:
 
                 valid()
                 with store._transaction(proof, selected=valid) as (c, write_end, latest_anchors):
+                    acceptance_end = write_end
                     second = _selected_family(c, write_end, binding, child, valid)
                     require(second == first and latest_anchors == anchors)
                     confirmed, key, _ = second
                     valid()
-                    require(monotonic() < write_end)
                     if action == "stop":
                         if state.pending is not None:
-                            _revoke_pending(binding.pending_owner, store, self.scope, key, confirmed, state)
+                            self.control.match(binding.pending_owner, store, self.scope, key, confirmed, state)
+                            valid()
+                            binding.pending_owner.veto()
                         _commit(c, key, confirmed.ledger, step, None, after)
-                acceptance_end = write_end
                 committed = action == "stop"
                 valid()
                 reading = _SelectedReading(confirmed.child, after.phase, after.version)

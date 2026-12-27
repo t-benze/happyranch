@@ -467,15 +467,19 @@ class IntentStore:
 
     @contextmanager
     def _transaction(self, proof: Authority, *, install: bool = False,
-                     selected: Callable[[], None] | None = None
+                     selected: Callable[[], None] | None = None,
+                     on_rollback: Callable[[], None] | None = None
                      ) -> Iterator[tuple[sqlite3.Connection, float] | tuple[sqlite3.Connection, float, tuple[str, ...]]]:
         end = min(monotonic() + 1, proof.expires)
         require(self.db._lock.acquire(timeout=max(0, end - monotonic())))
         uncertain = False
+        failure = None
+        reversed_write = False
         try:
             require(not self.db.in_transaction and monotonic() < end)
             if selected is not None:
                 selected()
+                require(monotonic() < end)
             # A one-use handle cannot replace or outlive another owner's
             # progress, busy or trace settings. Never create a missing file.
             with closing(sqlite3.connect(self.db.path.as_uri() + "?mode=rw", uri=True,
@@ -485,6 +489,7 @@ class IntentStore:
                 try:
                     if selected is not None:
                         selected()
+                        require(monotonic() < end)
                     _sql(c, "PRAGMA foreign_keys=ON")
                     require(_sql(c, "PRAGMA foreign_keys") == [(1,)])
                     _sql(c, "BEGIN IMMEDIATE")
@@ -492,11 +497,13 @@ class IntentStore:
                     require(monotonic() < end)
                     if selected is not None:
                         selected()
+                        require(monotonic() < end)
                     anchors = _layout(c, self.scratch, proof.scope, install)
                     yield (c, end) if selected is None else (c, end, anchors)
                     require(monotonic() < end)
                     if selected is not None:
                         selected()
+                        require(monotonic() < end)
                     # Keep this set through cursor, meter and handle disposal.
                     uncertain = True
                     try:
@@ -506,6 +513,9 @@ class IntentStore:
                         # absence. Otherwise commit may already be durable.
                         uncertain = not c.in_transaction
                         raise
+                except BaseException as exc:
+                    failure = exc
+                    raise
                 finally:
                     try:
                         c.set_progress_handler(None, 0)
@@ -514,15 +524,21 @@ class IntentStore:
                                 # If the selected grant fails, only connection
                                 # disposal may retire its pending transaction.
                                 selected()
+                                require(monotonic() < end)
                             c.rollback()
                             if c.in_transaction:
                                 raise Lost()
+                            reversed_write = True
                     except BaseException:
                         uncertain = True
                         raise
-        except BaseException:
-            if uncertain:
+        except BaseException as error:
+            if uncertain or (on_rollback is not None and reversed_write and error is not failure):
                 raise Lost() from None
+            # Only a positive rollback followed by clean disposal can release
+            # a dormant logical decision. A replacement close error cannot.
+            if reversed_write and on_rollback is not None:
+                on_rollback()
             raise
         finally:
             self.db._lock.release()

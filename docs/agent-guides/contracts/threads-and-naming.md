@@ -26,9 +26,12 @@ binds exact received bytes to the original pending reservation. The owner
 checks current authority through release and both checked SQL windows.
 The first exchange caller captures its original three pipe streams before
 waiting for admission. Only that caller retires them, including on refusal.
-Each SQL window keeps its original deadline through disposal. A late first
-window refuses before replay. A late writer with a possible committed
-effect retains uncertainty and custody.
+The owner retains the exact dormant claim before a possible reservation
+write. Only the original successful call can enable its sender at final
+validation. A lost return requires fresh sealed inspection. Each SQL window
+keeps its original deadline through disposal and validation under exclusion.
+A late first window refuses before replay. A late writer with a possible
+committed effect retains uncertainty and custody.
 The writer assigns the reply ID and stores the received bytes. An
 independent retirement of the original operation is required before
 succession or outside disposition. A fresh authorized keyed read can
@@ -38,11 +41,12 @@ A private selected read or exact-version Stop requires an owner binding to
 the current store and the original assignment before index access. Recheck
 that binding before either protected layout and index lookup, compare both
 complete sealed views, and return only the confirmed loaded identity, phase
-and version after disposal. Stop uses separate live control. Keyed and
-selected Stop revoke the exact pending work owner under the common gate
-before a possible write effect. The veto survives an uncertain Stop and
-covers preparation, every send and outstanding receipts. An unknown
-expected owner prevents the write. After an
+and version after disposal. Selected Stop uses independent live control
+and the original revocation cell, without the raw key or exchange state.
+Both Stops, logical failure, a supplied result and checked delivery revoke
+the exact pending sender under the common gate before a possible write.
+The veto survives uncertainty and covers preparation, every fragment and
+receipt consumption. Unknown ownership prevents the write. After an
 uncertain outcome, keep outside pending state and inspect with fresh
 authorization. A lost response does not authorize a resend.
 
