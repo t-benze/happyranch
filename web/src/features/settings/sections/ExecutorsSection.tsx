@@ -28,6 +28,7 @@
  * throwaway custom-profiles list.
  */
 import { useState } from 'react';
+import { Link } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft, Plug } from 'lucide-react';
 import { Button } from '@/design-system/primitives/Button';
@@ -54,8 +55,6 @@ function connectedSubtitleKey(
 
 export function ExecutorsSection(): JSX.Element {
   const { t, render } = useTranslation();
-  // Absolute, so the link also resolves inside the desktop Settings dialog,
-  // whose document URL is the Main page, not this Settings route.
   const orgSlug = useOrgSlugOptional();
   // null = list; '' = new connect; a profile name = reconnect that existing
   // custom CLI (#701) through the same ConnectFlow.
@@ -151,9 +150,9 @@ export function ExecutorsSection(): JSX.Element {
         <p className="text-text-secondary mt-1 text-sm">
           {render('settings.executors.assignment.body', {
             link: (
-              <a href={orgSlug ? `/orgs/${orgSlug}/agents` : '../agents'} className="text-accent-default hover:underline">
+              <Link state={{ fromExecutorSettings: true }} to={orgSlug ? `/orgs/${orgSlug}/agents` : '../agents'} className="text-accent-default hover:underline">
                 {t('settings.executors.assignment.agentsPage')}
-              </a>
+              </Link>
             ),
           })}
         </p>

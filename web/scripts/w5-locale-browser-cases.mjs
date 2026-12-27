@@ -189,7 +189,7 @@ export async function runLocaleActivationCases(h) {
     check(`${locale}/${width}: no document overflow`,geometry.documentOverflow,false);
     check(`${locale}/${width}: actual child/range measurements`,geometry.children.length>0&&geometry.ranges.length>0,true);
     check(`${locale}/${width}: accessible description/live status`,Boolean(geometry.description)&&geometry.live==='polite',true);
-    const clipping = await evaluate(page, readableBounds('[data-testid="settings-content"] main'));
+    const clipping = await evaluate(page, readableBounds('#settings-pane'));
     check(`${locale}/${width}: heading/help/disclosure/endonyms/status inside every clipping ancestor`,clipping.over,[]);
     check(`${locale}/${width}: complete clipping measurements`,clipping.measurements.length>0,true);
     await cdp.send('DOM.enable',{},page.sessionId);await cdp.send('CSS.enable',{},page.sessionId);
@@ -242,8 +242,8 @@ export async function runLocaleActivationCases(h) {
 
   if (h.geometryOnly) return;
 
-  beginCase('W5-settings-navigation', 'four surviving shared Settings routes and active links at390/1440 in both locales');
-  const sections=['daemon-capacity','organization','executors','preferences'];
+  beginCase('W5-settings-navigation', 'grouped production Settings routes and active links at390/1440 in both locales');
+  const sections=['organization','organization#workflow-setup','secrets','task-attributes','organization#storage','daemon-capacity','executors','preferences'];
   for (const locale of ['en','zh-CN']) for (const width of [390,1440]) {
     await seed(locale);
     const page=await openPage(`${base}${PATH}`,{init:observe(['zh-CN','zh']),width,height:width===390?844:900});
@@ -274,14 +274,14 @@ export async function runLocaleActivationCases(h) {
     for (const section of sections) {
       const href=`/orgs/test-org/settings/${section}`;
       await clickSrc(page,`document.querySelector('[data-testid="settings-content"] aside a[href="${href}"]')`);
-      check(`${locale}/${width}/${section}: original route reachable`,await waitTrue(page,`location.pathname==='${href}'&&Boolean(document.querySelector('[data-testid="settings-content"] aside a[aria-current="page"][href="${href}"]'))`,'active Settings route'),true);
-      const layout=await evaluate(page,`(() => {const content=document.querySelector('[data-testid="settings-content"]'),nav=content.querySelector('aside').getBoundingClientRect(),panel=content.querySelector('main').getBoundingClientRect();return {stacked:nav.bottom<=panel.top+1,rail:nav.right<=panel.left+1,panelWidth:panel.width};})()`);
-      check(`${locale}/${width}/${section}: responsive shared nav/panel arrangement`,width<640?layout.stacked:layout.rail,true);
+      check(`${locale}/${width}/${section}: original route reachable`,await waitTrue(page,`location.pathname+location.hash==='${href}'&&Boolean(document.querySelector('[data-testid="settings-content"] aside a[aria-current="page"][href="${href}"]'))`,'active Settings route'),true);
+      const layout=await evaluate(page,`(() => {const content=document.querySelector('[data-testid="settings-content"]'),nav=content.querySelector('aside').getBoundingClientRect(),panel=content.querySelector('#settings-pane').getBoundingClientRect();return {stacked:nav.bottom<=panel.top+1,rail:nav.right<=panel.left+1,panelWidth:panel.width};})()`);
+      check(`${locale}/${width}/${section}: responsive shared nav/panel arrangement`,width<600?layout.stacked:layout.rail,true);
       check(`${locale}/${width}/${section}: panel has usable width`,layout.panelWidth>250,true);
       const nav=await evaluate(page,`(() => {const links=[...document.querySelectorAll('[data-testid="settings-content"] aside a')];return {hrefs:links.map(a=>a.getAttribute('href')),labels:links.map(a=>a.textContent.trim()),icons:links.every(a=>Boolean(a.querySelector('svg'))),active:links.filter(a=>a.getAttribute('aria-current')==='page').map(a=>a.getAttribute('href')),shell:document.documentElement.lang};})()`);
-      check(`${locale}/${width}/${section}: four surviving links in canonical order`,nav.hrefs,sections.map(key=>`/orgs/test-org/settings/${key}`));
+      check(`${locale}/${width}/${section}: production destinations in scope order`,nav.hrefs,sections.map(key=>`/orgs/test-org/settings/${key}`));
       check(`${locale}/${width}/${section}: single active link`,nav.active,[href]);
-      check(`${locale}/${width}/${section}: unchanged translated labels`,nav.labels,['settings.nav.daemonCapacity','settings.nav.organization','settings.nav.executors','settings.nav.preferences'].map(key=>tr(locale,key)));
+      check(`${locale}/${width}/${section}: localized page names`,nav.labels,['settings.panel.organization.title','settings.workflowSetup.title','settings.nav.secrets','settings.nav.taskAttributes','settings.organization.storage.heading','settings.nav.daemonCapacity','settings.nav.executors','desktopDialogs.settings.nav.language'].map(key=>tr(locale,key)));
       check(`${locale}/${width}/${section}: icons and shell locale`,nav.icons&&nav.shell===locale,true);
       const bounds=await evaluate(page,readableBounds('[data-testid="settings-content"] aside'));
       check(`${locale}/${width}/${section}: all existing nav child/text bounds`,bounds.over,[]);

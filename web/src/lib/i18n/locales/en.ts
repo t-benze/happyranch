@@ -1148,12 +1148,19 @@ export const en = {
   'settings.page.meta': 'Daemon and org configuration.',
   'settings.page.loading': 'Loading settings…',
   'settings.page.loadError': 'Could not load settings.',
+  'settings.nav.workHours': 'Work Hours',
+  'settings.nav.allOrgs': 'All organizations',
+  'settings.nav.localOnly': 'Local only',
+  'settings.nav.noOrg': 'No organization',
+  'settings.nav.clientConnection': 'Client connection',
+  'settings.nav.recovery': 'Recovery',
+  'settings.nav.unavailable': 'No organization is loaded. Runtime settings are unavailable.',
   'settings.nav.heading': 'Configuration',
   'settings.nav.daemonCapacity': 'Capacity',
   'settings.nav.organization': 'Organization',
   'settings.nav.executors': 'Executors',
   'settings.nav.preferences': 'Preferences',
-  'settings.panel.organization.title': 'Organization',
+  'settings.panel.organization.title': 'General',
   'settings.panel.organization.description':
     'Org-level settings. Changes apply live — the daemon hot-reloads them automatically.',
   'settings.guests.title': 'Desktop app guests',
@@ -1172,7 +1179,7 @@ export const en = {
   'settings.panel.executors.title': 'Executors',
   'settings.panel.executors.description':
     'The agentic CLIs registered on this machine. The daemon launches agents on these — connect a new CLI or manage the ones already registered.',
-  'settings.panel.preferences.title': 'Preferences',
+  'settings.panel.preferences.title': 'Language',
   'settings.panel.preferences.description':
     'Personal settings for this browser. They are not saved to the organization.',
   // THR-387 S8-1-W: desktop (native authority) Language pane header.
@@ -1187,7 +1194,7 @@ export const en = {
   'desktopDialogs.settings.nav.language': 'Language',
   'desktopDialogs.settings.nav.thisComputer': 'This computer',
   'desktopDialogs.settings.localScope': 'These controls affect this computer, not {host}.',
-  'desktopDialogs.settings.nav.runtime': 'Runtime settings',
+  'desktopDialogs.settings.nav.runtime': 'Runtime',
   'desktopDialogs.settings.nav.org': 'Organization: {org}',
   'desktopDialogs.settings.openConnection': 'Open Connection',
   'desktopDialogs.settings.noOrg': 'Open an organization in Main to see this page.',
@@ -1216,7 +1223,7 @@ export const en = {
   'desktopHeader.retry.connection': 'Connection unavailable · Retry',
   'desktopHeader.retry.settings': 'Settings unavailable · Retry',
   // THR-387 S7-L2 Settings → HappyRanch on this computer.
-  "desktopDialogs.settings.nav.local": "HappyRanch on this computer",
+  'desktopDialogs.settings.nav.local': 'Local service',
   "settings.local.notAvailable": "HappyRanch on this computer isn’t available in this app.",
   "settings.local.title": "HappyRanch on this computer",
   "settings.local.description": "The background HappyRanch service that runs on this computer. Changes here never restart or close this app.",

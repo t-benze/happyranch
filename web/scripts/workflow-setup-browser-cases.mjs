@@ -294,7 +294,7 @@ export async function runWorkflowSetupCases(h, { org, fixture: f, selected = 'al
   if (selected.split(',').some(id => id.trim().startsWith('DR-'))) {
     throw new Error('retired workflow case, choose D01–D08 or W13');
   }
-  const wf = { identity: CODING, query: '' };
+  const wf = { identity: CODING, query: '#workflow-setup' };
   const { beginCase } = h;
   const want = id => selected === 'all' || selected.split(',').includes(id);
   const puts = from => ledger.slice(from).filter(r => r.method === 'PUT' && r.path.includes('/workflows/sequential/settings'));
@@ -421,21 +421,21 @@ export async function runWorkflowSetupCases(h, { org, fixture: f, selected = 'al
       check('no Draft-specific request across routes', draftRequests(from), []);
       endCase();
       for (const locale of ['en','zh-CN']) for (const width of [1440,390]) {
-        beginCase(`D01-desktop-${locale}-${width}`, 'desktop Settings dialog opened from the retired URL shows default Setup');
+        beginCase(`D01-desktop-${locale}-${width}`, 'desktop Settings page opened from the retired URL shows default Setup');
         from = ledger.length;
         page = await open({ route: 'workflows/setup?workflow=draft-review', noForm: true, init: `\nwindow.happyranchConnection = {call: async () => '{}', on: () => () => {}};` }, { locale, width });
-        check('desktop Settings pane open', await waitTrue(page, `Boolean(document.querySelector('[data-testid="desktop-settings-pane"]'))`, 'pane'), true);
-        check('Setup in the dialog', await waitTrue(page, `Boolean(${section('admission')}) && !(${text(tr(locale,'seqwf.loading'))})`, 'dialog setup'), true);
-        check('Main lands on Workflows with carried query and anchor', await evaluate(page, 'location.pathname + location.search + location.hash'), `/orgs/${org}/workflows?workflow=draft-review#workflow-setup`);
+        check('desktop Settings pane open', await waitTrue(page, `Boolean(document.querySelector('main [data-settings-page="workflow-setup"] [aria-current="page"]')) && !document.querySelector('[data-desktop-dialog]')`, 'pane'), true);
+        check('Setup in the shared page', await waitTrue(page, `Boolean(${section('admission')}) && !(${text(tr(locale,'seqwf.loading'))})`, 'page setup'), true);
+        check('Main lands on Settings with carried query and anchor', await evaluate(page, 'location.pathname + location.search + location.hash'), `/orgs/${org}/settings/organization?workflow=draft-review#workflow-setup`);
         check('no Draft label in Setup', await evaluate(page, noDraftIn(setupBox, locale)), true);
         await pause(300);
         check('zero writes', writes(from), []);
         check('no Draft-specific request', draftRequests(from), []);
-        await shot(page, `withdrawn-desktop-${locale}-${width}`, { locale, viewport: viewportOf(width), state: 'desktop dialog landing' });
+        await shot(page, `withdrawn-desktop-${locale}-${width}`, { locale, viewport: viewportOf(width), state: 'desktop page landing' });
         await closePage(page); endCase();
       }
       beginCase('D01-action', 'a later deliberate action from the old link targets only Coding');
-      page = await open({ route: 'settings/organization?workflow=draft-review' });
+      page = await open({ route: 'settings/organization?workflow=draft-review#workflow-setup' });
       const rows = await mutation(page, 'allow');
       check('one Coding PUT', rows.map(r => [r.body.definition.identity, r.body.definition.version, r.path.endsWith('/settings/admission')]), [[CODING, f.pin(CODING).version, true]]);
       check('Draft settings untouched', f.current(org, DRAFT).generation, 1);

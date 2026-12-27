@@ -929,7 +929,7 @@ const KEYBOARD_SCENARIOS = [
       const final = await page.evaluate(READ_EDITOR);
       // The guard is clean after the save: a real keyboard navigation departs
       // without the leave dialog.
-      const link = page.getByRole('link', { name: 'Organization', exact: true });
+      const link = page.getByRole('link', { name: 'General', exact: true });
       await link.focus();
       await page.keyboard.press('Enter');
       let departed = false;
@@ -974,7 +974,7 @@ const KEYBOARD_SCENARIOS = [
       await page.fill('#capacity-cap', '12');
       await page.fill('#capacity-reason', 'retained exact draft');
       await page.check('#capacity-override input[type=checkbox]');
-      const link = page.getByRole('link', { name: 'Organization', exact: true });
+      const link = page.getByRole('link', { name: 'General', exact: true });
       await link.focus();
       await page.keyboard.press('Enter');
       await page.locator(LEAVE_DIALOG).waitFor({ timeout: 15000 });
@@ -1026,11 +1026,11 @@ const KEYBOARD_SCENARIOS = [
             && afterStay.ack === true
             // Focus returned to the navigation trigger, not lost to <body>.
             && afterStay.activeTag === 'A'
-            && afterStay.activeText === 'Organization',
+            && afterStay.activeText === 'General',
         });
       }
       // Reopen and confirm departure really completes.
-      const link = page.getByRole('link', { name: 'Organization', exact: true });
+      const link = page.getByRole('link', { name: 'General', exact: true });
       await link.focus();
       await page.keyboard.press('Enter');
       await page.locator(LEAVE_DIALOG).waitFor({ timeout: 15000 });
@@ -2603,7 +2603,7 @@ try {
       await dlgPage.fill('#capacity-cap', '12');
       await dlgPage.fill('#capacity-reason', 'retained exact draft');
       await dlgPage.check('#capacity-override input[type=checkbox]');
-      const navLink = dlgPage.getByRole('link', { name: 'Organization', exact: true });
+      const navLink = dlgPage.getByRole('link', { name: 'General', exact: true });
       await navLink.focus();
       await dlgPage.keyboard.press('Enter');
       await dlgPage.locator(LEAVE_DIALOG).waitFor({ timeout: 15000 });

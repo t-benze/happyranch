@@ -2,7 +2,7 @@ import type { ReactNode } from 'react';
 import { Moon, Sun } from 'lucide-react';
 import { useLocation } from 'react-router-dom';
 import { useI18n, useTranslation } from '@/hooks/i18n';
-import { useNativeRecovery } from '@/hooks/nativeRecovery';
+import { useOpenConnection } from '@/shared/connection/openConnection';
 import { useTheme } from '@/hooks/theme';
 import { translate, type Locale, type MessageKey } from '@/lib/i18n';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/design-system/primitives/Select';
@@ -90,19 +90,18 @@ export interface AppBarProps {
 export function AppBar({ status, actions, globalControls }: AppBarProps): JSX.Element {
   const location = useLocation();
   const { locale, setLocale, t } = useI18n();
-  // THR-387 S1b: the org-less recovery Settings (/settings/*) exists only
-  // during a native recovery state; outside it the URL keeps today's title.
-  const recovery = useNativeRecovery();
+  const desktop = useOpenConnection() !== null;
+  const settings = /^(?:\/orgs\/[^/]+)?\/settings(?:\/|$)/.test(location.pathname);
   const title =
-    recovery && /^\/settings(\/|$)/.test(location.pathname)
+    desktop && settings
       ? t('shell.title.settings')
       : pageTitleFromPath(location.pathname, locale);
   const { statusRef, actionsRef } = useTopbarSlotRefs();
 
   return (
-    <div className="border-border-default bg-surface-canvas/80 flex h-14 shrink-0 items-center gap-3.5 border-b px-6.5 max-lg:h-auto max-lg:min-h-14 max-lg:flex-wrap max-lg:gap-y-2 max-lg:py-3">
+    <div data-settings-bar={settings || undefined} className="border-border-default bg-surface-canvas/80 flex h-14 shrink-0 items-center gap-3.5 border-b px-6.5 max-lg:h-auto max-lg:min-h-14 max-lg:flex-wrap max-lg:gap-y-2 max-lg:py-3">
       <span className="text-text-primary font-display text-lg font-medium tracking-[-0.2px]">{title}</span>
-      <div className="flex min-w-0 items-center gap-x-3.5 gap-y-2 max-lg:order-last max-lg:hidden max-lg:w-full max-lg:flex-wrap max-lg:has-[>:not(:empty)]:flex lg:flex-1">
+      <div hidden={desktop && settings} className="flex min-w-0 items-center gap-x-3.5 gap-y-2 max-lg:order-last max-lg:hidden max-lg:w-full max-lg:flex-wrap max-lg:has-[>:not(:empty)]:flex lg:flex-1">
         {status != null && <div className="flex min-w-0 items-center gap-2">{status}</div>}
         <div ref={statusRef} data-topbar-slot="status" className="flex min-w-0 flex-wrap items-center gap-2 empty:hidden" />
         {actions != null && <div className="ml-auto flex shrink-0 items-center gap-2">{actions}</div>}

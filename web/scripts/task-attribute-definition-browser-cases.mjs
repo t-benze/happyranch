@@ -101,7 +101,7 @@ export async function runTaskAttributeDefinitionCases(h, { org, only = '', conte
     const page = await openPage(`${base}/orgs/${org}/settings/task-attributes`, { init, width, height: width === 390 ? 844 : 900 });
     const special = { listLoading: 'settings.taskAttributes.list.loadingSr', listError: 'settings.taskAttributes.list.loadError', readonly: 'settings.taskAttributes.list.readonly' }[mode];
     check('Settings entry rendered', await waitTrue(page, special ? text(special, locale) : `!!(${button('settings.taskAttributes.list.create', locale, 'document')})`, 'Settings list'), true);
-    if (desktop) check('desktop shared Settings pane', await evaluate(page, `!!document.querySelector('[data-testid="desktop-settings-pane"]')`), true);
+    if (desktop) check('desktop shared Settings pane', await evaluate(page, `!!document.querySelector('main [data-settings-page="task-attributes"] [aria-current="page"]') && !document.querySelector('[data-desktop-dialog]')`), true);
     return page;
   }
   async function createDraft(page, locale, name = 'Synthetic new') {

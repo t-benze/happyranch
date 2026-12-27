@@ -584,6 +584,13 @@ function startServer(root) {
             response.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
             response.end(JSON.stringify(hostCleanupMetrics(row.served))); return;
           }
+          // The header → Settings draft case mounts AgentKnowledge alongside
+          // the prompt. Its successful history read requires the list shape.
+          if (selectedSlice === 'header-language' && request.method === 'GET'
+              && p === `/api/v1/orgs/${ORG}/agents/lead/knowledge/imports`) {
+            response.writeHead(200, { 'content-type': 'application/json' });
+            response.end(JSON.stringify({ operations: [] })); return;
+          }
           if (selectedSlice === 'header-language' && p === `/api/v1/orgs/${ORG}/tasks/roots`) {
             response.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
             response.end(JSON.stringify({ tasks: [], next_cursor: null })); return;
@@ -1262,7 +1269,7 @@ const SWITCH_ROUTES = [
     // Shared EligibilityEditorDialog, mounted by Settings > Organization. Draft = a toggled
     // include chip (no text input), so no `draft`; the toggled state is checked via copy
     // (the live result line counts the toggled agent).
-    id: 'eligibility-editor', path: `/orgs/${ORG}/settings/organization`,
+    id: 'eligibility-editor', path: `/orgs/${ORG}/settings/organization#work-hours`,
     open: async (page, h) => {
       const editLabel = (l) => tr(l, 'settings.organization.operating.editEligibility');
       await h.waitTrue(page, `[...document.querySelectorAll('button')].some((b) => b.textContent === ${JSON.stringify(editLabel('en'))})`, 'org section');
@@ -1738,7 +1745,8 @@ async function main() {
       }
       const absent = `!document.querySelector('[data-assistant-open], [data-testid*="assistant"], [aria-label="Open assistant"], [aria-label="打开助手"]')`;
       const nav = `([...document.querySelectorAll('[data-testid="settings-content"] aside a')].map(a => a.getAttribute('href').split('/').at(-1)))`;
-      const expectedNav = ['daemon-capacity', 'organization', 'executors', 'preferences'];
+      const expectedNav = ['organization', 'organization#workflow-setup', 'secrets', 'task-attributes',
+        'organization#storage', 'daemon-capacity', 'executors', 'preferences'];
       const root = `/orgs/${ORG}/settings`;
       for (const locale of ['en', 'zh-CN']) for (const width of [390, 1440]) {
         retirementSettingsGate = 'loaded';
@@ -1753,7 +1761,7 @@ async function main() {
           if (section === 'daemon-capacity') {
             check('loaded Capacity fields survive', await waitTrue(page, `document.getElementById('capacity-workers')?.value === '6' && document.getElementById('capacity-cap')?.value === '13'`, 'loaded Capacity'), true);
           }
-          check('four surviving navigation links', await evaluate(page, nav), expectedNav);
+          check('production Settings destinations in scope order', await evaluate(page, nav), expectedNav);
           check('requested locale', await evaluate(page, 'document.documentElement.lang'), locale);
           check('no Assistant launcher or dock', await evaluate(page, absent), true);
           check('no Assistant settings link', await evaluate(page, `!document.querySelector('a[href$="/settings/assistant"]')`), true);
@@ -1801,7 +1809,7 @@ async function main() {
             ? `document.getElementById('capacity-workers')?.value === '6' && document.getElementById('capacity-cap')?.value === '13'`
             : gate === 'loading' ? bodyHas(tr(locale, 'settings.page.loading'))
             : gate === 'error' ? bodyHas(tr(locale, 'settings.page.loadError'))
-            : `!document.querySelector('[data-testid="settings-content"]') && !(${bodyHas(tr(locale, 'settings.page.loading'))}) && !(${bodyHas(tr(locale, 'settings.page.loadError'))})`;
+            : `document.querySelector('[data-settings-page="daemon-capacity"]') !== null && !document.getElementById('capacity-workers') && !(${bodyHas(tr(locale, 'settings.page.loading'))}) && !(${bodyHas(tr(locale, 'settings.page.loadError'))})`;
           check('requested Settings gate renders', await waitTrue(page, gateReady, `${gate} Settings gate`), true);
           await capture(page, `retirement-fallback-${locale}-${width}-${gate}-${suffix ? suffix.slice(1) : 'default'}`, { locale, viewport: `${width}x${options.height}`, gate, scope: 'ordinary-dist/synthetic-api' });
           await closePage(page); endCase();

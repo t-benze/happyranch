@@ -191,8 +191,8 @@ export async function runHeaderLanguageCases(h) {
     await clickSrc(page,`[...window.__section.querySelectorAll('button')].find(b=>b.textContent.trim()==='Cancel')`);
     check('original Cancel removes authored draft',await waitTrue(page,`!document.querySelector('main textarea')`,'Cancel'),true);
     check('Cancel issues no PUT',ledger.slice(from).filter(r=>r.method==='PUT'),[]);
-    await clickSrc(page,`document.querySelector('a[href="/orgs/test-org/settings"]')`);
-    check('original Settings navigation',await waitTrue(page,`location.pathname==='/orgs/test-org/settings/daemon-capacity'`,'navigation'),true);
+    await clickSrc(page,`document.querySelector('aside[role="navigation"] a[href="/orgs/test-org/settings/organization"]')`);
+    check('Settings opens General',await waitTrue(page,`location.pathname==='/orgs/test-org/settings/organization' && document.querySelector('[data-settings-page="organization"] [aria-current=page]')?.getAttribute('href')===location.pathname`,'navigation'),true);
     await closePage(other);await closePage(page);endCase();
   }
 }

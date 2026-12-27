@@ -9,7 +9,6 @@ export {
   orgOfPath,
   type OwnerGateEffect,
   type OwnerTransition,
-  type NavigationInterceptor,
 } from './OwnerGate';
 export { useConfigOwner, OwnerScope, type ConfigOwner, type ConfigOwnerOptions, type TrackResult } from './useConfigOwner';
 export { OwnerSaveNotice } from './OwnerSaveNotice';

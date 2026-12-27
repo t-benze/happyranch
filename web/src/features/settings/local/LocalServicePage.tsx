@@ -212,9 +212,10 @@ async function readFreshLocalStatus(): Promise<boolean> {
  * page stays reachable to show its own Unknown/Check again state. `null`
  * while the probe is in flight.
  */
-export function useLocalCommandsAdmitted(): boolean | null {
+export function useLocalCommandsAdmitted(enabled: boolean): boolean | null {
   const [admitted, setAdmitted] = useState<boolean | null>(null);
   useEffect(() => {
+    if (!enabled) return;
     let live = true;
     callLocal('local.status').then(
       () => live && setAdmitted(true),
@@ -223,7 +224,7 @@ export function useLocalCommandsAdmitted(): boolean | null {
     return () => {
       live = false;
     };
-  }, []);
+  }, [enabled]);
   return admitted;
 }
 
@@ -263,9 +264,8 @@ export function LocalServicePage(): JSX.Element {
   const updateReady = view.update === 'restart_required';
 
   return (
-    <div className="max-w-2xl min-w-0 space-y-6 p-4 break-words sm:p-8" data-testid="settings-local">
+    <div className="max-w-2xl min-w-0 space-y-6 break-words" data-testid="settings-local">
       <div className="space-y-2">
-        <h2 className="font-display text-lg font-semibold">{t('settings.local.title')}</h2>
         <p className="text-text-secondary text-sm">{t('settings.local.description')}</p>
         {remoteHost && (
           <p className="border-border-default bg-info-soft text-text-primary rounded-sm border p-3 text-sm" data-testid="local-scope-note">

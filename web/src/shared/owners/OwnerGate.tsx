@@ -4,9 +4,8 @@
  * `OwnerGateProvider` owns the app document's ONE owner registry
  * (`@/lib/owners/ownerRegistry`) and the ONE gate prompt. Every transition
  * that can hide or retire an editor asks the gate first:
- * - the desktop dialog close request (`requestDesktopDialogClose`, incl.
- *   in-pane links), a dialog switch and a Settings page change
- *   (`features/desktop-dialogs` calls `requestOwnerTransition`);
+ * - opening Connection from Settings (the desktop host requests the
+ *   transition for Settings owners, leaving retained Main owners alone);
  * - in-app navigation (a router blocker, mounted only while some owner is
  *   not clean), including org switches;
  * - native close/quit/relaunch (`app.lifecycleRequested`, S6-W2b): every owner;
@@ -85,15 +84,13 @@ export interface OwnerHandlers {
   observation?: () => ReactNode;
 }
 
-/** Optional navigation interceptor (desktop: Settings routes open the dialog). */
-export type NavigationInterceptor = (next: Location) => boolean;
+type DesktopMain = { current: Location | null } | undefined;
 
 interface OwnerGateContextValue {
   registry: OwnerRegistry;
   handlers: Map<string, OwnerHandlers>;
   /** Ask the gate; returns true when the transition ran immediately. */
   requestOwnerTransition: (transition: OwnerTransition) => boolean;
-  setNavigationInterceptor: (interceptor: NavigationInterceptor | null) => void;
 }
 
 const OwnerGateContext = createContext<OwnerGateContextValue | null>(null);
@@ -120,21 +117,20 @@ export function useOwnerSnapshotReader(): () => readonly OwnerRecord[] {
 }
 
 /** The gate API for transition owners (dialog host, org switcher, ...). */
-export function useOwnerGate(): Pick<OwnerGateContextValue, 'requestOwnerTransition' | 'setNavigationInterceptor'> {
-  const { requestOwnerTransition, setNavigationInterceptor } = useOwnerGateContext();
-  return { requestOwnerTransition, setNavigationInterceptor };
+export function useOwnerGate(): Pick<OwnerGateContextValue, 'requestOwnerTransition'> {
+  const { requestOwnerTransition } = useOwnerGateContext();
+  return { requestOwnerTransition };
 }
 
 /** Long actions wrap at compact sizes / 200% text instead of overflowing. */
 const WRAP = 'h-auto max-w-full whitespace-normal text-left break-words';
 
-export function OwnerGateProvider({ children }: { children: ReactNode }): JSX.Element {
+export function OwnerGateProvider({ children, desktopMain }: { children: ReactNode; desktopMain?: DesktopMain }): JSX.Element {
   const [registry] = useState(createOwnerRegistry);
   const handlers = useRef(new Map<string, OwnerHandlers>()).current;
   const [active, setActive] = useState<OwnerTransition | null>(null);
   const activeRef = useRef<OwnerTransition | null>(null);
   const gateRef = useRef<HTMLDivElement | null>(null);
-  const interceptor = useRef<NavigationInterceptor | null>(null);
 
   const focusGate = useCallback(() => {
     const target = gateRef.current?.querySelector<HTMLElement>('[data-owner-gate-default]');
@@ -180,19 +176,15 @@ export function OwnerGateProvider({ children }: { children: ReactNode }): JSX.El
     [registry, handlers],
   );
 
-  const setNavigationInterceptor = useCallback((next: NavigationInterceptor | null) => {
-    interceptor.current = next;
-  }, []);
-
   const value = useMemo(
-    () => ({ registry, handlers, requestOwnerTransition, setNavigationInterceptor }),
-    [registry, handlers, requestOwnerTransition, setNavigationInterceptor],
+    () => ({ registry, handlers, requestOwnerTransition }),
+    [registry, handlers, requestOwnerTransition],
   );
 
   return (
     <OwnerGateContext.Provider value={value}>
       {children}
-      <OwnerRouterGuard interceptor={interceptor} holding={active !== null} />
+      <OwnerRouterGuard desktopMain={desktopMain} holding={active !== null} />
       <NativeOwnersBridge registry={registry} requestOwnerTransition={requestOwnerTransition} />
       {active && (
         <OwnerGatePrompt
@@ -220,10 +212,10 @@ export function OwnerGateProvider({ children }: { children: ReactNode }): JSX.El
  * proceed is an invalid blocker transition).
  */
 function OwnerRouterGuard({
-  interceptor,
+  desktopMain,
   holding,
 }: {
-  interceptor: { current: NavigationInterceptor | null };
+  desktopMain: DesktopMain;
   holding: boolean;
 }): JSX.Element | null {
   const owners = useOwnerRecords();
@@ -239,7 +231,7 @@ function OwnerRouterGuard({
   useEffect(() => {
     mounted.current = key;
   });
-  return key === null ? null : <OwnerRouterBlocker key={key} interceptor={interceptor} />;
+  return key === null ? null : <OwnerRouterBlocker key={key} desktopMain={desktopMain} />;
 }
 
 /**
@@ -258,23 +250,21 @@ export function useOwnNavigationBlocker(dirty: boolean): ReturnType<typeof useBl
   return useBlocker(shouldBlock);
 }
 
-function OwnerRouterBlocker({ interceptor }: { interceptor: { current: NavigationInterceptor | null } }): null {
+function OwnerRouterBlocker({ desktopMain }: { desktopMain: DesktopMain }): null {
   const { registry, requestOwnerTransition } = useOwnerGateContext();
   const pending = useRef<ReturnType<typeof navigationTransition> | null>(null);
-  const intercepted = useRef(false);
   const shouldBlock = useCallback(
     ({ currentLocation, nextLocation }: { currentLocation: Location; nextLocation: Location }) => {
-      intercepted.current = false;
-      if (interceptor.current?.(nextLocation)) {
-        intercepted.current = true;
-        return true;
-      }
-      const transition = navigationTransition(currentLocation, nextLocation);
+      // A portalled editor cannot be parked under a full page. Apply its
+      // ordinary leave gate before routing away from a Main dialog.
+      const modal = document.querySelector('[role="dialog"]:not([data-desktop-dialog])');
+      const transition = navigationTransition(currentLocation, nextLocation,
+        modal && desktopMain?.current?.pathname === currentLocation.pathname ? undefined : desktopMain?.current);
       if (selectOwnerBlocking(registry.getSnapshot(), transition.affects).level === 'none') return false;
       pending.current = transition;
       return true;
     },
-    [registry, interceptor],
+    [registry, desktopMain],
   );
   const blocker = useBlocker(shouldBlock);
   const blockerRef = useRef(blocker);
@@ -284,11 +274,6 @@ function OwnerRouterBlocker({ interceptor }: { interceptor: { current: Navigatio
   useEffect(() => {
     if (blocker.state !== 'blocked') return;
     const current = blockerRef.current;
-    if (intercepted.current) {
-      intercepted.current = false;
-      current.reset?.();
-      return;
-    }
     const transition = pending.current;
     pending.current = null;
     if (!transition) {

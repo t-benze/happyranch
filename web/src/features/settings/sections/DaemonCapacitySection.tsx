@@ -1021,7 +1021,6 @@ export function DaemonCapacitySection(): JSX.Element {
   // page they are on and what the failure was.
   const header = (
     <header>
-      <h2 id="capacity-panel-heading" className="font-display text-text-primary text-2xl font-medium">{t('settings.capacity.title')}</h2>
       <p className="text-text-secondary mt-1 max-w-prose text-sm">
         {t('settings.capacity.description')}
       </p>

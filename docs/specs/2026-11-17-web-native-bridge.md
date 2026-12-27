@@ -895,13 +895,13 @@ Live Linux, Mac and web v2 behavior is **NOT RUN** by these changes.
 ### v2 dialog request event
 
 THR-387 S5-0b / TASK-18165 adds **`app.dialogRequested`**, a one-way
-native-to-web event for the v2.4 Main-window dialogs. Linux retains this native
+native-to-web event for Settings and Connection in Main. Linux retains this native
 event boundary after moving header entry into the web; Mac Settings… (Cmd+,) / Connection… menu
-actions request the corresponding dialog through this event. It uses the
+actions request the corresponding surface through this event. It uses the
 existing `on(event, handler(string))` facade: the handler receives a JSON string
 whose value is exactly `{"schema":2,"dialog":"settings"}` or
 `{"schema":2,"dialog":"connection"}`. There is no call, request id, response,
-reply or acknowledgement. Delivery does not prove that a dialog opened: its
+reply or acknowledgement. Delivery does not prove the surface opened: its
 owner gate may retain the current presentation.
 
 Linux S7-L1 originally routed both native header destinations and the Access wasn't saved badge through app.dialogRequested on admitted Main. THR-387 seq146 moves these entries and their explicit Retry into the web header. Main's single-dialog owner gate still decides whether a request can change the presentation. No separate native Connection fallback remains.
@@ -916,7 +916,7 @@ behind the detected v2 bridge (`isNativeTarget()`: document at
 renders nothing and is unchanged. It carries the former GTK `MainHeader`
 entries and EN/ZH copy:
 
-- **Connection** and **Settings** buttons open the existing web dialogs through
+- **Connection** and **Settings** buttons open the Connection dialog and Settings page through
   the same in-document open request as `app.dialogRequested`
   (`openDesktopDialog` with `nativeDialogRequest`), so the single-dialog owner
   gate decides every transition. They are web entry actions; they emit and
@@ -938,10 +938,10 @@ entries and EN/ZH copy:
   only after a failed open and is retried only by an explicit click, never
   automatically. Inside the web an open *fails* when (a) the open request
   throws (host missing or its transition handler errors) or (b) on the next
-  animation frame after the request neither the requested dialog
-  (`[data-desktop-dialog]`) nor the owner gate (`[data-owner-gate]`) is
+  animation frame the requested surface (`[data-settings-page]` or
+  `[data-desktop-dialog="connection"]`) is absent and no owner gate (`[data-owner-gate]`) is
   presented. An owner-gate prompt or hold (including Keep editing) and a
-  dialog that opens but shows its own data-load error are not open failures.
+  surface that opens but shows its own data-load error are not open failures.
 
 No bridge command, event or payload is added by this change. The native
 `app.dialogRequested` event and its rules above stay unchanged for remaining
@@ -964,39 +964,28 @@ iframe, auxiliary connection document, daemon/remote HTML or ordinary browser
 receives it. Navigation, document revocation or WebKit process loss retires
 the subscription; never deliver to a replaced document. The payload carries no
 target, generation, page, organization or capability authority. Opening or
-reopening either dialog must never start the local daemon, select/change a
+reopening either surface must never start the local daemon, select/change a
 target, commit a candidate, reconnect, cancel an attempt or replay an operation.
 Each later action still uses its existing capability, owner and consent gates.
 
-**One dialog and one owner gate.** Native entry, in-dialog cross-actions and
-web entry use the same Main-document transition handler:
+**Presentation and owners (THR-455 Draft 3).** The v2 event names and
+admission boundaries remain unchanged. Settings uses the same full page as
+the browser. Entry from Main or Connection selects General for the active
+organization or Language without one. Direct repeat preserves the selected
+editor, drafts, operation and results. Explicit links keep their destination.
+Connection remains modal. Its heading receives focus, Tab stays inside,
+and Escape or Close returns to the invoker or recovery/Main fallback.
+Closing never cancels an attempt, disconnects, or resets its phase,
+deadline or result. Use the current web locale.
 
-- With neither dialog open, request the named dialog without disturbing an
-  unaffected Main editor or its exact owner state.
-- If that dialog is already open, focus its existing presentation (or no-op
-  if already focused); retain its page, drafts, operation/results and state.
-- If the other dialog is open with affected unsent edits, run the single
-  contextual **Keep editing** (safe default) / **Discard changes and open
-  [requested dialog]** prompt. Name the original page/computer/org and exact
-  unsent loss. Keep editing cancels the transition and presents the original
-  owner. Discard covers only the named unsent generations; recheck all
-  affected owners/current context before switching. Never silently discard,
-  reset the editor, infer discard consent from the event or add Save and switch.
-- With no affected unsaved edits or unresolved owners, switch the visible
-  dialog. Pending saves and unknown results still hold any transition that
-  would hide/retire their owner, using the same-document waiting / Check result
-  UI; they are never discardable. Serialize all entry requests through this
-  one gate: a repeated entry while it is active focuses the gate, without a
-  second prompt or overwriting its pending transition.
-
-Preserve Connection's existing attempt/phase/deadline/result when switching;
-closing its presentation is not Cancel or Disconnect. On opening/switching,
-announce the destination once and focus its heading/appropriate first control;
-contain focus in the active dialog (or owner gate), with underlying Main web
-content inert. Preserve the meaningful invoking Main/native entry as the focus
-return destination for final close. Same-dialog focus must not reset state.
-Use the current live web locale. These are v2.4 §3 presentation/ownership rules,
-not new lifecycle or target-switch authority.
+Preserve unaffected Main editors and their exact owner state. The single
+contextual gate names affected pages, computers, organizations and edits.
+Keep editing is the safe default. Discard rechecks current context and covers
+only named unsent generations. Pending and unknown saves hold transitions
+that would hide or retire their owners, with waiting or Check result UI.
+Repeating a request focuses the active gate without replacing its transition.
+Never infer discard or save consent from an event. See the
+[owner rules](../agent-guides/web-and-cli.md#config-owner-registry-and-contextual-owner-gate-thr-387-s6-w2a).
 
 **Readiness and recovery: drop, never queue.** Native emits only while that
 admitted Main document has an active `app.dialogRequested` subscription. If
@@ -2194,7 +2183,7 @@ No fallback is implemented or presumed necessary before those measurements.
 M1's root expectation is `/onboarding` because the synthetic daemon returns a
 successful empty org list, matching `RootRedirect`; an API error never supplies
 that condition. The suite separately reloads stable global `/onboarding`:
-desktop `/settings` opens a dialog then replaces a cold org-less link with `/`.
+desktop `/settings` now opens the org-less Language page.
 Pass requires the deep path in native navigation, the scheme-handler request
 and the rendered SPA at the app origin; `/` plus a new redirect cannot pass.
 Failure-only closed diagnostics retain requested/served paths, navigation

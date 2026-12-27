@@ -256,7 +256,7 @@ export async function runWorkHoursCases(h, { org, geometryOnly = false, entryOnl
     }
     if (editorRed) return;
     await clickSrc(page, `[...document.querySelectorAll('main a')].find(a => a.textContent.trim() === ${quote(tr(locale, 'workHours.manageOperatingControl'))})`);
-    check(`${label} Operating-controls link navigates`, await waitTrue(page, `location.pathname === '/orgs/${org}/settings/organization'`, 'Operating controls'), true);
+    check(`${label} Operating-controls link navigates`, await waitTrue(page, `location.pathname + location.hash === '/orgs/${org}/settings/organization#work-hours' && !!document.querySelector('[data-settings-page="work-hours"] [data-testid="operating-controls"]')`, 'Operating controls'), true);
   }
   for (const width of entryOnly || longOnly || editorRed || editorKeyboard ? [390] : [390, 1440]) {
     for (const locale of editorRed || editorKeyboard ? ['zh-CN'] : entryOnly ? ['en'] : ['en', 'zh-CN']) {
