@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+from collections import deque
 from contextlib import ExitStack, asynccontextmanager
 from dataclasses import dataclass, replace
 import hashlib
@@ -58,11 +59,20 @@ class Write:
     stamp: authority.Stamp
     predecessors: frozenset[authority.Stamp]
     created: bool
-    enrolled: authority.Stamp | None = None
+    # Only reconciliation may stand in for a discarded ledger row.
+    enrolled: tuple[authority.Stamp, str | None] | None = None
+    retired: tuple[authority.Stamp, str] | None = None
 
-    def continues(self, record: files.Record, active: set[str]) -> bool:
-        return (record.stamp in self.predecessors and record.state != "unfinished"
-                and (record.state != "pending" or record.attempt in active))
+    def predecessor(self, record: files.Record | None) -> tuple[authority.Stamp, str | None] | None:
+        if record is None:
+            return self.enrolled
+        if record.state == "unfinished" or record.stamp not in self.predecessors:
+            return None
+        return record.stamp, record.attempt if record.state == "pending" else None
+
+    def continues(self, record: files.Record | None, active: set[str]) -> bool:
+        prior = self.predecessor(record)
+        return prior is not None and (prior[1] is None or prior[1] in active or prior == self.retired)
 
 
 def _matches(record: files.Record, note: files.Note | None) -> bool:
@@ -140,7 +150,7 @@ class Index:
         # Serialize local screenings with each other, never with revocation.
         # The store also takes its exclusive file lease on a read.
         self.screening = asyncio.Lock()
-        self.tasks: dict[asyncio.Task, list[Attempt]] = {}
+        self.tasks: dict[asyncio.Task, deque[Attempt]] = {}
         self.previews: dict[str, tuple] = {}
         self.writes: dict[tuple[str, str, str], Write] = {}
         self.issues: dict[str, str] = {}
@@ -262,7 +272,7 @@ class Index:
             if receipt is None or _matches(record, note):
                 continue
             if note and note.stamp == receipt.stamp and receipt.continues(record, active):
-                receipt.enrolled = record.stamp
+                receipt.enrolled = receipt.predecessor(record)
             else:
                 self.writes.pop(key, None)
 
@@ -320,7 +330,7 @@ class Index:
                       notes: dict[str, files.Note]) -> None:
         if self.closing or len(self.tasks) >= MAX_BATCHES:
             raise ConsentError("queue_full")
-        batch = []
+        batch: deque[Attempt] = deque()
         for mid, note in notes.items():
             token = secrets.token_hex(16)
             previous = ledger.records.get(mid)
@@ -341,8 +351,17 @@ class Index:
         self.tasks[task] = batch
         task.add_done_callback(self.tasks.pop)
 
+    def retire_obsolete(self, item: Attempt, record: files.Record | None) -> None:
+        # Only the actual pending predecessor can leave this evidence, and
+        # only on its live audited successor. Admission screens it afresh.
+        receipt = self.writes.get((item.agent, item.grant, item.identifier))
+        if receipt is not None:
+            prior = receipt.predecessor(record)
+            if prior and prior[1] == item.token and item.token in self.active():
+                receipt.retired = (prior[0], item.token)
+
     @asynccontextmanager
-    async def current(self, daemon: Any, item: Attempt) -> AsyncIterator[
+    async def current(self, daemon: Any, item: Attempt, *, timed_out: bool = False) -> AsyncIterator[
         tuple[files.Scope, files.Ledger, files.Record, files.Note, authority.Inventory] | None
     ]:
         async with self.screened(daemon, item.agent, item.grant, {item.identifier}) as read:
@@ -350,11 +369,20 @@ class Index:
             record = ledger.records.get(item.identifier)
             note = notes.get(item.identifier)
             if not record or record.work.attempt != item.token or not _matches(record, note):
+                if note and not timed_out:
+                    self.retire_obsolete(item, record)
                 yield None
             elif record.work.state != "pending":
                 raise ConsentError("stopped")
             else:
-                yield scope, ledger, record, note, inventory
+                try:
+                    yield scope, ledger, record, note, inventory
+                except ConsentError as exc:
+                    # The edit may also win after screening, during staging.
+                    # Keep the final fence failure and discard the old result.
+                    if exc.code == "history_unavailable" and not timed_out:
+                        self.retire_obsolete(item, record)
+                    raise
 
     async def commit(self, daemon, scope: files.Scope, inventory: authority.Inventory, *,
                      write: Callable[[], None] | None = None, rename: Callable[[], None] | None = None) -> None:
@@ -456,7 +484,7 @@ class Index:
             await self.finish(daemon, item, issue, vector)
 
     async def finish(self, daemon, item: Attempt, issue: str | None, vector: list[float] | None) -> None:
-        async with self.current(daemon, item) as observed:
+        async with self.current(daemon, item, timed_out=issue == "timeout") as observed:
             if observed is None:
                 return
             scope, ledger, record, note, _ = observed
@@ -496,8 +524,9 @@ class Index:
                 async with self.lock:
                     await joined_thread(scope.discard, result)
 
-    async def run(self, daemon, batch: list[Attempt]) -> None:
-        for item in batch:
+    async def run(self, daemon, batch: deque[Attempt]) -> None:
+        while batch:
+            item = batch[0]
             try:
                 async with self.slots:
                     await self.transfer(daemon, item)
@@ -510,6 +539,10 @@ class Index:
                 # Exit on uncertain authority. No automatic retry of this batch.
                 self.issues[item.grant] = "interrupted"
                 return
+            finally:
+                # active() must see queued work and this transfer through
+                # retirement, but never a finished attempt during the next.
+                batch.popleft()
 
 
 def index_for(org: OrgState) -> Index:
@@ -591,7 +624,7 @@ def audited(org: OrgState, store: MemoryStore, agent: str, grant: str | None, wr
     if prior is None:
         receipt = Write(stamp, frozenset(), True)
     elif earlier and earlier.stamp == prior:
-        receipt = Write(stamp, earlier.predecessors | {prior}, earlier.created, earlier.enrolled)
+        receipt = replace(earlier, stamp=stamp, predecessors=earlier.predecessors | {prior})
     else:
         receipt = Write(stamp, frozenset({prior}), False)
     writes[key] = receipt
@@ -641,13 +674,8 @@ async def committed(request: Request | None, org: OrgState, store: MemoryStore, 
             if receipt.created:
                 if not mid.startswith("MEM-") or int(mid[4:]) <= scope.grant.after:
                     return
-            else:
-                old = ledger.records.get(mid)
-                if old is not None:
-                    if not receipt.continues(old, index.active()):
-                        return
-                elif receipt.enrolled is None or receipt.enrolled not in receipt.predecessors:
-                    return
+            elif not receipt.continues(ledger.records.get(mid), index.active()):
+                return
             note = notes.get(mid)
             if (not note or note.stamp != receipt.stamp
                     or hashlib.sha256(store._serialize(written).encode()).hexdigest() != note.revision):

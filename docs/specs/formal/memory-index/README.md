@@ -3,20 +3,30 @@
 [Server contract](../../2026-12-27-memory-connection.md#per-agent-index).
 THR-386 design evidence for C01 and C04–11. TLC starts with one reviewed
 version, either first work or an explicit rebuild of one current success.
-It explores up to two overlapping audited edits before admission, one
+It explores one handoff with up to two overlapping audited edits, one
 grant removal and restoration, one invalidation, one restart, one observed
-retry and two abstract ticks. A second retry and third send are available
-to fault controls. Other entries and agents compose independently here.
-The ASGI and TLS tests exercise mixed batches and shared limits.
+retry and two abstract ticks. Edits precede any retry. At most three sends
+cover a predecessor, its latest successor and one explicit retry. The
+retry fault also permits a second retry. The model tracks one note in
+one grant at a time. It assumes that only live attempts count as active.
+It cannot detect a completed attempt left in a running batch. The ASGI
+and TLS test `test_timeout_during_history` checks that implementation
+boundary by holding a second request open after a deadline or HTTP 504.
 
-* A first `Edit` clears old credit and any selected lead. Its anchor is
-  the prior enrollment or a witnessed creation. `Poll` can run after
-  either audit. It transfers the ledger anchor to the live receipt. A
-  second exact write inherits that evidence. `Enqueue` must retain the
-  latest admission opportunity while eligible. The model assumes one
-  exact stamp chain for this agent, grant and note. An untracked rewrite,
-  lost access or a matching secret invalidates it. Cancellation of the
-  admission, grant loss or restart also ends continuity.
+* The first `Edit` clears old credit and any selected lead. It can
+  interrupt review or pending work through staging. `priorSends` starts
+  at −1 and records whether the obsolete revision reached the wire (0 or
+  1). The second linked edit inherits the same evidence. `NoReplay`
+  bounds sends separately before and after this handoff.
+* For pending work, `RetireOld` represents the exact obsolete attempt
+  exiting after audit. `Poll` can transfer the stale row's evidence to
+  the live receipt before retirement (`polled`) or after it (`retired`
+  to `receipt`). Either order preserves the opportunity for `Enqueue`.
+  If admission wins first, old completion has no effect. The model assumes
+  one exact stamp and attempt chain for this agent, grant and note.
+  Cancellation or timeout is abstracted as `CancelAdmission`. Stop, grant
+  loss, invalidation or restart ends continuity. An untracked rewrite,
+  lost access or a matching secret counts as invalidation.
 * `BeginRead` represents a stalled content screen, including progress
   competing with admission, transfer or receipt. The representative
   native slot stays occupied after caller cancellation until `Retire`.
@@ -51,23 +61,30 @@ Use the [pinned TLC 2.19 jar](../task-lifecycle/README.md), OpenJDK
 ```
 
 Replace both occurrences of `current` with each control name. These bounded
-checks run outside CI. Each control below deliberately introduces a fault.
+checks run outside CI with deadlock checking off. The current run checks
+`CurrentOnly`, `NoReplay`, `Clean` and `Bounded`. The fault controls below
+produce safety (exit 12) or temporal (exit 13) counterexamples. The two
+retirement traces start with Enqueue, OpenKey, Prepare and Send. Both
+end with one send and a lost successor. The poll variant first records
+retirement, then loses that evidence on Poll.
 
 | Config | Exit | Generated / distinct | Observation |
 | --- | --- | --- | --- |
-| current | 0 | 52640 / 12618 | Depth 21, queue empty, no error |
-| dispatch | 12 | 1243 / 499 | Stop after preparation, then Send |
-| publish | 12 | 4634 / 1450 | Stop after validation, then Return |
-| screen | 12 | 1246 / 503 | Invalidate after preparation, then Send |
-| credit | 12 | 4637 / 1454 | Invalidate after validation, then Return |
-| key | 12 | 119 / 78 | Revoke leaves the grant live during OpenKey |
-| mutex | 12 | 54 / 41 | BeginRead, Revoke leaves the grant live |
-| poll | 12 | 421 / 214 | Edit, Poll loses the sole ledger anchor, Enqueue loses the edit |
-| chain | 12 | 218 / 126 | Two linked edits lose the latest enqueue |
-| replace | 12 | 10 / 10 | Enqueue erases the current success |
-| retry | 12 | 18310 / 5009 | Two failures consume the same retry twice |
-| replay | 12 | 6 / 6 | Restart queues work without a new review |
-| restore | 12 | 30 / 28 | Revoke and restore reuse the old permit |
-| use | 12 | 363 / 193 | Choose, Invalidate, Use accepts a stale candidate |
-| purge | 13 | 31724 / 8028 | A revoked success survives invalidation, restart and restore |
-| deadline | 13 | 25916 / 7563 | Revoke, restart, invalidate, restore and stutter without fallback |
+| current | 0 | 80039 / 19332 | Depth 26, queue empty, no error |
+| dispatch | 12 | 2009 / 734 | Stop after preparation, then Send |
+| publish | 12 | 6913 / 2031 | Stop after validation, then Return |
+| screen | 12 | 2011 / 738 | Invalidate after preparation, then Send |
+| credit | 12 | 6915 / 2035 | Invalidate after validation, then Return |
+| key | 12 | 197 / 121 | Revoke leaves the grant live during OpenKey |
+| mutex | 12 | 57 / 45 | BeginRead, Revoke leaves the grant live |
+| poll | 12 | 312 / 166 | Edit, Poll loses the sole ledger anchor, Enqueue loses the edit |
+| retire | 12 | 6880 / 2021 | Send, Edit, RetireOld loses proof, Enqueue loses the successor |
+| retirePoll | 12 | 10410 / 2926 | Send, Edit, RetireOld, Poll drops proof, Enqueue loses the successor |
+| chain | 12 | 120 / 79 | Two linked edits lose the latest enqueue |
+| replace | 12 | 11 / 11 | Enqueue erases the current success |
+| retry | 12 | 26399 / 7082 | Two failures consume the same retry twice |
+| replay | 12 | 7 / 7 | Restart queues work without a new review |
+| restore | 12 | 41 / 38 | Revoke and restore reuse the old permit |
+| use | 12 | 445 / 227 | Choose, Invalidate, Use accepts a stale candidate |
+| purge | 13 | 56075 / 14022 | A revoked success survives invalidation, restart and restore |
+| deadline | 13 | 38478 / 11217 | Revoke, restart, invalidate, restore and stutter without fallback |

@@ -1,14 +1,15 @@
 ---------------------------- MODULE MemoryIndex ----------------------------
-EXTENDS Naturals, TLC
+EXTENDS Integers, TLC
 CONSTANT Fault
 VARIABLES grant, current, phase, permit, sends, stopped, retries, boot,
-          disk, lead, wait, violation, retained, anchor, reader
+          disk, lead, wait, violation, retained, anchor, reader, priorSends
 
 core == <<grant, current, phase, permit, sends, stopped, retries, boot,
           disk, lead, wait, violation, retained>>
-vars == <<core, anchor, reader>>
+vars == <<core, anchor, reader, priorSends>>
 
-Init == /\ grant = 1 /\ current = TRUE /\ phase = "reviewed"
+Init == /\ priorSends = -1
+        /\ grant = 1 /\ current = TRUE /\ phase = "reviewed"
         /\ permit = 1 /\ sends = 0 /\ retries = 0 /\ boot = 0
         /\ stopped = FALSE /\ retained \in {0, 1} /\ disk = retained /\ lead = 0 /\ wait = 2
         /\ violation = "none" /\ anchor = "none" /\ reader = "idle"
@@ -21,19 +22,32 @@ Advance(a, b) ==
 
 \* A tracked predecessor or an overlapping authorized creation. The first
 \* audit invalidates old credit. A second PUT requires the exact prior stamp.
+Pending == phase \in {"queued", "opening", "prepared", "received", "staged"}
 Editing == phase \in {"edited", "linked"}
-Edit == /\ phase \in {"reviewed", "edited"} /\ Allowed
-        /\ phase' = IF phase = "reviewed" THEN "edited" ELSE "linked"
+Edit == /\ Allowed /\ retries = 0
+        /\ (phase = "edited" \/ (priorSends = -1 /\ (phase = "reviewed" \/ Pending)))
+        /\ phase' = IF phase = "edited" THEN "linked" ELSE "edited"
+        /\ priorSends' = sends
         /\ anchor' = IF phase = "edited" THEN anchor
+                      ELSE IF Pending THEN "active"
                       ELSE IF retained = 1 THEN "ledger" ELSE "creation"
         /\ retained' = 0 /\ disk' = 0 /\ lead' = 0
         /\ UNCHANGED <<grant, current, permit, sends, stopped, retries, boot, wait, violation, reader>>
 
 Poll == /\ Editing /\ Allowed /\ reader # "waiting"
-        /\ anchor' = IF anchor = "ledger"
-                      THEN IF Fault = "poll" THEN "none" ELSE "receipt"
-                      ELSE anchor
+        /\ anchor' = CASE anchor = "ledger" -> IF Fault = "poll" THEN "none" ELSE "receipt"
+                        [] anchor = "active" -> "polled"
+                        [] anchor = "retired" -> IF Fault = "retirePoll" /\ priorSends = 1
+                                                 THEN "none" ELSE "receipt"
+                        [] OTHER -> anchor
         /\ UNCHANGED <<core, reader>>
+
+\* Normal retirement of this exact queued or sent predecessor. Its send
+\* count and the presence of the old row are independent of old credit.
+RetireOld == /\ Editing /\ Allowed /\ anchor \in {"active", "polled"}
+             /\ anchor' = IF anchor = "polled" THEN "receipt"
+                           ELSE IF Fault = "retire" /\ priorSends = 1 THEN "none" ELSE "retired"
+             /\ UNCHANGED <<core, reader>>
 
 CancelAdmission == /\ Editing /\ phase' = "unfinished" /\ anchor' = "none"
                    /\ UNCHANGED <<grant, current, permit, sends, stopped, retries, boot,
@@ -55,7 +69,6 @@ Enqueue == /\ phase \in {"reviewed", "edited", "linked"} /\ Allowed
 OpenKey == Advance("queued", "opening")
 Prepare == Advance("opening", "prepared")
 Validate == Advance("received", "staged")
-Pending == phase \in {"queued", "opening", "prepared", "received", "staged"}
 
 Send == /\ phase = "prepared" /\ sends < 3
         /\ (Allowed \/ Fault = "dispatch" \/ (Fault = "screen" /\ ~current))
@@ -72,7 +85,7 @@ Retry == /\ phase = "failed" /\ current /\ grant = permit
          /\ retries' = retries + 1 /\ phase' = "queued" /\ stopped' = FALSE
          /\ UNCHANGED <<grant, current, permit, sends, boot, disk, lead, wait, violation>>
 
-Stop == /\ Pending /\ ~stopped
+Stop == /\ (Pending \/ Editing) /\ ~stopped
         /\ stopped' = TRUE
         /\ UNCHANGED <<grant, current, phase, permit, sends, retries, boot, disk, lead, wait, violation>>
 
@@ -122,13 +135,16 @@ Normal == /\ UNCHANGED <<retained, reader>>
                  /\ (Enqueue \/ OpenKey \/ Prepare \/ Send \/ Validate \/ Return \/ Fail \/ Retry)
               \/ Stop \/ Invalidate \/ Revoke \/ Restore \/ Restart \/ Choose \/ Use \/ Tick \/ Purge)
           /\ anchor' = IF Editing' /\ Allowed' THEN anchor ELSE "none"
-Next == Normal \/ Edit \/ Poll \/ CancelAdmission \/ ReadStep
-Clock == Tick /\ UNCHANGED <<retained, reader, anchor>>
-Cleanup == Purge /\ UNCHANGED <<retained, reader, anchor>>
+Next == Edit \/ (UNCHANGED priorSends /\
+                 (Normal \/ Poll \/ RetireOld \/ CancelAdmission \/ ReadStep))
+Clock == Tick /\ UNCHANGED <<retained, reader, anchor, priorSends>>
+Cleanup == Purge /\ UNCHANGED <<retained, reader, anchor, priorSends>>
 Spec == Init /\ [][Next]_vars /\ WF_vars(Clock) /\ WF_vars(Cleanup)
 CurrentOnly == /\ violation = "none" /\ phase # "lost"
                /\ (retained = 1 /\ grant = permit /\ current => Usable)
-NoReplay == sends <= 1 + retries /\ retries <= 1 /\ (boot = 1 => phase # "queued" \/ retries > 0)
+NoReplay == /\ priorSends \in -1..1
+            /\ sends <= (IF priorSends = -1 THEN 0 ELSE priorSends) + 1 + retries
+            /\ retries <= 1 /\ (boot = 1 => phase # "queued" \/ retries > 0)
 Clean == (disk # 0 /\ ~Usable) ~> (disk = 0)
 Bounded == <>(wait = 0)
 =============================================================================

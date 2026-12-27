@@ -1803,8 +1803,14 @@ interrupted work, purge and index capacity. The ordering checks race an
 independent Org Secrets writer against the TLS handoff and ledger rename,
 poll between and after successive audited edits, verify both SQLite
 audits and the final note at the receiver, and interrupt replacement of
-usable vectors. They hold a Memory key read, an Org Secrets status probe
-and first secret creation on the fake OS service. Disable or removal must
+usable vectors. They also retire a queued or sent predecessor after the
+PUT audit and before admission, compare both progress orders and check
+current GET, keyword search and cold vector credit. In a two-note history
+batch, the first request hits a local deadline or receives HTTP 504 while
+its edit waits for admission. The second request must proceed without a
+third send. Only the second note becomes usable. The checks also hold a
+Memory key read, an Org Secrets status probe and first secret creation
+on the fake OS service. Disable or removal must
 persist before release, even with a progress poll or receipt waiting for
 screening. A fresh process checks the tombstone or encrypted ledger
 before progress can reconcile it. The runner enters the Memory router

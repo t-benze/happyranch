@@ -248,16 +248,29 @@ the cutoff, and the actual raw revision matching the written record.
 A PUT must continue an already tracked file instance or an overlapping
 authorized creation. While the note writer still owns serialization,
 each successful audit links the prior and resulting file stamps under
-one grant. For overlapping edits, progress discards the obsolete vector
-and ledger credit. Before it does, it can transfer the enrolled predecessor
-stamp to the live audited write for this exact agent, grant and note. The
-next audited PUT must start at that write's resulting stamp. Only the
-latest matching receipt can admit work. Unfinished or interrupted first
-attempts supply no enrollment. Settlement, cancellation of that admission,
-Stop, invalidation, grant loss and restart end the volatile proof. It cannot
-bridge an untracked rewrite, even with identical text.
-A matching number, timestamp, slug or edit alone
-cannot establish consent. Titles and bodies
+one grant. The next audited PUT must start at the preceding write's
+resulting stamp. Only the latest matching receipt can admit work.
+
+A queued or sent predecessor can become obsolete after audit but before
+admission, including during final ledger staging. On normal retirement
+it leaves its exact file stamp and attempt token on the live write chain
+for that agent, grant and note. Progress can discard the obsolete row
+before or after retirement. Only reconciliation can preserve the row's
+enrollment evidence across deletion. A pending predecessor must still be
+active or match that exact retirement. Neither path transfers old credit.
+The successor must pass fresh screening and gets its own attempt.
+
+Only the current transfer and the remaining queue count as active in
+a running batch. A finished attempt leaves that set before the next
+transfer begins. An unfinished, interrupted or timed-out pending attempt
+cannot supply retirement evidence, even if later notes are still running.
+This includes local deadlines and HTTP 408 or 504 responses. Settlement
+or cancellation of the admission, Stop, invalidation, grant loss and
+restart end the volatile proof. It cannot bridge an untracked rewrite,
+even with identical text.
+
+A matching number, timestamp, slug or edit alone cannot establish consent.
+Titles and bodies
 are sent as the parsed title, one newline and the parsed body, preserving
 its final newline. There is no task context, metadata, transcript, attachment,
 proposal or KB lookup. Require unambiguous regular files, private agent

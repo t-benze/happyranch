@@ -1720,8 +1720,11 @@ preview and confirmation for earlier notes. Use the
 to inspect progress, stop unfinished work, retry failures or rebuild damaged
 vectors. During a rebuild, a valid vector still counts as usable while its
 replacement is pending, failed or unfinished. Review interrupted replacements
-in reindex mode. Polling progress between overlapping audited edits drops
-old credit while the latest linked edit remains eligible for admission.
+in reindex mode. An eligible edit can replace work still queued or already
+sent. If that work retires after the edit is audited, the latest linked
+edit remains eligible with or without a progress poll. Old credit is lost.
+A timeout ends that attempt even while other notes in the same batch
+are running. Interrupted work cannot establish eligibility.
 A stalled OS service can delay a key read or content screening during
 progress and transfer. Disable can still revoke the grant. Restart cleans
 revoked files without resuming sends. Task briefs stay local on this path.
