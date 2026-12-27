@@ -128,7 +128,14 @@ in progress. Active run-owned growth and its cancellation sample keep
 the original traversal. On selected decisions the parent still visits
 each node and member for depth accounting. It omits a repeated scalar
 check and character scan only when both the key and any direct string
-value fit the covered 512-character size. Longer pairs keep both scans.
+value fit the covered 512-character size. Longer pairs keep both scans
+except for a long rebrief supplement in the immediate workflow object.
+A later cumulative full-source writer may omit only the second value
+character scan after proving the finished replacement, distinct Start,
+all original releases, unique actor result, exact command and effects,
+and identical native decision text in that replay. Admission, release
+and the replacement write retain both scans. See the
+[reusable workflow contract](reusable-workflows.md) for the proof and charges.
 Nonobject roots retain their own walk. Malformed envelopes use the same
 lexical fallback with all earlier charges retained.
 

@@ -423,9 +423,14 @@ class WorkflowContinuation:
                 captures=captures, authority=self.org.workflow_authority, remaining=remaining)
             if first:
                 # Adoption and its actual empty delivered page belong to this first callback.
-                page = snapshot_delivery(conn, task_id, agent, session_id)
+                page = snapshot_delivery(conn, task_id, agent, session_id, later_writer=False)
                 _require(not page['notifications'], 'workflow_first_delivery_conflict')
             start_effects = dict(action='workflow_start', run_ids=[item.run_id for item in admissions])
+
+        # The Start branch also owns both post-insert validations. Neither
+        # admission nor a new replacement may use historical scan relief.
+        later_writer = start_effects is None and (
+            parsed.action == 'workflow_wait' or parsed.workflow['action'] == 'cancel')
 
         def apply() -> dict:
             result = apply_effects()
@@ -438,7 +443,8 @@ class WorkflowContinuation:
         def apply_effects() -> dict:
             addressed = (tuple(parsed.run_ids) if parsed.action == 'workflow_wait' else
                 (parsed.workflow['run_id'],) if parsed.action == 'workflow_control' else ())
-            state = observe_dependencies(conn, self.db, task_id, addressed_run_ids=addressed)
+            state = observe_dependencies(conn, self.db, task_id, addressed_run_ids=addressed,
+                                         later_writer=later_writer)
             _require(state is not None, 'workflow_dependencies_unavailable')
             if parsed.action == 'workflow_wait':
                 _require(set(parsed.run_ids) <= set(state['run_ids']), 'workflow_run_not_owned')
@@ -476,7 +482,8 @@ class WorkflowContinuation:
             return {'action': parsed.action}
 
         consume_decision_uncommitted(conn, initiator_task_id=task_id, principal=agent,
-            session_id=session_id, result_id=result_id, decision=_bytes(value), apply=apply)
+            session_id=session_id, result_id=result_id, decision=_bytes(value), apply=apply,
+            later_writer=later_writer)
         return True
 
     def prompt_context(self, task: Any) -> str:

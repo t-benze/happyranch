@@ -236,6 +236,7 @@ def _graph(conn: sqlite3.Connection, metadata: dict, task_id: str | None, budget
 def _native_metadata(conn: sqlite3.Connection, data: dict[str, list[dict]], budget: _ReadBudget, *,
                      schema_budget: _ReadBudget,
                      verified_decisions: bool = False, full_source: bool = False,
+                     rebriefs: dict[int, str] | None = None,
                      retained_budget: _Budget | None = None,
                      native_repeat: Callable[[int, int], bool] | None = None) -> None:
     """Retain old Coding discrimination on the native rows in this graph.
@@ -260,6 +261,12 @@ def _native_metadata(conn: sqlite3.Connection, data: dict[str, list[dict]], budg
                if key.endswith('result_id') and value is not None}
     generic_runs = {row['id'] for row in data['workflow_seq_runs'] if row.get('engine_version', 1) == 2}
     terminal_visits = set()
+    # Replay has checked each original outer binding and its source owner.
+    # Require a positive release for every member, including all siblings.
+    released = None
+    if rebriefs:
+        budget.reserve(1024 + 512 * len(generic_runs))
+        released = set()
     for row in data['workflow_seq_evidence']:
         budget.step()
         if row['run_id'] not in generic_runs or row['kind'] not in ('terminal', 'outer'):
@@ -268,11 +275,24 @@ def _native_metadata(conn: sqlite3.Connection, data: dict[str, list[dict]], budg
         # callbacks can be trusted before any scalar result_id is populated.
         # Source-outer IDs are also retained (and already match the run column).
         proof = _decode(_hashed(row['evidence_bytes'], row['evidence_digest']), budget)
+        if released is not None:
+            budget.step()
+            if row['kind'] == 'outer' and row['visit_id'] is None:
+                budget.work(3)
+                if proof.get('positive') is True and type(proof.get('result_id')) is int:
+                    released.add(row['run_id'])
         if row['kind'] == 'terminal':
             terminal_visits.add(row['visit_id'])
         for reference in (proof, proof.get('callback')):
             if reference is not None and reference.get('result_id') is not None:
                 results.add(reference['result_id'])
+    if released is not None:
+        members = data['workflow_seq_source_memberships']
+        budget.work(4 + 2 * len(generic_runs) + 3 * len(members))
+        if (released != generic_runs or {m['run_id'] for m in members} != generic_runs
+                or len({m['source_task_id'] for m in members}) != 1
+                or len({m['source_result_id'] for m in members}) < 2):
+            rebriefs = None
     # Only this cumulative invocation owns the last successful compile.
     # Never extend it into record settlement or substituted batch headers.
     cumulative_source = full_source and not legacy._settle_records
@@ -323,7 +343,19 @@ def _native_metadata(conn: sqlite3.Connection, data: dict[str, list[dict]], budg
                         _require(not _coding_scalar(column, raw), 'native_coding_metadata_conflict')
                     else:
                         decision = table == 'task_results' and column == 'decision_json'
+                        historical = False
+                        if decision and rebriefs:
+                            legacy.step()
+                            original = rebriefs.get(row[0])
+                            if original is not None:
+                                from runtime.workflows.sequential_start_metadata import _reserve
+                                _reserve(legacy, 512)
+                                legacy.step()
+                                historical = type(raw) is str and raw == original
+                                legacy.step()
+                                original = None
                         _refuse_coding_metadata(raw, location=table + '.' + column, budget=legacy,
+                            historical_rebrief=historical,
                             sequential=data if decision else None, result_id=row[0] if decision else None,
                             verified_decision=decision and verified_decisions,
                             retain_originals=decision and cumulative_source,
@@ -350,7 +382,7 @@ def _native_metadata(conn: sqlite3.Connection, data: dict[str, list[dict]], budg
 def _replay(conn: sqlite3.Connection, metadata: dict, data: dict[str, list[dict]], *,
             expected_org_slug: str, budget: _ReadBudget, schema_budget: _ReadBudget,
             fresh_fences: dict | None = None, full_settings: bool = False, full_source: bool = False,
-            cumulative_writer: bool = False,
+            cumulative_writer: bool = False, later_writer: bool = False,
             run_batch: dict | None = None, fresh_classic_start: dict | None = None,
             retained_budget: _Budget | None = None,
             native_repeat: Callable[[int, int], bool] | None = None) -> dict:
@@ -404,6 +436,7 @@ def _replay(conn: sqlite3.Connection, metadata: dict, data: dict[str, list[dict]
                 sorted(rv, key=lambda row: row['ordinal']), sorted(re, key=lambda row: row['sequence']),
                 outputs, budget, [row for row in data['workflow_seq_evidence']
                                  if row['run_id'] == run['id'] and row['kind'] == 'observation'])
+    rebriefs = None
     if 'workflow_seq_source_wait_sets' in metadata:
         for table in ('workflow_seq_assignments', 'workflow_seq_controls', 'workflow_seq_node_counters'):
             _require(all(row['run_id'] in runs and runs[row['run_id']]['engine_version'] == 2
@@ -412,8 +445,12 @@ def _replay(conn: sqlite3.Connection, metadata: dict, data: dict[str, list[dict]
             validate_batch_history, validate_initiator_history, validate_run_inbox, validate_run_pending,
         )
         if run_batch is None:
+            if (later_writer and cumulative_writer and full_source and retained_budget is None
+                    and not budget._settle_records and data['workflow_seq_controls']):
+                budget.reserve(512)
+                rebriefs = {}
             validate_initiator_history(conn, data, runs, visits, events, definitions, budget, expected_org_slug,
-                                       cumulative_writer=cumulative_writer)
+                                       cumulative_writer=cumulative_writer, rebriefs=rebriefs)
         else:
             validate_batch_history(conn, run_batch,
                 {row['id']: row for row in run_batch['workflow_seq_runs']}, budget, expected_org_slug,
@@ -449,7 +486,8 @@ def _replay(conn: sqlite3.Connection, metadata: dict, data: dict[str, list[dict]
                 break
     _native_metadata(conn, native, budget, schema_budget=schema_budget, retained_budget=retained_budget,
                      verified_decisions=cumulative_source or discharged,
-                     full_source=cumulative_source, native_repeat=native_repeat)
+                     full_source=cumulative_source, native_repeat=native_repeat,
+                     rebriefs=rebriefs if cumulative_source else None)
     return definitions
 
 
@@ -590,7 +628,7 @@ def read_write_history(conn: sqlite3.Connection, *, expected_org_slug: str, dead
                        definition_ids: frozenset[str] = frozenset(), settings_ids: frozenset[str] = frozenset(),
                        run_write: bool = False, fresh_fences: dict | None = None,
                        retained_budget: _Budget | None = None,
-                       fresh_start: dict | None = None) -> ScopedSequentialHistory:
+                       fresh_start: dict | None = None, later_writer: bool | None = None) -> ScopedSequentialHistory:
     """Replay explicit roots, selecting run-owned scope only when requested.
 
     The caller owns the existing transaction, locks and absolute deadline. This
@@ -634,6 +672,11 @@ def read_write_history(conn: sqlite3.Connection, *, expected_org_slug: str, dead
                              budget=budget, schema_budget=observed,
                              fresh_fences=fresh_fences, full_settings=not narrow, full_source=not narrow,
                              run_batch=batch if narrow else None, cumulative_writer=not narrow,
+                             # Direct addressed W reads have run roots only. Control callers
+                             # explicitly distinguish progression from admission and publication.
+                             later_writer=(later_writer if later_writer is not None else
+                                           run_write and bool(run_ids) and not source_ids)
+                             and not definition_ids and not settings_ids and fresh_start is None,
                              fresh_classic_start=fresh_start if not layout.pending else None,
                              retained_budget=retained_budget)
     budget.check()

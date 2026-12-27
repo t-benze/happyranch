@@ -190,7 +190,8 @@ def _coding_scalar(key: str, value: object, *, incomplete: bool = False) -> bool
             or (incomplete and any(item.startswith(value) for item in (*prefixes, *values))))
 
 
-def _coding_value(value: object, budget: _Budget | None, checked_pairs: bool = False) -> bool:
+def _coding_value(value: object, budget: _Budget | None, checked_pairs: bool = False, *,
+                  rebrief_command: bool = False) -> bool:
     """Recognize reserved typed metadata, not mentions in document prose."""
     if budget is not None:
         budget.step()
@@ -200,11 +201,15 @@ def _coding_value(value: object, budget: _Budget | None, checked_pairs: bool = F
                 budget.step()
             # The pairs hook already checked every occurrence. Only elide
             # repeated scalar scans within the covered 512-character envelope.
-            # Longer text retains its original hard refusal path. Keep every
+            # Keep the long-key and cancellation refusal paths and every
             # recursive entry, including arrays, for the depth guard.
             if not checked_pairs or len(key) > 512 or (isinstance(item, str) and len(item) > 512):
                 if budget is not None:
-                    for text in (key, item):
+                    # Only the immediate, authenticated workflow dictionary.
+                    # Keep the key walk, scalar check and every recursive entry.
+                    if rebrief_command:
+                        budget.step()
+                    for text in ((key,) if rebrief_command and key == 'supplement' else (key, item)):
                         if isinstance(text, str):
                             for _ in text:
                                 budget.step()
@@ -315,7 +320,8 @@ def _refuse_coding_metadata(raw: object, *, location: str, budget: _Budget | Non
                            sequential: dict | None = None, result_id: int | None = None,
                            recognition_budget: _Budget | None = None,
                            compile_pin: Callable | None = None,
-                           verified_decision: bool = False, retain_originals: bool = False) -> None:
+                           verified_decision: bool = False, retain_originals: bool = False,
+                           historical_rebrief: bool = False) -> None:
     def original() -> None:
         # None is ordinary discrimination, independent of mapping/queued enrollment.
         # Selected coding rows pass their enclosing budget unchanged, including fallback.
@@ -340,8 +346,11 @@ def _refuse_coding_metadata(raw: object, *, location: str, budget: _Budget | Non
                     # json invokes this hook for every nested object, including
                     # duplicate keys. Check typed scalars and walk each budgeted
                     # value before insertion, even when a later pair replaces it.
+                    if historical_rebrief and budget is not None:
+                        budget.step()
                     if ((key in _CODING_KEYS and _coding_scalar(key, value))
-                            or (budget is not None and _coding_value(value, budget, verified_decision))):
+                            or (budget is not None and _coding_value(value, budget, verified_decision,
+                                rebrief_command=historical_rebrief and key == 'workflow'))):
                         raise ValueError(f'workflow_coding_data_unsupported: {location}; complete family reader required')
                     result[key] = value
                 return result

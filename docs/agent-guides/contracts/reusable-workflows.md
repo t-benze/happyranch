@@ -3618,9 +3618,19 @@ For the same selected decisions, parent walks retain all recursive
 entries and member steps. The inner hook already checked every pair,
 including overwritten values. A parent skips a second scalar and text
 scan for keys and direct string values of at most 512 characters each.
-Longer pairs retain their full cost to preserve hard cancellation
-refusals. Nonobject roots and malformed fallback keep their own scans
-on the same cumulative allowance.
+Long cancellation text, nonobject roots and malformed fallback keep
+their full scans on the same cumulative allowance.
+
+A later cumulative full-source writer can omit the second character walk
+of a long rebrief supplement in the immediate workflow object. This requires
+a finished replacement, a distinct Start result on that source, positive
+original outer releases for every member, a unique completed actor result,
+exact command and effect bytes against its control and the identical native
+decision string reacquired in this replay. Every inner occurrence, key,
+scalar check and recursive entry remains charged. Eligibility, comparison
+and disposal use the original ledgers. A miss keeps the original walk.
+Admission (including its dependencies and receipt), direct release, new
+replacement writes, run-owned reads and independent readers get no credit.
 
 Only full-source replay without substituted batch headers on a cumulative
 native ledger can reuse plural start work. Each parsed member keeps its

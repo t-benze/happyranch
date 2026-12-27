@@ -27,7 +27,7 @@ def observe_dependencies(conn: sqlite3.Connection, db: Any, task_id: str, *,
                          reuse_validated_page: bool = False,
                          expected_result: tuple[str, str, int] | None = None,
                          ordinary_wake: bool = False,
-                         preview: bool = False) -> dict | None:
+                         preview: bool = False, later_writer: bool = True) -> dict | None:
     """Read dependencies in the caller's snapshot, without installing storage.
 
     Selected qualification retains its existing budgets; indexed observations
@@ -51,7 +51,7 @@ def observe_dependencies(conn: sqlite3.Connection, db: Any, task_id: str, *,
             return None
         if not narrow:
             validate_control_write(conn, org_slug=org_slug, deadline=budget.deadline,
-                run_ids=frozenset(), source_ids=frozenset((task_id,)))
+                run_ids=frozenset(), source_ids=frozenset((task_id,)), later_writer=later_writer)
         tasks = source_rows(conn, task_id, budget) if narrow else _rows(conn, 'tasks', budget, 'id=?', (task_id,))
         _require(len(tasks) == 1, 'initiator_identity_conflict')
         task = tasks[0]
@@ -283,7 +283,7 @@ def delivered_page(conn: sqlite3.Connection, initiator_task_id: str, principal: 
 
 
 def snapshot_delivery(conn: sqlite3.Connection, initiator_task_id: str, principal: str,
-                      session_id: str, *, cursor: str | None = None) -> dict:
+                      session_id: str, *, cursor: str | None = None, later_writer: bool = True) -> dict:
     """Call exactly ONCE per genuinely admitted SID, in its admission writer.
 
     Existing nonempty delivery rows replay without writes. Zero rows cannot
@@ -329,12 +329,14 @@ def snapshot_delivery(conn: sqlite3.Connection, initiator_task_id: str, principa
         if narrow:
             validate_session(conn, metadata, audience['org_slug'], initiator_task_id, session_id, budget)
         else:
-            _validate_write(conn, audience['org_slug'], budget, source_id=initiator_task_id)
+            _validate_write(conn, audience['org_slug'], budget, source_id=initiator_task_id,
+                            later_writer=later_writer)
         return _page(conn, initiator_task_id, session_id, budget)
 
 
 def _validate_write(conn: sqlite3.Connection, org_slug: str, budget: _ReadBudget,
-                    *, source_id: str | None = None, batch_runs: tuple[str, ...] | None = None) -> None:
+                    *, source_id: str | None = None, batch_runs: tuple[str, ...] | None = None,
+                    later_writer: bool = False) -> None:
     """Validate an eligible original publication batch or the complete fallback."""
     from runtime.workflows.sequential_control import validate_control_write
     if batch_runs is not None:
@@ -353,7 +355,7 @@ def _validate_write(conn: sqlite3.Connection, org_slug: str, budget: _ReadBudget
         return
     validate_control_write(conn, org_slug=org_slug, deadline=budget.deadline, reserve_cancellation=True,
         run_ids=None if source_id is None else frozenset(),
-        source_ids=frozenset() if source_id is None else frozenset((source_id,)))
+        source_ids=frozenset() if source_id is None else frozenset((source_id,)), later_writer=later_writer)
 
 
 def native_decision(raw: bytes, budget: _ReadBudget) -> dict:
@@ -370,7 +372,8 @@ def native_decision(raw: bytes, budget: _ReadBudget) -> dict:
 
 
 def _decision(conn: sqlite3.Connection, task_id: str, principal: str, session_id: str,
-              result_id: int, decision: bytes, budget: _ReadBudget, *, descriptors: dict | None = None) -> dict:
+              result_id: int, decision: bytes, budget: _ReadBudget, *, descriptors: dict | None = None,
+              originals: dict[int, str] | None = None) -> dict:
     _require(type(result_id) is int and result_id > 0 and type(decision) is bytes
         and 0 < len(decision) <= 1048576, 'initiator_result_invalid')
     _result(conn, result_id, task_id, principal, session_id, budget)
@@ -390,12 +393,15 @@ def _decision(conn: sqlite3.Connection, task_id: str, principal: str, session_id
         if key in stored and (key not in value or not _same(value[key], stored[key], budget, signed_zero=True)):
             _carrier(stored[key], budget)
     _require(_bytes(stored) == decision and rows[0]['status'] == 'completed', 'initiator_decision_conflict')
+    if originals is not None:
+        budget.reserve(256)  # Retain the already charged string through native comparison.
+        originals[result_id] = rows[0]['decision_json']
     return value
 
 
 def consume_decision_uncommitted(conn: sqlite3.Connection, *, initiator_task_id: str, principal: str,
                                  session_id: str, result_id: int, decision: bytes,
-                                 apply: Callable[[], dict]) -> bytes:
+                                 apply: Callable[[], dict], later_writer: bool = False) -> bytes:
     """Authenticate deliveries, apply once, and receipt effects with the result.
 
     `apply` is the internal result consumer's effect writer, on this SAME
@@ -461,7 +467,8 @@ def consume_decision_uncommitted(conn: sqlite3.Connection, *, initiator_task_id:
         if narrow:
             validate_session(conn, metadata, audience['org_slug'], initiator_task_id, session_id, budget, result_id=result_id)
         else:
-            _validate_write(conn, audience['org_slug'], budget, source_id=initiator_task_id)
+            _validate_write(conn, audience['org_slug'], budget, source_id=initiator_task_id,
+                            later_writer=later_writer)
         return raw
 
 
@@ -649,11 +656,25 @@ def validate_run_pending(conn: sqlite3.Connection, data: dict, budget: _ReadBudg
 
 def validate_initiator_history(conn: sqlite3.Connection, data: dict, runs: dict, visits: dict,
                                events: dict, definitions: dict, budget: _ReadBudget, org_slug: str, *,
-                               cumulative_writer: bool = False) -> None:
+                               cumulative_writer: bool = False,
+                               rebriefs: dict[int, str] | None = None) -> None:
     """Authenticate S5 normalized rows on the original complete-read budget."""
     validate_batch_history(conn, data, runs, budget, org_slug, cumulative_writer=cumulative_writer)
     actual = validate_run_inbox(data, runs, visits, events, definitions, budget)
-    expected_consumed = validate_session_history(conn, data, actual, budget, cumulative_writer=cumulative_writer)
+    controls = None
+    if rebriefs is not None:
+        rows = data['workflow_seq_controls']
+        budget.reserve(512 + 256 * len(rows))
+        controls = {}
+        for control in rows:
+            budget.work(4)  # index, uniqueness, finished replacement, disposal
+            actor = control['actor_result_id']
+            if actor in controls or control['action'] != 'rebrief' or control['new_visit_id'] is None:
+                controls[actor] = None
+            else:
+                controls[actor] = control if runs[control['run_id']]['state'] == 'finished' else None
+    expected_consumed = validate_session_history(conn, data, actual, budget, cumulative_writer=cumulative_writer,
+                                                 controls=controls, rebriefs=rebriefs)
     if 'workflow_seq_pending' in data:
         budget.work(len(data['workflow_seq_pending']) + len(data['workflow_seq_inbox']) + len(expected_consumed))
         pending = {(row['initiator_task_id'], row['notification_id']) for row in data['workflow_seq_pending']}
@@ -663,11 +684,12 @@ def validate_initiator_history(conn: sqlite3.Connection, data: dict, runs: dict,
 
 
 def _receipt_value(conn: sqlite3.Connection, row: dict, page: list[str],
-                   budget: _ReadBudget, *, descriptors: dict | None = None) -> tuple[dict, dict]:
+                   budget: _ReadBudget, *, descriptors: dict | None = None,
+                   originals: dict[int, str] | None = None) -> tuple[dict, dict]:
     budget.step()
     decision = _hashed(row['decision_bytes'], row['decision_digest'])
     value = _decision(conn, row['initiator_task_id'], row['principal'], row['session_id'], row['result_id'],
-                      decision, budget, descriptors=descriptors)
+                      decision, budget, descriptors=descriptors, originals=originals)
     raw = _hashed(row['receipt_bytes'], row['receipt_digest'])
     _require(len(raw) <= 49152, 'initiator_receipt_bounds')
     receipt = _decode(raw, budget)
@@ -787,10 +809,40 @@ def _validate_receipt_effects(conn: sqlite3.Connection, org_slug: str, wait_id: 
     budget.check()
 
 
+def _matches_rebrief(row: dict, control: dict, value: dict, receipt: dict, budget: _ReadBudget) -> bool:
+    """Join the two already authenticated records without relying on optional effect checks."""
+    budget.reserve(512)  # closed envelope comparison and release
+    budget.work(12)  # actor, action, closed envelope, workflow and effects
+    if (row['initiator_task_id'] != control['actor_task_id'] or row['principal'] != control['actor_principal']
+            or row['session_id'] != control['actor_session_id'] or value.get('action') != 'workflow_control'
+            or len(value) > 4 or not value.keys() <= {'action', 'workflow', 'consume_notifications',
+                                                       '_manager_self_evaluation'}):
+        return False
+    command, effects = value.get('workflow'), receipt['effects']
+    if type(command) is not dict or len(command) > 11 or len(effects) != 5:
+        return False
+    # Only flat, bounded objects. Exact canonical bytes below bind every key,
+    # scalar type, CAS, held event, operation, assignment result and new visit.
+    for obj in (command, effects):
+        for item in obj.values():
+            budget.step()
+            if type(item) not in (str, int, type(None)):
+                return False
+    if type(command.get('supplement')) is not str or len(command['supplement']) <= 512:
+        return False
+    budget.work(6)  # two encodings, comparisons and release
+    budget.reserve(20 * len(row['decision_bytes']) + 4096)
+    if _bytes(command) != control['request_bytes']:
+        return False
+    budget.reserve(20 * len(row['receipt_bytes']) + 4096)
+    return _bytes(effects) == control['receipt_bytes']
+
+
 def validate_session_history(conn: sqlite3.Connection, data: dict, actual: dict,
                              budget: _ReadBudget, *,
                              cumulative_writer: bool = False,
                              handled: frozenset[str] = frozenset(),
+                             controls: dict | None = None, rebriefs: dict[int, str] | None = None,
                              check_effects: Callable[[dict, dict, dict], None] | None = None) -> set[tuple]:
     """Shared unchanged delivery/receipt predicates for complete or exact pages."""
     deliveries = set()
@@ -811,8 +863,16 @@ def validate_session_history(conn: sqlite3.Connection, data: dict, actual: dict,
         descriptors = {}
     for row in data['workflow_seq_consumption_receipts']:
         with budget.record():
+            control = None
+            if controls is not None:
+                budget.work(3)  # lookup, selection and removal on a miss
+                control = controls.get(row['result_id'])
             value, receipt = _receipt_value(conn, row, pages.get((row['initiator_task_id'], row['session_id']), []),
-                                            budget, descriptors=descriptors)
+                                            budget, descriptors=descriptors,
+                                            originals=rebriefs if control is not None else None)
+            if control is not None and rebriefs is not None:
+                if not _matches_rebrief(row, control, value, receipt, budget):
+                    del rebriefs[row['result_id']]
             for key in receipt['consume_notifications']:
                 _require((row['initiator_task_id'], row['session_id'], key) in deliveries, 'initiator_consume_not_delivered')
                 expected_consumed.add((row['initiator_task_id'], key, row['session_id'], row['id']))
