@@ -23,8 +23,8 @@ from runtime.infrastructure.memory_consent import Connection, Consent, ConsentEr
 from runtime.infrastructure.memory_embeddings import (
     TIMEOUT_SECONDS, Destination, EmbeddingError, destination, embed, parse_json,
 )
-from runtime.orchestrator import prompt_loader
 from runtime.orchestrator._paths import OrgPaths
+from runtime.orchestrator.agent_def import parse_agent_text
 from runtime.org_secrets.content import REFUSAL_CODE, admit_async
 from runtime.org_secrets.names import SecretError
 
@@ -367,11 +367,13 @@ async def memory_status(request: Request, org: OrgDep) -> MemoryStatus:
 
 
 def _load_agents(root: Path, selected: list[str], inventory: store.Inventory) -> None:
+    # The shared loader holds the canonical roster lock across I/O and parsing.
+    # These candidates only become authoritative after _publish rechecks
+    # membership and every file stamp under the writer gates.
     paths = OrgPaths(root)
     for agent in selected:
-        store.observe_agent(paths.agents_dir / f"{agent}.md", inventory)
-        if prompt_loader.load_agent(paths, agent) is None:
-            raise ConsentError("unknown_agent")
+        text = store.read_agent_definition(paths.agents_dir / f"{agent}.md", inventory)
+        parse_agent_text(text, expected_name=agent)
 
 
 def _check_members(org: OrgDep, body: _Change) -> None:

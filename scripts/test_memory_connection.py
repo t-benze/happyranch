@@ -718,13 +718,13 @@ class MemoryConnection(unittest.IsolatedAsyncioTestCase):
             self.error(response, 400, "disconnected")
         await self.unchanged(active, old, original)
 
-    async def unchanged(self, active: dict, old: dict, original: bytes) -> None:
+    async def unchanged(self, active: dict, old: dict, original: bytes, *, samples: int = 2) -> None:
         path = self.org.root / "secrets/memory-v1.bin"
         self.assertTrue(original == path.read_bytes())
         self.assertFalse(list(path.parent.glob(".memory-*")))
         self.assertEqual(await self.status_for(), active)
         self.assertTrue(old == self.persisted(self.org, self.keys[0]))
-        self.assertEqual(len(self.requests), 2)
+        self.assertEqual(len(self.requests), samples)
         cold = multiprocessing.get_context("spawn").Process(
             target=cold_authority, args=(self.ring, self.org.root, self.keys[0], old, original))
         cold.start()
@@ -736,6 +736,151 @@ class MemoryConnection(unittest.IsolatedAsyncioTestCase):
                 cold.terminate()
                 cold.join()
             cold.close()
+
+    async def test_confirm_definition_timeout(self) -> None:
+        await self.definition_timeout("confirm", "worker", "other")
+
+    async def test_change_definition_timeout(self) -> None:
+        await self.definition_timeout("change", "other", "worker")
+
+    async def roster_progress(self, owner: str, peer: str, number: int, source: str = "") -> str:
+        """Use a fresh task and a separate answer turn for each observation."""
+        from runtime.models import ThreadInvocationPurpose, ThreadMessageKind, ThreadRecord
+
+        db = self.org.db
+        clock = asyncio.get_running_loop().time
+        brief = f"Independent submission {number}"
+        start = clock()
+        submitted = await self.client.post(PREFIX + "/tasks", json=dict(owner=owner, brief=brief))
+        submitted_at = clock()
+        task_id = submitted.json().get("task_id")
+        if not source:
+            self.assertEqual(submitted.status_code, 200)
+            source = task_id
+        thread = f"THR-{number}"
+        db.insert_thread(ThreadRecord(id=thread, subject="Synthetic progress",
+                                     composed_by=owner, composed_from_task_id=source))
+        for agent in (owner, peer):
+            db.add_thread_participant(thread, agent, added_by=owner)
+        db.append_thread_message(thread_id=thread, speaker=owner,
+                                 kind=ThreadMessageKind.MESSAGE, body_markdown="Ready?")
+        seq = db.append_thread_message(thread_id=thread, speaker=peer,
+                                       kind=ThreadMessageKind.MESSAGE, body_markdown="Ready")
+        inv = db.mint_thread_invocation(thread_id=thread, agent_name=owner,
+                                        triggering_seq=seq, purpose=ThreadInvocationPurpose.REPLY)
+        reply_start = clock()
+        reply = await self.client.post(PREFIX + f"/threads/{thread}/reply", json=dict(
+            thread_id=thread, speaker=owner, invocation_token=inv.invocation_token,
+            body_markdown="Confirmed", in_response_to_seq=seq, resolution={"next_owner": None}))
+        end = clock()
+        print("probe", number, "task/reply ms", round(1000*(submitted_at-start), 2),
+              round(1000*(end-reply_start), 2), "status", submitted.status_code, reply.status_code)
+        for response in (submitted, reply):
+            if response.status_code == 409:
+                self.assertEqual(response.json()["detail"]["code"], "team_move_canonical_replacement_busy")
+        self.assertEqual((submitted.status_code, reply.status_code), (200, 200))
+        self.assertLess(max(submitted_at - start, end - reply_start), 1)
+        self.assertEqual(reply.json()["seq"], seq + 1)
+        with closing(sqlite3.connect(db.db_path)) as observer:
+            self.assertEqual(observer.execute(
+                "SELECT id, assigned_agent, status FROM tasks WHERE brief=?", (brief,)
+            ).fetchall(), [(task_id, owner, "pending")])
+            self.assertEqual(observer.execute(
+                "SELECT seq, speaker, kind, body_markdown FROM thread_messages "
+                "WHERE thread_id=? AND seq>? ORDER BY seq",
+                (thread, seq)).fetchall(), [
+                    (seq + 1, owner, "message", "Confirmed"), (seq + 2, "orchestrator", "system", None)])
+            self.assertEqual(observer.execute(
+                "SELECT resolved_seq, resolved_by, resolution_next_owner, status FROM threads WHERE id=?",
+                (thread,)).fetchone(), (seq + 1, owner, None, "archived"))
+            self.assertEqual(observer.execute(
+                "SELECT status, consumed_at IS NOT NULL, reply_message_seq FROM thread_invocations "
+                "WHERE invocation_token=?", (inv.invocation_token,)).fetchone(), ("consumed", 1, seq + 1))
+            audit = [(action, json.loads(payload)) for action, payload in observer.execute(
+                "SELECT action, payload FROM audit_log WHERE task_id=? AND agent=? AND "
+                "action IN ('thread_resolved','thread_message_sent') ORDER BY id", (thread, owner))]
+            self.assertEqual([(action, data["seq"]) for action, data in audit],
+                             [("thread_resolved", seq + 1), ("thread_message_sent", seq + 1)])
+            self.assertEqual(audit[0][1]["invocation_id"], inv.id)
+            self.assertEqual(audit[0][1]["via"], "reply")
+        return task_id
+
+    async def definition_timeout(self, action: str, selected: str, owner: str) -> None:
+        active = await self.action("confirm", await self.review())
+        old = self.persisted(self.org, self.keys[0])
+        original = (self.org.root / "secrets/memory-v1.bin").read_bytes()
+        source = await self.roster_progress(owner, selected, 1)
+        draft = (await self.review(dict(self.payload, api_key=self.keys[1])) if action == "confirm"
+                 else dict(revision=active["revision"], agents=["worker", "other"]))
+        definition = self.org.root / f"org/agents/{selected}.md"
+        held, release = threading.Event(), threading.Event()
+        open_file = Path.open
+        loop_thread = threading.get_ident()
+
+        def pause(path: Path, *args: Any, **kwargs: Any) -> Any:
+            stream = open_file(path, *args, **kwargs)
+            # The save opens first. Only delay this handle, never another reader.
+            if path == definition and not held.is_set() and threading.get_ident() != loop_thread:
+                held.set()
+                if not release.wait(10):
+                    stream.close()
+                    raise TimeoutError
+            return stream
+
+        clock = asyncio.get_running_loop().time
+        start = clock()
+        with patch.object(Path, "open", pause):
+            save = asyncio.create_task(self.client.post(PREFIX + "/settings/memory/" + action, json=draft))
+            try:
+                self.assertTrue(await asyncio.to_thread(held.wait, 2))
+                tick = clock()
+                gaps = []
+                for number in (2, 3):
+                    while number == 3 and tick - start < 5.1:
+                        await asyncio.sleep(0.05)
+                        gaps.append(clock() - tick)
+                        tick = clock()
+                    with self.subTest(probe=number):
+                        async with asyncio.timeout(2):
+                            await self.roster_progress(owner, selected, number, source)
+                    gaps.append(clock() - tick)
+                    tick = clock()
+                    self.assertFalse(save.done())
+            finally:
+                released = clock()
+                release.set()
+                result = await save
+        print(action, "definition heartbeat n/max ms", len(gaps), round(max(gaps)*1000, 2),
+              "release/drain ms", round((released-start)*1000, 2), round((clock()-start)*1000, 2))
+        self.assertLess(max(gaps), 1)
+        self.error(result, 504, "timeout")
+        await self.unchanged(active, old, original, samples=2 if action == "confirm" else 1)
+
+    async def test_replaced_definition(self) -> None:
+        active = await self.action("confirm", await self.review())
+        old = self.persisted(self.org, self.keys[0])
+        original = (self.org.root / "secrets/memory-v1.bin").read_bytes()
+        draft = await self.review(dict(self.payload, api_key=self.keys[1]))
+        definition = self.org.root / "org/agents/worker.md"
+        replacement = self.root / "replacement.md"
+        replacement.write_bytes(definition.read_bytes())
+        open_file = Path.open
+
+        def replace(path: Path, *args: Any, **kwargs: Any) -> Any:
+            stream = open_file(path, *args, **kwargs)
+            if path == definition and replacement.exists():
+                replacement.replace(definition)
+            return stream
+
+        with patch.object(Path, "open", replace):
+            error = await self.action("confirm", draft, expected=409)
+        self.assertFalse(replacement.exists())
+        self.assertEqual(error["detail"]["code"], "history_unavailable")
+        await self.unchanged(active, old, original)
+        await self.action("confirm", draft)
+        rotated = self.persisted(self.org, self.keys[1])
+        self.assertNotEqual(rotated["grants"]["worker"]["id"], old["grants"]["worker"]["id"])
+        self.assertEqual(len(self.requests), 2)
 
     async def test_final_inventory_timeout(self) -> None:
         from runtime.infrastructure import memory_consent as store

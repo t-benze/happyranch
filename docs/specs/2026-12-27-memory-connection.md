@@ -157,8 +157,12 @@ from Org Secrets records, discovery and session injection. Portability already
 excludes that directory. One AES-GCM record binds the credential, configuration
 and grants to the account. Reads are bounded to 256 KiB. A stable no-follow
 writer lock, byte comparison, private temporary file, fsync and atomic replace
-publish one revision. Parse agent definitions, scan new grants, sync the temporary
-file and dispatch the final worker outside the roster and note gates. Once
+publish one revision. A worker reads and parses candidate definitions without
+holding the canonical roster lock or the team and note writer gates. This lets
+task submissions and resolving replies read the roster even if a consent read
+stalls. Require a regular file, match the opened file to its path and parse
+its UTF-8 text against the permanent ID. These reads are speculative. Scan new
+grants, sync the temporary file and dispatch the final worker outside the gates. Once
 that worker is ready, allow up to one second within the five-second request
 deadline to acquire both gates, check membership and recheck definition
 and inventory metadata. The worker checks the earlier of the request,

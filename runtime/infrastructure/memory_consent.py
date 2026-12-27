@@ -70,11 +70,20 @@ def _observe(path: Path) -> Stamp | None:
         return None
 
 
-def observe_agent(path: Path, inventory: Inventory) -> None:
-    stamp = _observe(path)
-    if stamp is None:
-        raise ConsentError("unknown_agent")
-    inventory[path] = stamp
+def read_agent_definition(path: Path, inventory: Inventory) -> str:
+    """Bind the speculative read to the regular file checked again at publication."""
+    try:
+        info = path.lstat()
+        if not stat.S_ISREG(info.st_mode):
+            raise ConsentError("history_unavailable")
+        with path.open(encoding="utf-8") as stream:
+            stamp = _stamp(os.fstat(stream.fileno()))
+            if stamp != _stamp(info):
+                raise ConsentError("history_unavailable")
+            inventory[path] = stamp
+            return stream.read()
+    except FileNotFoundError:
+        raise ConsentError("unknown_agent") from None
 
 
 def check_inventory(inventory: Inventory) -> None:

@@ -1791,7 +1791,11 @@ the Linux local request filter. The ordering cases hold DNS, provider replies
 and both file syncs, interleave the first legacy read with grant capture,
 and compare published IDs against temporary and backup files. They also
 abort a queued save, hold final validation beyond timeout while a reply
-and a note write progress, refuse ambiguous migration states and check
+and a note write progress, and replace a definition during preparation.
+For rotation and addition, they hold a single definition read past timeout
+and verify task allocation, resolving replies, consumed invocations and audit
+from a separate SQLite connection before release. They also check cold
+consent after drain, refuse ambiguous migration states and check
 that stale Tests preserve a fresh proof on both transports. Native macOS
 transport execution needs a Mac. Run in a disposable, loopback-only
 environment. No daemon lifespan, external provider, paid request or additional
