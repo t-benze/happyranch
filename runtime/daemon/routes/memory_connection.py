@@ -243,7 +243,7 @@ async def _test(request: Request, org: OrgDep, selection: _Selection, ticket: in
         current, _ = await asyncio.to_thread(store.open_consent, org.root, data)
         target = await _screen(request, org.root, selection, current)
 
-    async def before_send() -> None:
+    async def dispatch(write: Callable[[], None]) -> None:
         await reviews.settle()
         # Writers and superseding Tests also take this lock. No suspension
         # between releasing it and writer.write on the same event loop.
@@ -253,7 +253,9 @@ async def _test(request: Request, org: OrgDep, selection: _Selection, ticket: in
             if current is not None:
                 await asyncio.to_thread(store.open_consent, org.root, data)
 
-    width = len(await embed(target, selection.api_key, _SAMPLE, before_send=before_send))
+        write()
+
+    width = len(await embed(target, selection.api_key, _SAMPLE, dispatch=dispatch))
     await reviews.settle()
     async with reviews.lock:
         if reviews.latest != ticket or await asyncio.to_thread(store.snapshot, org.root) != data:

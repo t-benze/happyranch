@@ -1,8 +1,9 @@
 """Private derived Memory files. Only a current grant can open its ledger and vectors."""
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
+import fcntl
 import math
 import os
 from pathlib import Path
@@ -10,7 +11,7 @@ import re
 import secrets
 import stat
 import struct
-from typing import Iterator, Literal
+from typing import Callable, Iterator, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -33,13 +34,21 @@ _PREFIX = "memory-index-"
 _FILE = re.compile(r"memory-index-([0-9a-f]{32})-(ledger|[0-9a-f]{32})(\.tmp)?")
 
 
-class Record(BaseModel):
+class Work(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
-    revision: str
-    stamp: authority.Stamp
     attempt: str = Field(pattern="^[a-f0-9]{32}$")
     state: Literal["pending", "usable", "failed", "unfinished", "stale"] = "pending"
     issue: str | None = None
+
+
+class Record(Work):
+    revision: str
+    stamp: authority.Stamp
+    replacement: Work | None = None
+
+    @property
+    def work(self) -> Work:
+        return self.replacement or self
 
 
 class Ledger(BaseModel):
@@ -61,6 +70,7 @@ class Scope:
     agent: str
     consent: authority.Consent
     cipher: authority.Cipher
+    sealed: bytes
 
     @property
     def grant(self) -> authority.Grant:
@@ -101,7 +111,31 @@ class Scope:
                     raise ValueError
         return self.cipher[0].decrypt(data[:12], data[12:], self._binding(name))
 
-    def _write(self, suffix: str, plain: bytes) -> None:
+    @contextmanager
+    def fence(self, inventory: authority.Inventory) -> Iterator[None]:
+        # content_snapshot already opened this fixed inode. A shared lease
+        # excludes independent OrgSecrets._locked writers without entering
+        # their thread mutex or calling the key service. Never create a
+        # missing lock or wait on a writer while holding roster gates.
+        with self.directory() as directory:
+            fd = os.open("store.lock", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                raise ConsentError("screening_unavailable", 503)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                # A concurrent admission read also takes the exclusive
+                # lock. Require a fresh observation before any handoff.
+                raise ConsentError("history_unavailable") from None
+            authority.check_inventory(inventory)
+            yield
+        finally:
+            os.close(fd)
+
+    @contextmanager
+    def _stage(self, suffix: str, plain: bytes) -> Iterator[Callable[[], None]]:
         name = self._name(suffix)
         nonce = os.urandom(12)
         data = nonce + self.cipher[0].encrypt(nonce, plain, self._binding(name))
@@ -114,7 +148,11 @@ class Scope:
                     stream.write(data)
                     stream.flush()
                     os.fsync(stream.fileno())
-                os.replace(temporary, name, src_dir_fd=directory, dst_dir_fd=directory)
+
+                def commit() -> None:
+                    os.replace(temporary, name, src_dir_fd=directory, dst_dir_fd=directory)
+
+                yield commit
                 os.fsync(directory)
             finally:
                 try:
@@ -130,16 +168,21 @@ class Scope:
         except Exception:
             raise ConsentError("index_unavailable", 503) from None
 
-    def save(self, ledger: Ledger) -> None:
+    def stage(self, ledger: Ledger) -> AbstractContextManager[Callable[[], None]]:
         data = ledger.model_dump_json().encode()
         if len(data) > MAX_LEDGER_BYTES or len(ledger.records) > MAX_RECORDS:
             raise ConsentError("index_limit")
-        self._write("ledger", data)
+        return self._stage("ledger", data)
+
+    def save(self, ledger: Ledger) -> None:
+        with self.stage(ledger) as commit:
+            commit()
 
     def publish(self, record: Record, vector: list[float]) -> None:
         if len(vector) != self.consent.connection.dimensions:
             raise ConsentError("incompatible_service")
-        self._write(record.attempt, struct.pack(f"!{len(vector)}d", *vector))
+        with self._stage(record.attempt, struct.pack(f"!{len(vector)}d", *vector)) as commit:
+            commit()
 
     def vector(self, record: Record) -> tuple[float, ...] | None:
         try:
@@ -151,7 +194,9 @@ class Scope:
             pass
         return None
 
-    def discard(self, record: Record) -> None:
+    def discard(self, record: Work) -> None:
+        if isinstance(record, Record) and record.replacement:
+            self.discard(record.replacement)
         with self.directory() as directory:
             try:
                 os.unlink(self._name(record.attempt), dir_fd=directory)
@@ -256,7 +301,7 @@ def open_scope(root: Path, agent: str, expected: str | None = None) -> Scope:
         raise ConsentError("invalid_selection")
     if expected is not None and consent.grants[agent].id != expected:
         raise ConsentError("stale_revision")
-    return Scope(root, agent, consent, cipher)
+    return Scope(root, agent, consent, cipher, data)
 
 
 def purge(root: Path, consent: authority.Consent | None) -> None:

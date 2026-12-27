@@ -1799,8 +1799,12 @@ consent after drain, refuse ambiguous migration states and check
 that stale Tests preserve a fresh proof on both transports. The same runner
 exercises private note indexing, grant cutoffs, preview and retry proofs,
 concurrent edits, queued and late sends, changed sensitivity, cold reads,
-interrupted work, purge and index capacity. It enters the Memory router
-lifespan separately for restart cases. Native macOS
+interrupted work, purge and index capacity. The ordering checks race an
+independent Org Secrets writer against the TLS handoff and ledger rename,
+hold successive audited edits, interrupt replacement of usable vectors,
+and disable or replace a grant during a stalled OS read. A fresh process
+checks the encrypted ledger before progress can reconcile it. The runner
+enters the Memory router lifespan separately for restart cases. Native macOS
 transport execution needs a Mac. Run in a disposable, loopback-only
 environment. No daemon lifespan, external provider, paid request or additional
 CI check is involved.

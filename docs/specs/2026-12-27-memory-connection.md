@@ -231,7 +231,13 @@ may charge even for a failed request. Stopping cannot recall a prior send.
 Responses include the progress fields, `agent` and the safe connection.
 Only preview returns nonzero eligibility and skip counts or a start proof.
 Skipped counts cover excluded or unreadable candidate files in the scan.
-Reindex only scans tracked IDs. No response contains titles, bodies or vectors.
+Reindex only scans tracked IDs. A valid prior success stays usable until its
+replacement commits. The same note can therefore count once as usable and
+once as pending, failed or unfinished replacement work. A failed replacement
+requires its current retry proof. After Stop or interruption, review that
+replacement again in reindex mode. Neither path enrolls more history.
+A damaged vector carries no usable credit. No response contains titles,
+bodies or vectors.
 
 ### Eligibility and ordering
 
@@ -239,8 +245,13 @@ A successful authenticated entries POST, including the hidden legacy alias,
 must have observed a grant before the serialized note write. After the original
 write and audit, require the same grant, a new canonical MEM number above
 the cutoff, and the actual raw revision matching the written record.
-A PUT must continue an already tracked file instance. A matching number,
-timestamp, slug or edit alone cannot establish consent. Titles and bodies
+A PUT must continue an already tracked file instance or an overlapping
+authorized creation. While the note writer still owns serialization,
+each successful audit links the prior and resulting file stamps under
+one grant. Overlapping edits can continue that exact chain until admission
+settles. The chain is volatile and cannot bridge a missing stamp, a grant
+change or a restart. A matching number, timestamp, slug or edit alone
+cannot establish consent. Titles and bodies
 are sent as the parsed title, one newline and the parsed body, preserving
 its final newline. There is no task context, metadata, transcript, attachment,
 proposal or KB lookup. Require unambiguous regular files, private agent
@@ -248,16 +259,34 @@ scope, recorded valid lifecycle, experiential or reflective provenance and
 no promotion or inheritance. Legacy unknowns stay on keywords.
 
 The per-org index lock serializes history work, ledger changes and consent
-publication. Each transfer checks the original attachment, roster, definition,
+publication. Open the Memory key before acquiring this lock. Compare the
+encrypted snapshot again under the lock before trusting a result, including
+cold cleanup. A changed snapshot permits one local reopen for the same
+grant. Index reads have a one-second budget per open. The earlier creation
+witness retains its half-second budget. At most four of these lookups per
+org can occupy native workers, including timed-out reads until they exit.
+Disable needs no usable key. A late lookup cannot purge a restored grant.
+
+Each transfer checks the original attachment, roster, definition,
 credential, grant, current raw bytes, file identity and fresh content screening
 before the authenticated write and again at publication. The transport uses
 the tested width even for Custom. A changed directory can cause one fresh
 local observation. A provider call is never replayed by this check.
-The team and note gates cover only final checks with a 250 ms budget.
-Provider I/O, OS service access, scans and file syncs run outside both.
-The provider deadline remains five seconds. A ledger becomes usable only
-after vector sync. Progress rechecks access, sensitivity, revision and vector
-integrity. Retirement, deletion and external changes also fail these checks.
+Prepare the request after TLS and stage the encrypted vector and ledger
+before committing a result. At each boundary take a nonblocking shared
+lock on the existing Org Secrets writer inode and check the screened
+inventory again. A prior secret replacement invalidates that observation.
+A later writer waits through the authenticated handoff or the ledger
+rename. Unknown screening or contention fails closed. The transport gets
+one complete request synchronously after the loop releases the team and
+note gates. No other loop writer runs in that interval.
+
+Final checks have a 250 ms budget. Provider waits, OS service access,
+scans and file syncs run outside both team and note gates. Once a rename
+starts, the writer retains ownership through its native completion even
+on cancellation. The provider deadline remains five seconds. Progress
+rechecks access, sensitivity, revision and vector integrity. Retirement,
+deletion and external changes also fail these checks.
 
 ### Limits and recovery
 

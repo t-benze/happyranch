@@ -1718,8 +1718,11 @@ new notes and their edits may incur charges. Each agent needs a separate
 preview and confirmation for earlier notes. Use the
 [private index controls](../specs/2026-12-27-memory-connection.md#per-agent-index)
 to inspect progress, stop unfinished work, retry failures or rebuild damaged
-vectors. Restart cleans revoked files without resuming sends. Task briefs stay
-local on this path.
+vectors. During a rebuild, a valid vector still counts as usable while its
+replacement is pending, failed or unfinished. Review interrupted replacements
+in reindex mode. Disable can revoke while a background key read is stalled.
+Restart cleans revoked files without resuming sends. Task briefs stay local
+on this path.
 
 A stale Test leaves the current review usable. A cancelled save can veto
 queued work until the worker starts the rename. After an uncertain outcome,

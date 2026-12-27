@@ -3,12 +3,13 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
-from contextlib import asynccontextmanager
+from contextlib import ExitStack, asynccontextmanager
 from dataclasses import dataclass, replace
 import hashlib
 import secrets
+import threading
 import time
-from typing import Literal
+from typing import AsyncIterator, Callable, Literal
 
 from fastapi import Request
 from pydantic import BaseModel
@@ -51,6 +52,13 @@ class Attempt:
     token: str
 
 
+@dataclass(frozen=True)
+class Write:
+    stamp: authority.Stamp
+    predecessors: frozenset[authority.Stamp]
+    created: bool
+
+
 def _matches(record: files.Record, note: files.Note | None) -> bool:
     return note is not None and (note.revision, note.stamp) == (record.revision, record.stamp)
 
@@ -77,11 +85,13 @@ def _selection(scope: files.Scope, active: set[str], history: bool):
             scope.discard(record)
             del ledger.records[mid]
             dirty = True
-        elif record.state == "pending" and record.attempt not in active:
-            scope.discard(record)
-            record.state, record.issue = "unfinished", "interrupted"
+            continue
+        work = record.work
+        if work.state == "pending" and work.attempt not in active:
+            scope.discard(work)
+            work.state, work.issue = "unfinished", "interrupted"
             dirty = True
-        elif record.state == "usable" and scope.vector(record) is None:
+        if record.state == "usable" and scope.vector(record) is None:
             record.state, record.issue = "stale", "reindex"
             dirty = True
     if dirty:
@@ -91,6 +101,8 @@ def _selection(scope: files.Scope, active: set[str], history: bool):
     selected = {}
     for mid, note in notes.items():
         existing = ledger.records.get(mid)
+        if existing and existing.replacement and existing.work.state != "unfinished":
+            continue
         state = existing.state if existing else None
         if state in ((None, "unfinished") if history else ("usable", "stale")):
             selected[mid] = (note.revision, note.stamp)
@@ -98,14 +110,15 @@ def _selection(scope: files.Scope, active: set[str], history: bool):
 
 
 def _report(scope: files.Scope, ledger: files.Ledger, issue: str | None) -> Progress:
-    states = [record.state for record in ledger.records.values()]
-    failures = sorted(r.attempt for r in ledger.records.values() if r.state == "failed")
+    states = [r.state for r in ledger.records.values()]
+    states.extend(r.replacement.state for r in ledger.records.values() if r.replacement)
+    failures = sorted(r.work.attempt for r in ledger.records.values() if r.work.state == "failed")
     retry = hashlib.sha256("".join(failures).encode()).hexdigest() if failures else None
     return Progress(agent=scope.agent, connection=scope.consent.connection, retry_proof=retry,
                     usable=states.count("usable"), pending=states.count("pending"),
                     unfinished=states.count("unfinished"), failed=states.count("failed"),
                     stale=states.count("stale"), stopped=ledger.stopped,
-                    issue=issue or next((r.issue for r in ledger.records.values() if r.issue), None))
+                    issue=issue or next((r.work.issue for r in ledger.records.values() if r.work.issue), None))
 
 
 class Index:
@@ -113,8 +126,10 @@ class Index:
         self.org = org
         self.lock = asyncio.Lock()
         self.slots = asyncio.Semaphore(MAX_CONCURRENT)
+        self.readers = asyncio.Semaphore(MAX_CONCURRENT)
         self.tasks: dict[asyncio.Task, list[Attempt]] = {}
         self.previews: dict[str, tuple] = {}
+        self.writes: dict[tuple[str, str], Write] = {}
         self.issues: dict[str, str] = {}
         self.recovered = False
         self.closing = False
@@ -127,6 +142,38 @@ class Index:
         self.issues = {k: v for k, v in self.issues.items() if k in live}
         await joined_thread(files.purge, self.org.root, current)
         self.recovered = True
+
+    async def lookup(self, agent: str, grant: str | None = None) -> files.Scope:
+        # A caller deadline cannot cancel an OS read. Charge the native
+        # operation until it actually returns, even after a timeout, so a
+        # stalled service cannot exhaust the executor with abandoned reads.
+        def retired(future: asyncio.Future) -> None:
+            self.readers.release()
+            if not future.cancelled():
+                future.exception()
+
+        await self.readers.acquire()
+        try:
+            work = asyncio.get_running_loop().run_in_executor(None, files.open_scope, self.org.root, agent, grant)
+        except BaseException:
+            self.readers.release()
+            raise
+        work.add_done_callback(retired)
+        return await asyncio.shield(work)
+
+    @asynccontextmanager
+    async def access(self, agent: str, grant: str | None = None) -> AsyncIterator[files.Scope]:
+        # Speculative reads carry no writer rights. Reload once if a
+        # bystander change replaced the snapshot under the same grant.
+        for _ in range(2):
+            async with asyncio.timeout(1):
+                scope = await self.lookup(agent, grant)
+            async with self.lock:
+                if await asyncio.to_thread(authority.snapshot, self.org.root) == scope.sealed:
+                    yield scope
+                    return
+                grant = scope.grant.id
+        raise ConsentError("stale_revision")
 
     async def validate(self, daemon, scope: files.Scope, inventory: authority.Inventory) -> None:
         # No OS service, full reads, pool joins, fsync or HTTP inside these gates.
@@ -144,8 +191,7 @@ class Index:
     async def control(self, daemon, agent: str, operation: str, proof: str | None,
                       mode: Literal["history", "reindex"]) -> Progress:
         # The route also holds the existing review lock and checked the revision.
-        async with self.lock:
-            scope = await asyncio.to_thread(files.open_scope, self.org.root, agent)
+        async with self.access(agent) as scope:
             if not self.recovered:
                 await self.recover(scope.consent)
             grant = scope.grant.id
@@ -155,8 +201,8 @@ class Index:
                 self.previews.pop(agent, None)
                 ledger = await asyncio.to_thread(scope.load)
                 for record in ledger.records.values():
-                    if record.state == "pending":
-                        record.state, record.issue = "unfinished", None
+                    if record.work.state == "pending":
+                        record.work.state, record.work.issue = "unfinished", None
                 ledger.stopped = True
                 await joined_thread(scope.save, ledger)
             active = {item.token for batch in self.tasks.values() for item in batch}
@@ -181,7 +227,8 @@ class Index:
                     # A second click must not retry a failure of the first retry.
                     if proof != result.retry_proof:
                         return result
-                    selected = {mid for mid, r in ledger.records.items() if r.state == "failed"}
+                    selected = {mid: (r.revision, r.stamp) for mid, r in ledger.records.items()
+                                if r.work.state == "failed"}
                 if selected:
                     await self.enqueue(daemon, scope, ledger, {mid: notes[mid] for mid in selected})
                     result = _report(scope, ledger, None)
@@ -195,9 +242,14 @@ class Index:
         for mid, note in notes.items():
             token = secrets.token_hex(16)
             previous = ledger.records.get(mid)
-            if previous:
-                await joined_thread(scope.discard, previous)
-            ledger.records[mid] = files.Record(revision=note.revision, stamp=note.stamp, attempt=token)
+            if previous and previous.state in ("usable", "stale") and _matches(previous, note):
+                # Do not transfer credit to the speculative attempt. The
+                # old vector stays bound to its own name until commit.
+                previous.replacement = files.Work(attempt=token)
+            else:
+                if previous:
+                    await joined_thread(scope.discard, previous)
+                ledger.records[mid] = files.Record(revision=note.revision, stamp=note.stamp, attempt=token)
             batch.append(Attempt(scope.agent, scope.grant.id, mid, token))
         await joined_thread(scope.save, ledger)
         self.issues.pop(scope.grant.id, None)
@@ -207,80 +259,169 @@ class Index:
         self.tasks[task] = batch
         task.add_done_callback(self.tasks.pop)
 
-    async def current(self, daemon, item: Attempt):
+    async def current(self, daemon, item: Attempt, scope: files.Scope, *,
+                      outgoing: tuple[files.Note, Callable[[], None]] | None = None):
         # A different entry can replace the directory index during a read.
         # Re-read locally once. Never repeat a provider exchange.
         try:
-            return await self._observe(daemon, item)
+            return await self._observe(daemon, item, scope, outgoing)
         except ConsentError as exc:
             if exc.code != "history_unavailable":
                 raise
-        return await self._observe(daemon, item)
+        return await self._observe(daemon, item, scope, outgoing)
 
-    async def _observe(self, daemon, item: Attempt):
-        scope = await asyncio.to_thread(files.open_scope, self.org.root, item.agent, item.grant)
+    async def _observe(self, daemon, item: Attempt, scope: files.Scope,
+                       outgoing: tuple[files.Note, Callable[[], None]] | None):
         ledger = await asyncio.to_thread(scope.load)
         record = ledger.records.get(item.identifier)
-        if not record or record.attempt != item.token:
+        if not record or record.work.attempt != item.token:
             return None
-        if record.state != "pending":
+        if record.work.state != "pending":
             raise ConsentError("stopped")
         notes, _, inventory = await asyncio.to_thread(_read, scope, {item.identifier})
         note = notes.get(item.identifier)
         if not _matches(record, note):
             return None
         await self.validate(daemon, scope, inventory)
-        return scope, ledger, record, note
+        if outgoing is not None:
+            expected, write = outgoing
+            if note != expected:
+                raise ConsentError("stale_revision")
+            await self.commit(daemon, scope, inventory, write=write)
+        return ledger, record, note, inventory
+
+    async def commit(self, daemon, scope: files.Scope, inventory: authority.Inventory, *,
+                     write: Callable[[], None] | None = None, rename: Callable[[], None] | None = None) -> None:
+        # Preparation, OS lookup, file syncs and network waits are outside
+        # these gates. The index lock already excludes consent and Stop.
+        deadline = time.monotonic() + .25
+
+        decision = threading.Lock()
+        aborted = renaming = False
+
+        def check() -> None:
+            nonlocal renaming
+            if time.monotonic() >= deadline:
+                raise TimeoutError
+            lease.enter_context(scope.fence(inventory))
+            if rename is not None:
+                with decision:
+                    if aborted or time.monotonic() >= deadline:
+                        raise TimeoutError
+                    renaming = True
+                try:
+                    rename()
+                finally:
+                    lease.close()
+
+        with ExitStack() as lease, ExitStack() as gates:
+            async with asyncio.timeout(.25):
+                for gate in (self.org.teams_lock, self.org.db_lock):
+                    await gate.acquire()
+                    gates.callback(gate.release)
+                if self.closing or scope.agent not in self.org.teams.all_agents():
+                    raise ConsentError("unknown_agent")
+                with daemon.capture_orgs((self.org.slug,), original=self.org):
+                    if daemon.is_idle or self.org._runner_admission_closed:
+                        raise ConsentError("org_unavailable")
+                    work = asyncio.get_running_loop().run_in_executor(None, check)
+                    try:
+                        await asyncio.shield(work)
+                    except asyncio.CancelledError:
+                        # A delayed metadata read must not pin the org. As
+                        # for consent, only an already claimed rename needs
+                        # the gates until its native writer has retired.
+                        with decision:
+                            aborted = True
+                            if not renaming:
+                                gates.close()
+                        while not work.done():
+                            try:
+                                await asyncio.shield(work)
+                            except asyncio.CancelledError:
+                                continue
+                            except Exception:
+                                break
+                        if not work.cancelled():
+                            work.exception()
+                        raise
+                    if write is not None:
+                        # No suspension from releasing the loop gates to
+                        # TLS handoff. Only the writer lease spans both.
+                        gates.close()
+                        if time.monotonic() >= deadline or daemon.is_idle or self.org._runner_admission_closed:
+                            raise ConsentError("org_unavailable")
+                        write()
 
     async def transfer(self, daemon, item: Attempt) -> None:
         with daemon.capture_orgs((self.org.slug,), original=self.org):
-            async with self.lock:
-                first = await self.current(daemon, item)
+            async with self.access(item.agent, item.grant) as scope:
+                first = await self.current(daemon, item, scope)
             if first is None:
                 return
-            scope, _, _, note = first
+            _, _, note, _ = first
 
-        async def before_send() -> None:
-            # Last suspension in embed before the authenticated socket write.
+        async def dispatch(write: Callable[[], None]) -> None:
             with daemon.capture_orgs((self.org.slug,), original=self.org):
-                async with self.lock:
-                    live = await self.current(daemon, item)
-                if (not live or live[0].consent.connection != scope.consent.connection
-                        or live[0].consent.api_key != scope.consent.api_key or live[3] != note):
-                    raise ConsentError("stale_revision")
+                async with self.access(item.agent, item.grant) as current:
+                    if (current.consent.connection != scope.consent.connection
+                            or current.consent.api_key != scope.consent.api_key):
+                        raise ConsentError("stale_revision")
+                    if await self.current(daemon, item, current, outgoing=(note, write)) is None:
+                        raise ConsentError("stale_revision")
 
         vector = None
         issue = None
         try:
-            vector = await embed(_target(scope), scope.consent.api_key, note.text, before_send=before_send)
+            vector = await embed(_target(scope), scope.consent.api_key, note.text, dispatch=dispatch)
         except TimeoutError:
             issue = "timeout"
         except EmbeddingError as exc:
             issue = exc.code
         with daemon.capture_orgs((self.org.slug,), original=self.org):
-            async with self.lock:
-                await self.finish(daemon, item, issue, vector)
+            await self.finish(daemon, item, issue, vector)
 
     async def finish(self, daemon, item: Attempt, issue: str | None, vector: list[float] | None) -> None:
-        last = await self.current(daemon, item)
-        if last is None:
-            return
-        current, ledger, record, _ = last
-        if vector is None:
-            record.state, record.issue = "failed", issue
-        else:
-            await joined_thread(current.publish, record, vector)
-            # A note or secret can change during vector sync. The ledger
-            # alone grants visibility, after a second current read.
-            try:
-                if await self.current(daemon, item) is None:
-                    await joined_thread(current.discard, record)
+        async with self.access(item.agent, item.grant) as scope:
+            observed = await self.current(daemon, item, scope)
+            if observed is None:
+                return
+            ledger, record, note, _ = observed
+            if vector is None:
+                record.work.state, record.work.issue = "failed", issue
+                await joined_thread(scope.save, ledger)
+                return
+            result = files.Record(revision=note.revision, stamp=note.stamp, attempt=item.token, state="usable")
+            await joined_thread(scope.publish, result, vector)
+
+        # Reopen after vector sync. Never carry a mutable ledger across an
+        # unlocked key lookup. Only the final ledger rename grants credit.
+        committed = False
+        try:
+            async with self.access(item.agent, item.grant) as current:
+                last = await self.current(daemon, item, current)
+                if last is None or last[2] != note:
                     return
-            except BaseException:
-                await joined_thread(current.discard, record)
-                raise
-            record.state = "usable"
-        await joined_thread(current.save, ledger)
+                ledger, previous, _, inventory = last
+                ledger.records[item.identifier] = result
+
+                def replace_ledger() -> None:
+                    nonlocal committed
+                    rename()
+                    committed = True
+
+                stack = ExitStack()
+                try:
+                    rename = await joined_thread(stack.enter_context, current.stage(ledger))
+                    await self.commit(daemon, current, inventory, rename=replace_ledger)
+                finally:
+                    await joined_thread(stack.close)
+                if previous.replacement:
+                    previous.replacement = None
+                    await joined_thread(current.discard, previous)
+        finally:
+            if not committed:
+                await joined_thread(scope.discard, result)
 
     async def run(self, daemon, batch: list[Attempt]) -> None:
         for item in batch:
@@ -314,11 +455,13 @@ async def lifespan(app):
             try:
                 with daemon.capture_orgs((org.slug,), original=org):
                     index = index_for(org)
-                    async with index.lock:
-                        if not index.recovered:
-                            data = await asyncio.to_thread(authority.snapshot, org.root)
-                            if data:
-                                current, _ = await asyncio.to_thread(authority.open_consent, org.root, data)
+                    if index.recovered:
+                        continue
+                    data = await asyncio.to_thread(authority.snapshot, org.root)
+                    if data:
+                        current, _ = await asyncio.to_thread(authority.open_consent, org.root, data)
+                        async with index.lock:
+                            if not index.recovered and await asyncio.to_thread(authority.snapshot, org.root) == data:
                                 await index.recover(current)
             except Exception:
                 # Defer to first owner access. No work is resumed at startup.
@@ -344,7 +487,7 @@ async def witness(request: Request | None, org: OrgState, agent: str) -> str | N
         return None
     try:
         async with asyncio.timeout(.5):
-            return (await asyncio.to_thread(files.open_scope, org.root, agent)).grant.id
+            return (await index_for(org).lookup(agent)).grant.id
     except Exception:
         return None
 
@@ -359,11 +502,32 @@ def previous(store: MemoryStore, identifier: str) -> authority.Stamp | None:
         return None
 
 
+def audited(org: OrgState, store: MemoryStore, grant: str | None, written: MemoryItem,
+            prior: authority.Stamp | None = None) -> Write | None:
+    """Link exact successful writes while the note writer still owns db_lock."""
+    if grant is None:
+        return None
+    try:
+        stamp = authority._stamp(store.path_for(written.id, written.slug).lstat())
+    except OSError:
+        return None
+    writes = index_for(org).writes
+    key = grant, written.id
+    earlier = writes.get(key)
+    if prior is None:
+        receipt = Write(stamp, frozenset(), True)
+    elif earlier and earlier.stamp == prior:
+        receipt = Write(stamp, earlier.predecessors | {prior}, earlier.created)
+    else:
+        receipt = Write(stamp, frozenset({prior}), False)
+    writes[key] = receipt
+    return receipt
+
+
 async def invalidate(org: OrgState, agent: str, identifiers: list[str]) -> None:
     """Best-effort eager deletion. Every consumer also rechecks independently."""
     try:
-        async with asyncio.timeout(1), index_for(org).lock:
-            scope = await asyncio.to_thread(files.open_scope, org.root, agent)
+        async with asyncio.timeout(1), index_for(org).access(agent) as scope:
             ledger = await asyncio.to_thread(scope.load)
             numbers = {mid[4:] for mid in identifiers}
             dirty = False
@@ -378,35 +542,42 @@ async def invalidate(org: OrgState, agent: str, identifiers: list[str]) -> None:
 
 
 async def committed(request: Request | None, org: OrgState, store: MemoryStore, agent: str,
-                    grant: str | None, written: MemoryItem, *, prior: authority.Stamp | None = None) -> None:
+                    grant: str | None, written: MemoryItem, receipt: Write | None) -> None:
     """Only called after a successful original write and audit, outside db_lock."""
-    if request is None or grant is None:
+    if request is None or grant is None or receipt is None:
         return
-    if target := getattr(written, "_superseded_target_id", None):
-        await invalidate(org, agent, [target])
     index = index_for(org)
     mid = written.id
+    key = grant, mid
     try:
-        async with asyncio.timeout(1), index.lock:
-            scope = await asyncio.to_thread(files.open_scope, org.root, agent, grant)
+        if target := getattr(written, "_superseded_target_id", None):
+            await invalidate(org, agent, [target])
+        async with asyncio.timeout(1), index.access(agent, grant) as scope:
             if not index.recovered:
                 await index.recover(scope.consent)
             ledger = await asyncio.to_thread(scope.load)
-            if prior is None:
+            if index.writes.get(key) is not receipt:
+                return
+            if receipt.created:
                 if not mid.startswith("MEM-") or int(mid[4:]) <= scope.grant.after:
                     return
             else:
                 old = ledger.records.get(mid)
-                if not old or old.stamp != prior or old.state == "unfinished":
+                if not old or old.stamp not in receipt.predecessors or old.state == "unfinished":
                     return
             notes, _, inventory = await asyncio.to_thread(_read, scope, {mid})
             note = notes.get(mid)
-            if not note or hashlib.sha256(store._serialize(written).encode()).hexdigest() != note.revision:
+            if (not note or note.stamp != receipt.stamp
+                    or hashlib.sha256(store._serialize(written).encode()).hexdigest() != note.revision):
                 return
             daemon = request.app.state.daemon
             await index.validate(daemon, scope, inventory)
-            await index.enqueue(daemon, scope, ledger, {mid: note})
+            if index.writes.get(key) is receipt:
+                await index.enqueue(daemon, scope, ledger, {mid: note})
     except ConsentError as exc:
         index.issues[grant] = exc.code
     except Exception:
         index.issues[grant] = "index_unavailable"
+    finally:
+        if index.writes.get(key) is receipt:
+            del index.writes[key]

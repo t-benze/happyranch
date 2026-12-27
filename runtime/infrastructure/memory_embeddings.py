@@ -189,14 +189,14 @@ async def _read(connection: h11.Connection, reader: asyncio.StreamReader) -> byt
 
 
 async def embed(target: Destination, api_key: str, text: str, *,
-                before_send: Callable[[], Awaitable[None]]) -> list[float]:
+                dispatch: Callable[[Callable[[], None]], Awaitable[None]]) -> list[float]:
     """One bounded exchange, also cancellable by an earlier caller deadline."""
     async with asyncio.timeout(TIMEOUT_SECONDS):
-        return await _exchange(target, api_key, text, before_send=before_send)
+        return await _exchange(target, api_key, text, dispatch=dispatch)
 
 
 async def _exchange(target: Destination, api_key: str, text: str, *,
-                    before_send: Callable[[], Awaitable[None]]) -> list[float]:
+                    dispatch: Callable[[Callable[[], None]], Awaitable[None]]) -> list[float]:
     if not text or len(text) > 8192 or len(text.encode()) > 8192 or not 1 <= len(api_key) <= 4096:
         raise EmbeddingError("invalid_request")
     payload = json.dumps({"model": target.model, "input": text, "encoding_format": "float"}).encode()
@@ -217,12 +217,14 @@ async def _exchange(target: Destination, api_key: str, text: str, *,
                 ("Content-Type", "application/json"), ("Content-Length", str(len(payload))),
                 ("Accept-Encoding", "identity"), ("Connection", "close"),
             ]
-            # Last suspension before committing the authenticated request.
-            # DNS, TLS and peer validation do not confer send authority.
-            await before_send()
-            writer.write(connection.send(h11.Request(method="POST", target=target.path, headers=headers)))
-            writer.write(connection.send(h11.Data(data=payload)))
-            writer.write(connection.send(h11.EndOfMessage()))
+            # Construct the complete request before entering the caller's
+            # commit boundary. Never hold its gates over drain or a response.
+            request = b"".join((
+                connection.send(h11.Request(method="POST", target=target.path, headers=headers)),
+                connection.send(h11.Data(data=payload)),
+                connection.send(h11.EndOfMessage()),
+            ))
+            await dispatch(lambda: writer.write(request))
             await writer.drain()
             body = await _read(connection, reader)
         finally:

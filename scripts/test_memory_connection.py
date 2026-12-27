@@ -735,6 +735,354 @@ class MemoryConnection(unittest.IsolatedAsyncioTestCase):
         await self.progress(active, usable=1)
         self.wire(["Harvest 9\nOrchard 9\n", "Harvest 8\nOrchard 8\n"])
 
+    async def test_screen_at_dispatch(self):
+        await self.screen_commit("dispatch", "Harvest 1")
+
+    async def test_screen_at_replace(self):
+        await self.screen_commit("replace", "Orchard 1")
+
+    async def screen_commit(self, boundary: str, match: str) -> None:
+        from runtime.daemon.memory_index import Index
+        from runtime.infrastructure.learnings_store import MemoryStore
+        from runtime.org_secrets.store import OrgSecrets
+        import stat
+
+        root = self.org.root
+        memory = MemoryStore(root / "workspaces/worker/memory")
+        path = memory.path_for("MEM-001", "fruit-1")
+        store_for(root).mutate("create", "PRIVATE", "unrelated-value", str(uuid4()))
+        independent = OrgSecrets(root)
+        active = await self.action("confirm", await self.review())
+        validate, sync = Index.validate, os.fsync
+        observed = []
+
+        def change() -> None:
+            before = memory.read_revision(path)[1]
+            observed.append((before, path.stat().st_ino, len(self.requests)))
+            independent.mutate("replace", "PRIVATE", match, str(uuid4()))
+
+        async def checked(index, *args, **kwargs):
+            await validate(index, *args, **kwargs)
+            if boundary == "dispatch" and len(self.attempts) == 2 and not observed:
+                await asyncio.to_thread(change)
+
+        def synced(fd):
+            sync(fd)
+            # The vector is already durable. Pause at the subsequent ledger
+            # file sync, after response validation and before its rename.
+            if (boundary == "replace" and len(self.requests) == 2 and not observed
+                    and stat.S_ISREG(os.fstat(fd).st_mode)
+                    and any(not p.name.endswith(("ledger", ".tmp")) for p in self.derived())):
+                change()
+
+        with patch.object(Index, "validate", checked), patch.object(os, "fsync", synced):
+            await self.note(1)
+            await self.drain()
+        received = int(boundary == "replace")
+        self.assertTrue(observed == [(memory.read_revision(path)[1], path.stat().st_ino, 1 + received)])
+        self.assertTrue(store_for(root).current_values()["PRIVATE"] == match)
+        expected = ["Harvest 1\nOrchard 1\n"] * received
+        self.wire(expected)
+        await self.cold_check(["pending"])
+        self.assertEqual(len(self.derived()), 1)
+        self.assertEqual((await self.history("progress", active))["usable"], 0)
+        await self.cold_check([])
+        independent.mutate("replace", "PRIVATE", "unrelated-value", str(uuid4()))
+        await self.note(2)
+        await self.drain()
+        await self.cold_check(["usable"])
+        expected.append("Harvest 2\nOrchard 2\n")
+        self.wire(expected)
+
+        # Reverse the order. Let an independent real writer contend for
+        # the same inode during the final check. Record the actual socket
+        # handoff or ledger rename before letting that writer finish.
+        import fcntl
+        flock, write, replace = fcntl.flock, asyncio.StreamWriter.write, os.replace
+        start, contended, done = threading.Event(), threading.Event(), threading.Event()
+        effects = []
+        seen = len(self.requests)
+        inode = (root / "secrets/store.lock").stat().st_ino
+
+        def writer() -> None:
+            if start.wait(4):
+                independent.mutate("replace", "PRIVATE", "Orchard 3", str(uuid4()))
+                done.set()
+
+        def lock(fd, op):
+            try:
+                flock(fd, op)
+            except BlockingIOError:
+                if start.is_set() and op & fcntl.LOCK_EX and os.fstat(fd).st_ino == inode:
+                    contended.set()
+                raise
+            if (op & fcntl.LOCK_SH and os.fstat(fd).st_ino == inode and not start.is_set()
+                    and len(self.requests) == seen + received):
+                start.set()
+                if not contended.wait(1):
+                    raise AssertionError("writer did not contend")
+
+        def sent(stream, data):
+            write(stream, data)
+            if boundary == "dispatch" and data.startswith(b"POST "):
+                effects.append(contended.is_set() and not done.is_set())
+
+        def swapped(source, target, **kwargs):
+            replace(source, target, **kwargs)
+            if boundary == "replace" and str(target).endswith("-ledger") and start.is_set():
+                effects.append(contended.is_set() and not done.is_set())
+
+        if not received:
+            self.release.clear()
+        with (patch.object(fcntl, "flock", lock), patch.object(asyncio.StreamWriter, "write", sent),
+              patch.object(os, "replace", swapped)):
+            racing = asyncio.create_task(asyncio.to_thread(writer))
+            try:
+                await self.note(3)
+                await racing
+            finally:
+                self.release.set()
+                await self.drain()
+        self.assertTrue(done.is_set() and effects == [True])
+        self.wire(expected + ["Harvest 3\nOrchard 3\n"])
+        await self.cold_check(["usable", "usable" if received else "pending"])
+        self.assertEqual((await self.history("progress", active))["usable"], 1)
+        await self.cold_check(["usable"])
+
+    async def test_rapid_edits(self):
+        from runtime.daemon import memory_index
+        await self.note(1)
+        active = await self.action("confirm", await self.review())
+        await self.note(2, update="MEM-001")
+        await self.note(3, update="MEM-001")
+        mid = await self.note(4)
+        await self.drain()
+        route = PREFIX + "/agents/worker/memory/entries/"
+        original = memory_index.committed
+        for n in (5, 7):
+            started, release = asyncio.Event(), asyncio.Event()
+
+            async def delayed(*args, **kwargs):
+                if not started.is_set():
+                    started.set()
+                    await release.wait()
+                await original(*args, **kwargs)
+
+            with patch.object(memory_index, "committed", delayed):
+                earlier = asyncio.create_task(self.note(n, update="LRN-002"))
+                try:
+                    await asyncio.wait_for(started.wait(), 2)
+                    refused = await self.client.put(route + mid, json=dict(
+                        slug="fruit-3", title="Collision", body="Refused", topic="metadata"))
+                    self.assertEqual(refused.status_code, 409)
+                    await self.note(n+1, update=mid)
+                    if n == 5:
+                        await self.drain()
+                finally:
+                    release.set()
+                    await earlier
+            await self.drain()
+        self.wire([f"Harvest {n}\nOrchard {n}\n" for n in (4, 6, 8)])
+        await self.cold_check(["usable"])
+        from runtime.infrastructure.learnings_store import MemoryStore
+        from runtime.infrastructure.memory_index import open_scope
+        scope = open_scope(self.org.root, "worker")
+        store = MemoryStore(scope.memory)
+        self.assertTrue(scope.load().records[mid].revision == store.read_revision(store.path_for(mid, "fruit-8"))[1])
+        result = await self.client.post(route + "search", json={"query": "Orchard 8"})
+        self.assertTrue(any(hit["id"] == mid for hit in result.json()["hits"]))
+        self.assertTrue("Orchard 8" in (await self.client.get(route + mid)).json()["body"])
+        with closing(sqlite3.connect(self.org.db.db_path)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM audit_log WHERE action='memory_updated'").fetchone()[0], 6)
+        # Hold the first enqueue inside the index writer until the second
+        # audit. Both PUTs complete before releasing either queued transfer.
+        enqueue = memory_index.Index.enqueue
+        audited = memory_index.audited
+        first, second, send = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        transfer = memory_index.Index.transfer
+
+        async def hold(*args):
+            first.set()
+            await asyncio.wait_for(second.wait(), 2)
+            await enqueue(*args)
+
+        def record(*args):
+            outcome = audited(*args)
+            if first.is_set():
+                second.set()
+            return outcome
+
+        async def queued(*args):
+            await send.wait()
+            await transfer(*args)
+
+        with (patch.object(memory_index.Index, "enqueue", hold), patch.object(memory_index, "audited", record),
+              patch.object(memory_index.Index, "transfer", queued)):
+            try:
+                earlier = asyncio.create_task(self.note(9, update=mid))
+                await asyncio.wait_for(first.wait(), 2)
+                await asyncio.gather(earlier, self.note(10, update=mid))
+                self.assertEqual(len(self.requests), 4)
+            finally:
+                send.set()
+                await self.drain()
+        self.wire([f"Harvest {n}\nOrchard {n}\n" for n in (4, 6, 8, 10)])
+        self.assertTrue(scope.load().records[mid].revision == store.read_revision(store.path_for(mid, "fruit-10"))[1])
+        await self.action("disable", dict(revision=active["revision"]))
+        await self.action("confirm", await self.review())
+        await self.note(11, update=mid)
+        await self.drain()
+        self.assertEqual(len(self.requests), 6)
+        self.assertFalse(self.derived())
+
+    async def test_reindex_keeps_success(self):
+        active = await self.action("confirm", await self.review())
+        for n in (1, 2):
+            await self.note(n)
+            await self.drain()
+        original = {p: p.read_bytes() for p in self.derived() if not p.name.endswith("ledger")}
+        self.assertEqual(len(original), 2)
+
+        async def rebuild():
+            preview = await self.history("preview", active, mode="reindex")
+            self.assertEqual(preview["eligible"], 2)
+            return await self.history("start", active, mode="reindex", proof=preview["proof"])
+
+        self.arrived.clear()
+        self.release.clear()
+        try:
+            await rebuild()
+            await asyncio.wait_for(self.arrived.wait(), 2)
+            stopped = await self.history("stop", active)
+            self.assertEqual((stopped["usable"], stopped["pending"]), (2, 0))
+            self.assertTrue(all(p.read_bytes() == data for p, data in original.items()))
+            await self.cold_check(["usable", "usable"])
+        finally:
+            self.release.set()
+            await self.drain()
+        await self.cold_check(["usable", "usable"])
+        self.assertEqual(len(self.requests), 4)
+        self.status = 429
+        await rebuild()
+        await self.drain()
+        failed = await self.history("progress", active)
+        self.assertEqual((failed["usable"], failed["failed"]), (2, 2))
+        await self.cold_check(["usable", "usable"])
+        self.status = 200
+        await asyncio.gather(*(self.history("retry", active, proof=failed["retry_proof"]) for _ in range(2)))
+        await self.drain()
+        self.assertFalse(any(p.exists() for p in original))
+        self.assertEqual(len(self.derived()), 3)
+        await self.cold_check(["usable", "usable"])
+        self.wire([f"Harvest {n}\nOrchard {n}\n" for n in (1, 2, 1, 1, 2, 1, 2)])
+        self.assertEqual((await self.history("progress", active))["failed"], 0)
+
+        # Lose the active batch without Stop. A cold observer still finds
+        # both original successes, while recovery marks both attempts unfinished.
+        from runtime.daemon.memory_index import index_for
+        self.arrived.clear()
+        self.release.clear()
+        try:
+            await rebuild()
+            await asyncio.wait_for(self.arrived.wait(), 2)
+            task, = index_for(self.org).tasks
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+        finally:
+            self.release.set()
+        await self.cold_check(["usable", "usable"])
+        interrupted = await self.history("progress", active)
+        self.assertEqual((interrupted["usable"], interrupted["unfinished"], interrupted["issue"]),
+                         (2, 2, "interrupted"))
+        self.assertIsNone(interrupted["retry_proof"])
+        self.assertEqual((await self.history("preview", active))["eligible"], 0)
+        self.assertEqual(len(self.requests), 9)
+
+    async def test_disable_during_key_read(self):
+        active = await self.action("confirm", await self.review())
+        grant = self.persisted(self.org, self.keys[0])["grants"]["worker"]["id"]
+        entered, release = threading.Event(), threading.Event()
+        read = OSKeyring.read
+
+        from runtime.daemon.memory_index import Index
+        transfer = Index.transfer
+        background = threading.Event()
+
+        async def start_transfer(*args):
+            background.set()
+            await transfer(*args)
+
+        def stalled(backend):
+            if (backend.account.startswith("memory-v1:") and background.is_set()
+                    and not entered.is_set()):
+                entered.set()
+                release.wait(12)
+            return read(backend)
+
+        with patch.object(OSKeyring, "read", stalled), patch.object(Index, "transfer", start_transfer):
+            try:
+                await self.note(1)
+                self.assertTrue(await asyncio.to_thread(entered.wait, 2))
+                self.ring.locked = True
+                start = time.monotonic()
+                response = await self.client.post(PREFIX + "/settings/memory/disable",
+                    json=dict(revision=active["revision"]))
+                elapsed = time.monotonic()-start
+                print("disable during key read ms n=1", round(1000*elapsed, 2))
+                self.assertEqual(response.status_code, 200)
+                self.assertLess(elapsed, 1)
+                self.assertTrue((self.org.root / "secrets/memory-v1.bin").read_bytes()[:1] == b"D")
+                self.assertFalse(self.derived(grant))
+                self.ring.locked = False
+                restored = await self.action("confirm", await self.review())
+                await self.note(2)
+                await self.progress(restored, usable=1)
+                await asyncio.sleep(max(0, 5.1 - (time.monotonic()-start)))
+                self.assertFalse(release.is_set())
+            finally:
+                self.ring.locked = False
+                release.set()
+                await self.drain()
+        self.assertFalse(self.derived(grant))
+        await self.cold_check(["usable"])
+        self.wire(["Harvest 2\nOrchard 2\n"])
+        self.assertEqual(len(self.requests), 3)
+
+        # Affected removal keeps the bystander. Switch back to exactly
+        # the prior destination while an old result is waiting for custody.
+        both = await self.action("change", dict(revision=restored["revision"], agents=["worker", "other"]))
+        await self.note(3, "other")
+        await self.drain()
+        for n, mode in ((4, "remove"), (5, "switch")):
+            old = self.persisted(self.org, self.keys[0])["grants"]["worker"]["id"]
+            entered.clear()
+            release.clear()
+            self.arrived.clear()
+            self.release.clear()
+            await self.note(n)
+            await asyncio.wait_for(self.arrived.wait(), 2)
+            with patch.object(OSKeyring, "read", stalled):
+                try:
+                    self.release.set()
+                    self.assertTrue(await asyncio.to_thread(entered.wait, 2))
+                    if mode == "remove":
+                        left = await self.action("remove", dict(revision=both["revision"], agent="worker"))
+                        self.assertEqual((await self.history("progress", left, "other"))["usable"], 1)
+                        both = await self.action("change", dict(revision=left["revision"], agents=["worker", "other"]))
+                    else:
+                        replacement = dict(self.payload, api_key=self.keys[1], base_url="https://second.test/two")
+                        await self.action("confirm", await self.review(replacement))
+                        both = await self.action("confirm", await self.review())
+                    self.assertFalse(self.derived(old))
+                finally:
+                    release.set()
+                    await self.drain()
+            self.assertFalse(self.derived(old))
+            self.assertEqual((await self.history("progress", both))["usable"], 0)
+        self.wire([f"Harvest {n}\nOrchard {n}\n" for n in (2, 3, 4, 5)])
+        self.assertEqual(len(self.requests), 8)
+
     async def test_index_controls(self):
         await self.note(1)
         await self.note(2, text=self.keys[0])
