@@ -37,3 +37,99 @@ Stale trace starts with Arm 1 → Boot → Consume → Resolve → Confirm.
 Loss replaces listener 1 with 2. Write with proof 1 violates NoStaleWrite.
 The witness instead loses Arm 1, closes, then arms and verifies 2 through
 health. These deliberate counterexamples are separate from the safety run.
+
+## T1 ownership extension
+
+`SourceOwnership` starts at the live verified operation boundary after
+`SourceHome.Health` and the future independent consent check. Each of two
+launches has a distinct operation. Lock 3 is the packaged writer. A capture
+may wait across claim and abandonment. Even states are free, odd states are
+intent and the witness must agree. Prepare and rename expose both loss
+windows. Crash releases the lock without repairing anything. A blocked
+inconsistent state must admit no transition. The release flag represents
+any first persistent packaged effect including a retained Off provision.
+No post-provision source effect or automatic retirement is modeled.
+
+Use the pinned command above with `SourceOwnership`, a fresh metadir and
+each config. Java 21.0.13.1, TLC 2.19 revision 5a47802, one worker, seed 1,
+fingerprint polynomial 0.
+
+| Config | Exit | Generated / distinct | Depth | Result |
+| --- | ---: | ---: | ---: | --- |
+| ownership.cfg | 0 | 13729 / 10206 | 51 | All exclusion, publication, ownership and terminal safety predicates hold |
+| first.cfg | 12 | 3395 / 2372 | 21 | First creation reaches the invite attempt without retry |
+| foreign.cfg | 12 | 49 / 36 | 6 | Weak identity permits adoption of a competing creation |
+| foreign-open.cfg | 12 | 76 / 56 | 7 | A displaced name is opened and published as if created here |
+| foreign-sync.cfg | 12 | 77 / 57 | 7 | The synced inode is displaced before rename and a foreign inode moves |
+| child-adoption.cfg | 12 | 2379 / 1698 | 19 | Weak child checks use directory 2 for admission on directory 1 at epoch 2 |
+| child-refusal.cfg | 12 | 2813 / 1956 | 19 | The same switch at epoch 2 stops before the first holder write |
+| recovery.cfg | 12 | 10038 / 7144 | 31 | Both launches retire and release publishes after a crash |
+| residue.cfg | 12 | 62 / 49 | 6 | A crash between publications leaves blocked residue |
+| resume-source.cfg | 12 | 5583 / 3906 | 24 | Release succeeds after displaced source 2 refuses |
+| resume-release.cfg | 12 | 4331 / 3045 | 22 | Launch 2 claims after displaced release refuses |
+| no-parent.cfg | 12 | 46 / 30 | 5 | A rival enters while the obsolete description is held |
+| stale-release.cfg | 12 | 1336 / 865 | 14 | An unchecked capture admits release over witnessed intent |
+| unpinned.cfg | 12 | 10330 / 5854 | 21 | With both protections removed, launch 2 commits beside release |
+| no-final.cfg | 12 | 1414 / 986 | 16 | Stale release uses retired epoch 2 despite parent exclusion |
+| late-reply.cfg | 12 | 2241 / 1590 | 19 | Weak identity allows success with a different owner |
+| final-delivery.cfg | 12 | 2267 / 1611 | 19 | Weak identity allows delivery after displacement between validation and construction |
+| uncertain.cfg | 12 | 5472 / 3830 | 24 | Loss after the tail read at retired epoch 2 reaches uncertainty |
+| issuer-lock.cfg | 12 | 420 / 280 | 11 | Weak owner check creates a lock after lineage loss |
+| issuer-publish.cfg | 12 | 705 / 484 | 13 | Weak owner check publishes after pending sync and displacement |
+| issuer-refusal.cfg | 12 | 809 / 552 | 13 | The original admission blocks that publication |
+| constructed.cfg | 12 | 2263 / 1607 | 19 | Weak owner check sends after construction and displacement |
+| expired.cfg | 12 | 2890 / 2062 | 19 | Ignoring the original deadline permits an expired send with unchanged owner |
+| deadline-refusal.cfg | 12 | 2313 / 1599 | 18 | The same timeout with checks intact withholds delivery |
+| caller-loss.cfg | 12 | 2684 / 1859 | 19 | Blocking the callback permits an invite attempt after observed loss |
+| caller-refusal.cfg | 12 | 2684 / 1859 | 19 | The same loss with the check active leads to a closed error under valid custody |
+| failed-attempt.cfg | 12 | 3104 / 2163 | 20 | Loss after commitment and transport failure retain exactly one attempt |
+
+The 26 exit-12 controls deliberately violate their named predicates.
+`Observe` reads the record under the directory and parent locks. One
+`Displace` can occur before final use, retaining the old open description
+and copying the current pair to a second inode, including after retirement.
+`Contend` records an attempted admission. The stable parent prevents
+`EnterSource` and `EnterRelease` while the old operation is live.
+`Resume` checks the original witness and compares the old path identity
+with the current directory before use. In both resume witnesses the first
+launch has retired, a rival tries, the old operation stops, then its rival
+wins. With no final check the old release uses its still-matching pair on
+directory 1 after replacement by directory 2. With neither check the
+replacement first admits release, then suspended launch 2 publishes.
+
+Directory 0 is legacy absence. Under parent exclusion, `Stage` separates
+creation from opening, locking and syncing. A substitution can precede the
+open or follow sync. `First` compares the source again and models the
+separate final-destination race. Only inode 1 can continue that invocation.
+
+`Admit` records the tuple and releases both locks at stage 7. A claimant
+can intervene before `EnterRelease` reacquires them. `ChildUse` compares
+the independently locked directory at the first holder write (8).
+`PublishRelease` checks the producer against the same admission. The packaged path now
+continues through an issuer transaction. Stages 9, 10 and 11 separate
+return from lineage, lock acquisition and journal read, and pending sync.
+Each transition checks the original tuple, including publication from 11.
+These stages abstract the shared write boundaries in issue and recovery.
+
+`Advance` then covers tail observation (1), append (2), sync (3), validation
+(4), message construction (12) and a successful final UID check (13).
+At 13, the original owner check is still outstanding. A matching
+`CallerLoss` can occur here or after the worker commits the attempt (5).
+Only caller-loss.cfg hides that loss from the decision. With checks on,
+earlier loss commits one closed error (6). Later loss cannot undo the
+attempt. `TransportFailure` ends at 14 without another reply. The reply
+count covers the decision at stage 13, including its closed error path.
+`Displace` or `ReplaceDuringSettlement` can preserve the pair while changing
+the directory. `Expire` permanently exhausts the original budget at any
+outstanding stage. Only expired.cfg overrides `CheckDeadline`. Loss before
+the next effect leads to refusal or uncertainty (6). The child controls
+compare identical retired generation 2 with and without the directory
+check. Recording the stage of loss distinguishes displacement after
+construction from earlier validation failure or timeout.
+
+Weak fairness of Next allows stuttering at quiescence. This is a bounded
+safety and reachability check, with no per-writer progress guarantee.
+The final owner result and attempt decision form one step. The model
+does not prove receipt, exclude malicious root action inside that step,
+or cover rollback of a committed pair, native inventory accuracy, fork
+supervision or B16 timing. No formal run is a CI gate.

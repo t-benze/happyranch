@@ -159,6 +159,112 @@ def validate_asyncio_calls(root: Path, command: list[str]) -> None:
     expect("asyncio excludes dependency and task artifacts", command, 0)
 
 
+def validate_home_ownership(root: Path, command: list[str]) -> None:
+    firewall = "runtime/remote_access/home_firewall.py"
+    inventory = "runtime/remote_access/source_inventory.py"
+    refresh = "runtime/remote_access/home_address_refresh.py"
+    write(root, firewall, "def _ufw():\n    _check_release()\n    read()\n    p = subprocess.Popen((_WORKER,))\n"
+          "_WORKER = \"runpy.run_path('/usr/sbin/ufw', run_name='__main__')\"\n")
+    write(root, refresh, "home_firewall._ufw('remove', network, ip, index)\n"
+          "subprocess.run(('/usr/sbin/ufw', 'delete'))\n")
+    write(root, inventory, "def _rules(data, ipv6):\n    for option, value in _operands(fields):\n"
+          "        _require(value, 'firewall-unverified')\n")
+    expect("unchecked Home dispatch and operands", command, 1, (
+        f"{firewall}:5 -> HOME001", f"{firewall}:6 -> HOME001", f"{refresh}:2 -> HOME001",
+        f"{refresh}:3 -> HOME001", f"{inventory}:2 -> HOME002", "_check_release()", "_validate_operand"))
+    write(root, firewall, "def _ufw():\n    _check_release()\n    p = subprocess.Popen((_WORKER,))\n"
+          "_WORKER = \"check_owner()\\ncheck_deadline()\\nrunpy.run_path('/usr/sbin/ufw', run_name='__main__')\"\n")
+    write(root, refresh, "home_firewall._ufw('remove', network, ip, index, custody_fd=self.directory)\n")
+    installer = "runtime/remote_access/installer.py"
+    helper = "runtime/remote_access/remote_access_helper.py"
+    backend = "runtime/remote_access/home_activation_backend.py"
+    typed = ("def _validate_rule(fields, ipv6, chains):\n"
+             "    for option, value in _operands(fields):\n"
+             "        _validate_operand(option, value, ipv6, chains)\n")
+    write(root, inventory, "def _rules(data, ipv6):\n    for option, value in _operands(fields):\n"
+          "        _validate_operand(option, value, ipv6, chains)\n"
+          + typed.replace("_validate_operand(option, value, ipv6, chains)", "pass"))
+    write(root, installer, "def _pin_release():\n    pass\n"
+          "def create_state():\n    fd = os.open(stage)\n    self._rename_provision_entry(base, stage, name)\n"
+          "def _rename_provision_entry():\n    _check_release()\n    if rename(parent, src, parent, dst, 1): pass\n")
+    write(root, helper, "def _emit_enable_terminal():\n    self.audit.check_owner()\n    read()\n"
+          "    budget.remaining()\n    self.connection.emit_signal()\n")
+    write(root, backend, "def helper_main():\n    return hold_refresh(io, deadline, refresh)\n")
+    expect("disconnected Home checks", command, 1, (
+        f"{inventory}:2 -> HOME002", f"{inventory}:5 -> HOME002", f"{installer}:2 -> HOME003",
+        f"{installer}:6 -> HOME004", f"{installer}:9 -> HOME004",
+        f"{helper}:6 -> HOME003", f"{backend}:3 -> HOME003", "_validate_rule", "stage_fd",
+        "_check_admission", "_admitted_operation", "check_owner"))
+    write(root, inventory, "def _rules(data, ipv6):\n    _validate_rule(fields, ipv6, chains)\n" + typed)
+    write(root, installer, "def _pin_release():\n    source_record._check_admission(identity, epoch)\n"
+          "def create_state():\n    fd = self._open_new_stage(base, stage, stack)\n"
+          "    self._rename_provision_entry(base, stage, name, stage_fd=fd)\n"
+          "def _rename_provision_entry():\n    _check_release()\n    if stage_fd is not None:\n"
+          "        if not os.path.samestat(os.fstat(stage_fd), os.stat(source, dir_fd=parent, follow_symlinks=False)):\n"
+          "            raise InstallerError()\n    if rename(parent, src, parent, dst, 1): pass\n")
+    write(root, helper, "def _emit_enable_terminal():\n    self.audit.check_owner()\n"
+          "    budget.remaining()\n    self.connection.emit_signal()\n")
+    write(root, backend, "def helper_main():\n    with _admitted_operation(request):\n"
+          "        return hold_refresh(io, deadline, refresh)\n")
+    expect("checked Home dispatch, ownership and rules", command, 0)
+    issuer = "runtime/remote_access/invite_issuer.py"
+    invites = "runtime/remote_access/helper_invite_backend.py"
+    prefix = ("def _reply():\n    reply.set_body(body)\n    if before_send is not None:\n"
+              "        before_send()\n    self.connection.send_message(reply, flags)\n"
+              "def _run_issue_invite():\n    def before_send():\n"
+              "        before_commit()\n        _helper_invite.validate_issued(frame)\n"
+              "        if self._uid(capture.sender) != capture.uid:\n            raise Refused('disconnected')\n"
+              "        self.audit.check_owner()\n")
+    reply = "    self._reply(capture.message, frame, before_send=before_send)\n"
+    unsafe = ("        operation.budget.remaining()\n"
+              "        if self.cancelled or self.inflight is not capture or time.time() >= frame['expires_at']:\n"
+              "            raise Refused('unavailable')\n        reply_attempted = True\n")
+    blocked = ("def _owner_changed():\n    name, old, new = parameters.unpack()\n"
+               "    if name.startswith(':') and old and not new:\n"
+               "        with self.lock:\n            self._cancel('disconnected')\n")
+    write(root, helper, blocked + prefix + unsafe + reply)
+    expect("loss blocked behind invite dispatch", command, 1, (
+        f"{helper}:2 -> HOME003", f"{helper}:13 -> HOME003", "publish", "attempt"))
+    loss = ("def _owner_changed():\n    capture = self.inflight\n    name, old, new = parameters.unpack()\n"
+            "    if name.startswith(':') and old and not new:\n"
+            "        matches = isinstance(capture, (Capture, _helper_lifecycle.LifecycleCapture))"
+            " and capture.sender == name\n"
+            "        if matches and capture.method == 'IssueInvite':\n"
+            "            with self._invite_lock:\n                if self.inflight is capture:\n"
+            "                    self._lost_invite = capture\n"
+            "        with self.lock:\n            self.cursors.pop(name, None)\n"
+            "            if matches and self.inflight is capture:\n                self._cancel('disconnected')\n")
+    send = prefix + (
+        "        with self._invite_lock:\n            operation.budget.remaining()\n"
+        "            if (self._lost_invite is capture or self.cancelled or self.inflight is not capture"
+        " or time.time() >= frame['expires_at']):\n"
+        "                raise Refused('unavailable')\n            reply_attempted = True\n") + reply
+    write(root, helper, send.replace("    reply.set_body(body)\n", "").replace(
+          "    self.connection", "    reply.set_body(body)\n    self.connection").replace(
+          "operation.budget.remaining()", "read()").replace(", before_send=before_send", ""))
+    composition = ("def _issue():\n    issuer = HomeInviteIssuer(refresh_lineage=self._lineage(), "
+                   "check_admission=self._issuer_guard(deadline))\n")
+    write(root, invites, composition.replace(", check_admission=self._issuer_guard(deadline)", ""))
+    writes = ("def _locked():\n    self._check_owner(parent)\n    fd = os.open('invite-issuer.lock', flags)\n"
+              "def _write():\n    self._check_owner(parent)\n    fd = os.open('invite-issuer.pending', flags)\n"
+              "    os.fsync(fd)\n    self._check_owner(parent)\n    os.replace('invite-issuer.pending', journal)\n")
+    write(root, issuer, writes.replace("self._check_owner(parent)", "read()"))
+    expect("invite admission lost before use", command, 1, (
+        f"{helper}:6 -> HOME003", f"{helper}:8 -> HOME003", f"{helper}:19 -> HOME003",
+        f"{invites}:3 -> HOME003", f"{issuer}:4 -> HOME003", f"{issuer}:7 -> HOME003",
+        f"{issuer}:10 -> HOME003", "before_send", "_issuer_guard", "_check_owner(parent)"))
+    write(root, helper, send.replace("with self._invite_lock:", "with self.lock:") +
+          loss.replace("with self._invite_lock:", "with self.lock:"))
+    write(root, invites, composition + composition.replace("_issue(", "_recover("))
+    write(root, issuer, writes)
+    expect("mutation lock cannot serialize loss", command, 1, (
+        f"{helper}:8 -> HOME003", f"{helper}:20 -> HOME003", "publish", "attempt"))
+    write(root, helper, send + loss)
+    expect("guarded invite dispatch and journal", command, 0)
+    for relative in (firewall, inventory, refresh, installer, helper, backend, issuer, invites):
+        (root / relative).unlink()
+
+
 def main() -> int:
     with tempfile.TemporaryDirectory(prefix="source-boundary-validation-") as temp:
         root = Path(temp)
@@ -166,6 +272,7 @@ def main() -> int:
         for layer in LAYERS:
             write(root, f"runtime/{layer}/probe.py", "import runtime.models\n")
         expect("source-only baseline", command, 0, ("2 Python files parsed",))
+        validate_home_ownership(root, command)
         validate_asyncio_calls(root, command)
         for layer in LAYERS:
             relative = f"runtime/{layer}/probe.py"

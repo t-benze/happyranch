@@ -39,6 +39,7 @@ from typing import Callable, ContextManager
 
 from pydantic import ValidationError
 
+from runtime.remote_access.source_record import _check_release
 from runtime.remote_access.authorization import (
     AuthorizationVerifier, DeviceAuthorization, PendingApproval, TrustState, normalize_device_label,
 )
@@ -1025,6 +1026,7 @@ class ConnectorSupervisor:
     def _install_managed(self, managed: ConnectorConfig, *, enable: bool) -> Path:
         root = Path(managed.state_path).expanduser().parent
         try:
+            _check_release()
             root.mkdir(parents=True, exist_ok=True)
             os.chmod(root, 0o700)
         except OSError as exc:
@@ -1099,12 +1101,14 @@ class ConnectorSupervisor:
         try:
             policy_data = src_policy.read_bytes()
             target = root / "policy.json"
+            _check_release()
             target.write_bytes(policy_data)
             os.chmod(target, _MANAGED_FILE_MODE)
         except OSError as exc:
             raise ConnectorConfigError(f"cannot stage policy: {exc}") from exc
         # 4. Write the managed config (what the service actually loads).
         try:
+            _check_release()
             managed.to_file(root / "config.json")
             os.chmod(root / "config.json", _MANAGED_FILE_MODE)
         except OSError as exc:
@@ -1138,6 +1142,7 @@ class ConnectorSupervisor:
                     )
                 tmp = root / f".{managed_name}.stage-tmp"
                 data = src.read_bytes()
+                _check_release()
                 with open(tmp, "wb") as fh:
                     fh.write(data)
                     fh.flush()
@@ -1148,6 +1153,7 @@ class ConnectorSupervisor:
             # crash between the renames leaves a mismatched pair that load()
             # rejects — fail closed, never a usable mixed pair.
             for tmp, target in temps:
+                _check_release()
                 os.replace(tmp, target)
                 self._fsync_dir(root)
         except OSError as exc:
@@ -1155,6 +1161,7 @@ class ConnectorSupervisor:
         finally:
             for tmp, _target in temps:
                 try:
+                    _check_release()
                     tmp.unlink()
                 except OSError:
                     pass
@@ -1190,6 +1197,7 @@ class ConnectorSupervisor:
             ) from exc
         for path in (root, *sorted(root.rglob("*"))):
             try:
+                _check_release()
                 os.chown(path, uid, gid)
             except OSError as exc:
                 raise ConnectorConfigError(f"cannot chown {path}: {exc}") from exc

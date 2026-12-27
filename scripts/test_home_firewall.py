@@ -146,6 +146,7 @@ import importlib.util
 import io
 import json
 import os
+import runpy
 import stat
 import subprocess
 import sys
@@ -292,18 +293,30 @@ class NativeUFW:
             self.lock_opens.append(path)
             if self.lock_error is not None:
                 raise OSError(self.lock_error, 'synthetic lock unavailable', path)
-            return 123
+            return -1
+        state = '/var/lib/happyranch-remote-access'
+        def fixed_script(path: str, **kwargs: Any) -> Any:
+            if path == '/usr/sbin/ufw':
+                return self.cli(path, **kwargs)
+            assert Path(path) == Path(f.__file__).with_name('source_record.py')
+            return runpy.run_path(path)
+
+        def worker_open(path: str, flags: int) -> int:
+            return os.open(self.v.path(path), flags) if path == state else open_lock(path, flags)
+
         modules = {'sys': self.worker_sys,
             'ufw.common': SimpleNamespace(UFWRule=self.Rule),
             'ufw.frontend': SimpleNamespace(UFWFrontend=frontend),
             'ufw.util': SimpleNamespace(create_lock=self.lock, release_lock=self.unlock,
                                        hex_encode=self.hex_encode),
-            'os': SimpleNamespace(stat=lambda *a, **kw: SimpleNamespace(st_mode=stat.S_IFREG, st_size=100),
-                open=open_lock, close=lambda fd: None,
-                fstat=lambda fd: SimpleNamespace(st_mode=stat.S_IFREG, st_uid=0),
+            'os': SimpleNamespace(stat=lambda path, **kw: os.stat(self.v.path(path), **kw) if path == state
+                else SimpleNamespace(st_mode=stat.S_IFREG, st_size=100),
+                open=worker_open, close=lambda fd: None if fd == -1 else os.close(fd),
+                fstat=lambda fd: SimpleNamespace(st_mode=stat.S_IFREG, st_uid=0) if fd == -1 else os.fstat(fd),
+                O_DIRECTORY=os.O_DIRECTORY,
                 O_WRONLY=os.O_WRONLY, O_NOFOLLOW=os.O_NOFOLLOW, O_CLOEXEC=os.O_CLOEXEC,
                 O_NONBLOCK=os.O_NONBLOCK),
-            'runpy': SimpleNamespace(run_path=self.cli),
+            'runpy': SimpleNamespace(run_path=fixed_script),
             'gettext': SimpleNamespace(install=lambda domain: None)}
         importing = builtins.__import__
         def isolated_import(name: str, *args: Any, **kw: Any) -> Any:

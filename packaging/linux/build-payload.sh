@@ -199,7 +199,8 @@ install -m 755 "$WORK/source/packaging/linux/bin/happyranch-remote-access-helper
     "$PAYLOAD/bin/happyranch-remote-access-helper"
 install -m 755 "$WORK/source/packaging/linux/bin/happyranch-remote-access-policy-renew" \
     "$PAYLOAD/bin/happyranch-remote-access-policy-renew"
-for helper_source in remote_access_helper helper_owner helper_control release_verifier status_v2 home_audit helper_generation helper_lifecycle helper_invite; do
+install -m 755 "$WORK/source/packaging/linux/bin/source-home-inspect" "$PAYLOAD/bin/source-home-inspect"
+for helper_source in source_inventory source_record remote_access_helper helper_owner helper_control release_verifier status_v2 home_audit helper_generation helper_lifecycle helper_invite; do
     install -m 644 "$WORK/source/runtime/remote_access/$helper_source.py" \
         "$PAYLOAD/libexec/remote-access/$helper_source.py"
 done
@@ -249,8 +250,11 @@ cp "$WORK/source/web/public/happyranch-icon-clay.svg" "$PAYLOAD/share/icons/hico
 "$PAYLOAD/python/bin/python3" -I - "$PAYLOAD" "$SOURCE_SHA" "$ARCH" <<'PYCHECK'
 import importlib.metadata, json, platform, sys
 from pathlib import Path
-import runtime, cli.main
 payload = Path(sys.argv[1])
+import runtime, cli.main
+from runtime.remote_access import source_ownership, source_inventory, source_record
+for module in (source_ownership, source_inventory, source_record):
+    assert Path(module.__file__).resolve().is_relative_to(payload / 'python'), module.__name__
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 import cryptography, _cffi_backend, cffi, pycparser, secretstorage, jeepney
 for module in (cryptography, _cffi_backend, cffi, pycparser, secretstorage, jeepney):

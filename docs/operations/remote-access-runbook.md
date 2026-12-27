@@ -612,8 +612,48 @@ The connector rereads this evidence per connection; refusals log a short machine
 reason and return HTTP 503, with no fixed-port fallback. DEV 8765 and
 `~/.happyranch` are never modified. Random startup and desktop changes are PR-D.
 
+#### Linux source Home inspection
+
+Before any separately authorized package change, reserve exclusive maintenance.
+Obtain the matching Linux deb through a trusted channel. Verify its digest,
+source revision, architecture and package version independently. Use the
+[private staging instructions](linux-release-handbook.md#source-home-pre-install-inspection).
+If any prerequisite or observation is missing, stop. Never run an inspector
+from the checkout or from an old installation.
+
+| Output | Operator action |
+| --- | --- |
+| `free-absent` | Only a separately approved clean install is a candidate. |
+| `free-matching` | No package replacement needed. This is an inventory observation only. |
+| `replace-only` | Older inert package. Seek separate approval for clean replacement. No start. |
+| `resident-helper`, `active-or-queued`, `active-package`, `active-account`, `busy`, `occupied-port` | Resolve with the active owner. Reload alone cannot refresh a resident helper. |
+| `retained-provision`, `activation-residue`, `credential-residue`, `service-residue`, `firewall-residue` | Even Off may retain a provision. Preserve the recorded and observed effects. Contact the owning administrator. |
+| `source-intent`, `source-uncertain` | Keep the fence and both records. No manual removal, offline trust deletion or release takeover. |
+| Any other result, error or missing output | Stop. Have the administrator verify host and package custody and recheck in a new exclusive window. |
+
+Stop if the activation directory changes, a unit or drop-in refers to Home,
+or a system load root contains even an empty `service.d`. Empty root-owned
+`/etc/credstore` can retain 0700 or 0755. The same modes are valid for
+empty `/run/happyranch-connector` and `/var/lib/happyranch-connector`
+owned by the expected service account. Leave existing modes intact.
+Stop if either retained audit file or either stored UFW table exceeds
+1 MiB, or if a rule is incomplete or unrecognized. A trailing comma in a port
+list, an unfinished network prefix or port 65536 blocks both admission and
+retirement. A multiport match without a port list or with an incompatible
+protocol such as GRE also blocks both transitions. Preserve both rule
+files and ownership records for inspection.
+The inspector limits each native reply to 4 MiB and four seconds.
+Treat an incomplete result as unknown. Keep any interrupted intent intact.
+
+Inspect immediately before and after an authorized change. Never adopt a
+listener, assume a tagged allow belongs to this host, stop or purge release
+services, or change manual rules to obtain a free result. The inspector
+observes stored UFW marks only. It does not prove effective filtering or
+network reachability. It cannot authorize activation or explain a missing
+reply. Only the later owner can repeat admission under lock.
+
 **Linux source checkout.** The reserved `scripts/daemon.sh start --home`
-path has [launch proof only](../agent-guides/contracts/remote-access-and-remote-jobs.md#linux-source-launch-proof-thr-421-5356).
+path has [launch proof](../agent-guides/contracts/remote-access-and-remote-jobs.md#linux-source-launch-proof-thr-421-5356).
 This build supplies no matching installed companion or source activation.
 On a missing, old or incomplete companion stop here. Do not point the
 release configuration at DEV, run the checkout as root, copy a token or
@@ -1246,7 +1286,14 @@ receipts alone never prove address success and never automatically replay Refres
 Fresh known changed/uncertain offers remain reachable with unavailable connector,
 unknown invite or unverified setup. Current/failed/unknown/stale/refreshing do not
 offer Refresh. Fresh current + ready permits a separate Create invite, then the
-existing native Copy flow. Retained unsettled holders show refreshing/Check again;
+existing native Copy flow. If invite creation reports uncertainty or the
+reply is lost, recheck status. The helper may already have consumed the
+single delivery even if the last ownership or time check withheld the invite.
+Never replay the request or remove pending files. Preserve the journal and
+audit for the owning administrator. Use the existing recovery action only
+under verified ownership and fresh authorization.
+
+Retained unsettled holders show refreshing/Check again;
 if the refresh was stopped on this boot, restart this computer. A settled interrupted
 or current terminal result with admission still closed shows uncertain and offers a
 new deliberate Refresh. Safe-custody corrupt admission is recoverable for a current

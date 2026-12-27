@@ -1463,7 +1463,8 @@ other platforms and the existing DIY/lab providers retain their fixed targets.
 
 #### Linux source launch proof (THR-421 #53–56)
 
-This tree implements launch and per-connection proof only. No source bus object,
+This tree implements launch and per-connection proof, a staged Linux host
+inspector and private ownership exclusion. No source bus object,
 polkit action, launcher installation, activation, watcher, enrollment or service
 selection ships here. The exact shell spelling is reserved. Without the matching
 installed companion it refuses before local launch. There is no fallback to
@@ -1552,6 +1553,99 @@ Never use a retained port or a release record as source authority. Token
 staging and equality, network activation, recovery, device consent and sharing
 controls remain separate work. Same-UID source code is not attested.
 See the [bounded model](../../specs/formal/source-home/README.md).
+
+#### Linux source Home ownership before provisioning
+
+The [operator preflight](../../operations/remote-access-runbook.md#linux-source-home-inspection)
+uses the same fixed system inventory as the private bundled owner. Missing
+evidence refuses. A matching inert package is required to claim. A resident
+helper cannot yet prove its build, so it blocks this step. An advisory free
+result never authorizes a write. Only a future trusted caller can supply the
+independent live launch and fresh authorization check to `_SourceStore`.
+No source claimant ships on the bus, in a command or in package installation.
+
+Use the same nonblocking flock on the pinned 0700 root-owned
+`/var/lib/happyranch-remote-access` as packaged Home. Before publishing,
+repeat the inventory under lock and verify the exact operation again.
+`source-home.json` records format `source-home@1`, source UID, boot, PID,
+start tick, listener inode, launch, increasing generation and operation,
+Home, control plane and connector IDs. Its `source-home.anchor` witnesses
+the exact canonical bytes. Both are root-only 0600 single-link files
+published by the existing fsynced CAS writer. An interrupted write, pending
+entry, mismatched witness, unsafe file or intent blocks release, including
+after process loss. A witness detects a one-sided rollback. Neither file
+protects against a privileged rollback of the entire filesystem.
+
+Both source publications compare the destination with the locked directory
+before creating a pending file and repeat path validation after CAS reads.
+The release writer pins the original directory and retirement generation
+through nested work. It reads the pair through the held description, then
+resolves the literal path again before sensitive opens, publication, cleanup
+and native effects. This includes the last check after input traversal. A displaced writer
+must stop even if the replacement has the expected mode. Keep any interrupted
+evidence for the owning administrator. These checks assume cooperating writers
+and an exclusive maintenance window. A privileged writer can still change the
+filesystem during a syscall.
+
+The fixed inventory checks literal metadata before opening a data descriptor
+and verifies the pinned inode. Unit contents, dependencies, drop-ins and bus
+activation references can all block admission. Both retained audit generations
+must meet B16 custody and size limits. An existing configuration directory
+requires root ownership and mode 0755. Empty root-owned `/etc/credstore`
+also permits 0700. Preserve credential residue. As in B5, even an empty
+`service.d` in a system unit load root blocks admission. Installed package
+paths must permit service traversal and both Home module directories must
+match their inventories, including subdirectories. Both stored UFW filter
+tables must have complete, recognized rules. Each has a 1 MiB limit checked
+before reading. Each operand must be complete in the supported subset.
+Check address family and prefix, decimal port and closed range bounds,
+multiport slots and typed match, target and logging values. A complete
+rule needs a compatible protocol before its port match, the required
+selection after each match and one jump before any target options.
+For example, multiport requires exactly one source or destination list
+with TCP, UDP, SCTP or UDPLite. GRE cannot carry it. State, connection
+tracking, recent and comment operands belong to their own matches.
+Unknown syntax or ambiguous evidence also blocks abandonment. The only empty connector
+directories that allow both 0700 and 0755 are the service-owned
+`/run/happyranch-connector` and `/var/lib/happyranch-connector`.
+
+Only the same live, verified and authorized operation with a new empty-effect
+inventory can change intent to abandoned. Keep that pair so an old Enable
+capture cannot match restored absence. There is no offline retirement,
+adoption, repair or post-provision cleanup here. Any later provisioning
+must first make that transition unavailable. Keep release records separate.
+
+Direct installer mutation, replacement, cleanup, system connector lifecycle,
+helper dispatch, recovery, renewal and publication all respect exclusion.
+Nested installer work borrows the held description. Only unattended renewal
+can wait up to 20 seconds. Older operator installs without the mountpoint
+serialize its absence on the parent directory, rechecking the missing name.
+Only inert `prepare-headscale` can publish a first mount in this operation.
+Before mkdir, it starts a nonblocking inotify watch on the pinned parent.
+Require exactly the expected directory creation through the first open.
+Missing or ambiguous events, including concurrent name changes, refuse
+without fallback. Lock and sync the empty 0700 staging directory. After
+the last ownership checks, compare the staging name to the locked inode
+again immediately before the no-replace rename. Pin that same inode at
+epoch zero before account creation or service file writes. It retains both locks through nested work.
+A competing creation or displacement stops preparation. Preserve any
+interrupted staging directory for the owning administrator.
+For an existing activation directory, lock it exclusively first, then
+take the same exclusive parent flock. Keep both through final use so
+a replacement inode cannot admit a second owner. Only advisory inspection
+takes a separate shared parent probe. The private transition already holds
+both locks. The service process does not gain access to root-only records.
+
+Refresh retains both locks in the original holder through descendant and
+unit settlement. Only its designated fork branch, after child custody and
+before dispatch, binds the inherited release check to the producer PID.
+It retains the exact open description, identity, epoch and other checks.
+An unrelated fork or another open of the same inode cannot borrow it.
+Refresh checks again after marker and admission reads before writing or
+retiring pending files, creating the directory or publishing either name.
+For both forward and compensating firewall changes, check after audit
+intent at supervisor dispatch and again after the UFW lock and rule
+comparison in the worker, immediately before the fixed CLI invocation.
 
 #### Linux release ownership verification (THR-327 seq425/428, PR-C)
 
@@ -2824,7 +2918,15 @@ symlinks. Journal and lock files must be regular, single-link, owned 0600 files;
 unsafe metadata is never repaired. The bounded, strictly parsed journal holds
 only an operation ID, a protected-configuration binding digest, deadlines and
 an outcome code. Exclusive pending writes use descriptor-relative rename and
-fsync. Existing crash residue refuses further writes rather than being erased.
+fsync. For mounted issue, cancellation and recovery, the child compares the
+original activation device, inode and epoch after the refresh lineage read,
+before opening the issuer, before lock creation and after the locked read.
+The same local check covers the issuer directory identity and the original
+deadline through pending creation, write, sync, rename and directory sync.
+It adds no caller IPC inside a B11 transaction. A custody failure stops
+further writes by that issuer, including uncertainty settlement. An interrupted
+write can leave the exclusive pending file in place. Preserve it and the
+previous journal. Existing crash residue refuses further writes.
 Filesystem faults may leave the old `minting` record or pending residue; they
 never authorize another mint. Explicit operator repair of unsafe/crash-residue
 metadata remains outside this core.
@@ -4483,13 +4585,20 @@ commands wired in I5c. I4a mounts IssueInvite as specified below; B14 remains I4
 
 I4a mounted issuance transport (manager T1–T4):
 
-- **T1 timing:** IssueInvite alone sends no pre-worker accepted reply. Its sole
-  authenticated D-Bus reply follows worker return, B16 outcome persistence and
-  the final blocking live-caller/protected-generation read, then invite-expiry
-  validation and the original 120-second remaining-budget check immediately
-  before delivery. The helper slot stays held through that reply attempt;
-  native approximately 122-second transport
-  is unchanged. Enable/ReplaceFailed/Disable/CancelInvite/RecoverInvite keep
+- **T1 timing:** IssueInvite alone sends no pre-worker accepted reply. The worker
+  attempts the authenticated D-Bus success reply only after the issuer
+  returns and B16 persists the outcome.
+  Construct the entire message first. After the blocking generation read,
+  recheck the caller, admitted activation identity and epoch, original
+  120-second budget, cancellation, captured slot and invite expiry.
+  A matching NameOwnerChanged publishes loss for the original capture
+  before waiting for the mutation lock. The worker uses the same short
+  lock to check loss and commit the sole attempt after blocking reads.
+  No I/O occurs under this lock. Cursor removal and polkit cancellation
+  follow outside it, with cancellation restricted to the original capture.
+  The helper slot stays held through the attempt. A successful send
+  does not establish receipt. The native transport still allows
+  approximately 122 seconds. Enable/ReplaceFailed/Disable/CancelInvite/RecoverInvite keep
   accepted-before-effects. Refusal before effects uses a closed existing error;
   lost, late, malformed or expired post-dispatch results use the private
   IssueInvite `uncertain` error (explicitly admitted by its error sanitizer).
@@ -4511,9 +4620,12 @@ I4a mounted issuance transport (manager T1–T4):
   noninteger (including Boolean) expiry or expiry outside `(now, now+300]`.
   Validation and the original deadline are checked again after B16 settlement
   and the final blocking revalidation read, immediately before the secret reply.
-  If either expires during that read, deliver only uncertain: retain the consumed
-  issuer journal and settled B16 outcome, append B16 uncertainty, and never
-  roll back, re-mint or deliver the invite text.
+  Caller loss published before the attempt, including between the final
+  intent and anchor reads, withholds the invite. Attempt one closed
+  uncertainty error and report uncertainty for this operation and its
+  same-generation observation. Retain the consumed issuer journal and
+  settled B16 outcome. Append B16 uncertainty only with the original
+  custody. Never roll back or re-mint.
 - **T4 secrecy:** text exists only in memory and that one authenticated reply;
   never in StatusV2, retained B16 audit, issuer journal, logs, exception/error
   text or stderr. Child stderr remains DEVNULL. Error mapping uses categories,
@@ -5134,6 +5246,39 @@ persistence fails after an effect, attempt uncertain and return the fixed unavai
 error; no successful audit acknowledgement is inferred. Intent persistence failure
 prevents the effect. IDs are local random audit correlation labels, never the target
 StableID, record ID, activation operation ID or a digest. Read calls emit no audits.
+The helper takes the activation directory and parent flocks nonblocking
+at intent admission.
+Device calls revalidate the captured directory and source epoch under this
+lock after authorization and borrow that same description through connector
+commit and outcome or uncertainty. Contention refuses before intent or device
+mutation. The original deadline still governs the reply. A lifecycle worker
+releases admission before the separate activation child takes its own
+locks. Lifecycle capture and B16 admission must agree on device, inode
+and retired source generation. The helper binds the existing private
+comparison token to that tuple. It confers no authority and changes no
+public frame or durable receipt. The child compares it under its own
+release lock before publication, including before refresh holder creation.
+The producer retains that check through commit and compensation. Invite
+operations repeat the comparison with their existing live checks.
+For outcome or uncertainty the worker checks the admitted directory
+and epoch and locks the current audit file directly. This lets IssueInvite
+and other lifecycle calls settle while another installer owns activation.
+Waiting for a concurrent audit append consumes the original operation budget.
+An independent open description pins the admitted inode without retaining
+the admission flock. Recheck the original directory and epoch and the named
+locked log after tail reads, before rotation or append and through file and
+directory sync. Check once more after the final blocking reads and before
+terminal delivery. A replacement with identical receipts and audit bytes
+cannot authorize completion. Loss after durable outcome leaves previous
+effects and evidence in place. A lost refresh reply keeps its independent
+inode pin and sealed slot until a read-only check proves original settlement.
+IssueInvite compares the admitted binding again after message construction
+and final validation. A late result cannot extend the deadline or deliver
+an invite.
+Loss after dispatch means uncertain even if the old log already contains
+an outcome. Attempt a durable uncertainty record only under valid custody.
+Hold the slot through the sole terminal reply attempt.
+
 I3a privately brackets activation/replacement with activation intents and each
 Disable revoke/stop/B6 step with turn_off component intents. An acknowledged
 step records succeeded, a proven pre-dispatch refusal records refused, and lost
@@ -5179,9 +5324,12 @@ group/world writable; all literal parents are opened without following links.
 B6 reuses the actual held activation-directory open file description, after
 literal-parent identity/custody validation, so B16 cannot deadlock by acquiring
 a separate flock on its own locked parent. It neither unlocks nor takes ownership
-of that borrowed descriptor. Cooperating appends/rotation lock that directory through file fsync and directory
-fsync before every successful append acknowledgement, including a reopened file
-left by an interrupted create, and after rename. An unsafe existing file or `.1`
+of that borrowed descriptor. Ordinary appends still lock the directory.
+All writers exclusively lock the current audit inode and verify its name
+after acquisition. A waiter on a rotated inode must reopen the current
+file. Rotation retains the old lock through rename, directory fsync and
+locking the new current file. Every successful append requires file and
+directory fsync under the current lock, including after an interrupted create. An unsafe existing file or `.1`
 refuses without repair; only cap rotation replaces `.1`, never creating `.2` or
 cleaning other entries.
 The API persists an intent before returning its reference; callers own effect

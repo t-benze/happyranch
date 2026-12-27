@@ -12,6 +12,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Protocol
 
+from runtime.remote_access.source_record import _check_release
 from runtime.remote_access import headscale_service, home_admin
 from runtime.remote_access.home_activation import (
     BINDING_KEYS, HomeActivationReceipt, HomeActivationStore,
@@ -256,6 +257,7 @@ class HomeActivationCoordinator:
                         raise
                     self._verify('owned_ports', receipt)
             elif name == "local_node_mint":
+                _check_release()
                 credential = home_admin.mint_local_node(receipt.operation_id,
                                                         datetime.now(timezone.utc) + timedelta(seconds=120))
                 if type(credential) is not MintedKey:
@@ -263,6 +265,7 @@ class HomeActivationCoordinator:
             elif name not in ("preflight", "joined"):
                 if name == "credential_staging" and credential is None:
                     raise ActivationRefused("failed_uncertain")
+                _check_release()
                 self._owner.perform(name, receipt, credential if name == "credential_staging" else None)
             self._source(receipt)
             self._verify(name, receipt)

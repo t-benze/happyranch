@@ -2547,3 +2547,47 @@ delete/chmod records or use Disable to escape the fence. Inert publication remai
 inert. See the remote-access contract's PR3 section for the read-only custody and
 freshness predicates. Mac C19 on a Mac, installed system prompts and the real-network
 session remain NOT RUN qualification, separate from synthetic source evidence.
+
+### Source Home pre-install inspection
+
+Use the matching verified **deb**. The packaging step adds a versioned file
+inventory after mode normalization. It compares worker and helper sources
+against the trusted packaging checkout without running code from a supplied
+archive. Neither package extraction nor installation claims Home.
+
+In an exclusive maintenance window, an administrator independently verifies
+the deb, version and build-info source SHA, then extracts its filesystem
+without running maintainer scripts into a **fresh** root-owned 0700 directory,
+for example `/root/hr-inspect`. Use a private parent and only root-owned
+ancestors with no group or other write access.
+Extraction can restore the archive root's 0755 mode. Set and verify 0700
+on the fresh staging directory after extraction. Keep its contents at
+the packaged paths and modes, and reject extra files or overlays.
+Use an already clean administrative shell with no inherited user startup
+files, loader settings or user-controlled working directory. From `/`, run
+
+```sh
+/usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C /usr/bin/python3 -ISB /root/hr-inspect/opt/happyranch-desktop/bin/source-home-inspect
+```
+
+No arguments, user paths, imports or executables. The inspector uses
+system Python without site initialization or bytecode writes. Only fixed
+native queries and protected metadata are needed. It never contacts the
+activatable Home name. Verify staging integrity before every invocation.
+Never install, reload or start a service to perform the check.
+
+Exit 0 means `free-absent` or `free-matching` at the time of inspection.
+A strictly older intact Debian package can return `replace-only` with exit 1.
+Require executable Home tools and bundled interpreter even when a manifest
+matches. The installed service account must be able to traverse the paths
+to both tools and the bundled Python modules. Keep verified staging private.
+An unlisted directory in either Home module tree can shadow a packaged
+module and blocks admission. The inspector checks the older package's Home
+files against the dpkg inventory in both directions. A running desktop using system Python also
+blocks replacement. Only bounded interpreter and script identification is
+needed. Do not collect argument or environment dumps.
+The existing dpkg file checksums detect drift only. They are not the
+independent package authenticity check. Same-version different builds,
+partial packages, unverified resident code or unknown native evidence must
+stop. See the [operator dispositions](remote-access-runbook.md#linux-source-home-inspection).
+No output enables source Home, installs the source launcher or creates an invite.
