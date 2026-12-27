@@ -81,26 +81,34 @@
     extent.inert = true;
     extent.setAttribute('aria-hidden', 'true');
     const style = extent.style;
-    style.cssText = 'all:initial;position:absolute;left:0;top:0;visibility:hidden;pointer-events:none;width:1px;height:1px';
+    style.cssText = 'all:initial;position:absolute;left:0;top:0;visibility:hidden;pointer-events:none';
     addEventListener('scroll', () => {
       const root = doc.scrollingElement;
       if (!root) return;
-      // Percentages can resolve against a positioned html element and feed
-      // its overflow back into the next scroll. Use the viewport less any
-      // scrollbar gutters, and never reserve beyond the reachable offset.
-      const x = Math.max(0, Math.min(scrollX, root.scrollWidth - root.clientWidth));
-      const y = Math.max(0, Math.min(scrollY, root.scrollHeight - root.clientHeight));
+      // Only the browser's current offsets count. The reserved overflow
+      // itself must never be used to calculate a new scroll destination.
+      const x = scrollX;
+      const y = scrollY;
       const gutterX = innerWidth - root.clientWidth;
       const gutterY = innerHeight - root.clientHeight;
+      // Measure over many local pixels to avoid single-pixel rounding at
+      // fractional zoom. Keep the idle axis small even on a narrow screen.
+      const span = 100;
+      style.width = x > 0 ? span + 'px' : '1px';
+      style.height = y > 0 ? span + 'px' : '1px';
       if (!extent.isConnected) doc.documentElement.append(extent);
-      // A positioned root can also offset the containing block (e.g.
-      // margins). Convert the viewport edge to that local coordinate space.
       const rect = extent.getBoundingClientRect();
       const position = getComputedStyle(extent);
-      const originX = rect.left + scrollX - parseFloat(position.left);
-      const originY = rect.top + scrollY - parseFloat(position.top);
-      style.left = 'calc(100vw + ' + (x - originX - gutterX - 1) + 'px)';
-      style.top = 'calc(100vh + ' + (y - originY - gutterY - 1) + 'px)';
+      // Convert both the current edge and future viewport growth to the
+      // marker's coordinate system, including any containing block offset.
+      function edge(unit, offset, gutter, start, size, inset) {
+        if (offset <= 0 || !size) return '0px';
+        const scale = size / span;
+        const origin = start + offset - parseFloat(inset) * scale;
+        return `calc((100${unit} + ${offset - gutter - origin}px) / ${scale} - ${span}px)`;
+      }
+      style.left = edge('vw', x, gutterX, rect.left, rect.width, position.left);
+      style.top = edge('vh', y, gutterY, rect.top, rect.height, position.top);
     });
   }
 

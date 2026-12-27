@@ -1025,6 +1025,9 @@ API, storage, limits, preview budgets and access rules are unchanged.
   dialog using native full screen with a window fallback. Exit or one Esc
   returns to the mounted preview. Preserve the current page, zoom, pan,
   reading position and playback through every resize in both directions.
+  In a positioned or scaled HTML document, repeated End presses or jumps
+  to the last section must stop at the same content edge on both axes.
+  Preserve the latest deliberate position when the viewport grows again.
   Close or a separate normal Esc, including from a focused HTML field,
   restores opener focus and keeps the transcript, rail and draft intact.
   Explicit .html and .htm files have a self-contained file notice under the

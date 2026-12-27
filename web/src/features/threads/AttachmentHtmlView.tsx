@@ -2,11 +2,11 @@ import { useLayoutEffect, useRef } from 'react';
 
 // The daemon emits this timing description only after verifying the exact
 // bootstrap bytes. Match the browser's *iframe* entry, never a separate GET.
-const DIGEST = '797cbd704e1146c01a03326fcbb6fd1d33b119d6691571a07ce3e9107c02e5b4';
+const DIGEST = '81d6d43b80ec5b1772aee0ed3450935201b5b8667a23128b3bad01bbafa284a3';
 
 function directResponse(entry: PerformanceResourceTiming) {
   return entry.initiatorType === 'iframe' && entry.responseStatus === 200 &&
-    entry.redirectStart === 0 && entry.decodedBodySize === 7404 &&
+    entry.redirectStart === 0 && entry.decodedBodySize === 7644 &&
     entry.serverTiming?.some(metric => metric.name === 'viewer' && metric.description === DIGEST);
 }
 
