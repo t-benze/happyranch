@@ -2,36 +2,67 @@ import { useCallback, useLayoutEffect, useRef, useState, type RefObject } from '
 
 type Mode = 'normal' | 'entering' | 'native' | 'window' | 'exiting';
 
+export function clearViewerRange(node: HTMLElement) {
+  delete node.dataset.viewerRange;
+  node.style.removeProperty('--viewer-left');
+  node.style.removeProperty('--viewer-top');
+}
+
+// Native fullscreen can resize the window more than once, even after the
+// fullscreenchange event. Give the current offset room *before* layout can
+// clamp it. Never write scrollTop/Left back over a subsequent user scroll.
+export function useViewerScrollRange(active: boolean, scope?: string) {
+  const held = useRef<{ width: number; height: number; nodes: HTMLElement[] }>();
+
+  const clear = useCallback(() => {
+    held.current?.nodes.forEach(clearViewerRange);
+    held.current = undefined;
+  }, []);
+
+  useLayoutEffect(() => clear, [clear, scope]);
+  useLayoutEffect(() => {
+    if (active || !held.current) return;
+    const { width, height } = held.current;
+    const controller = new AbortController();
+    const finish = () => {
+      controller.abort();
+      clear();
+    };
+    const release = () => {
+      if (window.innerWidth <= width && window.innerHeight <= height) finish();
+    };
+    release();
+    if (!held.current) return;
+    // Esc and direct Close may precede the last window resize. If the
+    // host returns to a different size, yield on the first new interaction.
+    const options = { signal: controller.signal, capture: true };
+    window.addEventListener('resize', release, options);
+    window.addEventListener('pointerdown', finish, options);
+    window.addEventListener('keydown', finish, options);
+    window.addEventListener('wheel', finish, { ...options, passive: true });
+    return () => controller.abort();
+  }, [active, clear, scope]);
+
+  return useCallback((elements: NodeListOf<HTMLElement>) => {
+    clear();
+    const nodes = Array.from(elements).filter(node => node.scrollTop || node.scrollLeft);
+    if (!nodes.length) return;
+    held.current = { width: window.innerWidth, height: window.innerHeight, nodes };
+    for (const node of nodes) {
+      node.style.setProperty('--viewer-left', `${node.scrollLeft}px`);
+      node.style.setProperty('--viewer-top', `${node.scrollTop}px`);
+      node.dataset.viewerRange = '';
+    }
+  }, [clear]);
+}
+
 /** The mounted DialogSurface owns both presentations. Never exit another element. */
 export function useViewerFullscreen(surface: RefObject<HTMLDivElement>, available: boolean) {
   const [mode, setMode] = useState<Mode>('normal');
   const current = useRef<Mode>('normal');
   const request = useRef(0);
   const pending = useRef(false);
-  const positions = useRef<{ node: HTMLElement; top: number; left: number }[]>([]);
-
-  // When the stage grows, the browser clamps offsets near the old end.
-  // Keep just enough trailing space to retain the reader's current line.
-  useLayoutEffect(() => {
-    if (mode !== 'window' && mode !== 'native' && mode !== 'normal') return;
-    for (const { node, top, left } of positions.current) {
-      if (!node.isConnected) continue;
-      if (mode === 'normal') {
-        const { scrollTop, scrollLeft } = node;
-        node.style.removeProperty('padding-bottom');
-        node.style.removeProperty('padding-right');
-        node.scrollTo(scrollLeft, scrollTop);
-        continue;
-      }
-      const dy = top + node.clientHeight - node.scrollHeight;
-      const dx = left + node.clientWidth - node.scrollWidth;
-      const css = getComputedStyle(node);
-      if (top && dy > 0) node.style.paddingBottom = `${parseFloat(css.paddingBottom) + dy}px`;
-      if (left && dx > 0) node.style.paddingRight = `${parseFloat(css.paddingRight) + dx}px`;
-      node.scrollTo(left, top);
-    }
-    if (mode === 'normal') positions.current = [];
-  }, [mode]);
+  const holdRange = useViewerScrollRange(mode !== 'normal');
 
   function change(next: Mode) {
     current.current = next;
@@ -81,9 +112,7 @@ export function useViewerFullscreen(surface: RefObject<HTMLDivElement>, availabl
     if (!owner || !available) return;
     if (current.current !== 'normal') return leave();
     if (pending.current) return;
-    positions.current = Array.from(owner.querySelectorAll<HTMLElement>('[role="region"], [role="group"]'))
-      .filter(node => node.scrollLeft || node.scrollTop)
-      .map(node => ({ node, top: node.scrollTop, left: node.scrollLeft }));
+    holdRange(owner.querySelectorAll<HTMLElement>('[role="region"], [role="group"]'));
     if (!owner.requestFullscreen || !document.fullscreenEnabled) return change('window');
     const id = ++request.current;
     pending.current = true;

@@ -1020,7 +1020,9 @@ API, storage, limits, preview budgets and access rules are unchanged.
   The second holds private scope, type, size and Details. Details holds the
   full name, exact bytes, MIME type, access and format help. Expand the same
   dialog using native full screen with a window fallback. Exit or one Esc
-  returns to the mounted preview. Keep the active page, zoom and playback.
+  returns to the mounted preview. Preserve the current page, zoom, pan,
+  reading position and playback through every resize in both directions.
+  Close restores opener focus and keeps the transcript, rail and draft intact.
   Explicit .html and .htm files have a self-contained file notice under the
   metadata and a 1 MiB raw limit. Withhold the file unless isolation through
   interaction is assured. Only the verified opaque browser document may

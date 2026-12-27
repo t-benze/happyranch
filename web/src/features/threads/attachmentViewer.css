@@ -74,6 +74,19 @@
 /* Details facts: label column sized to content, value column wraps. */
 .attachment-viewer-facts { grid-template-columns: auto minmax(0, 1fr); }
 
+/* Keep the current offset reachable as the viewport grows. The invisible
+   corner is out of flow to preserve text wrapping, canvas centering and Fit. */
+:is(.attachment-viewer [data-viewer-range], [data-thread-pane][data-viewer-range]) { position: relative; overflow-anchor: none; }
+:is(.attachment-viewer [data-viewer-range], [data-thread-pane][data-viewer-range])::after {
+  content: "";
+  position: absolute;
+  pointer-events: none;
+  width: 1px;
+  height: 1px;
+  right: calc(-1 * var(--viewer-left));
+  bottom: calc(-1 * var(--viewer-top));
+}
+
 .attachment-viewer:fullscreen,
 .attachment-viewer[data-window-full] {
   inset: 0;

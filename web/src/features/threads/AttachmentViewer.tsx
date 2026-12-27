@@ -108,7 +108,7 @@ import { SharedArtifactLifecycle } from './SharedArtifactLifecycle';
 import { MiddleTruncatedName } from '@/design-system/patterns/MiddleTruncatedName';
 import { attachmentTypeLabel } from './attachmentLabels';
 import { AttachmentHtmlView, type HtmlAttempt } from './AttachmentHtmlView';
-import { useViewerFullscreen } from './useViewerFullscreen';
+import { clearViewerRange, useViewerFullscreen } from './useViewerFullscreen';
 import './attachmentViewer.css';
 
 const AttachmentPdfView = lazy(() => import('./AttachmentPdfView'));
@@ -624,6 +624,7 @@ function ImagePreview({
   useEffect(() => {
     const img = imgRef.current;
     if (!img) return;
+    if (stageRef.current) clearViewerRange(stageRef.current);
     // Sizing without inline style props (lint: react/forbid-dom-props).
     if (zoom === 'fit') {
       img.style.width = '';

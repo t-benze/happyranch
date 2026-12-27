@@ -16,6 +16,7 @@ import { GlobalWorkerOptions, getDocument, PasswordException, type PDFDocumentPr
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import { Button } from '@/design-system/primitives/Button';
 import { PREVIEW_BUDGETS } from '@/lib/attachmentPreview';
+import { clearViewerRange } from './useViewerFullscreen';
 
 GlobalWorkerOptions.workerSrc = workerUrl;
 
@@ -134,6 +135,11 @@ export default function AttachmentPdfView({
       renderTask?.cancel();
     };
   }, [doc, page, zoom, fitWidth]);
+
+  // A deliberate change of page or zoom establishes new scroll bounds.
+  useEffect(() => {
+    if (stageRef.current) clearViewerRange(stageRef.current);
+  }, [page, zoom]);
 
   const total = doc?.numPages ?? 0;
   const percent = Math.round(shownScale * 100);

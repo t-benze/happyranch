@@ -72,6 +72,7 @@ import { InviteDialog } from './InviteDialog';
 import { GuestInviteDialog } from './GuestInviteDialog';
 import { GuestSeats } from './GuestSeats';
 import { AttachmentViewer } from './AttachmentViewer';
+import { useViewerScrollRange } from './useViewerFullscreen';
 import { lifecycleNote } from './SharedArtifactLifecycle';
 import { useSharedArtifactLifecycles } from './useSharedArtifactLifecycle';
 import {
@@ -1546,9 +1547,14 @@ function DetailColumn({
   useEffect(() => {
     if (viewerSelection && !viewerCurrent) setViewerSelection(null);
   }, [viewerSelection, viewerCurrent]);
+  const detailRef = useRef<HTMLElement>(null);
+  const holdThreadRange = useViewerScrollRange(viewerCurrent, `${slug}/${threadId}/${targetGeneration}`);
   const openViewer = useCallback((attachment: ThreadAttachment) => {
-    if (slug && threadId) setViewerSelection({ attachment, slug, threadId, generation: targetGeneration });
-  }, [slug, threadId, targetGeneration]);
+    if (!slug || !threadId) return;
+    const panes = detailRef.current?.querySelectorAll<HTMLElement>('[data-thread-pane]');
+    if (panes) holdThreadRange(panes);
+    setViewerSelection({ attachment, slug, threadId, generation: targetGeneration });
+  }, [slug, threadId, targetGeneration, holdThreadRange]);
   // Latest responder state per agent — feeds the participants rail status
   // column (honest, derived from the same responder_status the strip shows).
   const statusByAgent = useMemo(() => latestResponderStatusByAgent(messages), [messages]);
@@ -1681,7 +1687,7 @@ function DetailColumn({
   };
 
   return (
-    <section className="flex h-full flex-col">
+    <section ref={detailRef} className="flex h-full flex-col">
       {/* THR-099 a-thread-detail cap: the mockup .td-grid caps the WHOLE
           two-pane surface (back link + header + convo + rail) at 1180 centered
           with height:100% and INTERNALLY-scrolling panes. Surgical mx-auto
@@ -1690,7 +1696,7 @@ function DetailColumn({
           stream and rail keep their own overflow-auto; nothing functional
           changes — presentational cap only. */}
       <div className="max-w-content mx-auto flex min-h-0 w-full flex-1 flex-col">
-      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto md:flex-row md:overflow-hidden">
+      <div data-thread-pane="" className="flex min-h-0 flex-1 flex-col overflow-y-auto md:flex-row md:overflow-hidden">
         <div className="flex min-h-64 min-w-0 shrink-0 flex-col md:min-h-0 md:flex-1">
           {/* THR-376 mockup .td-grid: the header (.td-head) sits at the top of
               the conversation column, so the rail runs the full height. */}
@@ -1772,6 +1778,7 @@ function DetailColumn({
             the 300px rail (THR-376 mockup .td-grid `1fr 300px`, .rail padding 20,
             sections 22px apart). Both panes stay mounted with every control. */}
         <aside
+          data-thread-pane=""
           aria-label={t('threads.page.rail.aria')}
           className="border-border-default md:w-rail-wide flex w-full min-w-0 shrink-0 flex-col gap-5.5 overflow-auto border-t p-5 md:border-t-0 md:border-l"
         >
@@ -2211,7 +2218,7 @@ function ThreadDetailTranscript({ messages, loading, slug, threadId, nowMs, repl
     // `relative` makes this scroller the containing block for the sr-only
     // (position:absolute) speaker/system-event labels; without it they escape
     // to the initial containing block and window-scroll the whole app (MEM-116).
-    <div className="@container relative h-full overflow-auto">
+    <div data-thread-pane="" className="@container relative h-full overflow-auto">
       <div className="px-3.5 pt-1 pb-5 @xl:px-7 @xl:pt-2 @xl:pb-7">
       <div className="mx-auto flex w-full max-w-3xl min-w-0 flex-col">
         {rows.map((row, i) => {
