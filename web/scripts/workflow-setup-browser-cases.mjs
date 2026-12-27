@@ -378,15 +378,23 @@ export async function runWorkflowSetupCases(h, { org, fixture: f, selected = 'al
   /** THR-436 PR 3: successors of the retired Draft → Review choice cases (old D01–D08 and DR-*). */
   async function runPresetWithdrawalCases() {
     if (want('D01')) {
+      // W04 leaves an unresolved Allow on this origin. Start D01 clean, then share its journal across tabs.
+      let init = seedJournalOnce(org, journalRecord(org));
+      const checkCleanSetup = async (page, locale = 'en') => {
+        check('no unresolved original', await evaluate(page, `!${originalPanel} && !${section('uncertain')}`), true);
+        check('Coding Allow enabled', await evaluate(page, `!(${locked('allow', locale)}) && !${button('allow', locale)}.matches(':disabled')`), true);
+      };
       for (const locale of ['en','zh-CN']) for (const width of [1440,390]) {
         beginCase(`D01-landing-${locale}-${width}`, '?workflow=draft-review lands on default Coding Setup with no write and no Draft fetch');
         const from = ledger.length;
-        const page = await open({ route: 'settings/organization?workflow=draft-review#workflow-setup' }, { locale, width });
+        const page = await open({ route: 'settings/organization?workflow=draft-review#workflow-setup', init }, { locale, width });
+        init = '';
         check('no workflow choice control', await evaluate(page, `!${setupBox}.querySelector('[role=radiogroup]')`), true);
         check('no Draft label in Setup', await evaluate(page, noDraftIn(setupBox, locale)), true);
         check('Coding admission offered', await evaluate(page, `Boolean(${button('allow', locale)})`), true);
         check('anchor kept', await evaluate(page, 'location.hash'), '#workflow-setup');
         await pause(300);
+        await checkCleanSetup(page, locale);
         check('zero writes', writes(from), []);
         check('no Draft-specific request', draftRequests(from), []);
         check('no operation lookup', opReads(from), []);
@@ -429,6 +437,7 @@ export async function runWorkflowSetupCases(h, { org, fixture: f, selected = 'al
         check('Main lands on Settings with carried query and anchor', await evaluate(page, 'location.pathname + location.search + location.hash'), `/orgs/${org}/settings/organization?workflow=draft-review#workflow-setup`);
         check('no Draft label in Setup', await evaluate(page, noDraftIn(setupBox, locale)), true);
         await pause(300);
+        await checkCleanSetup(page, locale);
         check('zero writes', writes(from), []);
         check('no Draft-specific request', draftRequests(from), []);
         await shot(page, `withdrawn-desktop-${locale}-${width}`, { locale, viewport: viewportOf(width), state: 'desktop page landing' });
@@ -436,6 +445,7 @@ export async function runWorkflowSetupCases(h, { org, fixture: f, selected = 'al
       }
       beginCase('D01-action', 'a later deliberate action from the old link targets only Coding');
       page = await open({ route: 'settings/organization?workflow=draft-review#workflow-setup' });
+      await checkCleanSetup(page);
       const rows = await mutation(page, 'allow');
       check('one Coding PUT', rows.map(r => [r.body.definition.identity, r.body.definition.version, r.path.endsWith('/settings/admission')]), [[CODING, f.pin(CODING).version, true]]);
       check('Draft settings untouched', f.current(org, DRAFT).generation, 1);
