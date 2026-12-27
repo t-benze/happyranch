@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef } from 'react';
-import { Link, Navigate, useLocation, useParams } from 'react-router-dom';
+import { Link, Navigate, useLinkClickHandler, useLocation, useParams } from 'react-router-dom';
 import {
   Activity, Clock, Gauge, GitFork, Home, KeyRound, Languages, Package, Plug, Tag, Terminal,
   type LucideIcon,
@@ -12,6 +12,7 @@ import { useI18n, useTranslation } from '@/hooks/i18n';
 import { useNativeRecovery } from '@/hooks/nativeRecovery';
 import { useSettings } from '@/hooks/settings';
 import type { MessageKey } from '@/lib/i18n';
+import { workflowSetupDestination } from '@/lib/workflowSetupLocation';
 import { useRemoteHost } from '@/lib/remotePolicy';
 import { NativeRecoveryFence } from '@/shared/connection/NativeRecoveryPanel';
 import { useOpenConnection } from '@/shared/connection/openConnection';
@@ -102,10 +103,10 @@ export function SettingsPage(): JSX.Element {
   }
 
   const part = desktop ? path.split('/')[0] : path.replace(/\/$/, '');
-  if (slug && part === 'coding') return <Navigate replace to={`${base}/organization${search}#workflow-setup`} />;
+  if (slug && part === 'coding') return <Navigate replace {...workflowSetupDestination(base, search)} />;
   const pages = groups.flatMap(group => group.pages);
-  // Desktop bridge calls require a fragment-free document URL. The two
-  // new views use the existing Organization path and its history entry.
+  // Desktop bridge calls require a fragment-free document URL. Keep the
+  // logical subpage on the existing Organization history entry.
   const subpage = desktop && !hash ? state?.settingsPage : hash.slice(1);
   const page = part === 'organization'
     ? org.find(item => segment(item) === `organization#${subpage}`) ?? 'organization'
@@ -115,14 +116,16 @@ export function SettingsPage(): JSX.Element {
   }
   return (
     <SettingsContent key={slug ?? ''} page={page ?? 'local'} groups={groups} base={base}
+      localTitle={!slug || part === 'local' || (host !== null && page !== 'preferences')}
       localUnavailable={part === 'local' && admitted === false} slug={slug} />
   );
 }
 
-function SettingsContent({ page, groups, base, localUnavailable, slug }: {
+function SettingsContent({ page, groups, base, localTitle, localUnavailable, slug }: {
   page: Page;
   groups: Group[];
   base: string;
+  localTitle: boolean;
   localUnavailable: boolean;
   slug?: string;
 }): JSX.Element {
@@ -137,6 +140,10 @@ function SettingsContent({ page, groups, base, localUnavailable, slug }: {
   const group = groups.find(g => g.pages.includes(page));
   const scope = group ? [t(group.name), group.scope].filter(Boolean).join(' · ') : t('desktopDialogs.settings.nav.thisComputer');
   const orgPart = segment(page).startsWith('organization');
+  const setup = workflowSetupDestination(base, orgPart ? search : '');
+  // Keep the canonical href (including modified clicks). Plain activation in
+  // the app goes through the router without ever exposing a fragment to native.
+  const openSetup = useLinkClickHandler(setup.to, { state: setup.state, replace: page === 'workflow-setup' });
   const panelWidth = page === 'secrets' ? 'max-w-4xl'
     : page === 'daemon-capacity' || page === 'task-attributes' ? 'max-w-3xl' : 'max-w-2xl';
 
@@ -200,6 +207,8 @@ function SettingsContent({ page, groups, base, localUnavailable, slug }: {
                         <Link
                           ref={active ? selected : undefined}
                           to={{ pathname: `${base}/${path}`, search: orgPart && path === 'organization' ? search : '', hash: inState ? '' : fragment }}
+                          onClick={item === 'workflow-setup' && setup.state ? openSetup : undefined}
+                          replace={setup.state && orgPart && path === 'organization' ? active : undefined}
                           state={inState ? { settingsPage: item } : undefined}
                           aria-current={active ? 'page' : undefined}
                           aria-describedby={name}
@@ -233,9 +242,9 @@ function SettingsContent({ page, groups, base, localUnavailable, slug }: {
             )}
           </aside>
           <div id="settings-pane" ref={pane} role="region" aria-labelledby="settings-heading" className="settings-pane min-w-0">
-            <div className={`settings-box min-w-0 wrap-anywhere ${panelWidth}`}>
+            <div className={`settings-box min-w-0 wrap-anywhere ${panelWidth} ${localTitle ? 'settings-local' : ''}`}>
               <h2 id="settings-heading" ref={heading} tabIndex={-1} aria-describedby="settings-scope"
-                className="settings-heading font-display text-text-primary mb-2 w-fit max-w-full font-medium"
+                className={`settings-heading font-display text-text-primary w-fit max-w-full font-medium ${localTitle ? 'mb-3' : 'mb-2'}`}
                 onKeyDown={event => {
                   if (event.key === 'Tab' && event.shiftKey && selected.current) {
                     event.preventDefault();

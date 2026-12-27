@@ -1668,7 +1668,7 @@ const CONTRAST_FN = () => {
   // That is exactly why its focus failure was invisible to this gate. It is a
   // capacity-owned surface, so it is measured with the rest of the panel.
   const roots = [
-    document.querySelector('#capacity-panel-heading')?.closest('div'),
+    document.querySelector('[data-settings-page="daemon-capacity"] #settings-pane'),
     document.querySelector('[role="dialog"][aria-labelledby]'),
   ].filter((node) => node !== null && node !== undefined);
   const candidates = roots.flatMap((panel) => [...panel.querySelectorAll('*')].filter((node) => {
@@ -1980,7 +1980,7 @@ const RING_PROBE = () => {
   // They are still recorded and reported — just in the non-gated bucket, the
   // same split the contrast rollups already use. The capacity panel and its
   // PORTALLED dialog are both in scope.
-  const capacityRoot = document.querySelector('#capacity-panel-heading')?.closest('div') ?? null;
+  const capacityRoot = document.querySelector('[data-settings-page="daemon-capacity"] #settings-pane');
   const dialogRoot = document.querySelector('[role="dialog"][aria-labelledby]');
   const inScope = Boolean((capacityRoot && capacityRoot.contains(el))
     || (dialogRoot && dialogRoot.contains(el)));
@@ -2361,7 +2361,7 @@ try {
           waitUntil: state.settle === 'loading' ? 'domcontentloaded' : 'networkidle',
         });
         try {
-          await page.waitForSelector('#capacity-panel-heading', { timeout: 15000 });
+          await page.waitForSelector('[data-settings-page="daemon-capacity"] #settings-pane #settings-heading', { timeout: 15000 });
         } catch (error) {
           const body = (await page.textContent('body')) ?? '';
           console.error(`state ${state.name} never rendered the panel. body head: ${body.slice(0, 500)}`);

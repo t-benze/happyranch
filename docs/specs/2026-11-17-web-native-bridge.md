@@ -973,6 +973,14 @@ admission boundaries remain unchanged. Settings uses the same full page as
 the browser. Entry from Main or Connection selects General for the active
 organization or Language without one. Direct repeat preserves the selected
 editor, drafts, operation and results. Explicit links keep their destination.
+On `happyranch-app://app` only, the Organization link's `#workflow-setup`
+selection lives in the current router entry, alongside the unchanged path
+and query. The web client consumes that specific anchor before the
+first status read if it receives the document. Linux rejects a cold URI
+with a fragment before serving HTML. Both old setup URLs replace to the
+same entry. Browser URLs retain the fragment. Native URI validation and
+commands are unchanged.
+
 Connection remains modal. Its heading receives focus, Tab stays inside,
 and Escape or Close returns to the invoker or recovery/Main fallback.
 Closing never cancels an attempt, disconnects, or resets its phase,

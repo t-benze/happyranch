@@ -108,7 +108,10 @@ may equal that basis (both also respect the committed floor). The former
 Settings → Coding tab was removed (THR-336): `/orgs/:slug/settings/coding`
 redirects to Settings → Organization, which hosts workflow Setup since THR-424 v4
 (`/orgs/:slug/workflows/setup` redirects there too). Both clients keep the
-query and open `organization#workflow-setup` on the shared Settings page. Cleanup B also retires the old settings routes,
+query and open Workflow setup on the shared Settings page. Browser URLs
+keep `organization#workflow-setup`. The app records the anchor as
+`location.state.settingsPage` on the Organization entry so native calls see
+a fragment-free document URI. Cleanup B also retires the old settings routes,
 client/DTOs and original-key lookup; historical rows remain dormant. See
 `docs/specs/2026-11-12-sequential-coding-u8.md`.
 

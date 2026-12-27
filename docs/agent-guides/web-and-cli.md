@@ -3460,8 +3460,9 @@ disabled destinations replace to `daemon-capacity` before data loads.
   (`organization#workflow-setup`), Secrets, Task attributes when enabled
   and Storage (`organization#storage`) appear in that order. General and
   Storage share one draft and save. Work Hours keeps independent writes.
-  In the desktop embed Work Hours and Storage use the Organization path
-  with the view in router state. The two new fragments above are browser links.
+  The app uses the Organization path with the selected view in router
+  state for Work Hours, Workflow setup and Storage. The browser keeps the
+  literal fragments.
 - **Runtime** applies to all organizations. Capacity precedes Executors.
   Individual assignment stays in Agents.
 - **Preferences** contains local Language (`preferences`).
@@ -7668,9 +7669,15 @@ section.
 Setup (Coding Allow/Disable new runs, read-only limits, the setup status card
 and the read-only original-operation panel) renders in Settings → Organization
 under "Workflow setup". There is no workflow choice since THR-436 PR 3.
-Both clients replace the old URLs with
-`/orgs/:slug/settings/organization`, preserving the query and adding
-`#workflow-setup`. Setup ignores the old preset query. Back skips the redirect.
+Both clients replace the old URLs with `/orgs/:slug/settings/organization`
+and preserve the query. The browser keeps the literal `#workflow-setup`
+anchor. On `happyranch-app://app`, the same link selects `workflow-setup`
+in the Organization history entry so the document URI stays usable by
+the bridge. When the app receives the document, it maps a direct link before
+the initial status read. Linux rejects a cold document request containing
+a fragment before the web app can run. Reload and same-document history
+traversal retain the mapped selection. Setup ignores the old preset
+query. Back skips the redirect.
 
 Browser authoring and authoring reads require the Founder bearer.
 The separate manager-create endpoint is CLI-only. Read-only rendering is driven by

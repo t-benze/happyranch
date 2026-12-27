@@ -67,6 +67,9 @@
   .settings-heading { @apply text-h1 font-medium leading-6.5; }
   .settings-scope { @apply -mt-0.75 mb-3 block text-xs leading-4.25; }
 }
+@media (width < 600px) and (height <= 420px) {
+  .settings-box.settings-local { @apply pt-2.5 pb-3.5; }
+}
 @media (width < 768px) {
   [data-settings-bar] { @apply min-h-11 gap-1 px-2.5 py-1.5; }
   [data-settings-bar] > div:last-child { @apply gap-1; }

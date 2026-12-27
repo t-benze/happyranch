@@ -1,6 +1,7 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
 import './styles.css';
+import { consumeWorkflowSetupAnchor } from './lib/workflowSetupLocation';
 import { App } from './App';
 import { bootstrapDocumentLocale } from './lib/i18n';
 import { appLocalePreferenceAdapter, awaitNativeLocaleSnapshot } from './lib/native/locale';
@@ -12,6 +13,11 @@ import { appLocalePreferenceAdapter, awaitNativeLocaleSnapshot } from './lib/nat
 // for with the existing bounded status timeout. The one resolution is handed
 // to <App> so the provider never reads a second startup snapshot.
 async function start(): Promise<void> {
+  consumeWorkflowSetupAnchor();
+  // A direct same-document anchor entry also precedes the router's popstate read.
+  if (window.location.origin === 'happyranch-app://app') {
+    window.addEventListener('popstate', consumeWorkflowSetupAnchor);
+  }
   await awaitNativeLocaleSnapshot();
   const initialLocale = bootstrapDocumentLocale({ mode: 'full', adapter: appLocalePreferenceAdapter() });
 
