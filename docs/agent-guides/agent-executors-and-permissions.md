@@ -1091,6 +1091,15 @@ fences, including the wrapper-declared `workspace_adapter_id`. The PENDING/appro
 tooling for existing records and ordinary same-profile input2 updates. A new
 custom CLI uses the normal direct Connect flow, which does not opt into input2.
 
+**Runtime selection.** Status and intake use the selected runtime's
+`direct_connect_authority.db` and `adapters/<adapter-id>` destination.
+Only that runtime's pending projections and failed receipts can resume.
+Switching back exposes its history again. The approved adapter and profile
+remain machine-wide. Registration challenges stay in process across a switch.
+The generic submit fence remembers direct mints for denial only, including
+idle mints, without consulting inactive ledgers or consuming the challenge.
+Legacy challenges retain their ordinary validation and expiry.
+
 **Upgrade/reconnect:** a fresh founder-minted connect token plus reconnect for
 an existing profile approves the upgraded artifacts. Projection and retry share
 replacement on the full material identity: wrapper `executable_hash`, dependency
@@ -1395,7 +1404,7 @@ CLI ingress, not a browser API. It consumes a direct-purpose token only after
 validating the daemon-owned canonical wrapper and a strict v2 child manifest,
 then returns a nonsecret `received_nonlaunchable` receipt. It never launches a
 process, writes a profile or registry entry, or exposes the registration token.
-Projection, COMMITTED eligibility, and Connected UI are explicitly deferred.
+Slice A deferred projection, COMMITTED eligibility and Connected UI to the later slices described above.
 
 ### Settings → Executors generator
 

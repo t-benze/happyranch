@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 from collections.abc import Callable
 
 from runtime.daemon import direct_connect_projection
+from runtime.daemon.org_state import _OrgBusyError
 from runtime.org_secrets.content import admit_attached
 from runtime.org_secrets.matching import Snapshot
 from runtime.org_secrets.names import SecretError
@@ -56,16 +57,28 @@ async def direct_connect_projection_sweep_loop(
     """Periodically project direct-connect receipts on the daemon's authority store."""
     while True:
         t0 = time.monotonic()
-        store = state.direct_connect_authority_store
-        if store is None:
-            logger.error("direct-connect projection sweep skipped: authority store unavailable")
-        else:
-            await asyncio.to_thread(
-                _sweep_once,
-                store,
-                state.profile_coordinator,
-                content_snapshot=lambda: admit_attached(state),
-            )
+        try:
+            with state.direct_connect_reader() as store:
+                if store is None:
+                    logger.error("direct-connect projection sweep skipped: authority store unavailable")
+                else:
+                    # Cancelling the loop does not stop a submitted thread. Keep
+                    # its generation pinned until the original invocation exits.
+                    work = asyncio.create_task(asyncio.to_thread(
+                        _sweep_once, store, state.profile_coordinator,
+                        content_snapshot=lambda: admit_attached(state),
+                    ))
+                    cancellation = None
+                    while not work.done():
+                        try:
+                            await asyncio.shield(work)
+                        except asyncio.CancelledError as exc:
+                            cancellation = cancellation or exc
+                    work.result()
+                    if cancellation is not None:
+                        raise cancellation
+        except _OrgBusyError:
+            logger.warning("direct-connect projection sweep skipped: attachment retiring")
         duration = time.monotonic() - t0
         state.metrics_registry.record_loop_tick(
             "direct_connect_projection_sweep", interval_seconds, duration,

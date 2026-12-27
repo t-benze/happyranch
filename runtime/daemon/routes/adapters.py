@@ -61,6 +61,8 @@ from pydantic import BaseModel, BeforeValidator, Field
 
 from runtime.orchestrator.adapter_contract import _strict_int_for_manifest, AdapterInputOptions, AdapterInputV2
 
+from runtime.daemon.direct_connect_store import fingerprint_registration_token
+from runtime.daemon.routes.direct_connect import direct_reader
 from runtime.daemon.auth import require_registration_token, require_token
 from runtime.orchestrator.adapter_store import acquire_store_lock, release_store_lock
 from runtime.orchestrator.custom_adapter_registry import (
@@ -967,9 +969,9 @@ def _check_direct_connect_fence(request: Request) -> None:
     Direct-connect tokens carry the same ``hrreg_`` prefix and adapter purpose
     as legacy adapter-submission tokens, but they are admitted exclusively
     through ``POST /runtime/custom-cli/connect``.  This fence inspects the
-    durable direct authority store (which survives daemon restart and generic
-    token consumption) and rejects the request non-consumingly if the token
-    fingerprint is a known direct authority.  Unknown/non-direct tokens pass
+    selected durable store and preserves the denial for direct challenges
+    minted by this process across runtime changes. It rejects a known direct
+    fingerprint non-consumingly.  Unknown/non-direct tokens pass
     through unchanged so the existing generic registration-token validation
     still governs them.
     """
@@ -977,10 +979,12 @@ def _check_direct_connect_fence(request: Request) -> None:
     if not auth.startswith("Bearer "):
         return
     token_value = auth.removeprefix("Bearer ").strip()
-    authority_store = getattr(request.app.state.daemon, "direct_connect_authority_store", None)
-    if authority_store is None:
-        return
-    if authority_store.get_for_token(token_value) is not None:
+    with direct_reader(request) as authority_store:
+        # Challenges survive runtime replacement. Preserve the same exclusion
+        # for process mints without opening an inactive runtime's ledger.
+        direct = (authority_store is not None and authority_store.get_for_token(token_value) is not None
+                  or request.app.state.daemon.denies_direct_submit(fingerprint_registration_token(token_value)))
+    if direct:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=(

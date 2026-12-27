@@ -4,6 +4,8 @@ from __future__ import annotations
 from runtime.org_secrets.content import admit_attached, fields
 from runtime.org_secrets.names import SecretError
 
+from collections.abc import AsyncIterator, Iterator
+from contextlib import contextmanager
 import hashlib
 import json
 import logging
@@ -18,10 +20,12 @@ from pydantic import BaseModel, Field, ValidationError, field_validator, model_v
 
 from runtime.daemon import paths
 from runtime.daemon.direct_connect_store import (
+    DirectConnectAuthorityStore,
     DIRECT_CHILD_SLOT_RE,
     DIRECT_SHA256_RE,
     canonical_wrapper_destination,
 )
+from runtime.daemon.org_state import _OrgBusyError
 from runtime.daemon.registration_token import REGISTRATION_TOKEN_PREFIX, _RUNTIME_ORG
 
 router = APIRouter()
@@ -192,6 +196,20 @@ def _schema_error_detail(error: ValidationError) -> str:
     return "; ".join(summaries)
 
 
+@contextmanager
+def direct_reader(request: Request) -> Iterator[DirectConnectAuthorityStore | None]:
+    try:
+        with request.app.state.daemon.direct_connect_reader() as store:
+            yield store
+    except _OrgBusyError as exc:
+        raise HTTPException(status_code=409, detail={"code": exc.code}) from exc
+
+
+async def pin_direct_reader(request: Request) -> AsyncIterator[None]:
+    with direct_reader(request):
+        yield
+
+
 @router.post("/runtime/custom-cli/connect", status_code=status.HTTP_201_CREATED)
 async def connect(request: Request) -> dict[str, str]:
     """Accept one canonical direct manifest and issue only a nonlaunchable receipt."""
@@ -202,8 +220,12 @@ async def connect(request: Request) -> dict[str, str]:
     token = authorization.removeprefix("Bearer ").strip() if authorization.startswith("Bearer ") else ""
     if not token.startswith(REGISTRATION_TOKEN_PREFIX) or token == paths.read_token():
         _reject("direct connect requires a registration token")
+    with direct_reader(request) as authority_store:
+        return await _receive(request, token, authority_store)
+
+
+async def _receive(request: Request, token: str, authority_store: DirectConnectAuthorityStore | None) -> dict[str, str]:
     daemon = request.app.state.daemon
-    authority_store = daemon.direct_connect_authority_store
     if authority_store is None:
         _reject("direct authority unavailable", status.HTTP_500_INTERNAL_SERVER_ERROR)
     authority = authority_store.get_for_token(token)

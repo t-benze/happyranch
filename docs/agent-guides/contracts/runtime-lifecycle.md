@@ -1207,6 +1207,19 @@ Successful adoption transfers the full held inventory and binds profile capture
 and hold callbacks to the adopted actual state. Startup recovery/enqueue stays
 synchronous, before serving, and visits runnable orgs only.
 
+Both runtime POST routes retire the old Direct Connect ledger, including the
+idle memory ledger, and publish the selected root's ledger, wrapper destination,
+coordinator and attachments together. Even on empty and same-root switches,
+a Direct Connect reader causes 409 `attachment_readers_in_flight` before
+registry or directory effects. This covers the awaited connect body, status,
+commit, retry, forget, companion mint and the generic submit exclusion. The
+sweep retains that reader through the actual projection thread return, including
+its per-item lookup of attached content. Cancelling its waiter cannot release
+the ledger. Final close stops admission and drains those readers before
+closing orgs or the adopted ledger. Failed retirement keeps admission closed
+for requests and sweeps. Construction unwind accounts for local ledger and
+metrics handles even if ledger initialization itself failed.
+
 The four async runner entrypoints retain a private org lifetime through native
 finish (including failure), beyond the refresh Future. Org unload refuses active
 runners and fences detached instances against late starts. Runtime registration
