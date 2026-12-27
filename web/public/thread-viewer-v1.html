@@ -72,44 +72,53 @@
     peer.createOffer().then(offer => peer.setLocalDescription(offer)).catch(stop).finally(() => peer.close());
   }
 
-  // The opaque document alone knows its reading position. Keep an inert
-  // trailing point at the current viewport edge, so even a late resize can
-  // lay out the new size without clamping either offset. Moving back shrinks
-  // the range with the reader. Never replay an old position or move focus.
+  // Keep the reader's position in viewport pixels, independent of the
+  // inert marker's local coordinates. Only the opaque child knows either.
   function keepRange() {
     const extent = doc.createElement('span');
     extent.inert = true;
     extent.setAttribute('aria-hidden', 'true');
     const style = extent.style;
     style.cssText = 'all:initial;position:absolute;left:0;top:0;visibility:hidden;pointer-events:none';
-    addEventListener('scroll', () => {
+    let x = 0, y = 0;
+    let width = 0, height = 0;
+
+    function reconcile() {
       const root = doc.scrollingElement;
       if (!root) return;
-      // Only the browser's current offsets count. The reserved overflow
-      // itself must never be used to calculate a new scroll destination.
-      const x = scrollX;
-      const y = scrollY;
-      const gutterX = innerWidth - root.clientWidth;
-      const gutterY = innerHeight - root.clientHeight;
-      // Measure over many local pixels to avoid single-pixel rounding at
-      // fractional zoom. Keep the idle axis small even on a narrow screen.
+      const left = scrollX, top = scrollY;
+      if (!extent.isConnected && !left && !top) return;
+
+      // Layout can clamp an offset before either event arrives. Only
+      // preserve a lost offset at a newly constrained edge. Never derive
+      // a destination from scrollWidth or scrollHeight (they include us).
+      const resized = width !== root.clientWidth || height !== root.clientHeight;
+      width = root.clientWidth;
+      height = root.clientHeight;
+      if (!resized || left >= x || left + width < root.scrollWidth) x = left;
+      if (!resized || top >= y || top + height < root.scrollHeight) y = top;
+
+      // Measure over many local pixels for fractional zoom, keeping an
+      // idle axis small. Measure again on each resize, including late ones.
       const span = 100;
       style.width = x > 0 ? span + 'px' : '1px';
       style.height = y > 0 ? span + 'px' : '1px';
       if (!extent.isConnected) doc.documentElement.append(extent);
       const rect = extent.getBoundingClientRect();
       const position = getComputedStyle(extent);
-      // Convert both the current edge and future viewport growth to the
-      // marker's coordinate system, including any containing block offset.
-      function edge(unit, offset, gutter, start, size, inset) {
-        if (offset <= 0 || !size) return '0px';
+      function edge(target, client, actual, start, size, inset) {
+        if (target <= 0 || !size) return '0px';
         const scale = size / span;
-        const origin = start + offset - parseFloat(inset) * scale;
-        return `calc((100${unit} + ${offset - gutter - origin}px) / ${scale} - ${span}px)`;
+        const origin = start + actual - parseFloat(inset) * scale;
+        return ((target + client - origin) / scale - span) + 'px';
       }
-      style.left = edge('vw', x, gutterX, rect.left, rect.width, position.left);
-      style.top = edge('vh', y, gutterY, rect.top, rect.height, position.top);
-    });
+      style.left = edge(x, width, left, rect.left, rect.width, position.left);
+      style.top = edge(y, height, top, rect.top, rect.height, position.top);
+      // Correct a clamp in this layout only. Later scrolling wins immediately.
+      if (scrollX !== x || scrollY !== y) scrollTo({ left: x, top: y, behavior: 'instant' });
+    }
+    addEventListener('resize', reconcile);
+    addEventListener('scroll', reconcile);
   }
 
   function render(text) {

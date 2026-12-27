@@ -432,11 +432,12 @@ focus, one press exits expansion and a separate normal press closes the
 viewer. The app ignores file commands. Ordinary links retain local anchors.
 Browser policies enforce isolation independently of these controls. Access
 refusal, source change and Close retire the frame. Expansion and language
-changes keep the same live document. The frame reserves its own horizontal
-and vertical scroll range from the live offsets. It converts the viewport
-edge and subsequent growth to local coordinates on each axis, accounting
-for zoom, scale, origin and scrollbars. Scrolling alone must never extend
-the range. A new reading position replaces the previous reservation.
+changes keep the same live document. The frame keeps the latest reading
+position in viewport pixels. At each resize it measures the scale, origin
+and usable client area again on both axes. It reserves only the current
+position plus that client area, leaving longer content reachable. If layout
+clamps an offset, the frame corrects it during that resize. A later scroll
+or in-file jump takes precedence. Repeated jumps cannot extend the range.
 The frame sends no offsets or file data to the app.
 
 See [Thread attachment viewer](features-and-invariants.md#thread-attachment-viewer-thr-413-phase-1)
