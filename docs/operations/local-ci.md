@@ -1796,7 +1796,11 @@ For rotation and addition, they hold a single definition read past timeout
 and verify task allocation, resolving replies, consumed invocations and audit
 from a separate SQLite connection before release. They also check cold
 consent after drain, refuse ambiguous migration states and check
-that stale Tests preserve a fresh proof on both transports. Native macOS
+that stale Tests preserve a fresh proof on both transports. The same runner
+exercises private note indexing, grant cutoffs, preview and retry proofs,
+concurrent edits, queued and late sends, changed sensitivity, cold reads,
+interrupted work, purge and index capacity. It enters the Memory router
+lifespan separately for restart cases. Native macOS
 transport execution needs a Mac. Run in a disposable, loopback-only
 environment. No daemon lifespan, external provider, paid request or additional
 CI check is involved.

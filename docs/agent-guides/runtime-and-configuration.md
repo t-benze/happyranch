@@ -1713,8 +1713,13 @@ a one-use proof. Only Test sends a fixed sample. Read status again after
 an interrupted save or `check_status` before taking further action. Confirm,
 change, remove and disable operate locally. The encrypted per-org snapshot
 starts absent, has its own OS account and never enters the general Settings
-snapshot, agent environment or `org_settings`. No startup work or automatic
-sharing is enabled by these APIs.
+snapshot, agent environment or `org_settings`. After confirmation, eligible
+new notes and their edits may incur charges. Each agent needs a separate
+preview and confirmation for earlier notes. Use the
+[private index controls](../specs/2026-12-27-memory-connection.md#per-agent-index)
+to inspect progress, stop unfinished work, retry failures or rebuild damaged
+vectors. Restart cleans revoked files without resuming sends. Task briefs stay
+local on this path.
 
 A stale Test leaves the current review usable. A cancelled save can veto
 queued work until the worker starts the rename. After an uncertain outcome,

@@ -687,7 +687,8 @@ struct HomeConnectorTests {
 
         try withConnector(daemonPort: daemon.port, bindPort: bindPort, credentialProvider: provider,
                           pairedDeviceStore: store) { connector in
-            for action in ["status", "test", "confirm", "change", "remove", "disable"] {
+            for action in ["status", "test", "confirm", "change", "remove", "disable",
+                           "preview", "cancel", "start", "progress", "stop", "retry"] {
                 let method = action == "status" ? "GET" : "POST"
                 let encoded = String(format: "%%%02X", action.utf8.first!) + String(action.dropFirst())
                 for path in [settings + "/memory/" + action, settings + "/memory%2F" + encoded + "/?probe=1"] {

@@ -2,7 +2,7 @@
 
 | Spec | Status | Owner thread | Purpose |
 | --- | --- | --- | --- |
-| [2026-12-27-memory-connection.md](2026-12-27-memory-connection.md) | server setup only | THR-438 | Local embeddings Test, credential and per-agent consent |
+| [2026-12-27-memory-connection.md](2026-12-27-memory-connection.md) | server indexing | THR-438 | Local embeddings Test, consent, private index and per-agent history |
 | [2026-12-22-subthreads.md](2026-12-22-subthreads.md) | Private only | THR-447 | Reviewed text, bounded inputs, disposable Start decisions, logical turns and conditional recovery |
 | [2026-12-15-registered-external-agents.md](2026-12-15-registered-external-agents.md) | proposed design; nothing built; build start founder-reserved | THR-362 | Register an external agent once from a pasted prompt, then invite it per thread over a loopback REST route and helper script; supersedes the guest spec for setup and invite |
 | [2026-12-04-large-thread-attachments.md](2026-12-04-large-thread-attachments.md) | implemented on integration through P11a, not main/released; capacity approved and fresh-org seeded; large admission default-off; Mac P3 unmerged; Safari/product qualification later | THR-413 | Bounded whole-file admission, private staging/bind, streaming delivery and sequenced 1 GB implementation |

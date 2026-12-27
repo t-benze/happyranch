@@ -15,6 +15,7 @@ import sqlite3
 import ssl
 import tempfile
 import threading
+import time
 import unittest
 from unittest.mock import patch
 from uuid import uuid4
@@ -102,6 +103,31 @@ def cold_authority(ring: MemoryKeyring, root: Path, key: str, old: dict, origina
                 or current.model_dump(exclude={"api_key"}) != old
                 or list((root / "secrets").glob(".memory-*"))):
             raise AssertionError("cold authority changed")
+
+
+def cold_index(ring, root, expected):
+    """Independent local disk observer. No queue, network or project database."""
+    import struct
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    account = "memory-v1:" + OSKeyring(root).account
+    aes = AESGCM(ring.keys[account])
+    folder = root / "secrets"
+    sealed = (folder / "memory-v1.bin").read_bytes()
+    saved = json.loads(aes.decrypt(sealed[1:13], sealed[13:], account.encode()))
+    grant = saved["grants"]["worker"]
+    def read(suffix):
+        name = f"memory-index-{grant['id']}-{suffix}"
+        binding = b"\0".join((b"memory-index-v1", account.encode(), b"worker",
+            json.dumps(saved["connection"], separators=(",", ":")).encode(),
+            json.dumps(grant, separators=(",", ":")).encode(), name.encode()))
+        data = (folder / name).read_bytes()
+        return aes.decrypt(data[:12], data[12:], binding)
+    records = json.loads(read("ledger"))["records"]
+    if [r["state"] for r in records.values()] != expected:
+        raise AssertionError("unexpected persisted progress")
+    for record in records.values():
+        if record["state"] == "usable" and struct.unpack("!2d", read(record["attempt"])) != (MARKER, -1):
+            raise AssertionError("wrong vector")
 
 
 class MemoryConnection(unittest.IsolatedAsyncioTestCase):
@@ -489,6 +515,468 @@ class MemoryConnection(unittest.IsolatedAsyncioTestCase):
         data = json.loads(plain)
         self.assertTrue(data.pop("api_key") == expected_key)
         return data
+
+    async def note(self, number, agent="worker", *, update=None, text=None, client=None, prefix=PREFIX):
+        route = prefix + "/agents/" + agent + "/memory/entries/"
+        data = dict(slug=f"fruit-{number}", topic="metadata", title=f"Harvest {number}",
+                    tags=["metadata"], body=text or f"Orchard {number}")
+        response = await (client or self.client).request(
+            "PUT" if update else "POST", route + (update or ""), json=data)
+        self.assertEqual(response.status_code, 200 if update else 201)
+        return response.json()["id"]
+
+    async def history(self, action, active, agent="worker", expected=200, **extra):
+        result = await self.client.post(PREFIX + "/settings/memory/" + action,
+            json=dict(revision=active["revision"], agent=agent, **extra))
+        self.assertEqual(result.status_code, expected, action)
+        self.clean(result)
+        self.assertNotIn("Orchard", result.text)
+        return result.json()
+
+    async def progress(self, active, agent="worker", **expected):
+        async with asyncio.timeout(4):
+            while True:
+                result = await self.history("progress", active, agent)
+                if all(result[k] == v for k, v in expected.items()):
+                    return result
+                await asyncio.sleep(.02)
+
+    def wire(self, expected, key=0, path=b"/one/embeddings"):
+        notes = [req for req in self.requests if req[3]["input"] != SAMPLE]
+        self.assertEqual(len(notes), len(expected))
+        for (_, start, headers, data, unique), value in zip(notes, expected):
+            self.assertTrue(unique and headers[b"authorization"] == b"Bearer " + self.keys[key].encode())
+            self.assertTrue(start == b"POST " + path + b" HTTP/1.1")
+            self.assertTrue(data == dict(input=value, model="orchard-v1", encoding_format="float"))
+
+    async def test_creation_witness(self):
+        tick = datetime(2026, 1, 1, tzinfo=timezone.utc)
+        with patch("runtime.infrastructure.learnings_store.command_time", return_value=tick):
+            a = await self.action("confirm", await self.review())
+            await self.note(1)
+            await self.note(1, "other")
+            await self.progress(a, usable=1)
+            both = await self.action("change", dict(revision=a["revision"], agents=["worker", "other"]))
+            await self.note(2, "other", update="LRN-001")
+            await self.note(3, update="LRN-001")
+            await self.progress(both, usable=1, pending=0)
+            await self.note(4, "other")
+            await self.progress(both, "other", usable=1)
+        self.wire([f"Harvest {n}\nOrchard {n}\n" for n in (1, 3, 4)])
+        self.assertEqual(len(self.requests), 4)
+        with closing(sqlite3.connect(self.org.db.db_path)) as reader:
+            self.assertEqual(reader.execute(
+                "SELECT count(*) FROM audit_log WHERE action IN ('memory_read','memory_search')").fetchone()[0], 0)
+
+    async def test_history_stop_retry(self):
+        for n in range(1, 6):
+            await self.note(n)
+        active = await self.action("confirm", await self.review())
+        preview = await self.history("preview", active)
+        self.assertEqual(preview["eligible"], 5)
+        self.assertTrue(preview["charge_warning"] and preview["connection"] == active["connection"])
+        await self.history("cancel", active)
+        await self.history("start", active, expected=409, proof=preview["proof"])
+        preview = await self.history("preview", active)
+        await self.note(6, update="MEM-001")
+        await self.history("start", active, expected=409, proof=preview["proof"])
+        self.assertEqual(len(self.requests), 1)
+        preview = await self.history("preview", active)
+        original = self.serve
+        # Vary HTTP outcome at the actual TLS receiver, only after the first two successes.
+        async def responses(reader, writer, port):
+            if len(self.requests) == 3:
+                self.status = 429
+            elif len(self.requests) == 4:
+                self.status = 200
+                self.release.clear()
+            await original(reader, writer, port)
+        with patch.object(self, "serve", responses):
+            await self.history("start", active, proof=preview["proof"])
+            async with asyncio.timeout(3):
+                while len(self.requests) != 5:
+                    await asyncio.sleep(.01)
+            self.assertFalse(self.release.is_set())
+            self.assertEqual((await asyncio.wait_for(self.client.get(PREFIX + "/settings"), 1)).status_code, 200)
+            stopped = await self.history("stop", active)
+            self.assertEqual([stopped[k] for k in ("usable", "failed", "unfinished")], [2, 1, 2])
+            self.release.set()
+        await self.progress(active, usable=2, failed=1, unfinished=2, pending=0)
+        self.wire([f"Harvest {n}\nOrchard {n}\n" for n in (6, 2, 3, 4)])
+        await self.cold_check(["usable", "usable", "failed", "unfinished", "unfinished"])
+        await asyncio.gather(*(self.history("retry", active, proof=stopped["retry_proof"]) for _ in range(2)))
+        await self.progress(active, usable=3, unfinished=2)
+        self.assertEqual(len(self.requests), 6)
+        preview = await self.history("preview", active)
+        self.assertEqual(preview["eligible"], 2)
+        await self.history("start", active, proof=preview["proof"])
+        await self.progress(active, usable=5, pending=0)
+        self.wire([f"Harvest {n}\nOrchard {n}\n" for n in (6, 2, 3, 4, 3, 4, 5)])
+        empty = await self.history("preview", active)
+        self.assertTrue(empty["eligible"] == 0 and empty["proof"] is None)
+
+    async def drain(self, org=None):
+        from runtime.daemon.memory_index import index_for
+        async with asyncio.timeout(6):
+            await asyncio.gather(*list(index_for(org or self.org).tasks))
+
+    def derived(self, grant=None, org=None):
+        return list(((org or self.org).root / "secrets").glob(f"memory-index-{grant or '*'}-*"))
+
+    async def test_late_note(self):
+        active = await self.action("confirm", await self.review())
+        for n in (1, 3):
+            self.arrived.clear()
+            self.release.clear()
+            mid = await self.note(n)
+            await asyncio.wait_for(self.arrived.wait(), 2)
+            old = self.release
+            self.release = asyncio.Event()
+            self.arrived.clear()
+            try:
+                await self.note(n+1, update=mid)
+                await asyncio.wait_for(self.arrived.wait(), 2)
+                first, last = (old, self.release) if n == 1 else (self.release, old)
+                first.set()
+                self.finished.clear()
+                await asyncio.wait_for(self.finished.wait(), 2)
+                if n == 3:
+                    await self.progress(active, usable=2)
+                last.set()
+            finally:
+                old.set()
+                self.release.set()
+            await self.drain()
+        await self.progress(active, usable=2)
+        secret = store_for(self.org.root)
+        secret.mutate("create", "PRIVATE", "Orchard 2", str(uuid4()))
+        self.assertEqual((await self.history("progress", active))["usable"], 1)
+        self.arrived.clear()
+        self.release.clear()
+        try:
+            await self.note(5)
+            await asyncio.wait_for(self.arrived.wait(), 2)
+            secret.mutate("replace", "PRIVATE", "Harvest 5", str(uuid4()))
+        finally:
+            self.release.set()
+        await self.drain()
+        self.assertEqual((await self.history("progress", active))["usable"], 1)
+        self.assertEqual(len(self.derived()), 2)  # one ledger, one vector
+        self.wire([f"Harvest {n}\nOrchard {n}\n" for n in range(1, 6)])
+
+    async def test_revoke_before_release(self):
+        active = await self.action("confirm", dict(await self.review(), agents=["worker", "other"]))
+        await self.note(1, "other")
+        await self.progress(active, "other", usable=1)
+        for n, mode in enumerate(("remove", "disable", "switch"), 2):
+            grant = self.persisted(self.org, self.keys[0])["grants"]["worker"]["id"]
+            self.arrived.clear()
+            self.release.clear()
+            await self.note(n)
+            await asyncio.wait_for(self.arrived.wait(), 2)
+            old = self.release
+            self.release = asyncio.Event()
+            self.release.set()
+            try:
+                if mode == "remove":
+                    left = await self.action("remove", dict(agent="worker", revision=active["revision"]))
+                    self.assertEqual((await self.history("progress", left, "other"))["usable"], 1)
+                    active = await self.action("change", dict(agents=["worker", "other"], revision=left["revision"]))
+                else:
+                    if mode == "switch":
+                        replacement = dict(self.payload, api_key=self.keys[1], base_url="https://second.test/two")
+                        await self.action("confirm", await self.review(replacement))
+                    else:
+                        await self.action("disable", dict(revision=active["revision"]))
+                    active = await self.action("confirm", await self.review())
+                self.assertFalse(self.derived(grant))
+                self.assertFalse((await self.history("progress", active))["usable"])
+            finally:
+                old.set()
+            await self.drain()
+            self.assertFalse(self.derived(grant))
+            await self.note(10+n, update=f"MEM-{n-1:03}")
+            self.assertFalse((await self.history("progress", active))["pending"])
+        await self.note(5)
+        await self.progress(active, usable=1)
+        self.wire([f"Harvest {n}\nOrchard {n}\n" for n in range(1, 6)])
+
+    async def test_queued_note(self):
+        active = await self.action("confirm", await self.review())
+        original = socket.getaddrinfo
+        for n, mode in enumerate(("sensitive", "edit", "evict", "revoke"), 1):
+            entered, resume = threading.Event(), threading.Event()
+            def hold(*args, **kwargs):
+                entered.set()
+                resume.wait(4)
+                return original(*args, **kwargs)
+            with patch.object(socket, "getaddrinfo", hold):
+                mid = await self.note(n)
+                self.assertTrue(await asyncio.to_thread(entered.wait, 2))
+            try:
+                if mode == "sensitive":
+                    store_for(self.org.root).mutate("create", "NEW_SECRET", "Orchard 1", str(uuid4()))
+                elif mode == "edit":
+                    await self.note(9, update=mid)
+                    await self.progress(active, usable=1)
+                elif mode == "evict":
+                    result = await self.client.patch(PREFIX + "/agents/worker/memory/entries/" + mid + "/lifecycle",
+                                                     json=dict(lifecycle="evicted", reason="Retire"))
+                    self.assertEqual(result.status_code, 200)
+                else:
+                    await self.action("disable", dict(revision=active["revision"]))
+                    active = await self.action("confirm", await self.review())
+            finally:
+                resume.set()
+            await self.drain()
+        self.wire(["Harvest 9\nOrchard 9\n"])
+        self.assertFalse(self.derived())
+        await self.note(8)
+        await self.progress(active, usable=1)
+        self.wire(["Harvest 9\nOrchard 9\n", "Harvest 8\nOrchard 8\n"])
+
+    async def test_index_controls(self):
+        await self.note(1)
+        await self.note(2, text=self.keys[0])
+        await self.note(3, text="synthetic-founder-token")
+        memory = self.org.root / "workspaces/worker/memory"
+        for n, value in enumerate(("provenance: directive", "promoted_to: shared", "scope: team",
+                                   "lifecycle: superseded", "lifecycle: evicted"), 4):
+            (memory / f"LRN-{n:03}-archived-{n}.md").write_text(
+                f"---\nid: LRN-{n:03}\nslug: archived-{n}\ntitle: Private\ntopic: fruit\n{value}\n---\nHidden\n")
+        active = await self.action("confirm", await self.review())
+        preview = await self.history("preview", active)
+        self.assertEqual((preview["eligible"], preview["skipped"]), (1, 7))
+        state = self.client._transport.app.state.daemon
+        for name in ("preview", "cancel", "start", "progress", "stop", "retry"):
+            url = PREFIX + "/settings/memory/" + name
+            body = dict(revision=active["revision"], agent="worker")
+            if name in ("start", "retry"):
+                body["proof"] = preview["proof"]
+            request = self.client.build_request("POST", url, json=body)
+            del request.headers["Authorization"]
+            request.headers.update({"X-Role": "founder", "X-Session-Id": "session-only"})
+            self.error(await self.client.send(request), 401, "unauthorized")
+            request.headers["Authorization"] = "Bearer wrong"
+            self.error(await self.client.send(request), 401, "unauthorized")
+            self.error(await self.client.post(url.replace("alpha", "unknown"), json=body), 404, "not_found")
+            with patch.object(state, "_attachment_swap_pending", True):
+                self.error(await self.client.post(url, json=body), 409, "org_unavailable")
+        self.assertEqual(len(self.requests), 1)
+        self.body = json.dumps(reply(vector=[1, 2, 3])).encode()
+        await self.history("start", active, proof=preview["proof"])
+        failure = await self.progress(active, failed=1, usable=0, issue="incompatible_service")
+        result = await self.client.patch(PREFIX + "/agents/worker/memory/entries/MEM-001/lifecycle",
+                                         json=dict(lifecycle="evicted", reason="Retire"))
+        self.assertEqual(result.status_code, 200)
+        await self.history("retry", active, proof=failure["retry_proof"])
+        await self.drain()
+        # The deliberately supplied key appears only in the original note.
+        self.assertEqual([f for f in self.root.rglob("*") if f.is_file() and not f.is_symlink()
+                          and self.keys[0].encode() in f.read_bytes()], [memory / "MEM-002-fruit-2.md"])
+        await self.note(22, update="MEM-002")
+        self.wire(["Harvest 1\nOrchard 1\n"])
+
+    async def cold_check(self, expected):
+        process = multiprocessing.get_context("spawn").Process(
+            target=cold_index, args=(self.ring, self.org.root, expected))
+        try:
+            process.start()
+            await asyncio.to_thread(process.join, 8)
+            self.assertEqual(process.exitcode, 0)
+        finally:
+            if process.is_alive():
+                process.terminate()
+                process.join()
+            process.close()
+
+    async def test_index_storage(self):
+        import httpx
+        from runtime.daemon.memory_index import lifespan
+        from scripts.test_agent_retirement import DaemonState, RuntimeDir, Settings, create_app, HEADERS
+        async with fixture(self.root / "second") as (other, client):
+            active = await self.action("confirm", await self.review())
+            other_active = await self.action("confirm", await self.review(dict(self.payload, api_key=self.keys[1]),
+                                                                          client), client)
+            await self.note(1)
+            await self.drain()
+            await self.note(2, client=client)
+            await self.drain(other)
+            self.assertEqual(len(self.requests), 4)
+            for i in range(2):
+                _, _, headers, body, _ = self.requests[i+2]
+                self.assertTrue(headers[b"authorization"] == b"Bearer " + self.keys[i].encode())
+                self.assertTrue(body["input"] == f"Harvest {i+1}\nOrchard {i+1}\n")
+            await self.cold_check(["usable"])
+            self.ring.locked = True
+            try:
+                await self.note(3)
+                await self.history("progress", active, expected=503)
+            finally:
+                self.ring.locked = False
+            vector, = [f for f in self.derived() if not f.name.endswith("ledger")]
+            vector.write_bytes(b"damaged")
+            repair = await self.history("preview", active, mode="reindex")
+            self.assertEqual((repair["eligible"], repair["usable"], repair["stale"]), (1, 0, 1))
+            await self.history("start", active, proof=repair["proof"], mode="reindex")
+            await self.progress(active, usable=1)
+            self.assertEqual(len(self.requests), 5)
+            self.assertTrue(self.requests[-1][3]["input"] == self.requests[2][3]["input"])
+            self.assertEqual((await self.history("preview", active))["eligible"], 1)
+            # Simulate power loss after revocation commits and before file removal.
+            with patch("runtime.infrastructure.memory_index.purge", side_effect=OSError):
+                result = await self.action("disable", dict(revision=other_active["revision"]), client, expected=503)
+                self.assertEqual(result["detail"]["code"], "check_status")
+            self.assertTrue(self.derived(org=other))
+        state = DaemonState.from_runtime(RuntimeDir.load(self.root / "second/runtime"), Settings())
+        try:
+            app = create_app(state)
+            async with lifespan(app), httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                    base_url="http://synthetic.test", headers=HEADERS) as reopened:
+                async with asyncio.timeout(2):
+                    while self.derived(org=other):
+                        await asyncio.sleep(.01)
+                self.assertFalse((await self.status_for(reopened))["enabled"])
+        finally:
+            await state.close_all()
+            state.metrics_store.close()
+        self.assertEqual(len(self.requests), 5)
+        await self.cold_check(["usable"])
+
+    async def test_index_limits(self):
+        from runtime.daemon.memory_index import index_for
+        active = await self.action("confirm", await self.review())
+        memory = self.org.root / "workspaces/worker/memory"
+        for n in range(1, 1025):
+            mid = f"{'MEM' if n%2 else 'LRN'}-{n:03}"
+            (memory / f"{mid}-fruit-{n}.md").write_text(
+                f"---\nid: {mid}\nslug: fruit-{n}\ntitle: Harvest\ntopic: fruit\nlifecycle: valid\n---\nFruit\n")
+        start = time.monotonic()
+        self.assertEqual((await self.history("preview", active))["eligible"], 1024)
+        print("mixed preview records=1024 ms", round((time.monotonic()-start)*1000, 2))
+        (memory / "MEM-1025-over.md").write_text("extra")
+        self.assertEqual((await self.history("preview", active, expected=409))["detail"]["code"], "index_limit")
+        self.assertEqual(len(self.requests), 1)
+        # Four real in-flight POSTs. Stop before any queued request can leave.
+        both = await self.action("change", dict(revision=active["revision"], agents=["other", "worker"]))
+        self.release.clear()
+        try:
+            for n in range(1, 6):
+                await self.note(n, "other")
+            async with asyncio.timeout(2):
+                while len(self.requests) < 5:
+                    await asyncio.sleep(.01)
+            self.assertEqual(len(index_for(self.org).tasks), 5)
+            self.assertEqual((await self.history("stop", both, "other"))["unfinished"], 5)
+        finally:
+            self.release.set()
+        await self.drain()
+        self.assertEqual(len(self.requests), 5)
+        self.assertEqual((await self.history("progress", both, "other"))["usable"], 0)
+
+    async def test_index_timing(self):
+        active = await self.action("confirm", await self.review())
+        samples = []
+        for n in range(1, 21):
+            start = time.monotonic()
+            await self.note(n)
+            await self.drain()
+            samples.append(1000 * (time.monotonic()-start))
+        self.assertEqual((await self.history("progress", active))["usable"], 20)
+        self.assertEqual(len(self.requests), 21)
+        print("index write through drain ms n=20 p95/max", *[round(x, 2) for x in sorted(samples)[-2:]])
+        self.release.clear()
+        try:
+            start = time.monotonic()
+            self.arrived.clear()
+            await self.note(21)
+            await asyncio.wait_for(self.arrived.wait(), 2)
+            self.assertEqual((await asyncio.wait_for(self.client.get(PREFIX + "/settings"), 1)).status_code, 200)
+            await self.drain()
+            print("stalled index ms n=1", round((time.monotonic()-start)*1000, 2))
+        finally:
+            self.release.set()
+        status = await self.history("progress", active)
+        self.assertEqual((status["usable"], status["failed"], status["issue"]), (20, 1, "timeout"))
+        self.assertEqual(len(self.requests), 22)
+
+    async def test_queue_capacity(self):
+        from runtime.daemon.memory_index import index_for
+        active = await self.action("confirm", await self.review())
+        self.release.clear()
+        try:
+            for n in range(1, 66):
+                await self.note(n)
+            self.assertEqual(len(index_for(self.org).tasks), 64)
+            status = await self.history("progress", active)
+            self.assertEqual((status["pending"], status["issue"]), (64, "queue_full"))
+            self.assertEqual(len(self.requests), 5)
+            await self.history("stop", active)
+        finally:
+            self.release.set()
+            await self.drain()
+        self.assertEqual(len(self.requests), 5)
+        self.assertEqual((await self.history("progress", active))["unfinished"], 64)
+
+    async def test_interrupted_index(self):
+        import httpx
+        from runtime.daemon.memory_index import lifespan
+        from scripts.test_agent_retirement import DaemonState, RuntimeDir, Settings, create_app, HEADERS
+
+        async with fixture(self.root / "interrupted") as (org, client):
+            app = client._transport.app
+            async with lifespan(app):
+                await self.action("confirm", await self.review(client=client), client)
+                self.arrived.clear()
+                self.release.clear()
+                await self.note(1, client=client)
+                await asyncio.wait_for(self.arrived.wait(), 2)
+            self.release.set()
+
+        state = DaemonState.from_runtime(RuntimeDir.load(self.root / "interrupted/runtime"), Settings())
+        try:
+            app = create_app(state)
+            async with lifespan(app), httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                    base_url="http://synthetic.test", headers=HEADERS) as reopened:
+                active = await self.status_for(reopened)
+                body = dict(revision=active["revision"], agent="worker")
+                progress = await self.action("progress", body, reopened)
+                self.assertEqual((progress["unfinished"], progress["usable"], progress["issue"]),
+                                 (1, 0, "interrupted"))
+                self.assertIsNone(progress["retry_proof"])
+                self.assertEqual((await self.action("preview", dict(body, mode="reindex"), reopened))["eligible"], 0)
+                self.assertEqual((await self.action("preview", body, reopened))["eligible"], 1)
+        finally:
+            await state.close_all()
+            state.metrics_store.close()
+        self.assertEqual(len(self.requests), 2)
+
+    async def test_index_bytes(self):
+        active = await self.action("confirm", await self.review())
+        # 9 bytes of title, one separator, one final newline.
+        await self.note(1, text="a"*8181)
+        await self.drain()
+        await self.note(2, text="b"*8182)
+        await self.drain()
+        self.wire(["Harvest 1\n" + "a"*8181 + "\n"])
+        memory = self.org.root / "workspaces/worker/memory"
+        for n in (3, 4):
+            header = f"---\nid: MEM-00{n}\nslug: fruit-{n}\ntitle: Plum\ntopic: test\nlifecycle: valid\n#"
+            body = "\n---\nPlum\n"
+            (memory / f"MEM-00{n}-fruit-{n}.md").write_text(
+                header + "p" * (65536 + n - 3 - len(header) - len(body)) + body)
+        preview = await self.history("preview", active)
+        self.assertEqual((preview["eligible"], preview["skipped"]), (1, 2))
+        self.assertEqual(len(self.requests), 2)
+        ledger, = [path for path in self.derived() if path.name.endswith("-ledger")]
+        ledger.write_bytes(b"bad-ledger")
+        self.assertEqual((await self.history("progress", active, expected=503))["detail"]["code"],
+                         "index_unavailable")
+        await self.note(5)
+        await self.drain()
+        self.assertEqual(len(self.requests), 2)
+        await self.action("disable", dict(revision=active["revision"]))
+        self.assertFalse(self.derived())
 
     async def test_local_controls(self) -> None:
         await self.initialize_settings()
@@ -1065,9 +1553,11 @@ class MemoryConnection(unittest.IsolatedAsyncioTestCase):
                         self.error(result, 504, "timeout")
                     if order == "competing_add":
                         self.error(result, 409, "history_unavailable")
+                        await self.progress(active, usable=1)
                 self.assertTrue(gates_free)
                 self.assertLess(latency, 1)
-        self.assertEqual(len(self.requests), 5)
+        self.assertEqual(sum(r[3]["input"] == SAMPLE for r in self.requests), 5)
+        self.wire(["Fruit\nPear\n"])
 
     async def test_first_read_migration(self) -> None:
         workspace = self.org.root / "workspaces/worker"
@@ -1192,6 +1682,7 @@ class MemoryConnection(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(all(path.read_text() == "residue" for path in debris))
             self.assertEqual(first.json()["authored_at"], second.json()["authored_at"])
         self.assertEqual((await self.client.put(url + "MEM-105", json=dict(note, body="revised"))).status_code, 200)
+        await self.progress(active, usable=1)
         before = MemoryStore(memory).read_revision(memory / "MEM-105-old.md")
         from runtime.orchestrator.context_builder import ContextBuilder
         from scripts.test_founder_create_contract import payload
@@ -1236,7 +1727,8 @@ class MemoryConnection(unittest.IsolatedAsyncioTestCase):
         hits = (await self.client.post(url + "search", json={"query":"Oranges"})).json()["hits"]
         self.assertIn("MEM-105", [h["id"] for h in hits])
         self.assertFalse(session_values("alpha", memory.parent, fresh=True))
-        self.assertEqual(len(self.requests), 1)
+        self.assertEqual(sum(r[3]["input"] == SAMPLE for r in self.requests), 1)
+        self.wire(["Oranges\nharvest\n"])
 
     async def test_late_result(self) -> None:
         active = await self.action("confirm", await self.review())
@@ -1362,7 +1854,8 @@ class RemoteMemory(unittest.TestCase):
             def decide(method: str, target: str) -> Any:
                 return peer.gateway.decide(RemoteRequest(method, target), peer.context(datetime.now(timezone.utc)))
 
-            for action in ("status", "test", "confirm", "change", "remove", "disable"):
+            for action in ("status", "test", "confirm", "change", "remove", "disable",
+                           "preview", "cancel", "start", "progress", "stop", "retry"):
                 method = "GET" if action == "status" else "POST"
                 for target in ("/memory/", "/%6Demory/", "/memory%2F"):
                     result = decide(method, PREFIX + "/settings" + target + action)

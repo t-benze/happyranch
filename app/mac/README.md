@@ -520,8 +520,9 @@ The mirror also denies the CLI-only GET routes `/tasks/{task_id}/session-deadlin
 and `/workflows/sequential/source-runs`, in both prefixed and unprefixed forms.
 `SurfaceAllowListDriftGuardTests` checks both the browser classification and
 local-only exceptions. Under `/api/v1/orgs/{slug}/settings/memory`, the browser
-API includes GET `status` and POST `test`, `confirm`, `change`, `remove` and
-`disable`. Even a paired device gets a surface 403 from `HomeConnector` before
+API includes GET `status` and POST `test`, `confirm`, `change`, `remove`,
+`disable`, `preview`, `cancel`, `start`, `progress`, `stop` and `retry`.
+Even a paired device gets a surface 403 from `HomeConnector` before
 daemon credential lookup or forwarding. The adjacent Settings GET remains
 available.
 

@@ -54,6 +54,12 @@ public struct SurfaceAllowList: Sendable {
         ("POST", "/settings/memory/change"),
         ("POST", "/settings/memory/remove"),
         ("POST", "/settings/memory/disable"),
+        ("POST", "/settings/memory/preview"),
+        ("POST", "/settings/memory/cancel"),
+        ("POST", "/settings/memory/start"),
+        ("POST", "/settings/memory/progress"),
+        ("POST", "/settings/memory/stop"),
+        ("POST", "/settings/memory/retry"),
     ]
 
     // MARK: - Default policy

@@ -112,6 +112,48 @@ export const disableMemoryConnection = (
 ): Promise<MemoryConnectionStatus> =>
   request(`/orgs/${encodeURIComponent(slug)}/settings/memory/disable`, { ...localMemory, method: 'POST', body });
 
+export type MemoryIndexProgress = {
+  agent: string;
+  connection: NonNullable<MemoryConnectionStatus['connection']>;
+  usable: number;
+  failed: number;
+  pending: number;
+  unfinished: number;
+  stale: number;
+  stopped: boolean;
+  issue: string | null;
+  eligible: number;
+  skipped: number;
+  charge_warning: boolean;
+  proof: string | null;
+  retry_proof: string | null;
+};
+
+type MemoryAgent = { revision: string; agent: string };
+type MemoryPreview = MemoryAgent & { mode?: 'history' | 'reindex' };
+
+export const previewMemoryIndex = (slug: string, body: MemoryPreview): Promise<MemoryIndexProgress> =>
+  request(`/orgs/${encodeURIComponent(slug)}/settings/memory/preview`, { ...localMemory, method: 'POST', body });
+
+export const cancelMemoryIndex = (slug: string, body: MemoryAgent): Promise<MemoryIndexProgress> =>
+  request(`/orgs/${encodeURIComponent(slug)}/settings/memory/cancel`, { ...localMemory, method: 'POST', body });
+
+export const startMemoryIndex = (
+  slug: string, body: MemoryPreview & { proof: string },
+): Promise<MemoryIndexProgress> =>
+  request(`/orgs/${encodeURIComponent(slug)}/settings/memory/start`, { ...localMemory, method: 'POST', body });
+
+export const getMemoryIndexProgress = (slug: string, body: MemoryAgent): Promise<MemoryIndexProgress> =>
+  request(`/orgs/${encodeURIComponent(slug)}/settings/memory/progress`, { ...localMemory, method: 'POST', body });
+
+export const stopMemoryIndex = (slug: string, body: MemoryAgent): Promise<MemoryIndexProgress> =>
+  request(`/orgs/${encodeURIComponent(slug)}/settings/memory/stop`, { ...localMemory, method: 'POST', body });
+
+export const retryMemoryIndex = (
+  slug: string, body: MemoryAgent & { proof: string },
+): Promise<MemoryIndexProgress> =>
+  request(`/orgs/${encodeURIComponent(slug)}/settings/memory/retry`, { ...localMemory, method: 'POST', body });
+
 export const putOrgSettings = (
   slug: string,
   patch: OrgSettingsPatch,
