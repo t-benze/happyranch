@@ -175,10 +175,39 @@ def validate_home_ownership(root: Path, command: list[str]) -> None:
     write(root, firewall, "def _ufw():\n    _check_release()\n    p = subprocess.Popen((_WORKER,))\n"
           "_WORKER = \"check_owner()\\ncheck_deadline()\\nrunpy.run_path('/usr/sbin/ufw', run_name='__main__')\"\n")
     write(root, refresh, "home_firewall._ufw('remove', network, ip, index, custody_fd=self.directory)\n")
+    installer = "runtime/remote_access/installer.py"
+    helper = "runtime/remote_access/remote_access_helper.py"
+    backend = "runtime/remote_access/home_activation_backend.py"
+    typed = ("def _validate_rule(fields, ipv6, chains):\n"
+             "    for option, value in _operands(fields):\n"
+             "        _validate_operand(option, value, ipv6, chains)\n")
     write(root, inventory, "def _rules(data, ipv6):\n    for option, value in _operands(fields):\n"
-          "        _validate_operand(option, value, ipv6, chains)\n")
-    expect("checked Home dispatch and operands", command, 0)
-    for relative in (firewall, inventory, refresh):
+          "        _validate_operand(option, value, ipv6, chains)\n"
+          + typed.replace("_validate_operand(option, value, ipv6, chains)", "pass"))
+    write(root, installer, "def _pin_release():\n    pass\n"
+          "def create_state():\n    fd = os.open(stage)\n    self._rename_provision_entry(base, stage, name)\n"
+          "def _rename_provision_entry():\n    _check_release()\n    if rename(parent, src, parent, dst, 1): pass\n")
+    write(root, helper, "def _emit_enable_terminal():\n    self.audit.check_owner()\n    read()\n"
+          "    budget.remaining()\n    self.connection.emit_signal()\n")
+    write(root, backend, "def helper_main():\n    return hold_refresh(io, deadline, refresh)\n")
+    expect("disconnected Home checks", command, 1, (
+        f"{inventory}:2 -> HOME002", f"{inventory}:5 -> HOME002", f"{installer}:2 -> HOME003",
+        f"{installer}:6 -> HOME004", f"{installer}:9 -> HOME004",
+        f"{helper}:6 -> HOME003", f"{backend}:3 -> HOME003", "_validate_rule", "stage_fd",
+        "_check_admission", "_admitted_operation", "check_owner"))
+    write(root, inventory, "def _rules(data, ipv6):\n    _validate_rule(fields, ipv6, chains)\n" + typed)
+    write(root, installer, "def _pin_release():\n    source_record._check_admission(identity, epoch)\n"
+          "def create_state():\n    fd = self._open_new_stage(base, stage, stack)\n"
+          "    self._rename_provision_entry(base, stage, name, stage_fd=fd)\n"
+          "def _rename_provision_entry():\n    _check_release()\n    if stage_fd is not None:\n"
+          "        if not os.path.samestat(os.fstat(stage_fd), os.stat(source, dir_fd=parent, follow_symlinks=False)):\n"
+          "            raise InstallerError()\n    if rename(parent, src, parent, dst, 1): pass\n")
+    write(root, helper, "def _emit_enable_terminal():\n    self.audit.check_owner()\n"
+          "    budget.remaining()\n    self.connection.emit_signal()\n")
+    write(root, backend, "def helper_main():\n    with _admitted_operation(request):\n"
+          "        return hold_refresh(io, deadline, refresh)\n")
+    expect("checked Home dispatch, ownership and rules", command, 0)
+    for relative in (firewall, inventory, refresh, installer, helper, backend):
         (root / relative).unlink()
 
 

@@ -22,6 +22,33 @@ MEMBERS = (NAME, ANCHOR)
 _release_checks = threading.local()
 
 
+@contextmanager
+def _admitted_operation(request: dict) -> Iterator[None]:
+    """Carry a veto, never a lock, across the fixed lifecycle child boundary."""
+    if request['step'] in ('capture', 'status', 'address', 'firewall'):
+        yield
+        return
+    value = json.loads(request['expected'])
+    if (type(value) is not list or len(value) != 4
+            or any(type(n) is not int or not 0 <= n < 2**64 for n in value[:3])
+            or not value[1] or (value[3] is not None if request['step'] == 'settlement'
+                                else type(value[3]) is not str)
+            or hasattr(_release_checks, 'admitted')):
+        raise Conflict()
+    request['expected'] = value[3]
+    _release_checks.admitted = tuple(value[:3])
+    try:
+        yield
+    finally:
+        del _release_checks.admitted
+
+
+def _check_admission(identity: os.stat_result, epoch: int) -> None:
+    expected = getattr(_release_checks, 'admitted', None)
+    if expected is not None and expected != (identity.st_dev, identity.st_ino, epoch):
+        raise Conflict()
+
+
 def _check_release() -> None:
     for _, check in getattr(_release_checks, 'active', ()):
         check()

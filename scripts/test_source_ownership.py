@@ -482,6 +482,21 @@ def test_shipped_entry(tmp_path):
     payload(root)
     (root / STATE).mkdir(mode=0o700, parents=True)
     check('free-matching')
+    for family in (0, 1):
+        for match, result in (
+            (b'-p tcp -m multiport --dports 80,443', 'free-matching'),
+            (b'-p tcp -m multiport --dports 80,', 'firewall-unverified'),
+            (b'-p tcp -m multiport', 'firewall-unverified'),
+            (b'-p gre -m multiport --dports 80,443', 'firewall-unverified'),
+        ):
+            for index, name in enumerate(('user.rules', 'user6.rules')):
+                data = rules(index)
+                if index == family:
+                    data = data.replace(b'-p tcp --dport 28443', match)
+                put(root / 'etc/ufw' / name, data)
+            check(result)
+    for index, name in enumerate(('user.rules', 'user6.rules')):
+        put(root / 'etc/ufw' / name, rules(index))
     directory = root / inventory.PREFIX / 'python/bin'
     directory.chmod(0o700)
     check('mixed-package')
@@ -768,13 +783,31 @@ def test_aliased_credential_never_opened(host, monkeypatch, alias):
     assert opened == []
 
 
+BAD_RULES = {
+    'missing': b'-p tcp -m multiport -j ACCEPT',
+    'gre': b'-p gre -m multiport --dports 80,443 -j ACCEPT',
+    'orphan': b'-p tcp --dports 80,443 -j ACCEPT',
+    'double': b'-p tcp -m multiport --dports 80 --sports 443 -j ACCEPT',
+    'mismatch': b'-p tcp -m udp --sport 80 -j ACCEPT',
+    'syn': b'-p udp --syn -j ACCEPT',
+    'comment': b'-p tcp -m comment -j ACCEPT',
+    'empty-state': b'-p tcp -m state -j ACCEPT',
+    'ct': b'-m conntrack --state NEW -j ACCEPT',
+    'recent': b'-m recent --set --rcheck -j ACCEPT',
+    'flag': b'-p tcp --rttl -j ACCEPT',
+    'log': b'-j ACCEPT --log-level info',
+    'reject': b'-p udp -j REJECT --reject-with tcp-reset',
+    'late': b'-j ACCEPT -p tcp --dport 80',
+}
+
+
 @pytest.mark.parametrize('retire', [False, True])
 @pytest.mark.parametrize('drift', ['wants', 'drop-in', 'activation', 'audit', 'backup', 'config',
                                     'comments', 'incomplete', 'wrong-family', 'service.d', 'generated', 'lib',
                                     'worker', 'sibling', 'search', 'cred-mode', 'cred-residue',
                                     'v4-dangling', 'v6-dangling', 'v4-oversize', 'v6-oversize',
                                     *(family + '-' + fault for family in ('v4', 'v6')
-                                      for fault in ('cidr', 'truncated', 'port', 'range', 'state', 'limit'))])
+                                      for fault in ('cidr', 'truncated', 'port', 'range', 'state', 'limit', *BAD_RULES))])
 def test_inventory_drift(host, drift, retire, monkeypatch):
     v = host
     if retire:
@@ -819,6 +852,8 @@ def test_inventory_drift(host, drift, retire, monkeypatch):
             if bool(ipv6) == drift.startswith('v6-'):
                 if drift.endswith('oversize'):
                     data = data.ljust((1 << 20) + 1)
+                elif drift[3:] in BAD_RULES:
+                    data = data.replace(b'-p tcp --dport 28443 -j ACCEPT', BAD_RULES[drift[3:]])
                 elif not drift.endswith('dangling'):
                     operand = {
                         'cidr': b'-s 2001:db8::/' if ipv6 else b'-s 192.168.1.0/',

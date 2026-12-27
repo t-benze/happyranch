@@ -99,15 +99,26 @@ the inherited lock and epoch. Device audit admission refuses contention
 without waiting and retains the admitted locks through settlement.
 Lifecycle workers release admission for their independent child and
 settle under the current audit file lock within the original budget.
+The private comparison token carries the original device, inode and
+retirement epoch into the independently locked child. Verify these before
+holder publication, through producer commit and settlement, and again
+after final blocking checks before signaling completion. A matching
+generation on a different directory cannot authorize a write or a reply.
+Keep the original inode pinned while refresh settlement is unknown.
 Inaccessible installed paths, unlisted Home modules, system-wide service
 drop-ins and incomplete or oversized UFW tables veto ownership. Preserve
 empty root-owned credstore directories and empty service-owned connector
 runtime and state directories at 0700 or 0755. Validate complete operands
-for both stored firewall families before claim or abandonment.
+and their relationships for both stored firewall families before claim
+or abandonment. Require compatible protocol, match, selection, flags and
+jump target on each rule.
 
 First inert Headscale preparation holds parent exclusion from absence
 through publication of its locked 0700 directory at epoch zero. It cannot
-adopt a concurrent creation. Refresh checks ownership after fence reads
+adopt a concurrent creation. Observe the pinned parent from before mkdir
+through first open. Require one unambiguous creation and compare the
+locked staging inode again after sync at the no-replace rename.
+Refresh checks ownership after fence reads
 and at native dispatch, including the worker's last check before UFW add
 or remove during rollback. B16 checks the admitted directory and epoch
 through rotation, named-log writes and both syncs. IssueInvite checks

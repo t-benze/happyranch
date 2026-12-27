@@ -435,10 +435,19 @@ def _consumers(accounts, *, replacing):
             _require(os.readlink(process / 'exe') == exe)
 
 
+_FLAGS = {'--syn', '--rcheck', '--update', '--set', '--rttl', '--rsource', '--rdest'}
+_MATCH = {'--dports': 'multiport', '--sports': 'multiport', '--comment': 'comment',
+          '--ctstate': 'conntrack', '--state': 'state', '--limit': 'limit', '--limit-burst': 'limit',
+          **{key: 'recent' for key in ('--rcheck', '--update', '--set', '--rttl', '--rsource',
+                                       '--rdest', '--name', '--seconds', '--hitcount')}}
+_TARGET = {'--log-prefix': 'LOG', '--log-level': 'LOG', '--reject-with': 'REJECT'}
+
+
 def _operands(fields: list[str]) -> Iterator[tuple[str, str]]:
     tokens = iter(fields[2:])
     for option in tokens:
-        if option in ('--syn', '--rcheck', '--update', '--set', '--rttl', '--rsource', '--rdest'):
+        if option in _FLAGS:
+            yield option, ''
             continue
         value = next(tokens, '')
         _require(value and not value.startswith('-') and value.isprintable(), 'firewall-unverified')
@@ -464,7 +473,9 @@ def _ports(value: str, multi: bool) -> bool:
 def _validate_operand(option: str, value: str, ipv6: bool, chains: set[bytes]) -> None:
     """Closed subset of stored UFW filter syntax. Unknown evidence vetoes both transitions."""
     valid = False
-    if option == '-j':
+    if option in _FLAGS:
+        valid = value == ''
+    elif option == '-j':
         valid = value in ('ACCEPT', 'DROP', 'REJECT', 'RETURN', 'LOG') or value.encode() in chains
     elif option in ('-s', '-d'):
         try:
@@ -515,6 +526,50 @@ def _validate_operand(option: str, value: str, ipv6: bool, chains: set[bytes]) -
     _require(valid, 'firewall-unverified')
 
 
+def _validate_rule(fields: list[str], ipv6: bool, chains: set[bytes]) -> None:
+    """Only accept complete combinations in the stored filter subset."""
+    options: dict[str, str] = {}
+    matches: set[str] = set()
+    ports = {'tcp', 'udp', 'sctp', 'udplite'}
+    reason = 'firewall-unverified'
+    for option, value in _operands(fields):
+        _validate_operand(option, value, ipv6, chains)
+        protocol = options.get('-p')
+        if option in _TARGET:
+            _require(options.get('-j') == _TARGET[option], reason)
+        else:
+            _require('-j' not in options, reason)
+        if option == '-m':
+            _require(value not in matches, reason)
+            if value == 'multiport':
+                _require(protocol in ports, reason)
+            elif value not in _MATCH.values():
+                _require(value == protocol, reason)
+            matches.add(value)
+            continue
+        _require(option not in options, reason)
+        if option in _MATCH:
+            _require(_MATCH[option] in matches, reason)
+        if option in ('--dport', '--sport'):
+            _require(protocol in ports, reason)
+        elif option == '--syn' or (option == '--reject-with' and value == 'tcp-reset'):
+            _require(protocol == 'tcp', reason)
+        elif option in ('--icmp-type', '--icmpv6-type'):
+            _require(protocol in (('ipv6-icmp', 'icmpv6') if ipv6 else ('icmp',)), reason)
+        options[option] = value
+
+    _require('-j' in options, reason)
+    for match, selection in (('multiport', {'--sports', '--dports'}), ('comment', {'--comment'}),
+                             ('state', {'--state'}), ('conntrack', {'--ctstate'}),
+                             ('recent', {'--set', '--rcheck', '--update'})):
+        if match in matches:
+            _require(len(selection.intersection(options)) == 1, reason)
+    if 'recent' in matches:
+        _require(not {'--rsource', '--rdest'} <= options.keys(), reason)
+        if '--set' in options:
+            _require(not {'--seconds', '--hitcount', '--rttl'}.intersection(options), reason)
+
+
 def _rules(data: bytes, ipv6: bool) -> None:
     tag = b'happyranch-home-headscale'
     _require(tag not in data.lower() and tag.hex().encode() not in data.lower(), 'firewall-residue')
@@ -535,8 +590,7 @@ def _rules(data: bytes, ipv6: bool) -> None:
             fields = shlex.split(line.decode('ascii'))
             _require(len(fields) >= 4 and fields[0] == '-A' and fields[1].encode() in chains
                      and fields.count('-j') == 1, 'firewall-unverified')
-            for option, value in _operands(fields):
-                _validate_operand(option, value, ipv6, chains)
+            _validate_rule(fields, ipv6, chains)
     _require(all(prefix + name in chains for name in (b'input', b'output', b'forward')), 'firewall-unverified')
 
 

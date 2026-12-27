@@ -621,6 +621,7 @@ def hold_refresh(io: ManagedInstaller, deadline: float, dispatch: Callable[[], i
             sys.stdout.flush()
             if custody.cancelled or time.monotonic() >= deadline:
                 raise RefreshRefused()
+            _require_release(directory)
             original, digest = _holder_record(io), _holder_digest(io)
             if not _holder_settled(io, read_record(io), original, legacy=True):
                 raise RefreshRefused()
@@ -728,6 +729,7 @@ def hold_refresh(io: ManagedInstaller, deadline: float, dispatch: Callable[[], i
             except Exception:
                 pass  # Unknown custody/Job/process observations retain the lock.
             time.sleep(.05)
+        _require_release(directory)
         outcome = (result['outcome'] if result is not None and not buffered and code == 0
                    and not custody.cancelled and time.monotonic() < deadline else 'uncertain')
         try:
@@ -791,6 +793,7 @@ class HomeAddressRefresh:
     def _live(self) -> None:
         self._budget()
         self.live()
+        _check_release()
         self._budget()
 
     @staticmethod

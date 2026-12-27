@@ -196,10 +196,10 @@ class HomeAudit:
 
     @contextmanager
     def lifecycle(self, activation: Callable[[], tuple[int, int, int]],
-                  remaining: Callable[[], float]) -> Iterator[None]:
+                  remaining: Callable[[], float], expected: tuple[int, int, int]) -> Iterator[None]:
         """Bind this worker's settlement to admission without locking out its child."""
         self._admitted.lifecycle = (activation, remaining)
-        self._admitted.owner = None
+        self._admitted.owner = expected
         self._admitted.lost = False
         self._admitted.pin = None
         try:
@@ -208,6 +208,12 @@ class HomeAudit:
             if self._admitted.pin is not None:
                 os.close(self._admitted.pin)
             del self._admitted.lifecycle, self._admitted.owner, self._admitted.lost, self._admitted.pin
+
+    def take_pin(self) -> int:
+        """Transfer the independent inode pin to the sealed refresh slot."""
+        pin = self._admitted.pin
+        self._admitted.pin = None
+        return pin
 
     @contextmanager
     def admission(self) -> Iterator[None]:
@@ -293,9 +299,12 @@ class HomeAudit:
 
     def check_owner(self) -> None:
         """Compare the actual binding with the first intent, even after child exit."""
-        if self._admitted.lost or self._admitted.lifecycle[0]() != self._admitted.owner:
+        try:
+            if self._admitted.lost or self._admitted.lifecycle[0]() != self._admitted.owner:
+                raise AuditRefused('custody')
+        except Exception:
             self._admitted.lost = True
-            raise AuditRefused('custody')
+            raise AuditRefused('custody') from None
 
     def _check_current(self, directory: int, descriptor: int | None = None) -> None:
         # Rotation, tail reads, partial writes and either fsync can all block.
@@ -381,11 +390,10 @@ class HomeAudit:
             lifecycle = getattr(self._admitted, 'lifecycle', None)
             if lifecycle is not None:
                 owner = lifecycle[0]()
-                if self._admitted.owner is None and admitted:
+                if self._admitted.pin is None and admitted:
                     # Keep the original inode live without retaining the admission
                     # flock. A dup would block the separately locking child.
                     self._admitted.pin = os.open('.', _DIRECTORY_FLAGS, dir_fd=directory)
-                    self._admitted.owner = owner
                 info = os.fstat(directory)
                 if (self._admitted.lost or owner != self._admitted.owner
                         or owner[:2] != (info.st_dev, info.st_ino)):

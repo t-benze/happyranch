@@ -23,6 +23,7 @@ import pwd
 import re
 import ssl
 import stat
+import struct
 import sys
 import uuid
 import threading
@@ -274,7 +275,7 @@ def _release_writer(method):
     """One release exclusion through the last effect, including nested cleanup."""
     @wraps(method)
     def guarded(self, *args, **kwargs):
-        with self._release_operation():
+        with self._release_operation(preparing=method.__name__ == "prepare_headscale"):
             return method(self, *args, **kwargs)
     return guarded
 
@@ -324,6 +325,7 @@ class ManagedInstaller:
         identity = os.fstat(held)
         relative = headscale.INSTALLER_STATE
         epoch = 0 if first else self._release_epoch(directory)
+        source_record._check_admission(identity, epoch)
 
         def check() -> None:
             try:
@@ -365,6 +367,37 @@ class ManagedInstaller:
         finally:
             self._operation.held = previous
 
+    @staticmethod
+    def _open_new_stage(base: int, stage: str, stack: ExitStack) -> int:
+        # mkdirat returns no handle. Watch the pinned parent BEFORE creation
+        # and accept exactly our directory create through the first open.
+        # A move, removal, overflow, lost watch or ambiguous batch vetoes use.
+        libc = ctypes.CDLL(None, use_errno=True)
+        watch = libc.inotify_init1(os.O_CLOEXEC | os.O_NONBLOCK)
+        if watch < 0:
+            raise InstallerError("cannot observe activation staging")
+        try:
+            # IN_MOVED_FROM/TO, CREATE, DELETE, DELETE_SELF, MOVE_SELF
+            wd = libc.inotify_add_watch(watch, os.fsencode(f"/proc/self/fd/{base}"), 0xFC0)
+            if wd < 0:
+                raise InstallerError("cannot observe activation parent")
+            _check_release()
+            os.mkdir(stage, mode=0o700, dir_fd=base)
+            fd = os.open(stage, _DIR_FLAGS, dir_fd=base)
+            stack.callback(os.close, fd)
+            events = os.read(watch, 4096)
+            header = struct.Struct("=iIII")
+            if len(events) < header.size:
+                raise InstallerError("missing activation creation evidence")
+            descriptor, mask, cookie, size = header.unpack_from(events)
+            if ((descriptor, mask, cookie) != (wd, 0x40000100, 0)  # IN_ISDIR | IN_CREATE
+                    or len(events) != header.size + size
+                    or events[header.size:].rstrip(b"\0") != os.fsencode(stage)):
+                raise InstallerError("activation staging changed during creation")
+            return fd
+        finally:
+            os.close(watch)
+
     @contextmanager
     def _legacy_release(self, base: int) -> Iterator[None]:
         """Only prepare-headscale can publish a first directory under the parent EX."""
@@ -391,16 +424,14 @@ class ManagedInstaller:
             # mkdir has no returned handle. Lock a private staging inode
             # before publishing its name, never reopen and adopt the winner.
             stage = f".{name}.{uuid.uuid4().hex}"
-            os.mkdir(stage, mode=0o700, dir_fd=base)
-            fd = os.open(stage, _DIR_FLAGS, dir_fd=base)
-            stack.callback(os.close, fd)
+            fd = self._open_new_stage(base, stage, stack)
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             self._check_directory(fd, headscale.INSTALLER_STATE, (0o700, self.root_owner))
             info = os.fstat(fd)
             if os.listdir(fd) or not os.path.samestat(info, os.stat(stage, dir_fd=base, follow_symlinks=False)):
                 raise InstallerError("activation staging changed")
             os.fsync(fd)
-            self._rename_provision_entry(base, stage, name)
+            self._rename_provision_entry(base, stage, name, stage_fd=fd)
             created = info
             os.fsync(base)
             stack.enter_context(self._pin_release(fd, first=True))
@@ -422,7 +453,7 @@ class ManagedInstaller:
             pass
 
     @contextmanager
-    def _release_operation(self) -> Iterator[int | None]:
+    def _release_operation(self, *, preparing: bool = False) -> Iterator[int | None]:
         from runtime.remote_access.home_activation_txn import HomeActivationTransactionStore
 
         held = getattr(self._operation, "held", None)
@@ -447,7 +478,12 @@ class ManagedInstaller:
                     fcntl.flock(base, fcntl.LOCK_EX | fcntl.LOCK_NB)
                     self._refuse_provision_entry(base, Path(headscale.INSTALLER_STATE).name)
                     parent = None
-            except (OSError, ValueError):
+            except (OSError, ValueError) as error:
+                # Preserve prepare-headscale's issuer custody refusal when the
+                # earlier no-follow lock acquisition encounters an alias.
+                if (preparing and isinstance(error, NotADirectoryError)
+                        and error.filename == Path(headscale.INSTALLER_STATE).name):
+                    raise headscale.HeadscaleServiceError("issuer-state-uncertain") from None
                 raise InstallerError("activation ownership unavailable") from None
             if parent is None:
                 with self._legacy_release(base):
@@ -4450,7 +4486,8 @@ class ManagedInstaller:
                         os.fsync(parent)
 
     @staticmethod
-    def _rename_provision_entry(parent: int, source: str, target: str, *, updating: bool = False) -> None:
+    def _rename_provision_entry(parent: int, source: str, target: str, *, updating: bool = False,
+                                stage_fd: int | None = None) -> None:
         # Plain rename can clobber a late target. Keep the shared O_EXCL
         # publication/quarantine contract atomic; no fallback.
         try:
@@ -4459,8 +4496,13 @@ class ManagedInstaller:
             raise InstallerError("atomic no-replace rename is unavailable") from None
         rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
         rename.restype = ctypes.c_int
+        src, dst = os.fsencode(source), os.fsencode(target)
         _check_release()
-        if rename(parent, os.fsencode(source), parent, os.fsencode(target), 0 if updating else 1):
+        if stage_fd is not None:
+            if updating or os.listdir(stage_fd) or not os.path.samestat(
+                    os.fstat(stage_fd), os.stat(source, dir_fd=parent, follow_symlinks=False)):
+                raise InstallerError("activation staging changed before publication")
+        if rename(parent, src, parent, dst, 0 if updating else 1):
             error = ctypes.get_errno()
             if error == errno.EEXIST:
                 raise InstallerError("provisioning destination appeared before rename")

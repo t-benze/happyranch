@@ -19,7 +19,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Callable, Iterator
 
-from runtime.remote_access.source_record import _check_release
+from runtime.remote_access.source_record import _admitted_operation, _check_release
 from runtime.remote_access.home_activation import (
     ACTIVATION_PATH, IDENTITY_KEYS, INVITE_CONFIG_PATH, HomeActivationReceipt, HomeActivationStore, _generation,
 )
@@ -1006,32 +1006,33 @@ def helper_main() -> int:
             return _default_run(argv, timeout=min(timeout, remaining), **kwargs)
         manager = SystemdServiceManager(system=True, run=run)
         io = ManagedInstaller(layout='deb', manager=manager, run=run)
-        if request['method'] == 'RefreshHomeAddress' and request['step'] == 'refresh':
-            from runtime.remote_access.home_address_refresh import hold_refresh
-            from runtime.remote_access.helper_invite import confirm
-            def refresh() -> int:
+        with _admitted_operation(request):
+            if request['method'] == 'RefreshHomeAddress' and request['step'] == 'refresh':
+                from runtime.remote_access.home_address_refresh import hold_refresh
+                from runtime.remote_access.helper_invite import confirm
+                def refresh() -> int:
+                    result = HelperLifecycleBackend(io).dispatch(**request, deadline=deadline,
+                        before_commit=lambda: confirm(deadline))
+                    if time.monotonic() >= deadline:
+                        raise ActivationRefused()
+                    print(json.dumps(result, sort_keys=True, separators=(',', ':')), flush=True)
+                    return 0
+                return hold_refresh(io, deadline, refresh)
+            if request['method'] in ('IssueInvite', 'CancelInvite', 'RecoverInvite'):
+                from runtime.remote_access.helper_invite import confirm
+                from runtime.remote_access.helper_invite_backend import HelperInviteBackend
+                result = HelperInviteBackend(io).dispatch(**request, deadline=deadline,
+                                                          before_commit=lambda: confirm(deadline))
+            elif request['method'] == 'RetryPolicyRenewal':
+                from runtime.remote_access.helper_invite import confirm
                 result = HelperLifecycleBackend(io).dispatch(**request, deadline=deadline,
                     before_commit=lambda: confirm(deadline))
-                if time.monotonic() >= deadline:
-                    raise ActivationRefused()
-                print(json.dumps(result, sort_keys=True, separators=(',', ':')), flush=True)
-                return 0
-            return hold_refresh(io, deadline, refresh)
-        if request['method'] in ('IssueInvite', 'CancelInvite', 'RecoverInvite'):
-            from runtime.remote_access.helper_invite import confirm
-            from runtime.remote_access.helper_invite_backend import HelperInviteBackend
-            result = HelperInviteBackend(io).dispatch(**request, deadline=deadline,
-                                                      before_commit=lambda: confirm(deadline))
-        elif request['method'] == 'RetryPolicyRenewal':
-            from runtime.remote_access.helper_invite import confirm
-            result = HelperLifecycleBackend(io).dispatch(**request, deadline=deadline,
-                before_commit=lambda: confirm(deadline))
-        else:
-            result = HelperLifecycleBackend(io).dispatch(**request, deadline=deadline)
-        if time.monotonic() >= deadline:
-            raise ActivationRefused()
-        print(json.dumps(result, sort_keys=True, separators=(',', ':')))
-        return 0
+            else:
+                result = HelperLifecycleBackend(io).dispatch(**request, deadline=deadline)
+            if time.monotonic() >= deadline:
+                raise ActivationRefused()
+            print(json.dumps(result, sort_keys=True, separators=(',', ':')))
+            return 0
     except Exception as error:
         if (type(request) is dict and request.get('method') in ('Disable', 'ReplaceFailed')
                 and request.get('step') in ('capture', 'stop', 'cleanup', 'replace')):

@@ -639,7 +639,10 @@ owned by the expected service account. Leave existing modes intact.
 Stop if either retained audit file or either stored UFW table exceeds
 1 MiB, or if a rule is incomplete or unrecognized. A trailing comma in a port
 list, an unfinished network prefix or port 65536 blocks both admission and
-retirement. The inspector limits each native reply to 4 MiB and four seconds.
+retirement. A multiport match without a port list or with an incompatible
+protocol such as GRE also blocks both transitions. Preserve both rule
+files and ownership records for inspection.
+The inspector limits each native reply to 4 MiB and four seconds.
 Treat an incomplete result as unknown. Keep any interrupted intent intact.
 
 Inspect immediately before and after an authorized change. Never adopt a

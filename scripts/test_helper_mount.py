@@ -43,6 +43,12 @@ PREPARATION_TOKENS = ('deb-layout-required', 'issuer-state-uncertain', 'account-
     'ready-restart-failed-turn-off', 'activation-retry-later', 'activation-prepared-retry')
 
 
+def activation_tuple(root: Path) -> tuple[int, int, int]:
+    # Direct transport fixtures start on a packaged host with no source pair.
+    info = (root / 'var/lib/happyranch-remote-access').stat()
+    return info.st_dev, info.st_ino, 0
+
+
 @pytest.mark.parametrize('category', PREPARATION_TOKENS)
 def test_enable_preparation_child_round_trip(
         composition: Any, monkeypatch: pytest.MonkeyPatch, category: str) -> None:
@@ -71,7 +77,9 @@ def test_enable_preparation_child_round_trip(
         return SimpleNamespace(returncode=code, stdout=output.getvalue().encode())
     monkeypatch.setattr(generation.subprocess, 'run', child)
     with pytest.raises(Exception) as failure:
-        generation.HomeLifecycleClient('Enable', os.getuid()).effect('enable', expected, 30)
+        client = generation.HomeLifecycleClient('Enable', os.getuid())
+        client.activation = activation_tuple(v.root)
+        client.effect('enable', expected, 30)
     assert frames == [(1, json.dumps({'preparationFailure': category}, separators=(',', ':')) + '\n', '')]
     assert type(failure.value).__name__ == 'PreparationFailed'
     assert failure.value.category == category
@@ -111,7 +119,8 @@ def test_enable_preparation_provenance_rejected(
         error = HeadscaleServiceError('inventory')
     monkeypatch.setattr(v.io, stage, Mock(side_effect=error))
     monkeypatch.setattr(backend, 'ManagedInstaller', lambda **kw: v.io)
-    request = dict(method='Enable', uid=os.getuid(), step='enable', expected=expected,
+    request = dict(method='Enable', uid=os.getuid(), step='enable',
+                   expected=json.dumps([*activation_tuple(v.root), expected]),
                    deadline=time.monotonic() + 30)
     output, errors = io.StringIO(), io.StringIO()
     with monkeypatch.context() as patch:
@@ -133,7 +142,7 @@ def test_thr327_child_failure_step_journal(composition: Any, monkeypatch: pytest
         raise PermissionError(errno.EACCES, 'synthetic-private-token /private/path https://private.invalid')
     monkeypatch.setattr(backend.HelperLifecycleBackend, 'dispatch', fail)
     monkeypatch.setattr(backend, 'ManagedInstaller', lambda **kw: v.io)
-    request = dict(method=method, uid=os.getuid(), step=step, expected='synthetic',
+    request = dict(method=method, uid=os.getuid(), step=step, expected=json.dumps([*activation_tuple(v.root), 'synthetic']),
                    deadline=time.monotonic() + 30)
     if step == 'cleanup':
         request['revoke_succeeded'] = False
@@ -285,7 +294,9 @@ def test_enable_child_failure_remains_unknown(monkeypatch: pytest.MonkeyPatch, c
             stdout=b'{"preparationFailure":"inventory"}' if case == 'late' else b'')
     monkeypatch.setattr(generation.subprocess, 'run', child)
     with pytest.raises(generation.GenerationUnavailable) as failure:
-        generation.HomeLifecycleClient('Enable', 1000).effect('enable', 'snapshot', 30)
+        client = generation.HomeLifecycleClient('Enable', 1000)
+        client.activation = (1, 2, 0)
+        client.effect('enable', 'snapshot', 30)
     assert failure.value.category == ('timeout' if case in ('timeout', 'late') else 'unknown')
 
 
@@ -332,7 +343,9 @@ def test_enable_preparation_production_trace(
     def effect(step: str, expected: str, remaining: float, **kw: Any) -> dict:
         # Existing bad kernel input, not a changed collector or fake exception.
         v.head.kernel_case = 'truncated'
-        return generation.HomeLifecycleClient('Enable', os.getuid()).effect(step, expected, remaining)
+        client = generation.HomeLifecycleClient('Enable', os.getuid())
+        client.activation = activation_tuple(v.root)
+        return client.effect(step, expected, remaining)
     m.reader.effect.side_effect = effect
     def signal(destination: str, path: str, interface: str, member: str, body: Any) -> None:
         assert m.helper.inflight is not None
@@ -683,7 +696,7 @@ def test_clean_enable_empty_environment_account_tools(
 
     def effect(step: str, expected: str, remaining: float, **kwargs: Any) -> dict:
         request = dict(method='Enable', uid=os.getuid(), step=step,
-            expected=expected, deadline=time.monotonic() + remaining)
+            expected=json.dumps([*activation_tuple(v.root), expected]), deadline=time.monotonic() + remaining)
         output = io.StringIO()
         with monkeypatch.context() as patch:
             patch.setattr(sys, 'argv', ['home_activation_backend.py'])
@@ -776,6 +789,10 @@ def test_enable_child_diagnostic_preserves_closed_exit(
     monkeypatch.setattr(sys, 'argv', ['home_activation_backend.py'])
     request = dict(method='Enable', uid=1000, step='capture', expected=None,
                    deadline=time.monotonic() + 30)
+    state = tmp_path / 'var/lib/happyranch-remote-access'
+    state.mkdir(mode=0o700, parents=True)
+    for parent in (tmp_path / 'var', tmp_path / 'var/lib'):
+        parent.chmod(0o755)
     native = backend.ManagedInstaller(root=tmp_path, root_owner=(os.getuid(), os.getgid()))
     monkeypatch.setattr(backend, 'ManagedInstaller', lambda **_: native)
     monkeypatch.setattr(sys, 'stdin', SimpleNamespace(buffer=io.BytesIO(json.dumps(request).encode())))
@@ -1662,10 +1679,13 @@ def test_backend_expectations_come_from_protected_store(store: Any, revoked: boo
         request = json.loads(input)
         assert request.pop('deadline') > time.monotonic()
         assert request['revoke_succeeded'] is revoked
-        result = lifecycle.dispatch(**request)
+        with backend._admitted_operation(request):
+            result = lifecycle.dispatch(**request)
         return SimpleNamespace(returncode=0, stdout=json.dumps(result).encode())
     monkeypatch.setattr(helper_generation.subprocess, 'run', child)
-    assert HomeLifecycleClient('Disable', 1000).effect('cleanup', expected, 30,
+    client = HomeLifecycleClient('Disable', 1000)
+    client.activation = activation_tuple(io.root)
+    assert client.effect('cleanup', expected, 30,
         revoke_succeeded=revoked) == {'outcome': 'off', 'residue': []}
     assert io.cleanup_headscale.call_args.kwargs == dict(expected_release_uid=1000, expected_home_id='home',
         expected_control_plane_id='control', expected_connector_id='connector', expected_generation=7,
@@ -2518,6 +2538,7 @@ def test_issue_invite_real_child_frame_is_bounded_and_validated(issue_mount: Any
               'sys.stdout.write(sys.argv[2]); sys.stdout.flush()')
     monkeypatch.setattr(generation, 'LIFECYCLE_COMMAND', (sys.executable, '-I', '-c', script, str(source), raw))
     client = generation.HomeLifecycleClient('IssueInvite', 1000)
+    client.activation = v.helper._activation()
     v.reader.issue_invite.side_effect = client.issue_invite
     v.admit()
     if case in ('valid_large', 'repeat_ready', 'frame_at_limit'):
@@ -3818,7 +3839,8 @@ raise SystemExit(hold_refresh(io,request['deadline'],dispatch))
 
 
 @pytest.mark.parametrize('case', ['lost-reply', 'committed', 'running', 'missing',
-    'digest-drift', 'corrupt', 'lock', 'expired', 'disconnect', 'bad-frame', 'read-error', 'slow-query'])
+    'digest-drift', 'corrupt', 'lock', 'expired', 'disconnect', 'bad-frame', 'read-error', 'slow-query',
+    'owner-loss'])
 def test_refresh_public_adopts_original_settlement(
         refresh_composition: Any, mount: Any, monkeypatch: pytest.MonkeyPatch, case: str) -> None:
     """Lost holder output permits only read-only slot retirement, then fresh auth.
@@ -3874,6 +3896,9 @@ raise SystemExit(backend.helper_main())
     command = (sys.executable, '-I', '-c', script)
     monkeypatch.setattr(generation, 'LIFECYCLE_COMMAND', command)
     client = generation.HomeLifecycleClient('RefreshHomeAddress', 1000)
+    if case == 'owner-loss':
+        v.helper.audit.path = host.root / 'var/lib/happyranch-remote-access/fixture-audit.jsonl'
+    client.activation = activation_tuple(host.root)
     v.reader.refresh_settlement = Mock(side_effect=client.refresh_settlement)
     v.message.get_member = lambda: 'RefreshHomeAddress'
     v.reader.refresh_address.side_effect = lambda expected, deadline, commit: v.h._helper_invite.effect(
@@ -3902,6 +3927,12 @@ raise SystemExit(backend.helper_main())
                             else Mock(side_effect=generation.GenerationUnavailable()))
     lock = os.open(proof.parent, os.O_RDONLY | os.O_DIRECTORY) if case == 'lock' else None
     if lock is not None: fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    if case == 'owner-loss':
+        displaced = proof.parent.with_name('retained')
+        proof.parent.rename(displaced)
+        proof.parent.mkdir(mode=0o700)
+        for path in displaced.iterdir():
+            path.rename(proof.parent / path.name)
     audit, before = v.helper.audit.path.read_bytes(), staged_inventory(host.fixture)
     assert [json.loads(row)['stage'] for row in audit.splitlines()] == ['intent', 'uncertain']
     loop = SimpleNamespace(quit=Mock())
@@ -3931,6 +3962,16 @@ raise SystemExit(backend.helper_main())
         else:
             v.helper._idle(loop)
         assert staged_inventory(host.fixture) == before, 'observation wrote application or fence state'
+        if case == 'owner-loss':
+            assert v.helper.inflight is capture and not loop.quit.called
+            assert any(os.path.samestat(path.stat(), displaced.stat())
+                       for path in Path('/proc/self/fd').iterdir() if path.exists()), 'original inode unpinned'
+            for path in proof.parent.iterdir():
+                path.rename(displaced / path.name)
+            proof.parent.rename(displaced.with_name('other'))
+            displaced.rename(proof.parent)
+            v.helper._idle(loop)
+            assert v.helper.refresh_pin is None
         if blocked:
             assert v.helper.inflight is capture and not loop.quit.called and v.helper.name_owned
             assert v.helper.refresh_observer is None
@@ -3956,7 +3997,8 @@ raise SystemExit(backend.helper_main())
 @pytest.mark.parametrize('cut', ['success', 'ordinary-error', 'producer-exit', 'lost-reply',
     'disconnect', 'cancel', 'deadline', 'uid-drift', 'audit-outcome', 'terminal-signal', 'lost-cancel-reply', 'preexisting-uncertain', 'member-exit', 'rollback-exit',
     'history-closed', 'history-rollback', 'history-rollback-closed', 'no-invite-history',
-    'reboot-committed', 'reboot-nonterminal', 'reboot-rolled_back'])
+    'reboot-committed', 'reboot-nonterminal', 'reboot-rolled_back',
+    'owner-intent', 'owner-child', 'owner-epoch', 'owner-outcome', 'owner-signal'])
 def test_refresh_public_generation_recovery(refresh_composition: Any, mount: Any,
         monkeypatch: pytest.MonkeyPatch, tmp_path: Path, cut: str) -> None:
     """R7-I/L/S: actual generation and original custody compose with fresh auth.
@@ -4029,6 +4071,7 @@ def test_refresh_public_generation_recovery(refresh_composition: Any, mount: Any
     host.loaded_observation = observed
     clock_offset = [0.0]
     v.helper.clock = lambda: time.monotonic() + clock_offset[0]
+    v.helper.audit.path = host.root / 'var/lib/happyranch-remote-access/home-audit.jsonl'
     v.message.get_member = lambda: 'RefreshHomeAddress'
     v.message.get_serial = lambda: 17
     v.helper.connection.get_unique_name = lambda: ':1.100'
@@ -4071,6 +4114,8 @@ def test_refresh_public_generation_recovery(refresh_composition: Any, mount: Any
     class ForkedChild:
         def __init__(self, command: Any, **kw: Any) -> None:
             assert command == ('fixture-refresh-holder',)
+            if cut in ('owner-child', 'owner-epoch'):
+                displace()
             assert kw == dict(stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                               stderr=subprocess.DEVNULL, env={}, cwd='/')
             incoming, to_child = os.pipe()
@@ -4084,7 +4129,6 @@ def test_refresh_public_generation_recovery(refresh_composition: Any, mount: Any
                     os.close(from_child)
                     sys.stdin = os.fdopen(incoming, 'r')
                     sys.stdout = os.fdopen(outgoing, 'w', buffering=1)
-                    request = json.loads(sys.stdin.buffer.readline())
                     load_native()
                     # Holder observes the native owner's persisted state after
                     # its forked producer exits, independently of that producer.
@@ -4096,13 +4140,9 @@ def test_refresh_public_generation_recovery(refresh_composition: Any, mount: Any
                                 return
                             original_print(*args, **options)
                         __import__('builtins').print = lost
-                    def dispatch() -> int:
-                        value = backend.HelperLifecycleBackend(host.io).dispatch(
-                            'RefreshHomeAddress', os.getuid(), 'refresh', request['expected'],
-                            deadline=request['deadline'], before_commit=lambda: helper_invite.confirm(request['deadline']))
-                        print(json.dumps(value), flush=True)
-                        return 0
-                    code = refresh.hold_refresh(host.io, request['deadline'], dispatch)
+                    sys.argv = ['home_activation_backend.py']
+                    backend.ManagedInstaller = lambda **kw: host.io
+                    code = backend.helper_main()
                 except BaseException as error:
                     diagnostic.write_text(type(error).__name__)
                 os._exit(code)
@@ -4125,6 +4165,8 @@ def test_refresh_public_generation_recovery(refresh_composition: Any, mount: Any
             if self.poll() is None: os.kill(self.pid, signal.SIGTERM)
 
     monkeypatch.setattr(helper_invite, 'subprocess', SimpleNamespace(**(dict(vars(subprocess)) | {'Popen': ForkedChild})))
+    from runtime.remote_access import helper_generation
+    monkeypatch.setattr(helper_generation, 'LIFECYCLE_COMMAND', ('fixture-refresh-holder',))
     def transport(expected: str, deadline: float, commit: Any) -> dict:
         def live() -> None:
             if phase[0] == 'first' and reached.exists():
@@ -4136,8 +4178,10 @@ def test_refresh_public_generation_recovery(refresh_composition: Any, mount: Any
                 if cut == 'uid-drift':
                     v.helper.connection.call_sync.return_value = Variant('', (os.getuid() + 1,))
             commit()
-        return helper_invite.effect(('fixture-refresh-holder',), dict(method='RefreshHomeAddress',
-            expected=expected, deadline=deadline), live)
+        assert deadline == v.helper.lifecycle_operation.budget.deadline
+        client = helper_generation.HomeLifecycleClient('RefreshHomeAddress', os.getuid())
+        client.activation = v.reader.activation
+        return client.refresh_address(expected, deadline, live)
     v.reader.refresh_address.side_effect = transport
     # Real serving B10 owns trust changes across helper/producer replacement.
     now, control = host.invite_clock(), host.initial.control_plane_id
@@ -4181,6 +4225,51 @@ def test_refresh_public_generation_recovery(refresh_composition: Any, mount: Any
     stable = {path: host.path(path).read_bytes() for path in stable_paths}
     members = {path: host.path(path).read_bytes() for path in refresh.MEMBERS}
     trust = copy.deepcopy(host.trust.load())
+    if cut.startswith('owner-'):
+        from runtime.remote_access.source_record import Intent, STATE, MEMBERS
+        state = host.root / STATE
+        old = state.with_name('retained')
+        audit = v.helper.audit
+        retired = Intent(os.getuid(), '1'*32, 123, 321, 815, '2'*32, 1,
+                         '3'*32, '4'*32, '5'*32, '6'*32, 'abandoned')
+        for name, data in zip(MEMBERS, (retired.encode(), retired.anchor())):
+            (state / name).write_bytes(data)
+            (state / name).chmod(0o600)
+        owner = v.helper._activation()
+        deadlines = []
+        commands = list(host.calls)
+
+        def displace() -> None:
+            assert v.helper.inflight is not None
+            deadlines.append(v.helper.lifecycle_operation.budget.deadline)
+            if cut == 'owner-epoch':
+                from dataclasses import replace
+                advanced = replace(retired, generation=2)
+                for name, data in zip(MEMBERS, (advanced.encode(), advanced.anchor())):
+                    (state / name).write_bytes(data)
+                assert v.helper._activation() == (*owner[:2], 2)
+                return
+            state.rename(old)
+            state.mkdir(mode=0o700)
+            for path in old.iterdir():
+                if path.name in MEMBERS:
+                    (state / path.name).write_bytes(path.read_bytes())
+                    (state / path.name).chmod(0o600)
+                else:
+                    path.rename(state / path.name)
+            assert v.helper._activation() != owner and v.helper._activation()[-1] == owner[-1] == 1
+
+        if cut not in ('owner-child', 'owner-epoch'):
+            target, name = {'owner-intent': (v.helper, '_admit_intent'),
+                            'owner-outcome': (audit, 'outcome'),
+                            'owner-signal': (v.helper.connection, 'get_unique_name')}[cut]
+            original = getattr(target, name)
+            def after(*args: Any, **kwargs: Any) -> Any:
+                value = original(*args, **kwargs)
+                if not old.exists():
+                    displace()
+                return value
+            monkeypatch.setattr(target, name, after)
     if cut == 'audit-outcome':
         outcome = v.helper.audit.outcome
         def failed_outcome(*args: Any, **kw: Any) -> None:
@@ -4195,7 +4284,26 @@ def test_refresh_public_generation_recovery(refresh_composition: Any, mount: Any
     try:
         if cut == 'preexisting-uncertain':
             inventory, commands = staged_inventory(host.fixture), list(host.calls)
+            # B16 now shares the actual activation directory. Advance the
+            # expected log only for the two exact append operations. All
+            # other writes, including writes between those appends, fail.
+            log = str(v.helper.audit.path.relative_to(host.root))
+            append, records = v.helper.audit.append, []
+            def observe_append(record: Any) -> None:
+                previous = inventory[log]
+                assert staged_inventory(host.fixture)[log] == previous
+                append(record)
+                current = staged_inventory(host.fixture)[log]
+                assert current[:6] == previous[:6]
+                assert current[-1] == previous[-1] + v.h._home_audit.encode(record)
+                inventory[log] = current
+                records.append(record)
+            monkeypatch.setattr(v.helper.audit, 'append', observe_append)
             v.admit()
+            assert [(row.event.value, row.stage.value) for row in records] == [
+                ('refresh', 'intent'), ('uncertain', 'uncertain')]
+            assert records[0].intent_id == records[1].intent_id
+            assert records[0].operation_id == records[1].operation_id
             assert v.helper.lifecycle_result == {'outcome': 'uncertain'}
             assert v.helper.inflight is None and refresh.original_settled(host.io, os.getuid())
             assert refresh.read_record(host.io) is None and host.fence.read() is None
@@ -4212,6 +4320,38 @@ def test_refresh_public_generation_recovery(refresh_composition: Any, mount: Any
             return
         v.admit()
         assert not diagnostic.exists(), diagnostic.read_text() if diagnostic.exists() else ''
+        if cut.startswith('owner-'):
+            assert deadlines == [v.helper.lifecycle_operation.budget.deadline]
+            assert all(process.poll() == 0 for process in processes)
+            assert len(processes) == (0 if cut == 'owner-intent' else 1)
+            assert v.helper.inflight is None and v.helper.refresh_recovery is None
+            assert v.helper.lifecycle_result['outcome'] == ('refused' if cut == 'owner-intent' else 'uncertain')
+            assert not v.helper.connection.emit_signal.called
+            early = cut in ('owner-intent', 'owner-child', 'owner-epoch')
+            if cut == 'owner-epoch':
+                from dataclasses import replace
+                retired = replace(retired, generation=2)
+            for directory in ((state,) if cut == 'owner-epoch' else (state, old)):
+                rows = [json.loads(line) for suffix in ('.1', '') if
+                        (log := directory / (audit.path.name + suffix)).exists()
+                        for line in log.read_bytes().splitlines()]
+                stages = [row['stage'] for row in rows if row['event'] == 'refresh']
+                assert stages == ([] if directory == old else ['intent'] if early else ['intent', 'outcome'])
+                assert not any(row['stage'] == 'uncertain' for row in rows)
+                assert (directory / MEMBERS[0]).read_bytes() == retired.encode()
+                assert (directory / MEMBERS[1]).read_bytes() == retired.anchor()
+            load_native()
+            if early:
+                assert refresh.read_record(host.io) is None and refresh._holder_record(host.io) is None
+                assert host.calls == commands and host.fence.read() is None
+                assert host.receipts.current() == host.initial
+                assert {path: host.path(path).read_bytes() for path in members} == members
+                assert json.loads(issuer_path.read_bytes()) == issuer_before and host.trust.load() == trust
+            else:
+                assert refresh.read_record(host.io)['phase'] == 'committed'
+                assert host.receipts.current().dial_ip == '192.168.1.41'
+                assert refresh.original_settled(host.io, os.getuid())
+            return
         assert processes and all(process.poll() == 0 for process in processes)
         if cut != 'success': assert reached.read_text() == cut
         first = v.helper.lifecycle_result
@@ -4596,3 +4736,38 @@ def test_issue_invite_settlement_custody(issue_mount: Any, tmp_path: Path, cut: 
         assert v.helper._activation() != owner and stages(log) == ['intent']
         assert stages(old / log.name) == (['intent', 'outcome'] if cut in ('fsync', 'reply') else ['intent'])
         assert not (old / backup.name).exists()
+
+
+@pytest.mark.parametrize('method', ['Enable', 'ReplaceFailed', 'Disable', 'RetryPolicyRenewal',
+                                    'CancelInvite', 'RecoverInvite', 'IssueInvite'])
+def test_lifecycle_displaced_after_intent(mount: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                         method: str) -> None:
+    v = mount
+    state, retained = tmp_path / 'activation', tmp_path / 'retained'
+    state.mkdir(mode=0o700)
+    v.helper.audit.path = state / 'home-audit.jsonl'
+    v.message.get_member = lambda: method
+    v.message.get_serial = lambda: 17
+    v.helper.connection.get_unique_name = lambda: ':1.100'
+    v.helper.connection.emit_signal = Mock()
+    v.reader.retry_policy = Mock(return_value={'outcome': 'complete'})
+    v.reader.recover_invite = Mock(return_value={'outcome': 'complete', 'invite': 'none', 'cleanup': 'not_needed'})
+    v.reader.issue_invite = Mock(return_value={'result': 'refused'})
+    admitted = v.helper._admit_intent
+
+    def move(*args: Any, **kw: Any) -> Any:
+        record = admitted(*args, **kw)
+        state.rename(retained)
+        state.mkdir(mode=0o700)
+        return record
+
+    monkeypatch.setattr(v.helper, '_admit_intent', move)
+    v.admit()
+    assert not v.effects and not v.helper.control.revoke_all.called
+    for effect in (v.reader.effect, v.reader.retry_policy, v.reader.recover_invite, v.reader.issue_invite):
+        effect.assert_not_called()
+    assert not list(state.iterdir()) and v.helper.inflight is None
+    assert [json.loads(row)['stage'] for row in (retained / 'home-audit.jsonl').read_bytes().splitlines()] == ['intent']
+    assert not v.helper.connection.emit_signal.called
+    if method == 'IssueInvite':
+        assert not v.helper._reply.called and v.helper._error.call_count == 1

@@ -277,13 +277,70 @@ def home_ownership(relative: str, tree: ast.Module) -> list[str]:
                             reject(node, "HOME001: check_owner() then check_deadline() before the UFW CLI")
     elif relative == "runtime/remote_access/source_inventory.py":
         for node in tree.body:
-            if isinstance(node, ast.FunctionDef) and node.name == "_rules":
+            if not isinstance(node, ast.FunctionDef):
+                continue
+            if node.name == "_rules" and not any(isinstance(call, ast.Call)
+                    and ast.unparse(call) == "_validate_rule(fields, ipv6, chains)" for call in ast.walk(node)):
+                reject(node, "HOME002: pass the entire stored rule to _validate_rule(fields, ipv6, chains) "
+                             "for protocol, match and target checks in addition to _validate_operand")
+            if node.name == "_validate_rule":
                 loops = [loop for loop in ast.walk(node) if isinstance(loop, ast.For)
                          and ast.unparse(loop.iter) == "_operands(fields)"]
                 if (len(loops) != 1 or ast.unparse(loops[0].target) != "(option, value)"
                         or ast.unparse(loops[0].body[0]) != "_validate_operand(option, value, ipv6, chains)"):
-                    reject(node, "HOME002: iterate _operands(fields) and call _validate_operand on every "
-                                 "option and value with its family and chains before accepting stored UFW rules")
+                    reject(node, "HOME002: validate each option with _validate_operand before combining matches")
+    elif relative == "runtime/remote_access/home_activation_backend.py":
+        guarded = {call for block in ast.walk(tree) if isinstance(block, ast.With)
+                   and any(ast.unparse(item.context_expr) == "_admitted_operation(request)" for item in block.items)
+                   for call in ast.walk(block) if isinstance(call, ast.Call)}
+        for func in tree.body:
+            if isinstance(func, ast.FunctionDef) and func.name == "helper_main":
+                for call in ast.walk(func):
+                    if (isinstance(call, ast.Call) and call not in guarded
+                            and ast.unparse(call.func).split(".")[-1] in ("hold_refresh", "dispatch")):
+                        reject(call, "HOME003: keep child dispatch inside _admitted_operation(request) "
+                                     "so the child compares the original directory and epoch")
+    elif relative == "runtime/remote_access/remote_access_helper.py":
+        for func in ast.walk(tree):
+            if isinstance(func, ast.FunctionDef) and func.name == "_emit_enable_terminal":
+                for index, stmt in enumerate(func.body):
+                    if (isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call)
+                            and ast.unparse(stmt.value.func) == "self.connection.emit_signal"
+                            and [ast.unparse(s) for s in func.body[max(0, index-2):index]]
+                            != ["self.audit.check_owner()", "budget.remaining()"]):
+                        reject(stmt, "HOME003: check self.audit.check_owner() and budget.remaining() "
+                                     "after blocking reads immediately before the terminal signal")
+    elif relative == "runtime/remote_access/installer.py":
+        for func in ast.walk(tree):
+            if not isinstance(func, ast.FunctionDef):
+                continue
+            if func.name == "_pin_release" and not any(isinstance(s, ast.Expr)
+                    and ast.unparse(s) == "source_record._check_admission(identity, epoch)" for s in func.body):
+                reject(func, "HOME003: compare locked identity and epoch with source_record._check_admission "
+                             "before publishing or borrowing the release lock")
+            if func.name == "_rename_provision_entry":
+                for i, stmt in enumerate(func.body):
+                    if (isinstance(stmt, ast.If) and isinstance(stmt.test, ast.Call)
+                            and ast.unparse(stmt.test.func) == "rename"):
+                        guard = func.body[i-1]
+                        if (i < 2 or ast.unparse(func.body[i-2]) != "_check_release()"
+                                or not isinstance(guard, ast.If) or ast.unparse(guard.test) != "stage_fd is not None"
+                                or not any(isinstance(n, ast.Call) and ast.unparse(n) ==
+                                           "os.path.samestat(os.fstat(stage_fd), os.stat(source, dir_fd=parent, "
+                                           "follow_symlinks=False))" for n in ast.walk(guard))):
+                            reject(stmt, "HOME004: after _check_release() compare stage_fd with the no-follow "
+                                         "source name immediately before rename")
+            if func.name == "create_state":
+                created = False
+                for stmt in func.body:
+                    if isinstance(stmt, ast.Assign):
+                        created = ast.unparse(stmt) == "fd = self._open_new_stage(base, stage, stack)" or created
+                    if (isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call)
+                            and ast.unparse(stmt.value.func) == "self._rename_provision_entry"
+                            and (not created or ast.unparse(stmt.value) !=
+                                 "self._rename_provision_entry(base, stage, name, stage_fd=fd)")):
+                        reject(stmt, "HOME004: create via _open_new_stage and pass stage_fd=fd to "
+                                     "recheck the locked staging name after sync before publication")
     return errors
 
 

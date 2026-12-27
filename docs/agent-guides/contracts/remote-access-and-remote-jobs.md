@@ -1599,8 +1599,13 @@ match their inventories, including subdirectories. Both stored UFW filter
 tables must have complete, recognized rules. Each has a 1 MiB limit checked
 before reading. Each operand must be complete in the supported subset.
 Check address family and prefix, decimal port and closed range bounds,
-multiport slots and typed match, target and logging values. Unknown syntax
-or ambiguous evidence also blocks abandonment. The only empty connector
+multiport slots and typed match, target and logging values. A complete
+rule needs a compatible protocol before its port match, the required
+selection after each match and one jump before any target options.
+For example, multiport requires exactly one source or destination list
+with TCP, UDP, SCTP or UDPLite. GRE cannot carry it. State, connection
+tracking, recent and comment operands belong to their own matches.
+Unknown syntax or ambiguous evidence also blocks abandonment. The only empty connector
 directories that allow both 0700 and 0755 are the service-owned
 `/run/happyranch-connector` and `/var/lib/happyranch-connector`.
 
@@ -1616,9 +1621,13 @@ Nested installer work borrows the held description. Only unattended renewal
 can wait up to 20 seconds. Older operator installs without the mountpoint
 serialize its absence on the parent directory, rechecking the missing name.
 Only inert `prepare-headscale` can publish a first mount in this operation.
-It locks its own empty 0700 staging directory under that parent, publishes
-with no replacement and pins the same inode at epoch zero before account
-creation or service file writes. It retains both locks through nested work.
+Before mkdir, it starts a nonblocking inotify watch on the pinned parent.
+Require exactly the expected directory creation through the first open.
+Missing or ambiguous events, including concurrent name changes, refuse
+without fallback. Lock and sync the empty 0700 staging directory. After
+the last ownership checks, compare the staging name to the locked inode
+again immediately before the no-replace rename. Pin that same inode at
+epoch zero before account creation or service file writes. It retains both locks through nested work.
 A competing creation or displacement stops preparation. Preserve any
 interrupted staging directory for the owning administrator.
 For an existing activation directory, lock it exclusively first, then
@@ -5226,15 +5235,26 @@ lock after authorization and borrow that same description through connector
 commit and outcome or uncertainty. Contention refuses before intent or device
 mutation. The original deadline still governs the reply. A lifecycle worker
 releases admission before the separate activation child takes its own
-locks. For outcome or uncertainty the worker checks the admitted directory
+locks. Lifecycle capture and B16 admission must agree on device, inode
+and retired source generation. The helper binds the existing private
+comparison token to that tuple. It confers no authority and changes no
+public frame or durable receipt. The child compares it under its own
+release lock before publication, including before refresh holder creation.
+The producer retains that check through commit and compensation. Invite
+operations repeat the comparison with their existing live checks.
+For outcome or uncertainty the worker checks the admitted directory
 and epoch and locks the current audit file directly. This lets IssueInvite
 and other lifecycle calls settle while another installer owns activation.
 Waiting for a concurrent audit append consumes the original operation budget.
 An independent open description pins the admitted inode without retaining
 the admission flock. Recheck the original directory and epoch and the named
 locked log after tail reads, before rotation or append and through file and
-directory sync. IssueInvite compares the admitted binding again after final
-validation. A late result cannot extend the deadline or deliver an invite.
+directory sync. Check once more after the final blocking reads and before
+terminal delivery. A replacement with identical receipts and audit bytes
+cannot authorize completion. Loss after durable outcome leaves previous
+effects and evidence in place. A lost refresh reply keeps its independent
+inode pin and sealed slot until a read-only check proves original settlement.
+IssueInvite compares the admitted binding again after final validation. A late result cannot extend the deadline or deliver an invite.
 Loss after dispatch means uncertain even if the old log already contains
 an outcome. Attempt a durable uncertainty record only under valid custody.
 Hold the slot through the sole terminal reply attempt.

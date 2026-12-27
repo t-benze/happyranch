@@ -377,8 +377,12 @@ The same CLI's `AsyncioCalls` rule covers repository Python sources; see the che
 
 In the fixed Linux Home sources, HOME001 checks refresh custody arguments,
 the release check before supervisor launch and the worker check before UFW.
-HOME002 requires the stored-rule loop to send every option and value to the
-typed validator with its family and chains. These syntactic checks recognize
+HOME002 checks whole-rule and per-operand validation with family and chains.
+HOME003 checks the private admission context around child dispatch, the
+locked identity comparison and the final owner and budget checks before
+the lifecycle signal. HOME004 checks that first publication passes the
+creation-verified descriptor to the staging rename and compares it with
+the source name after the release check. These syntactic checks recognize
 the direct calls and literal worker in the current implementation. They do
 not resolve dynamic aliases or prove the validator, custody or timing.
 

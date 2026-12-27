@@ -421,7 +421,9 @@ def test_enable_effect_failure_journals_only_type_source_step(
     v.io._run = run
     monkeypatch.setattr(h, 'ManagedInstaller', lambda **kwargs: v.io)
     monkeypatch.setattr(sys, 'argv', ['home_activation_backend.py'])
-    request = dict(method='Enable', uid=os.getuid(), step='enable', expected=expected,
+    info = v.path('/var/lib/happyranch-remote-access').stat()
+    request = dict(method='Enable', uid=os.getuid(), step='enable',
+                   expected=json.dumps([info.st_dev, info.st_ino, 0, expected]),
                    deadline=time.monotonic() + 30)
     monkeypatch.setattr(sys, 'stdin', SimpleNamespace(buffer=io.BytesIO(json.dumps(request).encode())))
     sent = Mock(side_effect=OSError('synthetic-journal-secret') if journal_fails else None)
@@ -5013,7 +5015,8 @@ def test_refresh_settlement_runner_stays_read_only(monkeypatch: pytest.MonkeyPat
     monkeypatch.setattr(refresh, 'run_native', native)
     monkeypatch.setattr(h.os, 'geteuid', lambda: 0)
     monkeypatch.setattr(sys, 'argv', ['home_activation_backend.py'])
-    request = dict(method='RefreshHomeAddress', uid=1000, step='refresh', expected='synthetic', deadline=now+1)
+    request = dict(method='RefreshHomeAddress', uid=1000, step='refresh',
+                   expected=json.dumps([1, 2, 0, 'synthetic']), deadline=now+1)
     monkeypatch.setattr(sys, 'stdin', SimpleNamespace(buffer=io.BytesIO(json.dumps(request).encode())))
     try: assert h.helper_main() == 0
     finally: os.close(descriptor)

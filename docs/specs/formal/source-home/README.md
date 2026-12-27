@@ -56,21 +56,26 @@ fingerprint polynomial 0.
 
 | Config | Exit | Generated / distinct | Depth | Result |
 | --- | ---: | ---: | ---: | --- |
-| ownership.cfg | 0 | 3388 / 2346 | 38 | Exclusive, NoForeignOrStale, Blocked, ParentExclusion, NoDualAuthority, NoLateReply and NoAdoption hold |
-| stale-release.cfg | 12 | 377 / 246 | 10 | An unchecked capture admits release over witnessed intent |
-| recovery.cfg | 12 | 2775 / 1892 | 27 | Both launches retire and release publishes after a crash |
-| residue.cfg | 12 | 71 / 54 | 6 | A crash between publications leaves blocked residue |
-| resume-source.cfg | 12 | 1525 / 1024 | 20 | Release succeeds after displaced source 2 refuses |
-| resume-release.cfg | 12 | 1913 / 1279 | 22 | Launch 2 claims after displaced release refuses |
-| no-parent.cfg | 12 | 50 / 33 | 5 | A rival enters while the obsolete description is held |
-| no-final.cfg | 12 | 638 / 426 | 16 | Stale release uses retired epoch 2 despite parent exclusion |
-| unpinned.cfg | 12 | 3215 / 1693 | 19 | With both protections removed, launch 2 commits beside release |
-| first.cfg | 12 | 284 / 196 | 10 | First creation reaches successful delivery without retry |
-| foreign.cfg | 12 | 13 / 12 | 4 | Weak identity permits adoption of a competing creation |
-| late-reply.cfg | 12 | 256 / 184 | 10 | Weak identity delivers after final validation and displacement |
-| uncertain.cfg | 12 | 1045 / 714 | 17 | Loss after the tail read at retired epoch 2 reaches uncertainty |
+| ownership.cfg | 0 | 10618 / 7280 | 44 | All exclusion, publication, ownership and terminal safety predicates hold |
+| first.cfg | 12 | 1443 / 968 | 16 | First creation reaches successful delivery without retry |
+| foreign.cfg | 12 | 49 / 36 | 6 | Weak identity permits adoption of a competing creation |
+| foreign-open.cfg | 12 | 76 / 56 | 7 | A displaced name is opened and published as if created here |
+| foreign-sync.cfg | 12 | 77 / 57 | 7 | The synced inode is displaced before rename and a foreign inode moves |
+| child-adoption.cfg | 12 | 1885 / 1232 | 19 | Weak child checks use directory 2 for admission on directory 1 at epoch 2 |
+| child-refusal.cfg | 12 | 2571 / 1742 | 19 | The same switch at epoch 2 stops before the first holder write |
+| recovery.cfg | 12 | 8832 / 6031 | 31 | Both launches retire and release publishes after a crash |
+| residue.cfg | 12 | 62 / 49 | 6 | A crash between publications leaves blocked residue |
+| resume-source.cfg | 12 | 4974 / 3356 | 24 | Release succeeds after displaced source 2 refuses |
+| resume-release.cfg | 12 | 3877 / 2637 | 22 | Launch 2 claims after displaced release refuses |
+| no-parent.cfg | 12 | 46 / 30 | 5 | A rival enters while the obsolete description is held |
+| stale-release.cfg | 12 | 1299 / 835 | 14 | An unchecked capture admits release over witnessed intent |
+| unpinned.cfg | 12 | 8728 / 4535 | 21 | With both protections removed, launch 2 commits beside release |
+| no-final.cfg | 12 | 1239 / 825 | 16 | Stale release uses retired epoch 2 despite parent exclusion |
+| late-reply.cfg | 12 | 833 / 559 | 14 | Weak identity allows success with a different owner |
+| final-delivery.cfg | 12 | 839 / 563 | 14 | Weak identity allows delivery after displacement between stages 4 and 5 |
+| uncertain.cfg | 12 | 3349 / 2281 | 21 | Loss after the tail read at retired epoch 2 reaches uncertainty |
 
-The twelve exit-12 controls deliberately violate their named predicates.
+The seventeen exit-12 controls deliberately violate their named predicates.
 `Observe` reads the record under the directory and parent locks. One
 `Displace` can occur before final use, retaining the old open description
 and copying the current pair to a second inode, including after retirement.
@@ -83,16 +88,21 @@ wins. With no final check the old release uses its still-matching pair on
 directory 1 after replacement by directory 2. With neither check the
 replacement first admits release, then suspended launch 2 publishes.
 
-Directory 0 is legacy absence. `First` holds parent exclusion while
-publishing the locked staging inode 1 or refusing an independent inode 2.
-Only directory 1 can continue that first invocation. `Observe` precedes
-the final packaged effect, including a marker write or native command.
-`PublishRelease` starts one settlement with the original directory and
-epoch. `Advance` separates tail observation, append, sync, final validation
-and delivery. A displacement can intervene at each cut. The next use
-must settle uncertain (stage 6). The late-reply trace changes the directory
-between stages 4 and 5 with PinDirectory disabled. First creation and
-settlement are finite abstractions of separate production paths.
+Directory 0 is legacy absence. Under parent exclusion, `Stage` separates
+creation from opening, locking and syncing. A substitution can precede the
+open or follow sync. `First` compares the source again and models the
+separate final-destination race. Only inode 1 can continue that invocation.
+
+`Admit` records the tuple and releases both locks at stage 7. A claimant
+can intervene before `EnterRelease` reacquires them. `ChildUse` compares
+the independently locked directory at the first holder write (8).
+`PublishRelease` checks the producer against the same admission. `Advance`
+covers tail observation (1), append (2), sync (3), final validation (4)
+and delivery (5). A replacement preserves the pair. A stale child refuses
+or the worker settles uncertain (6). The child controls compare identical
+retired generation 2 with and without the directory check. The final
+delivery witness records the precise cut so earlier displacement cannot
+stand in for loss after validation.
 
 Weak fairness of Next allows stuttering at quiescence. This is a bounded
 safety and reachability check, with no per-writer progress guarantee.
