@@ -1489,7 +1489,11 @@ user in the checkout. Only that user executes uv and reads their YAML.
    No root-facing path, host, port, PID, unit, option or YAML parameter exists.
    The common helper always loads the release ownership guard, including
    `source_record`. The optional Source1 extension requires the entry's
-   pinned manifest, root custody and matching modes and hashes. The helper
+   pinned manifest, root custody and matching modes and hashes. Before any
+   sibling import, the entry checks the fixed parents and manifest metadata
+   before opening for data. It pins at most 4 MiB from a nonblocking,
+   no-follow regular descriptor with stable identity, size and timestamps.
+   Even a FIFO without a writer must leave release dispatch available. The helper
    executes the checked module bytes directly, including the worker's
    dependencies. Missing, invalid or mixed source files leave packaged
    StatusV2 and Disable subject to their usual release gates.
@@ -1530,7 +1534,10 @@ user in the checkout. Only that user executes uv and reads their YAML.
    observed uv parent establish the new owner. The one-use challenge is
    followed only by single-byte liveness queries and replies. All participants
    must share host PID, user and network namespaces. Private mount views must
-   agree on the pinned objects.
+   agree on the pinned objects. On shutdown the flagged daemon withdraws
+   this channel permanently before Uvicorn closes the listener. A late
+   proof worker cannot restore it. The pidfd may still be live throughout
+   HTTP drain and lifespan teardown.
 4. `Verify() → (s)` calls `arm.verify(invocation_sender)` off the dispatch loop.
    Return `local-ready` only on success, otherwise a closed error. Verify the
    process set, named lock inode and exclusive kernel FLOCK holder, fresh PID,
@@ -1588,8 +1595,10 @@ user in the checkout. Only that user executes uv and reads their YAML.
    each resolve and connected confirm. Death, channel loss or mismatch
    ends proof independently of an outstanding consumer. Precommit EOF
    from the authenticated live helper discards the offer. On ordinary
-   shutdown the watcher fences proof first and allows up to three seconds
-   for confirmed exit on the same daemon pidfd. Both retire cleanly.
+   shutdown the watcher fences proof first, including fresh opens. It
+   then allows up to 60 seconds for confirmed exit on a duplicate of the
+   same daemon pidfd, covering the wrapper's stop budget. This wait grants
+   no authority and cannot renew the lease. Both retire cleanly.
    Unconfirmed loss and consumer faults fail the unit. A new launch must
    pass independent inventory after quiescence. Failed, queued, active
    or mixed units still block. A `proof-transferred` reply confers no

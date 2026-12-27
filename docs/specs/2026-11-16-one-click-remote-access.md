@@ -128,15 +128,22 @@ writes. Leave interrupted evidence in place on loss. A stale log cannot
 settle delivery.
 The Linux package adds cold bus activation, a separate Source1 object and
 fresh enable-source admin action after verified health. The common release
-helper can start without the verified source extension. Source admission
-rechecks the six B8 service mounts before launch and consent. Loss of the
+helper can start without the verified source extension. Its first optional
+manifest read checks custody and file type before data open, then pins
+stable bytes from a nonblocking no-follow descriptor (4 MiB maximum).
+A missing or unsafe manifest leaves the release owner checks in force.
+Source admission rechecks the six B8 service mounts before launch and
+consent. Loss of the
 pinned daemon or channel suppresses queued prompts and cancels pending
-consent. The mutation slot stays sealed until settlement. Only that launch
+consent. The flagged daemon permanently withdraws the channel before
+listener close, even while it remains alive to drain requests and jobs.
+The mutation slot stays sealed until settlement. Only that launch
 may transfer the live channel and pidfd to the fixed PID 1 watcher.
 Ownership overlaps through acknowledgment. Loss before commit invalidates
 the offer. After transfer the watcher independently fences daemon or channel
-loss without restart adoption. Fenced daemon exit and withdrawn offers
-permit a fresh attempt only after quiescence. Uncertain or failed units
+loss without restart adoption. After fencing, the watcher may wait up
+to 60 seconds solely for exit on the original pidfd. Confirmed exit and
+withdrawn offers permit a fresh attempt only after quiescence. Uncertain or failed units
 block retry. The package lacks the downstream source
 activation consumer, so it refuses before daemon spawn or consent. No
 serving, provisioning, withdrawal or device controls follow from transfer. Release selection and its unconditional DEV exclusions stand.

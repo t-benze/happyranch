@@ -164,7 +164,9 @@ dreaming or change live org configuration. See the [memory retirement spec](../s
 
 ## Graceful daemon stop (THR-357 Fix 3)
 
-On TERM, Uvicorn bounds its pre-lifespan connection/task drain to 5 seconds.
+On TERM, the opt-in Linux source launch withdraws its private proof channel
+before Uvicorn closes the listener. Ordinary startup has no such channel.
+Uvicorn bounds its pre-lifespan connection/task drain to 5 seconds.
 It then cancels requests still open (including SSE/streaming) and enters
 lifespan teardown. This leaves 55 seconds of the existing 60-second wrapper
 window: 30 seconds for job grace, up to 5 seconds for job finalizers, and

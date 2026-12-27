@@ -146,15 +146,22 @@ the original private channel and pidfd. Pin includes independent observations
 and acknowledgment. Commit is the helper's single decision against loss.
 Receipt permits the old mutation slot to clear. Exit represents withdrawal
 of the old authority, including expiry or sender loss before commit, and
-normal launcher or helper exit afterward. Loss can replace the daemon
-immediately. Die removes the watcher. A suspended consumer may have resolved
-a connection before either event. Confirm requires current proof again.
+normal launcher or helper exit afterward. Withdraw ends serving while the
+original daemon remains alive. ProcessExit can follow withdrawal or model
+a crash with immediate port reuse. Die removes the watcher. A suspended
+consumer may have resolved a connection before loss. Confirm requires
+current serving proof again.
 
-Fence distinguishes a clean retirement from watcher failure. Quiesce
-abstracts a fresh free inventory, including inactive units and no queued
-work. A failed unit cannot return to idle. Weak fairness for Fence, Cancel
-and Settle assumes bounded checks and eventual terminal reply or cancellation
-acknowledgment. With unresolved transport the real slot stays sealed.
+Fence closes proof and any pending dial. A watcher waiting for process exit
+has no serving authority. ExitResult models the bounded pidfd observation.
+Expiry with a live process fails the unit. The model assumes no particular
+drain time or eventual process exit. Quiesce requires exit and abstracts
+a fresh free inventory, including inactive units and no queued work.
+A failed unit cannot return to idle. The drained marker records which
+held launch reached fencing after caller exit with its daemon still live.
+Weak fairness for Fence, ExitResult, Cancel and Settle assumes bounded
+checks and eventual terminal reply or cancellation acknowledgment.
+With unresolved transport the real slot stays sealed.
 The model abstracts kernel observation, authentication, lock and build
 checks as predicates. It grants no provisioning or serving authority.
 Use the pinned command above with module `SourceTransfer` and a fresh
@@ -163,7 +170,8 @@ Java 21.0.13.1, one worker, seed 1, fingerprint polynomial 0.
 
 | Config | Exit | Generated / distinct | Depth | Result |
 | --- | ---: | ---: | ---: | --- |
-| transfer.cfg | 0 | 915 / 297 | 20 | Authorization, overlap and eventual fencing hold |
-| transfer-prompt.cfg | 12 | 26 / 22 | 5 | Without the dispatch check, Queue → Loss → Prompt violates Authorized |
-| transfer-stale.cfg | 12 | 132 / 75 | 9 | Without rechecking, Pin → Exit → Commit violates Authorized |
-| transfer-exit.cfg | 12 | 245 / 120 | 11 | Expected reachability witness against NoSurvivor through Commit → Receipt → Exit → Resolve |
+| transfer.cfg | 0 | 1998 / 570 | 27 | Authorization, overlap, fenced state and eventual closure hold |
+| transfer-prompt.cfg | 12 | 35 / 28 | 5 | Without the dispatch check, Queue → Withdraw → Prompt violates Authorized while the daemon is live |
+| transfer-stale.cfg | 12 | 208 / 96 | 9 | Without rechecking, Pin → Exit → Commit violates Authorized |
+| transfer-exit.cfg | 12 | 394 / 157 | 11 | Expected reachability witness against NoSurvivor through Commit → Receipt → Exit → Resolve |
+| transfer-drain.cfg | 12 | 1716 / 505 | 23 | NoDrainedRetry witness through Receipt → Exit → Withdraw → Fence → ProcessExit → ExitResult → Quiesce, then a fresh prompt and second transfer |

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from contextlib import ExitStack, contextmanager
+import errno
 import hashlib
 import inspect
 import json
@@ -10,6 +11,7 @@ from pathlib import Path
 import runpy
 import select
 import signal
+import socket
 import subprocess
 import unittest
 import uuid
@@ -20,7 +22,7 @@ from scripts.test_source_home import venue, direct, snapshot
 # Isolated system-Python bootstrap only. Map the native manager, passwd,
 # desktop and root identities in the private fixture. No host bus or units.
 DRIVER = r'''
-import hashlib, importlib.util, os, runpy, socket, struct, subprocess, sys, time, types
+import importlib.util, os, runpy, socket, struct, subprocess, sys, time, types
 from pathlib import Path
 from gi.repository import Gio, GLib
 root = Path(__file__).parent
@@ -35,15 +37,20 @@ address = (root / 'address').read_text()
 def connect():
     return Gio.DBusConnection.new_for_address_sync(address,
         Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION, None, None)
-def load(path):
+def load(path, bindings=None):
     spec = importlib.util.spec_from_file_location('fixture_' + path.stem, path)
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
-    if path.name == 'remote_access_helper.py':
-        manifest = prefix / 'source-home-manifest.json'
-        module._source_build = hashlib.sha256(manifest.read_bytes()).digest() if manifest.exists() else None
+    vars(module).update(bindings or {})
     spec.loader.exec_module(module)
     return module
+if mode == 'bounded':
+    try:
+        result = subprocess.run(['/usr/bin/python3', '-I', '-B', __file__, 'helper'], cwd=root, timeout=5)
+    except subprocess.TimeoutExpired:
+        (root / 'bootstrap-timeout').touch()  # subprocess.run killed and reaped the helper.
+        raise SystemExit(1)
+    raise SystemExit(result.returncode)
 if mode == 'release':
     bus = connect()
     for method in ('StatusV2', 'Disable'):
@@ -143,7 +150,14 @@ def configure(w):
     inv._query = query
     return w
 if mode == 'unit':
+    if (root / 'slow').exists():
+        import select
+        daemon_fd = os.pidfd_open(int((root / '.happyranch/daemon.pid').read_text()))
     result = subprocess.run(['/usr/bin/python3','-I','-B',__file__,'watcher'])
+    if 'daemon_fd' in globals():
+        if not select.select([daemon_fd], [], [], 0)[0]:
+            (root / 'early-exit').touch()
+        os.close(daemon_fd)
     (root / 'unit-result').write_text(str(result.returncode))
     (root / 'unit-result').rename(root / 'watch-exit')
     raise SystemExit(result.returncode)
@@ -157,16 +171,46 @@ if mode == 'watcher':
         (root / 'watch-failure').write_text(type(error.__context__).__name__)
         raise
     raise SystemExit()
-# Only the extracted package maps to root. No checkout or user files do.
+# Execute the staged zero-option entry, including the first manifest access.
+# Map only fixed installed paths and identities. Keep the real data opens.
+import builtins
+from unittest.mock import patch
+fixed = Path('/opt/happyranch-desktop')
+manifest = fixed / 'source-home-manifest.json'
+def staged(path):
+    return root / 'stage' / path.relative_to('/')
 lstat = Path.lstat
+def owned(info):
+    return os.stat_result((*info[:4], 0, 0, *info[6:]),
+                          dict(st_mtime_ns=info.st_mtime_ns, st_ctime_ns=info.st_ctime_ns))
 def mapped_stat(path):
+    if path in (fixed.parent, fixed, manifest):
+        path = staged(path)
     info = lstat(path)
     if path.is_relative_to(root / 'stage/opt'):
-        return os.stat_result((*info[:4], 0, 0, *info[6:]))
+        return owned(info)
     return info
-Path.lstat = mapped_stat
-module = load(here / 'remote_access_helper.py')
-Path.lstat = lstat
+def map_open(original):
+    def opened(path, *args, **kwargs):
+        if isinstance(path, (str, Path)) and Path(path) == manifest:
+            (root / 'data-open').touch()
+            path = staged(manifest)
+        return original(path, *args, **kwargs)
+    return opened
+fstat = os.fstat
+def mapped_fd(fd):
+    info = fstat(fd)
+    return owned(info) if Path(os.readlink(f'/proc/self/fd/{fd}')) == staged(manifest) else info
+def bootstrap(path, *, run_name, init_globals):
+    global module
+    assert Path(path) == fixed / 'libexec/remote-access/remote_access_helper.py' and run_name == '__main__'
+    module = load(staged(Path(path)), init_globals)
+    assert module._source_record.release_epoch
+entry = runpy.run_path
+with patch.object(Path, 'lstat', mapped_stat), patch.object(runpy, 'run_path', bootstrap), \
+     patch.object(builtins, 'open', map_open(open)), patch.object(os, 'open', map_open(os.open)), \
+     patch.object(os, 'fstat', mapped_fd):
+    entry(str(prefix / 'bin/happyranch-remote-access-helper'), run_name='__main__')
 service = module._source_service
 if service is not None:
     configure(service.watcher)
@@ -204,11 +248,25 @@ def mounts(path):
     return types.SimpleNamespace(f_flag=os.ST_RDONLY if kind == 'ro' else 0)
 module.os = types.SimpleNamespace(**{**vars(os), 'statvfs': mounts})
 connection = connect()
-helper = module.RemoteAccessHelper(connection)
+if (root / 'slow').exists():
+    # Observe only the terminal disposition for the original source Enable.
+    pending = set()
+    def observe(bus, message, incoming, data):
+        if incoming and message.get_path() == service.OBJECT and message.get_member() == 'Enable':
+            pending.add((message.get_sender(), message.get_serial()))
+        if not incoming and (message.get_destination(), message.get_reply_serial()) in pending:
+            with (root / 'replies').open('a') as stream:
+                print(message.get_error_name() or 'success', file=stream)
+        return message
+    connection.add_filter(observe, None)
+# RequestName can dispatch StatusV2 immediately on Gio's message thread.
+# Install the private audit path before construction publishes the name.
+audit = module._home_audit.HomeAudit(root / 'stage/var/lib/happyranch-remote-access/home-audit.jsonl',
+                                    uid=uid, gid=os.getgid())
+with patch.object(module._home_audit, 'HomeAudit', return_value=audit):
+    helper = module.RemoteAccessHelper(connection)
 read_uid = helper._uid
 helper._uid = lambda owner: 0 if owner == helper.authority.get_name_owner() else read_uid(owner)
-helper.audit = module._home_audit.HomeAudit(root / 'stage/var/lib/happyranch-remote-access/home-audit.jsonl',
-                                          uid=uid, gid=os.getgid())
 def interrupt():
     if (root / 'disconnect').exists():
         helper.inflight.arm._channel.shutdown(socket.SHUT_RDWR)
@@ -253,12 +311,23 @@ def hold(owner, operation):
         finally:
             conn.close()
     (root / 'read-ok').touch()
+    if (root / 'slow').exists():
+        while not (root / 'draining').exists():
+            time.sleep(.02)
+        for _ in range(2):
+            try:
+                owner.resolve()
+            except OSError:
+                continue
+            raise AssertionError('proof survived listener loss')
+        (root / 'refused').touch()
     time.sleep(25)
 '''
 
 
 @contextmanager
-def cold(*, complete: bool = True, release: str = "", mount: str = "", delay: bool = False) -> Iterator:
+def cold(*, complete: bool = True, release: str = "", mount: str = "", delay: bool = False,
+         slow: bool = False) -> Iterator:
     with venue() as (root, env, _, _, _), ExitStack() as stack:
         from scripts.test_remote_access_helper import Authority, connect, eventually
         from scripts.test_source_ownership import native, kernel
@@ -281,20 +350,46 @@ def cold(*, complete: bool = True, release: str = "", mount: str = "", delay: bo
             manifest.write_text(json.dumps(data))
         if delay:
             (root / 'delay').touch()
+        if slow:
+            (root / 'slow').touch()
+            with (root / 'sitecustomize.py').open('a') as script:
+                script.write('''
+if "runtime.daemon" in sys.orig_argv and (root / "slow").exists():
+    import asyncio, uvicorn
+    drain = uvicorn.Server._wait_tasks_to_complete
+    async def delayed(server):
+        (root / "draining").touch()
+        await asyncio.sleep(4.1)
+        await drain(server)
+        (root / "drained").touch()
+    uvicorn.Server._wait_tasks_to_complete = delayed
+''')
         if mount:
             (root / 'mounts').touch()
             (root / 'mount').write_text(mount)
             (stage / 'run/happyranch-connector').mkdir(mode=0o755, parents=True)
         if release:
             service = prefix / 'libexec/remote-access/source_service.py'
+            manifest = prefix / 'source-home-manifest.json'
             if release == 'intact':
                 (root / 'intact').touch()
             elif release == 'missing':
                 service.unlink()
             elif release == 'no-manifest':
-                (prefix / 'source-home-manifest.json').unlink()
+                manifest.unlink()
+            elif release == 'fifo':
+                manifest.unlink()
+                os.mkfifo(manifest, 0o600)
+            elif release == 'unsafe':
+                manifest.chmod(0o666)
+            elif release == 'link':
+                manifest.rename(prefix / 'other')
+                manifest.symlink_to('other')
+            elif release == 'oversize':
+                with manifest.open('ab') as stream:
+                    stream.truncate((4 << 20) + 1)
             elif release == 'invalid':
-                (prefix / 'source-home-manifest.json').write_bytes(b'{')
+                manifest.write_bytes(b'{')
             elif release == 'partial':
                 service.with_name('source_watcher.py').unlink()
             else:
@@ -305,8 +400,9 @@ def cold(*, complete: bool = True, release: str = "", mount: str = "", delay: bo
         (root / 'label').write_text(label)
         services = root / 'services'
         services.mkdir()
+        mode = 'bounded' if release else 'helper'
         (services / (client.BUS + '.service')).write_text(
-            f'[D-BUS Service]\nName={client.BUS}\nExec=/usr/bin/python3 -I -B {driver} helper\n')
+            f'[D-BUS Service]\nName={client.BUS}\nExec=/usr/bin/python3 -I -B {driver} {mode}\n')
         config = root / 'cold.conf'
         config.write_text('<busconfig><type>session</type><apparmor mode="disabled"/>'
             f'<listen>unix:abstract=hr-cold-{label}</listen><servicedir>{services}</servicedir>'
@@ -356,27 +452,59 @@ def cold(*, complete: bool = True, release: str = "", mount: str = "", delay: bo
                 eventually((root / 'watch-exit').exists, 5)
                 if not (root / 'watch-failure').exists():
                     assert (root / 'watch-exit').read_text() == '0'
-            if (root / 'helper').exists():
+            if release:
+                eventually(lambda: (root / 'helper-exit').exists() or (root / 'bootstrap-timeout').exists(), 6)
+                assert not (root / 'bootstrap-timeout').exists(), 'staged entry blocked before release bootstrap'
+            elif (root / 'helper').exists():
                 eventually((root / 'helper-exit').exists, 5)
             assert before == snapshot(release_home)
             assert not list((stage / 'var/lib/happyranch-remote-access').iterdir())
 
 
-def stop_child(root: Path) -> None:
+@contextmanager
+def stopping(root: Path) -> Iterator:
     pid = int((root / '.happyranch/daemon.pid').read_text())
     with os.fdopen(os.pidfd_open(pid), 'rb') as fd:
         assert b'--source-home-v1' in Path(f'/proc/{pid}/cmdline').read_bytes()
         signal.pidfd_send_signal(fd.fileno(), signal.SIGTERM)
-        assert select.select([fd], [], [], 10)[0]
+        try:
+            yield fd
+        finally:
+            assert select.select([fd], [], [], 10)[0]
+
+
+def stop_child(root: Path) -> None:
+    with stopping(root):
+        pass
+
+
+@contextmanager
+def draining(root: Path) -> Iterator:
+    from scripts.test_remote_access_helper import eventually
+    home = root / '.happyranch'
+    assert direct(home) == (401, 401, 200)
+    port = int((home / 'daemon.port').read_text())
+
+    def refused() -> bool:
+        with socket.socket() as probe:
+            probe.settimeout(.2)
+            return probe.connect_ex(('127.0.0.1', port)) == errno.ECONNREFUSED
+
+    with stopping(root) as pidfd:
+        eventually(refused, 2)
+        assert not select.select([pidfd], [], [], 0)[0]
+        yield
+        assert not select.select([pidfd], [], [], 0)[0], 'observation missed live drain'
 
 
 class Companion(unittest.TestCase):
     def test_release(self) -> None:
-        for case in ('intact', 'no-manifest', 'invalid', 'missing', 'partial', 'mixed'):
+        for case in ('intact', 'fifo', 'no-manifest', 'unsafe', 'link', 'oversize', 'invalid', 'missing', 'partial', 'mixed'):
             with self.subTest(case=case), cold(release=case) as (root, auth, client, _):
                 client.communicate(timeout=12)
                 self.assertFalse((root / 'executed').exists(), 'unverified service ran')
                 self.assertEqual(client.returncode, 0, 'release dispatch or Source1 isolation')
+                self.assertEqual((root / 'data-open').exists(), case in ('intact', 'invalid', 'missing', 'partial', 'mixed'))
                 self.assertFalse(auth.calls)
 
     def test_mounts(self) -> None:
@@ -457,11 +585,54 @@ class Companion(unittest.TestCase):
                     if channel:
                         self.assertEqual(direct(root / '.happyranch'), (401, 401, 200))
 
+    def test_drain_consent(self) -> None:
+        from scripts.test_remote_access_helper import eventually, Gio, GLib
+        from runtime.remote_access import source_launcher as client
+        for delayed in (True, False):
+            with self.subTest(delayed=delayed), cold(delay=delayed, slow=True) as (root, auth, launcher, bus):
+                auth.mode = 'delay'
+                auth.hold_cancel = True
+                eventually(lambda: (root / 'queued').exists() if delayed else bool(auth.waiting), 25)
+                with draining(root):
+                    if delayed:
+                        (root / 'resume').touch()
+                        eventually(lambda: auth.calls or launcher.poll() is not None)
+                        self.assertFalse(bool(auth.calls), 'prompt during listener drain')
+                    else:
+                        eventually(lambda: auth.cancels, 2)
+                        self.assertEqual(auth.cancels, [auth.calls[0][-1]])
+                        owner, = client._call(bus, 'GetNameOwner')
+                        with self.assertRaises(GLib.Error) as error:
+                            bus.call_sync(owner, '/ai/happyranch/RemoteAccess1', client.BUS, 'Enable',
+                                          None, None, Gio.DBusCallFlags.NO_AUTO_START, 2000, None)
+                        self.assertIn('busy', Gio.DBusError.get_remote_error(error.exception))
+                        self.assertIsNone(launcher.poll())
+                        auth.grant()  # Terminal grant after loss, before the cancellation ack.
+                    out, err = launcher.communicate(timeout=2)
+                    self.assertEqual(launcher.returncode, 1)
+                    self.assertFalse(out)
+                    self.assertIn(b'authorization or handoff unconfirmed', err)
+                    if not delayed:
+                        auth.ack.return_value(GLib.Variant('()', ()))
+                eventually((root / 'helper-exit').exists, 5)
+                self.assertEqual((root / 'replies').read_text().splitlines(), [client.BUS + '.Error.unavailable'])
+                self.assertEqual(len(auth.calls), int(not delayed))
+                self.assertEqual(len(auth.cancels), int(not delayed))
+                self.assertFalse((root / 'watcher').exists())
+
     def retry(self, root: Path, auth: Any) -> None:
         from scripts.test_remote_access_helper import eventually
-        stop_child(root)
+        if (root / 'slow').exists():
+            with draining(root):
+                eventually((root / 'refused').exists, 2)
+                self.assertFalse((root / 'drained').exists() or (root / 'watch-exit').exists())
+            self.assertTrue((root / 'drained').exists())
+            (root / 'slow').unlink()
+        else:
+            stop_child(root)
         eventually(lambda: (root / 'watch-exit').exists() and (root / 'helper-exit').exists(), 8)
         self.assertEqual((root / 'watch-exit').read_text(), '0', 'failed watcher blocks fresh launch')
+        self.assertFalse((root / 'early-exit').exists(), 'watcher retired before daemon exit')
         for name in ('helper-exit', 'holding', 'pause', 'resume', 'read', 'read-ok'):
             (root / name).unlink(missing_ok=True)
         result = subprocess.run(['/usr/bin/python3', '-I', '-B', root / 'driver.py', 'launch'],
@@ -484,7 +655,12 @@ class Companion(unittest.TestCase):
                              or (root / 'watcher').exists())
 
     def test_transfer(self) -> None:
-        with cold() as (root, auth, launcher, connection):
+        for slow in (False, True):
+            with self.subTest(slow=slow):
+                self.transfer(slow)
+
+    def transfer(self, slow: bool) -> None:
+        with cold(slow=slow) as (root, auth, launcher, connection):
             from scripts.test_remote_access_helper import eventually
             from runtime.remote_access import source_launcher as client
             out, err = launcher.communicate(timeout=35)

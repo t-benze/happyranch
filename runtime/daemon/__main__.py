@@ -1153,6 +1153,11 @@ class _DiagnosticServer(uvicorn.Server):
         if self.source_launch is not None:
             self.source_launch.serving()
 
+    async def shutdown(self, sockets: list[socket.socket] | None = None) -> None:
+        if self.source_launch is not None:
+            self.source_launch.withdraw()
+        await super().shutdown(sockets=sockets)
+
 
 def main(argv: list[str] | None = None) -> int:
     arguments = sys.argv[1:] if argv is None else argv

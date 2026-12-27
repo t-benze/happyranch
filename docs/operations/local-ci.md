@@ -1565,9 +1565,11 @@ service UID. The launch fixture isolates Arm and the wire path.
 The companion selection also exercises the installed helper, private
 polkit double and real watcher in separate processes using an extracted
 fixture package. It substitutes PID 1, account and desktop observations
-and an isolated downstream consumer. It checks release dispatch on partial
-installs, B8 mounts, delayed and cancelled prompts, watcher process exit
-and fresh launch after simulated unit quiescence. Neither selection contacts live
+and an isolated downstream consumer. It runs the staged helper entry with
+isolated system Python, including a no-writer manifest FIFO, and checks
+release dispatch, B8 mounts and consent during listener shutdown with the
+original pidfd still live. A 4.1 s HTTP drain exercises proof loss, watcher
+exit and fresh launch after simulated unit quiescence. Neither selection contacts live
 services or authorizes Home. Cases include fresh config imports, external
 packaged registration, stale history, private creation and retry with caller
 umasks 0002 and 0022, and expiry during the last process check after health

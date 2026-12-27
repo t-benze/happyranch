@@ -180,10 +180,11 @@ def watch() -> None:
             try:
                 owner.resolve()
             except proof.SourceRefused:
-                # Shutdown can close the channel and unlink markers before
-                # exit. Fence first. Only the exact pidfd can prove retirement.
+                # Fence before waiting. The HTTP drain, jobs and finalizers
+                # share a 60 s wrapper window. Only the original pidfd can
+                # confirm exit, and none of this time extends the proof.
                 owner.close()
-                require(select.select([exit_fd], [], [], 3)[0] and not failed.is_set())
+                require(select.select([exit_fd], [], [], 60)[0] and not failed.is_set())
                 return
         require(not failed.is_set())
     finally:
