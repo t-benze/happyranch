@@ -82,7 +82,10 @@ The host supervisor listed above also owns host session supervision.
 | `runtime/daemon/source_home.py` | Checks source and packaged selections under the lifetime lock, binds the verified runtime and signals actual ASGI startup. |
 | `runtime/config_input.py`, `runtime/config.py` | Supply checked user config to Settings before and throughout flagged startup. |
 | `runtime/daemon/runtimes.py`, `runtime/runtime.py` | Own registry serialization and runtime marker validation shared with source selection. |
-| `runtime/remote_access/source_{launcher,files,proof,health}.py` | Source-only launch, private evidence and verified health. Installation and activation remain unavailable. |
+| `runtime/remote_access/source_{launcher,files,proof,health}.py` | Source-only launch, private evidence and verified health. Activation remains unavailable. |
+| `runtime/remote_access/source_{service,watcher,inventory}.py` | Source1 admission, installed process checks and lifetime proof transfer. |
+| `runtime/remote_access/remote_access_helper.py` | Owns the source bus object, global slot and cancellation across launch. |
+| `packaging/linux/bin/happyranch-remote-access-helper` and `packaging/linux/systemd/happyranch-source-watcher.service` | Pin the running helper build and supervise one private transfer. |
 | `scripts/daemon.sh` | Starts and stops the daemon and confirms lifetime-lock release without unlinking the lock. |
 
 ### DB locking

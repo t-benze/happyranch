@@ -2,10 +2,20 @@
 """Package-owned, zero-option root helper entry; no bundled/user imports."""
 from __future__ import annotations
 
+import hashlib
 import runpy
 import sys
 
 if len(sys.argv) != 1:
     raise SystemExit('invalid-request')
+# Pin before loading any installed siblings. Missing source custody must
+# disable Source1 without changing packaged release admission.
+sys.dont_write_bytecode = True
+build = None
+try:
+    with open('/opt/happyranch-desktop/source-home-manifest.json', 'rb') as stream:
+        build = hashlib.sha256(stream.read((4 << 20) + 1)).digest()
+except OSError:
+    pass
 runpy.run_path('/opt/happyranch-desktop/libexec/remote-access/remote_access_helper.py',
-               run_name='__main__')
+               run_name='__main__', init_globals={'_source_build': build})

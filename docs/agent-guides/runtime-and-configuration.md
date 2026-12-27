@@ -3444,7 +3444,10 @@ safe. The selected registration must exist. The flagged child uses umask
 `0077` for new state. Each flagged interpreter supplies the checked
 `config.yaml` bytes to the initial and subsequent Settings calls. Constructor
 arguments still override environment, then YAML, then defaults.
-The launcher uses the configured startup timeout within the helper
+The packaged launcher can activate the installed helper over the system
+bus. This build lacks the downstream source activation backend and refuses
+before daemon spawn or consent. With the complete private interface,
+the launcher uses the configured startup timeout within the helper
 lease, with no curl, log tail or PID/port fallback. A failed or late attempt
 can leave a working local daemon. Verify local state before another start.
 The separate [Linux source Home inspection](../operations/remote-access-runbook.md#linux-source-home-inspection)

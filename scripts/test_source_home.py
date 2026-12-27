@@ -700,6 +700,8 @@ if "runtime.daemon" in sys.orig_argv:
                     arm = proof.Arm(server, sender)
                     arms.append(arm)
                     invocation.return_value(GLib.Variant("(sss)", arm.reply()))
+                elif method == "Enable":
+                    invocation.return_value(GLib.Variant("(s)", ("unavailable",)))
                 else:
                     arms[-1].verify(sender)
                     invocation.return_value(GLib.Variant("(s)", ("local-ready",)))
@@ -710,6 +712,7 @@ if "runtime.daemon" in sys.orig_argv:
             <method name="Arm"><arg type="s" direction="out"/><arg type="s" direction="out"/>
             <arg type="s" direction="out"/></method>
             <method name="Verify"><arg type="s" direction="out"/></method>
+            <method name="Enable"><arg type="s" direction="out"/></method>
             </interface></node>'''
         server.register_object(launcher.OBJECT, Gio.DBusNodeInfo.new_for_xml(xml).interfaces[0],
                                request, None, None)

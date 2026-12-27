@@ -17,6 +17,8 @@ from typing import Iterator
 
 if __package__:
     from . import source_record as record
+elif __name__ == 'happyranch_fixed_source_inventory':
+    import happyranch_fixed_source_record as record
 else:
     import source_record as record
 
@@ -29,6 +31,7 @@ SIBLINGS = PREFIX + '/libexec/remote-access/'
 UNIT_PATH = 'usr/lib/systemd/system/'
 HELPER = 'happyranch-remote-access-helper.service'
 RENEW = 'happyranch-remote-access-policy-renew'
+WATCHER = 'happyranch-source-watcher.service'
 INERT = (HELPER, RENEW + '.service', RENEW + '.timer')
 MANAGED = ('happyranch-managed.target', 'happyranch-connector.service',
            'happyranch-tsnet-sidecar.service', 'happyranch-release-verifier.socket',
@@ -49,11 +52,14 @@ FIXED = (*REGISTRATION, *(UNIT_PATH + name for name in INERT),
              'remote_access_helper', 'helper_owner', 'helper_control', 'release_verifier',
              'status_v2', 'home_audit', 'helper_generation', 'helper_lifecycle', 'helper_invite')),
          WORKER + 'home_activation_backend.py', WORKER + 'installer.py', WORKER + 'route_policy.json')
-EXECUTABLES = (PREFIX + '/bin/source-home-inspect', PREFIX + '/bin/happyranch-remote-access-helper',
+LAUNCHER = PREFIX + '/bin/happyranch-source-home-v1'
+COMPANION = (LAUNCHER, UNIT_PATH + WATCHER, SIBLINGS + 'source_service.py', SIBLINGS + 'source_watcher.py',
+             *(PREFIX + '/bin/' + mod + '.py' for mod in ('source_files', 'source_health', 'source_proof')))
+EXECUTABLES = (LAUNCHER, PREFIX + '/bin/source-home-inspect', PREFIX + '/bin/happyranch-remote-access-helper',
                PREFIX + '/bin/happyranch-remote-access-policy-renew', PREFIX + '/bin/happyranch-tsnet-sidecar',
                PREFIX + '/python/bin/python3.12', PREFIX + '/libexec/headscale/headscale',
                SIBLINGS + 'happyranch-home-ca', SIBLINGS + 'happyranch-home-admin')
-NEW = (PREFIX + '/bin/source-home-inspect', SIBLINGS + 'source_inventory.py',
+NEW = (*COMPANION, PREFIX + '/bin/source-home-inspect', SIBLINGS + 'source_inventory.py',
        SIBLINGS + 'source_record.py', WORKER + 'source_ownership.py',
        WORKER + 'source_inventory.py', WORKER + 'source_record.py')
 
@@ -211,7 +217,7 @@ def _package(prefix):
     installed = [line.split()[1:] for line in rows if line.split()[0] == 'happyranch']
     if not installed:
         _require(_directory(PREFIX) is None, 'partial-package')
-        for name in FIXED:
+        for name in FIXED + NEW:
             parent = _directory(str(Path(name).parent))
             _require(Path(name).name not in _names(parent), 'partial-package')
         return 'absent'
@@ -243,7 +249,9 @@ def _package(prefix):
         _require(set(FIXED) <= old.keys(), 'mixed-package')
         # No checksum entry may select an arbitrary file to read. Validate
         # the entire old Home namespace, including entries absent on disk.
-        additions = {*NEW, PREFIX + '/' + MANIFEST}
+        additions = set(NEW).difference(COMPANION) | {PREFIX + '/' + MANIFEST}
+        if set(COMPANION).intersection(old):
+            additions.update(COMPANION)
         _require(not additions.intersection(old) or additions <= old.keys(), 'mixed-package')
         relevant = {name for name in old if name.startswith((SIBLINGS, WORKER))}
         _require(len(relevant) <= 512, 'mixed-package')
@@ -271,7 +279,7 @@ def _package(prefix):
 
 
 def _units(package):
-    allowed = {UNIT_PATH + name for name in INERT} if package != 'absent' else set()
+    allowed = {UNIT_PATH + name for name in (*INERT, WATCHER)} if package != 'absent' else set()
     paths = ['etc/systemd/system.control', 'run/systemd/system.control', 'run/systemd/transient',
              'run/systemd/generator.early', 'etc/systemd/system', 'etc/systemd/system.attached',
              'run/systemd/system', 'run/systemd/system.attached', 'run/systemd/generator',
@@ -323,11 +331,23 @@ def _units(package):
         scan(path, dbus=True)
 
 
-def _services(package):
+def _services(package, resident=None):
     # Query the bus daemon itself. Never call the activatable Home name.
-    _require(_query('/usr/bin/busctl', '--system', '--auto-start=no', 'call',
-                    'org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus',
-                    'NameHasOwner', 's', BUS).strip() == 'b false', 'resident-helper')
+    bus = ('/usr/bin/busctl', '--system', '--auto-start=no', 'call',
+           'org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus')
+    running = {}
+    if resident is None:
+        _require(_query(*bus, 'NameHasOwner', 's', BUS).strip() == 'b false', 'resident-helper')
+    else:
+        owner, watcher = resident
+        _require(package == 'matching' and re.fullmatch(r':[0-9]+[.][0-9]+', owner)
+                 and _query(*bus, 'GetNameOwner', 's', BUS).strip() == f's "{owner}"'
+                 and _query(*bus, 'GetConnectionUnixProcessID', 's', owner).strip() == f'u {os.getpid()}'
+                 and _query(*bus, 'GetConnectionUnixUser', 's', owner).strip() == 'u 0', 'resident-helper')
+        running[HELPER] = os.getpid()
+        if watcher is not None:
+            running[WATCHER] = watcher
+    units = (*INERT, WATCHER) if package == 'matching' else INERT
     for command in ('list-jobs', 'list-units'):
         lines = _query('/usr/bin/systemctl', '--system', '--no-pager', '--plain', '--no-legend',
                        '--all', command).splitlines()
@@ -335,10 +355,15 @@ def _services(package):
             if 'happyranch' in line.lower():
                 fields = line.split()
                 _require(package != 'absent' and command != 'list-jobs' and len(fields) >= 4
-                         and fields[0] in INERT and fields[1:3] == ['loaded', 'inactive'],
+                         and fields[0] in units and fields[1] == 'loaded'
+                         and (fields[2:4] == ['active', 'running'] if fields[0] in running
+                              else fields[2] == 'inactive'),
                          'resident-helper' if HELPER in line else 'active-or-queued')
     if package != 'absent':
-        for name in INERT:
+        for name in units:
+            if name in running:
+                running_unit(name, running[name])
+                continue
             props = 'LoadState,ActiveState,UnitFileState,NeedDaemonReload,FragmentPath,DropInPaths'
             lines = _query('/usr/bin/systemctl', '--system', '--no-pager', '--all', 'show',
                            '--property=' + props, name).splitlines()
@@ -346,6 +371,21 @@ def _services(package):
             _require(len(lines) == 6 and state.pop('UnitFileState') in ('static', 'disabled')
                      and state == dict(LoadState='loaded', ActiveState='inactive', NeedDaemonReload='no',
                                        FragmentPath='/' + UNIT_PATH + name, DropInPaths=''), 'unit-drift')
+
+
+def running_unit(name: str, pid: int) -> None:
+    scripts = {HELPER: PREFIX + '/bin/happyranch-remote-access-helper', WATCHER: SIBLINGS + 'source_watcher.py'}
+    _require(pid > 1 and name in scripts, 'resident-helper')
+    props = dict(LoadState='loaded', ActiveState='active', SubState='running', MainPID=str(pid),
+                 UnitFileState='static', NeedDaemonReload='no', FragmentPath='/' + UNIT_PATH + name,
+                 DropInPaths='')
+    lines = _query('/usr/bin/systemctl', '--system', '--no-pager', '--all', 'show',
+                   '--property=' + ','.join(props), name).splitlines()
+    _require(len(lines) == len(props) and dict(line.split('=', 1) for line in lines) == props, 'unit-drift')
+    process = _ROOT / 'proc' / str(pid)
+    with (process / 'cmdline').open('rb') as command:
+        _require(command.read(512) == b'/usr/bin/python3\0-I\0/' + scripts[name].encode() + b'\0'
+                 and os.path.samefile(process / 'exe', _ROOT / 'usr/bin/python3'), 'resident-helper')
 
 
 def _account_lookup(database, key):
@@ -693,17 +733,23 @@ def _state(package, held, expected):
         os.close(fd)
 
 
-def inspect(prefix, *, held=None, expected=None):
+def inspect(prefix, *, held=None, expected=None, resident=None):
     try:
         _require(os.geteuid() == 0)
         package = _package(prefix)
-        _services(package)
+        if resident is not None:
+            _require(held is not None and prefix == _ROOT / PREFIX, 'unverified')
+        else:
+            _services(package)
         _state(package, held, expected)
         accounts = _accounts()
         _consumers(accounts, replacing=package == 'older')
         _network()
         _effects(accounts)
         _units(package)
+        if resident is not None:
+            _services(package, resident)
+            _state(package, held, expected)
         return 'replace-only' if package == 'older' else 'free-' + package
     except _Stop as error:
         return error.args[0]

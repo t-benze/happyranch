@@ -654,7 +654,9 @@ reply. Only the later owner can repeat admission under lock.
 
 **Linux source checkout.** The reserved `scripts/daemon.sh start --home`
 path has [launch proof](../agent-guides/contracts/remote-access-and-remote-jobs.md#linux-source-launch-proof-thr-421-5356).
-This build supplies no matching installed companion or source activation.
+The Linux package stages the launcher and verifier. This build has no
+source activation consumer, so it refuses before starting the local daemon
+or prompting. A transfer alone cannot establish Home readiness.
 On a missing, old or incomplete companion stop here. Do not point the
 release configuration at DEV, run the checkout as root, copy a token or
 start a second service. For a timed-out attempt check local status and

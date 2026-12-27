@@ -1561,8 +1561,12 @@ From a guarded checkout with the frozen system-Python environment, Gio,
 dbus-daemon, procfs and pidfds, use this standalone Linux selection with
 task-private TMPDIR. It runs a private bus, an ordinary uv daemon and synthetic
 managed Unix ingress. The fixture maps passwd, outer ancestry, helper and
-service UID and supplies the future method wiring. It does not contact a
-live service or authorize Home. Cases include fresh config imports, external
+service UID. The launch fixture isolates Arm and the wire path.
+The companion selection also exercises the installed helper, private
+polkit double and real watcher in separate processes using an extracted
+fixture package. It substitutes PID 1, account and desktop observations
+and an isolated downstream consumer. Neither selection contacts live
+services or authorizes Home. Cases include fresh config imports, external
 packaged registration, stale history, private creation and retry with caller
 umasks 0002 and 0022, and expiry during the last process check after health
 and during connected confirmation. Run the separate release verifier selection
@@ -1570,6 +1574,7 @@ for packaged exclusions.
 
 ```sh
 uv run --frozen --python /usr/bin/python3 python -B -m unittest scripts.test_source_home -v
+uv run --frozen --python /usr/bin/python3 python -B -m unittest scripts.test_source_companion -v
 uv run --frozen pytest scripts/test_release_verifier.py -v
 ```
 

@@ -133,3 +133,28 @@ The final owner result and attempt decision form one step. The model
 does not prove receipt, exclude malicious root action inside that step,
 or cover rollback of a committed pair, native inventory accuracy, fork
 supervision or B16 timing. No formal run is a CI gate.
+
+## T1 transfer before provisioning
+
+`SourceTransfer` starts at successful launch health. Two operation identities
+may reuse one port. Prompt and grant require live ownership. Offer passes
+the original private channel and pidfd. Pin includes independent observations
+and acknowledgment. Commit is the helper's single decision against loss.
+Receipt permits the old mutation slot to clear. Exit represents withdrawal
+of the old authority, including expiry or sender loss before commit, and
+normal launcher or helper exit afterward. Loss can replace the daemon
+immediately. Die removes the watcher. A suspended consumer may have resolved
+a connection before either event. Confirm requires current proof again.
+
+Weak fairness for Fence assumes bounded checks and worker settlement.
+The model abstracts kernel observation, authentication, lock and build
+checks as predicates. It grants no provisioning or serving authority.
+Use the pinned command above with module `SourceTransfer` and a fresh
+scratch metadir per config. Author results with TLC 2.19 revision 5a47802,
+Java 21.0.13.1, one worker, seed 1, fingerprint polynomial 0.
+
+| Config | Exit | Generated / distinct | Depth | Result |
+| --- | ---: | ---: | ---: | --- |
+| transfer.cfg | 0 | 475 / 163 | 15 | Authorization, overlap and eventual fencing hold |
+| transfer-stale.cfg | 12 | 96 / 58 | 8 | Without rechecking, Pin → Exit → Commit violates Authorized |
+| transfer-exit.cfg | 12 | 200 / 93 | 10 | Expected reachability witness against NoSurvivor through Commit → Receipt → Exit → Resolve |

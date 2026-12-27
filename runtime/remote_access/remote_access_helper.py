@@ -42,8 +42,8 @@ sys.modules[_OWNER_SPEC.name] = _owner
 _OWNER_SPEC.loader.exec_module(_owner)
 bootstrap_owner, OwnerRefused, Owner = _owner.bootstrap_owner, _owner.OwnerRefused, _owner.Owner
 
-# Stdlib-only package siblings; the receipt owner runs only in bundled Python -I.
-for _name in ('source_record', 'status_v2', 'home_audit', 'helper_generation', 'helper_lifecycle', 'helper_invite'):
+# Fixed system-Python siblings. The receipt owner runs only in bundled Python -I.
+for _name in ('source_record', 'source_service', 'status_v2', 'home_audit', 'helper_generation', 'helper_lifecycle', 'helper_invite'):
     _spec = importlib.util.spec_from_file_location(
         'happyranch_fixed_' + _name, Path(__file__).with_name(_name + '.py'))
     _module = importlib.util.module_from_spec(_spec)
@@ -105,7 +105,8 @@ class RemoteAccessHelper:
         self._invite_lock = threading.Lock()
         self._lost_invite: LifecycleCapture | None = None
         self.cursors: dict[str, str] = {}
-        self.inflight: Capture | LifecycleCapture | None = None
+        self.inflight: Capture | LifecycleCapture | _source_service.Attempt | None = None
+        self.source_build = globals().get('_source_build')
         self.generations = _helper_generation.HomeGenerationReader()
         self.audit = _home_audit.HomeAudit()
         self.lifecycle_operation: object | None = None
@@ -126,8 +127,13 @@ class RemoteAccessHelper:
         self.subscription = connection.signal_subscribe('org.freedesktop.DBus',
             'org.freedesktop.DBus', 'NameOwnerChanged', '/org/freedesktop/DBus', None,
             Gio.DBusSignalFlags.NONE, self._owner_changed, None)
+        self.source_subscription = connection.signal_subscribe('org.freedesktop.DBus',
+            'org.freedesktop.DBus', 'NameOwnerChanged', '/org/freedesktop/DBus', None,
+            Gio.DBusSignalFlags.NONE, _source_service.owner_changed, self)
         info = Gio.DBusNodeInfo.new_for_xml(INTROSPECTION).interfaces[0]
         self.registration = connection.register_object(OBJECT_PATH, info, None, None, None)
+        source = Gio.DBusNodeInfo.new_for_xml(_source_service.XML).interfaces[0]
+        self.source_registration = connection.register_object(_source_service.OBJECT, source, None, None, None)
         result = connection.call_sync('org.freedesktop.DBus', '/org/freedesktop/DBus',
             'org.freedesktop.DBus', 'RequestName', GLib.Variant('(su)', (BUS_NAME, 4)),
             GLib.VariantType.new('(u)'), Gio.DBusCallFlags.NONE, 2000, None)
@@ -136,7 +142,7 @@ class RemoteAccessHelper:
             raise Refused('unavailable')
         self.name_owned = True
 
-    def try_claim(self, capture: LifecycleCapture) -> bool:
+    def try_claim(self, capture: LifecycleCapture | _source_service.Attempt) -> bool:
         """Inert lifecycle adapter to the existing global slot; never queues."""
         if not self.lock.acquire(blocking=False):
             return False
@@ -162,7 +168,7 @@ class RemoteAccessHelper:
         finally:
             self.lock.release()
 
-    def release(self, capture: LifecycleCapture) -> None:
+    def release(self, capture: LifecycleCapture | _source_service.Attempt) -> None:
         with self.lock:
             if self.inflight is capture:
                 if capture.method in LIFECYCLE_ACTIONS:
@@ -208,14 +214,24 @@ class RemoteAccessHelper:
         self.exit_requested = True
         if isinstance(self.inflight, (Capture, _helper_lifecycle.LifecycleCapture)):
             self._cancel('unavailable')
+        if isinstance(self.inflight, _source_service.Attempt):
+            self.inflight.cancel()
         self._release_name()
+        self.connection.unregister_object(self.source_registration)
         self.connection.remove_filter(self.filter_id)
+        self.connection.signal_unsubscribe(self.source_subscription)
         self.connection.signal_unsubscribe(self.subscription)
         self.connection.unregister_object(self.registration)
         self.cursors.clear()
 
     def _filter(self, connection: Gio.DBusConnection, message: Gio.DBusMessage,
                 incoming: bool, data: object) -> Gio.DBusMessage | None:
+        if (incoming and message.get_message_type() == Gio.DBusMessageType.METHOD_CALL
+                and message.get_path() == _source_service.OBJECT
+                and message.get_interface() != 'org.freedesktop.DBus.Introspectable'):
+            slot = self.inflight
+            GLib.idle_add(_source_service.dispatch, self, message, (slot, getattr(slot, 'phase', None)))
+            return None
         if (incoming and message.get_message_type() == Gio.DBusMessageType.METHOD_CALL
                 and message.get_path() == OBJECT_PATH):
             # Gio filters run on its message thread. Mutations use the main context;
@@ -1285,7 +1301,7 @@ class RemoteAccessHelper:
             finally:
                 self.release(capture)
 
-    def _authorized(self, proxy: Gio.DBusProxy, result: Gio.AsyncResult, capture: Capture | LifecycleCapture) -> None:
+    def _authorized(self, proxy: Gio.DBusProxy, result: Gio.AsyncResult, capture: Capture | LifecycleCapture | _source_service.Attempt) -> None:
         terminal = False
         try:
             authorization = proxy.call_finish(result)
@@ -1298,6 +1314,9 @@ class RemoteAccessHelper:
             # A polkit error reply is terminal too; a transport timeout/loss is not.
             remote = Gio.DBusError.get_remote_error(error) if isinstance(error, GLib.Error) else None
             terminal = terminal or bool(remote and remote.startswith('org.freedesktop.PolicyKit1.Error.'))
+        if isinstance(capture, _source_service.Attempt):
+            capture.authorized(terminal, granted)
+            return
         if isinstance(capture, _helper_lifecycle.LifecycleCapture):
             self._lifecycle_authorized(capture, terminal, granted)
             return
@@ -1406,11 +1425,14 @@ class RemoteAccessHelper:
             self.authority.call('CancelCheckAuthorization', GLib.Variant('(s)', (capture.cancellation_id,)),
                 Gio.DBusCallFlags.NONE, 2000, None, self._cancelled, capture)
 
-    def _cancelled(self, proxy: Gio.DBusProxy, result: Gio.AsyncResult, capture: Capture) -> None:
+    def _cancelled(self, proxy: Gio.DBusProxy, result: Gio.AsyncResult, capture: Capture | _source_service.Attempt) -> None:
         try:
             proxy.call_finish(result)
         except Exception:
             return  # Seal while the outstanding check has no terminal reply or cancellation acknowledgement.
+        if isinstance(capture, _source_service.Attempt):
+            capture.finish()
+            return
         with self.lock:
             if self.inflight is capture:
                 self._clear()

@@ -126,9 +126,14 @@ that same admission after lineage and journal reads, at lock and pending
 creation, and through publication. This includes uncertainty and B11 recovery
 writes. Leave interrupted evidence in place on loss. A stale log cannot
 settle delivery.
-This build cannot activate source sharing. Installation, fresh admin approval
-after readiness, watcher handoff, loss cleanup and explicit device consent
-remain required. Release selection and its unconditional DEV exclusions stand.
+The Linux package adds cold bus activation, a separate Source1 object and
+fresh enable-source admin action after verified health. Only that launch
+may transfer the live channel and pidfd to the fixed PID 1 watcher.
+Ownership overlaps through acknowledgment. Loss before commit invalidates
+the offer. After transfer the watcher independently fences daemon or channel
+loss without restart adoption. The package lacks the downstream source
+activation consumer, so it refuses before daemon spawn or consent. No
+serving, provisioning, withdrawal or device controls follow from transfer. Release selection and its unconditional DEV exclusions stand.
 
 THR-327 seq613: the packaged Linux daemon launcher creates its release data
 folder (`$XDG_DATA_HOME/happyranch`, otherwise `~/.local/share/happyranch`, using
