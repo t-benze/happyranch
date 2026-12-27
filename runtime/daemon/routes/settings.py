@@ -21,6 +21,7 @@ from fastapi import APIRouter, Header, HTTPException, Request
 
 from runtime.config import settings as global_settings
 from runtime.daemon.auth import require_token
+from runtime.daemon.routes import memory_connection
 from runtime.daemon.routes._org_dep import OrgDep
 from runtime.identities.registry import naming_writer
 from runtime.orchestrator import prompt_loader
@@ -35,6 +36,7 @@ from runtime.orchestrator.org_validation import (
 )
 
 router = APIRouter(dependencies=[require_token()])
+router.include_router(memory_connection.router)
 
 
 class DaemonCapacityWrite(BaseModel):

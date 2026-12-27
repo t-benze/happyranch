@@ -3666,6 +3666,7 @@ browser control (nor, since THR-336, does `reviewer_agents`, above). Removing th
 | Method | Path | Purpose |
 | --- | --- | --- |
 | `GET` | `/api/v1/orgs/{slug}/settings` | Read-only System + Org snapshot (includes the raw per-tier `working_hours` blocks for the reconciliation view) |
+| `POST` | `/api/v1/orgs/{slug}/settings/memory/test` | [Owner-only connection test](../specs/2026-12-27-memory-connection.md) sends “The orchard opens at dawn.” to the selected embeddings service. Charges may apply. Nothing is enabled or saved. |
 | `PUT` | `/api/v1/orgs/{slug}/settings/org` | Partial-update editable Org settings |
 | `PUT` | `/api/v1/orgs/{slug}/settings/teams` | Worker-membership editing for teams |
 | `GET` | `/api/v1/orgs/{slug}/work-hours/next-wakes` | Preview the next N wake timestamps for an agent's resolved effective schedule |
