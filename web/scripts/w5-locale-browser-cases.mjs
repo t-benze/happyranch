@@ -40,6 +40,7 @@ function readableBounds(selector) {
     if (!root) return { missing: true, measurements: [], over: ['missing root'] };
     const rect = r => ({left:r.left,right:r.right,top:r.top,bottom:r.bottom});
     const measurements = [], over = [];
+    let scope = null;
     for (const el of root.querySelectorAll('h2,h3,p,legend,label,input,span,a')) {
       el.scrollIntoView({block:'center',inline:'nearest'});
       const limits = [{name:'viewport',x:true,y:true,left:0,right:innerWidth,top:0,bottom:innerHeight}];
@@ -56,12 +57,23 @@ function readableBounds(selector) {
         for (const r of range.getClientRects()) ranges.push(rect(r));
       }
       const r = rect(el.getBoundingClientRect());
-      for (const [kind,box] of [['child',r],...ranges.map(box=>['text',box])]) for (const limit of limits) {
+      // The repeated heading description has no layout box in split view.
+      // Check that state explicitly instead of treating (0,0) as its position.
+      if (el.id === 'settings-scope') {
+        scope = {
+          text: el.textContent,
+          describedBy: root.querySelector('h2')?.getAttribute('aria-describedby'),
+          display: getComputedStyle(el).display,
+          hasBox: r.right > r.left && r.bottom > r.top && ranges.length > 0,
+        };
+      }
+      const boxes = el.id === 'settings-scope' && scope.display === 'none' ? [] : [['child',r]];
+      for (const [kind,box] of [...boxes,...ranges.map(box=>['text',box])]) for (const limit of limits) {
         if ((limit.x && (box.left<limit.left-1 || box.right>limit.right+1)) || (limit.y && (box.top<limit.top-1 || box.bottom>limit.bottom+1))) over.push({tag:el.tagName,text:el.textContent,kind,box,limit});
       }
       measurements.push({tag:el.tagName,text:el.textContent,rect:r,ranges,limits});
     }
-    return {missing:false,measurements,over};
+    return {missing:false,measurements,over,scope};
   })()`;
 }
 
@@ -190,6 +202,12 @@ export async function runLocaleActivationCases(h) {
     check(`${locale}/${width}: actual child/range measurements`,geometry.children.length>0&&geometry.ranges.length>0,true);
     check(`${locale}/${width}: accessible description/live status`,Boolean(geometry.description)&&geometry.live==='polite',true);
     const clipping = await evaluate(page, readableBounds('#settings-pane'));
+    check(`${locale}/${width}: heading describes local scope, repeated only in stacked view`,clipping.scope,{
+      text: `${tr(locale,'settings.nav.preferences')} · ${tr(locale,'settings.nav.localOnly')}`,
+      describedBy: 'settings-scope',
+      display: width < 600 ? 'block' : 'none',
+      hasBox: width < 600,
+    });
     check(`${locale}/${width}: heading/help/disclosure/endonyms/status inside every clipping ancestor`,clipping.over,[]);
     check(`${locale}/${width}: complete clipping measurements`,clipping.measurements.length>0,true);
     await cdp.send('DOM.enable',{},page.sessionId);await cdp.send('CSS.enable',{},page.sessionId);
@@ -287,7 +305,7 @@ export async function runLocaleActivationCases(h) {
       check(`${locale}/${width}/${section}: all existing nav child/text bounds`,bounds.over,[]);
       check(`${locale}/${width}/${section}: feature remains unmounted`,await evaluate(page,retiredDom),true);
       check(`${locale}/${width}/${section}: no assistant transport`,(await evaluate(page,state)).transports.filter(row=>row.url.includes('/assistant')),[]);
-      if (section==='daemon-capacity'||section==='preferences') await capture(page,`w5-settings-nav-${locale}-${width}`,{locale,viewport:`${width}x${width===390?844:900}`,nav,bounds,keyboardInitialHttp:initialHttp});
+      if (section==='daemon-capacity'||section==='preferences') await capture(page,`w5-settings-nav-${section}-${locale}-${width}`,{locale,viewport:`${width}x${width===390?844:900}`,nav,bounds,keyboardInitialHttp:initialHttp});
     }
     await closePage(page);
   }
