@@ -81,11 +81,26 @@
     extent.inert = true;
     extent.setAttribute('aria-hidden', 'true');
     const style = extent.style;
-    style.cssText = 'all:initial;position:absolute;visibility:hidden;pointer-events:none;width:1px;height:1px';
+    style.cssText = 'all:initial;position:absolute;left:0;top:0;visibility:hidden;pointer-events:none;width:1px;height:1px';
     addEventListener('scroll', () => {
-      if (!extent.isConnected && doc.documentElement) doc.documentElement.append(extent);
-      style.left = 'calc(100% + ' + (scrollX - 1) + 'px)';
-      style.top = 'calc(100% + ' + (scrollY - 1) + 'px)';
+      const root = doc.scrollingElement;
+      if (!root) return;
+      // Percentages can resolve against a positioned html element and feed
+      // its overflow back into the next scroll. Use the viewport less any
+      // scrollbar gutters, and never reserve beyond the reachable offset.
+      const x = Math.max(0, Math.min(scrollX, root.scrollWidth - root.clientWidth));
+      const y = Math.max(0, Math.min(scrollY, root.scrollHeight - root.clientHeight));
+      const gutterX = innerWidth - root.clientWidth;
+      const gutterY = innerHeight - root.clientHeight;
+      if (!extent.isConnected) doc.documentElement.append(extent);
+      // A positioned root can also offset the containing block (e.g.
+      // margins). Convert the viewport edge to that local coordinate space.
+      const rect = extent.getBoundingClientRect();
+      const position = getComputedStyle(extent);
+      const originX = rect.left + scrollX - parseFloat(position.left);
+      const originY = rect.top + scrollY - parseFloat(position.top);
+      style.left = 'calc(100vw + ' + (x - originX - gutterX - 1) + 'px)';
+      style.top = 'calc(100vh + ' + (y - originY - gutterY - 1) + 'px)';
     });
   }
 

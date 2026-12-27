@@ -36,17 +36,17 @@
 .attachment-viewer-header > [data-area="meta"] { grid-area: meta; }
 .attachment-viewer-header > [data-area="actions"] { grid-area: actions; }
 
-/* Only the viewer may need to shorten even the normally fixed suffix.
-   Keep its extension at the visible end, clear of the mode button ring. */
-.attachment-viewer-header > [data-area="title"] > span > span:last-child {
-  max-width: 100%;
+/* Truncate the whole line when even the normal suffix competes with the
+   omission mark. Keep numeric stems and their extensions in filename order. */
+.attachment-viewer-header > [data-compact-name] > span {
+  display: block;
   overflow: hidden;
+  white-space: pre;
   text-overflow: ellipsis;
   direction: rtl;
+  text-align: left;
 }
-/* The ellipsis belongs on the left. Keep a numeric stem and the dot in
-   filename order by starting that text run with a left-to-right mark. */
-.attachment-viewer-header > [data-area="title"] > span > span:last-child::before {
+.attachment-viewer-header > [data-compact-name] > span::before {
   content: "\200e";
 }
 
@@ -69,7 +69,7 @@
    viewer's definite height: at most 45% of the viewer at every width. The
    section is itself a flex column and the panel takes the remaining space and
    scrolls, so an open renew/restore form (or a resized textarea) never reserves
-   more than the capped height and the reading region keeps >= 55%. Desktop also
+   more than the capped height. Desktop also
    caps the panel at min(42vh, 360px). */
 .shared-retention {
   display: flex;
@@ -83,6 +83,18 @@
 }
 @media (min-width: 640px) {
   .shared-retention-panel { max-height: min(42vh, 360px); }
+}
+
+/* When both panels are present, share the space below the actual header.
+   Their individual caps still apply. Keep the preview usable and let each
+   panel scroll independently instead of scrolling the dialog on focus. */
+.attachment-viewer > .shared-retention:has(> .shared-retention-panel):has(+ .attachment-viewer-details),
+.attachment-viewer > .shared-retention + .attachment-viewer-details {
+  flex-shrink: 1;
+  min-height: 0;
+}
+.attachment-viewer > .shared-retention + .attachment-viewer-details + div {
+  flex: 1 0 30%;
 }
 
 /* Details facts: label column sized to content, value column wraps. */

@@ -1016,6 +1016,46 @@ export function AttachmentViewer({ attachment, slug, threadId, sourceKey = '', o
   );
 }
 
+// Measure inside the portal, after the title itself mounts.
+function ViewerTitle({ title, titleRef }: {
+  title: string;
+  titleRef: React.RefObject<HTMLParagraphElement>;
+}): JSX.Element {
+  // MiddleTruncatedName normally keeps the whole suffix. If it leaves less
+  // than one line-height for the first glyph and ellipsis, let the browser
+  // ellipsize the entire name from the left instead. Measure the suffix in
+  // either layout so that growing the title column restores the usual split.
+  useLayoutEffect(() => {
+    const column = titleRef.current;
+    const suffix = column?.firstElementChild?.lastElementChild;
+    if (!column || !suffix) return;
+    const measure = () => {
+      const room = column.getBoundingClientRect().width - suffix.getBoundingClientRect().width;
+      column.toggleAttribute('data-compact-name', room < parseFloat(getComputedStyle(column).lineHeight));
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(column);
+    document.fonts.addEventListener('loadingdone', measure);
+    return () => {
+      observer.disconnect();
+      document.fonts.removeEventListener('loadingdone', measure);
+    };
+  }, [title, titleRef]);
+
+  return (
+    <p
+      ref={titleRef}
+      tabIndex={-1}
+      data-area="title"
+      className="text-body text-text-primary focus-visible:ring-ring flex min-w-0 rounded-sm font-semibold focus:outline-none focus-visible:ring-2"
+      title={title}
+    >
+      <MiddleTruncatedName name={title} />
+    </p>
+  );
+}
+
 function ViewerContent({ attachment, slug, threadId, onClose }: {
   attachment: ThreadAttachment;
   slug: string;
@@ -1140,9 +1180,14 @@ function ViewerContent({ attachment, slug, threadId, onClose }: {
     setAttempt((n) => n + 1);
   };
 
-  const onRestored = html && access === 'expired'
-    ? () => settle(viewGeneration, { kind: 'access', reason: 'expired', restored: true })
-    : !html && access !== null ? retry : undefined;
+  // Restore may be submitted before the file GET returns. Only replace
+  // an expiry already received by this attempt when the grant completes.
+  const onRestored = html ? () => {
+    if (!mounted.current || generation.current !== viewGeneration) return;
+    setState((current) => current.kind === 'access' && current.reason === 'expired'
+      ? { ...current, restored: true }
+      : current);
+  } : access !== null ? retry : undefined;
 
   /** A returned access/lifecycle refusal ends the live generation and wins. */
   const refuseAccess = (reason: AccessFailure) => {
@@ -1498,15 +1543,7 @@ function ViewerContent({ attachment, slug, threadId, onClose }: {
               under 640 px). Row 2 = scope (private files only) · type · size
               · Details. DOM order equals focus order. */}
           <div className="attachment-viewer-header">
-            <p
-              ref={titleRef}
-              tabIndex={-1}
-              data-area="title"
-              className="text-body text-text-primary focus-visible:ring-ring flex min-w-0 rounded-sm font-semibold focus:outline-none focus-visible:ring-2"
-              title={title}
-            >
-              <MiddleTruncatedName name={title} />
-            </p>
+            <ViewerTitle title={title} titleRef={titleRef} />
             <div data-area="actions" className="flex items-center gap-1">
               {canExpand && (
                 <Button

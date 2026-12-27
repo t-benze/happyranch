@@ -3629,9 +3629,10 @@ downloads. Download is an explicit button in the viewer header. Contract:
   every older preview/renderer completion, so a late body never restores the
   filename, content or Download; only Retry or reopening starts a fresh
   attempt. HTML requires a new open after refusal. After a successful local
-  Restore of expired shared HTML, replace the expiry message with instructions
-  to close and reopen the file. Restore grants no preview or Download on that
-  attempt. Download stays disabled during the new access check.
+  Restore, replace an expired shared HTML message on that same attempt with
+  instructions to close and reopen the file. This includes a 410 received
+  during Restore. A later refusal still wins. Restore grants no preview or
+  Download on that attempt. Download stays disabled during the new access check.
 - The viewer selection is bound to the org, thread and native target
   generation it was opened under; a route, thread or target change closes it,
   and the old selection is never fetched against the new source.

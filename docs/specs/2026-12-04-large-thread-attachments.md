@@ -1017,8 +1017,9 @@ API, storage, limits, preview budgets and access rules are unchanged.
   the list entry's accessible description.
 - **Thread detail viewer (THR-458).** The first row holds the truncated name,
   Full screen for previewable files, permitted Download and Close (44 px targets).
-  When space is tight, shorten the visible suffix before the extension
-  so the title stays clear of the action buttons and their focus rings.
+  When space is tight, keep a visible ellipsis and the complete extension.
+  Shorten the visible stem so the title stays clear of the action buttons
+  and their focus rings.
   The second row holds private scope, type, size and Details. Details holds the
   full name, exact bytes, MIME type, access and format help. Expand the same
   dialog using native full screen with a window fallback. Exit or one Esc
@@ -1038,7 +1039,9 @@ API, storage, limits, preview budgets and access rules are unchanged.
   …" with Retention details and Renew…/Restore…; the explanation and the
   existing renew/restore forms open in a bounded panel (the whole retention
   section is capped at 45% of the viewer and the panel scrolls inside it, so
-  the reading region keeps its space). Never shown on private
+  the reading region keeps its space). With Details open, both panels share
+  the space below the header and scroll independently. Keep the form values,
+  preview and Retry reachable without moving the header. Never shown on private
   thread files. Renew/Restore availability is unchanged from THR-417: the
   row adds no Renew where none existed (`noExpiry`), and a pending-policy file
   without a deadline (`pendingNoExpiry`) keeps Renew; no hold state is

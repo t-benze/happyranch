@@ -433,7 +433,9 @@ viewer. The app ignores file commands. Ordinary links retain local anchors.
 Browser policies enforce isolation independently of these controls. Access
 refusal, source change and Close retire the frame. Expansion and language
 changes keep the same live document. The frame reserves its own horizontal
-and vertical scroll range without sending offsets or file data to the app.
+and vertical scroll range using the viewport and current reachable offsets.
+Scrolling alone must not extend the range, even with a positioned document
+root. The frame sends no offsets or file data to the app.
 
 See [Thread attachment viewer](features-and-invariants.md#thread-attachment-viewer-thr-413-phase-1)
 for the user-visible refusal and full screen behavior.
