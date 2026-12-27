@@ -3419,7 +3419,13 @@ It requires an ordinary user, a private canonical passwd-home
 `~/.happyranch`, default packaged layout, safe active/first/default
 registration and literal `127.0.0.1`. A separate private registered runtime
 is supported. Linked, writable-by-others, redirected or overlapping names
-refuse. The launcher uses the configured startup timeout within the helper
+refuse, including overlap with an external runtime selected by the packaged
+registry. An absent historical path may remain registered if its name is
+safe. The selected registration must exist. The flagged child uses umask
+`0077` for new state. Each flagged interpreter supplies the checked
+`config.yaml` bytes to the initial and subsequent Settings calls. Constructor
+arguments still override environment, then YAML, then defaults.
+The launcher uses the configured startup timeout within the helper
 lease, with no curl, log tail or PID/port fallback. A failed or late attempt
 can leave a working local daemon. Verify local state before another start.
 See the [source proof contract](contracts/remote-access-and-remote-jobs.md#linux-source-launch-proof-thr-421-5356).

@@ -85,7 +85,8 @@ def _launch(bus):
                 files.require(info == files.signature(os.fstat(fd)) and _owner(bus) == owner)
                 child = subprocess.Popen(["uv", "run", "python", "-m", "runtime.daemon",
                                           "--reader-guarded-start=online-team-move@3", "--source-home-v1"],
-                                         stdin=subprocess.PIPE, stdout=log, stderr=log, start_new_session=True)
+                                         stdin=subprocess.PIPE, stdout=log, stderr=log,
+                                         start_new_session=True, umask=0o077)
         status = "Local launch unknown. Check locally before retrying."
         reason = "launch proof unavailable or expired"
         with child.stdin:

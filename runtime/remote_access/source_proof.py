@@ -172,7 +172,7 @@ class Arm:
         self._ready = self._used = self._issued = False
         try:
             self.uid, self._launcher = _sender(bus, sender)
-            self._account = _files.account(self.uid)
+            self._account = _files.passwd_entry(self.uid)
             self._home = Path(self._account.pw_dir) / ".happyranch"
             self._boot = _read("/proc/sys/kernel/random/boot_id")
             _, self._caller_live = _pin(self._stack, self._launcher, self.uid)
@@ -196,7 +196,10 @@ class Arm:
         if not self._guard.acquire(blocking=False):
             raise SourceRefused()
         try:
-            if self._issued or self._lost.is_set() or time.monotonic() >= self._deadline:
+            if self._issued:
+                raise SourceRefused()
+            if self._lost.is_set() or time.monotonic() >= self._deadline:
+                self.close()
                 raise SourceRefused()
             self._issued = True
             return "source-launch-v1", self._address, self._nonce
@@ -274,7 +277,10 @@ class Arm:
         self._current()
         self._uv_live()
         self._live()
-        require(not select.select([self._channel], [], [], 0)[0] and not self._lost.is_set())
+        require(not select.select([self._channel], [], [], 0)[0])
+        # Process and channel observations can outlive the lease. This is
+        # the last check before probe, readiness, resolve or connected use.
+        require(time.monotonic() < self._deadline and not self._lost.is_set())
 
     def verify(self, sender: str):
         """Consume exactly once. A failed or expired attempt is terminal."""

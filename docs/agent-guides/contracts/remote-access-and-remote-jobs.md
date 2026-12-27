@@ -1497,10 +1497,24 @@ user in the checkout. Only that user executes uv and reads their YAML.
    Use a 120 s monotonic lease. Expire and close the slot even if Verify never
    arrives. Sender disappearance, cancellation and teardown call `close()`.
 3. The launcher preflights the same effective Settings and ordinary active,
-   first or default registration as the daemon. It passes address, challenge
+   first or default registration as the daemon. Both user processes check the
+   private home and read at most 1 MiB of config from a verified descriptor
+   before importing settings. All Settings instances use that process's
+   checked bytes with the ordinary environment and constructor precedence.
+   The launcher passes address, challenge
    and a 64-character selection fingerprint in one private stdin pipe write
    through ordinary uv. The child detaches stdin and rechecks before startup,
-   under the actual lifetime lock and before bind. Only successful ASGI
+   under the actual lifetime lock, at runtime selection and before bind.
+   The flagged uv child starts with umask 0077. Existing modes stay intact.
+   Both registries are bounded to 64 KiB and 128 entries each. Compare safe
+   names and opened directory identities, including ancestors, against the
+   packaged home, its default runtime and its effective selection even if
+   external. Only the user reads registry YAML. No packaged credential is
+   needed. Missing inactive entries retain name checks. A missing registered
+   selection refuses. Only an empty source registry permits default creation.
+   Load the checked source selection and validate its marker through the
+   checked descriptor. Recheck ownership at readiness and on every channel
+   query. Only successful ASGI
    startup with the accepting socket opens the non-inheritable abstract
    `SOCK_SEQPACKET` channel. Peer credentials and a fresh direct child or
    observed uv parent establish the new owner. The one-use challenge is
@@ -1525,7 +1539,9 @@ user in the checkout. Only that user executes uv and reads their YAML.
    (250 ms accept grace, 4096 descriptors, 16384 TCP rows). Never reopen a
    confirmed connection, including uploads. An admitted request refused
    by source proof returns 503 `daemon_unavailable`. Transport failures keep
-   their own classification. Loss invalidates this binding permanently.
+   their own classification. Check the monotonic lease and loss after the
+   final process and channel observations before health traffic, readiness
+   or returning either socket permission. Expiry and loss are terminal.
 
 Before actual Enable the installed owner must recheck the live attempt and
 obtain fresh source-specific admin authorization, then recheck before effects

@@ -103,6 +103,136 @@ class SourceHomeTests(unittest.TestCase):
             self.assertFalse(children or arms)
             print("L3 active/first/default, aliases, links, redirected home and six bind refusals")
 
+    def test_packaged_selection(self) -> None:
+        for active in (True, False):
+            with self.subTest(active=active), venue() as (root, _, bus, arms, children):
+                source = root / "distinct-source"
+                release = root / ".local/share/happyranch"
+                registry = release / "runtimes.yaml"
+                other = root / "unused"
+                registry.write_text((f"active: {source}\nregistered: [{other}, {source}]\n"
+                                     if active else f"registered: [{source}]\n"))
+                before = snapshot(source)
+                self.assertIn("No local launch attempted", launch(bus))
+                self.assertFalse(children or arms)
+                self.assertEqual(snapshot(source), before)
+                print("L3 packaged", "active" if active else "first", "shared runtime untouched")
+
+    def test_registered_history(self) -> None:
+        from runtime.daemon.source_home import _selection
+        from runtime.remote_access.source_proof import SourceRefused
+        from runtime.runtime import RuntimeDir
+        for active in (True, False):
+            with self.subTest(active=active), venue() as (root, _, bus, arms, children):
+                registry = root / ".happyranch/runtimes.yaml"
+                release = root / ".local/share/happyranch/runtimes.yaml"
+                source = root / "distinct-source"
+                other = RuntimeDir.init(root / "disjoint").root
+                missing = root / "removed"
+                alias = root / "alias"
+                alias.symlink_to(source)
+                for conflict in (alias, source / "orgs", root):
+                    release.write_text(f"registered: [{conflict}]\n")
+                    with self.assertRaises((ValueError, OSError)):
+                        _selection()
+                release.write_text(f"registered: [{other}]\n")
+                for bad in (f"registered: [{missing}, {source}]",
+                            f"active: {missing}\nregistered: [{source}, {missing}]",
+                            f"registered: [{source}, {alias}]"):
+                    registry.write_text(bad)
+                    with self.assertRaises((ValueError, OSError)):
+                        _selection()
+                registry.write_text((f"active: {source}\nregistered: [{missing}, {source}]\n"
+                                     if active else f"registered: [{source}, {missing}]\n"))
+                before = snapshot(other)
+                self.assertIn("Local daemon ready.", launch(bus))
+                arm, = arms
+                self.assertTrue(arm.resolve())
+                self.assertEqual(direct(registry.parent), (401, 401, 200))
+                self.assertEqual(snapshot(other), before)
+                self.assertIn(str(missing), registry.read_text())
+                release.write_text(f"registered: [{source}]\n")
+                with self.assertRaises(SourceRefused):
+                    arm.resolve()
+                self.assertTrue(arm._lost.is_set())
+                print("L2/L3", "active" if active else "first", "stale history, S 200, drift refused")
+
+    def test_config_entry(self) -> None:
+        with venue() as (root, env, *_):
+            config = root / ".happyranch/config.yaml"
+            release = root / ".local/share/happyranch/config.yaml"
+            release.write_text("queue_workers: 19\n")
+            trace = root / "settings-trace"
+            with (root / "sitecustomize.py").open("a") as script:
+                script.write('''
+import atexit
+trace = root / "settings-trace"
+def opened(event, args):
+    if event != "open" or args[2] & os.O_PATH:
+        return
+    name = str(args[0])
+    if name.endswith("/config.yaml") or name == "config.yaml":
+        with trace.open("a") as f:
+            print("pathname", file=f)
+    elif name.startswith("/proc/self/fd/") and os.readlink(name).endswith("/config.yaml"):
+        with trace.open("a") as f:
+            print("descriptor", file=f)
+sys.addaudithook(opened)
+@atexit.register
+def values():
+    module = sys.modules.get("runtime.config")
+    if module:
+        with trace.open("a") as f:
+            for s in (module.settings, module.Settings(), module.Settings(queue_workers=11)):
+                print(s.queue_workers, s.daemon_bind_host, s.daemon_port, file=f)
+''')
+            for args in (("runtime.daemon.source_home",),
+                         ("runtime.daemon", "--reader-guarded-start=online-team-move@3", "--source-home-v1")):
+                for case in ("linked", "oversize", "valid"):
+                    with self.subTest(entry=args[0], case=case):
+                        trace.write_text("")
+                        config.unlink(missing_ok=True)
+                        if case == "linked":
+                            config.symlink_to(release)
+                        elif case == "oversize":
+                            config.write_text("#" * ((1 << 20) + 1))
+                        else:
+                            config.write_text("queue_workers: 9\ndaemon_port: 17777\ndaemon_bind_host: localhost\n")
+                        result = subprocess.run([sys.executable, "-B", "-m", *args],
+                                                env=dict(env, HAPPYRANCH_DAEMON_BIND_HOST="127.0.0.1"),
+                                                stdin=subprocess.DEVNULL, capture_output=True, timeout=12)
+                        # The direct child also needs a live Arm frame. No frame here.
+                        if case != "valid":
+                            self.assertNotEqual(result.returncode, 0)
+                            self.assertEqual(trace.read_text(), "")
+                        else:
+                            self.assertEqual(result.returncode, int(len(args) > 1))
+                            lines = trace.read_text().splitlines()
+                            self.assertNotIn("pathname", lines)
+                            self.assertIn("descriptor", lines)
+                            self.assertEqual(lines[-3:], ["9 127.0.0.1 0"] * 2 + ["11 127.0.0.1 0"])
+                        print("L3 fresh", args[0], case, "settings reads and precedence checked")
+
+    def test_default_modes(self) -> None:
+        for mask in (0o002, 0o022):
+            with self.subTest(mask=oct(mask)), venue() as (root, _, bus, arms, children):
+                home = root / ".happyranch"
+                (home / "runtimes.yaml").unlink()
+                os.umask(mask)
+                for attempt in ("first", "retry"):
+                    self.assertIn("Local daemon ready.", launch(bus))
+                    arm = arms[-1]
+                    self.assertTrue(arm.resolve())
+                    for name in ("runtime", "runtime/orgs", "runtime/happyranch.yaml", "runtimes.yaml",
+                                 "daemon.lock", "daemon.lock.pid", "daemon.pid", "daemon.port", "daemon.log"):
+                        self.assertEqual((home / name).stat().st_mode & 0o077, 0, name)
+                    arm.close()
+                    with os.fdopen(os.pidfd_open(arm._pid), "rb") as pid:
+                        signal.pidfd_send_signal(pid.fileno(), signal.SIGTERM)
+                    self.assertEqual(children[-1].wait(10), 0)
+                    self.assertTrue((home / "daemon.lock.pid").is_file())
+                    print("L2", oct(mask), attempt, "local-ready, private modes and clean exit")
+
     def test_lifetime(self):
         with venue() as (root, _, bus, arms, children):
             from runtime.remote_access.source_proof import SourceRefused
@@ -169,6 +299,65 @@ class SourceHomeTests(unittest.TestCase):
             with self.assertRaises(proof.SourceRefused):
                 arms[-1].resolve()
             print("L4 deadline crossed at real health, late ready fenced with local S intact")
+
+    def test_final_health_check(self) -> None:
+        with venue() as (root, _, bus, arms, children):
+            from runtime.remote_access import source_proof as proof
+            probe = proof._probe
+            expired = []
+
+            def after_health(*args: object) -> None:
+                probe(*args)
+                expire_at_last_check(arms[-1], expired)
+
+            with patch.object(proof, "_probe", after_health):
+                outcome = launch(bus)
+            self.assertEqual(expired, [True])
+            self.assertIn("Local launch unknown", outcome)
+            self.assertEqual(direct(root / ".happyranch"), (401, 401, 200))
+            self.assertTrue(arms[-1]._lost.is_set())
+            with self.assertRaises(proof.SourceRefused):
+                arms[-1].resolve()
+            print("L4 real health then expiry during final process check, no local-ready")
+
+    def test_connected_expiry(self) -> None:
+        from runtime.remote_access.forwarding import HttpLoopbackForwarder, LoopbackTarget
+        from runtime.remote_access.source_proof import SourceRefused
+        for attempt in ("first", "renewed"):
+            with self.subTest(attempt=attempt), venue() as (root, _, bus, arms, children):
+                self.assertIn("Local daemon ready.", launch(bus))
+                arm, = arms
+                forwarder = HttpLoopbackForwarder(LoopbackTarget("127.0.0.1", 0), verifier=arm)
+                token = (root / ".happyranch/daemon.token").read_text()
+                counter = root / "received"
+
+                def read() -> int:
+                    return forwarder.forward_once("GET", ROUTE, None, (), None, token).status
+
+                if attempt == "renewed":
+                    self.assertEqual(read(), 200)
+                before = counter.stat().st_size
+                confirm = arm.confirm
+                expired = []
+
+                def late(local: int, port: int) -> None:
+                    expire_at_last_check(arm, expired)
+                    confirm(local, port)
+
+                with patch.object(arm, "confirm", late):
+                    try:
+                        read()
+                    except SourceRefused:
+                        refused = True
+                    else:
+                        refused = False
+                self.assertEqual(expired, [True])
+                self.assertEqual(counter.read_bytes()[before:], b"")
+                self.assertTrue(refused and arm._lost.is_set())
+                with self.assertRaises(SourceRefused):
+                    read()
+                self.assertEqual(direct(root / ".happyranch"), (401, 401, 200))
+                print("P1", attempt, "expiry in connected confirm, bytes=0, continued refusal, S 200")
 
     def test_channel_loss(self):
         with venue() as (root, _, bus, arms, children):
@@ -361,6 +550,27 @@ class SourceHomeTests(unittest.TestCase):
 ROUTE = "/api/v1/orgs/alpha/tasks/TASK-901"
 
 
+def expire_at_last_check(arm, expired: list[bool]) -> None:
+    live = arm._live
+    calls = 0
+
+    def check() -> None:
+        nonlocal calls
+        calls += 1
+        if calls == 2:  # after the kernel socket and lock observations
+            arm._deadline = time.monotonic() + 0.01
+            time.sleep(0.025)
+            expired.append(True)
+        live()
+
+    arm._live = check
+
+
+def snapshot(root: Path) -> dict[Path, tuple[int, int, int]]:
+    return {p: (s.st_ino, s.st_size, s.st_ctime_ns)
+            for p in (root, *root.rglob("*")) for s in [p.stat()]}
+
+
 def direct(home):
     result = []
     for bearer in (None, "wrong", (home / "daemon.token").read_text().strip()):
@@ -396,6 +606,8 @@ def launch(bus):
 @contextmanager
 def venue():
     with ExitStack() as stack:
+        from runtime import config_input
+        stack.enter_context(patch.object(config_input, "source_yaml", None))
         stack.callback(os.umask, os.umask(0o022))
         root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
         home = root / ".happyranch"

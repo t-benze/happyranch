@@ -17,7 +17,7 @@ def require(ok: bool) -> None:
         raise ValueError("source evidence unavailable")
 
 
-def account(uid: int):
+def passwd_entry(uid: int) -> pwd.struct_passwd:
     require(1000 <= uid < 2**32 - 1)
     row, = (r for r in pwd.getpwall() if r.pw_uid == uid)
     canonical(row.pw_dir)
@@ -46,7 +46,7 @@ def _mount(fd):
 
 
 @contextmanager
-def directory(path: Path, uid: int, *, private=False, view="self"):
+def directory(path: Path, uid: int, *, private=False, view="self", ancestors=None):
     """Reject links, writable ancestry and nested mount aliases (even bind mounts)."""
     canonical(str(path))
     flags = os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW
@@ -63,6 +63,8 @@ def directory(path: Path, uid: int, *, private=False, view="self"):
                 os.close(old)
             info = os.fstat(fd)
             require(info.st_uid in {0, uid} and not info.st_mode & 0o022)
+            if ancestors is not None:
+                ancestors.add(identity(info))
             owned |= info.st_uid == uid
             secluded |= info.st_uid == uid and not info.st_mode & 0o077
         require(info.st_uid == uid and (not private or secluded))
@@ -98,7 +100,7 @@ def inspect_file(parent, name, uid, *, limit=None, read=False, missing=False):
 def user_home():
     uid = os.getuid()
     require(uid == os.geteuid())
-    home = Path(account(uid).pw_dir)
+    home = Path(passwd_entry(uid).pw_dir)
     # Only the default packaged layout is identified by this profile. The
     # installed inventory must independently refuse custom/unknown bindings.
     require(os.environ.get("XDG_DATA_HOME", str(home / ".local/share")) == str(home / ".local/share"))

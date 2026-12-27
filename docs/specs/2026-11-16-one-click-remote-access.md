@@ -82,6 +82,10 @@ it.
 THR-421 #53–56 separately authorizes Linux source startup with the existing
 embedded transport. [Launch proof](../agent-guides/contracts/remote-access-and-remote-jobs.md#linux-source-launch-proof-thr-421-5356)
 is implemented for one new source owner and each accepted loopback socket.
+The user checks both effective runtime selections, including external
+registrations, before loading source state. Only verified config bytes feed
+flagged startup. A lease lost during final checks cannot publish readiness
+or authorize a write on a connected socket.
 This build cannot activate source sharing. Installation, fresh admin approval
 after readiness, watcher handoff, loss cleanup and explicit device consent
 remain required. Release selection and its unconditional DEV exclusions stand.

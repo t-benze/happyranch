@@ -114,7 +114,13 @@ class RuntimeDir:
                 f"{path} is not a valid HappyRanch runtime directory "
                 f"(missing {instance.marker_file})"
             )
-        data = yaml.safe_load(instance.marker_file.read_text()) or {}
+        cls.validate_marker(path, instance.marker_file.read_text())
+        return instance
+
+    @staticmethod
+    def validate_marker(path: Path, text: str) -> None:
+        """Apply the same schema check to a descriptor-verified source marker."""
+        data = yaml.safe_load(text) or {}
         version = data.get("schema_version")
         if version != 2:
             raise ValueError(
@@ -122,4 +128,3 @@ class RuntimeDir:
                 f"only schema_version 2 (multi-org) is supported. "
                 f"re-init from scratch with `happyranch init <new-path>`."
             )
-        return instance
