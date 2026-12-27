@@ -56,17 +56,21 @@ fingerprint polynomial 0.
 
 | Config | Exit | Generated / distinct | Depth | Result |
 | --- | ---: | ---: | ---: | --- |
-| ownership.cfg | 0 | 1803 / 1158 | 33 | Exclusive, NoForeignOrStale, Blocked, ParentExclusion and NoDualAuthority hold |
-| stale-release.cfg | 12 | 205 / 126 | 10 | An unchecked capture admits release over witnessed intent |
-| recovery.cfg | 12 | 1551 / 1005 | 27 | Both launches retire and release publishes after a crash |
-| residue.cfg | 12 | 45 / 33 | 6 | A crash between publications leaves blocked residue |
-| resume-source.cfg | 12 | 857 / 545 | 20 | Release succeeds after displaced source 2 refuses |
-| resume-release.cfg | 12 | 1086 / 697 | 22 | Launch 2 claims after displaced release refuses |
-| no-parent.cfg | 12 | 36 / 22 | 5 | A rival enters while the obsolete description is held |
-| no-final.cfg | 12 | 406 / 250 | 16 | Stale release uses retired epoch 2 despite parent exclusion |
-| unpinned.cfg | 12 | 1940 / 957 | 19 | With both protections removed, launch 2 commits beside release |
+| ownership.cfg | 0 | 3388 / 2346 | 38 | Exclusive, NoForeignOrStale, Blocked, ParentExclusion, NoDualAuthority, NoLateReply and NoAdoption hold |
+| stale-release.cfg | 12 | 377 / 246 | 10 | An unchecked capture admits release over witnessed intent |
+| recovery.cfg | 12 | 2775 / 1892 | 27 | Both launches retire and release publishes after a crash |
+| residue.cfg | 12 | 71 / 54 | 6 | A crash between publications leaves blocked residue |
+| resume-source.cfg | 12 | 1525 / 1024 | 20 | Release succeeds after displaced source 2 refuses |
+| resume-release.cfg | 12 | 1913 / 1279 | 22 | Launch 2 claims after displaced release refuses |
+| no-parent.cfg | 12 | 50 / 33 | 5 | A rival enters while the obsolete description is held |
+| no-final.cfg | 12 | 638 / 426 | 16 | Stale release uses retired epoch 2 despite parent exclusion |
+| unpinned.cfg | 12 | 3215 / 1693 | 19 | With both protections removed, launch 2 commits beside release |
+| first.cfg | 12 | 284 / 196 | 10 | First creation reaches successful delivery without retry |
+| foreign.cfg | 12 | 13 / 12 | 4 | Weak identity permits adoption of a competing creation |
+| late-reply.cfg | 12 | 256 / 184 | 10 | Weak identity delivers after final validation and displacement |
+| uncertain.cfg | 12 | 1045 / 714 | 17 | Loss after the tail read at retired epoch 2 reaches uncertainty |
 
-The eight exit-12 controls deliberately violate their named predicates.
+The twelve exit-12 controls deliberately violate their named predicates.
 `Observe` reads the record under the directory and parent locks. One
 `Displace` can occur before final use, retaining the old open description
 and copying the current pair to a second inode, including after retirement.
@@ -78,6 +82,17 @@ launch has retired, a rival tries, the old operation stops, then its rival
 wins. With no final check the old release uses its still-matching pair on
 directory 1 after replacement by directory 2. With neither check the
 replacement first admits release, then suspended launch 2 publishes.
+
+Directory 0 is legacy absence. `First` holds parent exclusion while
+publishing the locked staging inode 1 or refusing an independent inode 2.
+Only directory 1 can continue that first invocation. `Observe` precedes
+the final packaged effect, including a marker write or native command.
+`PublishRelease` starts one settlement with the original directory and
+epoch. `Advance` separates tail observation, append, sync, final validation
+and delivery. A displacement can intervene at each cut. The next use
+must settle uncertain (stage 6). The late-reply trace changes the directory
+between stages 4 and 5 with PinDirectory disabled. First creation and
+settlement are finite abstractions of separate production paths.
 
 Weak fairness of Next allows stuttering at quiescence. This is a bounded
 safety and reachability check, with no per-writer progress guarantee.

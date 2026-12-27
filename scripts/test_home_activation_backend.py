@@ -5670,3 +5670,123 @@ def test_refresh_fence_survives_reader_restart(composition: Any, case: str) -> N
     else:
         with pytest.raises(fence.FenceRefused):
             reader().require_open()
+
+
+@pytest.mark.parametrize('cut', ['add', 'remove', 'undo-add', 'undo-remove', 'worker', 'marker', 'pending'])
+def test_refresh_displaced_before_effect(refresh_composition: Any, monkeypatch: pytest.MonkeyPatch,
+                                         cut: str) -> None:
+    from copy import deepcopy
+    from runtime.remote_access import headscale_service, home_address_refresh as refresh, home_audit
+    from runtime.remote_access import home_refresh_fence as fence, source_record as source
+    from runtime.remote_access.home_headscale import LANInterface, LANDefaultRoute
+    from scripts.test_home_firewall import NativeUFW
+
+    v = refresh_composition
+    directory = v.root / source.STATE
+    old = directory.with_name('retired')
+    marker = v.root / 'etc/happyranch' / fence.MARKER
+    admission = v.root / fence.DIRECTORY / fence.RECORD
+    pending = admission.with_name('.' + fence.RECORD + '.pending')
+    retired = source.Intent(os.getuid(), '1'*32, 123, 321, 815, '2'*32, 1, '3'*32,
+                            '4'*32, '5'*32, '6'*32, 'abandoned')
+    pair = dict(zip(source.MEMBERS, (retired.encode(), retired.anchor())))
+    for name, data in pair.items():
+        (directory / name).write_bytes(data)
+        (directory / name).chmod(0o600)
+    native = NativeUFW(v, monkeypatch)
+    if cut in ('marker', 'pending'):
+        audit = home_audit.HomeAudit(directory / 'home-audit.jsonl', uid=os.getuid(), gid=os.getgid())
+        audit.intent(home_audit.Event.REFRESH, intent_id='intent-1', operation_id='op-1')
+    snapshot = {}
+
+    def evidence() -> dict:
+        paths = (marker, marker.with_name('.' + fence.MARKER + '.pending'), admission, pending,
+                 directory / 'home-refresh-txn.json', directory / 'home-audit.jsonl')
+        return {p: (p.stat().st_ino, p.read_bytes()) for p in paths if p.exists()}
+
+    def displace() -> None:
+        assert not old.exists()
+        directory.rename(old)
+        directory.mkdir(mode=0o700)
+        for name, data in pair.items():
+            (directory / name).write_bytes(data)
+            (directory / name).chmod(0o600)
+        for name in ('home-refresh-txn.json', 'home-audit.jsonl'):
+            (old / name).rename(directory / name)
+        fd = os.open(directory.parent, os.O_DIRECTORY)
+        try:
+            with pytest.raises(BlockingIOError):
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        finally:
+            os.close(fd)
+        snapshot.update(commands=list(native.commands), rules=deepcopy([vars(r) for r in native.rules]),
+                        evidence=evidence())
+
+    if cut == 'marker':
+        read = v.io._read_file
+        def missing(fd: int, name: str, **kw: Any) -> bytes:
+            try:
+                return read(fd, name, **kw)
+            except FileNotFoundError:
+                if name == marker.name and not snapshot:
+                    displace()
+                raise
+        monkeypatch.setattr(v.io, '_read_file', missing)
+    elif cut == 'pending':
+        read_pending = fence.CeremonyFence._read_file
+        def retained(self: Any, fd: int, name: str) -> bytes:
+            data = read_pending(self, fd, name)
+            if name == pending.name and not snapshot:
+                displace()
+            return data
+        monkeypatch.setattr(fence.CeremonyFence, '_read_file', retained)
+    else:
+        v.head.dial_ip = '192.168.1.40'
+        monkeypatch.setattr(headscale_service, 'collect_lan_inventory', lambda: (
+            (LANInterface(2, True, False, (v.head.dial_ip,), (24,)),), (LANDefaultRoute(2, v.head.dial_ip),)))
+        backend = h.HomeActivationBackend(io=v.io)
+        with backend._transactions.locked():
+            backend._firewall().enable()
+        v.head.dial_ip = '192.168.1.41'
+        native.bindings.add(('192.168.1.0/24', v.head.dial_ip))
+        verify = refresh.HomeAddressRefresh._verify
+        def compensate(self: Any, receipt: Any, *, old: bool) -> None:
+            verify(self, receipt, old=old)
+            if not old and cut.startswith('undo-'):
+                raise OSError('force rollback')
+        monkeypatch.setattr(refresh.HomeAddressRefresh, '_verify', compensate)
+        # Two new adds, two old removes, two old restores, two new removes.
+        intents = []
+        intent, lock = home_audit.HomeAudit.intent, native.lock
+        def after_intent(self: Any, event: Any, **kw: Any) -> Any:
+            result = intent(self, event, **kw)
+            if event == home_audit.Event.REFRESH:
+                intents.append(result)
+                if len(intents) == {'add': 1, 'remove': 3, 'undo-add': 5, 'undo-remove': 7}.get(cut):
+                    displace()
+            return result
+        def after_lock(path: str) -> object:
+            result = lock(path)
+            if cut == 'worker' and intents and not snapshot:
+                displace()
+            return result
+        monkeypatch.setattr(home_audit.HomeAudit, 'intent', after_intent)
+        monkeypatch.setattr(native, 'lock', after_lock)
+
+    with pytest.raises(HomeActivationError):
+        if cut == 'pending':
+            operation = refresh.HomeAddressRefresh(v.io, deadline=time.monotonic() + 180, before_commit=lambda: None)
+            with operation._custody() as fd:
+                operation.directory = fd
+                operation._begin(os.getuid(), v.lifecycle.capture('RefreshHomeAddress', os.getuid()))
+                operation._fence(opening=False, receipt=v.initial)
+                pending.write_bytes(admission.read_bytes())
+                pending.chmod(0o644)
+                operation._fence(opening=False, receipt=v.initial)
+        else:
+            v.refresh_call()
+    assert snapshot and snapshot['commands'] == native.commands
+    assert snapshot['rules'] == [vars(r) for r in native.rules]
+    assert snapshot['evidence'] == evidence()
+    for path in (old, directory):
+        assert all((path / name).read_bytes() == data for name, data in pair.items())

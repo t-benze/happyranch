@@ -2496,3 +2496,47 @@ def test_b6_unsafe_directory_precedes_any_removal(
     with pytest.raises(home.HeadscaleServiceError, match='^cleanup-uncertain$'):
         fixture.installer.cleanup_headscale(**_HOME_EXPECTED, revoke_succeeded=True)
     assert target.exists() and activation.exists() and fixture.receipt().exists()
+
+
+@pytest.mark.parametrize('cut', ['independent', 'displaced'])
+def test_first_prepare_excludes_competing_creation(fixture, monkeypatch, cut: str) -> None:
+    io = fixture.installer
+    state = fixture.root / home.INSTALLER_STATE
+    old = state.with_name('original')
+    preflight = home.preflight_ports
+    reached = []
+
+    def excluded(path: Path) -> None:
+        fd = os.open(path, os.O_DIRECTORY)
+        try:
+            with pytest.raises(BlockingIOError):
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        finally:
+            os.close(fd)
+
+    def compete() -> None:
+        excluded(state.parent)
+        if cut == 'displaced':
+            excluded(state)
+            state.rename(old)
+        state.mkdir(mode=0o700)
+        reached.append(state.stat().st_ino)
+
+    def after_ports(address: str) -> None:
+        preflight(address)
+        if cut == 'independent':
+            compete()
+
+    check = io._check_directory
+    def after_check(fd: int, path: str, expected: object) -> None:
+        check(fd, path, expected)
+        if cut == 'displaced' and path == home.INSTALLER_STATE and state.exists() and not reached:
+            compete()
+
+    monkeypatch.setattr(home, 'preflight_ports', after_ports)
+    monkeypatch.setattr(io, '_check_directory', after_check)
+    with pytest.raises((home.HeadscaleServiceError, module.InstallerError)):
+        io.prepare_headscale()
+    assert reached == [state.stat().st_ino] and not list(state.iterdir())
+    assert not old.exists() or not list(old.iterdir())
+    assert not any(call[0] in ('useradd', MATERIALIZER) for call in fixture.calls)

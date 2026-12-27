@@ -375,6 +375,13 @@ callable decorators/defaults/annotations, or prove dynamic dependency isolation.
 
 The same CLI's `AsyncioCalls` rule covers repository Python sources; see the checker for source-tree exclusions and syntactic import-resolution limits.
 
+In the fixed Linux Home sources, HOME001 checks refresh custody arguments,
+the release check before supervisor launch and the worker check before UFW.
+HOME002 requires the stored-rule loop to send every option and value to the
+typed validator with its family and chains. These syntactic checks recognize
+the direct calls and literal worker in the current implementation. They do
+not resolve dynamic aliases or prove the validator, custody or timing.
+
 The stdlib-only CLI imports no business modules. `--source-root <root>` selects
 an isolated repository-shaped root for validation. Both scan directories must
 exist and contain Python source; filesystem/decode/parse failures refuse with

@@ -159,6 +159,29 @@ def validate_asyncio_calls(root: Path, command: list[str]) -> None:
     expect("asyncio excludes dependency and task artifacts", command, 0)
 
 
+def validate_home_ownership(root: Path, command: list[str]) -> None:
+    firewall = "runtime/remote_access/home_firewall.py"
+    inventory = "runtime/remote_access/source_inventory.py"
+    refresh = "runtime/remote_access/home_address_refresh.py"
+    write(root, firewall, "def _ufw():\n    _check_release()\n    read()\n    p = subprocess.Popen((_WORKER,))\n"
+          "_WORKER = \"runpy.run_path('/usr/sbin/ufw', run_name='__main__')\"\n")
+    write(root, refresh, "home_firewall._ufw('remove', network, ip, index)\n"
+          "subprocess.run(('/usr/sbin/ufw', 'delete'))\n")
+    write(root, inventory, "def _rules(data, ipv6):\n    for option, value in _operands(fields):\n"
+          "        _require(value, 'firewall-unverified')\n")
+    expect("unchecked Home dispatch and operands", command, 1, (
+        f"{firewall}:5 -> HOME001", f"{firewall}:6 -> HOME001", f"{refresh}:2 -> HOME001",
+        f"{refresh}:3 -> HOME001", f"{inventory}:2 -> HOME002", "_check_release()", "_validate_operand"))
+    write(root, firewall, "def _ufw():\n    _check_release()\n    p = subprocess.Popen((_WORKER,))\n"
+          "_WORKER = \"check_owner()\\ncheck_deadline()\\nrunpy.run_path('/usr/sbin/ufw', run_name='__main__')\"\n")
+    write(root, refresh, "home_firewall._ufw('remove', network, ip, index, custody_fd=self.directory)\n")
+    write(root, inventory, "def _rules(data, ipv6):\n    for option, value in _operands(fields):\n"
+          "        _validate_operand(option, value, ipv6, chains)\n")
+    expect("checked Home dispatch and operands", command, 0)
+    for relative in (firewall, inventory, refresh):
+        (root / relative).unlink()
+
+
 def main() -> int:
     with tempfile.TemporaryDirectory(prefix="source-boundary-validation-") as temp:
         root = Path(temp)
@@ -166,6 +189,7 @@ def main() -> int:
         for layer in LAYERS:
             write(root, f"runtime/{layer}/probe.py", "import runtime.models\n")
         expect("source-only baseline", command, 0, ("2 Python files parsed",))
+        validate_home_ownership(root, command)
         validate_asyncio_calls(root, command)
         for layer in LAYERS:
             relative = f"runtime/{layer}/probe.py"

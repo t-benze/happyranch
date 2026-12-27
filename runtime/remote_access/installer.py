@@ -317,15 +317,13 @@ class ManagedInstaller:
             raise InstallerError("source ownership uncertain") from None
 
     @contextmanager
-    def _pin_release(self, directory: int | None, *, base: int | None = None) -> Iterator[Callable[[], None]]:
-        """Fence a release writer to its original flock, including legacy absence."""
-        held = base if directory is None else directory
-        if held is None:
-            raise InstallerError("missing activation lock")
+    def _pin_release(self, directory: int, *, first: bool = False) -> Iterator[Callable[[], None]]:
+        """Fence a release writer to its original activation flock and epoch."""
+        held = directory
         pid = os.getpid()
         identity = os.fstat(held)
-        relative = "var/lib" if directory is None else headscale.INSTALLER_STATE
-        epoch = None if directory is None else self._release_epoch(directory)
+        relative = headscale.INSTALLER_STATE
+        epoch = 0 if first else self._release_epoch(directory)
 
         def check() -> None:
             try:
@@ -333,13 +331,10 @@ class ManagedInstaller:
                     raise InstallerError("activation directory changed")
                 # The witness read may block. Resolve the literal path only
                 # after that read, never via the potentially detached parent.
-                if directory is not None and self._release_epoch(held) != epoch:
+                if self._release_epoch(held) != epoch:
                     raise InstallerError("source operation changed")
                 with self._directory(relative) as current:
-                    if directory is None:
-                        self._refuse_provision_entry(current, Path(headscale.INSTALLER_STATE).name)
-                    else:
-                        self._check_directory(current, relative, (0o700, self.root_owner))
+                    self._check_directory(current, relative, (0o700, self.root_owner))
                     named = os.stat(self.root / relative, follow_symlinks=False)
                     if (not os.path.samestat(identity, os.fstat(current))
                             or not os.path.samestat(identity, named)):
@@ -351,7 +346,7 @@ class ManagedInstaller:
             # Private to hold_refresh's fork branch. Change this one veto
             # in the child copy only, retaining its original fd and epoch.
             nonlocal pid
-            if directory is None or os.getppid() != pid:
+            if os.getppid() != pid:
                 raise InstallerError("activation owner changed")
             fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
             pid = os.getpid()
@@ -369,6 +364,62 @@ class ManagedInstaller:
             yield directory
         finally:
             self._operation.held = previous
+
+    @contextmanager
+    def _legacy_release(self, base: int) -> Iterator[None]:
+        """Only prepare-headscale can publish a first directory under the parent EX."""
+        pid, identity = os.getpid(), os.fstat(base)
+        name = Path(headscale.INSTALLER_STATE).name
+        created = None
+
+        def check() -> None:
+            if os.getpid() != pid or not os.path.samestat(identity, os.fstat(base)):
+                raise InstallerError("activation parent changed")
+            with self._directory("var/lib") as current:
+                if not os.path.samestat(identity, os.fstat(current)):
+                    raise InstallerError("activation parent changed")
+                if created is None:
+                    self._refuse_provision_entry(current, name)
+                elif not os.path.samestat(created, os.stat(name, dir_fd=current, follow_symlinks=False)):
+                    raise InstallerError("activation directory changed")
+
+        def create_state() -> None:
+            nonlocal created
+            _check_release()
+            if created is not None:
+                return
+            # mkdir has no returned handle. Lock a private staging inode
+            # before publishing its name, never reopen and adopt the winner.
+            stage = f".{name}.{uuid.uuid4().hex}"
+            os.mkdir(stage, mode=0o700, dir_fd=base)
+            fd = os.open(stage, _DIR_FLAGS, dir_fd=base)
+            stack.callback(os.close, fd)
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self._check_directory(fd, headscale.INSTALLER_STATE, (0o700, self.root_owner))
+            info = os.fstat(fd)
+            if os.listdir(fd) or not os.path.samestat(info, os.stat(stage, dir_fd=base, follow_symlinks=False)):
+                raise InstallerError("activation staging changed")
+            os.fsync(fd)
+            self._rename_provision_entry(base, stage, name)
+            created = info
+            os.fsync(base)
+            stack.enter_context(self._pin_release(fd, first=True))
+            stack.enter_context(self._borrow_release(fd))
+
+        with source_record._guard_release(None, check), self._borrow_release(None), ExitStack() as stack:
+            self._operation.create_state = create_state
+            try:
+                yield
+            finally:
+                del self._operation.create_state
+
+    def _ensure_headscale_state(self) -> None:
+        create = getattr(self._operation, "create_state", None)
+        if create is not None:
+            create()
+        _check_release()
+        with self._directory(headscale.INSTALLER_STATE):
+            pass
 
     @contextmanager
     def _release_operation(self) -> Iterator[int | None]:
@@ -398,8 +449,12 @@ class ManagedInstaller:
                     parent = None
             except (OSError, ValueError):
                 raise InstallerError("activation ownership unavailable") from None
-            with self._pin_release(parent, base=base), self._borrow_release(parent):
-                yield parent
+            if parent is None:
+                with self._legacy_release(base):
+                    yield None
+            else:
+                with self._pin_release(parent), self._borrow_release(parent):
+                    yield parent
 
     def _inventory_files(
         self, relative: str, allowed: dict[str, tuple[tuple[int, int] | None, int | tuple[int, ...], bool | None]],
@@ -3532,8 +3587,7 @@ class ManagedInstaller:
                     pass
                 else:
                     raise headscale.HeadscaleServiceError("account-shape")
-                with self._directory(headscale.INSTALLER_STATE, create=True):
-                    pass
+                self._ensure_headscale_state()
                 # No pre-useradd intent. A crash before receipt publication leaves
                 # an unowned account, never later adoption/deletion authority.
                 _check_release()
@@ -3554,8 +3608,7 @@ class ManagedInstaller:
             # No running process may use this UID while we publish service
             # custody. This observes only; preparation never stops a service.
             self._headscale_stopped()
-            with self._directory(headscale.INSTALLER_STATE, create=True):
-                pass
+            self._ensure_headscale_state()
             # systemd creates state/runtime custody at first start. Only /etc
             # needs pre-start writes; absent service directories stay absent.
             with self._directory(headscale.CUSTODY[0], create=True):

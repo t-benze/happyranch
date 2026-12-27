@@ -633,9 +633,13 @@ from the checkout or from an old installation.
 
 Stop if the activation directory changes, a unit or drop-in refers to Home,
 or a system load root contains even an empty `service.d`. Empty root-owned
-`/etc/credstore` can retain 0700 or 0755. Leave existing modes intact.
+`/etc/credstore` can retain 0700 or 0755. The same modes are valid for
+empty `/run/happyranch-connector` and `/var/lib/happyranch-connector`
+owned by the expected service account. Leave existing modes intact.
 Stop if either retained audit file or either stored UFW table exceeds
-1 MiB, or if a rule is incomplete or unrecognized. The inspector limits each native reply to 4 MiB and four seconds.
+1 MiB, or if a rule is incomplete or unrecognized. A trailing comma in a port
+list, an unfinished network prefix or port 65536 blocks both admission and
+retirement. The inspector limits each native reply to 4 MiB and four seconds.
 Treat an incomplete result as unknown. Keep any interrupted intent intact.
 
 Inspect immediately before and after an authorized change. Never adopt a

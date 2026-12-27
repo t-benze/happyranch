@@ -4502,3 +4502,97 @@ def test_issue_invite_competing_writer(mount: Any, tmp_path: Path, outcome: str,
         finish.set()
         worker.join(3)
     assert not worker.is_alive()
+
+
+@pytest.mark.parametrize('cut', ['stable', 'rotate', 'pread', 'fsync', 'rotate-loss', 'reply', 'log'])
+def test_issue_invite_settlement_custody(issue_mount: Any, tmp_path: Path, cut: str,
+                                         monkeypatch: pytest.MonkeyPatch) -> None:
+    from runtime.remote_access.source_record import STATE
+    v = issue_mount
+    state = tmp_path / STATE
+    old = state.with_name('retired')
+    log = v.helper.audit.path = state / 'home-audit.jsonl'
+    backup = log.with_suffix('.jsonl.1')
+    owner = v.helper._activation()
+    reached = []
+    deadlines = []
+    attempts = []
+
+    def observe(*args: Any) -> None:
+        attempts.append((v.helper.inflight is not None, v.helper.lifecycle_operation.budget.deadline))
+
+    v.helper._error.side_effect = v.helper._reply.side_effect = observe
+    intent = v.helper.audit.intent
+    def admitted(*args: Any, **kwargs: Any) -> Any:
+        record = intent(*args, **kwargs)
+        deadlines.append(v.helper.lifecycle_operation.budget.deadline)
+        if cut in ('rotate', 'rotate-loss'):
+            # Fill the current generation after intent, leaving the row last.
+            data = log.read_bytes()
+            log.write_bytes(b'\n' * ((1 << 20) - len(data)) + data)
+        return record
+
+    def stages(path: Path) -> list[str]:
+        return [json.loads(line)['stage'] for line in path.read_bytes().splitlines() if line]
+
+    def displace() -> None:
+        assert v.journal.exists() and not reached
+        reached.append(cut)
+        if cut == 'log':
+            log.rename(state / 'previous')
+            log.write_bytes((state / 'previous').read_bytes())
+        else:
+            state.rename(old)
+            state.mkdir(mode=0o700)
+            (old / 'home-issuer').rename(state / 'home-issuer')
+            log.write_bytes((old / log.name).read_bytes().lstrip().splitlines()[0] + b'\n')
+        log.chmod(0o600)
+
+    def current(fd: int) -> bool:
+        return not reached and v.journal.exists() and log.exists() and os.path.samestat(log.stat(), os.fstat(fd))
+
+    pread, fsync = os.pread, os.fsync
+    def tail(fd: int, size: int, offset: int) -> bytes:
+        result = pread(fd, size, offset)
+        if cut in ('pread', 'rotate-loss', 'log') and current(fd):
+            displace()
+        return result
+
+    def sync(fd: int) -> None:
+        fsync(fd)
+        if cut == 'fsync' and current(fd) and stages(log) == ['intent', 'outcome']:
+            displace()
+
+    validate = v.h._helper_invite.validate_issued
+    def validated(frame: dict) -> Any:
+        value = validate(frame)
+        if cut == 'reply' and not reached and stages(log) == ['intent', 'outcome']:
+            displace()
+        return value
+
+    monkeypatch.setattr(v.helper.audit, 'intent', admitted)
+    monkeypatch.setattr(v.h._helper_invite, 'validate_issued', validated)
+    monkeypatch.setattr(os, 'pread', tail)
+    monkeypatch.setattr(os, 'fsync', sync)
+    v.admit()
+    assert v.record()['outcome'] == 'issued' and v.control.reserve_invite.call_count == 2
+    assert attempts == [(True, deadlines[0])] and v.helper.inflight is None
+    assert deadlines == [v.reader.issue_invite.call_args.args[1]]
+    if cut in ('stable', 'rotate'):
+        assert not reached and not v.helper._error.called and v.helper._reply.call_count == 1
+        assert v.helper.lifecycle_result['outcome'] == 'complete'
+        if cut == 'rotate':
+            assert stages(backup) == ['intent'] and stages(log) == ['outcome']
+        else:
+            assert stages(log) == ['intent', 'outcome']
+        return
+    assert reached == [cut]
+    assert not v.helper._reply.called and v.helper.lifecycle_result['outcome'] == 'uncertain'
+    v.helper._error.assert_called_once_with(v.message, 'uncertain')
+    if cut == 'log':
+        assert stages(state / 'previous') == ['intent']
+        assert stages(log) == ['intent']
+    else:
+        assert v.helper._activation() != owner and stages(log) == ['intent']
+        assert stages(old / log.name) == (['intent', 'outcome'] if cut in ('fsync', 'reply') else ['intent'])
+        assert not (old / backup.name).exists()

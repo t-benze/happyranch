@@ -228,6 +228,65 @@ def raise_walk_error(error: OSError) -> None:
     raise error
 
 
+def home_ownership(relative: str, tree: ast.Module) -> list[str]:
+    """Guard the fixed Home sinks. No imports, execution or runtime claims."""
+    errors = []
+
+    def reject(node: ast.AST, message: str) -> None:
+        errors.append(f"{relative}:{node.lineno} -> {message}")
+
+    if relative == "runtime/remote_access/home_address_refresh.py":
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            target = ast.unparse(node.func).split(".")[-1]
+            if target in {"run", "Popen", "run_path"} and any(
+                    isinstance(arg, ast.Constant) and arg.value == "/usr/sbin/ufw"
+                    or isinstance(arg, ast.Name) and arg.id == "_WORKER"
+                    or isinstance(arg, ast.Attribute) and arg.attr == "_WORKER"
+                    for arg in ast.walk(node)):
+                reject(node, "HOME001: dispatch UFW through home_firewall._ufw with the held custody_fd")
+            if target == "_ufw":
+                if not any(k.arg == "custody_fd" and ast.unparse(k.value) == "self.directory"
+                           for k in node.keywords):
+                    reject(node, "HOME001: pass custody_fd=self.directory to the checked Home _ufw dispatch")
+    elif relative == "runtime/remote_access/home_firewall.py":
+        guarded = {stmt.value for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "_ufw"
+                   for prev, stmt in zip(node.body, node.body[1:])
+                   if isinstance(stmt, ast.Assign) and ast.unparse(prev) == "_check_release()"}
+        for call in ast.walk(tree):
+            if (isinstance(call, ast.Call) and ast.unparse(call.func) == "subprocess.Popen"
+                    and call not in guarded):
+                reject(call, "HOME001: launch UFW only in _ufw immediately after _check_release()")
+        for node in tree.body:
+            if isinstance(node, ast.Assign) and any(ast.unparse(t) == "_WORKER" for t in node.targets):
+                # Parse the literal before the fixed sibling path substitution.
+                value = node.value
+                if isinstance(value, ast.Call) and isinstance(value.func, ast.Attribute):
+                    value = value.func.value
+                worker = ast.parse(ast.literal_eval(value))
+                for block in ast.walk(worker):
+                    body = getattr(block, "body", None)
+                    if not isinstance(body, list):
+                        continue
+                    for i, stmt in enumerate(body):
+                        if (isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call)
+                                and ast.unparse(stmt.value.func) == "runpy.run_path"
+                                and (i < 2 or ast.unparse(body[i-2]) != "check_owner()"
+                                     or ast.unparse(body[i-1]) != "check_deadline()")):
+                            reject(node, "HOME001: check_owner() then check_deadline() before the UFW CLI")
+    elif relative == "runtime/remote_access/source_inventory.py":
+        for node in tree.body:
+            if isinstance(node, ast.FunctionDef) and node.name == "_rules":
+                loops = [loop for loop in ast.walk(node) if isinstance(loop, ast.For)
+                         and ast.unparse(loop.iter) == "_operands(fields)"]
+                if (len(loops) != 1 or ast.unparse(loops[0].target) != "(option, value)"
+                        or ast.unparse(loops[0].body[0]) != "_validate_operand(option, value, ipv6, chains)"):
+                    reject(node, "HOME002: iterate _operands(fields) and call _validate_operand on every "
+                                 "option and value with its family and chains before accepting stored UFW rules")
+    return errors
+
+
 def scan(root: Path) -> tuple[int, list[str]]:
     count = 0
     violations: list[str] = []
@@ -266,6 +325,7 @@ def scan(root: Path) -> tuple[int, list[str]]:
                 f"{relative}:{line} -> {target}"
                 for line, target in sorted(set(visitor.targets))
             )
+        violations.extend(home_ownership(relative, tree))
         calls = AsyncioCalls()
         calls.visit(tree)
         violations.extend(f"{relative}:{line} -> ASYNC001: {ASYNCIO_FIX}"
@@ -291,7 +351,7 @@ def main() -> int:
         return 2
     if violations:
         print("\n".join(violations), file=sys.stderr)
-        if any(" -> ASYNC001:" not in violation for violation in violations):
+        if any(" -> runtime.daemon" in violation for violation in violations):
             print(
                 "Lower-layer infrastructure/orchestrator modules may not import runtime.daemon "
                 "at module execution time. Move the dependency to a lower layer or defer it "

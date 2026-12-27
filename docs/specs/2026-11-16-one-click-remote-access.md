@@ -101,7 +101,18 @@ Lifecycle workers release admission for their independent child and
 settle under the current audit file lock within the original budget.
 Inaccessible installed paths, unlisted Home modules, system-wide service
 drop-ins and incomplete or oversized UFW tables veto ownership. Preserve
-empty root-owned credstore directories at 0700 or 0755.
+empty root-owned credstore directories and empty service-owned connector
+runtime and state directories at 0700 or 0755. Validate complete operands
+for both stored firewall families before claim or abandonment.
+
+First inert Headscale preparation holds parent exclusion from absence
+through publication of its locked 0700 directory at epoch zero. It cannot
+adopt a concurrent creation. Refresh checks ownership after fence reads
+and at native dispatch, including the worker's last check before UFW add
+or remove during rollback. B16 checks the admitted directory and epoch
+through rotation, named-log writes and both syncs. IssueInvite checks
+again after final validation. On lost custody after dispatch, withhold
+the invite and return uncertainty once. A stale log cannot settle delivery.
 This build cannot activate source sharing. Installation, fresh admin approval
 after readiness, watcher handoff, loss cleanup and explicit device consent
 remain required. Release selection and its unconditional DEV exclusions stand.

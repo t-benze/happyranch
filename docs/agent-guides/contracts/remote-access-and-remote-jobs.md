@@ -1597,7 +1597,12 @@ also permits 0700. Preserve credential residue. As in B5, even an empty
 paths must permit service traversal and both Home module directories must
 match their inventories, including subdirectories. Both stored UFW filter
 tables must have complete, recognized rules. Each has a 1 MiB limit checked
-before reading. Any ambiguity also blocks abandonment.
+before reading. Each operand must be complete in the supported subset.
+Check address family and prefix, decimal port and closed range bounds,
+multiport slots and typed match, target and logging values. Unknown syntax
+or ambiguous evidence also blocks abandonment. The only empty connector
+directories that allow both 0700 and 0755 are the service-owned
+`/run/happyranch-connector` and `/var/lib/happyranch-connector`.
 
 Only the same live, verified and authorized operation with a new empty-effect
 inventory can change intent to abandoned. Keep that pair so an old Enable
@@ -1610,6 +1615,12 @@ helper dispatch, recovery, renewal and publication all respect exclusion.
 Nested installer work borrows the held description. Only unattended renewal
 can wait up to 20 seconds. Older operator installs without the mountpoint
 serialize its absence on the parent directory, rechecking the missing name.
+Only inert `prepare-headscale` can publish a first mount in this operation.
+It locks its own empty 0700 staging directory under that parent, publishes
+with no replacement and pins the same inode at epoch zero before account
+creation or service file writes. It retains both locks through nested work.
+A competing creation or displacement stops preparation. Preserve any
+interrupted staging directory for the owning administrator.
 For an existing activation directory, lock it exclusively first, then
 take the same exclusive parent flock. Keep both through final use so
 a replacement inode cannot admit a second owner. Only advisory inspection
@@ -1621,6 +1632,11 @@ unit settlement. Only its designated fork branch, after child custody and
 before dispatch, binds the inherited release check to the producer PID.
 It retains the exact open description, identity, epoch and other checks.
 An unrelated fork or another open of the same inode cannot borrow it.
+Refresh checks again after marker and admission reads before writing or
+retiring pending files, creating the directory or publishing either name.
+For both forward and compensating firewall changes, check after audit
+intent at supervisor dispatch and again after the UFW lock and rule
+comparison in the worker, immediately before the fixed CLI invocation.
 
 #### Linux release ownership verification (THR-327 seq425/428, PR-C)
 
@@ -5214,7 +5230,14 @@ locks. For outcome or uncertainty the worker checks the admitted directory
 and epoch and locks the current audit file directly. This lets IssueInvite
 and other lifecycle calls settle while another installer owns activation.
 Waiting for a concurrent audit append consumes the original operation budget.
-A late result cannot extend the deadline or deliver an invite.
+An independent open description pins the admitted inode without retaining
+the admission flock. Recheck the original directory and epoch and the named
+locked log after tail reads, before rotation or append and through file and
+directory sync. IssueInvite compares the admitted binding again after final
+validation. A late result cannot extend the deadline or deliver an invite.
+Loss after dispatch means uncertain even if the old log already contains
+an outcome. Attempt a durable uncertainty record only under valid custody.
+Hold the slot through the sole terminal reply attempt.
 
 I3a privately brackets activation/replacement with activation intents and each
 Disable revoke/stop/B6 step with turn_off component intents. An acknowledged

@@ -11,7 +11,9 @@ import shlex
 import stat
 import subprocess
 import time
+from ipaddress import ip_address
 from pathlib import Path
+from typing import Iterator
 
 if __package__:
     from . import source_record as record
@@ -162,7 +164,8 @@ def _directory(relative, owner=None, mode=None):
         _require(stat.S_ISDIR(info.st_mode) and (info.st_uid, info.st_gid) == expected
                  and not info.st_mode & 0o022, 'foreign-path')
     if mode is not None:
-        _require(stat.S_IMODE(info.st_mode) == mode, 'foreign-path')
+        modes = mode if isinstance(mode, tuple) else (mode,)
+        _require(stat.S_IMODE(info.st_mode) in modes, 'foreign-path')
     return path
 
 
@@ -432,6 +435,86 @@ def _consumers(accounts, *, replacing):
             _require(os.readlink(process / 'exe') == exe)
 
 
+def _operands(fields: list[str]) -> Iterator[tuple[str, str]]:
+    tokens = iter(fields[2:])
+    for option in tokens:
+        if option in ('--syn', '--rcheck', '--update', '--set', '--rttl', '--rsource', '--rdest'):
+            continue
+        value = next(tokens, '')
+        _require(value and not value.startswith('-') and value.isprintable(), 'firewall-unverified')
+        yield option, value
+
+
+def _ports(value: str, multi: bool) -> bool:
+    # xt_multiport has 15 slots. Each closed range consumes two.
+    groups = value.split(',')
+    if len(groups) > (15 if multi else 1):
+        return False
+    slots = 0
+    for group in groups:
+        if not re.fullmatch(r'[0-9]{1,5}(?::[0-9]{1,5})?', group):
+            return False
+        bounds = list(map(int, group.split(':')))
+        slots += len(bounds)
+        if not 0 <= bounds[0] <= bounds[-1] <= 65535:
+            return False
+    return slots <= 15
+
+
+def _validate_operand(option: str, value: str, ipv6: bool, chains: set[bytes]) -> None:
+    """Closed subset of stored UFW filter syntax. Unknown evidence vetoes both transitions."""
+    valid = False
+    if option == '-j':
+        valid = value in ('ACCEPT', 'DROP', 'REJECT', 'RETURN', 'LOG') or value.encode() in chains
+    elif option in ('-s', '-d'):
+        try:
+            address, slash, prefix = value.partition('/')
+            valid = ('%' not in address and ip_address(address).version == (6 if ipv6 else 4)
+                     and (not slash or (prefix.isdecimal() and len(prefix) <= 3
+                                        and int(prefix) <= (128 if ipv6 else 32))))
+        except ValueError:
+            pass
+    elif option in ('--dport', '--sport', '--dports', '--sports'):
+        valid = _ports(value, option.endswith('s'))
+    elif option in ('-i', '-o'):
+        valid = bool(re.fullmatch(r'[a-zA-Z0-9_.:-]{1,15}\+?', value)) and len(value) <= 15
+    elif option in ('-p', '-m'):
+        names = {'tcp', 'udp', 'sctp', 'esp', 'ah', 'udplite'}
+        names.update(('ipv6-icmp', 'icmpv6') if ipv6 else ('icmp',))
+        if option == '-m':
+            names.update(('multiport', 'conntrack', 'state', 'limit', 'recent', 'comment'))
+        else:
+            names.update(('all', 'gre'))
+            if not ipv6:
+                names.add('igmp')
+        valid = value in names
+    elif option in ('--ctstate', '--state'):
+        valid = set(value.split(',')) <= {'INVALID', 'ESTABLISHED', 'NEW', 'RELATED', 'UNTRACKED', 'DNAT', 'SNAT'}
+    elif option in ('--icmp-type', '--icmpv6-type'):
+        valid = (option == ('--icmpv6-type' if ipv6 else '--icmp-type')
+                 and (value in ('echo-request', 'echo-reply', 'destination-unreachable', 'time-exceeded',
+                                'parameter-problem', 'any')
+                      or (re.fullmatch(r'\d{1,3}(/\d{1,3})?', value) is not None
+                          and all(int(part) <= 255 for part in value.split('/')))))
+    elif option == '--limit':
+        valid = bool(re.fullmatch(r'[1-9]\d{0,8}(/(sec(ond)?|min(ute)?|hour|day))?', value))
+    elif option in ('--limit-burst', '--seconds', '--hitcount'):
+        valid = value.isdecimal() and len(value) <= 10 and 0 < int(value) < 2**32
+    elif option == '--log-level':
+        valid = value in ('emerg', 'alert', 'crit', 'error', 'warning', 'notice', 'info', 'debug', *'01234567')
+    elif option == '--reject-with':
+        valid = value == 'tcp-reset' or value in (
+            ('icmp6-no-route', 'icmp6-adm-prohibited', 'icmp6-addr-unreachable', 'icmp6-port-unreachable')
+            if ipv6 else ('icmp-net-unreachable', 'icmp-host-unreachable', 'icmp-port-unreachable',
+                          'icmp-proto-unreachable', 'icmp-net-prohibited', 'icmp-host-prohibited',
+                          'icmp-admin-prohibited'))
+    elif option == '--name':
+        valid = bool(re.fullmatch(r'[a-zA-Z0-9_-]{1,199}', value))
+    elif option in ('--log-prefix', '--comment'):
+        valid = len(value) <= (29 if option == '--log-prefix' else 255)
+    _require(valid, 'firewall-unverified')
+
+
 def _rules(data: bytes, ipv6: bool) -> None:
     tag = b'happyranch-home-headscale'
     _require(tag not in data.lower() and tag.hex().encode() not in data.lower(), 'firewall-residue')
@@ -452,22 +535,8 @@ def _rules(data: bytes, ipv6: bool) -> None:
             fields = shlex.split(line.decode('ascii'))
             _require(len(fields) >= 4 and fields[0] == '-A' and fields[1].encode() in chains
                      and fields.count('-j') == 1, 'firewall-unverified')
-            index = 2
-            while index < len(fields):
-                option = fields[index]
-                index += 1
-                if option in ('--syn', '--rcheck', '--update', '--set', '--rttl', '--rsource', '--rdest'):
-                    continue
-                _require(option in ('-p', '-s', '-d', '-i', '-o', '-m', '-j', '--dport', '--sport',
-                                    '--dports', '--sports', '--ctstate', '--state', '--icmp-type',
-                                    '--icmpv6-type', '--limit', '--limit-burst', '--log-prefix',
-                                    '--log-level', '--reject-with', '--comment', '--name', '--seconds',
-                                    '--hitcount') and index < len(fields) and fields[index]
-                         and not fields[index].startswith('-'), 'firewall-unverified')
-                if option == '-j':
-                    _require(fields[index] in ('ACCEPT', 'DROP', 'REJECT', 'RETURN', 'LOG')
-                             or fields[index].encode() in chains, 'firewall-unverified')
-                index += 1
+            for option, value in _operands(fields):
+                _validate_operand(option, value, ipv6, chains)
     _require(all(prefix + name in chains for name in (b'input', b'output', b'forward')), 'firewall-unverified')
 
 
@@ -529,7 +598,8 @@ def _effects(accounts):
         owner = accounts.get('happyranch-headscale' if account == 'happyranch-headscale' else 'happyranch')
         for base in ('run/', 'var/lib/'):
             private = account == 'happyranch-headscale' or (base == 'var/lib/' and account.endswith('sidecar'))
-            path = _directory(base + account, owner, 0o700 if private else 0o755)
+            mode = (0o700, 0o755) if account == 'happyranch-connector' else (0o700 if private else 0o755)
+            path = _directory(base + account, owner, mode)
             _require(path is None or (owner and not _names(path)), 'service-residue')
 
 

@@ -200,10 +200,14 @@ class HomeAudit:
         """Bind this worker's settlement to admission without locking out its child."""
         self._admitted.lifecycle = (activation, remaining)
         self._admitted.owner = None
+        self._admitted.lost = False
+        self._admitted.pin = None
         try:
             yield
         finally:
-            del self._admitted.lifecycle, self._admitted.owner
+            if self._admitted.pin is not None:
+                os.close(self._admitted.pin)
+            del self._admitted.lifecycle, self._admitted.owner, self._admitted.lost, self._admitted.pin
 
     @contextmanager
     def admission(self) -> Iterator[None]:
@@ -287,6 +291,42 @@ class HomeAudit:
                 or info.st_size > MAX_FILE_BYTES):
             raise AuditRefused('custody')
 
+    def check_owner(self) -> None:
+        """Compare the actual binding with the first intent, even after child exit."""
+        if self._admitted.lost or self._admitted.lifecycle[0]() != self._admitted.owner:
+            self._admitted.lost = True
+            raise AuditRefused('custody')
+
+    def _check_current(self, directory: int, descriptor: int | None = None) -> None:
+        # Rotation, tail reads, partial writes and either fsync can all block.
+        # Never follow a changed log to write uncertainty after losing its lock.
+        lifecycle = getattr(self._admitted, 'lifecycle', None)
+        try:
+            if lifecycle is not None:
+                self.check_owner()
+            else:
+                current = self._directory()
+                try:
+                    if not os.path.samestat(os.fstat(directory), os.fstat(current)):
+                        raise AuditRefused('custody')
+                finally:
+                    os.close(current)
+                if __package__:
+                    from .source_record import _check_release
+                    _check_release()
+            if descriptor is not None:
+                info = os.fstat(descriptor)
+                self._file_info(info)
+                if not os.path.samestat(info, os.stat(self.path.name, dir_fd=directory, follow_symlinks=False)):
+                    raise AuditRefused('custody')
+            # Resolve the directory again after the epoch and named-log reads.
+            if not os.path.samestat(os.fstat(directory), os.stat(self.path.parent, follow_symlinks=False)):
+                raise AuditRefused('custody')
+        except Exception:
+            if lifecycle is not None:
+                self._admitted.lost = True
+            raise
+
     def _open(self, directory: int) -> int:
         # A waiter can have the old inode open across rotation. Only the
         # current name, locked and revalidated, can receive another append.
@@ -298,6 +338,7 @@ class HomeAudit:
                 descriptor = os.open(self.path.name, _FILE_FLAGS, dir_fd=directory)
             except FileNotFoundError:
                 try:
+                    self._check_current(directory)
                     descriptor = os.open(self.path.name, _FILE_FLAGS | os.O_CREAT | os.O_EXCL,
                                          0o600, dir_fd=directory)
                 except FileExistsError:
@@ -308,15 +349,14 @@ class HomeAudit:
                     flags = fcntl.LOCK_NB if getattr(self._admitted, 'directory', None) is not None else 0
                     fcntl.flock(descriptor, fcntl.LOCK_EX | flags)
                 else:
-                    activation, remaining = lifecycle
+                    _, remaining = lifecycle
                     while True:
                         try:
                             fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
                             break
                         except BlockingIOError:
                             time.sleep(min(.01, remaining()))
-                    if activation() != self._admitted.owner:
-                        raise AuditRefused('custody')
+                    self.check_owner()
                 info = os.fstat(descriptor)
                 self._file_info(info)
                 if os.path.samestat(info, os.stat(self.path.name, dir_fd=directory, follow_symlinks=False)):
@@ -342,9 +382,14 @@ class HomeAudit:
             if lifecycle is not None:
                 owner = lifecycle[0]()
                 if self._admitted.owner is None and admitted:
+                    # Keep the original inode live without retaining the admission
+                    # flock. A dup would block the separately locking child.
+                    self._admitted.pin = os.open('.', _DIRECTORY_FLAGS, dir_fd=directory)
                     self._admitted.owner = owner
                 info = os.fstat(directory)
-                if owner != self._admitted.owner or owner[:2] != (info.st_dev, info.st_ino):
+                if (self._admitted.lost or owner != self._admitted.owner
+                        or owner[:2] != (info.st_dev, info.st_ino)):
+                    self._admitted.lost = True
                     raise AuditRefused('custody')
             # Intent, device and ordinary/B6 writers keep the directory
             # lock. A lifecycle outcome needs only the audit lock: never
@@ -363,8 +408,10 @@ class HomeAudit:
                     pass
                 else:
                     self._file_info(info)
+                self._check_current(directory, descriptor)
                 os.rename(self.path.name, backup, src_dir_fd=directory, dst_dir_fd=directory)
                 os.fsync(directory)
+                self._check_current(directory)
                 previous = descriptor
                 descriptor = None
                 try:
@@ -377,14 +424,18 @@ class HomeAudit:
                     raise AuditRefused('unavailable')
             remaining = memoryview(separator + data)
             while remaining:
+                self._check_current(directory, descriptor)
                 written = os.write(descriptor, remaining)
                 if written <= 0:
                     raise AuditRefused('unavailable')
                 remaining = remaining[written:]
+            self._check_current(directory, descriptor)
             os.fsync(descriptor)
+            self._check_current(directory, descriptor)
             # An existing entry may be left by an interrupted create/rotation.
             # Establish its durability before every successful acknowledgement.
             os.fsync(directory)
+            self._check_current(directory, descriptor)
         except OSError:
             raise AuditRefused('unavailable') from None
         finally:

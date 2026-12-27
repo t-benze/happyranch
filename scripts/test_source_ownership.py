@@ -772,7 +772,9 @@ def test_aliased_credential_never_opened(host, monkeypatch, alias):
 @pytest.mark.parametrize('drift', ['wants', 'drop-in', 'activation', 'audit', 'backup', 'config',
                                     'comments', 'incomplete', 'wrong-family', 'service.d', 'generated', 'lib',
                                     'worker', 'sibling', 'search', 'cred-mode', 'cred-residue',
-                                    'v4-dangling', 'v6-dangling', 'v4-oversize', 'v6-oversize'])
+                                    'v4-dangling', 'v6-dangling', 'v4-oversize', 'v6-oversize',
+                                    *(family + '-' + fault for family in ('v4', 'v6')
+                                      for fault in ('cidr', 'truncated', 'port', 'range', 'state', 'limit'))])
 def test_inventory_drift(host, drift, retire, monkeypatch):
     v = host
     if retire:
@@ -817,6 +819,14 @@ def test_inventory_drift(host, drift, retire, monkeypatch):
             if bool(ipv6) == drift.startswith('v6-'):
                 if drift.endswith('oversize'):
                     data = data.ljust((1 << 20) + 1)
+                elif not drift.endswith('dangling'):
+                    operand = {
+                        'cidr': b'-s 2001:db8::/' if ipv6 else b'-s 192.168.1.0/',
+                        'truncated': b'-m multiport --dports 80,',
+                        'port': b'--dport 65536', 'range': b'--sport 90:80',
+                        'state': b'-m conntrack --ctstate NEW,', 'limit': b'-m limit --limit 3/',
+                    }[drift[3:]]
+                    data = data.replace(b'--dport 28443', operand)
                 else:
                     data = data.replace(b'-j ACCEPT', b'-j ACCEPT --dport')
             put(v.root / 'etc/ufw' / name, data)
@@ -830,6 +840,8 @@ def test_inventory_drift(host, drift, retire, monkeypatch):
         if not path.is_symlink() and path.is_dir() and path.stat().st_mode & 0o022:
             path.chmod(0o755)
     before = metadata(v.root)
+    if drift.startswith(('v4-', 'v6-')):
+        manual = {p: p.read_bytes() for p in (v.root / 'etc/ufw').iterdir()}
     if drift.endswith('oversize'):
         reads = watch(monkeypatch)
     if not retire:
@@ -839,6 +851,8 @@ def test_inventory_drift(host, drift, retire, monkeypatch):
     assert metadata(v.root) == before
     if drift.endswith('oversize'):
         assert ('user.rules' if drift.startswith('v4') else 'user6.rules') not in reads
+    if drift.startswith(('v4-', 'v6-')):
+        assert all(p.read_bytes() == data for p, data in manual.items())
     if retire:
         # Package vetoes precede reading the intent. Confirm both durable
         # records independently, then inspect again after removing the drift.
@@ -868,7 +882,9 @@ def test_inert_credstore_and_manual_rules(host, mode):
     path.mkdir(mode=mode)
     with v.io._directory('etc/credstore'):
         pass
-    files = {v.root / 'etc/ufw' / name: rules(ipv6).ljust(1 << 20)
+    files = {v.root / 'etc/ufw' / name: rules(ipv6).replace(
+                 b'--dport 28443', (b'-s 2001:db8::/64' if ipv6 else b'-s 192.168.1.0/24')
+                 + b' -m multiport --dports 80,443,65534:65535').ljust(1 << 20)
              for ipv6, name in enumerate(('user.rules', 'user6.rules'))}
     for file, data in files.items():
         put(file, data)
@@ -1037,3 +1053,59 @@ def test_refresh_refuses_other_borrowers(host):
         fcntl.flock(outside, fcntl.LOCK_EX | fcntl.LOCK_NB)
     finally:
         os.close(outside)
+
+
+@pytest.mark.parametrize('base', ['run', 'var/lib'])
+@pytest.mark.parametrize('case', ['0700', '0755', 'owner', 'mode', 'residue'])
+@pytest.mark.parametrize('drift', [False, True])
+def test_connector_mount(host, monkeypatch, base: str, case: str, drift: bool) -> None:
+    v = host
+    if drift:
+        v.store().claim(v.intent, lambda: v.intent)
+    path = v.root / base / 'happyranch-connector'
+    path.mkdir(mode=0o755)
+    original = Path.lstat
+    def service(p: Path) -> os.stat_result:
+        info = original(p)
+        if p != path:
+            return info
+        fields = list(info)
+        fields[4:6] = [810, 810] if case != 'owner' else [811, 810]
+        return os.stat_result(fields)
+
+    def query(*args: str) -> str:
+        if args == ('/usr/bin/passwd', '-S', 'happyranch'):
+            return 'happyranch L 01/01/2026 0 99999 7 -1'
+        if args[0] == '/usr/bin/getent':
+            row = {'group': 'happyranch:x:810:',
+                   'passwd': 'happyranch:x:810:810::/nonexistent:/usr/sbin/nologin'}[args[1]]
+            if len(args) == 2:
+                return native(*args) + '\n' + row
+            if args[2] in ('happyranch', '810'):
+                return row
+        return native(*args)
+
+    monkeypatch.setattr(inventory, '_query', query)
+    monkeypatch.setattr(Path, 'lstat', service)
+    assert inventory._accounts() == {'happyranch': (810, 810)}
+    path.chmod({'0755': 0o755, 'mode': 0o750}.get(case, 0o700))
+    if case == 'residue':
+        put(path / 'retained', b'inert')
+    before = metadata(v.root)
+    if case in ('0700', '0755'):
+        if not drift:
+            assert status(v) == 'free-matching'
+            v.store().claim(v.intent, lambda: v.intent)
+        v.store().abandon(v.intent, lambda: v.intent)
+        assert status(v) == 'free-matching'
+        assert metadata(v.root)[str(path.relative_to(v.root))] == before[str(path.relative_to(v.root))]
+        assert not list(path.iterdir())
+    else:
+        if not drift:
+            assert status(v) in ('foreign-path', 'service-residue')
+        with pytest.raises(Conflict):
+            (v.store().abandon if drift else v.store().claim)(v.intent, lambda: v.intent)
+        assert metadata(v.root) == before
+        if drift:
+            assert (v.root / STATE / NAME).read_bytes() == v.intent.encode()
+            assert (v.root / STATE / 'source-home.anchor').read_bytes() == v.intent.anchor()

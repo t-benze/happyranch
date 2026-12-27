@@ -440,7 +440,8 @@ class RemoteAccessHelper:
                 epoch = _source_record.release_epoch(directory, (self.audit.uid, self.audit.gid))
                 current = self.audit._directory()
                 try:
-                    if not os.path.samestat(info, os.fstat(current)):
+                    named = os.fstat(current)
+                    if not os.path.samestat(info, named) or stat.S_IMODE(named.st_mode) != 0o700:
                         raise Refused('changed')
                 finally:
                     os.close(current)
@@ -1128,6 +1129,8 @@ class RemoteAccessHelper:
                     if self.cancelled or self.inflight is not capture:
                         raise Refused('disconnected')
                     operation._revalidate()
+                    self.audit.check_owner()
+                    operation.budget.remaining()
 
                 before_commit()
                 dispatched = True  # Child transport loss cannot prove no mint.
@@ -1146,7 +1149,10 @@ class RemoteAccessHelper:
                 # B16 fsync and reply validation consume the SAME original budget.
                 before_commit()
                 _helper_invite.validate_issued(frame)  # Final blocking read may outlive the invite.
+                self.audit.check_owner()
                 operation.budget.remaining()
+                if self.cancelled or self.inflight is not capture or time.time() >= frame['expires_at']:
+                    raise Refused('unavailable')
                 result = {'outcome': 'complete', 'invite': 'issued', 'cleanup': 'not_needed',
                           'expires_at': frame['expires_at']}
                 reply_attempted = True
