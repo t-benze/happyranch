@@ -195,18 +195,28 @@ The firing path is the working-hours wake path with `fire_at` swapped in for the
 cadence slot grid. Concretely, it reuses each of these components **unchanged in
 contract**:
 
-1. **A scheduler loop** mirroring `work_hours_scheduler_loop`
-   (`work_hours_scheduler.py:332`): a ~60s tick that, per org, selects `armed`
-   rows with `fire_at <= now`, and for each enqueues a job onto a queue. The
-   *only* new decision logic is "is this row due?" (a `fire_at` comparison) and,
-   for weekly rows, "compute next `fire_at`" (the §5 shared helper). It never
-   backfills — like `current_due_slot`, only the current due instant fires.
+1. **A scheduler loop** samples a cutoff about once a minute per org. Its
+   list of armed rows with `fire_at <= cutoff` supplies candidates. Before
+   claiming or resolving a miss, take the producer move gate then the shared
+   database lock and reserve the SQLite writer. Require the row to remain
+   armed and due at that cutoff with the selected ID, UTC `fire_at` and
+   pre-dispatch `fire_count`. Hold that protection through the write. A stale
+   selection leaves the row, audit log, tick count and queue unchanged.
+   Even an already-due replacement needs a fresh selection.
+
+   Use the current recurrence, anchor, target, expiry and indefinite flag.
+   Weekly and native recurring occurrences more than 120 seconds late skip
+   directly past the cutoff without consuming success history. Preserve natural
+   date end and no-candidate failure. A finite schedule expires only when the
+   next instant exceeds its expiry. Audit each outcome after the winning write.
+   Only a winning `armed → firing` claim adds one to the tick count and enqueues
+   a job. The write timestamp can be later than the sampled cutoff.
 2. **The wake queue** (`wake_queue.py`): the same unbounded-`asyncio.Queue`
    pattern (`WakeJob` → a `ScheduleJob(org_slug, schedule_id)`), the same
    `put` / `put_nowait` no-loop escape hatch (LRN-005), the same
    `wake_worker_loop` drain-into-runner shape.
-3. **A runner** mirroring `run_wake` (`wake_runner.py:113`): transition
-   `armed → firing`, compose a trigger prompt (the analogue of
+3. **A runner** mirroring `run_wake` (`wake_runner.py:113`): for a claimed
+   row, compose a trigger prompt (the analogue of
    `build_wake_prompt`), run **one** executor session in the agent's workspace
    whose only job is to self-dispatch, record token usage under a **new scope**
    `scope_type="schedule"` / `scope_id=<SCHEDULE-NNN>` (mirroring
@@ -322,7 +332,12 @@ New audit actions, mirroring the `work_hour_*` family in `audit_logger.py:1241`:
 `schedule_created`, `schedule_fired`, `schedule_spawned` (carries the
 `spawned_task_ids`), `schedule_completed` / `schedule_failed` / `schedule_timeout`
 (fire-session terminal states), `schedule_paused`, `schedule_cancelled`,
-`schedule_edited`, `schedule_expired`.
+`schedule_edited`, `schedule_expired`. The scheduler records `schedule_claimed`
+for a claim and `occurrence_missed` for a skip.
+
+Run the focused selection and write checks from the repository root in the
+locked Python environment with `python -B -m unittest scripts.test_todo_scheduler -v`.
+They use a private org and queue without starting a worker.
 
 **Convention preserved, not overloaded:** these rows set `task_id=<SCHEDULE-NNN>`
 — the documented scope-prefix / `audit_log.task_id`-as-scope-id use, exactly as
