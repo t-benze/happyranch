@@ -662,6 +662,13 @@ function startServer(root) {
           }
           if (selectedSlice === 'settings-navigation' && request.method === 'GET') {
             response.on('finish', () => { row.status = response.statusCode; });
+            if (p === held.emptyPolicy) {
+              const { team, target_manager, can_mutate, bootstrap_template, v2_starter, selector_id } = W4C_POLICY;
+              response.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+              response.end(JSON.stringify({ team, target_manager, can_mutate, bootstrap_template, v2_starter, selector_id,
+                family: 'empty', selector_epoch: 0, bootstrap_required: true }));
+              return;
+            }
             if (p === held.noManager) {
               response.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
               response.end(JSON.stringify({ teams: [{ ...API_ROUTES[p].teams[0], manager: null }] }));

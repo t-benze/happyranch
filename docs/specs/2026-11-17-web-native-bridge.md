@@ -986,9 +986,13 @@ and Escape or Close returns to the invoker or recovery/Main fallback.
 Closing never cancels an attempt, disconnects, or resets its phase,
 deadline or result. Use the current web locale.
 
-Preserve unaffected Main editors and their exact owner state. This includes
-a sole team escalation policy draft during same-organization Settings
-navigation. A custom skill creation that finishes behind Settings opens
+Preserve unaffected Main editors and their exact owner state. During
+same-organization Settings navigation and return, retain the mounted team
+escalation policy editor even for an untouched starter. Keep its pending
+activation, verification, result and exact retry without requiring leave
+consent for unchanged text. Dismiss any unsubmitted policy confirmation
+on entry and never reopen it on return.
+A custom skill creation that finishes behind Settings opens
 its saved detail only on explicit return to that editor. The single
 contextual gate names affected pages, computers, organizations and edits.
 Keep editing is the safe default. Discard rechecks current context and covers
@@ -1007,6 +1011,8 @@ A failed Agents or Teams reread keeps the policy leave decision operable,
 including behind Settings. Keep the unsent pair, its revision and any
 pending activation, result or exact retry. Unmount policy queries and
 controls until the same organization, manager and team are eligible.
+After a failure behind Settings, wait for both list refreshes to settle
+before remounting the card, including on return to Main.
 Require successful policy readback before reporting success. Recovery must
 never resend a write. Confirmed eligibility loss or identity change cancels
 an affected exit before retiring the draft and operation.

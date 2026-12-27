@@ -1,5 +1,5 @@
 import { IdentityName } from '@/shared/identities/IdentityName';
-import { useEffect, useState } from 'react';
+import { useContext, useEffect, useLayoutEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { Button } from '@/design-system/primitives/Button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/design-system/primitives/Dialog';
@@ -8,7 +8,7 @@ import { isEligiblePolicyManager } from '@/hooks/authorityPolicy';
 import { useTeamsList } from '@/hooks/teams';
 import { TeamEscalationPolicyCard, usePolicyEditor } from './TeamEscalationPolicyCard';
 import { useTranslation } from '@/hooks/i18n';
-import { useConfigOwner, useOwnNavigationBlocker } from '@/shared/owners';
+import { MainBehindSettings, useConfigOwner, useOwnNavigationBlocker } from '@/shared/owners';
 
 type Manager = { name: string; team: string; role: string };
 
@@ -89,6 +89,7 @@ export function TeamEscalationPolicyPage(): JSX.Element {
           key={JSON.stringify([slug, manager.name, manager.team, draftKey])}
           agent={manager}
           available={available}
+          refreshing={agents.fetchStatus !== 'idle' || teams.fetchStatus !== 'idle'}
           onDraftChange={setDraft}
         />
       )}
@@ -108,17 +109,28 @@ export function TeamEscalationPolicyPage(): JSX.Element {
   );
 }
 
-function PolicyEditor({ agent, available, onDraftChange }: {
+function PolicyEditor({ agent, available, refreshing, onDraftChange }: {
   agent: Manager;
   available: boolean;
+  refreshing: boolean;
   onDraftChange: (key: string | null) => void;
 }) {
   const routes = useAgentsRoutes();
   const { t } = useTranslation();
   const session = usePolicyEditor(available, onDraftChange);
+  const behindSettings = useContext(MainBehindSettings);
+  const [recovering, setRecovering] = useState(false);
+  // After a hidden outage, one list can recover while the other still
+  // shows its previous result. Wait for both before remounting the card.
+  useLayoutEffect(() => {
+    if (behindSettings && !available) setRecovering(true);
+    else if (available && !refreshing) setRecovering(false);
+  }, [behindSettings, available, refreshing]);
+
   // The editor outlives a failed reread. Only current eligibility mounts
   // the sensitive queries, confirmation dialog and editable controls.
   if (!available) return null;
+  if (recovering) return <div className="text-text-muted p-8">{t('agents.policy.loadingAgent')}</div>;
   return (
     <div className="bg-surface-canvas h-full overflow-y-auto">
       <section className="mx-auto w-full max-w-4xl p-4 sm:p-8" aria-labelledby="team-policy-page-heading">

@@ -158,9 +158,15 @@ function PageOutlet({ desktopMain }: { desktopMain?: { current: Location | null 
   const settings = isSettingsPath(page.pathname) || isWorkflowSetupPath(page.pathname);
   const previous = desktopMain?.current;
   const wasSettings = useRef(settings);
+  const keepEditor = () => {
+    const owners = read().filter(owner => owner.scope === 'main' && !owner.detached);
+    // An untouched policy starter can own a submission or exact retry
+    // without an unsent edit. Its lifetime is independent of leave consent.
+    return owners.some(owner => owner.page === 'agents.escalationPolicy') ||
+      selectOwnerBlocking(owners).level !== 'none';
+  };
   const retained = settings && previous && orgOfPath(previous.pathname) === orgOfPath(page.pathname)
-    && main.current && (wasSettings.current ||
-      selectOwnerBlocking(read(), owner => owner.scope === 'main' && !owner.detached).level !== 'none');
+    && main.current && (wasSettings.current || keepEditor());
 
   useLayoutEffect(() => {
     if (!settings && wasSettings.current) document.getElementById(MAIN_CONTENT_ID)?.focus();

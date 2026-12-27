@@ -56,8 +56,8 @@ export async function runSettingsNavigationCases(h, { org, policy, skill, held, 
   const preferences = q('.settings-row[href$="/preferences"]');
   const policySave = button(h.tr('en', 'agents.policy.save'));
 
-  // Keep the original POST open across a real list failure. Dispatch reconnect
-  // events without breaking the transport carrying the deliberately held POST.
+  // Dispatch reconnect events without breaking the held POST. The untouched
+  // pending starter needs no outage to expose a lost editor on return.
   const policyField = '[data-testid="team-escalation-policy"] textarea';
   const policyPage = policy.path.slice(root.length);
   const projection = '/api/v1' + policy.path;
@@ -68,16 +68,21 @@ export async function runSettingsNavigationCases(h, { org, policy, skill, held, 
   const statusText = q('[data-testid="team-escalation-policy"] [role=status]');
   const unknown = `[${statusText}?.innerText === ${warning}, ${retry}?.disabled, ${policySave}?.disabled]`;
   const pending = `[${saving}?.disabled, !!${policySave}, !!${retry}]`;
-  for (const [id, interrupt, desktop] of [
-    ['policy-pending', false, true],
-    ['policy-unknown', true, true],
-    ['policy-browser-pending', false, false],
+  for (const { id, interrupt, desktop = true, starter = false } of [
+    { id: 'policy-pending' },
+    { id: 'policy-unknown', interrupt: true },
+    { id: 'policy-browser-pending', desktop: false },
+    { id: 'policy-starter-pending', starter: true },
+    { id: 'policy-starter-unknown', starter: true, interrupt: true },
   ]) {
-    const list = `/api/v1/orgs/${org}/${desktop ? 'teams' : 'agents'}`;
+    const list = `/api/v1/orgs/${org}/${desktop && !starter ? 'teams' : 'agents'}`;
+    const pair = starter ? ['Escalate starter.', 'Continue starter.'] : [policy.draft, 'Continue «raw» ordinary work.'];
+    const selector = starter ? null : 'APS-' + 'b'.repeat(64);
     const posts = [];
     held.policyPosts = posts;
-    await open(id, 'An unresolved activation keeps its identity through list loss', policyPage, policyField, desktop);
-    await fill(policyField, policy.draft);
+    if (starter) held.emptyPolicy = projection;
+    await open(id, 'An unresolved activation keeps its identity until explicit retry', policyPage, policyField, desktop);
+    if (!starter) await fill(policyField, policy.draft);
     await click(policySave);
     await click(button(h.tr('en', 'agents.policy.confirmSave')));
     check('one pending activation', [posts.length, await read(pending)], [1, [true, false, false]]);
@@ -85,9 +90,9 @@ export async function runSettingsNavigationCases(h, { org, policy, skill, held, 
     const body = JSON.parse(first.raw);
     check('distinct request IDs', !!body.create_request_id && !!body.activation_request_id &&
       body.create_request_id !== body.activation_request_id, true);
-    check('edited pair and active selector', [body.team, body.action, body.what_to_escalate, body.what_not_to_escalate,
-      body.based_on_selector_id, body.expected_selector_id],
-      ['eng', 'activate', policy.draft, 'Continue «raw» ordinary work.', 'APS-' + 'b'.repeat(64), 'APS-' + 'b'.repeat(64)]);
+    check('submitted pair and selectors', [body.team, body.action, body.what_to_escalate, body.what_not_to_escalate,
+      body.based_on_selector_id === selector, body.expected_selector_id === selector],
+      ['eng', starter ? 'bootstrap' : 'activate', ...pair, true, true]);
     if (interrupt) {
       first.interrupt();
       await pause();
@@ -97,10 +102,12 @@ export async function runSettingsNavigationCases(h, { org, policy, skill, held, 
     if (desktop) {
       check('live subscription', await read("events.has('app.dialogRequested')"), true);
       await act('settingsRequest()');
+      if (starter) await route(id + '-general', general, selected);
       await click(preferences);
       check('Language selected', await read(`[location.pathname, ${q(selected)}?.innerText]`), [root + language, 'Language']);
+      if (starter) await route(id + '-language', language, selected);
     }
-    for (const status of [503, 200]) {
+    for (const status of starter && !interrupt ? [] : [503, 200]) {
       const from = ledger.length;
       if (status === 503) held.failedRead = list;
       await act(`(() => {
@@ -118,9 +125,15 @@ export async function runSettingsNavigationCases(h, { org, policy, skill, held, 
         check('eligible policy reread', statuses(projection), [200]);
       }
     }
-    if (desktop) await act('history.go(-2)');
-    check('same editor without automatic retry', [posts.length, await read(`[location.pathname, ${policy.control}?.value]`)],
-      [1, [policy.path, policy.draft]]);
+    // Observe the actual return even if a background read was missing.
+    if (starter) {
+      await act('history.back()');
+      await route(id + '-back', general, selected);
+      await act('history.back()');
+      await route(id + '-main', policyPage, 'main');
+    } else if (desktop) await act('history.go(-2)');
+    check('same editor without automatic retry', [posts.length, await read(`[location.pathname,
+      ...Array.from(document.querySelectorAll('${policyField}'), el => el.value)]`)], [1, [policy.path, ...pair]]);
     await read(`${q('[data-testid="team-escalation-policy"] button')}?.scrollIntoView({ block: 'center' })`);
     check('visible policy action', await read(`${q('[data-testid="team-escalation-policy"] button')}?.checkVisibility()`), true);
     if (!interrupt) check('still pending after return', await read(pending), [true, false, false]);
@@ -138,6 +151,7 @@ export async function runSettingsNavigationCases(h, { org, policy, skill, held, 
     posts[1]?.interrupt();
     await finish([['POST', release, undefined], ['POST', release, undefined]]);
     delete held.policyPosts;
+    delete held.emptyPolicy;
   }
   if (submissionOnly) return;
 

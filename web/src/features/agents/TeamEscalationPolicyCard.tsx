@@ -1,5 +1,5 @@
 import { useIdentityPresentation } from '@/hooks/identities';
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { AlertCircle } from 'lucide-react';
 import { Button } from '@/design-system/primitives/Button';
@@ -15,6 +15,7 @@ import {
   useTeamEscalationPolicyV2History,
 } from '@/hooks/authorityPolicy';
 import { useAgentsRoutes } from '@/hooks/agents';
+import { MainBehindSettings } from '@/shared/owners';
 import { useTranslation } from '@/hooks/i18n';
 import type { MessageKey, MessageParams } from '@/lib/i18n';
 import { formatDateShapeFor } from '@/lib/i18n/format';
@@ -164,7 +165,13 @@ export function TeamEscalationPolicyCard({ agent, session }: {
   const { t, render } = useTranslation();
   const query = useTeamEscalationPolicy(agent);
   const v2History = useTeamEscalationPolicyV2History(agent);
+  const behindSettings = useContext(MainBehindSettings);
   const [confirm, setConfirm] = useState(false);
+  // The confirmation portal is outside hidden Main. Dismiss it on entry
+  // without changing the submission or reopening it on return.
+  useEffect(() => {
+    if (behindSettings) setConfirm(false);
+  }, [behindSettings]);
   const [reviewingConflict, setReviewingConflict] = useState(false);
   const {
     editor, setEditor, dirty, message, setMessage, conflict, setConflict,
@@ -299,7 +306,7 @@ export function TeamEscalationPolicyCard({ agent, session }: {
       </label>
 
       {(validationError || message) && <p role="status" className={`mt-3 break-all text-xs ${validationError ? 'text-tier-red' : 'text-text-secondary'}`}>{validationError ? renderValidation(validationError, t) : message ? t(message.key, message.params) : null}</p>}
-      <Dialog open={confirm} onOpenChange={(open) => { if (!pending) setConfirm(open); }}>
+      {!behindSettings && <Dialog open={confirm} onOpenChange={(open) => { if (!pending) setConfirm(open); }}>
         <DialogContent aria-label={t('agents.policy.confirmAria')} closeLabel={t('common.close')}>
           <DialogHeader>
             <DialogTitle>{t('agents.policy.confirmTitle')}</DialogTitle>
@@ -310,7 +317,7 @@ export function TeamEscalationPolicyCard({ agent, session }: {
             <Button size="sm" variant="ghost" disabled={pending} onClick={() => setConfirm(false)}>{t('common.cancel')}</Button>
           </DialogFooter>
         </DialogContent>
-      </Dialog>
+      </Dialog>}
       <div className="mt-4 flex flex-wrap gap-2">
         <Button size="sm" disabled={!canSave || !!validationError || pending} onClick={() => setConfirm(true)}>{pending ? t('agents.policy.saving') : t('agents.policy.save')}</Button>
         {retryRequest && <Button size="sm" variant="ghost" disabled={pending} onClick={() => void submit(retryRequest)}>{t('agents.policy.retryExact')}</Button>}

@@ -1104,9 +1104,13 @@ The shared gate (`OwnerGateProvider`) checks every affected owner before
 leaving a page, changing organizations or opening Connection over Settings.
 On desktop, a same-org Main editor with unfinished work stays mounted in its
 own route while Settings is visible. Returning to the same path and query
-keeps that editor. The team escalation policy's private guard also keeps
-the draft across Settings entry, row changes and return. Capacity still
-guards departure from its own Settings page. A successful custom skill
+keeps that editor. The mounted team escalation policy editor also stays
+on its route when the text is unchanged. An untouched starter can have a
+pending activation, a result awaiting verification or an exact retry.
+Opening Settings dismisses an unsubmitted confirmation. Returning does
+not reopen it or send anything. Only unsent edits require leave consent
+for this editor. Capacity still guards departure from its own Settings
+page. A successful custom skill
 creation behind Settings leaves the selected row and focus alone. Returning
 to the create entry opens the saved detail without another POST. A foreground
 creation opens detail immediately. Leaving for another page checks both
@@ -1176,7 +1180,9 @@ The policy leave dialog stays available even when the Agents or Teams list
 is loading or fails. The editor keeps the unsent text pair, original
 selector, baseline, revision and unload warning. It also keeps any pending
 submission, result and exact retry, even for an unedited starter. The
-controls, confirmation and policy queries unmount. Editing resumes only
+controls, confirmation and policy queries unmount. After a failure behind
+Settings, both list refreshes must settle before the card remounts,
+even if the user returns during recovery. Editing resumes only
 after the lists confirm the same organization, manager and team and the
 policy read succeeds. An interrupted submission is never replayed on
 recovery. Only an explicit exact retry reuses both original request IDs.
