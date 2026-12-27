@@ -273,6 +273,9 @@ function ConnectionDraft({ slug, onCancel }: Props): JSX.Element {
           className={`${action} w-full disabled:border-border-default disabled:bg-surface-sunken disabled:text-text-secondary disabled:opacity-100 @md:w-auto`}
           disabled={!canTest} aria-disabled={busy || !canTest} aria-busy={busy}
           aria-describedby={id + '-notice'} onClick={test}
+          onKeyDown={event => {
+            if (event.key === 'Enter' && event.repeat) event.preventDefault();
+          }}
         >
           {busy && <LoaderCircle aria-hidden="true" className="animate-spin" />}
           {t(busy ? 'settings.memory.testing' : failed ? 'settings.memory.retry' : 'settings.memory.test')}

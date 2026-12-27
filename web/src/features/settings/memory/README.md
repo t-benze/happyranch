@@ -13,8 +13,9 @@ Custom takes a public HTTPS base including any path prefix, plus a model ID.
 The destination panel shows the final path. The server owns DNS, TLS, content
 screening and the fixed sample. See the [connection contract](../../../../../docs/specs/2026-12-27-memory-connection.md).
 
-Only activating Test or Retry calls `settings.testMemoryConnection`. Each
-attempt uses the current password input, outside query and mutation caches.
+Only activating Test or Retry calls `settings.testMemoryConnection`. Holding
+Enter starts at most one attempt, even if the response arrives before release.
+Each attempt uses the current password input, outside query and mutation caches.
 The key stays in that masked field for manual retry at the same destination.
 Changing provider, region or any part of the base clears it. Every edit
 invalidates the result and aborts pending work. Cancel, Escape outside a
