@@ -646,7 +646,7 @@ class MemoryConnection(unittest.IsolatedAsyncioTestCase):
         commit = memory_index.Index.commit
         eligible = ("history", "poll", "queued", "overlap", "unpolled", "poll-active", "rename")
         interrupted = ("timeout", "cancel-active", "stop", "revoke", "absent", "rewrite",
-                       "cancel-admission", "expire-admission")
+                       "cancel-admission", "expire-admission", "poll-absent")
         for i, mode in enumerate(eligible + interrupted):
             n = 3*i + 1
             if mode == "history":
@@ -731,7 +731,8 @@ class MemoryConnection(unittest.IsolatedAsyncioTestCase):
                         self.assertFalse(index.active() or put.done())
                         self.assertEqual(len(self.requests) - before, sent)
                         cold_index(self.ring, self.org.root, [] if polled else ["pending"])
-                        if mode in ("poll", "overlap", "stop", "revoke", "cancel-admission", "expire-admission"):
+                        if mode in ("poll", "poll-absent", "overlap", "stop", "revoke",
+                                    "cancel-admission", "expire-admission"):
                             status = await self.history("progress", active)
                             self.assertEqual((status["usable"], status["pending"]), (0, 0))
                             cold_index(self.ring, self.org.root, [])
@@ -750,7 +751,7 @@ class MemoryConnection(unittest.IsolatedAsyncioTestCase):
                             cold_index(self.ring, self.org.root, None)
                             active = await self.action("confirm", await self.review())
                             before += 1  # New Test request, same destination.
-                        elif mode == "absent":
+                        elif mode in ("absent", "poll-absent"):
                             ledger, = self.derived()
                             self.assertTrue(ledger.name.endswith("-ledger"))
                             ledger.unlink()
@@ -797,7 +798,7 @@ class MemoryConnection(unittest.IsolatedAsyncioTestCase):
                     path = scope.memory / f"{mid}-fruit-{final}.md"
                     await self.cold_check(["usable"], {mid: hashlib.sha256(path.read_bytes()).hexdigest()})
                     self.assertEqual(len(self.derived()), 2)
-                elif mode in ("absent", "revoke"):
+                elif mode in ("absent", "poll-absent", "revoke"):
                     self.assertFalse(self.derived())
                 else:
                     cold_index(self.ring, self.org.root, ["pending"] if mode in ("timeout", "rewrite") else [])
@@ -811,13 +812,17 @@ class MemoryConnection(unittest.IsolatedAsyncioTestCase):
     async def test_timeout_during_history(self) -> None:
         import hashlib
         from runtime.daemon import memory_index
+        from runtime.infrastructure import memory_embeddings
         from runtime.infrastructure.memory_index import open_scope
 
+        route = PREFIX + "/agents/worker/memory/entries/"
+        index = memory_index.index_for(self.org)
         mid = await self.note(1)
         second = await self.note(2)
         original = memory_index.committed
         expected = []
-        for n, mode in ((1, "504"), (3, "deadline")):
+        for n, mode in ((1, "queued-504"), (3, "queued-deadline"), (5, "504"),
+                        (7, "deadline"), (9, "poll-absent")):
             active = await self.action("confirm", await self.review())
             preview = await self.history("preview", active)
             self.assertEqual(preview["eligible"], 2)
@@ -827,8 +832,12 @@ class MemoryConnection(unittest.IsolatedAsyncioTestCase):
             before = len(self.requests)
             self.arrived.clear()
             self.release.clear()
-            await self.history("start", active, proof=preview["proof"])
-            await asyncio.wait_for(self.arrived.wait(), 2)
+            # Fit the real exchange deadline inside the queued PUT's one-second budget.
+            budget = .5 if mode == "queued-deadline" else memory_embeddings.TIMEOUT_SECONDS
+            with patch.object(memory_embeddings, "TIMEOUT_SECONDS", budget):
+                await self.history("start", active, proof=preview["proof"])
+                await asyncio.wait_for(self.arrived.wait(), 2)
+            batch, = index.tasks
             expected.append(f"Harvest {n}\nOrchard {n}\n")
             self.assertTrue(self.requests[-1][3]["input"] == expected[-1])
             audited, resume = asyncio.Event(), asyncio.Event()
@@ -846,18 +855,42 @@ class MemoryConnection(unittest.IsolatedAsyncioTestCase):
                     rows = db.execute("SELECT agent, payload FROM audit_log WHERE action='memory_updated' AND id>?",
                                       (last,))
                     self.assertEqual([(agent, json.loads(data)["id"]) for agent, data in rows], [("worker", mid)])
-                    # Let the first request time out. The second keeps the same batch alive.
                     self.arrived.clear()
-                    if mode == "504":
-                        self.status = 504
+                    if mode.startswith("queued-"):
+                        # Lock FIFO: the audited PUT must run before timeout settlement.
+                        async with index.screening, asyncio.timeout(.9):
+                            resume.set()
+                            while not index.screening._waiters:
+                                await asyncio.sleep(.001)
+                            self.assertEqual(len(index.screening._waiters), 1)
+                            if mode == "queued-504":
+                                self.status = 504
+                                self.release.set()
+                            while len(index.screening._waiters) < 2:
+                                await asyncio.sleep(.001)
+                            self.assertFalse(batch.done() or put.done())
+                            self.status = 200
+                            self.release.set()
+                    elif mode == "poll-absent":
                         self.release.set()
-                        self.release = asyncio.Event()
-                    await asyncio.wait_for(self.arrived.wait(), 7)
-                    self.status = 200
+                        await batch
+                        cold_index(self.ring, self.org.root, ["pending", "usable"], revisions)
+                        self.assertEqual((await self.history("progress", active))["usable"], 1)
+                        cold_index(self.ring, self.org.root, ["usable"], {second: revisions[second]})
+                        ledger, = (p for p in self.derived() if p.name.endswith("-ledger"))
+                        ledger.unlink()
+                    else:
+                        # The second request keeps the same batch alive after timeout.
+                        if mode == "504":
+                            self.status = 504
+                            self.release.set()
+                            self.release = asyncio.Event()
+                        await asyncio.wait_for(self.arrived.wait(), 7)
+                        self.status = 200
+                        self.assertTrue(self.requests[-1][3]["input"] == "Harvest 2\nOrchard 2\n")
+                        self.assertFalse(put.done())
+                        cold_index(self.ring, self.org.root, ["pending", "pending"], revisions)
                     expected.append("Harvest 2\nOrchard 2\n")
-                    self.assertTrue(self.requests[-1][3]["input"] == expected[-1])
-                    self.assertFalse(put.done())
-                    cold_index(self.ring, self.org.root, ["pending", "pending"], revisions)
                     resume.set()
                     self.assertEqual(await put, mid)
                 finally:
@@ -866,14 +899,26 @@ class MemoryConnection(unittest.IsolatedAsyncioTestCase):
                     resume.set()
                     await put
             await self.drain()
+            latest = await self.client.get(route + mid)
+            self.assertEqual(latest.status_code, 200)
+            self.assertEqual(latest.json()["slug"], f"fruit-{n+2}")
+            hits = await self.client.post(route + "search", json={"query": f"Orchard {n+2}"})
+            self.assertTrue(hits.status_code == 200 and any(h["id"] == mid for h in hits.json()["hits"]))
             with self.subTest(mode=mode):
                 count = len(self.requests) - before
-                print(mode, "history N", count, "audits 1")
+                inputs = [r[3]["input"] for r in self.requests[before:]]
+                print(mode, "history N", count, "audits 1 GET/search 200", inputs)
                 self.assertEqual(count, 2)
-                cold_index(self.ring, self.org.root, ["pending", "usable"], revisions)
-                status = await self.history("progress", active)
-                self.assertEqual((status["usable"], status["pending"]), (1, 0))
-                await self.cold_check(["usable"], {second: revisions[second]})
+                self.assertEqual(inputs, expected[-2:])
+                if mode == "poll-absent":
+                    self.assertFalse(any(p.name.endswith("-ledger") for p in self.derived()))
+                    status = await self.history("progress", active)
+                    self.assertEqual((status["usable"], status["pending"]), (0, 0))
+                else:
+                    cold_index(self.ring, self.org.root, ["pending", "usable"], revisions)
+                    status = await self.history("progress", active)
+                    self.assertEqual((status["usable"], status["pending"]), (1, 0))
+                    await self.cold_check(["usable"], {second: revisions[second]})
             await self.action("disable", dict(revision=active["revision"]))
         self.wire(expected)
 

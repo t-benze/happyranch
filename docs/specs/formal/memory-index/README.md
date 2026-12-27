@@ -8,10 +8,10 @@ grant removal and restoration, one invalidation, one restart, one observed
 retry and two abstract ticks. Edits precede any retry. At most three sends
 cover a predecessor, its latest successor and one explicit retry. The
 retry fault also permits a second retry. The model tracks one note in
-one grant at a time. It assumes that only live attempts count as active.
-It cannot detect a completed attempt left in a running batch. The ASGI
-and TLS test `test_timeout_during_history` checks that implementation
-boundary by holding a second request open after a deadline or HTTP 504.
+one grant at a time. The ASGI and TLS test `test_timeout_during_history`
+checks actual two-item batch membership, screening order and cold credit.
+It queues the PUT before settlement and also holds the second request
+open after a deadline or HTTP 504.
 
 * The first `Edit` clears old credit and any selected lead. It can
   interrupt review or pending work through staging. `priorSends` starts
@@ -24,9 +24,18 @@ boundary by holding a second request open after a deadline or HTTP 504.
   to `receipt`). Either order preserves the opportunity for `Enqueue`.
   If admission wins first, old completion has no effect. The model assumes
   one exact stamp and attempt chain for this agent, grant and note.
-  Cancellation or timeout is abstracted as `CancelAdmission`. Stop, grant
+  `CancelAdmission` abandons the PUT. Stop, grant
   loss, invalidation or restart ends continuity. An untracked rewrite,
   lost access or a matching secret counts as invalidation.
+* After a send and audit, `LoseProof` can record a known timeout while
+  settlement is pending, or ledger loss after a poll and retirement.
+  `Enqueue` then leaves the edit unfinished. `NoReplay` checks that the
+  send count stays at the predecessor's count. Each fault admits the
+  edit despite one of those conditions and reaches a second `Send`.
+  The model abstracts the timeout as a single observation, combines
+  pending phases after audit and represents the writer's missing-file
+  result directly. It cannot verify timers, lock queues, unrelated
+  batch items or the filesystem. The route tests check those orders.
 * `BeginRead` represents a stalled content screen, including progress
   competing with admission, transfer or receipt. The representative
   native slot stays occupied after caller cancellation until `Retire`.
@@ -70,21 +79,23 @@ retirement, then loses that evidence on Poll.
 
 | Config | Exit | Generated / distinct | Observation |
 | --- | --- | --- | --- |
-| current | 0 | 80039 / 19332 | Depth 26, queue empty, no error |
+| current | 0 | 80573 / 19404 | Depth 26, queue empty, no error |
+| timeout | 12 | 20138 / 5443 | Send, Edit, timeout before settlement, then a second Send |
+| missing | 12 | 33221 / 8787 | Send, Edit, RetireOld, Poll, ledger loss, then a second Send |
 | dispatch | 12 | 2009 / 734 | Stop after preparation, then Send |
-| publish | 12 | 6913 / 2031 | Stop after validation, then Return |
+| publish | 12 | 6928 / 2037 | Stop after validation, then Return |
 | screen | 12 | 2011 / 738 | Invalidate after preparation, then Send |
-| credit | 12 | 6915 / 2035 | Invalidate after validation, then Return |
+| credit | 12 | 6930 / 2041 | Invalidate after validation, then Return |
 | key | 12 | 197 / 121 | Revoke leaves the grant live during OpenKey |
 | mutex | 12 | 57 / 45 | BeginRead, Revoke leaves the grant live |
 | poll | 12 | 312 / 166 | Edit, Poll loses the sole ledger anchor, Enqueue loses the edit |
-| retire | 12 | 6880 / 2021 | Send, Edit, RetireOld loses proof, Enqueue loses the successor |
-| retirePoll | 12 | 10410 / 2926 | Send, Edit, RetireOld, Poll drops proof, Enqueue loses the successor |
+| retire | 12 | 6872 / 2022 | Send, Edit, RetireOld loses proof, Enqueue loses the successor |
+| retirePoll | 12 | 10430 / 2936 | Send, Edit, RetireOld, Poll drops proof, Enqueue loses the successor |
 | chain | 12 | 120 / 79 | Two linked edits lose the latest enqueue |
 | replace | 12 | 11 / 11 | Enqueue erases the current success |
-| retry | 12 | 26399 / 7082 | Two failures consume the same retry twice |
+| retry | 12 | 26785 / 7144 | Two failures consume the same retry twice |
 | replay | 12 | 7 / 7 | Restart queues work without a new review |
 | restore | 12 | 41 / 38 | Revoke and restore reuse the old permit |
 | use | 12 | 445 / 227 | Choose, Invalidate, Use accepts a stale candidate |
-| purge | 13 | 56075 / 14022 | A revoked success survives invalidation, restart and restore |
-| deadline | 13 | 38478 / 11217 | Revoke, restart, invalidate, restore and stutter without fallback |
+| purge | 13 | 56609 / 14094 | A revoked success survives invalidation, restart and restore |
+| deadline | 13 | 38802 / 11265 | Revoke, restart, invalidate, restore and stutter without fallback |

@@ -1806,9 +1806,13 @@ audits and the final note at the receiver, and interrupt replacement of
 usable vectors. They also retire a queued or sent predecessor after the
 PUT audit and before admission, compare both progress orders and check
 current GET, keyword search and cold vector credit. In a two-note history
-batch, the first request hits a local deadline or receives HTTP 504 while
-its edit waits for admission. The second request must proceed without a
-third send. Only the second note becomes usable. The checks also hold a
+batch, the first request hits a local deadline or receives HTTP 504.
+The audited PUT queues ahead of settlement or waits until the second
+request starts. Both orders must send just the original two notes and
+credit only the second. After normal retirement and a progress poll,
+deleting the ledger before admission must leave the edit unsent and
+the ledger absent. A poll that leaves an empty ledger still allows a
+valid successor. The checks also hold a
 Memory key read, an Org Secrets status probe and first secret creation
 on the fake OS service. Disable or removal must
 persist before release, even with a progress poll or receipt waiting for

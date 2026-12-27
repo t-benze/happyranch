@@ -256,15 +256,21 @@ admission, including during final ledger staging. On normal retirement
 it leaves its exact file stamp and attempt token on the live write chain
 for that agent, grant and note. Progress can discard the obsolete row
 before or after retirement. Only reconciliation can preserve the row's
-enrollment evidence across deletion. A pending predecessor must still be
-active or match that exact retirement. Neither path transfers old credit.
+enrollment evidence across row deletion. A valid ledger can be empty.
+If the writer finds the ledger missing, discard that grant's reconciled
+evidence before creating a fresh ledger. New creations and explicitly
+reviewed history can still start one. A pending predecessor must still
+be active or match that exact retirement. Neither path transfers old credit.
 The successor must pass fresh screening and gets its own attempt.
 
 Only the current transfer and the remaining queue count as active in
 a running batch. A finished attempt leaves that set before the next
 transfer begins. An unfinished, interrupted or timed-out pending attempt
 cannot supply retirement evidence, even if later notes are still running.
-This includes local deadlines and HTTP 408 or 504 responses. Settlement
+Local deadlines and HTTP 408 or 504 responses end eligibility as soon
+as the timeout is known, before waiting for screening. A PUT already
+queued ahead of settlement cannot use that token. Progress still lets
+the original transfer settle and the batch continue. Settlement
 or cancellation of the admission, Stop, invalidation, grant loss and
 restart end the volatile proof. It cannot bridge an untracked rewrite,
 even with identical text.

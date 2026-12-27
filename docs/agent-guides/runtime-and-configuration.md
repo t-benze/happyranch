@@ -1722,9 +1722,12 @@ vectors. During a rebuild, a valid vector still counts as usable while its
 replacement is pending, failed or unfinished. Review interrupted replacements
 in reindex mode. An eligible edit can replace work still queued or already
 sent. If that work retires after the edit is audited, the latest linked
-edit remains eligible with or without a progress poll. Old credit is lost.
-A timeout ends that attempt even while other notes in the same batch
-are running. Interrupted work cannot establish eligibility.
+edit remains eligible with or without a progress poll while the ledger
+remains valid. Losing the ledger also loses that eligibility. Old credit
+is lost in either case. Interrupted work cannot establish eligibility.
+A known timeout ends eligibility immediately, even before the transfer
+settles or the next note starts.
+The saved note remains available by keyword. Review history to enroll it again.
 A stalled OS service can delay a key read or content screening during
 progress and transfer. Disable can still revoke the grant. Restart cleans
 revoked files without resuming sends. Task briefs stay local on this path.

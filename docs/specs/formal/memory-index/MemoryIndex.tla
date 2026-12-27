@@ -49,6 +49,14 @@ RetireOld == /\ Editing /\ Allowed /\ anchor \in {"active", "polled"}
                            ELSE IF Fault = "retire" /\ priorSends = 1 THEN "none" ELSE "retired"
              /\ UNCHANGED <<core, reader>>
 
+\* The PUT is audited but still waiting. A known timeout can precede
+\* settlement. A reconciled row can outlive the ledger it came from.
+LoseProof == /\ Editing /\ Allowed /\ priorSends = 1
+             /\ (\/ /\ anchor \in {"active", "polled"} /\ anchor' = "timeout"
+                 \/ /\ anchor = "receipt" /\ anchor' = "missing")
+             /\ UNCHANGED <<core, reader>>
+Ineligible == anchor \in {"timeout", "missing"}
+
 CancelAdmission == /\ Editing /\ phase' = "unfinished" /\ anchor' = "none"
                    /\ UNCHANGED <<grant, current, permit, sends, stopped, retries, boot,
                                   disk, lead, wait, violation, retained, reader>>
@@ -61,8 +69,9 @@ Retire == /\ reader # "idle" /\ reader' = "idle"
 ReadStep == /\ (BeginRead \/ CancelRead \/ Retire) /\ UNCHANGED <<core, anchor>>
 
 Enqueue == /\ phase \in {"reviewed", "edited", "linked"} /\ Allowed
-           /\ phase' = IF (phase = "linked" /\ Fault = "chain") \/ (Editing /\ anchor = "none")
-                        THEN "lost" ELSE "queued"
+           /\ phase' = CASE Ineligible /\ Fault # anchor -> "unfinished"
+                          [] (phase = "linked" /\ Fault = "chain") \/ (Editing /\ anchor = "none") -> "lost"
+                          [] OTHER -> "queued"
            /\ disk' = IF Fault = "replace" THEN 0 ELSE disk
            /\ UNCHANGED <<grant, current, permit, sends, stopped, retries, boot, lead, wait, violation>>
 
@@ -134,15 +143,16 @@ Normal == /\ UNCHANGED <<retained, reader>>
           /\ (\/ /\ reader # "waiting"
                  /\ (Enqueue \/ OpenKey \/ Prepare \/ Send \/ Validate \/ Return \/ Fail \/ Retry)
               \/ Stop \/ Invalidate \/ Revoke \/ Restore \/ Restart \/ Choose \/ Use \/ Tick \/ Purge)
-          /\ anchor' = IF Editing' /\ Allowed' THEN anchor ELSE "none"
+          /\ anchor' = IF (Editing' \/ Ineligible) /\ Allowed' THEN anchor ELSE "none"
 Next == Edit \/ (UNCHANGED priorSends /\
-                 (Normal \/ Poll \/ RetireOld \/ CancelAdmission \/ ReadStep))
+                 (Normal \/ RetireOld \/ Poll \/ LoseProof \/ CancelAdmission \/ ReadStep))
 Clock == Tick /\ UNCHANGED <<retained, reader, anchor, priorSends>>
 Cleanup == Purge /\ UNCHANGED <<retained, reader, anchor, priorSends>>
 Spec == Init /\ [][Next]_vars /\ WF_vars(Clock) /\ WF_vars(Cleanup)
 CurrentOnly == /\ violation = "none" /\ phase # "lost"
                /\ (retained = 1 /\ grant = permit /\ current => Usable)
 NoReplay == /\ priorSends \in -1..1
+            /\ (Ineligible => sends = priorSends)
             /\ sends <= (IF priorSends = -1 THEN 0 ELSE priorSends) + 1 + retries
             /\ retries <= 1 /\ (boot = 1 => phase # "queued" \/ retries > 0)
 Clean == (disk # 0 /\ ~Usable) ~> (disk = 0)

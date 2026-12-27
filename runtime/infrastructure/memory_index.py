@@ -161,10 +161,13 @@ class Scope:
                     pass
 
     def load(self) -> Ledger:
+        return self.load_existing() or Ledger()
+
+    def load_existing(self) -> Ledger | None:
         try:
             return Ledger.model_validate_json(self._read("ledger", MAX_LEDGER_BYTES))
         except FileNotFoundError:
-            return Ledger()
+            return None
         except Exception:
             raise ConsentError("index_unavailable", 503) from None
 

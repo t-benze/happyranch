@@ -46,12 +46,13 @@ class Progress(BaseModel):
     retry_proof: str | None = None
 
 
-@dataclass(frozen=True)
+@dataclass
 class Attempt:
     agent: str
     grant: str
     identifier: str
     token: str
+    timed_out: bool = False
 
 
 @dataclass
@@ -231,7 +232,14 @@ class Index:
                         continue
                     # Never write back the speculative ledger. Stop, eager
                     # invalidation or a bystander may have won in between.
-                    ledger = await asyncio.to_thread(scope.load)
+                    ledger = await asyncio.to_thread(scope.load_existing)
+                    if ledger is None:
+                        # A poll can remove the last row, never the ledger.
+                        # Drop that proof before any writer can recreate it.
+                        for (owner, permit, _), receipt in self.writes.items():
+                            if (owner, permit) == (agent, grant):
+                                receipt.enrolled = None
+                        ledger = files.Ledger()
                     if only == "tracked" and scanned != ledger.records.keys():
                         continue
                     try:
@@ -257,9 +265,10 @@ class Index:
                     if daemon.is_idle or self.org._runner_admission_closed:
                         raise ConsentError("org_unavailable")
 
-    def active(self) -> set[str]:
+    def active(self, *, include_timeouts: bool = False) -> set[str]:
         return {item.token for task, batch in self.tasks.items()
-                if not task.done() and not task.cancelling() for item in batch}
+                if not task.done() and not task.cancelling() for item in batch
+                if include_timeouts or not item.timed_out}
 
     def reconcile_writes(self, scope: files.Scope, ledger: files.Ledger,
                          notes: dict[str, files.Note], active: set[str]) -> None:
@@ -297,8 +306,10 @@ class Index:
                 await self.recover(scope.consent)
                 await self.validate(daemon, scope, inventory)
             grant = scope.grant.id
-            active = self.active()
-            self.reconcile_writes(scope, ledger, notes, active)
+            if self.writes:
+                self.reconcile_writes(scope, ledger, notes, self.active())
+            # Progress must still let a settling timeout record its failure.
+            active = self.active(include_timeouts=True)
             selected = await joined_thread(_selection, scope, ledger, notes, active, history)
             await self.validate(daemon, scope, inventory)
             result = _report(scope, ledger, self.issues.get(grant))
@@ -361,7 +372,7 @@ class Index:
                 receipt.retired = (prior[0], item.token)
 
     @asynccontextmanager
-    async def current(self, daemon: Any, item: Attempt, *, timed_out: bool = False) -> AsyncIterator[
+    async def current(self, daemon: Any, item: Attempt) -> AsyncIterator[
         tuple[files.Scope, files.Ledger, files.Record, files.Note, authority.Inventory] | None
     ]:
         async with self.screened(daemon, item.agent, item.grant, {item.identifier}) as read:
@@ -369,7 +380,7 @@ class Index:
             record = ledger.records.get(item.identifier)
             note = notes.get(item.identifier)
             if not record or record.work.attempt != item.token or not _matches(record, note):
-                if note and not timed_out:
+                if note and not item.timed_out:
                     self.retire_obsolete(item, record)
                 yield None
             elif record.work.state != "pending":
@@ -380,7 +391,7 @@ class Index:
                 except ConsentError as exc:
                     # The edit may also win after screening, during staging.
                     # Keep the final fence failure and discard the old result.
-                    if exc.code == "history_unavailable" and not timed_out:
+                    if exc.code == "history_unavailable" and not item.timed_out:
                         self.retire_obsolete(item, record)
                     raise
 
@@ -480,11 +491,13 @@ class Index:
             issue = "timeout"
         except EmbeddingError as exc:
             issue = exc.code
+        # An audited edit may already be ahead of finish in the screening queue.
+        item.timed_out = issue == "timeout"
         with daemon.capture_orgs((self.org.slug,), original=self.org):
             await self.finish(daemon, item, issue, vector)
 
     async def finish(self, daemon, item: Attempt, issue: str | None, vector: list[float] | None) -> None:
-        async with self.current(daemon, item, timed_out=issue == "timeout") as observed:
+        async with self.current(daemon, item) as observed:
             if observed is None:
                 return
             scope, ledger, record, note, _ = observed
