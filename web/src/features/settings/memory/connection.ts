@@ -103,6 +103,10 @@ export function validDimensions(draft: Selection, width: number): boolean {
 }
 
 export function failureMessage(error: unknown): MessageKey {
+  // A screening refusal shares HTTP 409 with an unavailable organization.
+  if (error instanceof ApiError && error.code === 'org_secret_content_refused') {
+    return 'settings.memory.sensitive';
+  }
   if ((error instanceof ApiError || error instanceof BootstrapError) &&
       [401, 403, 404, 409].includes(error.status)) return 'settings.memory.access';
   if (error instanceof ApiError) {
@@ -111,7 +115,6 @@ export function failureMessage(error: unknown): MessageKey {
         return 'settings.memory.access';
       case 'invalid_request': case 'request_too_large': case 'unsafe_destination':
         return 'settings.memory.fields';
-      case 'org_secret_content_refused': return 'settings.memory.sensitive';
       case 'screening_unavailable': return 'settings.memory.screening';
       case 'invalid_key': return 'settings.memory.rejected';
       case 'quota': return 'settings.memory.quota';
