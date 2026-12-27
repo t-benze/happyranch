@@ -1,8 +1,9 @@
-# Memory Settings connection test
+# Memory Settings connection and consent
 
-THR-438 #123–125 covers a server API for explicitly testing an embeddings service.
-The feature remains off. There is no Memory Settings UI or change to keyword
-recall, prompt construction, audit, telemetry or task startup.
+THR-438 #123–125. Each installed org starts off with no selected agents,
+including upgrades with existing credentials. This server slice records local
+consent only. It has no Memory Settings UI, automatic sends, indexing, history
+processing or changes to keywords, prompts, telemetry, audit or launch.
 
 ## Before sending
 
@@ -19,9 +20,9 @@ Use one explicit `POST /api/v1/orgs/{slug}/settings/memory/test` with the existi
 founder bearer and an available org. The current shared OS account and daemon
 bearer do not distinguish people. Roles and session IDs grant no authority.
 
-This browser API is local to the owner's machine. The Python gateway has no
-allowlist entry for the POST. On macOS, `HomeConnector` uses `SurfaceAllowList`
-to reject the POST with HTTP 403 before reading the daemon credential or
+All six browser operations below have the same local owner and org requirements.
+The Python gateway has no allowlist entry for them. On macOS, `HomeConnector`
+uses `SurfaceAllowList` to reject them with HTTP 403 before reading the daemon credential or
 forwarding a request, even for a paired device. Remote Settings reads remain
 available.
 
@@ -52,8 +53,11 @@ tilde or hyphen. Include `https://` and omit the final `/embeddings`. The base
 is limited to 2048 characters. Userinfo, dot segments, query strings and
 fragments are refused. Model IDs use 1–256 ASCII letters, digits or
 `._:/@+-`. Check carefully before submitting a different host or path.
-Supply the key anew on each request. A stateless API cannot tell whether
-someone manually supplied the same value again.
+Never prefill, cache, log, redirect or automatically replay a request with a
+key. Clear the key on destination changes, including port, region and base
+path. Every Test requires the key in its body. A changed selection cannot use
+the currently saved key, even for Test. The server cannot observe typing or
+distinguish manual resubmission of an unsaved value.
 
 ## Exchange and outcome
 
@@ -73,7 +77,10 @@ limit is 256 KiB including framing. Require HTTP 200, the selected model and
 one data item with integer index zero and a finite numeric vector of the
 expected width with finite nonzero norm.
 
-Success returns only `{"dimensions": 1024}` with the observed width.
+Without a revision header success still returns only the observed width,
+for example `{"dimensions": 1024}`. That result cannot be confirmed. For a
+reviewable Test add `X-Memory-Revision` from status. Success then also returns
+a random `proof`. Test never saves a credential, vector or opt-in.
 Responses use `Cache-Control: no-store`. On failure read `detail.code`.
 
 | Code | Action |
@@ -84,9 +91,75 @@ Responses use `Cache-Control: no-store`. On failure read `detail.code`.
 | `invalid_key`, `quota` | Check the key and region, or review the provider's usage limits. |
 | `incompatible_service` | Verify the embeddings path, model and response format. Chat support alone is insufficient. |
 | `tls_error`, `connection_failed`, `service_unavailable`, `timeout`, `disconnected` | Check certificate trust, connectivity and service health before another explicit attempt. |
+| `fresh_key_required` | Clear the key and enter a distinct key for the new selection. |
+| `stale_review`, `stale_revision` | Reload status. Review the current settings and explicitly Test again for a new confirmation. |
+| `invalid_selection`, `unknown_agent` | Refresh identities and choose active permanent IDs. Use remove for revocation. |
+| `storage_unavailable`, `check_status` | Check local storage and unlock the OS key service. Read status before another action. Disable can revoke while the key service is locked. |
+| `history_limit`, `history_unavailable`, `storage_limit` | Check workspace accessibility and size, then try a smaller selection. Never infer an empty history. |
 
-The test saves no credential, vector, configuration or consent. It never
-issues an activation proof. Future enablement must independently enforce
-server-side binding to installation, org, exact provider, region, base path,
-model, width and tested credential version. History, indexing, lookup and
-release evaluation remain separate.
+## Owner API
+
+Paths are relative to `/api/v1/orgs/{slug}/settings/memory`. No query strings.
+POST bodies are closed JSON objects up to 16 KiB. Unknown fields, duplicates,
+client declarations of success, empty lists and repeated agents are refused.
+
+| Operation | Input and effect |
+| --- | --- |
+| GET `/status` | Returns `revision`, `enabled`, `agents` (permanent IDs), `connection` and `issue`. The connection contains provider, model, region or Custom base where applicable, observed dimensions and a version number. No key or proof. |
+| POST `/test` | The explicit exchange above. Only this action contacts the provider. |
+| POST `/confirm` | Send `revision`, `proof`, observed `dimensions`, the unchanged Test object as `selection` and the full explicit `agents` list. Rechecks locally, saves the credential and replaces the selected set. Also used for rotation and switching. |
+| POST `/change` | Send `revision` and a strict superset of current IDs as `agents`. Additions keep the current connection and all continuing grants. |
+| POST `/remove` | Send `revision` and one enrolled permanent ID as `agent`. Revoke its grant. Last removal disables. |
+| POST `/disable` | Send `revision`. Discard all grants and the saved credential. A fresh disabled record invalidates stale revisions. |
+
+Writes return the same safe status. When `issue` is `storage_unavailable`, the
+empty projection means access failed. Restoring access can reveal the previous
+connection. Never assume it was deleted. A missing setup starts off. A damaged
+or unreadable snapshot never provides active authority.
+
+Before confirmation show the exact destination, potential charges and selected
+agents. Explain that future sharing would cover new active private note titles
+and text, and eligible ordinary task briefs only with a usable index. Exclude
+history, directives, shared KB, transcripts, attachments, private proposals and
+items failing screening. Earlier notes require separate per-agent consent.
+Cancel by discarding the draft and proof without submitting a write. Aborting a
+Test cannot recall a sample already sent. Neither disable nor removal can recall
+previous transfers. Original notes and keyword search remain available.
+
+## Authority and recovery
+
+Each loaded org keeps one volatile review. A newer Test at the current revision
+supersedes the old attempt even if input validation fails. A successful review
+expires after 300 seconds. The server checks a private keyed binding of the
+random proof, current revision, exact typed input including credential, and
+observed width. The revision binds the complete encrypted snapshot to that
+loaded org. Detach or restart drops the binding. A change while waiting rejects
+the late result. No provider request occurs during save. After any successful
+write all old tabs must refresh. A numeric connection version is a label only.
+
+Memory uses a separate OS service and account based on the canonical installed
+org root. It uses the same explicit Linux and macOS backends as the
+[OS storage contract](../agent-guides/org-secrets.md), with no plaintext
+fallback or retained Memory decryption key. `secrets/memory-v1.bin` is separate
+from Org Secrets records, discovery and session injection. Portability already
+excludes that directory. One AES-GCM record binds the credential, configuration
+and grants to the account. Reads are bounded to 256 KiB. A stable no-follow
+writer lock, byte comparison, private temporary file, fsync and atomic replace
+publish one revision. Failure before replace leaves the prior record intact.
+An unused OS wrapping key can remain after a failed first save. After a lost
+response or uncertain directory sync, read status before acting again.
+
+There are at most 256 agents per selection. Under the roster and note writer
+gates, each new grant captures a random ID and the highest allocated number
+across MEM and LRN filenames in both structured directories. Counting at most
+100,000 directory entries per change bounds work. Exhaustion refuses the whole
+change. No migration, audit scan or date comparison occurs. Edits, equal ticks
+and missing dates cannot move the boundary. A future consumer must separately
+prove actual new creation beyond this cutoff, current ownership and revision.
+Imported or ambiguous notes do not acquire authorization from their numbers.
+Renames keep permanent IDs. New agents never join automatically. A changed
+provider, region, exact URL, model, width or key renews every selected grant.
+Rejoining after removal or disable starts with a fresh grant even with the same
+connection. No DB lock spans provider or OS service calls.
+
+See the [bounded lifecycle model and TLC controls](formal/memory-consent/README.md).

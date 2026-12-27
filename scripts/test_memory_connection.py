@@ -2,12 +2,16 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
 import json
 import logging
+import multiprocessing
 import os
 from pathlib import Path
+from typing import Any
 import socket
+import sqlite3
 import ssl
 import tempfile
 import threading
@@ -63,6 +67,30 @@ def certificate(root: Path) -> ssl.SSLContext:
 
 def reply(model="orchard-v1", vector=None, index=0):
     return {"model": model, "data": [{"embedding": [MARKER, -1] if vector is None else vector, "index": index}]}
+
+
+def cold_read(ring: MemoryKeyring, roots: tuple[Path, Path], expected: tuple[str, str]) -> None:
+    """Fresh interpreter, no previous process state. Compare in memory only."""
+    from runtime.infrastructure.memory_consent import ConsentError, open_consent, snapshot
+    from runtime.org_secrets.names import SecretError
+    first = "memory-v1:" + OSKeyring(roots[0]).account
+
+    def read(backend: OSKeyring) -> bytes | None:
+        if locked and backend.account == first:
+            raise SecretError("key_locked", 423)
+        return ring.read(backend)
+
+    with patch.object(OSKeyring, "read", read), patch.object(OSKeyring, "create", side_effect=AssertionError):
+        for locked in (True, False):
+            for i, root in enumerate(roots):
+                try:
+                    current, _ = open_consent(root, snapshot(root))
+                except ConsentError as exc:
+                    if not (locked and i == 0 and exc.code == "storage_unavailable"):
+                        raise AssertionError from None
+                else:
+                    if (locked and i == 0) or current is None or current.api_key != expected[i]:
+                        raise AssertionError
 
 
 class MemoryConnection(unittest.IsolatedAsyncioTestCase):
@@ -406,3 +434,368 @@ class MemoryConnection(unittest.IsolatedAsyncioTestCase):
                 await asyncio.wait_for(self.finished.wait(), 1)
         self.assertEqual(len(self.requests), 2)
         self.assertTrue(self.before == publication_state(self.org))
+
+    async def status_for(self, client: Any = None, prefix: str = PREFIX) -> dict:
+        result = await (client or self.client).get(prefix + "/settings/memory/status")
+        self.assertEqual(result.status_code, 200)
+        self.clean(result)
+        return result.json()
+
+    async def action(self, name: str, body: dict, client: Any = None,
+                     prefix: str = PREFIX, expected: int = 200) -> dict:
+        before = len(self.requests)
+        result = await (client or self.client).post(prefix + "/settings/memory/" + name, json=body)
+        self.assertEqual(result.status_code, expected, name)
+        self.clean(result)
+        self.assertEqual(len(self.requests), before)
+        return result.json()
+
+    async def review(self, payload: dict | None = None, client: Any = None, prefix: str = PREFIX,
+                     revision: str | None = None) -> dict:
+        selection = payload or self.payload
+        revision = revision or (await self.status_for(client, prefix))["revision"]
+        before = len(self.requests)
+        result = await (client or self.client).post(prefix + "/settings/memory/test", json=selection,
+                                                    headers={"X-Memory-Revision": revision})
+        self.assertEqual(result.status_code, 200)
+        self.clean(result)
+        self.assertEqual(len(self.requests), before + 1)
+        _, start, headers, data, unique = self.requests[-1]
+        self.assertTrue(unique and headers[b"authorization"] == b"Bearer " + selection["api_key"].encode())
+        self.assertTrue(data == {"input": SAMPLE, "model": selection["model"], "encoding_format": "float"})
+        self.assertEqual(result.json()["dimensions"], 2)
+        self.assertTrue(set(result.json()) == {"dimensions", "proof"})
+        return dict(selection=selection, revision=revision, agents=["worker"], **result.json())
+
+    def persisted(self, org: Any, expected_key: str) -> dict:
+        # Independently open the actual file, including the AEAD installation binding.
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+        account = "memory-v1:" + OSKeyring(org.root).account
+        sealed = (org.root / "secrets/memory-v1.bin").read_bytes()
+        self.assertTrue(expected_key.encode() not in sealed)
+        self.assertEqual(sealed[:1], b"M")
+        plain = AESGCM(self.ring.keys[account]).decrypt(sealed[1:13], sealed[13:], account.encode())
+        data = json.loads(plain)
+        self.assertTrue(data.pop("api_key") == expected_key)
+        return data
+
+    async def test_local_controls(self) -> None:
+        await self.initialize_settings()
+        settings = (await self.client.get(PREFIX + "/settings")).json()
+        with closing(sqlite3.connect(self.org.db.db_path)) as observer:
+            n = observer.execute("SELECT COUNT(*) FROM audit_log").fetchone()[0]
+            observer.executemany(
+                "INSERT INTO audit_log(task_id,agent,action,payload,timestamp) VALUES(?,?,?,?,?)",
+                (("TASK-001", "worker", "learning_added", None if i % 2 else '{"id":"LRN-104"}',
+                  "2020-01-01T00:00:00Z") for i in range(20015 - n)))
+            observer.commit()
+        memory = self.org.root / "workspaces/worker/memory"
+        for i in range(1, 1001):
+            prefix = "MEM" if i % 2 else "LRN"
+            identifier = f"{prefix}-{i:03d}"
+            (memory / f"{identifier}-item-{i}.md").write_text(
+                f"---\nid: {identifier}\nslug: item-{i}\ntitle: Apple\ntopic: fruit\n---\nSynthetic note.\n")
+        self.before = publication_state(self.org)
+        self.assertEqual(len(self.before[1]["audit_log"]), 20015)
+        status = await self.status_for()
+        self.assertFalse(status["enabled"] or status["agents"] or status["connection"])
+        state = self.client._transport.app.state.daemon
+        review = await self.review()
+
+        async def refused(name: str, body: dict | None) -> None:
+            url = PREFIX + "/settings/memory/" + name
+            method = "GET" if body is None else "POST"
+            for headers in ({}, {"Authorization": "Bearer wrong"}, {"X-Role": "founder"},
+                            {"X-Session-Id": "session-only"}):
+                req = self.client.build_request(method, url, json=body)
+                del req.headers["Authorization"]
+                req.headers.update(headers)
+                self.error(await self.client.send(req), 401, "unauthorized")
+            self.error(await self.client.request(method, url.replace("alpha", "unknown"), json=body),
+                       404, "not_found")
+            with patch.object(state, "_attachment_swap_pending", True):
+                self.error(await self.client.request(method, url, json=body), 409, "org_unavailable")
+
+        for name, body in (("status", None), ("test", self.payload), ("confirm", review)):
+            await refused(name, body)
+        self.assertEqual(await self.status_for(), status)
+        self.assertTrue(self.before == publication_state(self.org))
+        self.assertFalse((self.org.root / "secrets/memory-v1.bin").exists())
+        self.assertEqual(len(self.requests), 1)
+        active = await self.action("confirm", review)
+        self.assertEqual(active["agents"], ["worker"])
+        await refused("change", dict(revision=active["revision"], agents=["worker", "other"]))
+        await refused("remove", dict(revision=active["revision"], agent="worker"))
+        await refused("disable", dict(revision=active["revision"]))
+        self.assertEqual(await self.status_for(), active)
+        self.assertEqual(self.persisted(self.org, self.keys[0])["grants"]["worker"]["after"], 1000)
+        self.assertTrue(self.before == publication_state(self.org))
+        self.assertTrue(settings == (await self.client.get(PREFIX + "/settings")).json())
+        loop = asyncio.get_running_loop()
+        samples, reads = [], []
+        for _ in range(20):
+            start = loop.time()
+            self.assertEqual(await self.status_for(), active)
+            reads.append((loop.time() - start) * 1000)
+            start = loop.time()
+            await self.review(revision=active["revision"])
+            samples.append((loop.time() - start) * 1000)
+        print("timing ms n=20 status/Test p95/max", *(round(t, 2) for row in (reads, samples)
+                                                       for t in sorted(row)[-2:]))
+        self.assertEqual(len(self.requests), 21)
+        self.assertTrue(self.before == publication_state(self.org))
+        # The same bearer remains sufficient to revoke under keyring lock.
+        self.ring.locked = True
+        self.assertEqual((await self.status_for())["issue"], "storage_unavailable")
+        disabled = await self.action("disable", {"revision": active["revision"]})
+        self.ring.locked = False
+        self.assertFalse(disabled["enabled"] or disabled["agents"])
+        self.assertEqual(await self.status_for(), disabled)
+
+    async def test_verified_review(self) -> None:
+        off = await self.status_for()
+        draft = await self.review()
+        await self.action("confirm", dict(draft, agents=[]), expected=422)
+        await self.action("confirm", dict(draft, success=True), expected=422)
+        for variant in (dict(draft, proof="0" * 64), dict(draft, dimensions=3),
+                        *(dict(draft, selection=dict(self.payload, **change)) for change in
+                          (dict(model="other"), dict(api_key=self.keys[1]),
+                           dict(base_url="https://second.test/one"), dict(base_url="https://orchard.test:8443/one"),
+                           dict(base_url="https://orchard.test/two")))):
+            await self.action("confirm", variant, expected=409)
+        self.assertEqual(await self.status_for(), off)
+        self.error(await self.post(dict(self.payload, api_key="")), 422, "invalid_request")
+        await self.action("confirm", draft, expected=409)
+        replacement = await self.review()
+        await self.action("confirm", draft, expected=409)
+        active = await self.action("confirm", replacement)
+        await self.action("confirm", replacement, expected=409)
+        different = dict(self.payload, base_url="https://orchard.test/two")
+        self.error(await self.post(different), 409, "fresh_key_required")
+        self.error(await self.post(dict(different, api_key="")), 422, "invalid_request")
+        self.assertEqual(len(self.requests), 2)
+        self.assertEqual(await self.status_for(), active)
+        switched = await self.review(dict(different, api_key=self.keys[1]))
+        self.assertTrue(self.requests[-1][1] == b"POST /two/embeddings HTTP/1.1")
+        self.assertEqual(await self.status_for(), active)
+        old = self.persisted(self.org, self.keys[0])
+        with patch("runtime.infrastructure.memory_consent.os.replace", side_effect=OSError(self.keys[1])):
+            await self.action("confirm", switched, expected=503)
+        self.assertTrue(old == self.persisted(self.org, self.keys[0]))
+        self.assertEqual(await self.status_for(), active)
+        switched = await self.review(dict(different, api_key=self.keys[1]))
+        await self.action("confirm", switched)
+        self.assertEqual(len(self.requests), 4)
+        new = self.persisted(self.org, self.keys[1])
+        self.assertNotEqual(new["grants"], old["grants"])
+        self.assertEqual(new["connection"]["base_url"], different["base_url"])
+        await self.action("disable", {"revision": active["revision"]}, expected=409)
+        self.error(await self.client.post(ROUTE, json=self.payload,
+                   headers={"X-Memory-Revision": active["revision"]}), 409, "stale_revision")
+        self.assertEqual(len(self.requests), 4)
+
+    async def test_grant_order_and_revocation(self) -> None:
+        from runtime.infrastructure.learnings_store import MemoryStore
+        from runtime.org_secrets.session import session_values
+        await self.initialize_settings()
+        memory = self.org.root / "workspaces/worker/memory"
+        (memory / "LRN-104-legacy.md").write_text("legacy without date")
+        url = PREFIX + "/agents/worker/memory/entries/"
+        note = dict(slug="old", title="Oranges", topic="orchard", body="harvest")
+        tick = datetime(2026, 1, 1, tzinfo=timezone.utc)
+        with patch("runtime.infrastructure.learnings_store.command_time", return_value=tick):
+            first = await self.client.post(url, json=note)
+            self.assertEqual(first.status_code, 201)
+            self.assertEqual(first.json()["id"], "MEM-105")
+            draft = await self.review()
+            creates = self.ring.creates
+            await self.action("confirm", dict(draft, agents=["unknown"]), expected=409)
+            self.assertEqual(creates, self.ring.creates)
+            active = await self.action("confirm", draft)
+            original = self.persisted(self.org, self.keys[0])["grants"]["worker"]
+            self.assertEqual(original["after"], 105)
+            second = await self.client.post(url, json=dict(note, slug="new"))
+            self.assertEqual(second.status_code, 201)
+            self.assertEqual(second.json()["id"], "MEM-106")
+            self.assertEqual(first.json()["authored_at"], second.json()["authored_at"])
+        self.assertEqual((await self.client.put(url + "MEM-105", json=dict(note, body="revised"))).status_code, 200)
+        before = MemoryStore(memory).read_revision(memory / "MEM-105-old.md")
+        from runtime.orchestrator.context_builder import ContextBuilder
+        from scripts.test_founder_create_contract import payload
+        with patch.object(ContextBuilder, "ensure_workspace_ready"), patch.object(ContextBuilder, "create_agent_dirs"):
+            created = await self.client.post(PREFIX + "/agents", json=payload("engineering", "worker"))
+            self.assertEqual(created.status_code, 200)
+            self.assertNotIn(created.json()["canonical_id"], (await self.status_for())["agents"])
+        identities = (await self.client.get(PREFIX + "/identities")).json()["identities"]
+        worker = next(i for i in identities if i["canonical_id"] == "worker")
+        renamed = await self.client.put(PREFIX + "/agents/worker/addressable-name", json={
+            "addressable_name": "OrchardWorker", "expected_name_revision": worker["name_revision"]})
+        self.assertEqual(renamed.status_code, 200)
+        identities = (await self.client.get(PREFIX + "/identities")).json()["identities"]
+        self.assertEqual(next(i["addressable_name"] for i in identities if i["canonical_id"] == "worker"),
+                         "OrchardWorker")
+        self.assertEqual(await self.status_for(), active)
+        other_url = url.replace("worker", "other")
+        self.assertEqual((await self.client.post(other_url, json=note)).status_code, 201)
+        change = dict(revision=active["revision"], agents=["worker", "other"])
+        await self.action("change", dict(change, agents=[]), expected=422)
+        await self.action("change", dict(change, agents=["worker", "worker"]), expected=422)
+        with patch("runtime.infrastructure.memory_consent._MAX_ENTRIES", 1):
+            error = await self.action("change", change, expected=409)
+            self.assertEqual(error["detail"]["code"], "history_limit")
+        self.assertEqual(await self.status_for(), active)
+        added = await self.action("change", change)
+        grants = self.persisted(self.org, self.keys[0])["grants"]
+        self.assertEqual(grants["worker"], original)
+        self.assertEqual(grants["other"]["after"], 1)
+        await self.action("change", change, expected=409)
+        left = await self.action("remove", dict(revision=added["revision"], agent="worker"))
+        self.assertEqual(self.persisted(self.org, self.keys[0])["grants"], {"other": grants["other"]})
+        back = await self.action("change", dict(change, revision=left["revision"]))
+        restored = self.persisted(self.org, self.keys[0])["grants"]
+        self.assertNotEqual(restored["worker"]["id"], original["id"])
+        self.assertEqual(restored["worker"]["after"], 106)
+        self.assertEqual(restored["other"], grants["other"])
+        left = await self.action("remove", dict(revision=back["revision"], agent="other"))
+        off = await self.action("remove", dict(revision=left["revision"], agent="worker"))
+        self.assertFalse(off["enabled"] or off["agents"])
+        self.assertTrue(MemoryStore(memory).read_revision(memory / "MEM-105-old.md") == before)
+        hits = (await self.client.post(url + "search", json={"query":"Oranges"})).json()["hits"]
+        self.assertIn("MEM-105", [h["id"] for h in hits])
+        self.assertFalse(session_values("alpha", memory.parent, fresh=True))
+        self.assertEqual(len(self.requests), 1)
+
+    async def test_late_result(self) -> None:
+        active = await self.action("confirm", await self.review())
+        for operation in ("change", "disable", "rotate"):
+            old = self.persisted(self.org, self.keys[0])["grants"]["worker"]["id"]
+            self.arrived.clear()
+            self.finished.clear()
+            self.release.clear()
+            start = len(self.requests)
+            pending = asyncio.create_task(self.client.post(ROUTE, json=self.payload,
+                headers={"X-Memory-Revision": active["revision"]}))
+            await asyncio.wait_for(self.arrived.wait(), 2)
+            try:
+                released = self.release
+                self.release = asyncio.Event()
+                self.release.set()  # only subsequent samples respond immediately
+                if operation == "change":
+                    active = await self.action("change", dict(revision=active["revision"], agents=["worker", "other"]))
+                else:
+                    if operation == "disable":
+                        await self.action("disable", {"revision": active["revision"]})
+                        replacement = self.payload
+                    else:
+                        replacement = dict(self.payload, api_key=self.keys[1])
+                    active = await self.action("confirm", await self.review(replacement))
+                    new = self.persisted(self.org, replacement["api_key"])["grants"]["worker"]["id"]
+                    self.assertNotEqual(new, old)
+                self.assertFalse(pending.done())
+                self.assertEqual(len(self.requests), start + (1 if operation == "change" else 2))
+                self.finished.clear()
+            finally:
+                released.set()
+            self.error(await pending, 409, "stale_review")
+            await asyncio.wait_for(self.finished.wait(), 1)
+            self.assertEqual(await self.status_for(), active)
+        self.assertEqual(len(self.requests), 6)
+
+    async def test_pair_and_lock(self) -> None:
+        from runtime.org_secrets.session import session_values
+        await self.initialize_settings()
+        store = store_for(self.org.root)
+        store.mutate("create", "EXISTING_PROVIDER", uuid4().hex, str(uuid4()))
+        env = session_values("alpha", self.org.root / "workspaces/worker", fresh=True)
+        status = await self.status_for()
+        self.assertFalse(status["agents"] or status["enabled"])
+        self.keys.extend([uuid4().hex, uuid4().hex])
+        async with fixture(self.root / "second", second_slug="beta") as (other, client):
+            # Identical names, slug, destination, width, agent and version in two homes.
+            beta = PREFIX.replace("alpha", "beta")
+            first = await self.review()
+            second = await self.review(dict(self.payload, api_key=self.keys[1]), client)
+            foreign = await self.review(dict(self.payload, api_key=self.keys[2]), client, beta)
+            await self.action("confirm", dict(first, revision=second["revision"]), client, expected=409)
+            await self.action("confirm", dict(second, revision=foreign["revision"]), client, beta, 409)
+            await self.action("confirm", foreign, client, beta)
+            a = await self.action("confirm", first)
+            b = await self.action("confirm", second, client)
+            self.assertEqual(a["connection"], b["connection"])
+            a_key = "memory-v1:" + OSKeyring(self.org.root).account
+            candidate = await self.review(dict(self.payload, api_key=self.keys[2]))
+            with patch.object(self.ring, "read", side_effect=lambda backend:
+                              None if backend.account == a_key else self.ring.keys.get(backend.account)):
+                await self.action("confirm", candidate, expected=503)
+                self.assertEqual((await self.status_for())["issue"], "storage_unavailable")
+                self.error(await self.post(), 503, "storage_unavailable")
+                self.assertEqual(await self.status_for(client), b)
+                self.assertTrue(session_values("alpha", self.org.root / "workspaces/worker", fresh=True) == env)
+                clean = await self.client.post(PREFIX + "/agents/worker/memory/entries/",
+                    json=dict(slug="clean", title="Clean", topic="notes", body="independent"))
+                self.assertEqual(clean.status_code, 201)
+            self.assertEqual(await self.status_for(), a)
+            original = self.persisted(self.org, self.keys[0])
+            next_a = await self.action("confirm", await self.review(dict(self.payload, api_key=self.keys[2])))
+            self.assertNotEqual(original["grants"], self.persisted(self.org, self.keys[2])["grants"])
+            self.persisted(other, self.keys[1])
+            next_b = await self.action("confirm", await self.review(dict(self.payload, api_key=self.keys[3]), client), client)
+            self.assertEqual(next_a["connection"], next_b["connection"])
+            self.persisted(other, self.keys[3])
+            self.persisted(self.org, self.keys[2])
+            self.assertTrue(session_values("alpha", self.org.root / "workspaces/worker", fresh=True) == env)
+            self.assertEqual(len(self.requests), 6)
+            # The two fake OS accounts travel in memory over the spawn pipe.
+            cold = multiprocessing.get_context("spawn").Process(target=cold_read, args=(
+                self.ring, (self.org.root, other.root), (self.keys[2], self.keys[3])))
+            cold.start()
+            try:
+                await asyncio.to_thread(cold.join, 20)
+                self.assertEqual(cold.exitcode, 0)
+            finally:
+                if cold.is_alive():
+                    cold.terminate()
+                    cold.join()
+                cold.close()
+            previous = await self.review(dict(self.payload, api_key=self.keys[3]), client)
+            await self.action("confirm", dict(previous, revision=next_a["revision"]), expected=409)
+        # Reattach the same closed fixture home. No lifespan, queues or launches.
+        import httpx
+        from scripts.test_agent_retirement import DaemonState, RuntimeDir, Settings, create_app, HEADERS
+        state = DaemonState.from_runtime(RuntimeDir.load(self.root / "second/runtime"), Settings())
+        try:
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=create_app(state)),
+                                          base_url="http://synthetic.test", headers=HEADERS) as reopened:
+                observed = await self.status_for(reopened)
+                self.assertNotEqual(previous["revision"], observed["revision"])
+                self.assertEqual(observed["connection"], next_b["connection"])
+                self.assertEqual(observed["agents"], ["worker"])
+                await self.action("confirm", previous, reopened, expected=409)
+                await self.action("confirm", dict(previous, revision=observed["revision"]), reopened, expected=409)
+                self.assertEqual(len(self.requests), 7)
+        finally:
+            await state.close_all()
+            state.metrics_store.close()
+
+
+class RemoteMemory(unittest.TestCase):
+    def test_paired_gateway(self) -> None:
+        from scripts.test_attachment_reads import connector, response
+        from runtime.remote_access.models import RemoteRequest
+        from runtime.remote_access.credentials import StaticDaemonCredentialProvider
+        read = StaticDaemonCredentialProvider.read_bearer
+        with connector(response(2)) as peer, patch.object(StaticDaemonCredentialProvider, "read_bearer",
+                                                         autospec=True, side_effect=read) as lookup:
+            def decide(method: str, target: str) -> Any:
+                return peer.gateway.decide(RemoteRequest(method, target), peer.context(datetime.now(timezone.utc)))
+
+            for action in ("status", "test", "confirm", "change", "remove", "disable"):
+                method = "GET" if action == "status" else "POST"
+                for target in ("/memory/", "/%6Demory/", "/memory%2F"):
+                    result = decide(method, PREFIX + "/settings" + target + action)
+                    self.assertFalse(result.allowed)
+                    self.assertIn(result.audit_category, ("normalization_denied", "unclassified_denied"))
+            self.assertFalse(lookup.called or peer.upstream.requests)
+            self.assertTrue(decide("GET", PREFIX + "/settings").allowed)
+            self.assertEqual(lookup.call_count, 1)
+            self.assertEqual(len(peer.upstream.requests), 1)
