@@ -21,7 +21,7 @@ POLICY = (
     "img-src data:; font-src data:; connect-src 'none'; frame-src 'none'; worker-src 'none'; "
     "object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'; sandbox allow-scripts"
 )
-SHA256 = "b09a9ea075edfb7c09276622c2592c0f9dc5c2ca47876f505eff1f92152e9ade"
+SHA256 = "4de058a1d9d76e21773c3cb9515a3a50580b18a39ac9b7a0fb16876a3417e95b"
 
 
 def get(port: int, path: str):

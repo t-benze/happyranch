@@ -22,10 +22,26 @@
   };
   addEventListener('pagehide', stop, { once: true });
 
+  // document.open() clears the Window and Document listeners, even when
+  // the replacement stream stays open. Child-list observation is independent
+  // of those listeners. Check it on the actual stream reset before admission.
+  const getter = (prototype, name) => Function.prototype.call.bind(
+    Object.getOwnPropertyDescriptor(prototype, name).get);
+  const removed = getter(MutationRecord.prototype, 'removedNodes');
+  const count = getter(NodeList.prototype, 'length');
+  let endPreview = stop;
+  const lifetime = new MutationObserver(records => {
+    for (let i = 0; i < records.length; ++i) {
+      if (count(removed(records[i]))) return endPreview();
+    }
+  });
+
   function check() {
     // open resets listeners. Establish both signals on the resulting empty
     // document, before parsing even the first byte of the attachment.
+    lifetime.observe(doc, { childList: true });
     doc.open();
+    if (!lifetime.takeRecords().some(record => count(removed(record)))) return stop();
     addEventListener('pagehide', stop, { once: true });
     let csp = false;
     let network = false;
@@ -56,22 +72,43 @@
     peer.createOffer().then(offer => peer.setLocalDescription(offer)).catch(stop).finally(() => peer.close());
   }
 
+  // The opaque document alone knows its reading position. Keep an inert
+  // trailing point at the current viewport edge, so even a late resize can
+  // lay out the new size without clamping either offset. Moving back shrinks
+  // the range with the reader. Never replay an old position or move focus.
+  function keepRange() {
+    const extent = doc.createElement('span');
+    extent.inert = true;
+    extent.setAttribute('aria-hidden', 'true');
+    const style = extent.style;
+    style.cssText = 'all:initial;position:absolute;visibility:hidden;pointer-events:none;width:1px;height:1px';
+    addEventListener('scroll', () => {
+      if (!extent.isConnected && doc.documentElement) doc.documentElement.append(extent);
+      style.left = 'calc(100% + ' + (scrollX - 1) + 'px)';
+      style.top = 'calc(100% + ' + (scrollY - 1) + 'px)';
+    });
+  }
+
   function render(text) {
     // Close delivery before any file code runs. The only live endpoint
     // is local to these capture listeners. Bind native operations first.
     const {port1, port2} = new MessageChannel();
     const signal = port1.postMessage.bind(port1);
     const retire = port1.close.bind(port1);
-    const read = name => Function.prototype.call.bind(
-      Object.getOwnPropertyDescriptor(KeyboardEvent.prototype, name).get);
-    const key = read('key');
-    const repeat = read('repeat');
-    addEventListener('pagehide', () => {
+    const key = getter(KeyboardEvent.prototype, 'key');
+    const repeat = getter(KeyboardEvent.prototype, 'repeat');
+    const stamp = getter(Event.prototype, 'timeStamp');
+    const origin = performance.timeOrigin;
+    const disconnect = lifetime.disconnect.bind(lifetime);
+    endPreview = () => {
+      disconnect();
       signal('retired');
       retire();
-    }, { capture: true, once: true });
+    };
+    addEventListener('pagehide', endPreview, { capture: true, once: true });
+    keepRange();
     addEventListener('keydown', event => {
-      if (event.isTrusted && key(event) === 'Escape' && !repeat(event)) signal('escape');
+      if (event.isTrusted && key(event) === 'Escape' && !repeat(event)) signal({ escape: origin + stamp(event) });
     }, true);
 
     // UX only. Browser policies and opaque sandbox enforce isolation even

@@ -423,12 +423,17 @@ connection list report in that document. The local checks use a blocked
 blob image and a relay-only peer without servers. Missing evidence, a
 timeout or a replacement ends the attempt. Only the current authorized
 attempt can send a complete file once through its document's port.
-Delivery closes before parsing. A separate private listener handles
-retirement and a trusted focused Escape to exit expansion. The app ignores
-file commands. Ordinary link handling preserves interaction and local
-anchors. Browser restrictions remain necessary independently of listeners
-and teardown. Access refusal, source change and Close retire the frame.
-Expansion and language changes keep the same live document.
+Before accepting the file, the bootstrap verifies that a document mutation
+observer sees removal during its own stream reset. That observer survives
+listener removal. A later document rewrite retires the preview even if its
+input stream stays open. Delivery closes before parsing. A separate private
+port reports retirement and trusted, non-repeating Escape presses. With frame
+focus, one press exits expansion and a separate normal press closes the
+viewer. The app ignores file commands. Ordinary links retain local anchors.
+Browser policies enforce isolation independently of these controls. Access
+refusal, source change and Close retire the frame. Expansion and language
+changes keep the same live document. The frame reserves its own horizontal
+and vertical scroll range without sending offsets or file data to the app.
 
 See [Thread attachment viewer](features-and-invariants.md#thread-attachment-viewer-thr-413-phase-1)
 for the user-visible refusal and full screen behavior.

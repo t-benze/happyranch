@@ -2,11 +2,11 @@ import { useLayoutEffect, useRef } from 'react';
 
 // The daemon emits this timing description only after verifying the exact
 // bootstrap bytes. Match the browser's *iframe* entry, never a separate GET.
-const DIGEST = 'b09a9ea075edfb7c09276622c2592c0f9dc5c2ca47876f505eff1f92152e9ade';
+const DIGEST = '4de058a1d9d76e21773c3cb9515a3a50580b18a39ac9b7a0fb16876a3417e95b';
 
 function directResponse(entry: PerformanceResourceTiming) {
   return entry.initiatorType === 'iframe' && entry.responseStatus === 200 &&
-    entry.redirectStart === 0 && entry.decodedBodySize === 4591 &&
+    entry.redirectStart === 0 && entry.decodedBodySize === 6425 &&
     entry.serverTiming?.some(metric => metric.name === 'viewer' && metric.description === DIGEST);
 }
 
@@ -22,7 +22,7 @@ interface Props {
   title: string;
   visible: boolean;
   onResult: (isolated: boolean) => void;
-  onEscape: () => void;
+  onEscape: (pressedAt: number) => void;
 }
 
 /** One mount per checked file. The parent owns the node, access lifetime and
@@ -115,7 +115,9 @@ export function AttachmentHtmlView({ attempt, title, visible, onResult, onEscape
           controls.onmessage = ({ data }) => {
             if (!current() || phase !== 'live') return;
             if (data === 'retired') finish(false);
-            else if (data === 'escape' && document.activeElement === frame) callbacks.current.onEscape();
+            else if (Number.isFinite(data?.escape) && document.activeElement === frame) {
+              callbacks.current.onEscape(data.escape);
+            }
           };
           callbacks.current.onResult(true);
         }

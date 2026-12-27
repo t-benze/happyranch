@@ -124,8 +124,9 @@ imports only `attachmentTransport.ts`.
 - **Refusals.** A streamed Download or a registered media read refused with `unauthorized`,
   `access_denied` or `not_found`, in the access generation it was launched in, ends that
   generation like a Phase 1 refusal: the pending preview is aborted and its late body dropped,
-  the media address is retired, and the viewer shows the existing access state with Download
-  disabled. An `interrupted` Download keeps its delete-and-download-again guidance. A refusal
+  the media address is retired, and the viewer shows the existing access state. For HTML the
+  viewer removes Download and preview Retry. Other formats keep Download disabled. In either
+  case an `interrupted` Download keeps its delete-and-download-again guidance. A refusal
   superseded by Retry or a source change, or arriving after the viewer closed, is dropped.
 
 Download copy by state:

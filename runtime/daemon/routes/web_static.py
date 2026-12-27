@@ -39,7 +39,7 @@ if TYPE_CHECKING:
 
 
 _VIEWER = "thread-viewer-v1.html"
-_VIEWER_SHA256 = "b09a9ea075edfb7c09276622c2592c0f9dc5c2ca47876f505eff1f92152e9ade"
+_VIEWER_SHA256 = "4de058a1d9d76e21773c3cb9515a3a50580b18a39ac9b7a0fb16876a3417e95b"
 _VIEWER_HEADERS = {
     "Content-Security-Policy": (
         "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "

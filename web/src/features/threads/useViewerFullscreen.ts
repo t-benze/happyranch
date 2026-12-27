@@ -60,11 +60,13 @@ export function useViewerScrollRange(active: boolean, scope?: string) {
 export function useViewerFullscreen(surface: RefObject<HTMLDivElement>, available: boolean) {
   const [mode, setMode] = useState<Mode>('normal');
   const current = useRef<Mode>('normal');
+  const changedAt = useRef(0);
   const request = useRef(0);
   const pending = useRef(false);
   const holdRange = useViewerScrollRange(mode !== 'normal');
 
   function change(next: Mode) {
+    changedAt.current = performance.timeOrigin + performance.now();
     current.current = next;
     setMode(next);
   }
@@ -143,9 +145,13 @@ export function useViewerFullscreen(surface: RefObject<HTMLDivElement>, availabl
     if (event.isTrusted && !event.repeat) leave();
   }
 
-  function exitExpanded() {
-    if (current.current !== 'normal') leave();
+  function onFrameEscape(pressedAt: number, close: () => void) {
+    // Port delivery may trail a native exit or a new expansion. Only act
+    // on a trusted, non-repeating keydown from this presentation.
+    if (pressedAt < changedAt.current) return;
+    if (current.current === 'normal') close();
+    else leave();
   }
 
-  return { exitExpanded, expanded: mode !== 'normal', windowMode: mode === 'window', toggle, onEscapeKeyDown };
+  return { onFrameEscape, expanded: mode !== 'normal', windowMode: mode === 'window', toggle, onEscapeKeyDown };
 }

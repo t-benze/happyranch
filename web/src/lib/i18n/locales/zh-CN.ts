@@ -1989,6 +1989,7 @@ export const zhCN: Record<MessageKey, MessageValue> = {
   "threads.attachmentViewer.htmlIsolation": "此应用无法在隔离环境中预览 HTML。",
   "threads.attachmentViewer.htmlExcess": "1 MiB + {count} B",
   "threads.attachmentViewer.htmlLarge": "此 HTML 文件过大，无法预览。大小上限为 1 MiB。",
+  "threads.attachmentViewer.htmlRestored": "文件已恢复。请关闭预览并重新打开文件，以重新检查访问权限。",
   "threads.attachmentViewer.htmlFailed": "无法加载预览。请重试。",
   "threads.attachmentViewer.htmlRetry": "重试",
   "threads.attachmentViewer.formatsBody": "Markdown 会格式化显示。文本和代码以源代码显示。预览不超过 1 MiB 的独立 .html 和 .htm 文件需要隔离环境。如无法预览且你有下载权限，可以下载原文件。PNG、JPEG、GIF、WebP、静态 SVG 和 PDF 以只读方式显示。MP3、WAV、MP4 和 WebM 在你按下“播放”后播放。压缩包和 Office 文件仅可下载。",

@@ -526,8 +526,10 @@ those routes. When the viewer's own file read is refused as expired/deleted
 (410; a GET can move an active file to recoverable), the notice re-reads every
 lifecycle projection for the org and offers no action until a read newer than
 the refusal arrives. Success text is kept as data (action + expiry) and
-translated at render. Artifact byte reads use `cache: 'no-cache'` so a Retry
-after Restore reaches the daemon instead of a browser-cached 410. Task-scoped thread attachments are unchanged.
+translated at render. After a confirmed local Restore of expired HTML, the
+viewer asks the user to close and reopen the file. Other formats retain
+the existing access retry. Artifact byte reads use `cache: 'no-cache'` so the
+fresh attempt reaches the daemon after a 410. Task-scoped thread attachments are unchanged.
 When a projection carries `automatic_cleanup: false` the notice and chips say
 automatic cleanup is off (the stored date is shown as metadata only) and the
 recoverable copy promises no deletion date. Settings ▸ Organization ▸ Storage

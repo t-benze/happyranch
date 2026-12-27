@@ -2067,6 +2067,7 @@ export const en = {
   "threads.attachmentViewer.htmlIsolation": "This app can’t open HTML in an isolated preview.",
   "threads.attachmentViewer.htmlExcess": "1 MiB + {count} B",
   "threads.attachmentViewer.htmlLarge": "This HTML file is too large to preview. The limit is 1 MiB.",
+  "threads.attachmentViewer.htmlRestored": "File restored. Close this viewer and reopen the file to check access again.",
   "threads.attachmentViewer.htmlFailed": "We couldn’t load the preview. Try again.",
   "threads.attachmentViewer.htmlRetry": "Retry",
   "threads.attachmentViewer.formatsBody": "Markdown is formatted. Text and code are shown as source. Self-contained .html and .htm files up to 1 MiB require an isolated preview. If unavailable, download the original when permitted. PNG, JPEG, GIF, WebP, static SVG and PDF are shown read-only. MP3, WAV, MP4 and WebM play when you press Play. Archives and Office files are download-only.",

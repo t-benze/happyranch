@@ -1017,12 +1017,15 @@ API, storage, limits, preview budgets and access rules are unchanged.
   the list entry's accessible description.
 - **Thread detail viewer (THR-458).** The first row holds the truncated name,
   Full screen for previewable files, permitted Download and Close (44 px targets).
-  The second holds private scope, type, size and Details. Details holds the
+  When space is tight, shorten the visible suffix before the extension
+  so the title stays clear of the action buttons and their focus rings.
+  The second row holds private scope, type, size and Details. Details holds the
   full name, exact bytes, MIME type, access and format help. Expand the same
   dialog using native full screen with a window fallback. Exit or one Esc
   returns to the mounted preview. Preserve the current page, zoom, pan,
   reading position and playback through every resize in both directions.
-  Close restores opener focus and keeps the transcript, rail and draft intact.
+  Close or a separate normal Esc, including from a focused HTML field,
+  restores opener focus and keeps the transcript, rail and draft intact.
   Explicit .html and .htm files have a self-contained file notice under the
   metadata and a 1 MiB raw limit. Withhold the file unless isolation through
   interaction is assured. Only the verified opaque browser document may

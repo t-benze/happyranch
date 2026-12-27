@@ -36,6 +36,20 @@
 .attachment-viewer-header > [data-area="meta"] { grid-area: meta; }
 .attachment-viewer-header > [data-area="actions"] { grid-area: actions; }
 
+/* Only the viewer may need to shorten even the normally fixed suffix.
+   Keep its extension at the visible end, clear of the mode button ring. */
+.attachment-viewer-header > [data-area="title"] > span > span:last-child {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  direction: rtl;
+}
+/* The ellipsis belongs on the left. Keep a numeric stem and the dot in
+   filename order by starting that text run with a left-to-right mark. */
+.attachment-viewer-header > [data-area="title"] > span > span:last-child::before {
+  content: "\200e";
+}
+
 /* Details (full name, exact bytes, type, access, format help): bounded so the
    document keeps the reading space — 40% of the viewer narrow, 34% desktop. */
 .attachment-viewer-details { max-height: 40%; }

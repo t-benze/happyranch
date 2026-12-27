@@ -117,7 +117,7 @@ type Notice = 'unsupported' | 'tooLarge' | 'tooComplex' | 'animated' | 'unsafeSv
 
 type ViewState =
   | { kind: 'loading' }
-  | { kind: 'access'; reason: AccessFailure }
+  | { kind: 'access'; reason: AccessFailure; restored?: boolean }
   | { kind: 'failed' }
   | { kind: 'html'; attempt: HtmlAttempt; visible: boolean }
   | { kind: 'htmlUnavailable'; isolated: boolean; reason?: HtmlAttempt['reason']; bytes?: number }
@@ -1007,6 +1007,7 @@ export function AttachmentViewer({ attachment, slug, threadId, sourceKey = '', o
           // A different attachment is a fresh viewer: state, fetch and URLs reset.
           key={`${sourceKey}|${attachment.thread_attachment_id ?? `artifact:${attachment.artifact_name}`}`}
           attachment={attachment}
+          onClose={onClose}
           slug={slug}
           threadId={threadId}
         />
@@ -1015,7 +1016,12 @@ export function AttachmentViewer({ attachment, slug, threadId, sourceKey = '', o
   );
 }
 
-function ViewerContent({ attachment, slug, threadId }: { attachment: ThreadAttachment; slug: string; threadId: string }): JSX.Element {
+function ViewerContent({ attachment, slug, threadId, onClose }: {
+  attachment: ThreadAttachment;
+  slug: string;
+  threadId: string;
+  onClose: () => void;
+}): JSX.Element {
   const { t, locale } = useTranslation();
   const family = useMemo(() => previewFamily(attachment.display_name, attachment.content_type), [attachment]);
   const html = family === 'html';
@@ -1118,6 +1124,9 @@ function ViewerContent({ attachment, slug, threadId }: { attachment: ThreadAttac
   }, [slug, threadId, attachment, family, attempt, streamed, source, html]);
 
   const access = state.kind === 'access' ? state.reason : null;
+  // Restore confirms retention only. The refused HTML attempt stays closed
+  // until a fresh open checks access again.
+  const restored = state.kind === 'access' && state.restored;
   const showMetadata = access !== 'signIn' && access !== 'denied';
   const checkingAccess = !accessKnown && (html || state.kind === 'loading' || state.kind === 'preparing');
   // Retry is a deliberate fresh access attempt. HTML refusals require reopening.
@@ -1130,6 +1139,10 @@ function ViewerContent({ attachment, slug, threadId }: { attachment: ThreadAttac
     titleRef.current?.focus({ preventScroll: true });
     setAttempt((n) => n + 1);
   };
+
+  const onRestored = html && access === 'expired'
+    ? () => settle(viewGeneration, { kind: 'access', reason: 'expired', restored: true })
+    : !html && access !== null ? retry : undefined;
 
   /** A returned access/lifecycle refusal ends the live generation and wins. */
   const refuseAccess = (reason: AccessFailure) => {
@@ -1227,6 +1240,7 @@ function ViewerContent({ attachment, slug, threadId }: { attachment: ThreadAttac
   else if (htmlEmpty) polite = t(K('empty'));
   else if (state.kind === 'htmlUnavailable') assertive = htmlReasons.join(' ');
   else if (state.kind === 'failed') assertive = t(K(html ? 'htmlFailed' : 'failedTitle'));
+  else if (restored) polite = t(K('htmlRestored'));
   else if (state.kind === 'access') assertive = t(K(access ?? 'missing'));
   else if (state.kind === 'notice') assertive = t(K(NOTICE_COPY[state.notice].title));
   if (download === 'starting') polite = t(K('dlStarting'));
@@ -1277,7 +1291,9 @@ function ViewerContent({ attachment, slug, threadId }: { attachment: ThreadAttac
       );
       break;
     case 'access':
-      body = <StatePanel icon={ACCESS_COPY[state.reason].icon} tone={ACCESS_COPY[state.reason].tone} title={t(K(state.reason))} />;
+      body = restored
+        ? <StatePanel icon={Info} tone="neutral" title={t(K('htmlRestored'))} />
+        : <StatePanel icon={ACCESS_COPY[state.reason].icon} tone={ACCESS_COPY[state.reason].tone} title={t(K(state.reason))} />;
       break;
     case 'html': {
       const { attempt: file, visible } = state;
@@ -1288,9 +1304,10 @@ function ViewerContent({ attachment, slug, threadId }: { attachment: ThreadAttac
             attempt={file}
             title={t(K('previewRegion'), { name: attachment.display_name })}
             visible={visible}
-            onEscape={display.exitExpanded}
+            onEscape={(pressedAt) => display.onFrameEscape(pressedAt, onClose)}
             onResult={(isolated) => {
-              if (file.signal.aborted) return;
+              if (file.signal.aborted || generation.current !== viewGeneration) return;
+              if (visible && !isolated) titleRef.current?.focus({ preventScroll: true });
               settle(viewGeneration, isolated && file.text
                 ? { ...state, visible: true }
                 : { kind: 'htmlUnavailable', isolated, reason: file.reason, bytes: file.bytes });
@@ -1585,7 +1602,7 @@ function ViewerContent({ attachment, slug, threadId }: { attachment: ThreadAttac
             slug={slug}
             name={attachment.artifact_name}
             sourceGone={access === 'expired' || access === 'deleted'}
-            onRestored={access !== null && !html ? retry : undefined}
+            onRestored={onRestored}
           />
         )}
 
