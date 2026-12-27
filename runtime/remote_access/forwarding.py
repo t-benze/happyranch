@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING, Protocol
 if TYPE_CHECKING:
     from runtime.remote_access.thread_uploads import UploadBody, UploadExchange, UploadSlot
 
-from runtime.remote_access.release_verifier import VerificationRefused, VerifierClient
+from runtime.remote_access.release_verifier import VerificationRefused
 from runtime.remote_access.audit import scan_secret_shapes
 from runtime.remote_access.models import (
     ForwardedResponse,
@@ -395,12 +395,17 @@ class HttpAttachmentHandle(HttpStreamHandle):
             self._connection.close()
 
 
+class SocketVerifier(Protocol):
+    def resolve(self) -> int: ...
+    def confirm(self, local_port: int, daemon_port: int) -> None: ...
+
+
 class HttpLoopbackForwarder:
     """The real loopback forwarder: connects to 127.0.0.1 only, injects the
     daemon bearer on the final hop, and refuses credential-bearing outbound
     requests."""
 
-    def __init__(self, target: LoopbackTarget, *, verifier: VerifierClient | None = None) -> None:
+    def __init__(self, target: LoopbackTarget, *, verifier: SocketVerifier | None = None) -> None:
         if target.host != LOOPBACK_HOST:
             raise LoopbackViolation("forwarder requires a literal 127.0.0.1 target")
         self.target = target
@@ -420,6 +425,9 @@ class HttpLoopbackForwarder:
             conn = http.client.HTTPConnection(LOOPBACK_HOST, port, timeout=10)
             conn.connect()
             conn.auto_open = 0  # never transparently reconnect after confirmation
+            if (conn.sock.getpeername() != (LOOPBACK_HOST, port)
+                    or conn.sock.getsockname()[0] != LOOPBACK_HOST):
+                raise LoopbackViolation("unexpected managed socket")
             self._verifier.confirm(conn.sock.getsockname()[1], port)
             return conn
         except VerificationRefused as exc:
@@ -469,6 +477,8 @@ class HttpLoopbackForwarder:
         conn = self._connect()
         try:
             if conn.sock is None:
+                if self._verifier is not None:
+                    raise ConnectionError("confirmed connection lost")
                 conn.connect()
             conn.auto_open = 0  # a refused exchange must never reconnect
             # The exchange watchdog applies byte inactivity across ingress,

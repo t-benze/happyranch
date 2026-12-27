@@ -79,6 +79,8 @@ The host supervisor listed above also owns host session supervision.
 | `runtime/daemon/lifetime_lock.py` | Holds daemon-home exclusion through process exit and supplies conservative previous-boot proof. |
 | `runtime/daemon/__main__.py` | Acquires the lifetime lock, builds state, runs startup sweeps and publishes serving/startup completion. |
 | `runtime/workflows/sequential_settlement.py` | Owns startup and periodic DB discovery, closed-visit settlement, publication and offloading; runs before workers and on every reaper sweep, where regressions can cause startup stalls or DB-lock freezes. |
+| `runtime/daemon/source_home.py` | Checks the opt-in user registration under the lifetime lock, guards loopback bind and signals actual ASGI startup. |
+| `runtime/remote_access/source_{launcher,files,proof,health}.py` | Source-only launch, private evidence and verified health. Installation and activation remain unavailable. |
 | `scripts/daemon.sh` | Starts and stops the daemon and confirms lifetime-lock release without unlinking the lock. |
 
 ### DB locking

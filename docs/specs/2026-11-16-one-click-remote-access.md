@@ -79,6 +79,13 @@ pending an approved protected binding flow. The founder-host default `.deb` layo
 8765/`~/.happyranch` is always excluded. Linger remains a separate opt-in; remote enable never sets
 it.
 
+THR-421 #53–56 separately authorizes Linux source startup with the existing
+embedded transport. [Launch proof](../agent-guides/contracts/remote-access-and-remote-jobs.md#linux-source-launch-proof-thr-421-5356)
+is implemented for one new source owner and each accepted loopback socket.
+This build cannot activate source sharing. Installation, fresh admin approval
+after readiness, watcher handoff, loss cleanup and explicit device consent
+remain required. Release selection and its unconditional DEV exclusions stand.
+
 THR-327 seq613: the packaged Linux daemon launcher creates its release data
 folder (`$XDG_DATA_HOME/happyranch`, otherwise `~/.local/share/happyranch`, using
 the existing absolute-XDG resolver) explicitly at 0700 before daemon exec can

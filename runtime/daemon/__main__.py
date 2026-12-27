@@ -1046,6 +1046,7 @@ def _build_parser() -> argparse.ArgumentParser:
             "and requires a fresh explicit invocation for retry."
         ),
     )
+    parser.add_argument("--source-home-v1", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--reader-guarded-start", nargs="?", const="online-team-move@1",
         choices=("online-team-move@1", "online-team-move@2", "online-team-move@3"),
         help="Accepted for launcher compatibility; no effect.")
@@ -1061,6 +1062,7 @@ class _DiagnosticServer(uvicorn.Server):
         self._startup_origin = startup_origin
         self._diagnostic_app = app
         self._diagnostic_signalled = False
+        self.source_launch = None
 
     async def startup(self, sockets=None) -> None:
         from runtime.daemon.__main__ import _startup_span, _startup_log, _startup_clock, _STARTUP_PARTITION
@@ -1122,6 +1124,8 @@ class _DiagnosticServer(uvicorn.Server):
         # ASGI/listener startup endpoint returns. It grants no readiness.
         from runtime.daemon.metrics_store import start_metrics_persistence
         start_metrics_persistence(self._diagnostic_app.state.daemon)
+        if self.source_launch is not None:
+            self.source_launch.serving()
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1142,6 +1146,17 @@ def main(argv: list[str] | None = None) -> int:
     # throw: a hostile/malformed daemon home must never leak an uncaught
     # traceback out of an otherwise-controlled invocation.
     args = _build_parser().parse_args(argv)
+
+    source = None
+    if args.source_home_v1:
+        if arguments != ["--reader-guarded-start=online-team-move@3", "--source-home-v1"]:
+            return 2
+        from runtime.daemon.source_home import Launch
+        try:
+            source = Launch()
+        except Exception:
+            logger.error("source launch refused before startup")
+            return 1
 
     if args.cleanup_helper is not None:
         from runtime.daemon.cleanup_helpers import DISPATCH_HELPERS, dispatch
@@ -1184,6 +1199,12 @@ def main(argv: list[str] | None = None) -> int:
         # Do not close this fd on main's return/error tail: kernel process exit
         # releases it after all shutdown work. Helpers dispatched above skip it.
         proof = lifetime_lock.proof
+        if source is not None:
+            try:
+                source.locked()
+            except Exception:
+                logger.error("source registration changed under lock")
+                return 1
         _install_stack_dump()
         logger.info("daemon_lock path=%s proof=%s transition_boot=%s reason=%s previous_pid=%s",
                     paths.daemon_home() / "daemon.lock",
@@ -1203,10 +1224,22 @@ def main(argv: list[str] | None = None) -> int:
         # executor is constructed (issue #254).
         from runtime.orchestrator.executors import _normalize_path
         _normalize_path()
+        if source is not None:
+            try:
+                source.locked()
+            except Exception:
+                logger.error("source registration changed before state construction")
+                return 1
         state = _build_state(settings, lock_proof=proof)
         monitor.bind(state)
         app = create_app(state)
 
+        if source is not None:
+            try:
+                source.before_bind(settings, state)
+            except Exception:
+                logger.error("source registration or bind refused")
+                return 1
         record_daemon_pid(paths.daemon_home())
         sock, port = _bind_port(settings.daemon_bind_host, settings.daemon_port)
         paths.port_file().write_text(str(port))
@@ -1220,6 +1253,7 @@ def main(argv: list[str] | None = None) -> int:
             app, log_level="info", lifespan="on", timeout_graceful_shutdown=5,
         )
         server = _DiagnosticServer(config, app, startup_origin=startup_origin)
+        server.source_launch = source
         # Hand the bound socket to uvicorn so we don't race the port number.
         server.run(sockets=[sock])
         return 0 if state._shutdown_complete else 1

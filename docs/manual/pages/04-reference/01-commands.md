@@ -580,6 +580,11 @@ scripts/daemon.sh status   # check if running
 scripts/daemon.sh stop --force     # graceful shutdown (default daemon needs --force)
 ```
 
+Linux source Home sharing is unavailable in this build. The reserved
+`start --home` request requires a matching installed companion and fails
+before launch if it is missing. Use plain `start` for local work.
+A local startup message alone never means sharing is enabled.
+
 On first start, HappyRanch requests owner-only permissions (`0700`) for a new
 daemon home (`~/.happyranch` by default). It leaves existing permissions alone.
 A group- or world-writable home prevents new tasks and thread replies from
