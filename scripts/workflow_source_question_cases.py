@@ -218,7 +218,74 @@ def assert_fenced(value: bool) -> None:
     assert value is True, value
 
 
+def _source_receipt_damage(ns: dict[str, Any]) -> None:
+    from contextlib import closing
+    from hashlib import sha256
+    import sqlite3
+    from unittest.mock import patch
+
+    from runtime.workflows import sequential_initiator as initiator
+    from runtime.workflows.sequential_task_audit import audit_task_copy
+    from scripts.workflow_run_baseline import _finish
+    from scripts.workflow_run_write_cases import _damage, _refused
+
+    with ns['s5fixture'](width=1) as f:
+        source, actor = f.source.id, f.source.assigned_agent
+        start = f.source.current_session_id
+        assert f.actor.result_row_id == 1
+        with f.db.workflow_schema_transaction() as conn:
+            assert not initiator.snapshot_delivery(conn, source, actor, start)['notifications']
+            initiator.consume_decision_uncommitted(conn, initiator_task_id=source, principal=actor,
+                session_id=start, result_id=1, decision=f.decision,
+                apply=lambda: dict(action='workflow_start', run_ids=[f.ids.run_id]))
+        _finish(ns, f)
+        sid = 'delivered-without-result'
+        ns['s5newsession'](f, sid)
+        notice, = ns['s5page'](f, sid, write=True)['notifications']
+        key = notice['notification_id']
+        copy, manifest = f.root / 'receipt-copy.db', f.root / 'receipt-witness.json'
+        with closing(sqlite3.connect(copy)) as dest:
+            f.conn.backup(dest)
+
+        def audit(delivered_actor: str) -> str:
+            sessions = [
+                dict(actor=actor, sid=start, count=1, result=1, status='completed',
+                     action='workflow_start', receipt_required=True, page=[]),
+                dict(actor=delivered_actor, sid=sid, count=2, result=None, status=None,
+                     action=None, receipt_required=False, page=[key]),
+            ]
+            manifest.write_text(json.dumps(dict(org='scratch', task=source, capture='delivery',
+                                                coverage='complete', sessions=sessions)))
+            result = audit_task_copy(copy, org='scratch', source=source, capture='delivery', witness_path=manifest)
+            assert result['outcome'] in ('clean', 'integrity_failure'), result
+            return result['reason']
+
+        assert audit(actor) == 'complete'
+        wrong_actor = audit(f.agents['s3_other_manager'].name)
+        with closing(sqlite3.connect(copy)) as dest:
+            dest.execute('PRAGMA foreign_keys=ON')
+            raw, = dest.execute('SELECT receipt_bytes FROM workflow_seq_consumption_receipts').fetchone()
+            changed = raw.replace(b'"result_id":1', b'"result_id":true')
+            assert changed != raw
+            _damage(dest, 'workflow_seq_consumption_receipts',
+                    'UPDATE workflow_seq_consumption_receipts SET receipt_bytes=?, receipt_digest=?',
+                    (changed, sha256(changed).hexdigest()))
+        boolean_id = audit(actor)
+
+        ns['s5consume'](f, sid, dict(action='workflow_wait', consume_notifications=[key]),
+                        lambda: dict(action='workflow_wait'))
+        _damage(f.conn, 'workflow_seq_consumed_notifications',
+                'DELETE FROM workflow_seq_consumed_notifications WHERE notification_id=?', (key,))
+        with f.db.coherent_read_view() as conn, patch.object(initiator, '_wake_body', wraps=initiator._wake_body) as deep:
+            _refused(lambda: initiator.observe_dependencies(conn, f.db, source, ordinary_wake=True,
+                     reuse_validated_page=True), 'workflow_seq_initiator_pending_conflict')
+        observed = wrong_actor, boolean_id, deep.call_count
+        assert observed == ('initiator_identity_conflict', 'initiator_receipt_conflict', 0), observed
+        print('PASS delivery without result, typed receipt, missing spend without reconstruction', flush=True)
+
+
 def _source_damage(ns: dict[str, Any]) -> None:
+    _source_receipt_damage(ns)
     from scripts.workflow_run_baseline import _batch, _finish
     from scripts.workflow_run_write_cases import _damage, _refused
     from runtime.workflows.sequential_initiator import observe_dependencies

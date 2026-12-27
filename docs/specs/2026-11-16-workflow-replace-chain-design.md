@@ -727,15 +727,20 @@ if that run has finished; it lists unfinished runs too. Historical source
 session receipts outside the addressed page/result are no longer a source
 question's veto (clause(b)); current-page/current-result custody remains strict.
 Eligible ordinary reads check current eligibility and pending custody without
-reconstructing already handled notices. Strict saved-report reads validate the
+reconstructing already handled notices. The completed command and its matching
+ordered receipt identify those notices at first use. A missing spend remains
+an independent integrity fault. Receipt result IDs require positive integer
+values and exclude JSON booleans. Strict saved-report reads validate the
 entire page, bind its ordered scope and prove the native result, decision,
 receipt and spend complement before validating effects. The publication
 reader binds the current session again before the original locked take. Damage
 to handled history may remain invisible to the ordinary reader. The
 [offline named-task audit](../agent-guides/contracts/reusable-workflows.md#offline-diagnosis-for-a-named-source)
 requires successful full history replay, independent lifetime comparison and
-successful release before it reports clean. The comparison uses the spent
-audit work and byte ledger, with C's aggregate rows and uninterrupted SQL
+successful release before it reports clean. Every actual delivery binds the
+witnessed actor to the source principal even in the absence of a result.
+The comparison uses the spent audit work and byte ledger, with C's
+aggregate rows and uninterrupted SQL
 scope. A selected diagnosis covers only its explicit session.
 Classic, engine-1 and retained paths keep complete source validation. Only
 fresh classic Start validation uses stock native recognition when a different

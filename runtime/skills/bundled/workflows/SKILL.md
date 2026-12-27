@@ -593,12 +593,15 @@ if that run has finished; it lists unfinished runs too. Historical source
 session receipts outside the addressed page/result are no longer a source
 question's veto (clause(b)); current-page/current-result custody remains strict.
 Eligible standalone ordinary resume and preview use the current pending
-complement and bind handled IDs to the stored receipt and spends without
-reconstructing those notices. A strict saved report validates the full page in
+complement. The completed command and ordered receipt identify handled IDs.
+A missing spend for a bound ID still fails the read without reconstructing
+that notice. A strict saved report validates the full page in
 its one read and does not share that proof with a later read. Damage to older
 handled notices may stay invisible until a strict reader reaches them. On a
 complete private offline copy the named-task audit can check full replay and
-independent result, delivery, receipt and effect evidence. Comparison uses the
+independent result, delivery, receipt and effect evidence. Every actual delivery
+must match the witnessed source actor even without a result. A receipt's result
+ID must be a positive JSON integer. Comparison uses the
 remaining audit work and bytes after replay, with the replay's aggregate rows
 and SQL handler still in force. Exhaustion or missing witness coverage produces
 incomplete. See the reusable workflows

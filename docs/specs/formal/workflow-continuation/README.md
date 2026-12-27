@@ -50,7 +50,10 @@ BoundReceipt. Dropping unacknowledged IDs or applying a stale receipt to a new
 page must violate Residual. These are finite state checks of identity and
 delivery conservation. They give no deadline or capacity measurements.
 
-The models cover receipt, delivery and continuation state. They do not model
-reader work or byte limits, SQLite progress and row charging, or classic
-admission exhaustion before the cancellation reserve. Those properties need
-separate evidence on the corresponding runtime paths.
+The models cover receipt, delivery and continuation state. BoundReceipt
+requires the selection and spends to agree. Ordinary observation is a
+stuttering step. The runtime cases check how the reader establishes that
+agreement, including fault order, actor identity and JSON integer typing.
+Reader work and byte limits, SQLite progress and row charging, and classic
+admission exhaustion before the cancellation reserve also require separate
+evidence on the corresponding runtime paths.

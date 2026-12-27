@@ -7087,7 +7087,10 @@ fingerprint/ownership checks retain the brief/note values they actually use.
 
 The same private schema venue adds `--pr2-run=source-questions`,
 `--pr2-run=source-damage`, `--pr2-run=source-payload-cancel` and
-`--pr2-run=unit-costs` on Python3.14. Source-question vectors retain all nested
+`--pr2-run=unit-costs` on Python3.14. The source-damage case also checks the
+actor of a delivery without a result, a rehashed Boolean receipt ID against
+native result 1, and missing-spend refusal without rebuilding the selected
+notice. Source-question vectors retain all nested
 meters. Real writers build1/2/40 finished-consumed sessions; private native
 inputs vary terminal siblings and prior sessions1/40/10000, and three source
 text columns0/100000/1000000 bytes each. The existing read-only reopen fixture

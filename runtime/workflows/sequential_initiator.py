@@ -696,6 +696,7 @@ def _receipt_value(conn: sqlite3.Connection, row: dict, page: list[str],
     _require(set(receipt) == {'format', 'initiator_task_id', 'principal', 'session_id', 'result_id',
         'consume_notifications', 'effects'} and receipt['format'] == 'workflow-sequential-decision-receipt@2'
         and type(receipt['effects']) is dict and _bytes(receipt) == raw
+        and type(receipt['result_id']) is int and receipt['result_id'] > 0
         and all(receipt[key] == row[key] for key in ('initiator_task_id', 'principal', 'session_id', 'result_id'))
         and row['id'] == _id('receipt', row['initiator_task_id'], row['session_id'], str(row['result_id'])),
         'initiator_receipt_conflict')

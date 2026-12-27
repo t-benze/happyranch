@@ -53,6 +53,32 @@ class _ValidatedPage:
     ordinary_wake: bool
 
 
+def _ordinary_candidates(conn: sqlite3.Connection, source: str, principal: str, session: str,
+                         page: tuple[str, ...], budget: _ReadBudget) -> tuple[int | None, list[str]]:
+    """Locate the first possible skip. The native selection alone grants none."""
+    from runtime.workflows.sequential_engine import _engine_rows
+    from runtime.workflows.sequential_initiator import native_decision
+
+    results = _engine_rows(conn, 'task_results', budget, 'task_id=? AND agent=? AND session_id=?',
+                           (source, principal, session), columns=('id', 'status', 'decision_json'))
+    budget.step()
+    if len(results) != 1 or results[0]['status'] != 'completed' or not results[0]['decision_json']:
+        return None, []
+    result = results[0]
+    budget.reserve(256 + 4 * len(result['decision_json']) + 16 * len(page))
+    command = native_decision(result['decision_json'].encode('utf8'), budget)
+    if command.get('action') not in ('workflow_start', 'workflow_control', 'workflow_wait'):
+        return None, []
+    if 'consume_notifications' in command:
+        keys = command['consume_notifications']
+        if type(keys) is not list or len(keys) > 32:
+            return None, []
+    else:
+        budget.work(len(page) * len(page).bit_length())
+        keys = sorted(page)
+    return result['id'], keys
+
+
 def validate_session(conn: sqlite3.Connection, metadata: dict, org_slug: str,
                      source: str, session: str, budget: _ReadBudget, *,
                      result_id: int | None = None,
@@ -66,7 +92,7 @@ def validate_session(conn: sqlite3.Connection, metadata: dict, org_slug: str,
     source membership; only these keys are acquired, never the run's history.
     """
     from runtime.workflows.sequential_initiator import (
-        _bytes, _validate_receipt_effects, _wake_body, validate_run_pending, validate_session_history,
+        _bytes, _receipt_value, _validate_receipt_effects, _wake_body, validate_run_pending, validate_session_history,
     )
     from runtime.workflows.sequential_task_history import _data_types, _foreign_keys
 
@@ -129,6 +155,7 @@ def validate_session(conn: sqlite3.Connection, metadata: dict, org_slug: str,
                  'initiator_wait_set_conflict')
     actual = {} if prior_page is None else prior_page.notifications
     handled = set()
+    candidates = None
     observed_spend = False
     if ordinary_wake:
         budget.reserve(256 + 128 * len(deliveries))
@@ -145,15 +172,33 @@ def validate_session(conn: sqlite3.Connection, metadata: dict, org_slug: str,
         if prior_page is not None:
             continue
         if ordinary_wake:
-            # A spend is provisional here. The independently bound receipt and
-            # reverse spend check must both succeed before the caller can act.
+            # Spends are independent evidence, including when a selected spend
+            # is missing. Do not let a later receipt mask an earlier visit fault.
             spends = read('workflow_seq_consumed_notifications',
                           'initiator_task_id=? AND notification_id=?', (source, delivery['notification_id']))
             budget.work(1 + len(spends))
             observed_spend = observed_spend or bool(spends)
-            if any(spend['session_id'] == session for spend in spends):
+            principal = waits[0]['source_principal']
+            if candidates is None:
+                candidate_id, candidates = _ordinary_candidates(conn, source, principal, session, ordered_keys, budget)
+            key = delivery['notification_id']
+            budget.work(len(candidates))
+            if key in candidates:
+                if not handled:
+                    receipts = read('workflow_seq_consumption_receipts', 'result_id=?', (candidate_id,))
+                    _require(len(receipts) == 1 and
+                             (receipts[0]['initiator_task_id'], receipts[0]['principal'], receipts[0]['session_id'])
+                             == (source, principal, session), 'initiator_receipt_conflict')
+                    budget.reserve(256 + 16 * len(ordered_keys))
+                    _, saved = _receipt_value(conn, receipts[0], list(ordered_keys), budget)
+                    budget.work(len(candidates))
+                    _require(saved['consume_notifications'] == candidates, 'initiator_receipt_conflict')
+                    for selected in candidates:
+                        budget.work(len(ordered_keys))
+                        _require(selected in ordered_keys, 'initiator_consume_not_delivered')
+                budget.work(3)
                 _require(row['initiator_principal'] == waits[0]['source_principal'], 'initiator_wake_conflict')
-                handled.add(delivery['notification_id'])
+                handled.add(key)
                 continue
         from runtime.workflows.sequential_source_questions import RUN_COLUMNS
         from runtime.workflows.sequential_engine import _engine_rows

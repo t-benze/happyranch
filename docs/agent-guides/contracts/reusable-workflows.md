@@ -4474,9 +4474,13 @@ notification. This includes passive-owner evaluation, ordinary eligibility,
 ordinary child discovery and prompt preview. The preview keeps the stored
 cursor and omits handled messages before rendering or loading run details.
 Reads nested in an existing database lock scope retain
-full page validation. Each suppressed message must reconcile with the bound native
-result, exact ordered receipt and spend relations in the same read. With an
-unfinished run or ordinary dependency, that binding check grants no final
+full page validation. At the first selected key, the ordinary reader binds the
+completed result and command to the receipt's exact ordered selection and checks
+delivered membership. Earlier unselected messages still undergo full validation
+first. The reader independently reconciles spends in both directions. A missing
+spend on a bound key fails that proof or the pending check without triggering
+body reconstruction. Receipt result IDs must be positive JSON integers.
+With an unfinished run or ordinary dependency, that binding check grants no final
 continuation. Strict saved-report observations still validate the entire
 delivered page. Classic, engine-1 and retained paths keep complete source
 validation.
@@ -4513,7 +4517,10 @@ Surviving receipts alone cannot establish complete coverage.
 
 A clean task audit requires full task history replay and an independent
 comparison of results, deliveries, receipt obligations and effects on the same
-snapshot. Comparison begins after successful replay and uses the audit ledger
+snapshot. Each delivery binds the witnessed actor to the addressed wait set's
+source principal, even when that session produced no result. This check applies
+only to actual deliveries and leaves earlier pre-adoption sessions distinct.
+Comparison begins after successful replay and uses the audit ledger
 after witness loading and cleanup reservation, including the original receipt
 membership probes. A multi-run selection may retain the column metadata
 it pays for within that selection. It still reads each run and membership.

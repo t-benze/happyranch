@@ -182,6 +182,8 @@ def compare_lifetime(conn: sqlite3.Connection, org: str, source: str,
         sid = delivery['session_id']
         expected = witness.get(sid)
         _require(expected is not None, 'initiator_audit_unexpected_delivery')
+        # A delivered session can disappear before producing any result.
+        _require(expected.actor == addressed[0]['source_principal'], 'initiator_identity_conflict')
         page = pages.get(sid)
         _require(len(page or ()) < len(expected.page), 'initiator_audit_delivery_conflict')
         # Pay for collecting and releasing the page entries and sort workspace.
