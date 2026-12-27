@@ -1215,8 +1215,11 @@ registry or directory effects. This covers the awaited connect body, status,
 commit, retry, forget, companion mint and the generic submit exclusion. The
 sweep retains that reader through the actual projection thread return, including
 its per-item lookup of attached content. Cancelling its waiter cannot release
-the ledger. Final close stops admission and drains those readers before
-closing orgs or the adopted ledger. Failed retirement keeps admission closed
+the ledger. The reader admits the first receipt. Before each subsequent
+receipt the sweep checks the shutdown fence, even after a failed attempt.
+Unstarted receipts stay pending for the next sweep on that root. Final close
+stops admission and drains readers before closing orgs or the adopted
+ledger. Failed retirement keeps admission closed
 for requests and sweeps. Construction unwind accounts for local ledger and
 metrics handles even if ledger initialization itself failed.
 

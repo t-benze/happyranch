@@ -30,6 +30,7 @@ def _sweep_once(
     store: DirectConnectAuthorityStore,
     profile_coordinator=None,
     *, content_snapshot: Callable[[], Snapshot],
+    stopping: Callable[[], bool] | None = None,
 ) -> None:
     """Project only the latest accepted candidate per parent lifecycle."""
     for operation_id in store.list_latest_operations_pending_projection():
@@ -49,12 +50,20 @@ def _sweep_once(
             logger.warning("direct-connect content admission refused")
         except Exception:
             logger.exception("direct-connect projection sweep failed for operation %s", operation_id)
+        # The reader admitted the first item. Check the shutdown fence
+        # before taking another, even after a failed attempt.
+        if stopping is not None and stopping():
+            break
 
 
 async def direct_connect_projection_sweep_loop(
     state: DaemonState, *, interval_seconds: int = 3,
 ) -> None:
     """Periodically project direct-connect receipts on the daemon's authority store."""
+    def stopping() -> bool:
+        with state._org_map_lock:
+            return state._runner_shutdown
+
     while True:
         t0 = time.monotonic()
         try:
@@ -67,6 +76,7 @@ async def direct_connect_projection_sweep_loop(
                     work = asyncio.create_task(asyncio.to_thread(
                         _sweep_once, store, state.profile_coordinator,
                         content_snapshot=lambda: admit_attached(state),
+                        stopping=stopping,
                     ))
                     cancellation = None
                     while not work.done():

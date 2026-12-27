@@ -2050,7 +2050,7 @@ async def test_dc5_native_load(roots: tuple[Path, Path]) -> None:
 
 
 @contextmanager
-def sweep_gate(f: SimpleNamespace, op: str, *, planned: bool = False) -> Iterator[WorkerGate]:
+def sweep_gate(f: SimpleNamespace, op: str, *remaining: str, planned: bool = False) -> Iterator[WorkerGate]:
     from concurrent.futures import ThreadPoolExecutor
     from runtime.daemon.direct_connect_projection_sweep import _sweep_once
     gate = WorkerGate()
@@ -2069,7 +2069,7 @@ def sweep_gate(f: SimpleNamespace, op: str, *, planned: bool = False) -> Iterato
 
     def hold_query() -> list[str]:
         pending = query()
-        assert pending == [op]
+        assert pending == [op, *remaining]
         if not planned:
             gate.hold()
         return pending
@@ -2256,3 +2256,139 @@ async def test_dc8_final_close(roots: tuple[Path, Path], caplog: pytest.LogCaptu
         assert not any(r.exc_info for r in caplog.records)
         unchanged(done, (frozen(b), audit()))
         unchanged(inactive, frozen(a))
+
+
+@pytest.mark.parametrize('early_failure', [False, True], ids=['drain', 'fence-before-cancel'])
+async def test_dc8_shutdown_backlog(roots: tuple[Path, Path], early_failure: bool,
+                                    caplog: pytest.LogCaptureFixture) -> None:
+    from runtime.daemon import direct_connect_projection as projection
+    from runtime.daemon.direct_connect_projection_sweep import direct_connect_projection_sweep_loop
+    from runtime.orchestrator.runtime_executor_store import load_runtime_profiles
+
+    a, b = roots
+    await seed_dc(a)
+    await members(a)
+    await members(b)
+    runtimes.register(a)
+    async with serving(a) as f:
+        state = f.state
+        original = state.direct_connect_authority_store
+        await switch(f, REGISTER, b)
+        check_closed(original)
+        inactive = frozen(a)
+        names = ['dsh', 'bsh', 'csh', 'esh']
+        ops = []
+        for name in names:
+            spec = material(b, name, 'opencode', name)
+            ops.append(await receive(f, await mint(f, name), spec))
+            await local_status(f, b, ops[-1], 'waiting', name)
+        assert len(ledger(b, 'parent_lifecycles')) == 4
+        before = baseline(f, a)
+        store, org = state.direct_connect_authority_store, state.orgs['alpha']
+        drain, close_org = state._drain_direct_connect, org.close
+        waiting = asyncio.Event()
+        omit = b / 'adapters/omit'
+        if early_failure:
+            omit.touch()
+
+        async def draining() -> None:
+            if early_failure:
+                assert gate.returned.is_set()
+            else:
+                assert state._runner_shutdown and len(state._direct_readers) == 1
+                waiting.set()
+            await drain()
+
+        def retiring() -> None:
+            assert 'returned' in gate.trace
+            assert store.get_projection(ops[0]).state == ('failed' if early_failure else 'committed')
+            if not early_failure:
+                binding(b, 'opencode')
+                generation, pointer, count = publication(f, 'opencode')['alpha']
+                old, previous, prior = before[1]['alpha']
+                assert generation == old + 1 and pointer > previous and count == prior + 1
+            close_org()
+
+        caplog.clear()
+        with patch.object(adapters, 'run_conformance_probe', wraps=adapters.run_conformance_probe) as probes, \
+                sweep_gate(f, *ops, planned=True) as gate, \
+                patch.object(store, 'plan_projection', wraps=store.plan_projection) as plans, \
+                patch.object(projection, 'bind_direct_connect_adapter',
+                             wraps=projection.bind_direct_connect_adapter) as binds, \
+                patch.object(state, '_drain_direct_connect', draining), \
+                patch.object(org, 'close', side_effect=retiring) as retired, \
+                patch.object(store, 'close', wraps=store.close) as closed:
+            caller = asyncio.create_task(direct_connect_projection_sweep_loop(state, interval_seconds=3600))
+            shutdown = None
+            try:
+                await asyncio.wait_for(gate.entered.wait(), 5)
+                if early_failure:
+                    # Lifespan closes admission well before cancelling the sweep.
+                    state._stop_runner_admission()
+                else:
+                    assert caller.cancel()
+                    shutdown = asyncio.create_task(state.close_all())
+                    await asyncio.wait_for(waiting.wait(), 5)
+                    assert caller.cancelling() and not shutdown.done()
+                assert state._runner_shutdown and not gate.returned.is_set()
+                assert not retired.called and not closed.called and not caller.done()
+                response = await asyncio.wait_for(f.client.get(REGISTER), 5)
+                assert response.status_code == 200 and response.json() == {'runtime': str(b)}
+                assert state.orgs['alpha'] is org and state.direct_connect_authority_store is store
+                assert baseline(f, a) == before and not binds.called
+                assert store.get_projection(ops[0]).state == 'planned'
+                assert [(p['operation_id'], p['state']) for p in ledger(b, 'projections')] == [(ops[0], 'planned')]
+                assert not (b / 'adapters/calls').exists()
+            finally:
+                gate.release.set()
+                if shutdown is None:
+                    await asyncio.wait_for(gate.returned.wait(), 35)
+                    caller.cancel()
+                    shutdown = asyncio.create_task(state.close_all())
+                await asyncio.wait_for(shutdown, 35)
+                done = frozen(b), audit()
+                with pytest.raises(asyncio.CancelledError):
+                    await asyncio.wait_for(caller, 5)
+            assert state._shutdown_complete and retired.call_count == closed.call_count == 1
+            check_closed(store)
+            check_closed(org.db)
+            assert (plans.call_count, probes.call_count, binds.call_count) == (1, 1, int(not early_failure))
+        unchanged(done, (frozen(b), audit()))
+        unchanged(inactive, frozen(a))
+        first, = ledger(b, 'projections')
+        assert first['operation_id'] == ops[0] and first['state'] == ('failed' if early_failure else 'committed')
+        if early_failure:
+            assert first['reason'].startswith('conformance_probe_failed')
+            omit.unlink()
+        assert (b / 'adapters/calls').read_text() == 'x'
+        actions = [(r['task_id'], r['action']) for r in audit()[len(before[3]):]]
+        assert actions == ([] if early_failure else [
+            ('executor:dsh', 'executor_registered'), ('executor:dsh', 'executor_adapter_updated')])
+        assert not set(names[1:]).intersection(load_runtime_profiles())
+        assert [c['state'] for c in ledger(b, 'candidates')[1:]] == ['received_nonlaunchable'] * 3
+        assert [p['state'] for p in ledger(b, 'parent_lifecycles')[1:]] == ['open'] * 3
+
+    async with serving(b) as reopened:
+        store = reopened.state.direct_connect_authority_store
+        assert store.list_latest_operations_pending_projection() == ops[1:]
+        for name, op in zip(names[1:], ops[1:]):
+            await local_status(reopened, b, op, 'waiting', name)
+        prior_log = audit()
+        with patch.object(adapters, 'run_conformance_probe', wraps=adapters.run_conformance_probe) as recovered:
+            await tick(reopened)
+            assert [c.args[0] for c in recovered.call_args_list] == [str(wrapper(b, n)) for n in names[1:]]
+            assert not store.list_latest_operations_pending_projection()
+            unchanged(first, ledger(b, 'projections')[0])
+            assert [(r['task_id'], r['action']) for r in audit()[len(prior_log):]] == [
+                ('executor:' + n, 'executor_registered') for n in names[1:]]
+            for name, op in zip(names[1:], ops[1:]):
+                await local_status(reopened, b, op, name=name)
+                assert load_runtime_profiles()[name]['command_adapter_id'] == 'custom-adapter:' + name + '-adapter'
+            committed = [e['operation_id'] for e in ledger(b, 'events') if e['event_type'] == 'committed']
+            assert committed == (ops[1:] if early_failure else ops)
+            settled = frozen(b), audit()
+            await tick(reopened)
+            assert recovered.call_count == 3 and (b / 'adapters/calls').read_text() == 'xxxx'
+            unchanged(settled, (frozen(b), audit()))
+    unchanged(inactive, frozen(a))
+    assert not any(r.exc_info for r in caplog.records)
