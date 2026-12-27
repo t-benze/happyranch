@@ -1205,7 +1205,7 @@ python -B packaging/linux/desktop/test_client_connector.py -v
 
 The window launcher resolves its payload prefix relative to `bin/`, then runs
 **`/usr/bin/python3 -I`** with system PyGObject, GTK 3.0 and WebKit2 **4.1**.
-The host needs `python3-gi`, `gir1.2-gtk-3.0`, and
+The host needs `python3-gi`, `python3-cryptography`, `gir1.2-gtk-3.0`, and
 `gir1.2-webkit2-4.1`, plus `gir1.2-secret-1` (libsecret GI 1 and its native
 `libsecret-1-0` dependency); they are apt-provided, never installed into the bundled
 CPython. These are package Depends. Saved access also requires a Secret Service
@@ -2158,6 +2158,7 @@ updates/security and universe enabled) and Bookworm (12, with security updates):
 | --- | --- | --- |
 | `python3 (>= 3.10)` | System interpreter for the GI window; daemon/CLI use bundled CPython3.12 | [Jammy](https://packages.ubuntu.com/jammy/python3), [Bookworm](https://packages.debian.org/bookworm/python3) |
 | `python3-gi` | System PyGObject binding | [Jammy](https://packages.ubuntu.com/jammy/python3-gi), [Bookworm](https://packages.debian.org/bookworm/python3-gi) |
+| `python3-cryptography` | System-Python native account Ed25519/raw serialization; hashlib supplies S256 | P23 authorized package dependency; Jammy 3.4.8 API floor, stock distro execution NOT RUN |
 | `gir1.2-gtk-3.0` | GTK3 namespace and transitive shared libraries | [Jammy](https://packages.ubuntu.com/jammy/gir1.2-gtk-3.0), [Bookworm](https://packages.debian.org/bookworm/gir1.2-gtk-3.0) |
 | `gir1.2-webkit2-4.1 (>= 2.40)` | WebKit2 4.1 namespace/engine and transitive libraries | [Jammy](https://packages.ubuntu.com/jammy/gir1.2-webkit2-4.1), [Bookworm](https://packages.debian.org/bookworm/gir1.2-webkit2-4.1) |
 | `gir1.2-secret-1` | Secret Service GI 1 and transitive libsecret runtime; a user-session provider is separately required | Package prerequisite declared for slice 8b; stock distro/package acceptance pending |
@@ -2547,3 +2548,104 @@ delete/chmod records or use Disable to escape the fence. Inert publication remai
 inert. See the remote-access contract's PR3 section for the read-only custody and
 freshness predicates. Mac C19 on a Mac, installed system prompts and the real-network
 session remain NOT RUN qualification, separate from synthetic source evidence.
+
+## Linux native account sign-in (P23)
+
+The native GTK Account expander is reachable in Main and its startup/error
+window. `account_signin.py` owns the Services native protocol and bound literal
+127.0.0.1 callback; `account_store.py` owns separate account custody;
+`account_ui.py` projects closed states using `app_locale.py` in en/zh-CN.
+All run under `/usr/bin/python3 -I` with system GI and the authorized system
+`python3-cryptography` dependency. Only Ed25519/raw serialization APIs available
+in Jammy 3.4.8 are used, with hashlib S256. No account helper, daemon crypto
+service, vendoring or import-path workaround exists. The payload builder,
+`.deb` inventory and installed-asset relaunch check require all three siblings.
+
+The fixed package pair is `test` / `https://test.happyranch.ai`; only constructors
+permit isolated test profiles/origins/CAs. Native HTTP has no browser cookie jar,
+Cookie/Origin headers, redirect following or ambient proxy/profile selector.
+Only validated first-party browser URLs reach Gio. Callback pages never reflect
+query data, and carry no-store/no-referrer. Cancellation seals an attempt; late
+results cannot publish across its generation.
+
+Schema `ai.happyranch.LinuxAccount.v1` stores one bound key/session record in
+Secret Service's unlocked default login collection, using hashed environment
+and origin attributes. The key and tuple are read back together. There is no
+unlock prompt, alternate/session collection, plaintext or 0600 fallback file.
+Absent, locked or denied custody gives a process-only session with visible
+“not saved — you'll need to sign in again after closing” copy. Loading saved
+bytes rechecks current Services authority; metadata alone is no offline grace.
+
+Refresh is serial through successor save/readback. A definite common 503 keeps
+custody and shows exactly “authorization unavailable” / “授权不可用”. Lost,
+truncated or invalid rotation output invalidates the local tuple while retaining
+the installation key: Retry starts fresh sign-in, never replays the issued-old
+refresh. If successor saving fails it remains memory-only, with attempted stale
+record deletion and an honest warning if deletion cannot be confirmed. A refresh
+401 removes the session tuple and shows sign-in-again. There is at most one
+refresh and one access retry for an access 401; stale concurrent 401s use the
+current winner. No retry extends original clocks.
+
+Before presenting a one-use refresh, key-only custody must be confirmed. A failed
+pre-issuance custody write sends no refresh; a definite nonconsumption 503 may
+restore the predecessor. This prevents replay even after response/save loss.
+
+Close seals admission and UI publication without waiting on the provider. GTK's
+render timer reads a published immutable snapshot; Cancel fences the attempt
+immediately even during save/readback. A tracked shutdown drain joins all panel
+workers after the GTK loop exits and before exit/relaunch. It settles an issued
+refresh before advancing the epoch: persist a valid successor, or invalidate an
+ambiguous/lost-response predecessor while retaining the installation key. Saved
+restart therefore cannot replay the issued-old refresh. Local custody failure
+retains the existing explicit uncertainty limits; a provider outage is not proof
+of durable deletion.
+
+Successful session lists have a bounded 16 KiB parser budget, including margin
+above ten nine-field DTOs with 128-byte labels and Go's six-byte HTML escapes.
+Exchange, refresh, errors and keyring records retain the 8 KiB limit. Duplicate
+keys and excessive JSON depth remain refused in both budgets. C06/C08 own close
+ordering/restart and maximum-list cases; C12 delays the provider through actual
+GTK controls and observes main-loop, Cancel and close responsiveness.
+
+Sign-out seals new admission, drains an issued rotation, selects its winning
+access, then bumps the lifecycle generation and fences exchange saves. Logout
+uses POST `{}` with current access (one refresh only if access is expired).
+That sign-out-owned refresh first confirms key-only custody, just like ordinary
+recheck/restore/retry rotation. Unconfirmed custody sends no refresh or logout;
+final deletion still runs. If the provider disappears after issuance and logout
+and deletion fail, reopening sees the retained installation key without a
+replayable predecessor. C11 covers successful, empty and malformed rotation
+output followed by provider loss/deletion uncertainty/reopen, and refused
+pre-issuance custody.
+Finally, account tuple **and installation key** are deleted regardless of server
+outcome; fresh collection discovery must confirm absence. Unconfirmed server or
+local deletion is visible. The next sign-in is a new installation. This is the
+accepted P23 policy for parent coordination with Mac P22, not a Mac change.
+Home records, local daemon token and retained LAN home mode remain independent.
+
+Supported focused checks (no retired pytest or Product E2E):
+
+```sh
+PYTHONWARNINGS=ignore GSETTINGS_BACKEND=memory /usr/bin/python3 -B packaging/linux/desktop/test_account_signin.py AccountTests -v
+/usr/bin/python3 -B packaging/linux/test_build_deb.py DebPackageTests.test_installed_contract_and_architecture DebPackageTests.test_incomplete_headscale_payload_is_refused -v
+/usr/bin/python3 -B packaging/linux/desktop/test_happyranch_window.py StartupLifecycleTests.test_relaunch_requires_complete_compatible_unchanged_installed_assets -v
+```
+
+Use the existing explicitly disposable private-bus/gnome-keyring venue above for
+`test_account_signin.py RealKeyringTests -v`: HOME must be the scratch root's
+`home` child and **all** XDG homes must be under that task-tmp root. Never use a
+real user's keyring. Run owned servers through the jobs skill with
+`persistent:true`; the job must stop/reap them. A short private socket-only
+control directory may be needed because the task-tmp prefix exceeds Unix socket
+limits. The account test rejects a non-disposable real-keyring environment.
+The finite [account lifecycle model](../specs/formal/account-signin/README.md)
+provides separate design evidence, never a CI check or OS-custody proof.
+
+C14 against real merged Services is preferred, not mandatory: it requires an
+independently owned PostgreSQL 17/goose venue, v11 migration/reconciliation,
+private synthetic keys/dev_sink, trusted local TLS and actual browser CSRF/Continue
+before Linux-owned exchange/refresh/logout. No new installation or P19-resource
+reuse is authorized. Real-network/TEST-host, stock Jammy/Bookworm and P20/P21
+acceptance remain **NOT RUN**. Join, tsnet, device list, leases, connector
+admission, Host/Client mode, Move and removal remain deferred; no fake endpoints
+or home-mode fallback are supplied.
