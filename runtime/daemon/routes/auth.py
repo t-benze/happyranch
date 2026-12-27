@@ -13,6 +13,7 @@
 """
 from __future__ import annotations
 
+from contextlib import nullcontext
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
@@ -20,6 +21,7 @@ from pydantic import BaseModel, Field, model_validator
 
 from runtime.daemon import paths
 from runtime.daemon.auth import require_token
+from runtime.daemon.routes.direct_connect import direct_reader
 from runtime.daemon.direct_connect_store import FIRST_PARTY_WORKSPACE_ADAPTER_IDS
 
 router = APIRouter()
@@ -140,7 +142,6 @@ def mint_runtime_registration_token(
         )
 
     store = request.app.state.daemon.registration_token_store
-    direct_store = request.app.state.daemon.direct_connect_authority_store
 
     def persist_direct_authority(token: str, record: object) -> None:
         if body.workspace_adapter_id is None:
@@ -151,7 +152,7 @@ def mint_runtime_registration_token(
         # result so this route cannot persist the raw authorization anywhere.
         issued_at = getattr(record, "issued_at")
         expires_at = getattr(record, "expires_at")
-        direct_store.mint_authority(
+        authority = direct_store.mint_authority(
             token_plaintext=token,
             name=body.name,
             intended_profile_name=body.intended_profile_name or "",
@@ -159,18 +160,22 @@ def mint_runtime_registration_token(
             issued_at=issued_at,
             expires_at=expires_at,
         )
+        request.app.state.daemon.remember_direct_denial(authority.token_fingerprint)
 
-    try:
-        token, expires_at = store.mint_runtime(
-            body.name,
-            purpose=body.purpose,
-            intended_profile_name=body.intended_profile_name,
-            on_mint=persist_direct_authority if body.workspace_adapter_id is not None else None,
-        )
-    except Exception:
-        # Do not expose a credential or a persistence implementation detail.
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="unable to mint registration token",
-        ) from None
+    # Enter on the actual sync worker, before mint can invalidate a challenge.
+    direct = body.workspace_adapter_id is not None
+    with direct_reader(request) if direct else nullcontext() as direct_store:
+        try:
+            token, expires_at = store.mint_runtime(
+                body.name,
+                purpose=body.purpose,
+                intended_profile_name=body.intended_profile_name,
+                on_mint=persist_direct_authority if direct else None,
+            )
+        except Exception:
+            # Do not expose a credential or a persistence implementation detail.
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="unable to mint registration token",
+            ) from None
     return RegistrationTokenMintResponse(token=token, expires_at=expires_at)

@@ -79,43 +79,43 @@ def _swap(state: DaemonState, runtime: RuntimeDir) -> None:
             # their exact handles remain on the original close/swap owners.
             state.orgs.clear()
             state._startup_held_orgs.clear()
-        state._close_attachments(old_orgs)
-        new_state = DaemonState.from_runtime(runtime, state.settings,
-                                             construction_owner=owner)
+        try:
+            state._close_attachments(old_orgs)
+        except BaseException as primary:
+            state._close_runtime_stores(owner, primary)
+            raise
+        state._close_runtime_stores(owner)
+        new_state = DaemonState.from_runtime(runtime, state.settings, construction_owner=owner)
+        try:
+            for org in new_state._all_orgs_snapshot().values():
+                org._cleanup_diagnostic_unavailable = "runtime_attachment_unsupported"
+            coordinator = new_state.profile_coordinator
+            if coordinator is not None:
+                coordinator._attachment_capture = state._capture_profile_orgs
+                coordinator._hold_startup = state._hold_startup_orgs
+        except BaseException as primary:
+            new_state._fail_construction(owner, primary)
+            raise
     except BaseException as primary:
         owner.setdefault("primary", primary)
         owner["old_closes"] = state._attachment_closes
         raise
-    # Move the worker queue and lock instances into the new state so an
-    # in-flight worker pool keeps consuming. Old orgs have no nonterminal tasks
-    # or active native runners (checked above).
-    new_state.queue = state.queue
-    new_state.orgs_lock = state.orgs_lock
-    state.runtime = new_state.runtime
+
+    # Keep the serving queue, lock and registration challenges. Publish the
+    # complete candidate before finally reopens reader admission.
     with state._org_map_lock:
+        new_state.queue = state.queue
+        new_state.orgs_lock = state.orgs_lock
+        state.runtime = new_state.runtime
         state.orgs = new_state.orgs
         state._startup_held_orgs = new_state._startup_held_orgs
         state._retiring_orgs.difference_update(id(org) for org in old_orgs)
-    for org in state._all_orgs_snapshot().values():
-        org._cleanup_diagnostic_unavailable = "runtime_attachment_unsupported"
-    state.broken_orgs = new_state.broken_orgs
-    state.profile_coordinator = new_state.profile_coordinator
-    if state.profile_coordinator is not None:
-        state.profile_coordinator._attachment_capture = state._capture_profile_orgs
-        state.profile_coordinator._hold_startup = state._hold_startup_orgs
-    # Close the old metrics store and adopt the new runtime's store so
-    # persisted snapshots always target the ACTIVE runtime's metrics.db.
-    if state.metrics_store is not None:
-        try:
-            state.metrics_store.close()
-        except Exception:
-            pass  # best-effort close (TestClient cross-thread access can
-                  # raise sqlite3.ProgrammingError; connection is discarded)
-    state.metrics_store = new_state.metrics_store
-    # Reset the snapshot throttle so the freshly-active runtime snapshots
-    # promptly on the next scheduler tick.
-    state._last_metrics_snapshot_at = 0.0
-    with state._org_map_lock:
+        state.broken_orgs = new_state.broken_orgs
+        state.profile_coordinator = coordinator
+        state.direct_connect_authority_store = new_state.direct_connect_authority_store
+        state.metrics_store = new_state.metrics_store
+        new_state.direct_connect_authority_store = new_state.metrics_store = None
+        state._last_metrics_snapshot_at = 0.0
         state._attachment_owners.pop(token)
         state._attachment_closes = new_state._attachment_closes
         state._attachment_swap_failed = False

@@ -499,6 +499,15 @@ adapter/profile, change PENDING submission, choose a launcher, run a process,
 or claim Connected. Direct projection, COMMITTED eligibility, Popen fencing,
 and final UI simplification remain later serial slices.
 
+**Current runtime ownership.** The historical daemon-global description
+above predates runtime replacement. Each runtime owns its authority ledger
+and canonical wrapper directory. Both registration and activation replace
+these together with the coordinator and live org map. Commit, sweep and
+retry can operate only on the selected ledger. An admitted operation retains
+its generation through completion, including native work after cancellation.
+Machine-wide profile publication and process registration challenges keep
+their existing scope. See the [ownership model](formal/direct-connect/README.md).
+
 **THR-160 direct-connect behavioral conformance.** Trusted commit/projection
 (never receipt-only ``/runtime/custom-cli/connect``) invokes the candidate's
 ordinary v1 stdin/stdout wrapper path once with a unique bounded opaque canary
