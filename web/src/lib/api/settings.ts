@@ -47,6 +47,30 @@ export const mintRuntimeRegistrationToken = (
 export const getSettings = (slug: string): Promise<SettingsSnapshot> =>
   request(`/orgs/${slug}/settings`);
 
+// Model IDs share a prefix with Tailwind text utilities. Keep the exact wire
+// names in the type without declaring utility class literals.
+type TextEmbedding<Variant extends string> = `${'text'}-embedding-${Variant}`;
+
+export type MemoryConnectionTest = { api_key: string } & (
+  | { provider: 'openai'; model: TextEmbedding<'3-small' | '3-large'> }
+  | { provider: 'qwen'; model: TextEmbedding<'v4'>; region: 'beijing' | 'singapore' | 'hong-kong' }
+  | { provider: 'custom'; base_url: string; model: string }
+);
+
+// Only an explicit owner action may send this request. Never cache or replay the body.
+export const testMemoryConnection = (
+  slug: string,
+  body: MemoryConnectionTest,
+  signal?: AbortSignal,
+): Promise<{ dimensions: number }> =>
+  request(`/orgs/${encodeURIComponent(slug)}/settings/memory/test`, {
+    method: 'POST',
+    body,
+    signal,
+    redirect: 'error',
+    replayOnUnauthorized: false,
+  });
+
 export const putOrgSettings = (
   slug: string,
   patch: OrgSettingsPatch,

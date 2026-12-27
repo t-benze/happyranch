@@ -1775,6 +1775,17 @@ entry files remain unchanged and only valid IDs receive digest attribution.
 No daemon, provider or live workspace is written. This venue is outside retired
 Python units and adds no required check or E2E trigger.
 
+## Focused Memory Settings connection test
+
+From a guarded checkout after `uv sync --frozen`, run
+`.venv/bin/python -B -m unittest scripts.test_memory_connection -v`.
+This standalone ASGI check uses disposable org state and a fake keyring.
+It maps synthetic DNS and socket destinations to ephemeral loopback TLS
+listeners and rejects other connections. It covers owner and org denials,
+the exact preset and Custom requests, response validation, screening,
+cancellation and a concurrent Settings read. No daemon lifespan, external
+provider, paid request or additional CI check is involved.
+
 ## Focused memory digest ranking and audit shape
 
 ```sh
