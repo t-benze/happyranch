@@ -21,7 +21,7 @@ POLICY = (
     "img-src data:; font-src data:; connect-src 'none'; frame-src 'none'; worker-src 'none'; "
     "object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'; sandbox allow-scripts"
 )
-SHA256 = "64ea94aa65f6dbd7f2a5ab946d70018d5205a57fd7467fe374ecbcdfbec8992a"
+SHA256 = "b09a9ea075edfb7c09276622c2592c0f9dc5c2ca47876f505eff1f92152e9ade"
 
 
 def get(port: int, path: str):
@@ -78,6 +78,10 @@ def check(home: Path, scenario: str, expected: bytes) -> None:
             print(scenario, "HTTP", status, "bytes", len(body), "controls", len(controls))
             if scenario == "built":
                 assert status == 200 and body == expected and hashlib.sha256(body).hexdigest() == SHA256
+                assert headers.get_all("Server-Timing") == [f'viewer;desc="{SHA256}"']
+                assert headers.get_all("Permissions-Policy") == ["fullscreen=()"]
+                assert headers.get_all("Cache-Control") == ["no-store"]
+                assert headers.get_all("Referrer-Policy") == ["no-referrer"]
                 assert headers.get_content_type() == "text/html"
                 assert headers.get_all("Content-Security-Policy") == [POLICY]
                 assert headers.get_all("Connection-Allowlist") == ["();report-to=localcheck"]

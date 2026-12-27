@@ -2,54 +2,110 @@
 <meta charset="utf-8">
 <title></title>
 <script>
-/* Data-free isolation check. A reply establishes port continuity only.
-   There is no attachment receiver until navigation can be contained. */
+/* This response contains no file data. Only this initial document can
+   offer the delivery endpoint. No listener accepts window messages. */
 (() => {
   'use strict';
-  if (parent === window || self.origin !== 'null' || location.pathname !== '/thread-viewer-v1.html') return;
-  const policy = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src 'none'; frame-src 'none'; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'; sandbox allow-scripts";
   const url = location.href;
-  const channel = new MessageChannel();
-  let csp = false;
-  let network = false;
-  let offered = false;
+  if (parent === window || self.origin !== 'null' || location.pathname !== '/thread-viewer-v1.html' ||
+      !/^\?[0-9a-f]{32}$/.test(location.search) || location.hash ||
+      !self.ReportingObserver || !self.RTCPeerConnection) return;
+  const policy = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src 'none'; frame-src 'none'; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'; sandbox allow-scripts";
+  const doc = document;
+  const {port1: receiver, port2: sender} = new MessageChannel();
+  const close = receiver.close.bind(receiver);
+  let phase = 'offer';
+  const current = () => document === doc && location.href === url && self.origin === 'null';
   const stop = () => {
-    offered = true;
-    channel.port1.close();
-    channel.port2.close();
-    observer.disconnect();
-    clearTimeout(deadline);
+    phase = 'ended';
+    close();
   };
-  const offer = () => {
-    if (offered || !network || !csp || location.href !== url) return;
-    offered = true;
-    channel.port1.onmessage = ({ data }) => {
-      if (data === 'check' && location.href === url) channel.port1.postMessage('present');
-      stop();
-    };
-    parent.postMessage('thread-viewer-v1', location.origin, [channel.port2]);
-  };
-  if (!self.ReportingObserver || !self.RTCPeerConnection) return;
-  const observer = new ReportingObserver(reports => {
-    for (const { type, body } of reports) {
-      if (type === 'connection-allowlist' && body.disposition === 'enforce' &&
-          body.url === url && body.allowlist?.length === 0) network = true;
-    }
-    offer();
-  });
-  const deadline = setTimeout(stop, 1500);
   addEventListener('pagehide', stop, { once: true });
-  observer.observe();
-  const image = URL.createObjectURL(new Blob([], { type: 'image/png' }));
-  document.addEventListener('securitypolicyviolation', event => {
-    csp = event.isTrusted && event.disposition === 'enforce' && event.documentURI === url &&
-      event.effectiveDirective === 'img-src' && event.originalPolicy === policy;
-    URL.revokeObjectURL(image);
-    offer();
-  }, { once: true });
-  new Image().src = image;
-  const peer = new RTCPeerConnection({ iceServers: [], iceTransportPolicy: 'relay' });
-  peer.createDataChannel('local');
-  peer.createOffer().then(offer => peer.setLocalDescription(offer)).catch(() => {}).finally(() => peer.close());
+
+  function check() {
+    // open resets listeners. Establish both signals on the resulting empty
+    // document, before parsing even the first byte of the attachment.
+    doc.open();
+    addEventListener('pagehide', stop, { once: true });
+    let csp = false;
+    let network = false;
+    const ready = () => {
+      if (phase !== 'checking' || !current() || !network || !csp) return;
+      phase = 'ready';
+      observer.disconnect();
+      receiver.postMessage('ready');
+    };
+    const observer = new ReportingObserver(reports => {
+      for (const {type, body} of reports) {
+        if (type === 'connection-allowlist' && body.disposition === 'enforce' &&
+            body.url === url && Array.isArray(body.allowlist) && !body.allowlist.length) network = true;
+      }
+      ready();
+    });
+    observer.observe();
+    const image = URL.createObjectURL(new Blob([], {type: 'image/png'}));
+    doc.addEventListener('securitypolicyviolation', event => {
+      csp = event.isTrusted && event.disposition === 'enforce' && event.documentURI === url &&
+        event.effectiveDirective === 'img-src' && event.originalPolicy === policy;
+      URL.revokeObjectURL(image);
+      ready();
+    }, { once: true });
+    new Image().src = image;
+    const peer = new RTCPeerConnection({ iceServers: [], iceTransportPolicy: 'relay' });
+    peer.createDataChannel('local');
+    peer.createOffer().then(offer => peer.setLocalDescription(offer)).catch(stop).finally(() => peer.close());
+  }
+
+  function render(text) {
+    // Close delivery before any file code runs. The only live endpoint
+    // is local to these capture listeners. Bind native operations first.
+    const {port1, port2} = new MessageChannel();
+    const signal = port1.postMessage.bind(port1);
+    const retire = port1.close.bind(port1);
+    const read = name => Function.prototype.call.bind(
+      Object.getOwnPropertyDescriptor(KeyboardEvent.prototype, name).get);
+    const key = read('key');
+    const repeat = read('repeat');
+    addEventListener('pagehide', () => {
+      signal('retired');
+      retire();
+    }, { capture: true, once: true });
+    addEventListener('keydown', event => {
+      if (event.isTrusted && key(event) === 'Escape' && !repeat(event)) signal('escape');
+    }, true);
+
+    // UX only. Browser policies and opaque sandbox enforce isolation even
+    // without these handlers. Keep in-file anchors and scripted step actions.
+    function link(event) {
+      for (const node of event.composedPath()) {
+        if (!node.matches?.('a[href],area[href]')) continue;
+        const href = node.getAttribute('href').trim();
+        if (!href.startsWith('#')) event.preventDefault();
+        return;
+      }
+    }
+    addEventListener('click', link, true);
+    addEventListener('auxclick', link, true);
+    receiver.postMessage('rendering', [port2]);
+    stop();
+    // Leave the delivery event stack before invoking untrusted code.
+    const finish = doc.close.bind(doc);
+    queueMicrotask(() => {
+      if (!current()) return;
+      doc.write(text);
+      finish();
+    });
+  }
+
+  receiver.onmessage = ({data}) => {
+    if (!current()) return stop();
+    if (phase === 'offer' && data === 'check') {
+      phase = 'checking';
+      check();
+    } else if (phase === 'ready' && typeof data?.html === 'string' && data.html) {
+      render(data.html);
+    } else stop();
+  };
+  parent.postMessage(location.search, location.origin, [sender]);
 })();
 </script>

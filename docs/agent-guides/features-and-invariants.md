@@ -3605,13 +3605,16 @@ downloads. Download is an explicit button in the viewer header. Contract:
   download-only.
 - Thread detail HTML (THR-458). Only explicit final `.html` or `.htm`
   extensions, case-insensitive, use the self-contained HTML path. Show its
-  limit notice below the metadata. No current host qualifies for execution.
-  Keep the attachment out of the DOM and all frames, explain unavailable
-  isolation and retain permitted original Download. Neither Main gets a probe.
+  limit notice below the metadata in both modes. Only the checked opaque
+  [browser document](web-and-cli.md#thread-viewer-document-thr-458) may run
+  a complete self-contained file. Keep file content out of the app DOM,
+  explain unavailable isolation and retain permitted original Download.
+  Neither Main gets an HTML frame or probe. Show Full screen while HTML
+  loads, when it runs and for a verified empty file with available isolation.
   Apply the 1 MiB limit to raw bytes. A complete file needs a full 200,
   no range metadata or content coding, a valid length, agreement with any
   message size and exact EOF. Show known excess, verified empty (0 bytes
-  or 3-byte UTF-8 BOM), invalid UTF-8 or NUL alongside isolation.
+  or 3-byte UTF-8 BOM), invalid UTF-8 or NUL alongside any isolation failure.
   Interrupted or conflicting reads get Retry, which starts a fresh access
   check. Keep Download disabled while checking. A final HTML access refusal
   clears the preview, notice, Download and preview Retry. Keep Close and

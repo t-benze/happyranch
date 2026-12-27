@@ -39,13 +39,15 @@ if TYPE_CHECKING:
 
 
 _VIEWER = "thread-viewer-v1.html"
-_VIEWER_SHA256 = "64ea94aa65f6dbd7f2a5ab946d70018d5205a57fd7467fe374ecbcdfbec8992a"
+_VIEWER_SHA256 = "b09a9ea075edfb7c09276622c2592c0f9dc5c2ca47876f505eff1f92152e9ade"
 _VIEWER_HEADERS = {
     "Content-Security-Policy": (
         "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
         "img-src data:; font-src data:; connect-src 'none'; frame-src 'none'; worker-src 'none'; "
         "object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'; sandbox allow-scripts"
     ),
+    "Server-Timing": f'viewer;desc="{_VIEWER_SHA256}"',
+    "Permissions-Policy": "fullscreen=()",
     "Connection-Allowlist": "();report-to=localcheck",
     "Referrer-Policy": "no-referrer",
     "Cache-Control": "no-store",

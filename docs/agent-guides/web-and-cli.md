@@ -407,9 +407,29 @@ and digest mismatches return HTTP errors. No attachment route, authorization
 or service worker behavior changes. Check the first HTTP response in a
 disposable venue with `python web/scripts/thread-viewer-serving.py` after building.
 
-A private port can demonstrate continuity for a policy check. It cannot
-authorize a file. Local navigation can still replace the opaque document.
-The app sends no file to this document and creates no preview frame on any host.
+A secure HTTP(S) page uses a fresh scripts-only, no-referrer iframe after
+access succeeds. Neither desktop Main creates a frame or probes support.
+The query is random correlation data only. The parent matches the browser's
+iframe timing entry to that request, a direct 200 and the expected length
+and digest receipt. The daemon emits the receipt only for the pinned build.
+This depends on a trusted daemon, response path and unmodified stream worker.
+Update the byte count and digest in AttachmentHtmlView and the daemon and
+direct serving pins together when changing the asset.
+
+The initial document offers a fresh port to the exact parent origin. On
+challenge it opens its input stream and requires opaque origin, a trusted
+enforcing CSP violation matching the whole policy and an enforcing empty
+connection list report in that document. The local checks use a blocked
+blob image and a relay-only peer without servers. Missing evidence, a
+timeout or a replacement ends the attempt. Only the current authorized
+attempt can send a complete file once through its document's port.
+Delivery closes before parsing. A separate private listener handles
+retirement and a trusted focused Escape to exit expansion. The app ignores
+file commands. Ordinary link handling preserves interaction and local
+anchors. Browser restrictions remain necessary independently of listeners
+and teardown. Access refusal, source change and Close retire the frame.
+Expansion and language changes keep the same live document.
+
 See [Thread attachment viewer](features-and-invariants.md#thread-attachment-viewer-thr-413-phase-1)
 for the user-visible refusal and full screen behavior.
 

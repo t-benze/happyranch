@@ -107,6 +107,7 @@ import type { AttachmentPdfLabels, PdfFailure } from './AttachmentPdfView';
 import { SharedArtifactLifecycle } from './SharedArtifactLifecycle';
 import { MiddleTruncatedName } from '@/design-system/patterns/MiddleTruncatedName';
 import { attachmentTypeLabel } from './attachmentLabels';
+import { AttachmentHtmlView, type HtmlAttempt } from './AttachmentHtmlView';
 import { useViewerFullscreen } from './useViewerFullscreen';
 import './attachmentViewer.css';
 
@@ -118,7 +119,8 @@ type ViewState =
   | { kind: 'loading' }
   | { kind: 'access'; reason: AccessFailure }
   | { kind: 'failed' }
-  | { kind: 'htmlUnavailable'; reason?: 'htmlLarge' | 'empty' | 'notText'; bytes?: number }
+  | { kind: 'html'; attempt: HtmlAttempt; visible: boolean }
+  | { kind: 'htmlUnavailable'; isolated: boolean; reason?: HtmlAttempt['reason']; bytes?: number }
   | { kind: 'notice'; notice: Notice }
   | { kind: 'empty' }
   | { kind: 'markdown'; text: string; highlight: boolean }
@@ -247,13 +249,11 @@ async function loadPreview(
   fence(signal);
   if (budget === null) return { kind: 'notice', notice: 'unsupported' };
   if (family === 'html') {
-    // The browser can still replace an opaque scripts-only document locally.
-    // Keep delivery closed. Do not put the file in a frame or the source renderer.
     const { blob, truncated, fullLength } = fetched;
     if (fullLength === undefined || (declared != null && declared !== fullLength)) return { kind: 'failed' };
     if (knownOver || truncated) {
       return fullLength > budget && truncated
-        ? { kind: 'htmlUnavailable', reason: 'htmlLarge' }
+        ? { kind: 'html', visible: false, attempt: { signal, text: null, reason: 'htmlLarge', bytes: fullLength } }
         : { kind: 'failed' };
     }
     if (fullLength !== blob.size) return { kind: 'failed' };
@@ -261,7 +261,7 @@ async function loadPreview(
     fence(signal);
     const text = decodeText(raw, false);
     const reason = text === null ? 'notText' : text === '' ? 'empty' : undefined;
-    return { kind: 'htmlUnavailable', reason, bytes: raw.byteLength };
+    return { kind: 'html', visible: false, attempt: { signal, text, reason, bytes: raw.byteLength } };
   }
   if (knownOver) return { kind: 'notice', notice: 'tooLarge' };
   const { blob, truncated } = fetched;
@@ -1028,7 +1028,10 @@ function ViewerContent({ attachment, slug, threadId }: { attachment: ThreadAttac
   const [accessKnown, setAccessKnown] = useState(false);
   const titleRef = useRef<HTMLParagraphElement>(null);
   const surfaceRef = useRef<HTMLDivElement>(null);
-  const canExpand = state.kind === 'image' || state.kind === 'media' || state.kind === 'stream'
+  const modeRef = useRef<HTMLButtonElement>(null);
+  const htmlEmpty = state.kind === 'htmlUnavailable' && state.isolated && state.reason === 'empty';
+  const canExpand = (html && state.kind === 'loading') || state.kind === 'html' || htmlEmpty
+    || state.kind === 'image' || state.kind === 'media' || state.kind === 'stream'
     || state.kind === 'pdf' || state.kind === 'markdown' || state.kind === 'text';
   const display = useViewerFullscreen(surfaceRef, canExpand);
   const openerRef = useRef<Element | null>(typeof document === 'undefined' ? null : document.activeElement);
@@ -1201,7 +1204,7 @@ function ViewerContent({ attachment, slug, threadId }: { attachment: ThreadAttac
   };
 
   const htmlReasons = state.kind === 'htmlUnavailable' ? [
-    t(K('htmlIsolation')),
+    ...(state.isolated ? [] : [t(K('htmlIsolation'))]),
     ...(state.reason === 'notText' ? [t(K('notTextTitle')), t(K('notTextDetail'))]
       : state.reason ? [t(K(state.reason))] : []),
   ] : [];
@@ -1217,6 +1220,8 @@ function ViewerContent({ attachment, slug, threadId }: { attachment: ThreadAttac
   else if (state.kind === 'text' && state.partial) polite = t(K('partialTitle'));
   else if (state.kind === 'media') polite = t(K('mediaHint'));
   else if (state.kind === 'markdown' || state.kind === 'text' || state.kind === 'image' || state.kind === 'pdf') polite = t(K('ready'));
+  else if (state.kind === 'html') polite = t(K(state.visible ? 'ready' : 'loading'));
+  else if (htmlEmpty) polite = t(K('empty'));
   else if (state.kind === 'htmlUnavailable') assertive = htmlReasons.join(' ');
   else if (state.kind === 'failed') assertive = t(K(html ? 'htmlFailed' : 'failedTitle'));
   else if (state.kind === 'access') assertive = t(K(access ?? 'missing'));
@@ -1226,7 +1231,8 @@ function ViewerContent({ attachment, slug, threadId }: { attachment: ThreadAttac
   if (download === 'failed' && !access) assertive = t(K('dlFailed'));
 
   const typeLabel = attachment.content_type?.trim() || t(K('typeUnknown'));
-  const size = state.kind === 'htmlUnavailable' ? state.bytes ?? attachment.size_bytes : attachment.size_bytes;
+  const measured = state.kind === 'htmlUnavailable' ? state.bytes : state.kind === 'html' ? state.attempt.bytes : null;
+  const size = measured ?? attachment.size_bytes;
   const sizeLabel = typeof size === 'number' && size >= 0
     ? `${formatAttachmentSizeFor(locale, size)} · ${t(K('bytes'), { count: formatCountFor(locale, size) })}`
     : t(K('sizeUnknown'));
@@ -1255,28 +1261,54 @@ function ViewerContent({ attachment, slug, threadId }: { attachment: ThreadAttac
     </Button>
   );
 
+  const htmlStatus = (message: 'loading' | 'empty') => (
+    <div className="attachment-html-state text-body text-text-primary m-auto px-5 py-7" aria-busy={message === 'loading'}>
+      {t(K(message))}
+    </div>
+  );
   let body: React.ReactNode;
   switch (state.kind) {
     case 'loading':
-      body = html ? <div className="text-body m-auto">{t(K('loading'))}</div> : (
+      body = html ? htmlStatus('loading') : (
         <StatePanel icon={LoaderCircle} tone="neutral" title={t(K('loading'))} />
       );
       break;
     case 'access':
       body = <StatePanel icon={ACCESS_COPY[state.reason].icon} tone={ACCESS_COPY[state.reason].tone} title={t(K(state.reason))} />;
       break;
+    case 'html': {
+      const { attempt: file, visible } = state;
+      body = (
+        <>
+          {!visible && htmlStatus('loading')}
+          <AttachmentHtmlView
+            attempt={file}
+            title={t(K('previewRegion'), { name: attachment.display_name })}
+            visible={visible}
+            onEscape={display.exitExpanded}
+            onResult={(isolated) => {
+              if (file.signal.aborted) return;
+              settle(viewGeneration, isolated && file.text
+                ? { ...state, visible: true }
+                : { kind: 'htmlUnavailable', isolated, reason: file.reason, bytes: file.bytes });
+            }}
+          />
+        </>
+      );
+      break;
+    }
     case 'htmlUnavailable':
     case 'failed':
-      body = html ? (
+      body = htmlEmpty ? htmlStatus('empty') : html ? (
         <div className="attachment-html-state text-body text-text-primary m-auto flex max-w-lg items-start gap-3 px-5 py-7">
-          <CircleAlert className="text-attention-text size-5 shrink-0" aria-hidden="true" />
-          <div className="space-y-2 text-pretty">
+          <CircleAlert className="text-attention-text mt-px size-5 shrink-0" aria-hidden="true" />
+          <div className="text-pretty">
             {state.kind === 'failed' ? (
               <>
                 <p>{t(K('htmlFailed'))}</p>
                 <Button className="mt-4 min-h-11" onClick={retry}>{t(K('htmlRetry'))}</Button>
               </>
-            ) : htmlReasons.map((reason) => <p key={reason}>{reason}</p>)}
+            ) : htmlReasons.map((reason, index) => <p key={reason} className={index ? 'mt-2' : undefined}>{reason}</p>)}
           </div>
         </div>
       ) : (
@@ -1459,7 +1491,8 @@ function ViewerContent({ attachment, slug, threadId }: { attachment: ThreadAttac
               {canExpand && (
                 <Button
                   variant="outline"
-                  className="attachment-mode min-h-11 min-w-11"
+                  ref={modeRef}
+                  className="attachment-mode hover:bg-surface-hover min-h-11 min-w-11"
                   onClick={display.toggle}
                   data-expanded={display.expanded || undefined}
                 >
@@ -1586,6 +1619,20 @@ function ViewerContent({ attachment, slug, threadId }: { attachment: ThreadAttac
           tabIndex={reading ? 0 : undefined}
         >
           {body}
+          {/* Tab from inside a frame never reaches the dialog's key handler.
+              Catch forward traversal before the outer trap returns to the
+              region. Reverse wrap from the first control goes to the region. */}
+          {state.kind === 'html' && state.visible && (
+            <span
+              className="sr-only"
+              tabIndex={0}
+              onFocus={(event) => {
+                const fromHeader = event.relatedTarget === modeRef.current || event.relatedTarget === titleRef.current;
+                const target = fromHeader ? event.currentTarget.parentElement : modeRef.current;
+                target?.focus({ preventScroll: true });
+              }}
+            />
+          )}
         </div>
 
         <div className="sr-only" aria-live="polite" aria-atomic="true">{polite}</div>

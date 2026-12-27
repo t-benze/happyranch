@@ -971,7 +971,7 @@ resource peaks. Rejected secret evidence includes **no content or secret detail*
 | T23 A14/A17 old sources | Private historical IDs; shared names pinned/unpinned/missing metadata; shared expired/deleted/replaced/pending states; replace unpinned G1 with G2 between scan and commit; disable writer/preview | Same historical source/lifecycle, no migration/renewal/substitution; old shared attachments open; new send pins scanned generation/hash/identity or refuses/rescans on CAS mismatch, never binds unscanned G2. Accepted large private Download works with switch off and reader-floor rollback. | H/B/N/C; seeded legacy DB +reader-floor build |
 | T24 CLI | New/old client-daemon pairs, short/long source, source mutates, SIGINT with confirmed/unknown cancel, fetch failure | Bounded chunked upload/fetch, progress/stdout contract, declared exits; >10 MiB old-daemon refusal no shared fallback; new daemon accepts legacy small path. | C/H; actual CLI processes |
 | T25 A15 memory done-test | 1/10MiB/100MB/1GB, two upload clients +legacy multipart +four slow downloads +send scan; connector newline-free, missing/false-length and oversized full-200 responses; cancel/revoke stalled remote reads | Logical byte budgets including connector two-upload/four-read slots enforced, RSS/PSS plateau documented; no 1 GB allocation; admission slots refuse excess before body buffering, guard/partial cleanup releases slots on cancel/revocation. Counter and OS measurements agree within explained allocator overhead. | H/B/N; profiler/shaping dev venue +connector process |
-| T26 A08/A09/A13 previews | Existing PRD byte/line/node/pixel budgets at −1/exact/+1, hostile Markdown/HTML/SVG/PDF and codec negatives | Bounded fetch/decode and safe fallback; no active/external content; original Download unaffected. No new preview class. | B/N; Phase 1 fixture matrix +network capture |
+| T26 A08/A09/A13 previews | Existing PRD byte/line/node/pixel budgets at −1/exact/+1, hostile Markdown/HTML/SVG/PDF and codec negatives | Bounded fetch/decode and safe fallback, no external requests, active HTML only in the isolated Thread detail document (THR-458), original Download unaffected. | B/N; Phase 1 fixture matrix +network capture |
 | T27 A01/A16/R3 | Both entry points/repeated occurrences, focused Markdown link, async/error/locale redraw, nonzero nested scroll; Close/Esc | Exact focus/reading/thread position and draft/caret retained; no stale title fallback when link remains; modal trap incl Shift+Tab, inert background. | B/N; 1440×900 and 390×844 EN/zh-CN light/dark 200% +screen reader |
 | T28 A15/A16 | 30 play/seek/open/close plus 30 interrupted cycles, reduced motion, locale changes while uploading/playing | Cleanup within timing/memory bounds; no live owned worker/URL/handle/request after close except explicit Download custody; no locale-triggered mutation or replay. | B/N; process/heap/handle profiler +requests |
 
@@ -1023,8 +1023,10 @@ API, storage, limits, preview budgets and access rules are unchanged.
   returns to the mounted preview. Keep the active page, zoom and playback.
   Explicit .html and .htm files have a self-contained file notice under the
   metadata and a 1 MiB raw limit. Withhold the file unless isolation through
-  interaction is assured. No current host qualifies. Preserve the original
-  Download subject to existing access and transfer rules. See the
+  interaction is assured. Only the verified opaque browser document may
+  receive one complete file. Both desktop Main viewers stay frame-free.
+  Preserve the original Download subject to existing access and transfer
+  rules. See the
   [viewer contract](../agent-guides/features-and-invariants.md#thread-attachment-viewer-thr-413-phase-1)
   for completeness, error priority and recovery.
 - **Shared Artifacts retention.** One compact row "Shared with org · Kept until

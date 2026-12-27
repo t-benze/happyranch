@@ -114,5 +114,9 @@ export function useViewerFullscreen(surface: RefObject<HTMLDivElement>, availabl
     if (event.isTrusted && !event.repeat) leave();
   }
 
-  return { expanded: mode !== 'normal', windowMode: mode === 'window', toggle, onEscapeKeyDown };
+  function exitExpanded() {
+    if (current.current !== 'normal') leave();
+  }
+
+  return { exitExpanded, expanded: mode !== 'normal', windowMode: mode === 'window', toggle, onEscapeKeyDown };
 }
