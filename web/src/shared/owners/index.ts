@@ -1,5 +1,6 @@
 /** Config owner registry + contextual owner gate (THR-387 S6-W2a). */
 export {
+  MainBehindSettings,
   OwnerGateProvider,
   useOwnerGate,
   useOwnerRecords,

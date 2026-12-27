@@ -1104,7 +1104,13 @@ The shared gate (`OwnerGateProvider`) checks every affected owner before
 leaving a page, changing organizations or opening Connection over Settings.
 On desktop, a same-org Main editor with unfinished work stays mounted in its
 own route while Settings is visible. Returning to the same path and query
-keeps that editor. Leaving for another page checks both editors together.
+keeps that editor. The team escalation policy's private guard also keeps
+the draft across Settings entry, row changes and return. Capacity still
+guards departure from its own Settings page. A successful custom skill
+creation behind Settings leaves the selected row and focus alone. Returning
+to the create entry opens the saved detail without another POST. A foreground
+creation opens detail immediately. Leaving for another page checks both
+editors together.
 The assignment link returns to the focused Agents roster without selecting
 the first agent. Changing organizations checks both scopes. Switching
 Organization fragments retains the same editors and their save owners.
@@ -1128,7 +1134,10 @@ discarded (no close button, Escape does nothing), naming each owner, with
 **Check result** for unknown owners that can reconcile (a fresh same-context
 read) and **Back to {page}** to cancel the transition; when the results arrive
 the gate re-evaluates and runs the transition or shows the prompt. A repeated
-request while the gate is open focuses it; there is never a second prompt. An
+request, including Back or Forward, refocuses the open gate. The original
+destination and action stay bound to the affected owners. Discard requires
+the current owners and draft revisions to match the displayed list. Keep
+or Back to the editor cancels that exit even if a save settles later. An
 old-org draft is never shown or saved under another org, which each editor
 proves individually rather than by assuming an unmount: the shared Settings
 page panels (Capacity, Organization,

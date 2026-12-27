@@ -57,7 +57,7 @@ import { isDesktopShell } from '@/features/desktop-dialogs/desktopShell';
 import { DesktopHeader } from '@/features/desktop-dialogs/DesktopHeader';
 import { isSettingsPath, isWorkflowSetupPath } from '@/features/desktop-dialogs/dialogModel';
 import { selectOwnerBlocking } from '@/lib/owners/ownerRegistry';
-import { OwnerGateProvider, orgOfPath, useOwnerSnapshotReader } from '@/shared/owners';
+import { MainBehindSettings, OwnerGateProvider, orgOfPath, useOwnerSnapshotReader } from '@/shared/owners';
 import { ThreadsPage } from '@/features/threads/ThreadsPage';
 import { useAttachmentOrgOwner } from '@/features/threads/AttachmentViewer';
 import { TodosPage } from '@/features/todos/TodosPage';
@@ -180,9 +180,11 @@ function PageOutlet({ desktopMain }: { desktopMain?: { current: Location | null 
     <>
       <div hidden={settings} className="contents">
         {(!settings || retained) && (
-          <Routes location={settings ? previous! : page}>
-            <Route path="*" element={settings ? main.current : outlet} />
-          </Routes>
+          <MainBehindSettings.Provider value={settings}>
+            <Routes location={settings ? previous! : page}>
+              <Route path="*" element={settings ? main.current : outlet} />
+            </Routes>
+          </MainBehindSettings.Provider>
         )}
       </div>
       {settings && outlet}

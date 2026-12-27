@@ -550,8 +550,6 @@ export function DaemonCapacitySection(): JSX.Element {
   // explicit reconciliation clears it, no PUT is issued under any circumstance.
   const writeLocked = unresolved;
 
-  const blocker = useOwnNavigationBlocker(dirty);
-
   // THR-387 S6-W2a: config owner `settings.capacity`. Its documented leave
   // dialog stays the router guard only while Capacity is the only unsaved
   // owner AND has unsent edits (dirty/failed). A sent pending/unknown save
@@ -567,6 +565,7 @@ export function DaemonCapacitySection(): JSX.Element {
     onDiscard: () => discardDraft(),
     ownNavigationGuard: true,
   });
+  const blocker = useOwnNavigationBlocker(dirty, owner.record);
   const ownerRef = useRef(owner);
   ownerRef.current = owner;
   // S6-W2b R1: a synchronous save latch, set BEFORE the native receipt is

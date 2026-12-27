@@ -17,7 +17,6 @@ export function TeamEscalationPolicyPage(): JSX.Element {
   const { t, render } = useTranslation();
   const teams = useTeamsList();
   const [dirty, setDirty] = useState(false);
-  const blocker = useOwnNavigationBlocker(dirty);
   // THR-387 S6-W2a: the policy draft is a Main config owner. Its own leave
   // dialog stays the router guard while it is the only unsaved owner; when
   // another owner is unsaved too the shared gate (registered last) names it
@@ -25,7 +24,7 @@ export function TeamEscalationPolicyPage(): JSX.Element {
   // Discard remounts the card (its draft lives there), e.g. on an org change
   // that keeps this route mounted.
   const [draftKey, setDraftKey] = useState(0);
-  useConfigOwner({
+  const owner = useConfigOwner({
     page: 'agents.escalationPolicy',
     subject: agentName ?? null,
     org: slug ?? null,
@@ -37,6 +36,8 @@ export function TeamEscalationPolicyPage(): JSX.Element {
       setDraftKey((key) => key + 1);
     },
   });
+
+  const blocker = useOwnNavigationBlocker(dirty, owner.record);
 
   if (agents.isLoading || teams.isLoading) return <div className="text-text-muted p-8">{t('agents.policy.loadingAgent')}</div>;
   const agent = agents.data?.agents.find((item) => item.name === agentName);

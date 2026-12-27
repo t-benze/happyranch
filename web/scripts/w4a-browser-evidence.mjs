@@ -51,6 +51,7 @@ import { createWorkflowSetupFixture, runWorkflowSetupCases } from './workflow-se
 import { createTaskAttrListFixture, runTaskAttrListCases } from './task-attr-list-browser-cases.mjs';
 import { createTaskAttributeDefinitionFixture, runTaskAttributeDefinitionCases } from './task-attribute-definition-browser-cases.mjs';
 import { createAgentsCreateFixture, runAgentsCreateCases } from './agents-create-autoselect-browser-cases.mjs';
+import { runSettingsNavigationCases } from './settings-navigation-browser-cases.mjs';
 import { createHealthTrendsFixture, runHealthTrendsCases } from './health-trends-browser-cases.mjs';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -658,6 +659,19 @@ function startServer(root) {
             const handled = wfFixture.handle(request, response, p, row);
             if (handled === 'hang') { HUNG.push(response); return; }
             if (handled) return;
+          }
+          if (selectedSlice === 'settings-navigation' && request.method === 'POST' && p === `/api/v1/orgs/${ORG}/custom-skills`) {
+            let body = '';
+            request.on('data', chunk => { body += chunk; });
+            request.on('end', () => {
+              row.body = JSON.parse(body);
+              held.release = () => {
+                delete held.release;
+                response.writeHead(201, { 'content-type': 'application/json' });
+                response.end(JSON.stringify(W4C_CUSTOM));
+              };
+            });
+            return;
           }
           if (selectedSlice === 'work-hours-reachability') {
             const fixture = workHoursFixture(p, ref, { org: ORG, settings: WH_SETTINGS, roster: ROSTER });
@@ -1331,7 +1345,7 @@ const SWITCH_ROUTES = [
 ];
 
 const selectedSlice = arg('slice', 'all');
-if (!['kb-publication', 'all', 'skill-references', 'kb', 'usage', 'usage-fallback', 'work-hours-reachability', 'locale-activation', 'agents-safeguard', 'header-language', 'assistant-retirement', 'feature-flags', 'workflow-setup', 'task-attr-list', 'task-attr-definitions', 'agents-create', 'host-cleanup', 'health-trends'].includes(selectedSlice)) throw new Error('unknown --slice');
+if (!['kb-publication', 'all', 'skill-references', 'kb', 'usage', 'usage-fallback', 'settings-navigation', 'work-hours-reachability', 'locale-activation', 'agents-safeguard', 'header-language', 'assistant-retirement', 'feature-flags', 'workflow-setup', 'task-attr-list', 'task-attr-definitions', 'agents-create', 'host-cleanup', 'health-trends'].includes(selectedSlice)) throw new Error('unknown --slice');
 const expectProfile = arg('expect-profile');
 const buildLog = arg('build-log') && resolve(arg('build-log'));
 if (selectedSlice === 'feature-flags' && (!['production', 'local', 'local-wh-off'].includes(expectProfile) || !buildLog || !existsSync(buildLog))) {
@@ -1342,6 +1356,7 @@ const ffFixture = createFeatureFlagsFixture(WH_SETTINGS, ORG);
 const talFixture = createTaskAttrListFixture(ORG);
 const tadFixture = createTaskAttributeDefinitionFixture(ORG);
 const acFixture = createAgentsCreateFixture(ORG);
+const held = {};
 const htFixture = createHealthTrendsFixture();
 const wfFixture = selectedSlice === 'workflow-setup'
   ? createWorkflowSetupFixture(JSON.parse(readFileSync(arg('workflow-fixture'), 'utf8')), W4C_LEAD, ORG) : null;
@@ -1362,9 +1377,9 @@ const EMPTY_ZONE_SWITCH = {
   shot: 'zh-usage-empty-zone-switch-1440',
 };
 const ACTIVE_VIEWS = selectedSlice === 'kb-publication'
-  ? VIEW_ROUTES.filter(r => /^(retiredKnowledgeLink|knowledgeWithoutQueue|dreamHistoryPublishedLinks|kbScopeFilters|kb-|dreams)/.test(r.id)) : ['work-hours-reachability', 'locale-activation', 'header-language', 'assistant-retirement', 'feature-flags', 'workflow-setup', 'task-attr-list', 'task-attr-definitions', 'agents-create', 'host-cleanup', 'health-trends'].includes(selectedSlice) ? [] : selectedSlice === 'usage-fallback' ? [EMPTY_ZONE_VIEW] : selectedSlice === 'skill-references' ? VIEW_ROUTES.filter(row => row.id === 'skills-custom-detail') : selectedSlice === 'all' ? VIEW_ROUTES : VIEW_ROUTES.filter(row => selectedSlice === 'usage' ? row.id.startsWith('usage-') : row.id.startsWith('kb-') || row.id === 'knowledgeWithoutQueue');
+  ? VIEW_ROUTES.filter(r => /^(retiredKnowledgeLink|knowledgeWithoutQueue|dreamHistoryPublishedLinks|kbScopeFilters|kb-|dreams)/.test(r.id)) : ['settings-navigation', 'work-hours-reachability', 'locale-activation', 'header-language', 'assistant-retirement', 'feature-flags', 'workflow-setup', 'task-attr-list', 'task-attr-definitions', 'agents-create', 'host-cleanup', 'health-trends'].includes(selectedSlice) ? [] : selectedSlice === 'usage-fallback' ? [EMPTY_ZONE_VIEW] : selectedSlice === 'skill-references' ? VIEW_ROUTES.filter(row => row.id === 'skills-custom-detail') : selectedSlice === 'all' ? VIEW_ROUTES : VIEW_ROUTES.filter(row => selectedSlice === 'usage' ? row.id.startsWith('usage-') : row.id.startsWith('kb-') || row.id === 'knowledgeWithoutQueue');
 const ACTIVE_SWITCHES = selectedSlice === 'kb-publication'
-  ? SWITCH_ROUTES.filter(r => /^(kb-retired-link|dream-published-link|kb-compose-draft)/.test(r.id)) : ['work-hours-reachability', 'locale-activation', 'header-language', 'assistant-retirement', 'feature-flags', 'workflow-setup', 'task-attr-list', 'task-attr-definitions', 'agents-create', 'host-cleanup', 'health-trends'].includes(selectedSlice) ? [] : selectedSlice === 'usage-fallback' ? [EMPTY_ZONE_SWITCH] : selectedSlice === 'skill-references' ? SWITCH_ROUTES.filter(row => row.id.startsWith('skills-reference-draft-')) : selectedSlice === 'all' ? SWITCH_ROUTES : SWITCH_ROUTES.filter(row => selectedSlice === 'usage' && row.id.startsWith('usage-'));
+  ? SWITCH_ROUTES.filter(r => /^(kb-retired-link|dream-published-link|kb-compose-draft)/.test(r.id)) : ['settings-navigation', 'work-hours-reachability', 'locale-activation', 'header-language', 'assistant-retirement', 'feature-flags', 'workflow-setup', 'task-attr-list', 'task-attr-definitions', 'agents-create', 'host-cleanup', 'health-trends'].includes(selectedSlice) ? [] : selectedSlice === 'usage-fallback' ? [EMPTY_ZONE_SWITCH] : selectedSlice === 'skill-references' ? SWITCH_ROUTES.filter(row => row.id.startsWith('skills-reference-draft-')) : selectedSlice === 'all' ? SWITCH_ROUTES : SWITCH_ROUTES.filter(row => selectedSlice === 'usage' && row.id.startsWith('usage-'));
 
 /** Resolve a VIEW_ROUTES key spec; a param value '@key' is itself translated. */
 function expected(locale, spec) {
@@ -2002,6 +2017,9 @@ async function main() {
       await runHealthTrendsCases({ ...h, openPage, closePage, capture, check, beginCase, endCase, crossTabSwitch, cdp, ledger: LEDGER, base, tr }, { org: ORG, only: arg('ht-case', '') });
     } else if (selectedSlice === 'feature-flags') {
       await runFeatureFlagsCases({ ...h, openPage, closePage, capture, check, beginCase, endCase, cdp, ledger: LEDGER, base, tr, seedLocale, chineseNavigator: CHINESE_NAVIGATOR, fixture: ffFixture, currentCase: () => current }, { org: ORG, expectProfile, buildLog, distIndexSha256: fingerprint.indexHtmlSha256 });
+    } else if (selectedSlice === 'settings-navigation') {
+      await runSettingsNavigationCases({ ...h, openPage, closePage, capture, check, beginCase, endCase, ledger: LEDGER, base, seedLocale, tr },
+        { org: ORG, policy: SWITCH_ROUTES.find(row => row.id === 'agent-policy-draft'), skill: W4C_CUSTOM, held, theme: arg('theme', 'light') });
     } else if (selectedSlice === 'work-hours-reachability') {
       await runWorkHoursCases({ ...h, openPage, closePage, capture, check, beginCase, endCase, crossTabSwitch, cdp, ledger: LEDGER, base, tr, seedLocale, chineseNavigator: CHINESE_NAVIGATOR }, { org: ORG, geometryOnly: arg('work-hours-case', 'all') === 'geometry', entryOnly: arg('work-hours-case', 'all') === 'entry', longOnly: arg('work-hours-case', 'all') === 'long-cell', editorOnly: ['editor', 'editor-keyboard'].includes(arg('work-hours-case', 'all')), editorRed: arg('work-hours-case', 'all') === 'editor-red', editorKeyboard: arg('work-hours-case', 'all') === 'editor-keyboard' });
     } else {

@@ -986,12 +986,17 @@ and Escape or Close returns to the invoker or recovery/Main fallback.
 Closing never cancels an attempt, disconnects, or resets its phase,
 deadline or result. Use the current web locale.
 
-Preserve unaffected Main editors and their exact owner state. The single
+Preserve unaffected Main editors and their exact owner state. This includes
+a sole team escalation policy draft during same-organization Settings
+navigation. A custom skill creation that finishes behind Settings opens
+its saved detail only on explicit return to that editor. The single
 contextual gate names affected pages, computers, organizations and edits.
 Keep editing is the safe default. Discard rechecks current context and covers
 only named unsent generations. Pending and unknown saves hold transitions
 that would hide or retire their owners, with waiting or Check result UI.
-Repeating a request focuses the active gate without replacing its transition.
+A repeated request or history traversal refocuses the active gate. Keep the
+original transition until it runs or the user cancels it. A late save result
+cannot resume a cancelled exit.
 Never infer discard or save consent from an event. See the
 [owner rules](../agent-guides/web-and-cli.md#config-owner-registry-and-contextual-owner-gate-thr-387-s6-w2a).
 

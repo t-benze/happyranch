@@ -86,7 +86,12 @@ export interface OwnerHandlers {
 
 type DesktopMain = { current: Location | null } | undefined;
 
+/** The retained outlet still sees its own location while Settings is in front. */
+export const MainBehindSettings = createContext(false);
+
 interface OwnerGateContextValue {
+  desktopMain: DesktopMain;
+  refocusActiveGate: () => boolean;
   registry: OwnerRegistry;
   handlers: Map<string, OwnerHandlers>;
   /** Ask the gate; returns true when the transition ran immediately. */
@@ -176,15 +181,21 @@ export function OwnerGateProvider({ children, desktopMain }: { children: ReactNo
     [registry, handlers],
   );
 
+  const refocusActiveGate = useCallback(() => {
+    if (!activeRef.current) return false;
+    focusGate();
+    return true;
+  }, [focusGate]);
+
   const value = useMemo(
-    () => ({ registry, handlers, requestOwnerTransition }),
-    [registry, handlers, requestOwnerTransition],
+    () => ({ registry, handlers, requestOwnerTransition, desktopMain, refocusActiveGate }),
+    [registry, handlers, requestOwnerTransition, desktopMain, refocusActiveGate],
   );
 
   return (
     <OwnerGateContext.Provider value={value}>
       {children}
-      <OwnerRouterGuard desktopMain={desktopMain} holding={active !== null} />
+      <OwnerRouterGuard holding={active !== null} />
       <NativeOwnersBridge registry={registry} requestOwnerTransition={requestOwnerTransition} />
       {active && (
         <OwnerGatePrompt
@@ -211,13 +222,7 @@ export function OwnerGateProvider({ children, desktopMain }: { children: ReactNo
  * navigation (an unmounted blocker is deleted from the router, and a later
  * proceed is an invalid blocker transition).
  */
-function OwnerRouterGuard({
-  desktopMain,
-  holding,
-}: {
-  desktopMain: DesktopMain;
-  holding: boolean;
-}): JSX.Element | null {
+function OwnerRouterGuard({ holding }: { holding: boolean }): JSX.Element | null {
   const owners = useOwnerRecords();
   const mounted = useRef<string | null>(null);
   const needed = sharedRouterGuardNeeded(owners);
@@ -227,34 +232,39 @@ function OwnerRouterGuard({
     .join(' ');
   let key: string | null;
   if (holding && mounted.current !== null) key = mounted.current;
-  else key = needed ? selfGuarded : null;
+  else key = needed || holding ? selfGuarded : null;
   useEffect(() => {
     mounted.current = key;
   });
-  return key === null ? null : <OwnerRouterBlocker key={key} desktopMain={desktopMain} />;
+  return key === null ? null : <OwnerRouterBlocker key={key} />;
 }
 
 /**
  * The router blocker of an editor with its own leave dialog
  * (`ownNavigationGuard`: Capacity, the team escalation policy page). It
- * blocks only while `dirty` and only when the navigation changes the page
- * Main shows (`mainPageChanged`), the same classification as the shared
- * blocker: opening or closing the Health panel over the editor never prompts.
+ * uses the shared departure rules for its scope, even when it is the
+ * sole dirty editor. Before registration, keep the ordinary page guard.
  */
-export function useOwnNavigationBlocker(dirty: boolean): ReturnType<typeof useBlocker> {
+export function useOwnNavigationBlocker(dirty: boolean, owner: OwnerRecord | null): ReturnType<typeof useBlocker> {
+  const { desktopMain } = useOwnerGateContext();
   const shouldBlock = useCallback(
     ({ currentLocation, nextLocation }: { currentLocation: Location; nextLocation: Location }) =>
-      dirty && mainPageChanged(currentLocation, nextLocation),
-    [dirty],
+      dirty && (owner
+        ? navigationTransition(currentLocation, nextLocation, desktopMain?.current).affects(owner)
+        : mainPageChanged(currentLocation, nextLocation)),
+    [dirty, owner, desktopMain],
   );
   return useBlocker(shouldBlock);
 }
 
-function OwnerRouterBlocker({ desktopMain }: { desktopMain: DesktopMain }): null {
-  const { registry, requestOwnerTransition } = useOwnerGateContext();
+function OwnerRouterBlocker(): null {
+  const { registry, requestOwnerTransition, desktopMain, refocusActiveGate } = useOwnerGateContext();
   const pending = useRef<ReturnType<typeof navigationTransition> | null>(null);
   const shouldBlock = useCallback(
     ({ currentLocation, nextLocation }: { currentLocation: Location; nextLocation: Location }) => {
+      // A repeat can even be a POP to an otherwise unguarded page. Let the
+      // router restore the URL, but keep the original action and owner set.
+      if (refocusActiveGate()) return true;
       // A portalled editor cannot be parked under a full page. Apply its
       // ordinary leave gate before routing away from a Main dialog.
       const modal = document.querySelector('[role="dialog"]:not([data-desktop-dialog])');
@@ -264,7 +274,7 @@ function OwnerRouterBlocker({ desktopMain }: { desktopMain: DesktopMain }): null
       pending.current = transition;
       return true;
     },
-    [registry, desktopMain],
+    [registry, desktopMain, refocusActiveGate],
   );
   const blocker = useBlocker(shouldBlock);
   const blockerRef = useRef(blocker);
@@ -280,11 +290,10 @@ function OwnerRouterBlocker({ desktopMain }: { desktopMain: DesktopMain }): null
       current.reset?.();
       return;
     }
-    requestOwnerTransition({
-      ...transition,
-      proceed: () => blockerRef.current.proceed?.(),
-      cancel: () => blockerRef.current.reset?.(),
-    });
+    // React Router replaces the blocked object on each repeat, including
+    // history traversal. Its callbacks close over that specific destination.
+    if (current.state !== 'blocked') return;
+    requestOwnerTransition({ ...transition, proceed: current.proceed, cancel: current.reset });
   }, [blocker.state, requestOwnerTransition]);
 
   return null;
@@ -309,19 +318,15 @@ function OwnerGatePrompt({
   const returnFocus = useRef<HTMLElement | null>(
     typeof document !== 'undefined' && document.activeElement instanceof HTMLElement ? document.activeElement : null,
   );
-  // Revisions the user saw when consenting; a later edit invalidates consent.
-  const seen = useRef(new Map<string, number>());
   const [checking, setChecking] = useState<Record<string, 'running' | 'failed' | undefined>>({});
-
-  useEffect(() => {
-    for (const owner of blocking.owners) seen.current.set(owner.id, owner.draftRevision);
-  }, [blocking.owners]);
 
   // Re-evaluate whenever an owner changes: every result arrived and nothing
   // unsent is left → run the transition.
   useEffect(() => {
-    if (blocking.level === 'none') onFinish(true);
-  }, [blocking.level, onFinish]);
+    if (blocking.level === 'none' && selectOwnerBlocking(registry.getSnapshot(), transition.affects).level === 'none') {
+      onFinish(true);
+    }
+  }, [blocking.level, onFinish, registry, transition]);
 
   // Focus the default control when the gate opens or changes mode.
   useEffect(() => {
@@ -342,8 +347,11 @@ function OwnerGatePrompt({
   const discard = (): void => {
     const current = selectOwnerBlocking(registry.getSnapshot(), transition.affects);
     if (current.level !== 'prompt') return;
-    const changed = current.owners.some((owner) => seen.current.get(owner.id) !== owner.draftRevision);
-    if (changed) return; // the prompt now shows the newer state; ask again
+    // Compare against this render, never a cumulative list of past owners.
+    if (current.owners.length !== blocking.owners.length || current.owners.some((owner, i) => {
+      const shown = blocking.owners[i];
+      return shown?.id !== owner.id || shown.draftRevision !== owner.draftRevision;
+    })) return;
     for (const owner of current.owners) {
       if (registry.discard(owner.id)) handlers.get(owner.id)?.discard?.();
     }
