@@ -14,7 +14,7 @@ import stat
 import threading
 import time
 from contextlib import contextmanager
-from typing import Iterator
+from typing import Callable, Iterator
 from dataclasses import asdict, dataclass, replace
 from enum import Enum
 from pathlib import Path
@@ -177,8 +177,8 @@ class HomeAudit:
     """Existing protected parent only; default custody is root:root.
 
     The path and expected IDs can bind an isolated filesystem, as for the B8
-    helper. Cooperating writers lock the same parent directory through fsync,
-    so append size checks and rotation cannot race each other. This is not a
+    helper. Cooperating appends lock the current audit inode through fsync.
+    Activation admission remains a separate directory lock. This is not a
     fence against another root process replacing entries outside this API.
     """
 
@@ -195,12 +195,26 @@ class HomeAudit:
         self._admitted = threading.local()
 
     @contextmanager
+    def lifecycle(self, activation: Callable[[], tuple[int, int, int]],
+                  remaining: Callable[[], float]) -> Iterator[None]:
+        """Bind this worker's settlement to admission without locking out its child."""
+        self._admitted.lifecycle = (activation, remaining)
+        self._admitted.owner = None
+        try:
+            yield
+        finally:
+            del self._admitted.lifecycle, self._admitted.owner
+
+    @contextmanager
     def admission(self) -> Iterator[None]:
         """Helper admission only. Keep the actual flock through the guarded work."""
         directory = self._directory()
+        base = None
         try:
             try:
                 fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                base = os.open('..', _DIRECTORY_FLAGS, dir_fd=directory)
+                fcntl.flock(base, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except OSError:
                 raise AuditRefused('unavailable') from None
             previous = getattr(self._admitted, 'directory', None)
@@ -210,6 +224,8 @@ class HomeAudit:
             finally:
                 self._admitted.directory = previous
         finally:
+            if base is not None:
+                os.close(base)
             os.close(directory)
 
     def intent(self, event: Event, *, intent_id: str, operation_id: str,
@@ -272,17 +288,44 @@ class HomeAudit:
             raise AuditRefused('custody')
 
     def _open(self, directory: int) -> int:
-        try:
-            descriptor = os.open(self.path.name, _FILE_FLAGS, dir_fd=directory)
-        except FileNotFoundError:
-            descriptor = os.open(self.path.name, _FILE_FLAGS | os.O_CREAT | os.O_EXCL,
-                                 0o600, dir_fd=directory)
-        try:
-            self._file_info(os.fstat(descriptor))
-        except BaseException:
+        # A waiter can have the old inode open across rotation. Only the
+        # current name, locked and revalidated, can receive another append.
+        lifecycle = getattr(self._admitted, 'lifecycle', None)
+        for attempt in range(3):
+            if attempt and lifecycle is not None:
+                lifecycle[1]()
+            try:
+                descriptor = os.open(self.path.name, _FILE_FLAGS, dir_fd=directory)
+            except FileNotFoundError:
+                try:
+                    descriptor = os.open(self.path.name, _FILE_FLAGS | os.O_CREAT | os.O_EXCL,
+                                         0o600, dir_fd=directory)
+                except FileExistsError:
+                    continue
+            try:
+                self._file_info(os.fstat(descriptor))
+                if lifecycle is None:
+                    flags = fcntl.LOCK_NB if getattr(self._admitted, 'directory', None) is not None else 0
+                    fcntl.flock(descriptor, fcntl.LOCK_EX | flags)
+                else:
+                    activation, remaining = lifecycle
+                    while True:
+                        try:
+                            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                            break
+                        except BlockingIOError:
+                            time.sleep(min(.01, remaining()))
+                    if activation() != self._admitted.owner:
+                        raise AuditRefused('custody')
+                info = os.fstat(descriptor)
+                self._file_info(info)
+                if os.path.samestat(info, os.stat(self.path.name, dir_fd=directory, follow_symlinks=False)):
+                    return descriptor
+            except BaseException:
+                os.close(descriptor)
+                raise
             os.close(descriptor)
-            raise
-        return descriptor
+        raise AuditRefused('custody')
 
     def append(self, record: Record) -> None:
         """Persist one complete line; never rewrite existing bytes or auto-clean.
@@ -294,10 +337,20 @@ class HomeAudit:
         directory = descriptor = None
         try:
             directory = self._directory()
-            # Admission lends this exact locked open description. Never drop
-            # the lock or block on a separate descriptor between appends.
             admitted = getattr(self._admitted, 'directory', None) is not None
-            fcntl.flock(directory, fcntl.LOCK_EX | (fcntl.LOCK_NB if admitted else 0))
+            lifecycle = getattr(self._admitted, 'lifecycle', None)
+            if lifecycle is not None:
+                owner = lifecycle[0]()
+                if self._admitted.owner is None and admitted:
+                    self._admitted.owner = owner
+                info = os.fstat(directory)
+                if owner != self._admitted.owner or owner[:2] != (info.st_dev, info.st_ino):
+                    raise AuditRefused('custody')
+            # Intent, device and ordinary/B6 writers keep the directory
+            # lock. A lifecycle outcome needs only the audit lock: never
+            # queue behind an independent installer or a lost producer.
+            if admitted or lifecycle is None or record.stage == Stage.INTENT:
+                fcntl.flock(directory, fcntl.LOCK_EX | (fcntl.LOCK_NB if admitted else 0))
             descriptor = self._open(directory)
             size = os.fstat(descriptor).st_size
             # Preserve a failed append's torn bytes as a separate evidence line.
@@ -312,10 +365,16 @@ class HomeAudit:
                     self._file_info(info)
                 os.rename(self.path.name, backup, src_dir_fd=directory, dst_dir_fd=directory)
                 os.fsync(directory)
-                os.close(descriptor)
+                previous = descriptor
                 descriptor = None
-                descriptor = self._open(directory)
-                separator = b''  # the new current file has no torn tail
+                try:
+                    descriptor = self._open(directory)
+                finally:
+                    os.close(previous)
+                size = os.fstat(descriptor).st_size
+                separator = b'\n' if size and os.pread(descriptor, 1, size - 1) != b'\n' else b''
+                if size + len(separator) + len(data) > MAX_FILE_BYTES:
+                    raise AuditRefused('unavailable')
             remaining = memoryview(separator + data)
             while remaining:
                 written = os.write(descriptor, remaining)

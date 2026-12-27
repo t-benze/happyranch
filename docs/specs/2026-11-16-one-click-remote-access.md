@@ -92,8 +92,16 @@ activation lock. Installed and inert is eligible for this check. Active,
 retained, partial or uncertain custody refuses. Only a freshly verified
 same-operation abandonment before effects can release the claim.
 Both writers must still own the same activation directory and operation
-at each effect. Device audit admission refuses contention without waiting
-and retains the admitted lock through settlement.
+at each effect. Writers hold the directory and stable parent exclusively,
+then check the literal directory after reading the epoch and before each
+sensitive open or effect. Refresh binds only its designated producer to
+the inherited lock and epoch. Device audit admission refuses contention
+without waiting and retains the admitted locks through settlement.
+Lifecycle workers release admission for their independent child and
+settle under the current audit file lock within the original budget.
+Inaccessible installed paths, unlisted Home modules, system-wide service
+drop-ins and incomplete or oversized UFW tables veto ownership. Preserve
+empty root-owned credstore directories at 0700 or 0755.
 This build cannot activate source sharing. Installation, fresh admin approval
 after readiness, watcher handoff, loss cleanup and explicit device consent
 remain required. Release selection and its unconditional DEV exclusions stand.

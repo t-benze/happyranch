@@ -56,22 +56,31 @@ fingerprint polynomial 0.
 
 | Config | Exit | Generated / distinct | Depth | Result |
 | --- | ---: | ---: | ---: | --- |
-| ownership.cfg | 0 | 1095 / 600 | 26 | Exclusive, NoForeignOrStale and Blocked hold |
-| stale-release.cfg | 12 | 117 / 72 | 7 | An unchecked capture admits a stale release after loss |
-| recovery.cfg | 12 | 1020 / 568 | 22 | Both launches retire and release publishes after a crash |
-| residue.cfg | 12 | 33 / 27 | 5 | A crash between publications leaves blocked residue |
-| unpinned.cfg | 12 | 113 / 76 | 7 | A stale source writer commits a witnessed intent beside release |
-| resume-source.cfg | 12 | 122 / 76 | 7 | Source resumes after release wins and leaves release alone |
-| resume-release.cfg | 12 | 214 / 127 | 9 | Release resumes after source wins and leaves the pair alone |
+| ownership.cfg | 0 | 1803 / 1158 | 33 | Exclusive, NoForeignOrStale, Blocked, ParentExclusion and NoDualAuthority hold |
+| stale-release.cfg | 12 | 205 / 126 | 10 | An unchecked capture admits release over witnessed intent |
+| recovery.cfg | 12 | 1551 / 1005 | 27 | Both launches retire and release publishes after a crash |
+| residue.cfg | 12 | 45 / 33 | 6 | A crash between publications leaves blocked residue |
+| resume-source.cfg | 12 | 857 / 545 | 20 | Release succeeds after displaced source 2 refuses |
+| resume-release.cfg | 12 | 1086 / 697 | 22 | Launch 2 claims after displaced release refuses |
+| no-parent.cfg | 12 | 36 / 22 | 5 | A rival enters while the obsolete description is held |
+| no-final.cfg | 12 | 406 / 250 | 16 | Stale release uses retired epoch 2 despite parent exclusion |
+| unpinned.cfg | 12 | 1940 / 957 | 19 | With both protections removed, launch 2 commits beside release |
 
-`Displace` replaces the directory once before the first source witness or
-packaged effect. The old descriptor stays locked. A rival can take the new
-lock while the stale writer is suspended. `Resume` records the old writer
-returning (4 for source, 5 for release). With pinning, it cannot change
-ownership. `Blocked` excludes ordinary transitions on interrupted residue
-even when an old descriptor can still be discarded. The six exit-12 runs
-are intentional counterexamples, including the two negated reachability
-checks for displacement. The model abstracts the check and its effect as
-one step. It does not cover malicious root interference inside a syscall,
-rollback of a committed pair, native inventory accuracy, or supervision.
-No formal run is a CI gate.
+The eight exit-12 controls deliberately violate their named predicates.
+`Observe` reads the record under the directory and parent locks. One
+`Displace` can occur before final use, retaining the old open description
+and copying the current pair to a second inode, including after retirement.
+`Contend` records an attempted admission. The stable parent prevents
+`EnterSource` and `EnterRelease` while the old operation is live.
+`Resume` checks the original witness and compares the old path identity
+with the current directory before use. In both resume witnesses the first
+launch has retired, a rival tries, the old operation stops, then its rival
+wins. With no final check the old release uses its still-matching pair on
+directory 1 after replacement by directory 2. With neither check the
+replacement first admits release, then suspended launch 2 publishes.
+
+Weak fairness of Next allows stuttering at quiescence. This is a bounded
+safety and reachability check, with no per-writer progress guarantee.
+The final validation and syscall form one step. No malicious root action
+inside that step, rollback of a committed pair, native inventory accuracy,
+fork supervision or B16 timing is modeled. No formal run is a CI gate.

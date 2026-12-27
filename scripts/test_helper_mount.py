@@ -4432,3 +4432,73 @@ def test_refresh_public_generation_recovery(refresh_composition: Any, mount: Any
         for process in processes:
             if process.poll() is None: process.terminate()
             process.wait()
+
+
+@pytest.mark.parametrize('outcome', ['refused', 'uncertain'])
+def test_issue_invite_competing_writer(mount: Any, tmp_path: Path, outcome: str,
+                                       monkeypatch: pytest.MonkeyPatch) -> None:
+    """The child must be able to take the real lock, then settle while a new writer holds it."""
+    v = mount
+    state = tmp_path / 'var/lib/happyranch-remote-access'
+    state.mkdir(mode=0o700, parents=True)
+    for parent in (tmp_path / 'var', tmp_path / 'var/lib'):
+        parent.chmod(0o755)
+    io = backend.ManagedInstaller(root=tmp_path, root_owner=(os.getuid(), os.getgid()))
+    v.helper.audit.path = state / 'home-audit.jsonl'
+    v.message.get_member = lambda: 'IssueInvite'
+    synced = []
+    fsync = os.fsync
+
+    def observe(fd: int) -> None:
+        if stat.S_ISREG(os.fstat(fd).st_mode):
+            probe = os.open(v.helper.audit.path, os.O_RDONLY)
+            try:
+                assert os.path.samestat(os.fstat(fd), os.fstat(probe))
+                with pytest.raises(BlockingIOError):
+                    fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                synced.append(json.loads(v.helper.audit.path.read_text().splitlines()[-1])['stage'])
+            finally:
+                os.close(probe)
+        fsync(fd)
+
+    monkeypatch.setattr(os, 'fsync', observe)
+    entered, finish = threading.Event(), threading.Event()
+    clock = [100.]
+    v.helper.clock = lambda: clock[0]
+
+    def child(expected: str, deadline: float, commit: Any) -> dict:
+        assert deadline == 220 and v.helper.inflight
+        with io._release_operation():
+            assert json.loads(v.helper.audit.path.read_text())['stage'] == 'intent'
+            commit()
+        entered.set()
+        assert finish.wait(3)
+        if outcome == 'uncertain':
+            raise OSError('synthetic lost reply')
+        return {'result': 'refused'}
+
+    v.reader.issue_invite = Mock(side_effect=child)
+    worker = REAL_THREAD(target=v.admit)
+    worker.start()
+    try:
+        assert entered.wait(3)
+        with io._release_operation():
+            clock[0] = 219.
+            finish.set()
+            worker.join(.75)
+            assert not worker.is_alive(), 'reply blocked by competing installer'
+            rows = list(map(json.loads, v.helper.audit.path.read_text().splitlines()))
+            assert [r['stage'] for r in rows] == ['intent', 'outcome' if outcome == 'refused' else 'uncertain']
+            assert synced == [r['stage'] for r in rows]
+            assert rows[0]['event'] == 'invite_issued' and rows[1]['outcome'] == outcome
+            assert rows[0]['intent_id'] == rows[1]['intent_id']
+            assert rows[0]['operation_id'] == rows[1]['operation_id']
+            assert v.helper.inflight is None and v.helper.lifecycle_result['outcome'] == outcome
+            v.helper._error.assert_called_once_with(v.message, 'unavailable' if outcome == 'refused' else outcome)
+            assert not v.helper._reply.called and not v.effects
+            assert 'synthetic lost reply' not in v.helper.audit.path.read_text()
+            assert {p.name for p in state.iterdir()} == {'home-audit.jsonl'}
+    finally:
+        finish.set()
+        worker.join(3)
+    assert not worker.is_alive()

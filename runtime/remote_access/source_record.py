@@ -23,14 +23,20 @@ _release_checks = threading.local()
 
 
 def _check_release() -> None:
-    for check in getattr(_release_checks, 'active', ()):
+    for _, check in getattr(_release_checks, 'active', ()):
         check()
 
 
+def _require_release(directory: int) -> None:
+    if not any(fd == directory for fd, _ in getattr(_release_checks, 'active', ())):
+        raise Conflict()
+    _check_release()
+
+
 @contextmanager
-def _guard_release(check: Callable[[], None]) -> Iterator[None]:
+def _guard_release(directory: int | None, check: Callable[[], None]) -> Iterator[None]:
     previous = getattr(_release_checks, 'active', ())
-    _release_checks.active = (*previous, check)
+    _release_checks.active = (*previous, (directory, check))
     try:
         _check_release()
         yield

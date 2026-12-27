@@ -317,7 +317,7 @@ class ManagedInstaller:
             raise InstallerError("source ownership uncertain") from None
 
     @contextmanager
-    def _pin_release(self, directory: int | None, *, base: int | None = None) -> Iterator[None]:
+    def _pin_release(self, directory: int | None, *, base: int | None = None) -> Iterator[Callable[[], None]]:
         """Fence a release writer to its original flock, including legacy absence."""
         held = base if directory is None else directory
         if held is None:
@@ -329,21 +329,36 @@ class ManagedInstaller:
 
         def check() -> None:
             try:
+                if os.getpid() != pid or not os.path.samestat(identity, os.fstat(held)):
+                    raise InstallerError("activation directory changed")
+                # The witness read may block. Resolve the literal path only
+                # after that read, never via the potentially detached parent.
+                if directory is not None and self._release_epoch(held) != epoch:
+                    raise InstallerError("source operation changed")
                 with self._directory(relative) as current:
-                    if (os.getpid() != pid or not os.path.samestat(identity, os.fstat(held))
-                            or not os.path.samestat(identity, os.fstat(current))):
-                        raise InstallerError("activation directory changed")
                     if directory is None:
                         self._refuse_provision_entry(current, Path(headscale.INSTALLER_STATE).name)
                     else:
                         self._check_directory(current, relative, (0o700, self.root_owner))
-                        if self._release_epoch(current) != epoch:
-                            raise InstallerError("source operation changed")
+                    named = os.stat(self.root / relative, follow_symlinks=False)
+                    if (not os.path.samestat(identity, os.fstat(current))
+                            or not os.path.samestat(identity, named)):
+                        raise InstallerError("activation directory changed")
             except OSError:
                 raise InstallerError("activation ownership unavailable") from None
 
-        with source_record._guard_release(check):
-            yield
+        def bind_producer() -> None:
+            # Private to hold_refresh's fork branch. Change this one veto
+            # in the child copy only, retaining its original fd and epoch.
+            nonlocal pid
+            if directory is None or os.getppid() != pid:
+                raise InstallerError("activation owner changed")
+            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            pid = os.getpid()
+            source_record._require_release(held)
+
+        with source_record._guard_release(directory, check):
+            yield bind_producer
 
     @contextmanager
     def _borrow_release(self, directory: int | None) -> Iterator[int | None]:
@@ -381,8 +396,6 @@ class ManagedInstaller:
                     fcntl.flock(base, fcntl.LOCK_EX | fcntl.LOCK_NB)
                     self._refuse_provision_entry(base, Path(headscale.INSTALLER_STATE).name)
                     parent = None
-                if parent is not None:
-                    self._release_epoch(parent)
             except (OSError, ValueError):
                 raise InstallerError("activation ownership unavailable") from None
             with self._pin_release(parent, base=base), self._borrow_release(parent):
@@ -1769,6 +1782,7 @@ class ManagedInstaller:
             before = os.stat(name, dir_fd=parent, follow_symlinks=False)
             if hashlib.sha256(self._read_file(parent, name, owner=owner, mode=mode)).hexdigest() != record["digests"][name]:
                 raise InstallerError("quarantine source changed")
+            _check_release()
             descriptor = os.open(name, _FILE_FLAGS, dir_fd=parent)
             try:
                 info = os.fstat(descriptor)
@@ -3722,6 +3736,7 @@ class ManagedInstaller:
         named = os.stat(name, dir_fd=parent, follow_symlinks=False)
         if not stat.S_ISREG(named.st_mode):
             raise InstallerError(f"unsafe unit file type: {name}")
+        _check_release()
         descriptor = os.open(name, _FILE_FLAGS, dir_fd=parent)
         try:
             info = os.fstat(descriptor)
@@ -3774,6 +3789,7 @@ class ManagedInstaller:
         named = os.stat(name, dir_fd=parent, follow_symlinks=False)
         if not stat.S_ISREG(named.st_mode):
             raise InstallerError("unsafe provisioning file type")
+        _check_release()
         descriptor = os.open(name, _FILE_FLAGS, dir_fd=parent)
         try:
             info = os.fstat(descriptor)
@@ -4000,7 +4016,6 @@ class ManagedInstaller:
                 descriptor = child
 
             def revalidate() -> None:
-                _check_release()
                 try:
                     for ancestor, name, child, before in parents:
                         named = os.stat(name, dir_fd=ancestor, follow_symlinks=False)
@@ -4012,6 +4027,7 @@ class ManagedInstaller:
                                 raise InstallerError("publication parent changed before rename")
                 except OSError:
                     raise InstallerError("publication parent unavailable before rename") from None
+                _check_release()
 
             _check_release()
             yield descriptor, revalidate
@@ -4388,9 +4404,9 @@ class ManagedInstaller:
             rename = ctypes.CDLL(None, use_errno=True).renameat2
         except AttributeError:
             raise InstallerError("atomic no-replace rename is unavailable") from None
-        _check_release()
         rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
         rename.restype = ctypes.c_int
+        _check_release()
         if rename(parent, os.fsencode(source), parent, os.fsencode(target), 0 if updating else 1):
             error = ctypes.get_errno()
             if error == errno.EEXIST:
@@ -4761,6 +4777,10 @@ class ManagedInstaller:
             with store.locked() as parent:
                 yield parent
             return
+        try:
+            source_record._require_release(directory_fd)
+        except source_record.Conflict:
+            raise InstallerError("missing activation lock") from None
         with store._parent(TRANSACTION_PATH) as (parent, check):
             held, observed = os.fstat(directory_fd), os.fstat(parent)
             if (held.st_dev, held.st_ino) != (observed.st_dev, observed.st_ino):
@@ -4769,8 +4789,7 @@ class ManagedInstaller:
             try:
                 fcntl.flock(borrowed, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 check()
-                with self._pin_release(borrowed):
-                    yield borrowed
+                yield borrowed
                 check()
             finally:
                 os.close(borrowed)
@@ -5230,6 +5249,7 @@ class ManagedInstaller:
                 parent = child
             named = os.stat(path.name, dir_fd=parent, follow_symlinks=False)
             self._key_info(named)
+            _check_release()
             descriptor = os.open(path.name, _FILE_FLAGS, dir_fd=parent)
             try:
                 info = os.fstat(descriptor)

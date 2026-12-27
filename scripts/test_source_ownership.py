@@ -7,6 +7,8 @@ import json
 import multiprocessing
 import os
 import stat
+import shutil
+from contextlib import contextmanager
 import subprocess
 import time
 from dataclasses import replace
@@ -480,11 +482,17 @@ def test_shipped_entry(tmp_path):
     payload(root)
     (root / STATE).mkdir(mode=0o700, parents=True)
     check('free-matching')
+    directory = root / inventory.PREFIX / 'python/bin'
+    directory.chmod(0o700)
+    check('mixed-package')
+    directory.chmod(0o755)
     put(root / 'etc/happyranch/daemon.token', b'fixture', 0o600)
     check('partial-state')
     (root / 'etc/happyranch/daemon.token').unlink()
     older(root)
     check('replace-only')
+    directory.chmod(0o700)
+    check('mixed-package')
 
 
 @pytest.mark.parametrize('operation', ['Enable', 'ReplaceFailed', 'Disable', 'timer', 'install', 'uninstall'])
@@ -564,7 +572,7 @@ def test_release_first_excludes_process(host, monkeypatch, operation):
     assert process.exitcode == 0 and calls and not (v.root / STATE / NAME).exists()
 
 
-@pytest.mark.parametrize('parked', ['claim', 'anchor', 'provision', 'nested'])
+@pytest.mark.parametrize('parked', ['claim', 'anchor', 'provision', 'nested', 'account', 'pending', 'token'])
 def test_displaced_writer(host, parked):
     from runtime.remote_access import source_record
 
@@ -573,6 +581,13 @@ def test_displaced_writer(host, parked):
     ready, resume = context.Event(), context.Event()
     directory = v.root / STATE
     effects = []
+    late = parked in ('account', 'pending', 'token')
+    winner = v.intent
+    if late:
+        v.store().claim(v.intent, lambda: v.intent)
+        v.store().abandon(v.intent, lambda: v.intent)
+        winner = replace(v.intent, generation=2, launch='7'*32, operation='8'*32,
+                         home_id='9'*32, connector_id='a'*32, control_plane_id='b'*32)
 
     def pause():
         effects.append((list(v.calls), list(v.account_creations), list(v.mints)))
@@ -585,6 +600,26 @@ def test_displaced_writer(host, parked):
 
     def first():
         store = v.store()
+        armed = False
+        inode = (v.fixture.home / 'daemon.token').stat()
+        opened = []
+        real_open, read = os.open, source_record._read
+
+        def observe(*args, **kwargs):
+            fd = real_open(*args, **kwargs)
+            if resume.is_set() and (os.path.samestat(inode, os.fstat(fd)) or
+                                    (len(args) > 1 and args[1] & os.O_CREAT)):
+                opened.append(fd)
+            return fd
+
+        def between_records(fd, owner, name):
+            value = read(fd, owner, name)
+            if armed and name == NAME and not ready.is_set():
+                pause()
+            return value
+
+        os.open = observe
+        source_record._read = between_records
         with pytest.raises((InstallerError, HomeActivationError, Conflict)):
             if parked == 'claim':
                 store.claim(v.intent, pause)
@@ -598,6 +633,28 @@ def test_displaced_writer(host, parked):
 
                 store._publish_record = pause_second
                 store.claim(v.intent, lambda: v.intent)
+            elif parked == 'token':
+                original = v.io._input_parent
+
+                @contextmanager
+                def delayed(path):
+                    with original(path) as parent:
+                        if path.name == 'daemon.token':
+                            pause()
+                        yield parent
+
+                v.io._input_parent = delayed
+                provision()
+            elif parked == 'account':
+                account = v.io._account
+
+                def creating(*, create):
+                    nonlocal armed
+                    armed = create
+                    return account(create=create)
+
+                v.io._account = creating
+                provision()
             elif parked == 'nested':
                 with v.io._release_operation():
                     pause()
@@ -606,12 +663,22 @@ def test_displaced_writer(host, parked):
                 write = v.io._write_provision_file
 
                 def publish_first(*args, **kwargs):
-                    if not ready.is_set():
+                    if parked == 'pending':
+                        refuse = v.io._refuse_provision_entry
+
+                        def arm(fd, name):
+                            nonlocal armed
+                            refuse(fd, name)
+                            armed = True
+
+                        v.io._refuse_provision_entry = arm
+                    elif not ready.is_set():
                         pause()
                     write(*args, **kwargs)
 
                 v.io._write_provision_file = publish_first
                 provision()
+        assert not opened
         assert effects == [(v.calls, v.account_creations, v.mints)]
 
     child = context.Process(target=first)
@@ -619,13 +686,21 @@ def test_displaced_writer(host, parked):
     release = parked in ('claim', 'anchor')
     try:
         assert ready.wait(8)
-        directory.rename(directory.with_name('retained-fixture'))
+        old = directory.with_name('retained-fixture')
+        directory.rename(old)
         directory.mkdir(mode=0o700)
-        if release:
-            provision()
-        else:
-            v.store().claim(v.intent, lambda: v.intent)
+        if late:
+            for name in source_record.MEMBERS:
+                shutil.copy2(old / name, directory / name)
         before = metadata(v.root)
+        if release:
+            with pytest.raises(InstallerError):
+                provision()
+        else:
+            with pytest.raises(BlockingIOError):
+                v.store().claim(winner, lambda: winner)
+        assert status(v) == 'busy'
+        assert not v.account_creations and not v.calls and not v.mints
     finally:
         resume.set()
         child.join(10)
@@ -633,16 +708,28 @@ def test_displaced_writer(host, parked):
             child.kill()
             child.join(3)
     assert child.exitcode == 0
+    assert metadata(v.root) == before
+    if release:
+        provision()
+    else:
+        v.store().claim(winner, lambda: winner)
+    before = metadata(v.root)
     files = {'connector.json', 'sidecar.json', 'policy.json', 'daemon.token',
              'release-daemon.json', 'provision.json'}
     assert {p.name for p in (v.root / 'etc/happyranch').glob('*')} == (files if release else set())
     fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
     try:
-        assert source_record.current(fd, v.io.root_owner) == (None if release else v.intent)
+        assert source_record.current(fd, v.io.root_owner) == (None if release else winner)
     finally:
         os.close(fd)
     assert metadata(v.root) == before
     assert status(v) == ('retained-provision' if release else 'source-intent')
+    if late:
+        retired = replace(v.intent, phase='abandoned')
+        assert (old / NAME).read_bytes() == retired.encode()
+        assert (old / source_record.ANCHOR).read_bytes() == retired.anchor()
+        v.store().abandon(winner, lambda: winner)
+        assert status(v) == 'free-matching'
 
 
 @pytest.mark.parametrize('alias', ['etc/ufw/user.rules', 'run/ufw.lock', 'etc/systemd/system/other.service'])
@@ -683,8 +770,10 @@ def test_aliased_credential_never_opened(host, monkeypatch, alias):
 
 @pytest.mark.parametrize('retire', [False, True])
 @pytest.mark.parametrize('drift', ['wants', 'drop-in', 'activation', 'audit', 'backup', 'config',
-                                    'comments', 'incomplete', 'wrong-family'])
-def test_inventory_drift(host, drift, retire):
+                                    'comments', 'incomplete', 'wrong-family', 'service.d', 'generated', 'lib',
+                                    'worker', 'sibling', 'search', 'cred-mode', 'cred-residue',
+                                    'v4-dangling', 'v6-dangling', 'v4-oversize', 'v6-oversize'])
+def test_inventory_drift(host, drift, retire, monkeypatch):
     v = host
     if retire:
         v.store().claim(v.intent, lambda: v.intent)
@@ -697,6 +786,40 @@ def test_inventory_drift(host, drift, retire):
     elif drift in ('audit', 'backup'):
         put(v.root / STATE / ('home-audit.jsonl' + ('.1' if drift == 'backup' else '')),
             b' ' * (1048576 + 1), 0o600)
+    elif drift in ('service.d', 'generated', 'lib'):
+        from runtime.remote_access.home_unit_gate import HomeUnitGate, HomeUnitGateError
+        gate = HomeUnitGate(root=v.root, root_owner=v.io.root_owner, expected_release_uid=os.getuid(),
+                            expected_home_id='home', expected_control_plane_id='control',
+                            expected_connector_id='connector', expected_generation=7)
+        gate.inspect()
+        base = {'service.d': 'etc/systemd/system', 'generated': 'run/systemd/generator',
+                'lib': 'lib/systemd/system'}[drift]
+        entry = v.root / base / 'service.d'
+        entry.mkdir(parents=True)
+        for parent in (entry, *entry.parents):
+            if parent == v.root:
+                break
+            parent.chmod(0o755)
+        with pytest.raises(HomeUnitGateError):
+            gate.inspect()
+    elif drift in ('worker', 'sibling'):
+        base = inventory.WORKER if drift == 'worker' else inventory.SIBLINGS
+        put(v.root / base / 'installer/__init__.py', b'')
+    elif drift == 'search':
+        (v.root / inventory.PREFIX / 'python/bin').chmod(0o700)
+    elif drift == 'cred-mode':
+        (v.root / 'etc/credstore').mkdir(mode=0o750)
+    elif drift == 'cred-residue':
+        put(v.root / 'etc/credstore/happyranch-tsnet-enrollment', b'inert', 0o600)
+    elif drift.startswith(('v4-', 'v6-')):
+        for ipv6, name in enumerate(('user.rules', 'user6.rules')):
+            data = rules(ipv6)
+            if bool(ipv6) == drift.startswith('v6-'):
+                if drift.endswith('oversize'):
+                    data = data.ljust((1 << 20) + 1)
+                else:
+                    data = data.replace(b'-j ACCEPT', b'-j ACCEPT --dport')
+            put(v.root / 'etc/ufw' / name, data)
     elif drift == 'config':
         (v.root / 'etc/happyranch').mkdir(mode=0o700)
     else:
@@ -707,12 +830,28 @@ def test_inventory_drift(host, drift, retire):
         if not path.is_symlink() and path.is_dir() and path.stat().st_mode & 0o022:
             path.chmod(0o755)
     before = metadata(v.root)
+    if drift.endswith('oversize'):
+        reads = watch(monkeypatch)
     if not retire:
         assert status(v) not in ('free-absent', 'free-matching', 'replace-only')
     with pytest.raises(Conflict):
         (v.store().abandon if retire else v.store().claim)(v.intent, lambda: v.intent)
     assert metadata(v.root) == before
+    if drift.endswith('oversize'):
+        assert ('user.rules' if drift.startswith('v4') else 'user6.rules') not in reads
     if retire:
+        # Package vetoes precede reading the intent. Confirm both durable
+        # records independently, then inspect again after removing the drift.
+        if drift in ('worker', 'sibling', 'search'):
+            assert status(v) == 'mixed-package'
+            if drift == 'search':
+                (v.root / inventory.PREFIX / 'python/bin').chmod(0o755)
+            else:
+                module = v.root / base / 'installer'
+                (module / '__init__.py').unlink()
+                module.rmdir()
+        assert (v.root / STATE / NAME).read_bytes() == v.intent.encode()
+        assert (v.root / STATE / 'source-home.anchor').read_bytes() == v.intent.anchor()
         assert status(v) == 'source-intent'
 
 
@@ -720,6 +859,27 @@ def rules(ipv6):
     chain = b'ufw6-user-' if ipv6 else b'ufw-user-'
     definitions = b''.join(b':' + chain + name + b' - [0:0]\n' for name in (b'input', b'output', b'forward'))
     return b'*filter\n' + definitions + b'-A ' + chain + b'input -p tcp --dport 28443 -j ACCEPT\nCOMMIT\n'
+
+
+@pytest.mark.parametrize('mode', [0o700, 0o755])
+def test_inert_credstore_and_manual_rules(host, mode):
+    v = host
+    path = v.root / 'etc/credstore'
+    path.mkdir(mode=mode)
+    with v.io._directory('etc/credstore'):
+        pass
+    files = {v.root / 'etc/ufw' / name: rules(ipv6).ljust(1 << 20)
+             for ipv6, name in enumerate(('user.rules', 'user6.rules'))}
+    for file, data in files.items():
+        put(file, data)
+    (v.root / 'etc/ufw').chmod(0o755)
+    before = path.stat()
+    assert status(v) == 'free-matching'
+    v.store().claim(v.intent, lambda: v.intent)
+    v.store().abandon(v.intent, lambda: v.intent)
+    assert status(v) == 'free-matching'
+    assert path.stat().st_ctime_ns == before.st_ctime_ns and not list(path.iterdir())
+    assert all(file.read_bytes() == data for file, data in files.items())
 
 
 def test_query_capture(monkeypatch):
@@ -841,3 +1001,39 @@ def test_changed_release_admission(host, change):
             v.io.provision(release_user=v.fixture.user, data_home=v.fixture.home)
     assert metadata(v.root) == before
     assert not v.calls and not v.account_creations and not v.mints
+
+
+def test_refresh_refuses_other_borrowers(host):
+    from runtime.remote_access.home_address_refresh import HomeAddressRefresh
+
+    v = host
+    outside = os.open(v.root / STATE, os.O_RDONLY | os.O_DIRECTORY)
+    refresh = HomeAddressRefresh(v.io, deadline=time.monotonic() + 10, before_commit=lambda: None)
+
+    def unauthorized():
+        with pytest.raises(InstallerError):
+            with refresh._custody():
+                pytest.fail('undesignated fork borrowed the holder')
+
+    try:
+        with v.io._release_operation() as directory:
+            v.io._home_refresh_outer_fd = v.io._home_refresh_custody_fd = directory
+            child = multiprocessing.get_context('fork').Process(target=unauthorized)
+            child.start()
+            child.join(4)
+            if child.is_alive():
+                child.kill()
+                child.join(3)
+            assert child.exitcode == 0
+            v.io._home_refresh_outer_fd = v.io._home_refresh_custody_fd = outside
+            with pytest.raises(Conflict):
+                with refresh._custody():
+                    pytest.fail('different description of the same inode was accepted')
+            with pytest.raises(InstallerError, match='missing activation lock'):
+                with v.io._home_activation_lock(outside):
+                    pytest.fail('nested writer borrowed an unrelated description')
+            with pytest.raises(BlockingIOError):
+                fcntl.flock(outside, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fcntl.flock(outside, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    finally:
+        os.close(outside)

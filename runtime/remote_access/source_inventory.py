@@ -7,6 +7,7 @@ import json
 import os
 import re
 import selectors
+import shlex
 import stat
 import subprocess
 import time
@@ -212,6 +213,16 @@ def _package(prefix):
             _require(Path(name).name not in _names(parent), 'partial-package')
         return 'absent'
     _require(len(installed) == 1 and installed[0][0] == 'installed', 'partial-package')
+    # The service UID is neither root nor in the root group (_accounts).
+    # Check the installed paths even when the trusted stage is separate or
+    # the account has not been created yet. Never require a public stage.
+    for relative in (PREFIX + '/bin', PREFIX + '/python/bin', WORKER, SIBLINGS):
+        path = _ROOT
+        for part in Path(relative).parts:
+            path /= part
+            info = path.lstat()
+            _require(stat.S_ISDIR(info.st_mode) and (info.st_uid, info.st_gid) == _OWNER
+                     and not info.st_mode & 0o022 and info.st_mode & stat.S_IXOTH, 'mixed-package')
     _python_link(_ROOT / PREFIX)
     version = installed[0][1]
     if version != spec['version']:
@@ -251,8 +262,8 @@ def _package(prefix):
         for name, (mode, digest) in members.items():
             _require(_file(_ROOT / name, digest='sha256', mode=mode) == digest, 'mixed-package')
     for base in (WORKER, SIBLINGS):
-        _require(all(base + n in members for n in _names(_directory(base))
-                     if n.endswith(('.py', '.pyc', '.so'))), 'mixed-package')
+        _require({base + leaf for leaf in _names(_directory(base))} ==
+                 {name for name in members if name.startswith(base)}, 'mixed-package')
     return 'matching'
 
 
@@ -286,6 +297,8 @@ def _units(package):
             if key in allowed or (dbus and package != 'absent' and key in REGISTRATION):
                 continue
             state = 'mixed-package' if dbus else 'unit-residue'
+            if not dbus and depth == 0:
+                _require(name != 'service.d', state)
             _require(name not in MANAGED and 'happyranch' not in name.lower(), state)
             entry = path / name
             info = entry.lstat()
@@ -433,9 +446,28 @@ def _rules(data: bytes, ipv6: bool) -> None:
             _require(chain.startswith(prefix) and chain not in chains, 'firewall-unverified')
             chains.add(chain)
         else:
-            fields = line.split()
-            _require(len(fields) >= 4 and fields[0] == b'-A' and fields[1] in chains
-                     and b'-j' in fields[2:-1], 'firewall-unverified')
+            # Stored UFW filter rules use option/value pairs plus a small
+            # set of flags. Do not let a jump mask a truncated later option.
+            _require(len(line) <= 65536, 'firewall-unverified')
+            fields = shlex.split(line.decode('ascii'))
+            _require(len(fields) >= 4 and fields[0] == '-A' and fields[1].encode() in chains
+                     and fields.count('-j') == 1, 'firewall-unverified')
+            index = 2
+            while index < len(fields):
+                option = fields[index]
+                index += 1
+                if option in ('--syn', '--rcheck', '--update', '--set', '--rttl', '--rsource', '--rdest'):
+                    continue
+                _require(option in ('-p', '-s', '-d', '-i', '-o', '-m', '-j', '--dport', '--sport',
+                                    '--dports', '--sports', '--ctstate', '--state', '--icmp-type',
+                                    '--icmpv6-type', '--limit', '--limit-burst', '--log-prefix',
+                                    '--log-level', '--reject-with', '--comment', '--name', '--seconds',
+                                    '--hitcount') and index < len(fields) and fields[index]
+                         and not fields[index].startswith('-'), 'firewall-unverified')
+                if option == '-j':
+                    _require(fields[index] in ('ACCEPT', 'DROP', 'REJECT', 'RETURN', 'LOG')
+                             or fields[index].encode() in chains, 'firewall-unverified')
+                index += 1
     _require(all(prefix + name in chains for name in (b'input', b'output', b'forward')), 'firewall-unverified')
 
 
@@ -467,7 +499,7 @@ def _network():
                 # The distro UFW worker uses POSIX record locks, independent of flock.
                 fcntl.lockf(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
             for name in ('user.rules', 'user6.rules'):
-                _rules(_file(path / name), name == 'user6.rules')
+                _rules(_file(path / name, limit=1 << 20), name == 'user6.rules')
             if lock is not None:
                 _same(os.fstat(lock), (_ROOT / 'run/ufw.lock').lstat())
         finally:
@@ -482,7 +514,9 @@ def _effects(accounts):
             raise _Stop('retained-provision')
         _require(not names, 'partial-state')
     for relative in ('etc/credstore', 'etc/credstore.encrypted', 'run/credstore'):
-        directory = _directory(relative, mode=0o700 if relative == 'etc/credstore' else None)
+        directory = _directory(relative)
+        if directory is not None and relative == 'etc/credstore':
+            _require(stat.S_IMODE(directory.lstat().st_mode) in (0o700, 0o755), 'foreign-path')
         _require(not any('happyranch' in n for n in _names(directory)), 'credential-residue')
     # Ubuntu may give syslog group write on var/log. Inspect names only.
     logs = _ROOT / 'var/log'
@@ -501,7 +535,9 @@ def _effects(accounts):
 
 def _state(package, held, expected):
     base = _directory('var/lib')
-    if base is not None:
+    # The private transition already owns both exclusive descriptions.
+    # Only the advisory path probes the parent with a separate description.
+    if held is None and base is not None:
         probe = os.open(base, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
         try:
             fcntl.flock(probe, fcntl.LOCK_SH | fcntl.LOCK_NB)

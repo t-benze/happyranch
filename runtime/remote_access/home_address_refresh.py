@@ -26,7 +26,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable, Iterator
 
-from runtime.remote_access.source_record import _check_release
+from runtime.remote_access.source_record import _check_release, _require_release
 from runtime.remote_access import headscale_service as headscale, home_refresh_fence
 from runtime.remote_access.home_activation import ACTIVATION_PATH, HomeActivationReceipt, _signature
 from runtime.remote_access.home_activation_txn import (
@@ -103,6 +103,7 @@ def run_native(argv: list[str], *, timeout: float, deadline: float, custody_fd: 
     if (until <= time.monotonic() or type(custody_fd) is not int
             or (input_bytes is not None and len(input_bytes) > 65536)):
         raise RefreshRefused()
+    _check_release()
     process = subprocess.Popen(('/usr/bin/python3', '-I', '-c', _SUPERVISOR,
         _NATIVE_WORKER, str(os.getpid()), '100000',
         str(Path(__file__).with_name('helper_custody.py'))), stdin=subprocess.PIPE,
@@ -169,6 +170,7 @@ def _journal_pending(io: ManagedInstaller, parent: int, *, name: str = NAME,
             or (named.st_uid, named.st_gid) != io.root_owner
             or stat.S_IMODE(named.st_mode) != 0o600 or named.st_size > maximum):
         raise RefreshRefused()
+    _check_release()
     descriptor = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=parent)
     try:
         before = os.fstat(descriptor)
@@ -382,6 +384,7 @@ def _address_recovery_status(io: ManagedInstaller, uid: int) -> str | None:
                     or (before.st_uid, before.st_gid) not in owners
                     or stat.S_IMODE(before.st_mode) not in modes or before.st_size > maximum):
                 raise RefreshRefused()
+            _check_release()
             descriptor = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
                                  dir_fd=directory)
             with os.fdopen(descriptor, 'rb') as stream:
@@ -606,7 +609,8 @@ def hold_refresh(io: ManagedInstaller, deadline: float, dispatch: Callable[[], i
         try:
             custody = Custody(os.getppid())
             directory = setup.enter_context(HomeActivationTransactionStore(
-                root=io.root, root_owner=io.root_owner).locked())
+                root=io.root, root_owner=io.root_owner)._exclusive())
+            bind_producer = setup.enter_context(io._pin_release(directory))
             io._home_refresh_outer_fd = io._home_refresh_custody_fd = directory
             reader, writer = os.pipe2(os.O_CLOEXEC)
             opened.extend((reader, writer))
@@ -653,6 +657,7 @@ def hold_refresh(io: ManagedInstaller, deadline: float, dispatch: Callable[[], i
                 os.close(writer)
                 os.write(ready_writer, b'1')
                 os.close(ready_writer)
+                bind_producer()
                 code = dispatch()
                 sys.stdout.flush()
             except BaseException:
@@ -754,6 +759,9 @@ class HomeAddressRefresh:
             # Only the root fixed holder supplies this inherited descriptor.
             # Validate the SAME protected directory before borrowing its lock;
             # do not reacquire a different open-file description or unlock it.
+            if outer != getattr(self.io, '_home_refresh_custody_fd', None):
+                raise RefreshRefused()
+            _require_release(outer)
             with self.backend._transactions._parent(TRANSACTION_PATH) as (parent, check):
                 if _signature(os.fstat(parent)) != _signature(os.fstat(outer)):
                     raise RefreshRefused()
@@ -761,7 +769,7 @@ class HomeAddressRefresh:
                 self.backend._transactions._directory = outer
                 self.backend._transactions._depth = 1
                 try:
-                    with self.io._pin_release(outer), self.backend._transactions.locked() as directory:
+                    with self.backend._transactions.locked() as directory:
                         yield directory
                 finally:
                     self.backend._transactions._directory = None
@@ -908,6 +916,7 @@ class HomeAddressRefresh:
                 or stat.S_IMODE(named.st_mode) not in (0o600, item['mode'])
                 or named.st_size > 65536):
             raise RefreshRefused()
+        _check_release()
         descriptor = os.open(pending, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=parent)
         try:
             info = os.fstat(descriptor)
@@ -1312,6 +1321,7 @@ class HomeAddressRefresh:
                         or (named.st_uid, named.st_gid) != self.io.root_owner
                         or stat.S_IMODE(named.st_mode) != 0o600 or named.st_size > 4096):
                     raise RefreshRefused()
+                _check_release()
                 descriptor = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=parent)
                 try:
                     if _signature(os.fstat(descriptor)) != _signature(named):

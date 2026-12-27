@@ -438,6 +438,12 @@ class RemoteAccessHelper:
                     raise Refused('unavailable')
                 info = os.fstat(directory)
                 epoch = _source_record.release_epoch(directory, (self.audit.uid, self.audit.gid))
+                current = self.audit._directory()
+                try:
+                    if not os.path.samestat(info, os.fstat(current)):
+                        raise Refused('changed')
+                finally:
+                    os.close(current)
                 return info.st_dev, info.st_ino, epoch
             finally:
                 os.close(directory)
@@ -807,12 +813,15 @@ class RemoteAccessHelper:
 
     def _admit_intent(self, event: object, **fields: object) -> object:
         # The separate lifecycle child must acquire its own activation lock.
-        # Keep settlement on the normal durable B16 path after child return.
+        # B16 binds the lifecycle owner under this lock before opening the log.
         with self.audit.admission():
-            self._activation()
             return self.audit.intent(event, **fields)
 
     def _run_lifecycle(self, operation: object) -> None:
+        with self.audit.lifecycle(self._activation, operation.budget.remaining):
+            self._lifecycle_worker(operation)
+
+    def _lifecycle_worker(self, operation: object) -> None:
         if operation.capture.method == 'RefreshHomeAddress':
             self._run_address_refresh(operation)
             return

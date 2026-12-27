@@ -1577,9 +1577,11 @@ after process loss. A witness detects a one-sided rollback. Neither file
 protects against a privileged rollback of the entire filesystem.
 
 Both source publications compare the destination with the locked directory
-before creating a pending file. The release writer pins the original directory
-and retirement generation through nested work. It checks again after blocking
-reads and before publication, cleanup and native effects. A displaced writer
+before creating a pending file and repeat path validation after CAS reads.
+The release writer pins the original directory and retirement generation
+through nested work. It reads the pair through the held description, then
+resolves the literal path again before sensitive opens, publication, cleanup
+and native effects. This includes the last check after input traversal. A displaced writer
 must stop even if the replacement has the expected mode. Keep any interrupted
 evidence for the owning administrator. These checks assume cooperating writers
 and an exclusive maintenance window. A privileged writer can still change the
@@ -1589,8 +1591,13 @@ The fixed inventory checks literal metadata before opening a data descriptor
 and verifies the pinned inode. Unit contents, dependencies, drop-ins and bus
 activation references can all block admission. Both retained audit generations
 must meet B16 custody and size limits. An existing configuration directory
-requires root ownership and mode 0755. Stored UFW evidence needs recognizable
-IPv4 and IPv6 filter tables. Any ambiguity also blocks abandonment.
+requires root ownership and mode 0755. Empty root-owned `/etc/credstore`
+also permits 0700. Preserve credential residue. As in B5, even an empty
+`service.d` in a system unit load root blocks admission. Installed package
+paths must permit service traversal and both Home module directories must
+match their inventories, including subdirectories. Both stored UFW filter
+tables must have complete, recognized rules. Each has a 1 MiB limit checked
+before reading. Any ambiguity also blocks abandonment.
 
 Only the same live, verified and authorized operation with a new empty-effect
 inventory can change intent to abandoned. Keep that pair so an old Enable
@@ -1603,8 +1610,17 @@ helper dispatch, recovery, renewal and publication all respect exclusion.
 Nested installer work borrows the held description. Only unattended renewal
 can wait up to 20 seconds. Older operator installs without the mountpoint
 serialize its absence on the parent directory, rechecking the missing name.
-A newly opened activation directory must also pass a nonblocking shared
-parent probe. The service process does not gain access to root-only records.
+For an existing activation directory, lock it exclusively first, then
+take the same exclusive parent flock. Keep both through final use so
+a replacement inode cannot admit a second owner. Only advisory inspection
+takes a separate shared parent probe. The private transition already holds
+both locks. The service process does not gain access to root-only records.
+
+Refresh retains both locks in the original holder through descendant and
+unit settlement. Only its designated fork branch, after child custody and
+before dispatch, binds the inherited release check to the producer PID.
+It retains the exact open description, identity, epoch and other checks.
+An unrelated fork or another open of the same inode cannot borrow it.
 
 #### Linux release ownership verification (THR-327 seq425/428, PR-C)
 
@@ -5187,13 +5203,18 @@ persistence fails after an effect, attempt uncertain and return the fixed unavai
 error; no successful audit acknowledgement is inferred. Intent persistence failure
 prevents the effect. IDs are local random audit correlation labels, never the target
 StableID, record ID, activation operation ID or a digest. Read calls emit no audits.
-The helper takes the audit directory flock nonblocking at intent admission.
+The helper takes the activation directory and parent flocks nonblocking
+at intent admission.
 Device calls revalidate the captured directory and source epoch under this
 lock after authorization and borrow that same description through connector
 commit and outcome or uncertainty. Contention refuses before intent or device
 mutation. The original deadline still governs the reply. A lifecycle worker
-releases the intent lock before the separate activation child takes its own
-lock. Required B16 settlement and the ordinary durable append path remain.
+releases admission before the separate activation child takes its own
+locks. For outcome or uncertainty the worker checks the admitted directory
+and epoch and locks the current audit file directly. This lets IssueInvite
+and other lifecycle calls settle while another installer owns activation.
+Waiting for a concurrent audit append consumes the original operation budget.
+A late result cannot extend the deadline or deliver an invite.
 
 I3a privately brackets activation/replacement with activation intents and each
 Disable revoke/stop/B6 step with turn_off component intents. An acknowledged
@@ -5240,9 +5261,12 @@ group/world writable; all literal parents are opened without following links.
 B6 reuses the actual held activation-directory open file description, after
 literal-parent identity/custody validation, so B16 cannot deadlock by acquiring
 a separate flock on its own locked parent. It neither unlocks nor takes ownership
-of that borrowed descriptor. Cooperating appends/rotation lock that directory through file fsync and directory
-fsync before every successful append acknowledgement, including a reopened file
-left by an interrupted create, and after rename. An unsafe existing file or `.1`
+of that borrowed descriptor. Ordinary appends still lock the directory.
+All writers exclusively lock the current audit inode and verify its name
+after acquisition. A waiter on a rotated inode must reopen the current
+file. Rotation retains the old lock through rename, directory fsync and
+locking the new current file. Every successful append requires file and
+directory fsync under the current lock, including after an interrupted create. An unsafe existing file or `.1`
 refuses without repair; only cap rotation replaces `.1`, never creating `.2` or
 cleaning other entries.
 The API persists an intent before returning its reference; callers own effect

@@ -404,6 +404,7 @@ class HomeActivationStore:
                                 or _signature(os.stat(name, dir_fd=parent, follow_symlinks=False)) != before):
                             raise HomeActivationError("transition")
                         updating = True
+                    revalidate()
                     self._io._rename_provision_entry(parent, pending, name, updating=updating)
                     os.fsync(parent)
                     revalidate()
