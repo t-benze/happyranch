@@ -56,26 +56,32 @@ fingerprint polynomial 0.
 
 | Config | Exit | Generated / distinct | Depth | Result |
 | --- | ---: | ---: | ---: | --- |
-| ownership.cfg | 0 | 10618 / 7280 | 44 | All exclusion, publication, ownership and terminal safety predicates hold |
-| first.cfg | 12 | 1443 / 968 | 16 | First creation reaches successful delivery without retry |
+| ownership.cfg | 0 | 12654 / 9252 | 49 | All exclusion, publication, ownership and terminal safety predicates hold |
+| first.cfg | 12 | 2929 / 2032 | 20 | First creation reaches successful delivery without retry |
 | foreign.cfg | 12 | 49 / 36 | 6 | Weak identity permits adoption of a competing creation |
 | foreign-open.cfg | 12 | 76 / 56 | 7 | A displaced name is opened and published as if created here |
 | foreign-sync.cfg | 12 | 77 / 57 | 7 | The synced inode is displaced before rename and a foreign inode moves |
-| child-adoption.cfg | 12 | 1885 / 1232 | 19 | Weak child checks use directory 2 for admission on directory 1 at epoch 2 |
-| child-refusal.cfg | 12 | 2571 / 1742 | 19 | The same switch at epoch 2 stops before the first holder write |
-| recovery.cfg | 12 | 8832 / 6031 | 31 | Both launches retire and release publishes after a crash |
+| child-adoption.cfg | 12 | 2337 / 1659 | 19 | Weak child checks use directory 2 for admission on directory 1 at epoch 2 |
+| child-refusal.cfg | 12 | 2798 / 1944 | 19 | The same switch at epoch 2 stops before the first holder write |
+| recovery.cfg | 12 | 9732 / 6882 | 31 | Both launches retire and release publishes after a crash |
 | residue.cfg | 12 | 62 / 49 | 6 | A crash between publications leaves blocked residue |
-| resume-source.cfg | 12 | 4974 / 3356 | 24 | Release succeeds after displaced source 2 refuses |
-| resume-release.cfg | 12 | 3877 / 2637 | 22 | Launch 2 claims after displaced release refuses |
+| resume-source.cfg | 12 | 5466 / 3810 | 24 | Release succeeds after displaced source 2 refuses |
+| resume-release.cfg | 12 | 4271 / 2998 | 22 | Launch 2 claims after displaced release refuses |
 | no-parent.cfg | 12 | 46 / 30 | 5 | A rival enters while the obsolete description is held |
-| stale-release.cfg | 12 | 1299 / 835 | 14 | An unchecked capture admits release over witnessed intent |
-| unpinned.cfg | 12 | 8728 / 4535 | 21 | With both protections removed, launch 2 commits beside release |
-| no-final.cfg | 12 | 1239 / 825 | 16 | Stale release uses retired epoch 2 despite parent exclusion |
-| late-reply.cfg | 12 | 833 / 559 | 14 | Weak identity allows success with a different owner |
-| final-delivery.cfg | 12 | 839 / 563 | 14 | Weak identity allows delivery after displacement between stages 4 and 5 |
-| uncertain.cfg | 12 | 3349 / 2281 | 21 | Loss after the tail read at retired epoch 2 reaches uncertainty |
+| stale-release.cfg | 12 | 1336 / 865 | 14 | An unchecked capture admits release over witnessed intent |
+| unpinned.cfg | 12 | 10156 / 5697 | 21 | With both protections removed, launch 2 commits beside release |
+| no-final.cfg | 12 | 1414 / 986 | 16 | Stale release uses retired epoch 2 despite parent exclusion |
+| late-reply.cfg | 12 | 1894 / 1345 | 18 | Weak identity allows success with a different owner |
+| final-delivery.cfg | 12 | 1908 / 1356 | 18 | Weak identity allows delivery after displacement between validation and construction |
+| uncertain.cfg | 12 | 5355 / 3734 | 24 | Loss after the tail read at retired epoch 2 reaches uncertainty |
+| issuer-lock.cfg | 12 | 420 / 280 | 11 | Weak owner check creates a lock after lineage loss |
+| issuer-publish.cfg | 12 | 705 / 484 | 13 | Weak owner check publishes after pending sync and displacement |
+| issuer-refusal.cfg | 12 | 809 / 552 | 13 | The original admission blocks that publication |
+| constructed.cfg | 12 | 1904 / 1353 | 18 | Weak owner check sends after construction and displacement |
+| expired.cfg | 12 | 2433 / 1719 | 18 | Ignoring the original deadline permits an expired send with unchanged owner |
+| deadline-refusal.cfg | 12 | 2309 / 1595 | 18 | The same timeout with checks intact withholds delivery |
 
-The seventeen exit-12 controls deliberately violate their named predicates.
+The 23 exit-12 controls deliberately violate their named predicates.
 `Observe` reads the record under the directory and parent locks. One
 `Displace` can occur before final use, retaining the old open description
 and copying the current pair to a second inode, including after retirement.
@@ -96,13 +102,21 @@ separate final-destination race. Only inode 1 can continue that invocation.
 `Admit` records the tuple and releases both locks at stage 7. A claimant
 can intervene before `EnterRelease` reacquires them. `ChildUse` compares
 the independently locked directory at the first holder write (8).
-`PublishRelease` checks the producer against the same admission. `Advance`
-covers tail observation (1), append (2), sync (3), final validation (4)
-and delivery (5). A replacement preserves the pair. A stale child refuses
-or the worker settles uncertain (6). The child controls compare identical
-retired generation 2 with and without the directory check. The final
-delivery witness records the precise cut so earlier displacement cannot
-stand in for loss after validation.
+`PublishRelease` checks the producer against the same admission. The packaged path now
+continues through an issuer transaction. Stages 9, 10 and 11 separate
+return from lineage, lock acquisition and journal read, and pending sync.
+Each transition checks the original tuple, including publication from 11.
+These stages abstract the shared write boundaries in issue and recovery.
+
+`Advance` then covers tail observation (1), append (2), sync (3), validation
+(4), message construction (12) and the sole transport attempt (5).
+`Displace` or `ReplaceDuringSettlement` can preserve the pair while changing
+the directory. `Expire` permanently exhausts the original budget at any
+outstanding stage. Only expired.cfg overrides `CheckDeadline`. Loss before
+the next effect leads to refusal or uncertainty (6). The child controls
+compare identical retired generation 2 with and without the directory
+check. Recording the stage of loss distinguishes displacement after
+construction from earlier validation failure or timeout.
 
 Weak fairness of Next allows stuttering at quiescence. This is a bounded
 safety and reachability check, with no per-writer progress guarantee.

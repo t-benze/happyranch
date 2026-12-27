@@ -2212,6 +2212,17 @@ def issue_mount(mount: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
     from scripts.test_invite_issuer import setup as issuer_setup
     from scripts.test_home_minter import setup as minter_setup
     v = mount
+    # Observe the real serialized delivery at the Gio seam, after construction.
+    del v.helper._reply
+    v.sent = Mock()
+    v.h.Gio.DBusSendMessageFlags = SimpleNamespace(NONE=0)
+
+    class Reply:
+        def set_body(self, variant: Variant) -> None:
+            self.frame = json.loads(variant.unpack()[0])
+
+    v.message.new_method_reply = Reply
+    v.helper.connection.send_message = lambda reply, flags: v.sent(v.message, reply.frame)
     issuer, _, manager, trust, clock = issuer_setup(tmp_path)
     locked, admin, records, admin_clock, events = minter_setup()
     clock.now = admin_clock.now = datetime.now(timezone.utc)
@@ -2240,7 +2251,7 @@ def issue_mount(mount: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
         owned=True, release_uid=1000, generation=trust.snapshot()[1])))
     serving = InviteControl(manager)
     def reserve(generation: int, digest: str, expires: int, deadline: float, commit: Any) -> int:
-        assert held and v.helper.inflight and not v.helper._reply.called
+        assert held and v.helper.inflight and not v.sent.called
         assert len(digest) == 64 and deadline == v.helper.lifecycle_operation.budget.deadline
         assert json.loads(v.helper.audit.path.read_text().splitlines()[-1])['stage'] == 'intent'
         commit()
@@ -2251,7 +2262,7 @@ def issue_mount(mount: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
     v.message.get_member = lambda: 'IssueInvite'
     v.reader.current_generation.side_effect = lambda _: child.capture(1000)
     def issue(expected: str, deadline: float, commit: Any) -> dict:
-        assert not v.helper._reply.called, 'IssueInvite must not send accepted'
+        assert not v.sent.called, 'IssueInvite must not send accepted'
         assert deadline == v.helper.lifecycle_operation.budget.deadline
         assert 0 < deadline - time.monotonic() <= 120
         return child.dispatch('IssueInvite', 1000, 'issue', expected,
@@ -2268,7 +2279,7 @@ def test_issue_invite_single_reply_and_secrecy(issue_mount: Any, monkeypatch: py
                                               caplog: Any, capsys: Any) -> None:
     from runtime.remote_access.invite_v2 import decode
     v = issue_mount
-    original = v.helper._reply
+    original = v.sent
     def reply(message: Any, frame: dict) -> None:
         assert v.helper.inflight and v.record()['outcome'] == 'issued'
         rows = list(map(json.loads, v.helper.audit.path.read_text().splitlines()))
@@ -2334,7 +2345,7 @@ def test_issue_invite_admission_refuses_before_effect(issue_mount: Any, monkeypa
         if change == 'generation': v.token['operation'] = 'e' * 32
         if change == 'deadline': v.helper.clock = lambda: capture.deadline
         v.helper._authorized(v.helper.authority, Variant('', ((change != 'denied', False, {}),)), capture)
-        assert v.helper._error.called and not v.helper._reply.called and v.helper.inflight is None
+        assert v.helper._error.called and not v.sent.called and v.helper.inflight is None
     assert not v.journal.exists() and not v.events and not v.reader.issue_invite.called
     assert not v.helper.audit.path.exists()
 
@@ -2418,14 +2429,14 @@ def test_issue_invite_refusal_uncertainty_and_deadline(issue_mount: Any, case: s
             assert [row['stage'] for row in rows] == ['intent', 'outcome', 'uncertain']
         v.helper._error.side_effect = uncertain_reply
     if case == 'audit_intent': v.helper.audit.intent = Mock(side_effect=OSError('synthetic audit down'))
-    if case == 'reply_loss': v.helper._reply.side_effect = OSError('synthetic lost method reply')
+    if case == 'reply_loss': v.sent.side_effect = OSError('synthetic lost method reply')
     v.admit()
     refused = case in ('unavailable', 'connector_uid', 'minter_refused', 'audit_intent')
     assert v.helper.lifecycle_result['outcome'] == ('refused' if refused else 'uncertain')
     if case == 'reply_loss':
-        assert v.helper._reply.call_count == 1 and not v.helper._error.called
+        assert v.sent.call_count == 1 and not v.helper._error.called
     else:
-        assert not v.helper._reply.called and v.helper._error.call_count == 1
+        assert not v.sent.called and v.helper._error.call_count == 1
         assert v.helper._error.call_args.args[1] == ('unavailable' if refused else 'uncertain')
     assert v.helper.inflight is None
     creates = [event for event in v.events if event[0] == 'create']
@@ -2473,18 +2484,19 @@ def test_issue_invite_refusal_uncertainty_and_deadline(issue_mount: Any, case: s
 def test_issue_invite_rate_limit_no_second_delivery(issue_mount: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     v = issue_mount
     v.admit()
-    assert v.helper._reply.call_count == 1
+    assert v.sent.call_count == 1
     observed_at = v.helper.invite_observation[-1]
     initial = v.journal.read_bytes()
-    v.helper._reply.reset_mock()
+    v.sent.reset_mock()
     v.h.Gio.DBusSendMessageFlags = SimpleNamespace(NONE=0)
     v.message.new_method_error_literal = lambda name, category: SimpleNamespace(name=name, category=category)
     v.helper.connection.send_message = Mock()
     v.helper._error = Mock(wraps=v.h.RemoteAccessHelper._error.__get__(v.helper))
     v.renew()
     v.admit()
-    assert v.helper.lifecycle_result['outcome'] == 'refused' and not v.helper._reply.called
+    assert v.helper.lifecycle_result['outcome'] == 'refused' and not v.sent.called
     v.helper._error.assert_called_once_with(v.message, 'host-state-unrecognized-invite_rate_limited')
+    v.helper.connection.send_message.assert_called_once()
     refusal = v.helper.connection.send_message.call_args.args[0]
     assert refusal.name == v.h.INTERFACE + '.Error.host_state_unrecognized_invite_rate_limited'
     assert len(v.admin.keys) == 1 and v.control.reserve_invite.call_count == 2
@@ -2542,9 +2554,9 @@ def test_issue_invite_real_child_frame_is_bounded_and_validated(issue_mount: Any
     v.reader.issue_invite.side_effect = client.issue_invite
     v.admit()
     if case in ('valid_large', 'repeat_ready', 'frame_at_limit'):
-        v.helper._reply.assert_called_once_with(v.message, frame)
+        v.sent.assert_called_once_with(v.message, frame)
     else:
-        assert not v.helper._reply.called
+        assert not v.sent.called
         v.helper._error.assert_called_once_with(v.message, 'uncertain')
         assert v.helper.lifecycle_result['outcome'] == 'uncertain'
     assert v.helper.inflight is None
@@ -4661,7 +4673,7 @@ def test_issue_invite_settlement_custody(issue_mount: Any, tmp_path: Path, cut: 
     def observe(*args: Any) -> None:
         attempts.append((v.helper.inflight is not None, v.helper.lifecycle_operation.budget.deadline))
 
-    v.helper._error.side_effect = v.helper._reply.side_effect = observe
+    v.helper._error.side_effect = v.sent.side_effect = observe
     intent = v.helper.audit.intent
     def admitted(*args: Any, **kwargs: Any) -> Any:
         record = intent(*args, **kwargs)
@@ -4719,7 +4731,7 @@ def test_issue_invite_settlement_custody(issue_mount: Any, tmp_path: Path, cut: 
     assert attempts == [(True, deadlines[0])] and v.helper.inflight is None
     assert deadlines == [v.reader.issue_invite.call_args.args[1]]
     if cut in ('stable', 'rotate'):
-        assert not reached and not v.helper._error.called and v.helper._reply.call_count == 1
+        assert not reached and not v.helper._error.called and v.sent.call_count == 1
         assert v.helper.lifecycle_result['outcome'] == 'complete'
         if cut == 'rotate':
             assert stages(backup) == ['intent'] and stages(log) == ['outcome']
@@ -4727,7 +4739,7 @@ def test_issue_invite_settlement_custody(issue_mount: Any, tmp_path: Path, cut: 
             assert stages(log) == ['intent', 'outcome']
         return
     assert reached == [cut]
-    assert not v.helper._reply.called and v.helper.lifecycle_result['outcome'] == 'uncertain'
+    assert not v.sent.called and v.helper.lifecycle_result['outcome'] == 'uncertain'
     v.helper._error.assert_called_once_with(v.message, 'uncertain')
     if cut == 'log':
         assert stages(state / 'previous') == ['intent']
@@ -4771,3 +4783,299 @@ def test_lifecycle_displaced_after_intent(mount: Any, tmp_path: Path, monkeypatc
     assert not v.helper.connection.emit_signal.called
     if method == 'IssueInvite':
         assert not v.helper._reply.called and v.helper._error.call_count == 1
+
+
+def _admitted_invite(v: Any, method: str = 'IssueInvite') -> Any:
+    """Bind the existing in-process child double like helper_main. Keep both histories."""
+    from dataclasses import replace
+    from runtime.remote_access import helper_generation, source_record as sr
+
+    h = v.helper
+    v.message.get_member = lambda: method
+    state = v.journal.parent.parent
+    prior = state.with_name('prior')
+    h.audit.path = state / 'home-audit.jsonl'
+    retired = sr.Intent(os.getuid(), '1'*32, 123, 321, 815, '2'*32, 1, '3'*32, '4'*32, '5'*32, '6'*32, 'abandoned')
+
+    def pair(intent: sr.Intent) -> None:
+        for name, data in zip(sr.MEMBERS, (intent.encode(), intent.anchor())):
+            (state / name).write_bytes(data)
+            (state / name).chmod(0o600)
+
+    pair(retired)
+    owner = h._activation()
+    admission = SimpleNamespace(owner=owner, prior=prior, state=state)
+    client = helper_generation.HomeLifecycleClient(method, 1000)
+    step = 'issue' if method == 'IssueInvite' else 'recover'
+    transport = v.reader.issue_invite if step == 'issue' else v.reader.recover_invite
+    dispatch = transport.side_effect
+
+    def admitted(expected: str, deadline: float, commit: Any) -> dict:
+        admission.slot, admission.deadline = h.inflight, deadline
+        client.activation = v.reader.activation
+        assert client.activation == owner and admission.slot.activation == owner
+        request = dict(step=step, expected=client._bound(expected))
+        with sr._admitted_operation(request):
+            return dispatch(request['expected'], deadline, commit)
+
+    def displace(cut: str) -> None:
+        assert h.inflight is admission.slot and h._activation() == owner
+        if cut == 'epoch':
+            pair(replace(retired, generation=2))
+            assert h._activation() == (*owner[:2], 2)
+            return
+        state.rename(prior)
+        state.mkdir(mode=0o700)
+        pair(retired)
+        for path in prior.iterdir():
+            if path.name in sr.MEMBERS:
+                continue
+            if cut == 'fresh' and path.name == 'home-issuer':
+                v.journal.parent.mkdir(mode=0o700)
+                assert not path.samefile(v.journal.parent)
+            else:
+                path.rename(state / path.name)
+        assert h._activation() != owner and h._activation()[2] == owner[2]
+
+    def history() -> list[dict]:
+        def rows(base: Path) -> list[dict]:
+            return [json.loads(line) for suffix in ('.1', '') if (p := base / (h.audit.path.name + suffix)).exists()
+                    for line in p.read_bytes().splitlines()]
+        current = rows(state)
+        assert not rows(prior)
+        assert len({(r['operation_id'], r['intent_id']) for r in current}) == 1
+        event = {'IssueInvite': 'invite_issued', 'CancelInvite': 'invite_cancelled', 'RecoverInvite': 'invite_recovered'}
+        assert all(r['event'] == ('uncertain' if r['stage'] == 'uncertain' else event[method]) for r in current)
+        return current
+
+    transport.side_effect = admitted
+    admission.displace, admission.history = displace, history
+    return admission
+
+
+@pytest.mark.parametrize('cut', ['stable', 'inode', 'epoch', 'deadline', 'cancel', 'slot', 'expiry',
+                                 'caller', 'caller-read', 'generation', 'construction', 'transport'])
+def test_issue_invite_native_dispatch(issue_mount: Any, monkeypatch: pytest.MonkeyPatch, cut: str,
+                                      caplog: Any, capsys: Any) -> None:
+    v = issue_mount
+    h = v.helper
+    a = _admitted_invite(v)
+    clock, lag = h.clock, [0.]
+    h.clock = lambda: clock() + lag[0]
+    successor = object()
+    attempts = []
+    reached = []
+    journal = []
+
+    class Reply:
+        def set_body(self, variant: Variant) -> None:
+            frame = json.loads(variant.unpack()[0])
+            assert set(frame) == {'result', 'invite', 'expires_at'} and frame['result'] == 'complete'
+            assert v.record()['outcome'] == 'issued' and v.record()['expires_at'] == frame['expires_at']
+            assert [row['stage'] for row in a.history()] == ['intent', 'outcome']
+            journal.append(v.journal.read_bytes())
+            reached.append(cut)
+            if cut in ('inode', 'epoch'):
+                a.displace(cut)
+            if cut == 'deadline':
+                lag[0] = 121
+            if cut == 'expiry':
+                expires = frame['expires_at']
+                monkeypatch.setattr(time, 'time', lambda: expires)
+            if cut == 'cancel':
+                h._cancel('disconnected')
+            if cut == 'slot':
+                h.inflight = successor
+            if cut == 'caller':
+                h.connection.call_sync.return_value = Variant('', (1001,))
+            if cut == 'caller-read':
+                generation = v.reader.current_generation.side_effect
+
+                def changed(*args: Any) -> str:
+                    value = generation(*args)
+                    h.connection.call_sync.return_value = Variant('', (1001,))
+                    return value
+
+                v.reader.current_generation.side_effect = changed
+            if cut == 'generation':
+                v.token['operation'] = 'f' * 32
+            if cut == 'construction':
+                raise OSError('synthetic construction failure')
+
+    def send(reply: Any, flags: int) -> None:
+        attempts.append(('invite' if isinstance(reply, Reply) else reply, h._activation() == a.owner,
+                         h.inflight is a.slot, h.clock() < a.deadline, time.time() < v.record()['expires_at']))
+        if cut == 'transport':
+            raise OSError('synthetic transport loss')
+
+    v.h.Gio.DBusSendMessageFlags = SimpleNamespace(NONE=0)
+    v.message.new_method_reply = Reply
+    v.message.new_method_error_literal = lambda name, category: category
+    h.connection.send_message = send
+    h._error = type(h)._error.__get__(h)
+    v.admit()
+    assert reached == [cut] and journal == [v.journal.read_bytes()]
+    assert h.lifecycle_operation.budget.deadline == a.deadline
+    assert attempts == [('invite' if cut in ('stable', 'transport') else 'uncertain',
+                         cut not in ('inode', 'epoch'), cut != 'slot', cut != 'deadline', cut != 'expiry')]
+    assert h.inflight is (successor if cut == 'slot' else None)
+    rows = a.history()
+    assert rows[1]['outcome'] == 'succeeded'
+    assert [r['stage'] for r in rows] == (['intent', 'outcome'] if cut in ('stable', 'inode', 'epoch')
+                                          else ['intent', 'outcome', 'uncertain'])
+    assert h.lifecycle_result['outcome'] == ('complete' if cut == 'stable' else 'uncertain')
+    assert h.invite_observation[2]['invite'] == ('issued' if cut == 'stable' else 'uncertain')
+    retained = repr((rows, journal, h.lifecycle_result, h.invite_observation)) + caplog.text + ''.join(capsys.readouterr())
+    assert 'hrinvite2:' not in retained
+
+
+@pytest.mark.parametrize('cut', ['stable', 'lineage', 'fresh', 'epoch', 'open', 'read', 'timeout', 'pending',
+                                 'sync', 'issued', 'published', 'uncertain', 'recovery'])
+def test_issue_invite_issuer_custody(issue_mount: Any, monkeypatch: pytest.MonkeyPatch, cut: str) -> None:
+    from runtime.remote_access import invite_issuer as core
+    v = issue_mount
+    h = v.helper
+    a = _admitted_invite(v)
+    reached, writes = [], []
+    directory = v.journal.parent
+    original = directory.stat()
+    pending = directory / 'invite-issuer.pending'
+    lineage, acquire, read = v.child._lineage, core._directory, core.HomeInviteIssuer._read
+    reserve = v.control.reserve_invite.side_effect
+    opened, sync, publish = os.open, os.fsync, os.replace
+
+    def intervene() -> None:
+        a.displace(cut)
+        reached.append(cut)
+
+    def after_lineage() -> Any:
+        value = lineage()
+        if cut in ('lineage', 'fresh', 'epoch'):
+            intervene()
+        return value
+
+    @contextmanager
+    def after_open(path: Path) -> Any:
+        with acquire(path) as parent:
+            if cut == 'open' and not reached:
+                intervene()
+            yield parent
+
+    def after_read(*args: Any) -> Any:
+        value = read(*args)
+        if not reached and (cut == 'read' or (cut == 'recovery' and value is not None)):
+            intervene()
+        if cut == 'timeout' and not reached:
+            from runtime.remote_access import invite_recovery
+            monkeypatch.setattr(invite_recovery, 'time', SimpleNamespace(monotonic=lambda: a.deadline))
+            h.lifecycle_operation.budget.clock = lambda: a.deadline
+            reached.append(cut)
+        return value
+
+    def creating(name: Any, flags: int, *args: Any, **kwargs: Any) -> int:
+        fd = opened(name, flags, *args, **kwargs)
+        if flags & os.O_CREAT and name in ('invite-issuer.pending', 'invite-issuer.lock'):
+            writes.append((name, h._activation() == a.owner and not (cut == 'timeout' and reached)))
+            if cut == 'pending' and name == pending.name and not reached:
+                intervene()
+        return fd
+
+    def synced(fd: int) -> None:
+        sync(fd)
+        if os.path.samestat(os.fstat(fd), original):
+            writes.append(('directory sync', h._activation() == a.owner))
+        if pending.exists() and os.path.samestat(os.fstat(fd), pending.stat()) and not reached:
+            if cut == 'sync' or (cut == 'issued' and v.journal.exists()):
+                intervene()
+
+    def renamed(name: str, *args: Any, **kwargs: Any) -> None:
+        if name == pending.name:
+            writes.append((v.journal.name, h._activation() == a.owner and not (cut == 'timeout' and reached)))
+        publish(name, *args, **kwargs)
+        if cut == 'published' and name == pending.name and v.record()['outcome'] == 'issued':
+            intervene()
+
+    def reserved(*args: Any) -> int:
+        result = reserve(*args)
+        if cut in ('uncertain', 'recovery') and v.control.reserve_invite.call_count == 2:
+            if cut == 'uncertain':
+                intervene()
+            raise OSError('synthetic lost reservation')
+        return result
+
+    monkeypatch.setattr(v.child, '_lineage', after_lineage)
+    monkeypatch.setattr(core, '_directory', after_open)
+    monkeypatch.setattr(core.HomeInviteIssuer, '_read', after_read)
+    monkeypatch.setattr(os, 'open', creating)
+    monkeypatch.setattr(os, 'fsync', synced)
+    monkeypatch.setattr(os, 'replace', renamed)
+    v.control.reserve_invite.side_effect = reserved
+    v.admit()
+    assert reached == ([] if cut == 'stable' else [cut])
+    assert os.path.samestat(original, ((a.prior / directory.name) if cut == 'fresh' else directory).stat())
+    assert not (a.prior / directory.name).exists() or not list((a.prior / directory.name).iterdir())
+    assert all(current for _, current in writes), writes
+    early = cut in ('lineage', 'fresh', 'epoch', 'open')
+    names = [] if early else ['invite-issuer.lock']
+    if cut in ('pending', 'sync', 'issued'):
+        names.append(pending.name)
+        assert (pending.stat().st_size == 0 if cut == 'pending' else
+                json.loads(pending.read_bytes())['outcome'] == ('issued' if cut == 'issued' else 'minting'))
+    late = cut in ('stable', 'issued', 'published', 'uncertain', 'recovery')
+    if late:
+        names.append(v.journal.name)
+        assert v.record()['outcome'] == ('issued' if cut in ('stable', 'published') else 'minting')
+    assert sorted(p.name for p in directory.iterdir()) == sorted(names)
+    assert v.control.reserve_invite.call_count == (2 if late else 0)
+    assert len([e for e in v.events if e[0] == 'create']) == int(late)
+    assert late or not v.events
+    assert h.inflight is None
+    assert (v.sent.call_count, h._error.call_count) == ((1, 0) if cut == 'stable' else (0, 1))
+    assert h.lifecycle_result['outcome'] == ('complete' if cut == 'stable' else 'uncertain')
+    stages = ['intent', 'outcome'] if cut == 'stable' else ['intent']
+    assert [r['stage'] for r in a.history()] == (['intent', 'uncertain'] if cut == 'timeout' else stages)
+
+
+@pytest.mark.parametrize('method', ['CancelInvite', 'RecoverInvite'])
+@pytest.mark.parametrize('cut', ['lineage', 'first', 'final'])
+def test_recovery_issuer_custody(invite_mount: Any, monkeypatch: pytest.MonkeyPatch,
+                                 method: str, cut: str) -> None:
+    v = invite_mount
+    a = _admitted_invite(v, method)
+    journal = v.record()
+    lineage, sync = v.child._lineage, os.fsync
+    pending = v.journal.with_suffix('.pending')
+    reached = []
+
+    def after_lineage() -> Any:
+        value = lineage()
+        if cut == 'lineage':
+            (v.journal.parent / 'invite-issuer.lock').unlink()
+            a.displace('fresh')
+            reached.append(cut)
+        return value
+
+    def synced(fd: int) -> None:
+        sync(fd)
+        if not reached and pending.exists() and os.path.samestat(os.fstat(fd), pending.stat()):
+            phase = json.loads(pending.read_bytes())['outcome']
+            if (cut, phase) in (('first', 'uncertain'), ('final', 'recovered')):
+                a.displace(cut)
+                reached.append(cut)
+
+    monkeypatch.setattr(v.child, '_lineage', after_lineage)
+    monkeypatch.setattr(os, 'fsync', synced)
+    v.admit()
+    assert reached == [cut]
+    if cut == 'lineage':
+        assert not list(v.journal.parent.iterdir())
+        previous = a.prior / 'home-issuer' / v.journal.name
+        assert json.loads(previous.read_bytes()) == journal
+    else:
+        assert v.record() == journal | {'outcome': 'uncertain' if cut == 'final' else 'issued'}
+        assert json.loads(pending.read_bytes()) == journal | {'outcome': 'recovered' if cut == 'final' else 'uncertain'}
+    assert bool(v.control.calls) == bool(v.events) == (cut == 'final')
+    assert (v.trust.load().invite_record is None) == (cut == 'final')
+    assert len(v.original.calls) == 1 and v.helper.inflight is None
+    assert v.helper.lifecycle_result['outcome'] == 'uncertain'
+    assert [r['stage'] for r in a.history()] == ['intent']

@@ -126,6 +126,15 @@ class HelperInviteBackend:
             if not os.path.samestat(identity, os.stat(self.io.root / source_record.STATE, follow_symlinks=False)):
                 raise ValueError('refused')
 
+    def _issuer_guard(self, deadline: float) -> Callable[[], None]:
+        # No live-caller IPC inside B11's short journal transactions. Keep
+        # the original child admission and never retry a lost publication.
+        def check() -> None:
+            source_record._check_release()
+            self._check_admission()
+            invite_recovery._check_deadline(deadline)
+        return check
+
     def _issue(self, uid: int, step: str, expected: str | None,
                deadline: float, before_commit: Callable[[], None]) -> dict:
         if step != 'issue' or type(expected) is not str or self.capture(uid) != expected:
@@ -161,7 +170,8 @@ class HelperInviteBackend:
             minter = HeadscaleJoinKeyMinter(admin=_IssueAdmin(locked._admin, deadline, revalidate),
                 invite_user=locked._user, now_fn=locked._now_fn, records=locked._records)
             issuer = HomeInviteIssuer(config=config, minter=minter, pairing=pairing,
-                state_dir=self.io.root / HOME_ISSUER, now_fn=locked._now_fn, refresh_lineage=self._lineage())
+                state_dir=self.io.root / HOME_ISSUER, now_fn=locked._now_fn, refresh_lineage=self._lineage(),
+                check_admission=self._issuer_guard(deadline))
             try:
                 issued = issuer.issue()
             except IssuerError as error:
@@ -205,7 +215,8 @@ class HelperInviteBackend:
             minter = invite_recovery.HeadscaleRecoveryMinter(admin=locked._admin,
                 invite_user=locked._user, now_fn=locked._now_fn, records=locked._records)
             issuer = HomeInviteIssuer(config=config, minter=locked, pairing=None,
-                state_dir=self.io.root / HOME_ISSUER, now_fn=locked._now_fn, refresh_lineage=self._lineage())
+                state_dir=self.io.root / HOME_ISSUER, now_fn=locked._now_fn, refresh_lineage=self._lineage(),
+                check_admission=self._issuer_guard(deadline))
             # Safely absent current state needs no connector or key-cleanup
             # availability. Release this short read before the serving IPC.
             with issuer._recovery_record() as (_, current):

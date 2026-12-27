@@ -228,9 +228,12 @@ class RemoteAccessHelper:
             return None
         return message
 
-    def _reply(self, message: Gio.DBusMessage, value: dict | str) -> None:
+    def _reply(self, message: Gio.DBusMessage, value: dict | str, *,
+               before_send: Callable[[], None] | None = None) -> None:
         reply = message.new_method_reply()
         reply.set_body(GLib.Variant('(s)', (json.dumps(value, separators=(',', ':')),)))
+        if before_send is not None:
+            before_send()
         self.connection.send_message(reply, Gio.DBusSendMessageFlags.NONE)
 
     def _error(self, message: Gio.DBusMessage, category: str) -> None:
@@ -1175,17 +1178,24 @@ class RemoteAccessHelper:
                 _helper_invite.validate_issued(frame)
                 before_commit()
                 self.audit.outcome(intent, _home_audit.Outcome.SUCCEEDED)
-                # B16 fsync and reply validation consume the SAME original budget.
-                before_commit()
-                _helper_invite.validate_issued(frame)  # Final blocking read may outlive the invite.
-                self.audit.check_owner()
-                operation.budget.remaining()
-                if self.cancelled or self.inflight is not capture or time.time() >= frame['expires_at']:
-                    raise Refused('unavailable')
+
+                def before_send() -> None:
+                    # Serialization and Gio construction can outlive admission.
+                    nonlocal reply_attempted
+                    before_commit()
+                    _helper_invite.validate_issued(frame)
+                    # The protected generation read can outlive the caller.
+                    if self._uid(capture.sender) != capture.uid:
+                        raise Refused('disconnected')
+                    self.audit.check_owner()
+                    operation.budget.remaining()
+                    if self.cancelled or self.inflight is not capture or time.time() >= frame['expires_at']:
+                        raise Refused('unavailable')
+                    reply_attempted = True
+
+                self._reply(capture.message, frame, before_send=before_send)
                 result = {'outcome': 'complete', 'invite': 'issued', 'cleanup': 'not_needed',
                           'expires_at': frame['expires_at']}
-                reply_attempted = True
-                self._reply(capture.message, frame)
         except Exception as error:
             result = ({'outcome': 'uncertain', 'invite': 'uncertain', 'cleanup': 'uncertain'} if dispatched
                       else {'outcome': 'refused', 'invite': 'unknown', 'cleanup': 'unknown'})

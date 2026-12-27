@@ -11,7 +11,7 @@ None == 5
 Init == /\ lock = 0 /\ intent = 0 /\ witness = 0 /\ pending = FALSE
         /\ release = FALSE /\ snapshot = 0 /\ lost = FALSE /\ bad = FALSE
         /\ directory \in {0,1} /\ origin = IF directory = 0 THEN "absent" ELSE "existing"
-        /\ settlement = [stage |-> 0, child |-> 0, cut |-> 0, path |-> 0, epoch |-> None]
+        /\ settlement = [stage |-> 0, child |-> 0, cut |-> 0, expired |-> 0, path |-> 0, epoch |-> None]
         /\ observed = None /\ tried = FALSE /\ resumed = FALSE
         /\ old = [writer |-> 0, path |-> 0, epoch |-> None, anchor |-> None]
 \* 1 and 3 are intent for launches 1 and 2. 2 and 4 are abandoned.
@@ -62,7 +62,7 @@ Valid(path,seen,anchor) == seen # None /\ seen = anchor /\ (~PinDirectory \/ pat
 \* Check that lock before the holder's first write (8), then the producer
 \* checks again at publication. Never replace the admitted tuple.
 Admit == /\ lock = 3 /\ settlement.stage = 0 /\ Valid(directory,observed,witness)
-         /\ settlement' = [stage |-> 7, child |-> 0, cut |-> 0, path |-> directory, epoch |-> observed]
+         /\ settlement' = [stage |-> 7, child |-> 0, cut |-> 0, expired |-> 0, path |-> directory, epoch |-> observed]
          /\ lock' = 0 /\ observed' = None
          /\ UNCHANGED <<intent,witness,pending,release,lost,bad,snapshot>>
 SettledOwner == settlement.path = directory /\ settlement.epoch = intent /\ Consistent
@@ -76,7 +76,7 @@ ChildUse ==
        /\ bad' = (bad \/ (use /\ ~SettledOwner))
     /\ UNCHANGED <<intent,witness,pending,release,lost,snapshot>>
 PublishRelease == /\ lock = 3 /\ settlement.stage = 8 /\ Valid(directory,observed,witness)
-                  /\ settlement' = [settlement EXCEPT !.stage = 1]
+                  /\ settlement' = [settlement EXCEPT !.stage = 9]
                   /\ release' = TRUE /\ lock' = 0 /\ snapshot' = 0 /\ observed' = None
                   /\ bad' = (bad \/ ~SettledOwner \/ ~Vacant \/ snapshot # intent + 1)
                   /\ UNCHANGED <<intent,witness,pending,lost>>
@@ -115,9 +115,18 @@ Resume == /\ old.writer # 0 /\ ~resumed /\ resumed' = TRUE
                   /\ intent' = IF old.writer = 3 THEN intent ELSE old.epoch + 1
                   /\ witness' = IF old.writer = 3 THEN witness ELSE intent'
              ELSE UNCHANGED <<release,intent,witness,bad>>
-\* Observe the log tail (1), append (2), return from sync (3), validate
-\* the reply (4), deliver (5). Loss at any cut settles uncertain (6).
-Outstanding == settlement.stage \in 1..4
+\* A release operation is admitted. Return from lineage (9), acquire
+\* the issuer lock and read (10), create and sync pending (11), publish.
+\* Observe the audit tail (1), append (2), sync (3), validate (4),
+\* construct (12), then attempt delivery (5). Loss settles uncertain (6).
+Outstanding == settlement.stage \in (1..4 \cup 9..12)
+\* A single original deadline. No transition refreshes the budget.
+CheckDeadline == TRUE
+IgnoreDeadline == FALSE
+Expire == /\ Outstanding /\ settlement.expired = 0
+          /\ settlement' = [settlement EXCEPT !.expired = settlement.stage]
+          /\ UNCHANGED <<lock,intent,witness,pending,release,snapshot,lost,bad,directory,
+                         observed,old,tried,resumed,origin>>
 ReplaceDuringSettlement ==
     /\ (Outstanding \/ (settlement.stage = 7 /\ lock = 0 /\ Consistent)) /\ directory = 1 /\ directory' = 2
     /\ settlement' = [settlement EXCEPT !.cut = settlement.stage]
@@ -125,12 +134,17 @@ ReplaceDuringSettlement ==
                    tried,resumed,origin>>
 Advance ==
     /\ Outstanding
-    /\ LET use == ~PinDirectory \/ SettledOwner IN
-       /\ settlement' = [settlement EXCEPT !.stage = IF use THEN @ + 1 ELSE 6]
-       /\ bad' = (bad \/ (use /\ ~SettledOwner))
+    /\ LET inTime == settlement.expired = 0
+           use == (~PinDirectory \/ SettledOwner) /\ (~CheckDeadline \/ inTime)
+           next == CASE settlement.stage = 11 -> 1
+                     [] settlement.stage = 4 -> 12
+                     [] settlement.stage = 12 -> 5
+                     [] OTHER -> settlement.stage + 1
+       IN /\ settlement' = [settlement EXCEPT !.stage = IF use THEN next ELSE 6]
+          /\ bad' = (bad \/ (use /\ (~SettledOwner \/ ~inTime)))
     /\ UNCHANGED <<lock,intent,witness,pending,release,snapshot,lost,directory,observed,old,
                    tried,resumed,origin>>
-Next == Stage \/ First \/ Advance \/ ReplaceDuringSettlement
+Next == Stage \/ First \/ Advance \/ ReplaceDuringSettlement \/ Expire
         \/ (Stable /\ UNCHANGED <<directory,old,tried,resumed,origin>>)
         \/ ((Displace \/ Contend \/ Resume) /\ UNCHANGED <<origin,settlement>>)
 Spec == Init /\ [][Next]_vars /\ WF_vars(Next)
@@ -151,6 +165,12 @@ NoChildAdoption == ~(settlement.stage = 8 /\ settlement.epoch = 2 /\ settlement.
 NoChildRefusal == ~(settlement.stage = 6 /\ settlement.epoch = 2 /\ ~release /\ directory = 2)
 NoLateReply == settlement.stage = 5 => SettledOwner
 NoFinalDelivery == ~(settlement.stage = 5 /\ settlement.cut = 4)
+NoStaleLock == ~(settlement.cut = 9 /\ settlement.stage = 10)
+NoStaleJournal == ~(settlement.cut = 11 /\ settlement.stage = 1)
+NoStaleSend == ~(settlement.cut = 12 /\ settlement.stage = 5)
+NoExpiredSend == ~(settlement.expired = 12 /\ settlement.stage = 5)
+NoDeadlineRefusal == ~(settlement.expired = 12 /\ settlement.cut = 0 /\ settlement.stage = 6)
+NoJournalRefusal == ~(settlement.cut = 11 /\ settlement.expired = 0 /\ settlement.stage = 6)
 NoLossRefusal == ~(settlement.stage = 6 /\ settlement.epoch = 2 /\ settlement.cut = 1)
 NoRecovery == ~(lost /\ intent = 4 /\ release)
 NoResidue == ~(lost /\ lock = 0 /\ intent # witness)

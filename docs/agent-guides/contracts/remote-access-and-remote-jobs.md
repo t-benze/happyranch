@@ -2918,7 +2918,15 @@ symlinks. Journal and lock files must be regular, single-link, owned 0600 files;
 unsafe metadata is never repaired. The bounded, strictly parsed journal holds
 only an operation ID, a protected-configuration binding digest, deadlines and
 an outcome code. Exclusive pending writes use descriptor-relative rename and
-fsync. Existing crash residue refuses further writes rather than being erased.
+fsync. For mounted issue, cancellation and recovery, the child compares the
+original activation device, inode and epoch after the refresh lineage read,
+before opening the issuer, before lock creation and after the locked read.
+The same local check covers the issuer directory identity and the original
+deadline through pending creation, write, sync, rename and directory sync.
+It adds no caller IPC inside a B11 transaction. A custody failure stops
+further writes by that issuer, including uncertainty settlement. An interrupted
+write can leave the exclusive pending file in place. Preserve it and the
+previous journal. Existing crash residue refuses further writes.
 Filesystem faults may leave the old `minting` record or pending residue; they
 never authorize another mint. Explicit operator repair of unsafe/crash-residue
 metadata remains outside this core.
@@ -4578,12 +4586,13 @@ commands wired in I5c. I4a mounts IssueInvite as specified below; B14 remains I4
 I4a mounted issuance transport (manager T1–T4):
 
 - **T1 timing:** IssueInvite alone sends no pre-worker accepted reply. Its sole
-  authenticated D-Bus reply follows worker return, B16 outcome persistence and
-  the final blocking live-caller/protected-generation read, then invite-expiry
-  validation and the original 120-second remaining-budget check immediately
-  before delivery. The helper slot stays held through that reply attempt;
-  native approximately 122-second transport
-  is unchanged. Enable/ReplaceFailed/Disable/CancelInvite/RecoverInvite keep
+  authenticated D-Bus reply follows worker return and B16 outcome persistence.
+  Construct the entire message first. After the blocking generation read,
+  recheck the caller, admitted activation identity and epoch, original
+  120-second budget, cancellation, captured slot and invite expiry. Count
+  the attempt immediately before transport dispatch. The helper slot stays
+  held through that reply attempt. The native transport still allows
+  approximately 122 seconds. Enable/ReplaceFailed/Disable/CancelInvite/RecoverInvite keep
   accepted-before-effects. Refusal before effects uses a closed existing error;
   lost, late, malformed or expired post-dispatch results use the private
   IssueInvite `uncertain` error (explicitly admitted by its error sanitizer).
@@ -4605,9 +4614,10 @@ I4a mounted issuance transport (manager T1–T4):
   noninteger (including Boolean) expiry or expiry outside `(now, now+300]`.
   Validation and the original deadline are checked again after B16 settlement
   and the final blocking revalidation read, immediately before the secret reply.
-  If either expires during that read, deliver only uncertain: retain the consumed
-  issuer journal and settled B16 outcome, append B16 uncertainty, and never
-  roll back, re-mint or deliver the invite text.
+  Loss during construction or the final read withholds the invite. Send one
+  closed uncertainty error if no transport attempt has begun. Retain the
+  consumed issuer journal and settled B16 outcome. Append B16 uncertainty
+  only with the original custody. Never roll back or re-mint.
 - **T4 secrecy:** text exists only in memory and that one authenticated reply;
   never in StatusV2, retained B16 audit, issuer journal, logs, exception/error
   text or stderr. Child stderr remains DEVNULL. Error mapping uses categories,
@@ -5254,7 +5264,9 @@ terminal delivery. A replacement with identical receipts and audit bytes
 cannot authorize completion. Loss after durable outcome leaves previous
 effects and evidence in place. A lost refresh reply keeps its independent
 inode pin and sealed slot until a read-only check proves original settlement.
-IssueInvite compares the admitted binding again after final validation. A late result cannot extend the deadline or deliver an invite.
+IssueInvite compares the admitted binding again after message construction
+and final validation. A late result cannot extend the deadline or deliver
+an invite.
 Loss after dispatch means uncertain even if the old log already contains
 an outcome. Attempt a durable uncertainty record only under valid custody.
 Hold the slot through the sole terminal reply attempt.

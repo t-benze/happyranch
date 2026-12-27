@@ -121,9 +121,11 @@ locked staging inode again after sync at the no-replace rename.
 Refresh checks ownership after fence reads
 and at native dispatch, including the worker's last check before UFW add
 or remove during rollback. B16 checks the admitted directory and epoch
-through rotation, named-log writes and both syncs. IssueInvite checks
-again after final validation. On lost custody after dispatch, withhold
-the invite and return uncertainty once. A stale log cannot settle delivery.
+through rotation, named-log writes and both syncs. The issuer compares
+that same admission after lineage and journal reads, at lock and pending
+creation, and through publication. This includes uncertainty and B11 recovery
+writes. Leave interrupted evidence in place on loss. A stale log cannot
+settle delivery.
 This build cannot activate source sharing. Installation, fresh admin approval
 after readiness, watcher handoff, loss cleanup and explicit device consent
 remain required. Release selection and its unconditional DEV exclusions stand.
@@ -433,8 +435,13 @@ owner. It preserves one attempted issue per minute and invalidates the old
 ceremony before mint. Connector unavailable refuses before mint; lost reserve
 replies leave the existing journal uncertain for B11. Only IssueInvite waits
 for the worker and B16 settlement before its single reply; the original
-120-second deadline includes capture/auth and is checked again after audit.
-The slot remains held through reply; other lifecycle calls keep accepted first.
+120-second deadline includes capture, authorization, audit and message
+construction. After preparing the message and reading the protected
+generation, verify the original caller, activation device, inode and epoch,
+deadline, cancellation, slot and invite expiry at dispatch. Keep the slot
+through the single transport attempt. A failure before that attempt can
+return one closed error. A lost send never permits a second reply.
+Other lifecycle calls keep accepted first.
 Terminal success, both child frame and compact D-Bus `(s)` JSON, is exactly
 `{"result":"complete","invite":"<text>","expires_at":<int>}` with the exact
 IssuedInvite text/Unix expiry. Child ready/commit frames stay unchanged; only
@@ -644,7 +651,8 @@ sequenceDiagram
     H->>C: Check availability; reserve undeliverable digest to invalidate old invite
     H->>I: Local mint, never remote admin key
     H->>C: Persist invite digest (private root-peer IPC)
-    H->>H: Persist B16 outcome; recheck original 120 s deadline
+    H->>H: Persist B16 outcome and prepare the reply
+    H->>H: Recheck caller, owner, slot, cancellation, original 120 s deadline and invite expiry
     H-->>L: Sole terminal reply: complete + invite + expires_at (no prior accepted)
     L-->>M: User transfers invite
     M->>I: Join Headscale with one-use pre-auth key

@@ -1125,8 +1125,15 @@ class HomeAddressRefresh:
             raise RefreshRefused()
         self.record['cancelled'] = True
         _, config = backend._config(uid)
+
+        def check_issuer() -> None:
+            _check_release()
+            backend._check_admission()
+            self._budget()  # The enclosing refresh has its own original deadline.
+
         issuer = HomeInviteIssuer(config=config, minter=None, pairing=None,
-            state_dir=self.io.root / HOME_ISSUER, refresh_lineage=backend._lineage())
+            state_dir=self.io.root / HOME_ISSUER, refresh_lineage=backend._lineage(),
+            check_admission=check_issuer)
         with issuer._recovery_record() as (_, current):
             if current is not None and current['outcome'] != 'recovered':
                 raise RefreshRefused()

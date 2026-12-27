@@ -207,7 +207,36 @@ def validate_home_ownership(root: Path, command: list[str]) -> None:
     write(root, backend, "def helper_main():\n    with _admitted_operation(request):\n"
           "        return hold_refresh(io, deadline, refresh)\n")
     expect("checked Home dispatch, ownership and rules", command, 0)
-    for relative in (firewall, inventory, refresh, installer, helper, backend):
+    issuer = "runtime/remote_access/invite_issuer.py"
+    invites = "runtime/remote_access/helper_invite_backend.py"
+    send = ("def _reply():\n    reply.set_body(body)\n    if before_send is not None:\n"
+            "        before_send()\n    self.connection.send_message(reply, flags)\n"
+            "def _run_issue_invite():\n    def before_send():\n"
+            "        before_commit()\n        _helper_invite.validate_issued(frame)\n"
+            "        if self._uid(capture.sender) != capture.uid:\n            raise Refused('disconnected')\n"
+            "        self.audit.check_owner()\n        operation.budget.remaining()\n"
+            "        if self.cancelled or self.inflight is not capture or time.time() >= frame['expires_at']:\n"
+            "            raise Refused('unavailable')\n        reply_attempted = True\n"
+            "    self._reply(capture.message, frame, before_send=before_send)\n")
+    write(root, helper, send.replace("    reply.set_body(body)\n", "").replace(
+          "    self.connection", "    reply.set_body(body)\n    self.connection").replace(
+          "operation.budget.remaining()", "read()").replace(", before_send=before_send", ""))
+    composition = ("def _issue():\n    issuer = HomeInviteIssuer(refresh_lineage=self._lineage(), "
+                   "check_admission=self._issuer_guard(deadline))\n")
+    write(root, invites, composition.replace(", check_admission=self._issuer_guard(deadline)", ""))
+    writes = ("def _locked():\n    self._check_owner(parent)\n    fd = os.open('invite-issuer.lock', flags)\n"
+              "def _write():\n    self._check_owner(parent)\n    fd = os.open('invite-issuer.pending', flags)\n"
+              "    os.fsync(fd)\n    self._check_owner(parent)\n    os.replace('invite-issuer.pending', journal)\n")
+    write(root, issuer, writes.replace("self._check_owner(parent)", "read()"))
+    expect("invite admission lost before use", command, 1, (
+        f"{helper}:6 -> HOME003", f"{helper}:8 -> HOME003", f"{helper}:18 -> HOME003",
+        f"{invites}:3 -> HOME003", f"{issuer}:4 -> HOME003", f"{issuer}:7 -> HOME003",
+        f"{issuer}:10 -> HOME003", "before_send", "_issuer_guard", "_check_owner(parent)"))
+    write(root, helper, send)
+    write(root, invites, composition + composition.replace("_issue(", "_recover("))
+    write(root, issuer, writes)
+    expect("guarded invite dispatch and journal", command, 0)
+    for relative in (firewall, inventory, refresh, installer, helper, backend, issuer, invites):
         (root / relative).unlink()
 
 

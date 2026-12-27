@@ -1286,7 +1286,14 @@ receipts alone never prove address success and never automatically replay Refres
 Fresh known changed/uncertain offers remain reachable with unavailable connector,
 unknown invite or unverified setup. Current/failed/unknown/stale/refreshing do not
 offer Refresh. Fresh current + ready permits a separate Create invite, then the
-existing native Copy flow. Retained unsettled holders show refreshing/Check again;
+existing native Copy flow. If invite creation reports uncertainty or the
+reply is lost, recheck status. The helper may already have consumed the
+single delivery even if the last ownership or time check withheld the invite.
+Never replay the request or remove pending files. Preserve the journal and
+audit for the owning administrator. Use the existing recovery action only
+under verified ownership and fresh authorization.
+
+Retained unsettled holders show refreshing/Check again;
 if the refresh was stopped on this boot, restart this computer. A settled interrupted
 or current terminal result with admission still closed shows uncertain and offers a
 new deliberate Refresh. Safe-custody corrupt admission is recoverable for a current

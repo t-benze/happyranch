@@ -380,7 +380,11 @@ the release check before supervisor launch and the worker check before UFW.
 HOME002 checks whole-rule and per-operand validation with family and chains.
 HOME003 checks the private admission context around child dispatch, the
 locked identity comparison and the final owner and budget checks before
-the lifecycle signal. HOME004 checks that first publication passes the
+the lifecycle signal. For IssueInvite it checks the dispatch callback
+after reply construction and the final checks before marking an attempt.
+It also checks the admission argument for issue and recovery and the
+local owner check at issuer lock, pending creation and rename.
+HOME004 checks that first publication passes the
 creation-verified descriptor to the staging rename and compares it with
 the source name after the release check. These syntactic checks recognize
 the direct calls and literal worker in the current implementation. They do

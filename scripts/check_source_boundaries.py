@@ -300,9 +300,62 @@ def home_ownership(relative: str, tree: ast.Module) -> list[str]:
                             and ast.unparse(call.func).split(".")[-1] in ("hold_refresh", "dispatch")):
                         reject(call, "HOME003: keep child dispatch inside _admitted_operation(request) "
                                      "so the child compares the original directory and epoch")
+    elif relative == "runtime/remote_access/helper_invite_backend.py":
+        for func in ast.walk(tree):
+            if not isinstance(func, ast.FunctionDef) or func.name not in ("_issue", "_recover"):
+                continue
+            for call in ast.walk(func):
+                if (isinstance(call, ast.Call) and ast.unparse(call.func) == "HomeInviteIssuer"
+                        and not any(k.arg == "check_admission" and ast.unparse(k.value) ==
+                                    "self._issuer_guard(deadline)" for k in call.keywords)):
+                    reject(call, "HOME003: pass check_admission=self._issuer_guard(deadline) to the issuer "
+                                 "so lineage reads cannot authorize a new owner")
+    elif relative == "runtime/remote_access/invite_issuer.py":
+        for block in ast.walk(tree):
+            body = getattr(block, "body", None)
+            if not isinstance(body, list):
+                continue
+            for index, stmt in enumerate(body):
+                if not isinstance(stmt, (ast.Assign, ast.Expr)) or not isinstance(stmt.value, ast.Call):
+                    continue
+                call = stmt.value
+                if (ast.unparse(call.func) in ("os.open", "os.replace") and call.args
+                        and isinstance(call.args[0], ast.Constant)
+                        and call.args[0].value in ("invite-issuer.lock", "invite-issuer.pending")
+                        and (not index or ast.unparse(body[index-1]) != "self._check_owner(parent)")):
+                    reject(stmt, "HOME003: repeat self._check_owner(parent) after blocking work immediately "
+                                 "before issuer lock, pending creation or journal publication")
     elif relative == "runtime/remote_access/remote_access_helper.py":
         for func in ast.walk(tree):
-            if isinstance(func, ast.FunctionDef) and func.name == "_emit_enable_terminal":
+            if not isinstance(func, ast.FunctionDef):
+                continue
+            if func.name == "_reply":
+                for index, stmt in enumerate(func.body):
+                    if (isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call)
+                            and ast.unparse(stmt.value.func) == "self.connection.send_message"
+                            and (not index or ast.unparse(func.body[index-1]) !=
+                                 "if before_send is not None:\n    before_send()")):
+                        reject(stmt, "HOME003: invoke before_send after message construction immediately "
+                                     "before send_message")
+            if func.name == "_run_issue_invite":
+                for call in ast.walk(func):
+                    if (isinstance(call, ast.Call) and ast.unparse(call.func) == "self._reply"
+                            and not any(k.arg == "before_send" and ast.unparse(k.value) == "before_send"
+                                        for k in call.keywords)):
+                        reject(call, "HOME003: pass before_send=before_send for the sole invite reply")
+            if func.name == "before_send":
+                tail = [ast.unparse(s) for s in func.body[-7:]]
+                if tail != [
+                    "before_commit()", "_helper_invite.validate_issued(frame)",
+                    "if self._uid(capture.sender) != capture.uid:\n    raise Refused('disconnected')",
+                    "self.audit.check_owner()", "operation.budget.remaining()",
+                    "if self.cancelled or self.inflight is not capture or time.time() >= frame['expires_at']:"
+                    "\n    raise Refused('unavailable')",
+                    "reply_attempted = True",
+                ]:
+                    reject(func, "HOME003: in before_send revalidate caller, frame, owner, original budget, "
+                                 "cancellation, slot and expiry before marking the invite attempt")
+            if func.name == "_emit_enable_terminal":
                 for index, stmt in enumerate(func.body):
                     if (isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call)
                             and ast.unparse(stmt.value.func) == "self.connection.emit_signal"
