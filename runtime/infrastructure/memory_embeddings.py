@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from ipaddress import IPv4Address, IPv6Address, ip_address, ip_network
 import json
@@ -187,13 +188,15 @@ async def _read(connection: h11.Connection, reader: asyncio.StreamReader) -> byt
             raise ValueError
 
 
-async def embed(target: Destination, api_key: str, text: str) -> list[float]:
+async def embed(target: Destination, api_key: str, text: str, *,
+                before_send: Callable[[], Awaitable[None]]) -> list[float]:
     """One bounded exchange, also cancellable by an earlier caller deadline."""
     async with asyncio.timeout(TIMEOUT_SECONDS):
-        return await _exchange(target, api_key, text)
+        return await _exchange(target, api_key, text, before_send=before_send)
 
 
-async def _exchange(target: Destination, api_key: str, text: str) -> list[float]:
+async def _exchange(target: Destination, api_key: str, text: str, *,
+                    before_send: Callable[[], Awaitable[None]]) -> list[float]:
     if not text or len(text) > 8192 or len(text.encode()) > 8192 or not 1 <= len(api_key) <= 4096:
         raise EmbeddingError("invalid_request")
     payload = json.dumps({"model": target.model, "input": text, "encoding_format": "float"}).encode()
@@ -214,6 +217,9 @@ async def _exchange(target: Destination, api_key: str, text: str) -> list[float]
                 ("Content-Type", "application/json"), ("Content-Length", str(len(payload))),
                 ("Accept-Encoding", "identity"), ("Connection", "close"),
             ]
+            # Last suspension before committing the authenticated request.
+            # DNS, TLS and peer validation do not confer send authority.
+            await before_send()
             writer.write(connection.send(h11.Request(method="POST", target=target.path, headers=headers)))
             writer.write(connection.send(h11.Data(data=payload)))
             writer.write(connection.send(h11.EndOfMessage()))

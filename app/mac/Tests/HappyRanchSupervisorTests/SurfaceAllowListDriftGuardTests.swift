@@ -100,27 +100,40 @@ struct SurfaceAllowListDriftGuardTests {
         "GET /api/v1/auth/bootstrap",
     ]
 
-    private static let memoryConnectionTest = "POST /api/v1/orgs/{slug}/settings/memory/test"
+    private static let memoryOperations = [
+        ("GET", "status"), ("POST", "test"), ("POST", "confirm"),
+        ("POST", "change"), ("POST", "remove"), ("POST", "disable"),
+    ]
+
+    private static let localMemory = Set(memoryOperations.map {
+        "\($0.0) /api/v1/orgs/{slug}/settings/memory/\($0.1)"
+    })
 
     // MARK: - Tests
 
-    @Test("Memory Test is browser-included and local-only across equivalent targets")
+    @Test("Memory settings are browser-included and local-only across equivalent targets")
     func memoryConnectionIsLocalOnly() throws {
         let (included, excluded) = try Self.loadClassification()
         let routes = try Self.loadOpenAPIRoutes()
-        #expect(routes.contains(Self.memoryConnectionTest))
-        #expect(included.contains(Self.memoryConnectionTest))
-        #expect(!excluded.contains(Self.memoryConnectionTest))
+        for route in Self.localMemory {
+            #expect(routes.contains(route))
+            #expect(included.contains(route))
+            #expect(!excluded.contains(route))
+        }
 
         let policy = SurfaceAllowList.default
         for prefix in ["/api/v1/orgs/alpha", "/orgs/alpha", "/api/v1", ""] {
-            for target in ["/settings/memory/test", "/settings/memory/%74est", "/settings%2Fmemory%2ftest"] {
-                for suffix in ["", "/", "?probe=1", "/?probe=1", "%2F?probe=1"] {
-                    let raw = prefix + target + suffix
-                    let path = DaemonPathNormalizer.stripApiPrefix(
-                        raw.hasSuffix("/") ? String(raw.dropLast()) : raw)
-                    #expect(!policy.isAllowed(method: "POST", path: path, rawPath: raw),
-                            "POST \(raw) should be DENIED")
+            for (method, action) in Self.memoryOperations {
+                let encoded = String(format: "%%%02X", action.utf8.first!) + String(action.dropFirst())
+                for target in ["/settings/memory/" + action, "/settings/memory/" + encoded,
+                               "/settings%2Fmemory%2f" + action] {
+                    for suffix in ["", "/", "?probe=1", "/?probe=1", "%2F?probe=1"] {
+                        let raw = prefix + target + suffix
+                        let path = DaemonPathNormalizer.stripApiPrefix(
+                            raw.hasSuffix("/") ? String(raw.dropLast()) : raw)
+                        #expect(!policy.isAllowed(method: method, path: path, rawPath: raw),
+                                "\(method) \(raw) should be DENIED")
+                    }
                 }
             }
             let settings = prefix + "/settings?next=/settings/memory/test"
@@ -317,7 +330,7 @@ struct SurfaceAllowListDriftGuardTests {
             let normalizedPath = DaemonPathNormalizer.stripApiPrefix(concretePath)
 
             let allowed = policy.isAllowed(method: method, path: normalizedPath, rawPath: concretePath)
-            if route == Self.memoryConnectionTest {
+            if Self.localMemory.contains(route) {
                 #expect(!allowed, "\(route) must be DENIED even for a paired device")
             } else {
                 #expect(allowed, "\(route) (concrete: \(concretePath), normalized: \(normalizedPath)) should be ALLOWED but was DENIED")
