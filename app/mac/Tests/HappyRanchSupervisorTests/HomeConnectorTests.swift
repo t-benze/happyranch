@@ -670,7 +670,7 @@ struct HomeConnectorTests {
         try assertDenied(path: path, method: "POST")
     }
 
-    @Test("paired Memory Test stops at the surface gate while Settings still relays")
+    @Test("paired Memory setup stops at the surface gate while Settings still relays")
     func deniesPairedMemoryConnectionTest() throws {
         let bindPort = try allocatePortPair().bind
         let daemon = FakeDaemonServer()
@@ -687,14 +687,19 @@ struct HomeConnectorTests {
 
         try withConnector(daemonPort: daemon.port, bindPort: bindPort, credentialProvider: provider,
                           pairedDeviceStore: store) { connector in
-            for path in [settings + "/memory/test", settings + "/memory%2F%74est/?probe=1"] {
-                let denied = try sendHTTPRequest(connector: connector, daemon: daemon,
-                    host: "127.0.0.1", port: bindPort, path: path, method: "POST", headers: headers, body: body)
-                #expect(denied.status == 403)
-                #expect(denied.body.contains("surface not available remotely"))
-                #expect(provider.credentialCallCount == 0)
-                #expect(daemon.receivedConnectionCount == 0)
-                #expect(daemon.receivedRequests.isEmpty)
+            for action in ["status", "test", "confirm", "change", "remove", "disable"] {
+                let method = action == "status" ? "GET" : "POST"
+                let encoded = String(format: "%%%02X", action.utf8.first!) + String(action.dropFirst())
+                for path in [settings + "/memory/" + action, settings + "/memory%2F" + encoded + "/?probe=1"] {
+                    let denied = try sendHTTPRequest(connector: connector, daemon: daemon,
+                        host: "127.0.0.1", port: bindPort, path: path, method: method, headers: headers,
+                        body: method == "GET" ? nil : body)
+                    #expect(denied.status == 403)
+                    #expect(denied.body.contains("surface not available remotely"))
+                    #expect(provider.credentialCallCount == 0)
+                    #expect(daemon.receivedConnectionCount == 0)
+                    #expect(daemon.receivedRequests.isEmpty)
+                }
             }
 
             let allowed = try sendHTTPRequest(connector: connector, daemon: daemon,
