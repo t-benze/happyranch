@@ -1783,8 +1783,23 @@ This standalone ASGI check uses disposable org state and a fake keyring.
 It maps synthetic DNS and socket destinations to ephemeral loopback TLS
 listeners and rejects other connections. It covers owner and org denials,
 the exact preset and Custom requests, response validation, screening,
-cancellation and a concurrent Settings read. No daemon lifespan, external
-provider, paid request or additional CI check is involved.
+cancellation and a concurrent Settings read. It also exercises paired gateway
+denial, one-use review, local changes, note creation order, late responses,
+a fresh interpreter reading the two encrypted stores with synthetic OS state,
+and reattachment of a closed fixture. The desktop case passes JSON through
+the Linux local request filter. The ordering cases hold DNS, provider replies
+and both file syncs, interleave the first legacy read with grant capture,
+and compare published IDs against temporary and backup files. They also
+abort a queued save, hold final validation beyond timeout while a reply
+and a note write progress, and replace a definition during preparation.
+For rotation and addition, they hold a single definition read past timeout
+and verify task allocation, resolving replies, consumed invocations and audit
+from a separate SQLite connection before release. They also check cold
+consent after drain, refuse ambiguous migration states and check
+that stale Tests preserve a fresh proof on both transports. Native macOS
+transport execution needs a Mac. Run in a disposable, loopback-only
+environment. No daemon lifespan, external provider, paid request or additional
+CI check is involved.
 
 ## Focused memory digest ranking and audit shape
 
