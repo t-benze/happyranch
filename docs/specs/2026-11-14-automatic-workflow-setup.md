@@ -481,12 +481,14 @@ restart/deployment, role assignment, Allow or genuine Coding scratch authority.
 Existing-org automatic installation and visible size holds remain A4.
 
 The existing schema shell's focused `--fresh-catalog` selection covers A2-H
-(historical defaults/literal references/exact initializer bytes), A2-R (the real
+(historical defaults, literal references, exact initializer bytes, native marker
+and singleton refusals, and cursor release). A late nonempty-target refusal
+retains the historical J commit and rolls back sequential creation. A2-R (the real
 POST and native creation, current team/reviewer defaults, exclusive-create
-refusal and absent-DB historical startup), and A2-C (literal catalog, absent
+refusal and absent-DB historical startup) and A2-C (literal catalog, absent
 insert/exact-zero-write/mismatch refusal, complete preservation including saved
 Allowed settings, ordinary FIRST/NEXT registration and actual authority/native
-uncertainty). `--fresh-catalog=historical|route|registration` selects the same
+uncertainty) cover the consumers. `--fresh-catalog=historical|route|registration` selects the same
 cases for mutation receipts. Private fixture corruption restores the ORIGINAL
 immutable triggers and complete layout before any owner under test executes.
 No test-only production seam or flag exists. This build runs only focused

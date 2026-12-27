@@ -1133,6 +1133,7 @@ def _install_task_thread_links(conn: sqlite3.Connection) -> None:
             CHECK((state='withheld') = (reason IS NOT NULL))
         ) WITHOUT ROWID
     """)
+    ensure("INDEX", "idx_task_thread_links_selected", "ON task_thread_links(selected_task_id)")
     ensure("INDEX", "idx_task_thread_links_thread", "ON task_thread_links(thread_id, root_task_id)")
     ensure("INDEX", "idx_task_thread_links_pending", "ON task_thread_links(root_task_id) WHERE state='pending'")
     # REPLACE can implicitly delete a conflicting row without firing delete triggers.
