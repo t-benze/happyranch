@@ -596,8 +596,10 @@ class TaskInvocation:
                 self.store.save_journal_uncommitted(row)
                 if self.owner == "sequential":
                     from runtime.workflows.sequential_run_validation import validate_selected_run_uncommitted
-                    run, _, _ = self.workflow_dispatcher._entry(self.store.db._conn, self.task.id)
-                    validate_selected_run_uncommitted(self.store.db._conn, org_slug=self.store.org_slug, run_id=run["id"], scope="session")
+                    with self.store.db.coherent_read_view() as conn:
+                        run, _, _ = self.workflow_dispatcher._entry(conn, self.task.id)
+                        validate_selected_run_uncommitted(conn, org_slug=self.store.org_slug,
+                                                          run_id=run["id"], scope="session")
                 won = True
             if self.publish_binding is not None:
                 cancelled_binding = self.publish_binding()

@@ -154,7 +154,7 @@ def _observe_in_view(conn: Any, db: Any, task_id: str, *,
                 and task['block_kind'] == 'delegated' and task['cancelled_at'] is None
                 and task['active_chain'] is None and task['active_fanout'] is None):
             from runtime.orchestrator.ordinary_return import check_omission
-            task['dispatch'] = check_omission(db, task, budget, repair=repair, invocation=invocation)
+            task['dispatch'] = check_omission(db, task, budget, conn=conn, repair=repair, invocation=invocation)
     return value, task
 
 

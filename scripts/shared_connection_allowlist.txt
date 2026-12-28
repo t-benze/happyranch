@@ -144,7 +144,6 @@ runtime/orchestrator/run_step.py:_completion_consumer_entry_held 64dc2f5b542a270
 runtime/orchestrator/run_step.py:_root_worktree_batch_impl.finish 5eae8d479d347e80
 runtime/orchestrator/task_pause.py:OrdinaryUnknownOwner._death_proven cc9e88fc9bcd21f6
 runtime/orchestrator/task_pause.py:TaskInvocation._business_uncommitted aa59a0a6688dbd4c c066caddacd6cbcb
-runtime/orchestrator/task_pause.py:TaskInvocation._commit_local d5b693eae034930f e7c4a643628bd47e
 runtime/orchestrator/task_pause.py:_ordinary_unknown_entries 591616a58994777c ebc1f8745ca22b46
 runtime/orchestrator/task_pause.py:_pause_discovery_page fee6ef348ce2ed78
 runtime/orchestrator/task_pause.py:_unclaimed_recovery_current 3401def3c3609660

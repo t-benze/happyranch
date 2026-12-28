@@ -130,12 +130,17 @@ class _BindingRead(AuthorityPolicyMixin):
     the shared connection, change its factory or intercept another caller.
     """
 
-    def __init__(self, db: Any, budget: _ReadBudget):
+    def __init__(self, db: Any, conn: sqlite3.Connection, budget: _ReadBudget):
         self._lock = db._lock
-        self._conn = self
-        self.connection = db._conn
+        self.connection = conn
         self.budget = budget
         self.selectors = 0
+
+    @property
+    def _conn(self):
+        # The native mixins must execute through this metered reader. Avoid
+        # a self-cycle that would retain the borrowed view after the proof.
+        return self
 
     def execute(self, sql: str, args: tuple) -> _Rows:
         budget = self.budget
@@ -192,7 +197,7 @@ class _LineageRead(_BindingRead, AuthorityV2AttemptsMixin, AuthorityV2Continuati
     }
 
     def __init__(self, proof: _Dispatch):
-        super().__init__(proof.db, proof.budget)
+        super().__init__(proof.db, proof.conn, proof.budget)
         self.proof = proof
         self.history: list[dict] | None = None
 
@@ -233,10 +238,14 @@ class _RetryRead(TasksMixin, ThreadsMixin):
     child, competing edge or reconciliation receipt is excluded.
     """
 
-    def __init__(self, db, budget, child):
-        self._conn, self._lock = self, db._lock
-        self.connection, self.budget, self.child = db._conn, budget, child
+    def __init__(self, db, conn, budget, child):
+        self._lock = db._lock
+        self.connection, self.budget, self.child = conn, budget, child
         self.evidence = hashlib.sha256()
+
+    @property
+    def _conn(self):
+        return self
 
     def execute(self, sql, args=()):
         budget = self.budget
@@ -309,11 +318,11 @@ def refusal(error):
     }.get(getattr(error, 'code', None), 'owner')
 
 
-def check_omission(db: Any, task: dict, budget: _ReadBudget, *, repair=False, invocation=None) -> tuple | None:
+def check_omission(db: Any, task: dict, budget: _ReadBudget, *, conn: sqlite3.Connection,
+                   repair=False, invocation=None) -> tuple | None:
     """Additional fence on an ordinary delegate, never a reason to launch."""
     from runtime.workflows.sequential_initiator import _rows
 
-    conn = db._conn
     key = task['id'], task['assigned_agent'], task['current_session_id']
     rows = _rows(conn, 'task_results', budget, 'task_id=? AND agent=? AND session_id=?', key)
     row = _one(rows, 'ordinary_result_ambiguous')
@@ -323,10 +332,10 @@ def check_omission(db: Any, task: dict, budget: _ReadBudget, *, repair=False, in
         return None  # native chains, joins and workflow decisions have their own publishers
     task_id, agent, session = key
     result_id = row['id']
-    reader = _BindingRead(db, budget)
+    reader = _BindingRead(db, conn, budget)
     binding = reader.get_authority_policy_v2_session_binding(
         root_task_id=task_id, manager_agent=agent, manager_session_id=session)
-    proof = _Dispatch(db, task, budget)
+    proof = _Dispatch(db, conn, task, budget)
     source = _one(proof.rows('tasks', 'id=?', (task_id,), ('note', 'session_timeout_seconds')), 'ordinary_source')
     proof.task = {**task, **source}
     proof.modern = binding is not None
@@ -365,8 +374,8 @@ def _one(rows: list, code: str):
 class _Dispatch:
     """One proof, inside the existing source snapshot and its finite ledger."""
 
-    def __init__(self, db, task, budget):
-        self.db, self.conn, self.task, self.budget = db, db._conn, task, budget
+    def __init__(self, db, conn, task, budget):
+        self.db, self.conn, self.task, self.budget = db, conn, task, budget
         self.source, self.agent = task['id'], task['assigned_agent']
         self.org = db._task_ownership_org
         self.metadata = {}
@@ -665,7 +674,7 @@ class _Dispatch:
                      and prior['status'] == 'failed' and prior['id'] != key, 'ordinary_predecessor')
             lineage = (self.source,)
             if prior['parent_task_id'] != self.source:
-                reader = _RetryRead(self.db, self.budget, key)
+                reader = _RetryRead(self.db, self.conn, self.budget, key)
                 retry = reader.verify_retry_link(self.source, worker, prior['id'])
                 _require(isinstance(retry, VerifiedRetry), 'ordinary_predecessor')
                 lineage, evidence = retry.path, reader.evidence.digest()
