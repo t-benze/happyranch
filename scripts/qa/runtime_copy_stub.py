@@ -57,7 +57,8 @@ def main() -> int:
                 time.sleep(0.05)
             if task is None or not task["current_session_id"]:
                 return 94
-            marker = {"session_sha256": hashlib.sha256(task["current_session_id"].encode()).hexdigest(),
+            marker = {"task_id": task["id"], "stub_start": Path("/proc/self/stat").read_text().rsplit(")", 1)[1].split()[19],
+                      "session_sha256": hashlib.sha256(task["current_session_id"].encode()).hexdigest(),
                       "stub_pid": os.getpid(), "native_scope": "happyranch-session-" in Path("/proc/self/cgroup").read_text()}
             (run / (task["id"] + ".json")).write_text(json.dumps(marker))
             if manifest.get("scenario_phase") == "unfinished":
