@@ -2354,8 +2354,18 @@ the existing queue; notification loss never rolls back, remints or reapplies.
 
 ### Current Stop/status boundary — THR321seq6
 
-Stop200 means an actual owned Stop signal request, never exit. CLI says “Stop
-requested”; inspect show/wait for the actual row/reason/nullable exit and output.
+Web and unbound CLI Stop use the founder bearer. Agents use
+`happyranch jobs stop JOB-NNN --org ORG --task-id TASK --session-id SID`
+with their own current ordinary binding. Both CLI aliases reject partial or
+blank bindings locally. On HTTP either query field requires the complete pair,
+even with a bearer. An owner may act across tasks. The [manager grant](contracts/jobs-and-cleanup.md#stop-authority-thr-462)
+covers only a named job started by a worker currently on that team, including
+while waiting. A mismatch returns 409 and a recovery mutation returns 403.
+Detail, tail, wait and receipt access do not expand.
+
+Stop 200 acknowledges a signal request or a proven-dead retained settlement
+without a signal. CLI says “Stop requested”. Inspect the actual status, reason,
+nullable exit and output through authorized reads.
 Running without a signal target returns409 `job_runner_pending`,
 `job_runner_finalizing` or `job_liveness_unknown`. Unavailable attribution/history
 returns409 `job_owner_unavailable`. Stop no longer checks affected/causal team-move

@@ -64,6 +64,30 @@ Preserve owner/session/Pause/possible-launch/race winners, existing running CAS,
 limits and all-terminal resumption. No schema/auth/permission/credential/general
 notifier change or deployment follows. Current contract: [Jobs](../../specs/2026-05-26-jobs-design.md).
 
+### Stop authority (THR-462)
+
+Use `happyranch jobs stop JOB-NNN --org ORG --task-id TASK --session-id SID`
+with the **caller's** current ordinary task and session. Only a valid bearer
+with neither query field selects founder. Either field selects agent checks
+even with the CLI bearer. Both must be nonblank. Missing or nonrunning jobs
+still return 404 or 409 before binding checks. A mismatched binding or
+unauthorized target returns 409 `session_mismatch`. A current recovery
+session gets 403 `recovery_purpose_forbidden`.
+
+The owning agent can Stop across its own tasks. A manager can also Stop one
+job their current worker started. The canonical roster and loaded teams must
+agree, with one executable manager registration, explicit worker membership
+and matching active roles and teams. The job agent, owning task assignee and
+running `reviewed_by` must all identify that worker. Task labels, ancestry
+and a worker's session confer no manager authority. The worker may be waiting
+without a session. Other jobs, the child and its parent keep their normal
+lifecycle. Only the full terminal set releases a job wait.
+
+A real signal records `job_stopped` on the owning task with the caller's ID
+in `agent`, the selected ID in `script_request_id` and the existing
+`stopped_by` category (`agent` or `founder`). The original initiator keeps
+the terminal audit. No signal means no request audit. Historical records stay
+intact. This adds no access to reads, receipts or other operations.
 
 Stop200 acknowledges an owned Stop signal request, or the proven-dead retained
 job settlement described below. CLI says “Stop requested”; inspect show/wait for
@@ -148,7 +172,7 @@ these readers never change rows, kill, adopt, clear holds or release descriptors
 
 
 For a retained running job with no live registration, the existing online
-`happyranch jobs stop JOB-NNN` can settle **already-dead** processes on Linux.
+Stop command (unbound for founder, bound as above for agents) can settle **already-dead** processes on Linux.
 When a process record is present, it requires a readable valid identity sidecar for that exact job, including
 positive integer PID/PGID/SID/start ticks, the original session-leader equality,
 an aware timestamp and a valid boot UUID. A different current boot proves the

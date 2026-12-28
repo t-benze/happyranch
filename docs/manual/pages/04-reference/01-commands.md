@@ -486,7 +486,9 @@ happyranch jobs output JOB-019                          # fetch the full capture
 happyranch jobs output JOB-019 --stream stderr --max-bytes 5000000
 happyranch jobs tail JOB-019 --stream stdout --lines 100
 happyranch jobs wait JOB-019 --timeout-seconds 30
-happyranch jobs stop JOB-019
+happyranch jobs stop JOB-019                            # founder
+# Owner or current manager of the worker who started the job. Use your own task and session.
+happyranch jobs stop JOB-019 --org ORG --task-id TASK --session-id SID
 ```
 
 The same surface is in the web UI at `/jobs` (list with status chips,

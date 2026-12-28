@@ -3750,6 +3750,15 @@ Traps:
 
 ### Current Stop/status boundary — THR321seq6
 
+For one named job, a manager using their own current ordinary task and session
+may Stop a job started by a current team worker, including during a wait.
+[Stop authority](contracts/jobs-and-cleanup.md#stop-authority-thr-462) checks
+both roles, membership, task ownership and the run initiator. The owning agent
+can still Stop across tasks. Only the unbound valid bearer selects founder.
+A binding mismatch refuses even with the bearer. The caller owns the request
+audit, the initiator owns the terminal audit, and only the worker's normal
+wait resumes. No manager read or other operation is added.
+
 Stop200 acknowledges an owned Stop signal request, or the proven-dead retained
 job settlement in [the jobs contract](contracts/jobs-and-cleanup.md#independent-runtime-budgets-and-retained-job-diagnostics-1699).
 The latter sends no signal and records `failed/orphaned_process_dead` after

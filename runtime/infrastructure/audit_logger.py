@@ -1604,9 +1604,9 @@ class AuditLogger:
         )
 
     def log_job_stopped(
-        self, *, job_id: str, task_id: str, stopped_by: str,
+        self, *, job_id: str, task_id: str, actor: str, stopped_by: str,
     ) -> None:
-        """Caller-triggered stop of a running job.
+        """Record the requesting principal on the original job task.
 
         ``stopped_by`` is ``"founder"`` (bearer-auth /stop) or ``"agent"``
         (session-bound /stop). The actual terminal transition still flows
@@ -1617,7 +1617,7 @@ class AuditLogger:
         """
         self._db.insert_audit_log(
             task_id=task_id,
-            agent=stopped_by,
+            agent=actor,
             action="job_stopped",
             payload={
                 "script_request_id": job_id,

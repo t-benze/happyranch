@@ -38,12 +38,13 @@ from runtime.models import (
     JobInterpreter,
     JobRecord,
     JobStatus,
+    TaskStatus,
 )
 
 # Two routers mounted at the same prefix. ``router`` carries the bearer-only
 # routes (founder-facing surface); ``dual_router`` carries routes that accept
-# either a bearer (founder) OR a valid session-binding (agent reading/acting
-# on its own job).
+# either a bearer or a session binding. Stop gives an explicit binding
+# precedence over the bearer and has its own team authorization check.
 router = APIRouter(dependencies=[require_token()])
 dual_router = APIRouter()
 
@@ -785,6 +786,74 @@ class JobStopUnavailableResponse(BaseModel):
 from runtime.daemon.job_settlement import _stop_disposition
 
 
+def _manages_job(org, actor: str, record: JobRecord) -> bool:
+    """Caller holds the canonical roster, binding lease and DB lock."""
+    from runtime.orchestrator import prompt_loader
+    from runtime.orchestrator._paths import OrgPaths
+    from runtime.orchestrator.teams import TeamsRegistry
+
+    worker = record.agent_name
+    if record.reviewed_by != worker:
+        return False  # Legacy founder launches can also belong to a worker.
+    target = org.db.get_task(record.task_id)
+    if target is None or target.assigned_agent != worker:
+        return False
+    teams = TeamsRegistry.load(org.root)
+    if (teams.teams() != org.teams.teams()
+            or any(teams.team_row(name) != org.teams.team_row(name) for name in teams.teams())):
+        return False
+    registrations = teams.teams_for_manager(actor)
+    if len(registrations) != 1:
+        return False
+    team = registrations[0]
+    members = teams.all_agents()
+    if (teams.executable_manager_for_team(team) != actor or worker not in teams.manager_for_team(team).workers
+            or members.count(actor) != 1 or members.count(worker) != 1):
+        return False
+    paths = OrgPaths(org.root)
+    manager = prompt_loader.load_agent(paths, actor)
+    owner = prompt_loader.load_agent(paths, worker)
+    return (manager is not None and manager.role == "manager" and manager.team == team
+            and owner is not None and owner.role == "worker" and owner.team == team)
+
+
+def _stop_actor(org, record: JobRecord, task_id: str | None, session_id: str | None) -> str:
+    """An explicit binding always selects agent authority, even on the normal CLI."""
+    import yaml
+    from runtime.orchestrator.canonical_roster import canonical_roster
+
+    def mismatch(reason: str) -> HTTPException:
+        return HTTPException(409, detail={"code": "session_mismatch", "reason": reason})
+
+    if not task_id or not task_id.strip() or not session_id or not session_id.strip():
+        raise mismatch("missing_binding")
+    caller = org.db.get_task(task_id)
+    if caller is None:
+        raise mismatch("unknown_task")
+    actor = caller.assigned_agent
+    if not actor:
+        raise mismatch("task_agent_mismatch")
+    sessions = org.sessions
+    roster = canonical_roster(org.root) if actor != record.agent_name else nullcontext()
+    try:
+        with roster, sessions.binding_lease(task_id, actor), org.db._lock:
+            active = sessions.get_active(task_id, actor)
+            if active is None:
+                raise mismatch("no_active_session")
+            current = org.db.get_task(task_id)
+            if (active != session_id or sessions.get_context_by_session(session_id) != (org.slug, task_id, actor)
+                    or current is None or current.assigned_agent != actor or current.current_session_id != session_id
+                    or current.status != TaskStatus.IN_PROGRESS or current.cancelled_at is not None):
+                raise mismatch("session_mismatch")
+            if sessions.is_recovery_session(task_id, actor, session_id):
+                raise HTTPException(403, detail={"code": "recovery_purpose_forbidden"})
+            if actor != record.agent_name and not _manages_job(org, actor, record):
+                raise mismatch("task_agent_mismatch")
+            return actor
+    except (OSError, ValueError, KeyError, yaml.YAMLError):
+        raise mismatch("task_agent_mismatch") from None
+
+
 @dual_router.post('/jobs/{job_id}/stop', response_model=JobStopResponse, responses={
     404: {'description': 'Unknown job', 'model': _JobStopUnknownResponse},
     409: {'description': 'Nonrunning, pending, finalizing, held or unknown owner', 'model': JobStopConflictResponse},
@@ -801,9 +870,10 @@ async def stop_job(
         raise HTTPException(404, detail={'code': 'unknown_job', 'job_id': job_id})
     if record.status != JobStatus.RUNNING:
         raise HTTPException(409, detail={'code': 'not_running', 'status': record.status.value})
-    _enforce_session_or_bearer(record, has_bearer=has_bearer,
-        task_id=task_id, session_id=session_id, org=org)
-    stopped_by = 'founder' if has_bearer else 'agent'
+    if has_bearer and task_id is None and session_id is None:
+        actor, stopped_by = "founder", "founder"
+    else:
+        actor, stopped_by = _stop_actor(org, record, task_id, session_id), "agent"
     try:
         r = _stop_disposition(org, job_id)
     except HTTPException as exc:
@@ -827,7 +897,8 @@ async def stop_job(
     if not issued:
         _stop_disposition(org, job_id, signal_missed=True)
     try:
-        AuditLogger(org.db).log_job_stopped(job_id=job_id, task_id=record.task_id, stopped_by=stopped_by)
+        AuditLogger(org.db).log_job_stopped(
+            job_id=job_id, task_id=record.task_id, actor=actor, stopped_by=stopped_by)
     except Exception as exc:
         logging.getLogger(__name__).exception('Job Stop request audit unavailable after signal')
         raise HTTPException(503, detail=dict(code='job_stop_unavailable', job_id=job_id,
