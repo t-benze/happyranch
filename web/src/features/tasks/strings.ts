@@ -20,6 +20,7 @@ const TASKS_ERROR_KEYS: Record<string, MessageKey> = {
   root_paused: 'tasks.pause.error.rootPaused',
   unknown_task: 'tasks.error.notFound',
   task_not_escalated: 'tasks.error.notEscalated',
+  cannot_continue_generation_fenced: 'tasks.error.continuationFenced',
   cannot_revisit: 'tasks.error.cannotRevisit',
   invalid_decision: 'tasks.error.invalidDecision',
   not_found: 'tasks.error.notFound',

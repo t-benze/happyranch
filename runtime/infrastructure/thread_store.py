@@ -143,9 +143,10 @@ def _transcript_parts(messages: list, *, guest_labels: dict[str, str] | None,
                     if output:
                         parts.append((f" · `{prose(output)}`", False))
                 elif tag == "task_escalated":
-                    reason = prose(payload.get("reason") or "").strip()
+                    from runtime.orchestrator.escalation_reason import escalation_preview
+                    reason = escalation_preview(payload, mask_prose=prose)
                     if reason:
-                        parts.append((f" · {reason[:240]}", False))
+                        parts.append((f" · {reason}", False))
                 else:
                     annotations: list[tuple[str, bool]] = []
                     if payload.get("cancelled"):

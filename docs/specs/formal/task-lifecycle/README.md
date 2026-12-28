@@ -522,6 +522,46 @@ check is disabled deliberately, while temporal properties remain checked.
    Passing finite checks do not prove unbounded behavior or deployment state.
    No production mutation or reproduction was performed.
 
+## Structured founder escalation (THR-460)
+
+`Escalation.tla` and `escalation.cfg` model one step with a possible
+one-shot recovery. A committed claim fences the origin before publication.
+A refused ordinary session may correct its request. Recovery cannot.
+Close, expiry and restart compete with acceptance, cancellation and
+replacement. A runtime handoff commits status, audit, linked hook and claim
+retirement together. The model includes an interrupted logical producer
+settlement, active v1 and v2 fences and an unreadable accepted winner.
+Acceptance fences a second callback even when reconstruction fails.
+`Evidence` separates that identity from a readable result. Diagnosis
+preserves the accepted recovery fence. `Resolution` checks both history
+budget outcomes through Continue and Cancel. Only the escalated state
+projects a current group. The model keeps one episode and abstracts the
+next admission. The model's `incomplete` history maps to
+`history_truncated: true`. Metered HTTP, CLI and mounted Web cases cover
+the next live turn and distinguish unknown launch and progress records
+from confirmed absence. TLC does not check those display choices.
+A held or live first
+launch at startup can progress through release, death, flag and expiry
+on the same boot. Only an unfenced root can Continue.
+Even if Continue precedes journal observation, readmission must
+wait for settlement. A current-boot follow-up can wait for queue binding.
+
+Rollbacks and replay stutter. Weak fairness assumes closure proof eventually
+arrives for a continuously eligible owner, committed handoffs are observed,
+queue wiring finishes and enabled consumption and readmission run. A cut
+before minting permits zero delivery. The deferred path assumes eventual
+release, positive closure and renewed proof at expiry. It abstracts real
+PID checks, retry eligibility and polling intervals. The envelope fence
+is fixed per run. This does not prove host custody, clock contention,
+SQLite atomicity, decoding, read budgets, policy validity, UI refresh or
+delivery.
+
+With the pinned command below and `-config escalation.cfg Escalation`, TLC
+2.19 checked eight invariants and four temporal properties, 1,710 generated
+states, 1,161 distinct at depth 10, exit 0. Treating acceptance alone as
+typed evidence violated `Evidence`. Reading full history unconditionally
+after Continue violated `Resolution` in the pending state.
+
 ## Run TLC
 
 `ProducerRecovery.tla` / `producer-recovery.cfg` model the #2087 startup recovery

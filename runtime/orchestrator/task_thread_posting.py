@@ -100,6 +100,9 @@ def _append_followup_system_and_reinvoke(
             dispatcher=dispatcher, invocation_token=inv.invocation_token,
         )
 
+    if getattr(orch, "_sweeping_followups", False) is True and followup_created:
+        return  # The startup owner publishes new pending rows after queue binding.
+
     # Enqueue onto the org's thread queue. The queue is bound to the daemon's
     # main event loop, but run_step runs on a worker thread, so we cross the
     # loop boundary via run_coroutine_threadsafe — same pattern as

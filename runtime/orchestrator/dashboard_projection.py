@@ -204,7 +204,7 @@ class DashboardProjectionManager:
             if isinstance(row.get('question'), str):
                 row['question'] = mask(row['question'], snapshot)
             reason = row.get('escalation_reason') or {}
-            for key in ('primary', 'secondary'):
+            for key in ('primary', 'secondary', 'decision_requested', 'recommendation'):
                 if isinstance(reason.get(key), str):
                     reason[key] = mask(reason[key], snapshot)
         for row in payload.get('pending_review_jobs', []):

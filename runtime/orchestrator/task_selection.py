@@ -216,7 +216,7 @@ class _TaskCodexDispatch:
                 or current.task_type != self.task.task_type
                 or current.model_override != self.task.model_override
                 or current.reasoning_effort_override != self.task.reasoning_effort_override
-                or db.get_latest_task_result(task_id, agent, sid) is not None):
+                or db.get_callback_result_id(task_id, agent, sid) is not None):
             self._refuse("prepared launch changed")
         sessions = self.orch._sessions
         if sessions and sessions.get_active(task_id, agent) != sid:
@@ -225,7 +225,7 @@ class _TaskCodexDispatch:
             claim = db.get_claimed_task_completion_recovery(task_id=task_id, agent=agent)
             if (self.submitted or not claim or claim["origin_session_id"] != self.origin_sid
                     or claim["provider_session_id"] != self.resume or claim["recovery_session_id"] != sid
-                    or db.get_latest_task_result(task_id, agent, self.origin_sid) is not None
+                    or db.get_callback_result_id(task_id, agent, self.origin_sid) is not None
                     or sessions and not sessions.is_recovery_session(task_id, agent, sid)):
                 self._refuse("prepared launch changed")
             if datetime.now(timezone.utc) >= datetime.fromisoformat(claim["expires_at"]):

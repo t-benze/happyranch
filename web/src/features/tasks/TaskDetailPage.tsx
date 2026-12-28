@@ -1,3 +1,4 @@
+import { EscalationText } from '@/shared/EscalationText';
 import { childWaitState, resolveTaskWaitingQualifier, taskWaitingLabels } from '@/shared/tasks/child-wait';
 import { finishedJobsQualifier, partitionJobsByLifecycle, type BlockedJobEntry } from '@/shared/tasks/finished-jobs';
 import { IdentityName } from '@/shared/identities/IdentityName';
@@ -601,10 +602,23 @@ function parseWorkStatus(rr: Record<string, unknown>): WorkStatusResponse | null
   return candidate;
 }
 
-function useChainWithBlock(slug: string | undefined, taskId: string | undefined) {
+function useChainWithBlock(slug: string | undefined, taskId: string | undefined, status?: TaskRecord['status']) {
+  // task_blocked ends the event stream. A Continue read may still be
+  // pending when the next result commits, with no further push to wake us.
+  const escalated = useRef<string | null>(null);
+  const scope = `${slug}:${taskId}`;
+  useEffect(() => {
+    if (status === 'escalated') escalated.current = scope;
+    else if (escalated.current !== scope || (status && TERMINAL_STATUSES.has(status))) escalated.current = null;
+  }, [scope, status]);
   return useQuery({
-    queryKey: ['task-chain-block', slug, taskId],
-    queryFn: () => getTask(slug as string, taskId as string),
+    queryKey: ['task', slug, taskId],
+    queryFn: ({ signal }) => getTask(slug as string, taskId as string, { signal }),
+    refetchInterval: ({ state }) => {
+      const status = state.data?.task.status;
+      return escalated.current === scope && (status === 'pending' || status === 'in_progress')
+        ? 3000 : false;
+    },
     select: (r): ChainWithBlock => {
       if (r.task?.task_id !== taskId) throw new Error('task_selection_mismatch');
       const rr = r as Record<string, unknown>;
@@ -637,7 +651,7 @@ function useChainWithBlock(slug: string | undefined, taskId: string | undefined)
         superseded_by_task_id:
           typeof sbti === 'string' && sbti ? sbti : null,
         joinedFanout: latestFanoutJoin(r.audit_log),
-        lastRun: latestSessionSelection(r.audit_log),
+        lastRun: r.history_truncated ? undefined : latestSessionSelection(r.audit_log),
         revisitChain,
         directRevisits,
         workStatus: parseWorkStatus(rr),
@@ -755,10 +769,8 @@ function RailJobGroups({ jobs, slug }: { jobs: JobRecord[]; slug: string | undef
  * Honesty contract: the card visibly separates the heartbeat/liveness
  * observation (its own labeled row with an explicit freshness suffix) from
  * the actual agent-written update row, which is populated ONLY from a real
- * `progress` audit receipt. When no receipt is in scope the card says so
- * explicitly ('No substantive update recorded') — it never implies activity
- * from a fresh heartbeat, and for non-applicable tasks it never implies a
- * live agent at all.
+ * `progress` audit receipt. Distinguish withheld history from a confirmed
+ * absence of updates. A fresh heartbeat alone never implies progress.
  */
 export function ExecutionStatusDetails({ status }: { status: WorkStatusResponse }): JSX.Element {
   const { locale, t } = useTranslation();
@@ -810,6 +822,8 @@ export function ExecutionStatusDetails({ status }: { status: WorkStatusResponse 
                     <span className="text-text-muted"> {t('tasks.exec.contentUnavailable')}</span>
                   )}
                 </span>
+              ) : status.reason === 'history_truncated' ? (
+                <span className="text-text-secondary">{t('tasks.exec.updateUnavailable')}</span>
               ) : (
                 <span className="text-status-escalated font-medium">
                   {t('tasks.exec.noUpdate')}
@@ -995,7 +1009,7 @@ export function TaskDetailPage(): JSX.Element {
   const task = {...taskQuery, data: !taskQuery.isError && taskQuery.data?.task_id === taskId ? taskQuery.data : undefined};
   const recall = useTaskRecall(taskId);
   const jobsQuery = useJobsList({ task_id: taskId, status: 'all', limit: 100 });
-  const chainQuery = useChainWithBlock(slug, taskId);
+  const chainQuery = useChainWithBlock(slug, taskId, task.data?.status);
   const workflowQuery = useTaskRunGroups(taskId);
   const presentation = !chainQuery.isError ? chainQuery.data?.presentation : null;
   const workflowData = !workflowQuery.isError && workflowQuery.data && !isProjectionUnavailable(workflowQuery.data) ? workflowQuery.data : null;
@@ -1057,13 +1071,11 @@ export function TaskDetailPage(): JSX.Element {
   const escalationNote =
     isEscalated && typeof note === 'string' && note ? note : null;
   const projectedEscalation = chainQuery.data?.escalationReason ?? null;
-  const isAuthorityV2Refusal = !!projectedEscalation?.refusal_code;
-  const escalationPrimary = isAuthorityV2Refusal
-    ? projectedEscalation.primary
-    : escalationNote;
-  const escalationSecondary = isAuthorityV2Refusal
-    ? projectedEscalation.secondary
-    : null;
+  const escalation = isEscalated && (projectedEscalation?.primary || projectedEscalation?.secondary)
+    ? projectedEscalation
+    : escalationNote && !escalationNote.startsWith('authority_v2_refusal:')
+      ? { primary: escalationNote }
+      : null;
   const rawRecall = !recall.isError ? selectedRecall(recall.data, taskId) : null;
   const runsFailed = workflowQuery.isError || isProjectionUnavailable(workflowQuery.data);
   const validRecall = rawRecall && presentation ? presentTaskTree(rawRecall, presentation, runsFailed) : null;
@@ -1077,14 +1089,15 @@ export function TaskDetailPage(): JSX.Element {
   // The ordinary rows come from recall (and the presentation that classifies them): while either is still
   // pending the list is incomplete, so a Back restore waits for it to resolve or fail.
   const subtaskRowsPending = (recall.data === undefined && !recall.isError) || (chainQuery.data === undefined && !chainQuery.isError);
-  const recallNode = validRecall && isAuthorityV2Refusal
-    ? {
-        ...validRecall,
-        output_summary: [escalationPrimary, escalationSecondary]
-          .filter((value): value is string => !!value)
-          .join('\n\n') || null,
-      }
-    : validRecall;
+  // Recall supplies the children. Only the current task envelope owns
+  // the root status and request, even if a prior recall finishes last.
+  const recallNode = validRecall && task.data ? {
+    ...validRecall,
+    status: task.data.status,
+    escalation_reason: isEscalated ? projectedEscalation : null,
+    output_summary: validRecall.status === task.data.status && !isEscalated
+      ? validRecall.output_summary : null,
+  } : null;
   const brief = task.data?.brief ?? '';
   // §G derived escalated flavor (graceful: null → plain "escalated").
   const escalationFlavor = isEscalated ? chainQuery.data?.escalationFlavor ?? null : null;
@@ -1317,22 +1330,9 @@ export function TaskDetailPage(): JSX.Element {
                 <span className="font-mono">{failureNote}</span>
               </div>
             )}
-            {(escalationPrimary || escalationSecondary) && (
-              <div
-                className="bg-attention-soft text-text-primary text-body mt-3 rounded-md px-3 py-2"
-              >
-                {escalationPrimary && (
-                  <p>
-                    <span className="font-semibold">{t('tasks.detail.escalationReason')}</span>{' '}
-                    <span>{escalationPrimary}</span>
-                  </p>
-                )}
-                {escalationSecondary && (
-                  <p className={escalationPrimary ? 'mt-1' : undefined}>
-                    <span className="font-semibold">{t('tasks.detail.automaticEscalation')}</span>{' '}
-                    <span>{escalationSecondary}</span>
-                  </p>
-                )}
+            {escalation && (
+              <div className="bg-attention-soft text-text-primary text-body mt-3 rounded-md px-3 py-2">
+                <EscalationText value={escalation} t={t} />
               </div>
             )}
             {task.data?.status === 'in_progress' && task.data.block_kind === 'delegated'

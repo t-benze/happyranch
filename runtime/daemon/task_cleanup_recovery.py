@@ -161,13 +161,14 @@ class _CleanupUnknownOwner:
             # the ordinary PID probe. This owner grants no standalone death proof.
             yield (not require_dead and current == self.task
                 and self.current_entries(current, row) == self.entries
-                and self.store.db.get_latest_task_result(current.id,
+                and self.store.db.get_callback_result_id(current.id,
                     current.assigned_agent, current.current_session_id) is None)
 
-    def settle(self) -> None:
+    def settle(self, *, escalation_handoff: bool = False) -> None:
         with self.store.writer(self.task.id) as (_, row):
             current = self.store.db.get_task(self.task.id)
-            if (current is None or current.status not in TERMINAL
+            outcomes = {TaskStatus.ESCALATED} if escalation_handoff else TERMINAL
+            if (current is None or current.status not in outcomes
                     or current.assigned_agent != self.task.assigned_agent
                     or current.current_session_id != self.task.current_session_id
                     or self.current_entries(current, row) != self.entries):
@@ -208,9 +209,27 @@ def fail_dead_session(db: Any, orchestrator: Any, task: Any, reason: str,
         if (not current_owner or current != task or proof is not None and not proof()
                 or current.status != TaskStatus.IN_PROGRESS or current.block_kind is not None):
             return False
-        with _capture_root_worktree_transition(orchestrator, task.id, '_sweep_on_startup.failure', transitions):
-            db.update_task(task.id, status=TaskStatus.FAILED, note=reason)
-        AuditLogger(db).log_daemon_restart_failure(task.id, task.assigned_agent or "daemon")
+        handoff = None
+        if (task.task_type == "task" and task.parent_task_id is None
+                and task.current_session_id and task.assigned_agent):
+            owner = task.id, task.assigned_agent, task.current_session_id, task.orchestration_step_count
+            if db.get_callback_result_id(*owner[:3]) is not None:
+                return False  # The exact result must be consumed instead.
+            settle = (db._settle_escalation_refusal_uncommitted if unknown_owner is not None
+                      else db.settle_escalation_refusal)
+            handoff = settle(*owner, restart=True)
+        if not handoff:
+            with _capture_root_worktree_transition(orchestrator, task.id, '_sweep_on_startup.failure', transitions):
+                db.update_task(task.id, status=TaskStatus.FAILED, note=reason)
+            AuditLogger(db).log_daemon_restart_failure(task.id, task.assigned_agent or "daemon")
+    if handoff:
+        if unknown_owner is not None:
+            unknown_owner.settle(escalation_handoff=True)
+        if orchestrator is not None:
+            from runtime.orchestrator.run_step import _surface_invalid_escalation
+            _surface_invalid_escalation(orchestrator, task, handoff)
+        # This is not terminal failure. Do not release custody or wake a parent.
+        return False
     if unknown_owner is not None:
         unknown_owner.settle()
     if orchestrator is not None:
@@ -331,7 +350,8 @@ class TaskCleanupPublisher:
                 result.append(fact)
         return result
 
-    def _current(self, task_id: str, record: HostCleanupRecord, boundary_id: int, digest: str) -> Any:
+    def _current(self, task_id: str, record: HostCleanupRecord, boundary_id: int, digest: str,
+                 *, v2_refusal: bool = False) -> Any:
         o = record.owner
         task = self.db.get_task(task_id)
         if (task is None or task.assigned_agent != o.agent_id or task.current_session_id != o.session_id
@@ -358,6 +378,17 @@ class TaskCleanupPublisher:
             from runtime.orchestrator.active_authority_policy import load_session_policy_binding
             binding = load_session_policy_binding(db=self.db, task_id=task_id,
                 session_id=o.session_id, agent_name=o.agent_id)
+            if v2_refusal:
+                # Separate from normal death and terminal release. The same
+                # native fact can prove closure only for this preparation.
+                if (not binding or binding.get("mode") != "v2" or store is None
+                        or task.status != TaskStatus.IN_PROGRESS or task.block_kind is not None
+                        or task.parent_task_id is not None or task.task_type != "task"
+                        or self.db.get_callback_result_id(task_id, o.agent_id, o.session_id) is not None):
+                    return None
+                from runtime.orchestrator.task_pause import _ordinary_unknown_entries
+                entries = _ordinary_unknown_entries(store, task, control, refusal_only=True)
+                return task if entries and entries[0]["id"] == o.preparation_id else None
             if binding is not None and binding.get("mode") == "v2":
                 return None
             if self.db._conn.execute("SELECT 1 FROM task_completion_recoveries WHERE task_id=? "
@@ -365,7 +396,7 @@ class TaskCleanupPublisher:
                     (task_id, o.session_id, o.session_id)).fetchone() is not None:
                 return None
             if (task.status != TaskStatus.IN_PROGRESS or task.block_kind is not None
-                    or self.db.get_latest_task_result(task_id, o.agent_id, o.session_id) is not None
+                    or self.db.get_callback_result_id(task_id, o.agent_id, o.session_id) is not None
                     or pause_deferred_owner(self.db, task_id)
                     and _cleanup_unknown_owner(self.db, task, o, boundary_id) is None):
                 return None
@@ -402,8 +433,11 @@ class TaskCleanupPublisher:
         boundary_id, task_id, _, boundary_digest = captured
         with self.db._lock:
             task = self._current(task_id, record, boundary_id, boundary_digest)
-            if task is None:
-                return False
+            refusal_only = task is None
+            if refusal_only:
+                task = self._current(task_id, record, boundary_id, boundary_digest, v2_refusal=True)
+                if task is None:
+                    return False
             fact = TaskProducerClosure(task_id=task_id, owner=o, launch_audit_id=boundary_id,
                 launch_digest=boundary_digest, task_digest=_digest(task.model_dump_json()),
                 step_count=task.orchestration_step_count, cleanup_record_id=record.record_id,
@@ -436,6 +470,12 @@ class TaskCleanupPublisher:
                     # Resolve an uncertain COMMIT using the SAME key below.
             if [v for v in self._facts(task_id) if v.key == fact.key] != [fact]:
                 return False
+        if refusal_only:
+            from runtime.orchestrator.task_pause import close_unknown_refusal, ordinary_unknown_owner
+            owner = ordinary_unknown_owner(self.db, task, refusal_only=True)
+            close_unknown_refusal(self.org.orchestrator, owner, native_proof=lambda:
+                self._current(task_id, record, boundary_id, boundary_digest, v2_refusal=True) == task)
+            return False  # Never authorize native retirement from an escalation.
         if task.status not in TERMINAL:
             from runtime.orchestrator.run_step import _RootWorktreeTransitions, _root_worktree_batch
             transitions = _RootWorktreeTransitions()

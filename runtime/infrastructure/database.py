@@ -845,6 +845,7 @@ class Database(
     @_synchronized
     def try_escalate(
         self, task_id: str, *, reason: str,
+        escalation_claim: RetryClaim | None = None,
         recovery_owner: tuple[str, str] | None = None,
         recovery_result_id: int | None = None,
         recovery_completion_payload: dict | None = None,
@@ -875,6 +876,22 @@ class Database(
             logger.error("refused non-root escalation for task %s", task_id)
             return False
         now = datetime.now(timezone.utc).isoformat()
+        if escalation_claim is not None and recovery_owner is None:
+            if self._conn.in_transaction:
+                raise RuntimeError("escalation requires an independent writer")
+            with self._conn:
+                self._conn.execute("BEGIN IMMEDIATE").close()
+                if (escalation_claim.task_id != task_id or escalation_claim.result_row_id is None
+                        or not self._retry_claim_matches(escalation_claim)):
+                    return False
+                self._conn.execute(
+                    """UPDATE tasks SET status='escalated', block_kind=NULL, note=?, updated_at=?
+                       WHERE id=?""", (reason, now, task_id)).close()
+                self.insert_audit_log_uncommitted(task_id, escalation_claim.assigned_agent, "escalation", {
+                    "reason": reason, "result_id": escalation_claim.result_row_id,
+                    "session_id": escalation_claim.current_session_id,
+                })
+                return True
         if recovery_owner is None:
             cursor = self._conn.execute(
                 """UPDATE tasks
@@ -923,7 +940,8 @@ class Database(
                 task_id, agent, "completion_report", recovery_completion_payload,
             )
             self.insert_audit_log_uncommitted(
-                task_id, agent, "escalation", {"reason": reason},
+                task_id, agent, "escalation", {"reason": reason, **(
+                    {"result_id": recovery_result_id, "session_id": session_id} if escalation_claim else {})},
             )
             marker = self._conn.execute(
                 """UPDATE task_completion_recoveries
@@ -1010,7 +1028,7 @@ class Database(
     def _escalate_runtime_uncommitted(
         self, task_id: str, *, reason: str, agent: str, reason_code: str,
         now: str, state_predicate: str, state_args: tuple,
-        set_active_fanout: str = "",
+        set_active_fanout: str = "", refusal_audit_id: int | None = None,
     ) -> tuple[int, int] | None:
         """Existing compound write only; caller owns synchronization/transaction."""
         cursor = self._conn.execute(
@@ -1026,7 +1044,9 @@ class Database(
             task_id=task_id,
             agent=agent,
             action="escalation",
-            payload={"reason": reason},
+            payload={"reason": reason,
+                     **({"reason_code": reason_code} if reason_code in {"invalid_escalation", "unreadable_completion"} else {}),
+                     **({"refusal_audit_id": refusal_audit_id} if refusal_audit_id is not None else {})},
         )
         denominator_audit_id = self.insert_audit_log_uncommitted(
             task_id=task_id,
@@ -2008,6 +2028,7 @@ class Database(
         recovery_deadline_monotonic: float | None = None,
         v2_admission: dict | None = None,
         coding_admission: Any = None,
+        escalation_errors: tuple[str, ...] | None = None,
     ) -> bool:
         """Atomically admit, persist, and ledger-accept one completion callback.
 
@@ -2051,7 +2072,8 @@ class Database(
                 self._conn.rollback()
                 return False
             task = self._conn.execute(
-                "SELECT status, cancelled_at, assigned_agent, current_session_id "
+                "SELECT status, cancelled_at, assigned_agent, current_session_id, "
+                "orchestration_step_count, parent_task_id, task_type, block_kind "
                 "FROM tasks WHERE id = ?", (task_id,)
             ).fetchone()
             if task is None or task["cancelled_at"] is not None or task["status"] in {
@@ -2203,6 +2225,29 @@ class Database(
                     return False
                 self._conn.rollback()
                 return True
+            if task["task_type"] == "task" and task["parent_task_id"] is None:
+                step = task["orchestration_step_count"]
+                refusal = self._escalation_refusal(task_id, agent, session_id, step)
+                if refusal or escalation_errors is not None:
+                    if (task["status"] != "in_progress" or task["block_kind"] is not None
+                            or task["current_session_id"] != session_id or task["assigned_agent"] != agent):
+                        self._conn.rollback()
+                        return False
+                    recovery = recovery_deadline_monotonic is not None
+                    if refusal and recovery:
+                        self._conn.rollback()
+                        return False
+                    if escalation_errors != ():
+                        from runtime.models import InvalidEscalation
+                        fields = escalation_errors or ("decision.escalation",)
+                        if not refusal:
+                            self.insert_audit_log_uncommitted(task_id, agent, "escalation_refused", {
+                                "session_id": session_id, "step": step, "fields": fields,
+                            })
+                            self._conn.commit()
+                        else:
+                            self._conn.rollback()
+                        raise InvalidEscalation(fields, recovery)
             try:
                 workflow_decision = json.loads(decision_json) if decision_json is not None else None
             except (ValueError, TypeError, RecursionError):

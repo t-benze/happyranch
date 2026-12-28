@@ -1,3 +1,4 @@
+import { EscalationText } from '@/shared/EscalationText';
 import { IdentityName } from '@/shared/identities/IdentityName';
 import { useState } from 'react';
 import type { TaskRecallNode } from '@/lib/api/types';
@@ -58,6 +59,9 @@ function CollapsibleBody({
 export function TaskRecallTree({ node, depth = 0 }: { node: TaskRecallNode; depth?: number }): JSX.Element {
   const routes = useTasksRoutes();
   const { t } = useTranslation();
+  const group = depth === 0 && node.status === 'escalated' &&
+    (node.escalation_reason?.primary || node.escalation_reason?.secondary)
+    ? node.escalation_reason : null;
   const pl = DEPTH_PL[Math.min(depth, DEPTH_PL.length - 1)];
   return (
     <div className={`${pl} py-2`}>
@@ -73,12 +77,13 @@ export function TaskRecallTree({ node, depth = 0 }: { node: TaskRecallNode; dept
           <CollapsibleBody body={node.brief} kind="brief" />
         </div>
       )}
-      {node.output_summary && (
+      {(group || node.output_summary) && (
         <div className="mt-2 border-l-2 border-border-subtle pl-3">
           <div className="text-text-secondary text-xs font-medium tracking-wider uppercase">
             {t('tasks.recall.outcome')}
           </div>
-          <CollapsibleBody body={node.output_summary} kind="summary" muted />
+          {group ? <EscalationText value={group} t={t} />
+            : <CollapsibleBody body={node.output_summary ?? ''} kind="summary" muted />}
         </div>
       )}
       {node.children.map((c) => (

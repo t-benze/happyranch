@@ -21,7 +21,9 @@ def _ok(r) -> bool:
     except ValueError:
         pass
     code = detail.get("code")
-    if code == "no_active_runtime":
+    if code == "invalid_escalation":
+        print("invalid_escalation", detail.get("message"))
+    elif code == "no_active_runtime":
         print("No active runtime. Run `happyranch use <runtime-path>` first (see `happyranch init`).")
     elif code == "active_tasks_in_flight":
         print(f"Cannot proceed: tasks still in flight ({detail.get('task_ids')}).")

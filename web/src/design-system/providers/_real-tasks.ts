@@ -48,10 +48,9 @@ function useRealOrgSlug(): string {
 // only refresh path. A predicate on key[0].startsWith('tasks') covers all four
 // families in one shot; 'task' and 'task-recall' don't start with 'tasks', so
 // the detail/recall keys are correctly excluded and invalidated explicitly.
-// 'task-chain-block' is Task detail's second read of the same Task GET (chain,
-// blockers and the audit projection behind "Last start"); it follows the
-// detail key so the two never disagree after a lifecycle change.
-const TASK_DETAIL_KEYS = ['task', 'task-chain-block'];
+// Task and chain select different fields of the same response. Refresh
+// recursive recall separately, including after Continue and Cancel.
+const TASK_DETAIL_KEYS = ['task', 'task-recall'];
 
 function invalidateTaskViews(
   qc: ReturnType<typeof useQueryClient>,
@@ -344,7 +343,7 @@ function useTask(taskId: string | undefined) {
   const slug = useRealOrgSlug();
   return useQuery({
     queryKey: ['task', slug, taskId],
-    queryFn: () => tasksApi.getTask(slug, taskId as string),
+    queryFn: ({ signal }) => tasksApi.getTask(slug, taskId as string, { signal }),
     // Daemon returns an envelope; consumers want the bare TaskRecord.
     select: (response) => ({ ...response.task, pause: response.pause ?? response.task.pause }),
     enabled: !!slug && !!taskId,
@@ -392,7 +391,7 @@ function useTaskTailSSE(
         } else if (ev.type === 'progress' || ev.type === 'completion_reported') {
           // Live session beats: a session has started or just reported, so
           // the session_start audit projection ("Last start") may be stale.
-          qc.invalidateQueries({ queryKey: ['task-chain-block', slug, taskId] });
+          qc.invalidateQueries({ queryKey: ['task', slug, taskId] });
         }
       },
     }).catch((error: unknown) => {

@@ -2495,6 +2495,8 @@ export const zhCN: Record<MessageKey, MessageValue> = {
   'tasks.detail.revisitOf': '· 重做自 {id}',
   'tasks.detail.supersededBy': '· 已被 {id} 取代',
   'tasks.detail.failureReason': '失败原因：',
+  'tasks.detail.decisionRequested': '请您决定：',
+  'tasks.detail.recommendation': '建议行动：',
   'tasks.detail.escalationReason': '升级原因：',
   'tasks.detail.automaticEscalation': '自动升级：',
   'tasks.detail.continue': '继续',
@@ -2578,6 +2580,7 @@ export const zhCN: Record<MessageKey, MessageValue> = {
   'tasks.exec.unavailable': '（不可用）',
   'tasks.exec.update': '更新',
   'tasks.exec.contentUnavailable': '（内容不可用）',
+  'tasks.exec.updateUnavailable': '任务历史记录过大，无法显示更新。',
   'tasks.exec.noUpdate': '没有记录实质性更新',
   'tasks.exec.reason': '原因',
   'tasks.exec.label.newlyStarted': '刚刚开始 — 等待首次更新',
@@ -2625,6 +2628,7 @@ export const zhCN: Record<MessageKey, MessageValue> = {
 
   // --- W3b-1: Task dialogs + daemon error codes ---------------------------
   'tasks.error.notEscalated': '此任务当前未处于升级状态。',
+  'tasks.error.continuationFenced': '无法继续此任务，因为之前的处理尚未结束。请查看任务记录，然后取消此任务或用新任务替代它。',
   'tasks.error.cannotRevisit': '此任务当前的状态无法重做。',
   'tasks.error.invalidDecision': '决策值无效。',
   'tasks.error.notFound': '未找到任务。',
