@@ -1149,11 +1149,12 @@ original positive terminal/outer proof for launched visits. Uncertain closure
 retains the outstanding visit. Empty native output text is authenticated with
 its empty-text digest as closure evidence, classified as a rejected bad-shape
 carrier for Held, and does not prevent completion of a fenced cancellation.
-Closure never requires a valid business result. The complete reader acquires
-and charges each bounded native callback payload once per snapshot, reusing it
-for historical hold/replacement references while rechecking native ownership
-and terminal/outer proofs. Caches are local to one read or writer observation
-and are never reused by later operations.
+Closure never requires a valid business result. During a complete observation,
+each run replay acquires and charges its bounded native callback payloads once.
+Historical hold/replacement references reuse those bytes while rechecking native
+ownership and terminal/outer proofs. Replay discards its callback copies before
+settling the run's temporary charges. Writers retain their snapshot cache and
+cumulative charges. Later operations never reuse either cache.
 Cancellation-only closure instead authenticates a bounded UTF8-validated byte
 stream against the same native callback digest, charging raw bytes and validation
 copies without reserving business-content parsing copies it never creates. A
@@ -1545,7 +1546,7 @@ caller imports the original retained charges once per fact, while changed target
 charge their actual retained work to that same budget. Default complete and
 startup observations settle transient record/run bytes, acquired rows and work,
 retaining complete table rows, native Coding sources/audit objects,
-compiled pins, callback caches and queued audit keys. Certificates import those
+compiled pins and queued audit keys. Certificates import those
 settled totals once; preexisting caller credit is never reset. Writer readers
 keep cumulative charging. Classic writers reserve the largest individual
 cancellation, eligible writers use fresh OWN meters per run and pending
@@ -3096,7 +3097,9 @@ masks follow canonical column names in the selected projection. The same generic
 from old Coding callbacks/runs/owners and retains a separate local proof inventory.
 Its native completion-audit acquisition recognizes a strict,
 duplicate-free full report matching exactly one such original result and its
-actual task/agent, including any existing INTEGER-result/SID attribution. Native
+actual task/agent, including any existing INTEGER-result/SID attribution.
+Pinned reports skip model reconstruction for sources with a different result
+or session ID. Unpinned reports still compare every matching task/agent source. Native
 self-evaluation and every non-decision member retain their residual marker checks.
 Matched audits still pass full typed row equality; failed matches remain for the
 original discriminator and its first refusal, with all charges retained on the
@@ -4748,6 +4751,18 @@ row parks in_progress(blocked_on_job); visit/run remain running/executing.
 Bounded indexed lineage authenticates every real segment and permits at most
 one final non-wait result. No arbitrary wait-list-shaped row is ignored, no
 lifetime wait cap is added, and existing read/deadline budgets remain effective.
+Inside a full history snapshot, wait-only discovery pages native results in
+ascending ID order, up to 32 at a time. On the first wait it scans the exact
+task's audits once for this visit. It charges the lookup to the same ledger
+and keeps only candidate IDs or duplicate markers for actual waits. Invalid
+JSON participates in every lookup for its action on that task. The lookup
+ends with this discovery call.
+
+Each result must pass native identity and prior-session checks before acceptance.
+The reader checks acceptance and count, then closure, then resume, then their
+linkage. It reports ambiguity only when it reaches that result and action.
+Each unique candidate is read by its original audit ID with the same task,
+action, result match, payload bounds, principal and canonical byte checks.
 Authentic closed waits can resume after restart without reconstructing the old
 invocation. Unclosed or unknown prefixes cannot resume.
 
