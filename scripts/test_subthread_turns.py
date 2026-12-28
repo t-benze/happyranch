@@ -697,8 +697,9 @@ def _selected(org: Any, layout: Scratch, gate: Any, control: Authority, associat
               child: str, seal: str, action: str, version: int | None = None) -> _SelectedTurns:
     """Construct the independent control context without any keyed inputs."""
     tab = IntentStore(org, layout, gate, lambda: control)
-    selection = _Selection(tab, control, association.assignment, child, seal, action, version,
-                           association.current if action == "stop" else None)
+    cell = association.current
+    pending = cell if action == "stop" and cell is not None and cell.coordinates.claim.version == version else None
+    selection = _Selection(tab, control, association.assignment, child, seal, action, version, pending)
     selected = _SelectedTurns(tab, control.scope, lambda: selection, association)
     assert vars(tab) == dict(org=org, db=org.db, scratch=layout, gate=gate, current=tab.current)
     assert vars(selected) == dict(store=tab, scope=control.scope, current=selected.current, control=association)
@@ -1002,7 +1003,7 @@ def _received_packet(reserved, store, cwd, child, rows, prefix=(), *, cut=None, 
                    omitted=0))
         assert not any(marker.encode() in wire(p.trace[:4]) for marker in (QUESTION, child, rows[0][2]))
         if cut is not None:
-            _cut_buffered_page(p, rows, lambda: cut(binding, owner), pressure)
+            _cut_buffered_page(p, rows, lambda: cut(binding, owner, p), pressure)
             return
         cursor = None
         found = {}
@@ -1163,6 +1164,7 @@ def _received_effect(before, after, turn, state, step, raw=None):
     (12, "dormant"), (12, "release-loss"), (12, "withheld"), (12, "overflow"),
     (12, "alternate-store"), (12, "alternate-reopen"),
     (12, "saved-invalid"), (12, "saved-supplied"), (12, "saved-keyed"),
+    (12, "buffer-idle"), (12, "buffer-input"),
     (12, "buffer-invalid"), (12, "buffer-supplied"),
     (12, "direct-invalid"), (12, "direct-supplied"), (12, "direct-keyed"), (12, "direct-selected"),
     (12, "whole-invalid"), (12, "whole-supplied"), (12, "whole-keyed"), (12, "whole-selected"),
@@ -1341,7 +1343,7 @@ async def test_received_final(monkeypatch, excluded, case):
                 cell = record.cell
                 c = cell.coordinates
                 return (gate.locked(), record, cell, turn._control.current, record.turns is turn,
-                        record.published, cell.cut, cell.deciding, record._transport, record._prepared,
+                        record.cell.published, cell.cut, cell.deciding, record._transport, record._prepared,
                         record.original.reserved._binding, c.identity, c.assignment, astuple(c.scope),
                         c.child, c.cutoff, astuple(c.claim), c.generation, c.deadline, c.expires,
                         c.gate, c.org, c.db)
@@ -1490,7 +1492,7 @@ async def test_received_final(monkeypatch, excluded, case):
                                 17, proof.deadline, proof.expires, gate, id(org), id(db))
                     assert samples[21:] == [expected] * (len(samples) - 21)
                     assert record.original.proof is proof and record.claim == claim
-                    assert record.published is (pending is not None)
+                    assert record.cell.published is (pending is not None)
                     print(case, "exact dormant record before INSERT through supplier", len(samples), flush=True)
                 if pending is None:
                     with gate:
@@ -1502,7 +1504,7 @@ async def test_received_final(monkeypatch, excluded, case):
                         pending = Turns(tab, scope, key, started.child, lambda: None).read()
                     assert pending._binding is None and live[0] is not proof
                 elif case == "withheld":
-                    assert pending._binding is turn._pending and turn._pending.published
+                    assert pending._binding is turn._pending and turn._pending.cell.published
                     del pending
                     pending = turn.read()
                     assert pending._binding is None and not turn._pending.cell.cut
@@ -1539,7 +1541,8 @@ async def test_received_final(monkeypatch, excluded, case):
                 assert (c.deadline, c.expires) == (proof.deadline, proof.expires)
                 assert set(association.__slots__) == {"assignment", "identity", "current"}
                 assert type(association.identity) is object
-                assert set(cell.__slots__) == {"coordinates", "cut", "deciding"}
+                assert set(cell.__slots__) == {"coordinates", "cut", "deciding", "published"}
+                assert cell.published is True
                 assert set(cell.coordinates.__slots__) == {"identity", "assignment", "scope", "child", "cutoff",
                                                            "claim", "generation", "deadline", "expires", "gate",
                                                            "org", "db"}
@@ -1629,15 +1632,34 @@ async def test_received_final(monkeypatch, excluded, case):
 
             if case == "overflow":
                 assert opening.overflow and opening._binding is opening.prompt is opening.admission is None
-                assert not first._pending.published
+                assert not first._pending.cell.published
                 claim = opening.progress.pending
                 denied(first.fail, claim, "invalid")
                 denied(first.result, claim, supplied)
                 assert observe(db) == before
                 failed = first.fail(claim, "prompt_too_large")
                 assert failed.progress.custody == claim and failed.progress.pending is None
-                _received_effect(before, observe(db), first, (3, "summary", 2, L, 2, 0),
+                resolved = observe(db)
+                _received_effect(before, resolved, first, (3, "summary", 2, L, 2, 0),
                                  (3, "prompt_too_large", 1, A, "", "", "", ""))
+                # The original owner still holds custody, but v3 has no pending sender.
+                association = first._control
+                retained = association.current
+                assert retained.coordinates.claim is claim and retained.cut and retained.deciding
+                control = replace(proof, expires=monotonic() + 10)
+                select = _selected(org, layout, gate, control, association, first.child,
+                                   claim.original, "stop", 3)
+                stale = replace(select.current(), pending_owner=retained)
+                denied(_SelectedTurns(select.store, scope, lambda: stale, association).stop, first.child, 3)
+                assert observe(db) == resolved
+                assert select.current().pending_owner is None, "Retained v2 custody supplied as pending v3 work"
+                stopped = select.stop(first.child, 3)
+                assert (stopped.child, stopped.phase, stopped.version) == (first.child, "stopped", 4)
+                progress = first.read().progress
+                assert progress.custody == claim and progress.pending is None
+                assert association.current is retained and retained.cut and retained.deciding
+                _received_effect(resolved, observe(db), first, (4, "stopped", 2, "", 2, 0),
+                                 (4, "stop", 2, L, "", "", "", ""))
             elif case in ("dormant", "release-loss", "withheld"):
                 assert opening._binding is None and (live[0] is proof) == (case == "withheld")
                 denied(first.reserve, 1)
@@ -1646,7 +1668,7 @@ async def test_received_final(monkeypatch, excluded, case):
                 denied(Turns(store, scope, first.key, first.child, lambda: None).stop, 2)
                 assert observe(db) == before
                 print(case, "sealed v2 and original custody confirmed before Stop", flush=True)
-                assert first._pending.published is (case == "withheld"), "Sender armed before failed release"
+                assert first._pending.cell.published is (case == "withheld"), "Sender armed before failed release"
                 progress = first.stop(2).progress
                 assert first._pending.cell.cut
                 stopped = stopped_image()
@@ -1735,7 +1757,7 @@ async def test_received_final(monkeypatch, excluded, case):
 
                 stopped_facts, live_facts = {}, {}
 
-                def win_at_pressure(binding: Any, transport: Any) -> None:
+                def win_at_pressure(binding: Any, transport: Any, peer: Any) -> None:
                     prepared = binding._prepared
                     with gate:
                         prepared._live()
@@ -1789,8 +1811,29 @@ async def test_received_final(monkeypatch, excluded, case):
                 after = observe(db)
                 denied(first.stop, 2)
                 assert observe(db) == after
+            elif case in ("buffer-idle", "buffer-input"):
+                facts = {}
+
+                def stall(binding: Any, owner: Any, peer: Any) -> None:
+                    prepared = binding._prepared
+                    with gate:
+                        prepared._live()
+                        assert owner.current(owner.process) is prepared.evidence
+                        if case == "buffer-input":
+                            # Queue an unsolicited response before making space.
+                            peer.event(id="unexpected", result={})
+                    if case == "buffer-idle":
+                        # Keep the full pipe undrained past its original idle end.
+                        sleep(10.1)
+                    assert store.current() is proof and time() < proof.deadline
+                    assert monotonic() < min(proof.expires, prepared.deadline)
+
+                _received_packet(opening, store, cwd, first.child, rows, cut=stall, pressure=facts)
+                assert facts["disclosed"] == facts["earlier"] + facts["capacity"]
+                assert opening._binding._prepared._receipt is None
+                assert first.read().progress == opening.progress and observe(db) == before
             elif case in ("buffer-loss", "buffer-expiry"):
-                def cut(binding, owner):
+                def cut(binding: Any, owner: Any, peer: Any) -> None:
                     if case == "buffer-loss":
                         with gate:
                             live[0] = replace(proof, allowed=False)

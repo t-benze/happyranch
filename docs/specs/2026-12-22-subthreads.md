@@ -242,7 +242,13 @@ outbound frame, bounded ID sets and one final. Discard stderr up to 256 KiB.
 The synchronous pump checks readiness in 50 ms intervals, with a ten-second
 idle budget, a one-second owner lock budget and the earlier of the owner's
 monotonic deadline and 300 seconds. Existing bounded history checks still
-apply. Close stdin on completion and drain both streams to EOF before
+apply. Before each page read and each write fragment, finish history,
+owner, evidence and admission checks under the gate. Poll for queued input
+without waiting and check the same idle and exchange ends immediately
+before release. An expired idle budget forbids even the next byte or LF.
+Only a timely write can renew idle for its successor. Classify queued
+events before trying to release, and wait for readiness outside the gate.
+Close stdin on completion and drain both streams to EOF before
 accepting. Close all owned streams on exit. No background reader survives.
 Supervisor terminal status, kill and reap remain the caller's responsibility.
 No result establishes process success or authorizes publication.
@@ -457,10 +463,16 @@ input, every release fragment and receipt consumption share this permanent
 veto. Independent live control can Stop a matching dormant reservation,
 before transfer, after work expiry or after drain.
 
-After a confirmed rollback and clean disposal of a logical decision on
-a never-published claim, the original owner may make a separate decision
-with fresh proof and sealed revalidation. The sender stays disabled.
-Uncertainty grants no such action. Neither path rearms or retries work.
+The shared cell records publication once, without a link back to work.
+Only the writer that won the veto, including selected Stop, may clear
+its decision flag on a never-published claim. Require proven rollback,
+clean disposal and revalidation under the original bounds. A rejected
+competitor cannot clear the holder. The sender stays disabled. A separate
+decision needs fresh proof and both matching sealed views of the same
+pending claim. Retained custody after resolution is not pending work.
+A close failure after reversal reports lost certainty even on a view
+without a rollback callback. Keep custody and the veto on uncertainty.
+Neither path rearms or retries work.
 
 After a matching valid final, turn completion and stdout and stderr
 drain, retain the received inner UTF-8 buffer in one private receipt.

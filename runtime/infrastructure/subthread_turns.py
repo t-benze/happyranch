@@ -262,7 +262,7 @@ class Turns:
                 end = min(end, prepared.deadline, prepared.evidence.deadline)
             if publish is not None:
                 publish._owner()
-                require(proof is publish.original.proof and not publish.published and not publish.cell.cut)
+                require(proof is publish.original.proof and not publish.cell.published and not publish.cell.cut)
             if work:
                 require(time() < proof.deadline)
             require(monotonic() < end)
@@ -271,7 +271,7 @@ class Turns:
             validate(proof)
             if publish is not None:
                 # Last operation under the gate. No other invocation can arm it.
-                publish.published = True
+                publish.cell.published = True
 
         if delivery is not None:
             require(kind == "final" and delivery.turns is self and claim is delivery.claim)
@@ -327,7 +327,7 @@ class Turns:
                 def rolled_back() -> None:
                     # A separate logical action needs new proof and two new
                     # sealed views. Never undo a sender veto, even on abort.
-                    if winner is not None and not winner.published:
+                    if winner is not None and not winner.cell.published:
                         valid()
                         winner.cell.deciding = False
 
@@ -349,7 +349,7 @@ class Turns:
                         require(type(pending) is _TurnBinding and pending.turns is self)
                         pending._match(store, key, discussion, state)
                         if delivery is not None:
-                            require(delivery is pending and pending.published and not pending.cell.cut)
+                            require(delivery is pending and pending.cell.published and not pending.cell.cut)
                         if work:
                             limit = min(limit, pending.original.proof.expires)
                         valid()
@@ -402,10 +402,11 @@ class _Coordinates:
 
 @dataclass(slots=True, eq=False, repr=False)
 class _Cell:
-    """Control sees only the original coordinates and a one-way sender veto."""
+    """Control sees only the original coordinates, veto and publication history."""
     coordinates: _Coordinates
     cut: bool = False
     deciding: bool = False
+    published: bool = False
 
     def veto(self) -> None:
         require(not self.deciding)
@@ -445,7 +446,6 @@ class _TurnBinding:
         self.original = _BoundReservation(proof, turns.store, turns.scope, turns.store.db, turns.store.org,
                                           turns.key, turns.child, assignment, cutoff, reserved)
         self.claim = reserved.progress.pending
-        self.published = False
         self.cell = _Cell(_Coordinates(turns._control.identity, assignment, turns.scope, turns.child,
                                        cutoff, self.claim, proof.rights.generation, proof.deadline,
                                        proof.expires, self.lock, id(turns.store.org), id(turns.store.db)))
@@ -479,7 +479,7 @@ class _TurnBinding:
         require(time() < proof.deadline and monotonic() < proof.expires)
 
     def _check(self, proof: Authority) -> None:
-        require(self.published and not self.cell.cut)
+        require(self.cell.published and not self.cell.cut)
         self._identity(proof)
 
     def current(self, process: object | None) -> Evidence | None:
@@ -645,8 +645,16 @@ class _SelectedTurns:
                 limit = _content(store.org, discussion.projection,
                                  (discussion.question, discussion.ledger.content(), None, step, None))
 
+                winner: _Cell | None = None
+
+                def rolled_back() -> None:
+                    # A rejected veto must never release a previous decision.
+                    if winner is not None and not winner.published:
+                        valid()
+                        winner.deciding = False
+
                 valid()
-                with store._transaction(proof, selected=valid) as (c, write_end, latest_anchors):
+                with store._transaction(proof, selected=valid, on_rollback=rolled_back) as (c, write_end, latest_anchors):
                     acceptance_end = write_end
                     second = _selected_family(c, write_end, binding, child, valid)
                     require(second == first and latest_anchors == anchors)
@@ -657,6 +665,7 @@ class _SelectedTurns:
                             self.control.match(binding.pending_owner, store, self.scope, key, confirmed, state)
                             valid()
                             binding.pending_owner.veto()
+                            winner = binding.pending_owner
                         _commit(c, key, confirmed.ledger, step, None, after)
                 committed = action == "stop"
                 valid()

@@ -283,6 +283,13 @@ ConsumeGuard == TRUE
 WriterGuard == TRUE
 ValidationGuard == TRUE
 FirstValidationGuard == TRUE
+DecisionReleaseGuard == TRUE
+DisposalGuard == TRUE
+CleanCloseGuard == TRUE
+ReadGenerationGuard == TRUE
+IdleGuard == TRUE
+IdleSuffixGuard == TRUE
+InputGuard == TRUE
 HandoffInit ==
     /\ KeyedInit
     /\ selection =
@@ -290,7 +297,7 @@ HandoffInit ==
          evidence |-> [a \in Origins |-> NoReceipt], armed |-> [a \in Origins |-> 0],
          cut |-> [a \in Origins |-> 0], reserving |-> "", dormant |-> FALSE,
          matched |-> FALSE, expiredStop |-> FALSE, siblingPending |-> FALSE, competing |-> FALSE, gapRefused |-> FALSE, vetoed |-> FALSE,
-         lateCheck |-> FALSE, badOwner |-> FALSE, rolledDecision |-> FALSE,
+         lateCheck |-> FALSE, badOwner |-> FALSE, rolledDecision |-> "",
          held |-> [a \in Origins |-> NoReceipt], sent |-> [a \in Origins |-> 0],
          transferred |-> [a \in Origins |-> 0], complete |-> [a \in Origins |-> 0],
          retired |-> [a \in Origins |-> 0], finals |-> [a \in Origins |-> <<>>],
@@ -301,7 +308,7 @@ HandoffInit ==
          uncertainty |-> FALSE, rollback |-> FALSE, lost |-> FALSE, reads |-> 0,
          stoppedBy |-> "", lateStopped |-> FALSE, releaseAfterStop |-> FALSE,
          firstLate |-> FALSE, secondLate |-> FALSE, lateAcceptance |-> FALSE,
-         admission |-> "unused", stopAt |-> "unused"]
+         wireCheck |-> <<"ready", FALSE>>, admission |-> "unused", stopAt |-> "unused"]
 
 h == selection
 HandoffLive == h.work /\ h.control /\ h.generation = 0
@@ -348,14 +355,26 @@ FirstAdmissionRefusal ==
 DuplicateRefusal ==
     /\ h.admission = "captured" /\ h.sent.A = h.custody.A /\ HandoffPending("A")
     /\ selection' = [h EXCEPT !.admission = "duplicate-refused"]
+\* The gate covers validation through use. The ordinary path stays
+\* timely and quiet. Also explore a change during the last validation
+\* on A, before its first page or after the first response fragment.
+WireCheck(a) ==
+    IF a = "A" /\ h.stage = "idle" /\ h.admission = "captured" /\ h.custody.A = 2
+    THEN {"ready", "idle-expired", "queued"} ELSE {"ready"}
 WireRelease(a) ==
     /\ HandoffLive /\ h.transferred[a] = h.custody[a] /\ h.custody[a] # 0
-    /\ (a # "A" \/ h.admission # "retired")
+    /\ (a # "A" \/ (h.admission # "retired" /\ h.wireCheck[1] = "ready"))
     /\ (Sender(a) \/ (a = "A" /\ h.stoppedBy # "" /\ ~StopReleaseGuard))
     /\ h.complete[a] # h.custody[a]
-    /\ selection' = [h EXCEPT !.complete[a] = IF h.sent[a] = h.custody[a] THEN h.custody[a] ELSE @,
-            !.sent[a] = h.custody[a],
-            !.releaseAfterStop = @ \/ (a = "A" /\ h.stoppedBy # "")]
+    /\ \E last \in WireCheck(a) :
+        LET partial == h.sent[a] = h.custody[a]
+            checkIdle == IF partial THEN IdleSuffixGuard ELSE IdleGuard
+            refuse == (checkIdle /\ last = "idle-expired") \/ (InputGuard /\ last = "queued")
+        IN selection' = [h EXCEPT
+            !.wireCheck = IF last = "ready" THEN @ ELSE <<last, partial>>,
+            !.complete[a] = IF partial /\ ~refuse THEN h.custody[a] ELSE @,
+            !.sent[a] = IF refuse THEN @ ELSE h.custody[a],
+            !.releaseAfterStop = @ \/ (~refuse /\ a = "A" /\ h.stoppedBy # "")]
 ReceiveReceipt(a) ==
     /\ HandoffLive /\ Sender(a) /\ h.complete[a] = h.custody[a]
     /\ h.held[a] = NoReceipt /\ h.receipt # <<a, h.custody[a]>>
@@ -434,7 +453,8 @@ LossOfReturn ==
     /\ selection' = [h EXCEPT !.returned = FALSE, !.lost = TRUE]
 UsefulRead ==
     /\ h.lost /\ h.control /\ h.reads < 2 /\ h.versions.A = 5
-    /\ selection' = [h EXCEPT !.reads = @ + 1]
+    /\ (ReadGenerationGuard => h.generation = 0)
+    /\ selection' = [h EXCEPT !.reads = @ + 1, !.staleWork = @ \/ h.generation # 0]
 
 Writers == {"selected","keyed","invalid","supplied"}
 Logical(w) == w \in {"invalid","supplied"}
@@ -458,9 +478,26 @@ EndHandoffStop ==
                !.status.A = IF Logical(h.stoppedBy) THEN "summary" ELSE "stopped", !.versions.A = 3,
                !.finals.A = IF h.stoppedBy = "supplied" THEN << <<"supplied",2>> >> ELSE @]
        \/ selection' = [h EXCEPT !.stage = "stop-unknown", !.returned = FALSE]
-       \/ /\ h.dormant /\ Logical(h.stoppedBy) /\ h.work /\ ~h.rolledDecision
-          /\ selection' = [h EXCEPT !.stage = "lost-reserve", !.matched = FALSE,
-                                    !.rolledDecision = TRUE, !.stoppedBy = ""]
+       \/ /\ h.dormant /\ h.rolledDecision = "" /\ (~Logical(h.stoppedBy) \/ h.work)
+          /\ selection' = [h EXCEPT !.stage = "reversed-decision"]
+
+\* The first view has no decision callback. A reversal succeeds while
+\* the original authority is live. Disposal is still outstanding.
+ReverseFirst ==
+    /\ h.stage = "first_dispose" /\ HandoffLive /\ h.recipient = "A" /\ h.anchor = 2
+    /\ selection' = [h EXCEPT !.stage = "reversed-view"]
+DisposeReversal ==
+    /\ h.stage \in {"reversed-decision", "reversed-view"}
+    /\ \E clean \in BOOLEAN :
+        LET callback == h.stage = "reversed-decision"
+            valid == h.control /\ h.generation = 0 /\ (~Logical(h.stoppedBy) \/ h.work)
+            release == callback /\ valid /\ (clean \/ ~CleanCloseGuard)
+        IN selection' = [h EXCEPT
+             !.uncertainty = ~clean /\ (DisposalGuard \/ callback),
+             !.stage = IF ~clean THEN "close-failed" ELSE IF release THEN "lost-reserve" ELSE "refused",
+             !.matched = IF release THEN FALSE ELSE @,
+             !.rolledDecision = IF release THEN h.stoppedBy ELSE @,
+             !.stoppedBy = IF release /\ (DecisionReleaseGuard \/ @ # "selected") THEN "" ELSE @]
 StoppedDelivery ==
     /\ h.stage = "idle" /\ h.stoppedBy # "" /\ h.held.A # NoReceipt /\ ~h.lateStopped
     /\ selection' = [h EXCEPT !.lateStopped = TRUE, !.vetoed = ~Sender("A")]
@@ -488,7 +525,7 @@ HandoffNext ==
         \/ HandoffLayout \/ HandoffLoad \/ FirstDisposal \/ HandoffCompare \/ HandoffCommit
         \/ HandoffDispose \/ HandoffReturn \/ LossOfReturn \/ UsefulRead
         \/ (\E writer \in Writers, owner \in {"original","copy"} : BeginHandoffStop(writer,owner))
-        \/ EndHandoffStop \/ StoppedDelivery \/ HandoffRollback \/ HandoffUnknown
+        \/ EndHandoffStop \/ ReverseFirst \/ DisposeReversal \/ StoppedDelivery \/ HandoffRollback \/ HandoffUnknown
         \/ WorkExpiry \/ ControlExpiry \/ HandoffRevoke \/ HandoffRegrant
         \/ UNCHANGED selection)
     /\ UNCHANGED <<disk,audit,env,wire>>
@@ -514,12 +551,28 @@ HandoffSafety ==
     /\ h.finals.B \in {<<>>, << <<"B",2>> >>}
     /\ (h.status.A = "stopped" => h.custody.A = 2 /\ h.versions.A = 3 /\ h.finals.A = <<>>)
     /\ (h.status.A = "finished" => h.versions.A = 5 /\ h.retired.A >= 2 /\ h.support = <<3>>)
-    /\ (h.uncertainty => h.stage = "held" /\ ~h.returned /\ h.custody[h.recipient] # 0)
+    /\ (h.wireCheck[1] # "ready" => h.complete.A = 0 /\ h.held.A = NoReceipt
+         /\ h.sent.A = IF h.wireCheck[2] THEN 2 ELSE 0)
+    /\ (h.rolledDecision # "" => h.dormant /\ h.cut.A = 2)
+    /\ (h.stage = "lost-reserve" => h.stoppedBy = "")
+    /\ (h.stage = "close-failed" => h.uncertainty /\ ~h.returned /\ HandoffPending("A")
+         /\ h.custody.A = 2 /\ (h.dormant => h.stoppedBy # "" /\ h.cut.A = 2))
+    /\ (h.uncertainty /\ h.stage # "close-failed" => h.stage = "held" /\ ~h.returned /\ h.custody[h.recipient] # 0)
     /\ (h.lost => h.retired.A = 4)
 DormantWitness ==
     ~(h.dormant /\ h.matched /\ h.stoppedBy = "keyed" /\ h.status.A = "stopped")
 DecisionWitness ==
-    ~(h.rolledDecision /\ h.matched /\ h.stoppedBy = "supplied" /\ h.status.A = "summary")
+    ~(Logical(h.rolledDecision) /\ h.matched /\ h.stoppedBy = "supplied" /\ h.status.A = "summary")
+SelectedRollbackWitness ==
+    ~(h.rolledDecision = "selected" /\ h.matched /\ h.stoppedBy = "keyed" /\ h.status.A = "stopped"
+      /\ h.versions.A = 3 /\ h.custody.A = 2 /\ h.cut.A = 2 /\ h.armed.A = 0 /\ HandoffLive)
+ViewCloseWitness ==
+    ~(h.stage = "close-failed" /\ h.uncertainty /\ h.stoppedBy = "" /\ h.anchor = 2 /\ HandoffLive)
+DecisionCloseWitness ==
+    ~(h.stage = "close-failed" /\ h.uncertainty /\ h.stoppedBy = "selected" /\ h.dormant /\ HandoffLive)
+IdlePageWitness == ~(h.wireCheck = <<"idle-expired", FALSE>> /\ HandoffLive)
+IdleSuffixWitness == ~(h.wireCheck = <<"idle-expired", TRUE>> /\ HandoffLive)
+QueuedWitness == ~(h.wireCheck = <<"queued", TRUE>> /\ HandoffLive)
 InvalidWitness ==
     ~(h.stoppedBy = "invalid" /\ h.lateStopped /\ h.vetoed /\ h.status.A = "summary")
 SuppliedWitness ==

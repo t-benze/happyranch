@@ -331,9 +331,10 @@ class _Pipes:
                 continue
             with self.prepared._gate():
                 self.prepared._verify(*extra)
-                require(monotonic() < min(self.idle, self.prepared.deadline))
+                # _verify ends with live owner and admission checks. Neither
+                # they nor the final input poll may consume the idle budget.
                 if not poll.poll(0):
-                    self.prepared._live()
+                    require(monotonic() < min(self.idle, self.prepared.deadline))
                     yield
                     return
             # Input arrived during verification. Never wait inside the gate.

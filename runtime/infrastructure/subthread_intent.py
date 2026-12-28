@@ -533,7 +533,7 @@ class IntentStore:
                         uncertain = True
                         raise
         except BaseException as error:
-            if uncertain or (on_rollback is not None and reversed_write and error is not failure):
+            if uncertain or (reversed_write and error is not failure):
                 raise Lost() from None
             # Only a positive rollback followed by clean disposal can release
             # a dormant logical decision. A replacement close error cannot.

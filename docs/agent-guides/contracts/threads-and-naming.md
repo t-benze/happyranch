@@ -45,10 +45,15 @@ and version after disposal. Selected Stop uses independent live control
 and the original revocation cell, without the raw key or exchange state.
 Both Stops, logical failure, a supplied result and checked delivery revoke
 the exact pending sender under the common gate before a possible write.
-The veto survives uncertainty and covers preparation, every fragment and
-receipt consumption. Unknown ownership prevents the write. After an
-uncertain outcome, keep outside pending state and inspect with fresh
-authorization. A lost response does not authorize a resend.
+The veto covers preparation, each page and fragment, and receipt
+consumption. Finish validation before checking queued input and the
+original idle and exchange deadlines at release. A late fragment cannot
+renew idle. Unknown ownership prevents the write. Only the veto winner
+on a never-published claim can release its decision after proven rollback,
+clean close and revalidation. The veto remains. Any new decision requires
+fresh authority and sealed views. A close failure after reversal is
+uncertain even without a callback. Keep outside pending state and inspect
+with fresh authorization. A lost response does not authorize a resend.
 
 A damaged link blocks operations that depend on it. An open owner can
 still use intact intervals. Orphaned rows prevent a fresh database open

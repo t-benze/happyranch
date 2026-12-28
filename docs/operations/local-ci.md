@@ -7742,6 +7742,17 @@ ends before outer teardown. A duplicate leaves the admitted owner able to
 complete and deliver the bound receipt. The seed checks wake ordering,
 invocation linkage and the exact consumption stamp.
 
+In the overflow case distinguish retained v2 custody after resolution
+from a pending sender. Reject that stale cell, then Stop the nonpending
+v3 through independent control. On a full response pipe, buffer-idle
+keeps work and exchange live past ten seconds. Buffer-input queues an
+unsolicited response before drain. Both require only the prior lines
+and exact queued prefix to EOF, retired pipes, no receipt and unchanged
+pending v2. Compare the matched timely full frame. These cuts do not
+locate expiry inside final validation or input at the last poll. See the
+[finite release and disposal checks](../specs/formal/subthread-intent/README.md)
+for those abstract schedules.
+
 An unchanged committed image establishes the observed durable boundary.
 Review both original SQL deadlines after disposal and the second through
 acceptance. The first protected statement on either handle, tentative SQL

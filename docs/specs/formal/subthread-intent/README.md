@@ -191,11 +191,20 @@ reservations can be pending at the same version. `Attach` retains an opaque
 owner and claim before `HandoffReserve` can take effect. The writer can
 abort, lose the committed return before publication, or publish once.
 `MatchReservation` models fresh sealed inspection of a dormant claim.
-After a proved rollback another logical decision requires a fresh match.
-The sender remains cut. `Transfer` records a single
+After reversal, `DisposeReversal` requires clean close and live validation
+to clear the winning dormant decision. `rolledDecision` identifies the
+writer. Another decision requires a fresh match. The sender remains cut.
+The first view in `ReverseFirst` has no callback. Failed disposal reports
+uncertainty there as well as after a winning veto. `Transfer` records a single
 owner before admission. `FirstAdmissionRefusal` retires its captured ends
 before any release, and `DuplicateRefusal` preserves the winner's ends.
-`WireRelease` separates a first fragment from the last fragment.
+`WireRelease` separates the initial page and first fragment from a suffix.
+Under one gate, `WireCheck` starts with live work and timely idle. Its
+last sample distinguishes a clear path from idle expiry alone or
+disqualifying input arriving during validation. The two idle switches
+isolate the same Python guard at each release position. Refusal freezes
+the prior bytes and prevents completion. Time, renewal and bytes are
+abstracted. This does not place a native overrun.
 `BeginHandoffStop` represents each authorized writer closing eligibility
 before a possible effect. The same actions cover keyed and
 selected Stop, invalid failure and supplied result. The independent cell
@@ -227,7 +236,7 @@ buffer. The model abstracts bytes, parser validity, detached seals and
 anchors, real clocks, lock budgets, SQL, handle retirement and outside
 authority. Proved rollback preserves the prior durable state. Uncertainty
 withholds the return and retains custody. Fresh readback is represented
-by two separately authorized read steps.
+by two separately authorized read steps with the original generation.
 
 Use the Turns SANY and TLC commands above with fresh state paths.
 
@@ -250,6 +259,12 @@ Use the Turns SANY and TLC commands above with fresh state paths.
 | handoffCurrent | Removing the first post-wait work check admits stale protected layout. |
 | handoffCurrentSecond | Removing the second post-wait work check admits stale protected layout after a legitimate first view. |
 | handoffDormantWitness, handoffDecisionWitness | A lost v2 can be stopped. A separately matched supplied decision follows a confirmed dormant rollback. |
+| handoffSelectedRollbackWitness | Selected Stop reverses, closes cleanly and releases only its decision. Fresh matching keyed Stop wins with the sender still cut and original custody. |
+| handoffViewCloseWitness, handoffDecisionCloseWitness | Failed close after reversal holds the first view without a callback or the dormant selected decision with one. |
+| handoffDecisionReleaseGuard, handoffDisposalGuard, handoffCleanCloseGuard | Strand a selected decision after clean rollback, lose uncertainty without a callback or release the winner on failed disposal. |
+| handoffIdlePageWitness, handoffIdleSuffixWitness, handoffQueuedWitness | At live work, block the page or suffix on idle expiry, or the suffix on queued input. |
+| handoffIdleGuard, handoffIdleSuffixGuard, handoffInputGuard | Removing one final check allows progress after idle expiry before the first page or on a partial frame, or despite queued input. |
+| handoffReadGenerationGuard | After loss and regrant, a stale useful read violates safety. |
 | handoffInvalidWitness, handoffSuppliedWitness | A held receipt is vetoed after failure. A supplied result cuts a partial send and B progresses. |
 | handoffGapWitness, handoffExpiredControlWitness | A supplied result wins the consume gap. Live selected control can Stop after work expires. |
 | handoffLateValidationWitness | Expiry after disposal holds a committed result without returning it. |
