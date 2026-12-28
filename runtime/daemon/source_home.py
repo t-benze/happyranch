@@ -177,6 +177,8 @@ class Launch:
         require(re.fullmatch(b"[0-9a-f]{192}", frame) is not None)
         self._address, self._challenge = frame[:64], frame[64:128]
         require(frame[128:] == _fingerprint(self._initial).encode())
+        self._withdrawn = False
+        self._channel: socket.socket | None = None
 
     def locked(self) -> None:
         require(_selection() == self._initial)
@@ -211,24 +213,42 @@ class Launch:
         require(self._ready == self._loaded and state.runtime.root == stable[-1]
                 and settings.daemon_bind_host == "127.0.0.1" and settings.daemon_port == stable[2])
 
-    def serving(self):
+    def serving(self) -> None:
         # Nothing on the event loop waits for the helper or reads user files.
         try:
             threading.Thread(target=self._serve, daemon=True, name="source-home-proof").start()
         except RuntimeError:
             return  # Fail the handshake without bringing down local service.
 
-    def _serve(self):
+    def withdraw(self) -> None:
+        # Uvicorn is about to close the listener. Wake the sole reader and
+        # signal hangup to both proof owners without waiting for the worker.
+        self._withdrawn = True
+        channel = self._channel
+        if channel is not None:
+            try:
+                channel.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass  # The worker already closed it.
+
+    def _serve(self) -> None:
         try:
+            if self._withdrawn:
+                return
             with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as channel:
                 channel.settimeout(1)
                 channel.connect(b"\0hr-home-" + self._address)
-                require(_selection() == self._ready)
+                # Publish before checking withdrawal. A concurrent shutdown
+                # either sees this connected socket or prevents the handshake.
+                self._channel = channel
+                if self._withdrawn:
+                    return
+                require(_selection() == self._ready and not self._withdrawn)
                 channel.sendall(self._challenge)
                 channel.settimeout(None)
                 while channel.recv(2) == b"?":
                     # The trusted side never interprets a runtime path or YAML.
-                    require(_selection() == self._ready)
+                    require(_selection() == self._ready and not self._withdrawn)
                     channel.sendall(b"!")
         except Exception:
             # Loss closes the proof, never the independently running local daemon.

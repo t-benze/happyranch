@@ -164,7 +164,9 @@ dreaming or change live org configuration. See the [memory retirement spec](../s
 
 ## Graceful daemon stop (THR-357 Fix 3)
 
-On TERM, Uvicorn bounds its pre-lifespan connection/task drain to 5 seconds.
+On TERM, the opt-in Linux source launch withdraws its private proof channel
+before Uvicorn closes the listener. Ordinary startup has no such channel.
+Uvicorn bounds its pre-lifespan connection/task drain to 5 seconds.
 It then cancels requests still open (including SSE/streaming) and enters
 lifespan teardown. This leaves 55 seconds of the existing 60-second wrapper
 window: 30 seconds for job grace, up to 5 seconds for job finalizers, and
@@ -3444,7 +3446,10 @@ safe. The selected registration must exist. The flagged child uses umask
 `0077` for new state. Each flagged interpreter supplies the checked
 `config.yaml` bytes to the initial and subsequent Settings calls. Constructor
 arguments still override environment, then YAML, then defaults.
-The launcher uses the configured startup timeout within the helper
+The packaged launcher can activate the installed helper over the system
+bus. This build lacks the downstream source activation backend and refuses
+before daemon spawn or consent. With the complete private interface,
+the launcher uses the configured startup timeout within the helper
 lease, with no curl, log tail or PID/port fallback. A failed or late attempt
 can leave a working local daemon. Verify local state before another start.
 The separate [Linux source Home inspection](../operations/remote-access-runbook.md#linux-source-home-inspection)
@@ -3465,17 +3470,24 @@ directories, including a concurrent creator's directory, keep their mode and
 owner. A group- or world-writable home blocks cleanup discovery across all orgs.
 
 `scripts/daemon.sh start` preserves the previous PID for transition proof and
-launches the daemon. Lock-owning Python startup removes the stale port; the launcher
-waits up to `HAPPYRANCH_DAEMON_START_TIMEOUT` seconds (default `120`, positive
-integers only) for `GET /api/v1/health` to answer on the configured bind host.
-Readiness must name this launch (the uv wrapper or its Python child), so a
-competing daemon cannot hide this launch's lock refusal.
+checks whether it is live. A positive check reports the PID and lock path
+directly and exits 1 before launch. Otherwise the shell launches Python.
+Only the lock owner removes the stale port. The launcher waits up to
+`HAPPYRANCH_DAEMON_START_TIMEOUT` seconds (default `120`, positive integers
+only) for `GET /api/v1/health` to answer on the configured bind host.
+Readiness must name this launch (the uv wrapper or its Python child).
 Wildcard bind addresses are probed through their loopback equivalent. If the
-background process exits or readiness times out, startup exits 1 and prints
-the last 20 lines of `daemon.log`; if `curl` is unavailable, it announces a
-fallback to the fresh `daemon.port` file. Timeout can leave a possible launch
-running; the nonblocking daemon lifetime lock refuses a second startup before
-state/sweeps. Lock refusal is included in the startup log tail. Stop retains
+background process exits early or readiness times out, the shell exits 1
+and prints its own notice naming `daemon.log`, then the last 20 log lines.
+If `curl` is unavailable, the shell announces a fallback to the fresh
+`daemon.port` file. A timeout can leave the launch running. A second daemon
+that encounters the held lock exits 1 before state construction or sweeps,
+preserving the winner's PID and port. Before a usable secrets snapshot,
+the refusal in the log and its tail appears only as
+`org_secret_diagnostic_unavailable`. The notice and closed records alone
+cannot distinguish contention from other startup failures.
+
+The separate stop procedure retains
 60 seconds of TERM grace plus up to 2 seconds to observe exit after KILL;
 every success path also waits up to 2s for lifetime-lock release using the
 checkout's uv/Python and a no-follow nonblocking flock probe. Missing/stale PID

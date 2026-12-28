@@ -1144,3 +1144,44 @@ def test_connector_mount(host, monkeypatch, base: str, case: str, drift: bool) -
         if drift:
             assert (v.root / STATE / NAME).read_bytes() == v.intent.encode()
             assert (v.root / STATE / 'source-home.anchor').read_bytes() == v.intent.anchor()
+
+
+def test_installed_resident(host, monkeypatch) -> None:
+    """The same active, named process is never free to the staged inspector."""
+    root = host.root
+    pid = os.getpid()
+    command = root / f'proc/{pid}/cmdline'
+    executable = root / 'usr/bin/python3'
+    put(executable, b'fixture')
+    put(command, b'/usr/bin/python3\0-I\0/opt/happyranch-desktop/bin/happyranch-remote-access-helper\0')
+    (command.parent / 'exe').symlink_to(executable)
+    fault = ''
+
+    def query(*args: str) -> str:
+        if args[0] == '/usr/bin/busctl':
+            return {'GetNameOwner': 's ":1.8"' if fault == 'owner' else 's ":1.4"',
+                    'GetConnectionUnixProcessID': 'u ' + str(pid + (fault == 'pid')),
+                    'GetConnectionUnixUser': 'u 0', 'NameHasOwner': 'b true'}[args[-3]]
+        if args[-1] == 'list-units':
+            return inventory.HELPER + ' loaded active running'
+        if args[-1] == 'list-jobs' and fault == 'job':
+            return '12 happyranch-managed.target start waiting'
+        if args[-1] == inventory.HELPER:
+            result = native(*args).replace('=inactive', '=active')
+            if fault == 'reload':
+                result = result.replace('Reload=no', 'Reload=yes')
+            return result + '\nSubState=running\nMainPID=' + str(pid + (fault == 'unit'))
+        return native(*args)
+
+    monkeypatch.setattr(inventory, '_query', query)
+    assert status(host) == 'resident-helper'
+    with host.store()._exclusive() as fd:
+        def installed() -> str:
+            return inventory.inspect(root / inventory.PREFIX, held=fd, resident=(':1.4', None))
+        assert installed() == 'free-matching'
+        for fault, expected in (('owner', 'resident-helper'), ('pid', 'resident-helper'),
+                                ('unit', 'unit-drift'), ('reload', 'unit-drift'), ('job', 'active-or-queued')):
+            assert installed() == expected, fault
+        fault = ''
+        put(command, b'/usr/bin/python3\0-I\0/opt/old-helper\0')
+        assert installed() == 'resident-helper'

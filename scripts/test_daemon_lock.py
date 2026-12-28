@@ -1,6 +1,11 @@
 """Standalone daemon lock checks; no retired suite, provider or live runtime."""
 from __future__ import annotations
 
+import atexit
+import errno
+import fcntl
+import json
+import logging
 import os
 import signal
 import stat
@@ -9,6 +14,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import FrameType
 from unittest.mock import patch
 
 from runtime.daemon.lifetime_lock import acquire_daemon_lock
@@ -179,6 +185,49 @@ def observe_creation(creator: str, mask: int) -> None:
     assert os.umask(mask) == mask
 
 
+def observe_lock(trace: Path) -> None:
+    """Observe the actual contender, including the Python child of shell start."""
+    home = Path(os.environ["HAPPYRANCH_DAEMON_HOME"])
+    lock = home / "daemon.lock"
+    forbidden = (str(home / "daemon.token"), str(home / "runtimes.yaml"))
+    refusal: dict[str, object] = {}
+
+    def observe_format(frame: FrameType, event: str, result: object) -> None:
+        if event not in ("call", "return") or frame.f_code is not logging.Handler.format.__code__:
+            return
+        error = sys.exception()
+        if not isinstance(error, OSError):
+            return
+        # Observe the caught error and unformatted record, then the result
+        # of this same handler call. Leave the record and formatter alone.
+        if event == "call":
+            record = frame.f_locals["record"]
+            message = record.getMessage()
+            refusal.update(
+                errno=error.errno, cause=getattr(error.__context__, "errno", None),
+                path=str(error.filename), reason=error.strerror,
+                startup=record.args == (error,) and message == f"daemon startup refused: {error}",
+                maintenance="FAILED (operational-error)" in message,
+            )
+        else:
+            sys.setprofile(None)
+            refusal["closed"] = frame.f_locals["snapshot"] is None and result == "org_secret_diagnostic_unavailable"
+            with trace.open("a") as stream:
+                print(json.dumps(refusal), file=stream)
+
+    def audit(event: str, args: tuple) -> None:
+        if event == "fcntl.flock":
+            fd, operation = args
+            if operation == fcntl.LOCK_EX | fcntl.LOCK_NB and os.path.samestat(os.fstat(fd), lock.lstat()):
+                # Start observing only at the real flock on the winner's inode.
+                atexit.register(sys.setprofile, None)
+                sys.setprofile(observe_format)
+        elif event in ("sqlite3.connect", "socket.bind") or (event == "open" and args[0] in forbidden):
+            trace.with_suffix(".effect").touch()
+
+    sys.addaudithook(audit)
+
+
 class DaemonLockTests(unittest.TestCase):
     def setUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory()
@@ -211,11 +260,57 @@ time.sleep(30)
         self.addCleanup(os.close, held.fd)
         return held
 
+    def assert_lock_refusal(self, command: list[str], pid: str | None, *, shell: bool = False) -> None:
+        holder = self.holder()
+        lock = self.home / "daemon.lock"
+        original = lock.lstat()
+        expected = {"daemon.lock": lock.read_bytes()}
+        if pid is not None:
+            expected.update({"daemon.pid": pid.encode(), "daemon.port": b"1234"})
+            for name in ("daemon.pid", "daemon.port"):
+                (self.home / name).write_bytes(expected[name])
+
+        with tempfile.TemporaryDirectory() as directory:
+            trace = Path(directory) / "refusal"
+            (Path(directory) / "sitecustomize.py").write_text(
+                "from pathlib import Path\n"
+                "from scripts.test_daemon_lock import observe_lock\n"
+                "observe_lock(Path(__file__).with_name('refusal'))\n"
+            )
+            env = {**self.env, "PYTHONPATH": os.pathsep.join((directory, str(ROOT)))}
+            result = subprocess.run(command, cwd=ROOT, env=env, capture_output=True, timeout=15 if shell else 10)
+            self.assertEqual(result.returncode, 1)
+            self.assertEqual(result.stdout, b"")
+            diagnostic = result.stderr
+            if shell:
+                log = self.home / "daemon.log"
+                diagnostic = log.read_bytes()
+                notice = f"daemon exited during startup — see {log}\n".encode()
+                self.assertEqual(result.stderr, notice + b"".join(diagnostic.splitlines(keepends=True)[-20:]))
+            self.assertRegex(diagnostic, rb"\A(?:org_secret_diagnostic_unavailable\n)+\Z")
+
+            self.assertTrue(trace.exists(), "missing held-lock refusal")
+            refusal = json.loads(trace.read_text())
+            self.assertIn(refusal["errno"], (errno.EACCES, errno.EAGAIN))
+            self.assertEqual(refusal["cause"], refusal["errno"])
+            self.assertEqual(refusal["path"], str(lock))
+            self.assertEqual(refusal["reason"], "another daemon is already running on this runtime; "
+                             f"daemon.pid={pid if pid is not None else 'unreadable'}")
+            self.assertTrue(refusal["startup" if pid is not None else "maintenance"])
+            self.assertTrue(refusal["closed"])
+            self.assertFalse(trace.with_suffix(".effect").exists())
+
+        self.assertIsNone(holder.poll())
+        self.assertTrue(os.path.samestat(original, lock.lstat()))
+        with lock.open() as stream, self.assertRaises(BlockingIOError):
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        names = set(expected) | ({"daemon.log"} if shell else set())
+        self.assertEqual({p.name for p in self.home.iterdir()}, names)
+        for name, content in expected.items():
+            self.assertEqual((self.home / name).read_bytes(), content)
+
     def test_second_main_refuses_before_any_startup_effect(self) -> None:
-        self.holder()
-        (self.home / "daemon.pid").write_text("12345")
-        (self.home / "daemon.port").write_text("1234")
-        result = subprocess.run([sys.executable, "-B", "-c", """
+        self.assert_lock_refusal([sys.executable, "-B", "-c", """
 from pathlib import Path
 from unittest.mock import patch
 import runtime.daemon.__main__ as entry
@@ -224,15 +319,7 @@ def build(settings, *, lock_proof=None):
     raise AssertionError('startup reached before refusal')
 with patch.object(entry, '_build_state', build):
     raise SystemExit(entry.main([]))
-"""], cwd=ROOT, env=self.env, capture_output=True, text=True, timeout=10)
-        self.assertEqual(result.returncode, 1, result.stderr)
-        self.assertIn("another daemon is already running on this runtime", result.stderr)
-        self.assertIn(str(self.home / "daemon.lock"), result.stderr)
-        self.assertIn("daemon.pid=12345", result.stderr)
-        self.assertEqual(sorted(p.name for p in self.home.iterdir()),
-                         ["daemon.lock", "daemon.pid", "daemon.port"])
-        self.assertEqual((self.home / "daemon.pid").read_text(), "12345")
-        self.assertEqual((self.home / "daemon.port").read_text(), "1234")
+"""], "12345")
 
     def test_lock_released_after_holder_sigkill(self) -> None:
         child = self.holder()
@@ -397,8 +484,7 @@ print('ordering and error-tail lock observed')
         self.assertFalse((self.home / "auth_token").exists())
 
     def test_maintenance_refuses_held_lock_without_pid(self) -> None:
-        self.holder()
-        result = subprocess.run([sys.executable, "-B", "-c", """
+        self.assert_lock_refusal([sys.executable, "-B", "-c", """
 from unittest.mock import patch
 import runtime.daemon.__main__ as entry
 def registry():
@@ -406,28 +492,12 @@ def registry():
     raise AssertionError('offline DB preflight reached under another holder')
 with patch.object(entry.runtimes, 'load', registry):
     raise SystemExit(entry.main(['--maintenance']))
-"""], cwd=ROOT, env=self.env, capture_output=True, text=True, timeout=10)
-        self.assertEqual(result.returncode, 1, result.stderr)
-        self.assertIn("FAILED (operational-error)", result.stderr)
-        self.assertNotIn(str(self.home), result.stderr)
-        self.assertEqual(sorted(p.name for p in self.home.iterdir()), ["daemon.lock"])
+"""], None)
 
     def test_shell_start_preserves_pid_and_reports_lock_refusal(self) -> None:
-        self.holder()
         dead = subprocess.Popen([sys.executable, "-c", "pass"])
         dead.wait(timeout=3)
-        (self.home / "daemon.pid").write_text(str(dead.pid))
-        (self.home / "daemon.port").write_text("1234")
-        result = subprocess.run(["bash", "scripts/daemon.sh", "start"], cwd=ROOT,
-                                env=self.env, capture_output=True, text=True, timeout=15)
-        self.assertEqual(result.returncode, 1, result.stderr)
-        self.assertIn("another daemon is already running on this runtime", result.stderr)
-        self.assertIn(str(self.home / "daemon.lock"), result.stderr)
-        self.assertTrue((self.home / "daemon.pid").exists())
-        self.assertTrue((self.home / "daemon.port").exists())
-        self.assertEqual((self.home / "daemon.pid").read_text(), str(dead.pid))
-        self.assertEqual((self.home / "daemon.port").read_text(), "1234")
-        self.assertFalse((self.home / "auth_token").exists())
+        self.assert_lock_refusal(["bash", "scripts/daemon.sh", "start"], str(dead.pid), shell=True)
 
     def test_shell_does_not_report_competing_daemon_ready(self) -> None:
         self.holder()

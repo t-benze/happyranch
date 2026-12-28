@@ -1463,15 +1463,13 @@ other platforms and the existing DIY/lab providers retain their fixed targets.
 
 #### Linux source launch proof (THR-421 #53–56)
 
-This tree implements launch and per-connection proof, a staged Linux host
-inspector and private ownership exclusion. No source bus object,
-polkit action, launcher installation, activation, watcher, enrollment or service
-selection ships here. The exact shell spelling is reserved. Without the matching
-installed companion it refuses before local launch. There is no fallback to
-ordinary start or to the release verifier. The existing packaged exclusions,
-credential reader, pairing and policy remain in force.
+The Linux payload includes the launcher, source bus object, distinct polkit
+action, watcher and staged inspector. Source Home remains unavailable.
+The package lacks the source activation consumer. Arm refuses before
+the daemon starts or a prompt appears. There is no release fallback,
+provisioning, persistent claim, device grant or network activation here.
 
-**Fixed interface for the companion.** The future package must install the
+**Fixed interface for the companion.** The package installs the
 reviewed `runtime/remote_access/source_launcher.py` as
 `/opt/happyranch-desktop/bin/happyranch-source-home-v1`, with the fixed
 `source_files.py`, `source_health.py` and `source_proof.py` siblings. Use
@@ -1480,15 +1478,26 @@ root-owned payload outside the checkout. The launcher runs as the invoking
 user in the checkout. Only that user executes uv and reads their YAML.
 
 1. Open a private connection to the system bus at `/run/dbus/system_bus_socket`.
-   Require the root-owned unique owner of `ai.happyranch.RemoteAccess1` and
+   If unowned, call StartServiceByName once on the bus daemon for this fixed
+   service. Pin the unique root owner of `ai.happyranch.RemoteAccess1` and
    introspect `/ai/happyranch/RemoteAccess1/Source`, interface
-   `ai.happyranch.RemoteAccess1.Source1`. Both methods take zero inputs.
+   `ai.happyranch.RemoteAccess1.Source1`. All three methods take zero inputs.
    Reject extra arguments, FDs, stale builds, partial inventory, nondefault
    release layouts or conflicts before Arm. The companion must verify all
    installed siblings and dependencies, including the probe, active desktop
    and fresh admin path, and hold its idle exit while an attempt is live.
    No root-facing path, host, port, PID, unit, option or YAML parameter exists.
-2. The future method owner serializes one slot. `Arm() → (sss)` constructs
+   The common helper always loads the release ownership guard, including
+   `source_record`. The optional Source1 extension requires the entry's
+   pinned manifest, root custody and matching modes and hashes. Before any
+   sibling import, the entry checks the fixed parents and manifest metadata
+   before opening for data. It pins at most 4 MiB from a nonblocking,
+   no-follow regular descriptor with stable identity, size and timestamps.
+   Even a FIFO without a writer must leave release dispatch available. The helper
+   executes the checked module bytes directly, including the worker's
+   dependencies. Missing, invalid or mixed source files leave packaged
+   StatusV2 and Disable subject to their usual release gates.
+2. Source1 uses the global helper mutation slot. `Arm() → (sss)` constructs
    `source_proof.Arm(connection, invocation_sender)` and returns its one-shot
    `reply()` privately. The profile is `source-launch-v1`. The address suffix
    and independent challenge are each 64 lowercase hex characters. Never log
@@ -1497,6 +1506,10 @@ user in the checkout. Only that user executes uv and reads their YAML.
    at least 1000), boot, start ticks, pidfd and evidence across mount views.
    Use a 120 s monotonic lease. Expire and close the slot even if Verify never
    arrives. Sender disappearance, cancellation and teardown call `close()`.
+   Before permitting spawn and again before consent and transfer, the
+   worker checks B8's six optional service mounts. An absent path or
+   otherwise eligible writable empty directory is fine. A read-only or
+   indeterminate mount refuses the attempt and retires the helper.
 3. The launcher preflights the same effective Settings and ordinary active,
    first or default registration as the daemon. Both user processes check the
    private home and read at most 1 MiB of config from a verified descriptor
@@ -1521,7 +1534,10 @@ user in the checkout. Only that user executes uv and reads their YAML.
    observed uv parent establish the new owner. The one-use challenge is
    followed only by single-byte liveness queries and replies. All participants
    must share host PID, user and network namespaces. Private mount views must
-   agree on the pinned objects.
+   agree on the pinned objects. On shutdown the flagged daemon withdraws
+   this channel permanently before Uvicorn closes the listener. A late
+   proof worker cannot restore it. The pidfd may still be live throughout
+   HTTP drain and lifespan teardown.
 4. `Verify() → (s)` calls `arm.verify(invocation_sender)` off the dispatch loop.
    Return `local-ready` only on success, otherwise a closed error. Verify the
    process set, named lock inode and exclusive kernel FLOCK holder, fresh PID,
@@ -1531,7 +1547,7 @@ user in the checkout. Only that user executes uv and reads their YAML.
    bounded HTTP 200 JSON, status ok, an active runtime and compatibility with
    client contract 1 (minimum daemon 1). No proxy, redirect, credentials or
    marker-only health. Recheck after the probe. Local readiness confers no
-   consent. The launcher reports separate outcomes and exits nonzero here.
+   consent. The launcher reports local and Home outcomes separately.
 5. `arm.resolve()` and `arm.confirm(local_port, daemon_port)` implement the
    internal socket verifier for the existing readiness and HTTP forwarder
    seams during this live attempt. Each new connection repeats the checks.
@@ -1544,14 +1560,64 @@ user in the checkout. Only that user executes uv and reads their YAML.
    final process and channel observations before health traffic, readiness
    or returning either socket permission. Expiry and loss are terminal.
 
-Before actual Enable the installed owner must recheck the live attempt and
-obtain fresh source-specific admin authorization, then recheck before effects
-and publication. A future generation-bound watcher must assume lifetime proof
-before launcher exit and fence opens and live streams on loss. Require explicit
-protected provenance when selecting that verifier at startup and rebuild.
-Never use a retained port or a release record as source authority. Token
-staging and equality, network activation, recovery, device consent and sharing
-controls remain separate work. Same-UID source code is not attested.
+6. Only that sender may now call `Enable() → (s)` on the pinned unique
+   owner. Correlate the direct method reply to that request. Check the same
+   local active graphical login session, root authority and exact launch.
+   The separate `ai.happyranch.remote-access.enable-source` action requires
+   fresh active `auth_admin`, without retention. A missing prerequisite,
+   denial or cancellation cannot issue a transfer. Unsettled cancellation
+   seals the slot until a terminal result or cancellation acknowledgment.
+   From verified health, poll the daemon pidfd and channel hangup without
+   reading any proof traffic. Check queued results again on dispatch, on
+   the 200 ms timer, at grant and at commit. Loss suppresses a queued
+   prompt and cancels the exact pending authorization ID. Neither a late
+   grant nor a cancellation callback can advance a different attempt.
+   The 120 s Arm deadline still bounds the whole exchange. Neither the
+   prompt nor waiting for PID 1 renews it. Blocking checks run off dispatch.
+7. After grant the helper starts only the installed static
+   `happyranch-source-watcher.service` with restart disabled. Authenticate
+   both ends of a one-shot abstract Unix sequenced-packet connection by
+   root peer credentials, pidfds and PID 1's actual main processes.
+   Pass the already authenticated channel and daemon pidfd by SCM_RIGHTS.
+   The watcher checks the running build, daemon peer and transferred pidfd,
+   obtains its own pin and reproduces the launch evidence. Only then does
+   it duplicate the matching pidfd for exit observation and challenge the
+   same channel before acknowledging. The helper rechecks the locked
+   inventory, caller and launch after acknowledgment. A single commit
+   packet orders that decision against cancellation. Loss beforehand
+   discards the offer. After matching the commit, the watcher finishes
+   the blocking manifest check before it challenges the daemon and verifies
+   current serving proof again. It checks the original Arm deadline after
+   that validation, immediately before sending the receipt without waiting.
+   A matching receipt lets the helper relinquish proof.
+   Only then may the launcher and idle helper normally exit. The watcher
+   can tolerate reparenting and still requires the same live daemon, boot,
+   process start, executable, channel, markers, lock and socket ownership.
+8. The private consumer must be the manifest-bound installed
+   `libexec/remote-access/source_activation.py` with read-only preflight and
+   lifetime handling. It is absent in this release. The watcher has no
+   public verifier or restart adoption. It checks continuously and on
+   each resolve and connected confirm. Death, channel loss or mismatch
+   ends proof independently of an outstanding consumer. Precommit EOF
+   from the authenticated live helper discards the offer. On ordinary
+   shutdown the watcher observes channel hangup before local close and
+   fences proof, including fresh opens. Withdrawal during the first challenge
+   suppresses acknowledgment. Withdrawal during validation after commit
+   suppresses the receipt. Both close the exchange without a consumer hold
+   so the helper can settle and release admission during the drain.
+   The watcher then allows up to 60 seconds for confirmed exit on the duplicate of the
+   same daemon pidfd, covering the wrapper's stop budget. This wait grants
+   no authority and cannot renew the lease. Both retire cleanly.
+   Unconfirmed loss and consumer faults fail the unit. A new launch must
+   pass independent inventory after quiescence. Failed, queued, active
+   or mixed units still block. A `proof-transferred` reply confers no
+   serving authority. All launcher outcomes in this version exit nonzero. A lost reply leaves the result
+   unconfirmed. Never adopt or stop a late local winner.
+
+The later activation owner must bind this exact operation before serving,
+stage and compare credentials, and fence opens and live streams on loss.
+Network activation, recovery, enrollment and sharing controls remain
+separate work. Same-UID source code is not attested.
 See the [bounded model](../../specs/formal/source-home/README.md).
 
 #### Linux source Home ownership before provisioning
@@ -1559,7 +1625,12 @@ See the [bounded model](../../specs/formal/source-home/README.md).
 The [operator preflight](../../operations/remote-access-runbook.md#linux-source-home-inspection)
 uses the same fixed system inventory as the private bundled owner. Missing
 evidence refuses. A matching inert package is required to claim. A resident
-helper cannot yet prove its build, so it blocks this step. An advisory free
+helper always blocks the staged inspector. Only Source1 under both
+activation flocks can account for its own exact bus owner, PID, system
+interpreter, command and running unit, plus the authenticated watcher
+during transfer. Match the manifest captured at startup against the
+current package. Changed activation directory, epoch, unit or payload
+refuses. No other active unit or queued operation is exempt. An advisory free
 result never authorizes a write. Only a future trusted caller can supply the
 independent live launch and fresh authorization check to `_SourceStore`.
 No source claimant ships on the bus, in a command or in package installation.

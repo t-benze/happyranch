@@ -506,9 +506,12 @@ class DebPackageTests(unittest.TestCase):
             'bin/happyranch-remote-access-policy-renew': (BUILDER.parent / 'bin/happyranch-remote-access-policy-renew').read_text(),
         }
         worker = BUILDER.parents[2] / 'runtime/remote_access'
+        files['bin/happyranch-source-home-v1'] = (worker / 'source_launcher.py').read_text()
+        for name in ('source_files.py', 'source_health.py', 'source_proof.py'):
+            files['bin/' + name] = (worker / name).read_text()
         for source in (*worker.glob('*.py'), worker / 'route_policy.json'):
             files['python/lib/python3.12/site-packages/runtime/remote_access/' + source.name] = source.read_text()
-        for name in ('source_inventory', 'source_record', 'remote_access_helper',
+        for name in ('source_inventory', 'source_record', 'source_service', 'source_watcher', 'remote_access_helper',
                      'helper_owner', 'helper_control', 'release_verifier',
                      'status_v2', 'home_audit', 'helper_generation', 'helper_lifecycle', 'helper_invite'):
             files['libexec/remote-access/' + name + '.py'] = (
@@ -864,6 +867,7 @@ class DebPackageTests(unittest.TestCase):
                         ('dbus/ai.happyranch.RemoteAccess1.conf', 'usr/share/dbus-1/system.d/ai.happyranch.RemoteAccess1.conf'),
                         ('dbus/ai.happyranch.RemoteAccess1.service', 'usr/share/dbus-1/system-services/ai.happyranch.RemoteAccess1.service'),
                         ('polkit/ai.happyranch.remote-access.policy', 'usr/share/polkit-1/actions/ai.happyranch.remote-access.policy'),
+                        ('systemd/happyranch-source-watcher.service', 'usr/lib/systemd/system/happyranch-source-watcher.service'),
                         ('systemd/happyranch-remote-access-helper.service', 'usr/lib/systemd/system/happyranch-remote-access-helper.service'),
                         ('bin/happyranch-remote-access-helper', 'opt/happyranch-desktop/bin/happyranch-remote-access-helper'),
                         ('bin/source-home-inspect', 'opt/happyranch-desktop/bin/source-home-inspect'),
@@ -882,7 +886,7 @@ class DebPackageTests(unittest.TestCase):
                     self.assertEqual((state.uid, state.gid, state.mode), (0, 0, 0o700))
                     self.assertEqual(list((installed / 'var/lib/happyranch-remote-access').iterdir()), [])
                     self.assertFalse((installed / 'etc/systemd/system').exists(), 'no enablement links')
-                    for name in ('source_inventory', 'source_record', 'remote_access_helper',
+                    for name in ('source_inventory', 'source_record', 'source_service', 'source_watcher', 'remote_access_helper',
                                  'helper_owner', 'helper_control', 'release_verifier',
                                  'status_v2', 'home_audit', 'helper_generation', 'helper_lifecycle', 'helper_invite'):
                         source = BUILDER.parents[2] / 'runtime/remote_access' / (name + '.py')
@@ -922,7 +926,33 @@ class DebPackageTests(unittest.TestCase):
                 self.assertTrue(manifest.is_file())
                 inventory = json.loads(manifest.read_bytes())
                 self.assertEqual(inventory['version'], '0.1.0-1')
-                for member in ('bin/source-home-inspect', 'libexec/remote-access/source_inventory.py',
+                check = '''import hashlib, os, runpy, sys
+from pathlib import Path
+prefix = Path(sys.argv[1])
+entry = prefix / 'bin/happyranch-source-home-v1'
+launcher = runpy.run_path(str(entry))
+lstat = Path.lstat
+def mapped(path):
+    info = lstat(path)
+    assert path.is_relative_to(prefix.parent)
+    return os.stat_result((*info[:4], 0, 0, *info[6:]))
+pin = hashlib.sha256((prefix / 'source-home-manifest.json').read_bytes()).digest()
+Path.lstat = mapped
+helper = runpy.run_path(str(prefix / 'libexec/remote-access/remote_access_helper.py'),
+                        init_globals={'_source_build': pin})
+Path.lstat = lstat
+watcher = runpy.run_path(str(prefix / 'libexec/remote-access/source_watcher.py'))
+assert launcher['OBJECT'] == helper['_source_service'].OBJECT
+assert Path(watcher['proof'].__file__) == prefix / 'bin/source_proof.py'
+assert Path(watcher['proof']._files.__file__) == prefix / 'bin/source_files.py'
+assert not any(n.startswith('runtime.') for n in sys.modules)
+'''
+                subprocess.run(['/usr/bin/python3', '-I', '-B', '-c', check, prefix],
+                               cwd=installed, env={}, check=True, timeout=5)
+                for member in ('bin/happyranch-source-home-v1', 'bin/source_files.py',
+                               'bin/source_proof.py', 'bin/source_health.py',
+                               'libexec/remote-access/source_watcher.py', 'libexec/remote-access/source_service.py',
+                               'bin/source-home-inspect', 'libexec/remote-access/source_inventory.py',
                                'libexec/remote-access/source_record.py',
                                'python/lib/python3.12/site-packages/runtime/remote_access/source_ownership.py'):
                     path = prefix / member
@@ -992,6 +1022,10 @@ class DebPackageTests(unittest.TestCase):
                                          'libexec/remote-access/helper_generation.py',
                                          'libexec/remote-access/helper_lifecycle.py',
                                          'libexec/remote-access/helper_invite.py',
+                                         'bin/happyranch-source-home-v1', 'bin/source_health.py',
+                                         'bin/source_files.py', 'bin/source_proof.py',
+                                         'libexec/remote-access/source_service.py',
+                                         'libexec/remote-access/source_watcher.py',
                                          'bin/source-home-inspect',
                                          'libexec/remote-access/source_inventory.py',
                                          'libexec/remote-access/source_record.py',

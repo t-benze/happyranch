@@ -200,7 +200,11 @@ install -m 755 "$WORK/source/packaging/linux/bin/happyranch-remote-access-helper
 install -m 755 "$WORK/source/packaging/linux/bin/happyranch-remote-access-policy-renew" \
     "$PAYLOAD/bin/happyranch-remote-access-policy-renew"
 install -m 755 "$WORK/source/packaging/linux/bin/source-home-inspect" "$PAYLOAD/bin/source-home-inspect"
-for helper_source in source_inventory source_record remote_access_helper helper_owner helper_control release_verifier status_v2 home_audit helper_generation helper_lifecycle helper_invite; do
+install -m 755 "$WORK/source/runtime/remote_access/source_launcher.py" "$PAYLOAD/bin/happyranch-source-home-v1"
+for module in source_files source_health source_proof; do
+    install -m 644 "$WORK/source/runtime/remote_access/$module.py" "$PAYLOAD/bin/$module.py"
+done
+for helper_source in source_inventory source_record source_service source_watcher remote_access_helper helper_owner helper_control release_verifier status_v2 home_audit helper_generation helper_lifecycle helper_invite; do
     install -m 644 "$WORK/source/runtime/remote_access/$helper_source.py" \
         "$PAYLOAD/libexec/remote-access/$helper_source.py"
 done

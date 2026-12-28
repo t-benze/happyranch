@@ -1,4 +1,4 @@
-"""Unprivileged /usr/bin/python3 -I entry for the future installed companion.
+"""Unprivileged /usr/bin/python3 -I entry for the installed companion.
 
 The installed copy needs its fixed source_files sibling. No target arguments,
 caller-provided FDs or environment-selected bus. No activation operation here.
@@ -30,6 +30,19 @@ def _call(bus, method, owner=None, *, timeout=2000, subject=BUS):
     return bus.call_sync(*args, None, Gio.DBusCallFlags.NO_AUTO_START, timeout, None).unpack()
 
 
+def _activate(bus: Gio.DBusConnection) -> str:
+    # Start only the fixed service. Never activate a replacement while
+    # rechecking an in-progress launch.
+    if _call(bus, "NameHasOwner") == (True,):
+        return _owner(bus)
+    result, = bus.call_sync(DBUS, "/org/freedesktop/DBus", DBUS, "StartServiceByName",
+                            GLib.Variant("(su)", (BUS, 0)), GLib.VariantType.new("(u)"),
+                            Gio.DBusCallFlags.NO_AUTO_START, 15000, None).unpack()
+    if result not in (1, 2):
+        raise ValueError
+    return _owner(bus)
+
+
 def _owner(bus):
     name, = _call(bus, "GetNameOwner")
     uid, = _call(bus, "GetConnectionUnixUser", subject=name)
@@ -44,7 +57,7 @@ def _require_interface(bus, owner):
     if len(xml) > 65536:
         raise ValueError
     interface, = ElementTree.fromstring(xml).findall(f"interface[@name='{INTERFACE}']")
-    for method, count in (("Arm", 3), ("Verify", 1)):
+    for method, count in (("Arm", 3), ("Verify", 1), ("Enable", 1)):
         entry, = interface.findall(f"method[@name='{method}']")
         if [(arg.get("direction"), arg.get("type")) for arg in entry.findall("arg")] != [("out", "s")] * count:
             raise ValueError
@@ -63,7 +76,7 @@ def _launch(bus):
         files.require(re.fullmatch("[1-9][0-9]*", timeout) is not None)
         timeout = int(timeout)
         files.require(timeout <= 2_147_483)
-        owner = _owner(bus)
+        owner = _activate(bus)
         _require_interface(bus, owner)
         reason = "check source registration, loopback settings and existing daemon"
         result = subprocess.run(["uv", "run", "python", "-m", "runtime.daemon.source_home"],
@@ -71,7 +84,7 @@ def _launch(bus):
                                 stderr=subprocess.DEVNULL, timeout=timeout, check=True)
         files.require(re.fullmatch(rb"[0-9a-f]{64}\n", result.stdout) is not None)
         reason = "matching, available companion required"
-        profile, address, challenge = _call(bus, "Arm", owner)
+        profile, address, challenge = _call(bus, "Arm", owner, timeout=30000)
         files.require(profile == PROFILE and _owner(bus) == owner)
         frame = (address + challenge).encode("ascii") + result.stdout[:-1]
         files.require(len(address) == 64 and re.fullmatch(b"[0-9a-f]{192}", frame) is not None)
@@ -94,7 +107,17 @@ def _launch(bus):
         if (_call(bus, "Verify", owner, timeout=timeout * 1000) == ("local-ready",)
                 and owner == _owner(bus) and child.poll() is None):
             status = "Local daemon ready."
-            reason = "activation unavailable in this version"
+            try:
+                result = _call(bus, "Enable", owner, timeout=122000)
+                if owner == _owner(bus) and result in (("proof-transferred",), ("unavailable",)):
+                    reason = "activation unavailable in this version"
+                else:
+                    reason = "handoff unknown"
+            except (Exception, KeyboardInterrupt):
+                status = "Local daemon was ready. Current state unknown."
+                reason = "authorization or handoff unconfirmed"
+            if child.poll() is not None:
+                status = "Local launcher exited."
     except (Exception, KeyboardInterrupt):
         if child is not None:
             status = ("Local launcher exited." if child.poll() is not None

@@ -530,10 +530,19 @@ on `<daemon_home>/daemon.lock` before token creation, settings, `_build_state`,
 startup sweeps, listener binding or PID publication. The owned regular file is
 opened no-follow with owner-only permissions; symlinks and hardlinks refuse.
 The descriptor remains open through main's error/shutdown tails until process
-exit, including kernel release after SIGKILL. A competing daemon exits nonzero
-with the lock path and a strictly readable PID, if available. Never unlink or
-replace the lock file: that would create a different lock inode. Hidden cleanup,
-workflow-integrity and connector helper dispatches remain separate processes
+exit, including kernel release after SIGKILL. Never unlink or replace the lock
+file because that would create a different lock inode.
+
+On contention, `acquire_daemon_lock` raises `OSError` with the flock errno,
+lock path, refusal reason and the strictly read `daemon.pid` value or
+`unreadable`. Startup records that error internally. Maintenance classifies
+it as `FAILED (operational-error)` before formatting. Both exit 1 without
+altering the holder's lock or serving markers. Before a usable secrets
+snapshot, [closed logging](../org-secrets.md) renders each record as
+`org_secret_diagnostic_unavailable` on stderr, including when the launcher
+redirects it to `daemon.log`. That text alone cannot identify contention.
+
+Hidden cleanup, workflow-integrity and connector helpers run in separate processes
 before daemon startup. Offline `--maintenance` also acquires the lock before
 registry/SQLite access, within its existing redacted failure boundary, and
 retains its additional PID guard; it never writes serving PID/port markers.

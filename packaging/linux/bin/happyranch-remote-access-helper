@@ -2,10 +2,47 @@
 """Package-owned, zero-option root helper entry; no bundled/user imports."""
 from __future__ import annotations
 
+import hashlib
+import os
+from pathlib import Path
 import runpy
+import stat
 import sys
+
+
+def _source_pin() -> bytes | None:
+    path = Path('/opt/happyranch-desktop/source-home-manifest.json')
+    for directory in (path.parent.parent, path.parent):
+        parent = directory.lstat()
+        if not stat.S_ISDIR(parent.st_mode) or parent.st_uid != 0 or parent.st_mode & 0o022:
+            return None
+    before = path.lstat()
+    if (not stat.S_ISREG(before.st_mode) or before.st_nlink != 1 or before.st_mode & 0o7022
+            or (before.st_uid, before.st_gid) != (0, 0) or before.st_size > 4 << 20):
+        return None
+
+    def unchanged(info: os.stat_result) -> bool:
+        return (info[:7] == before[:7] and info.st_mtime_ns == before.st_mtime_ns
+                and info.st_ctime_ns == before.st_ctime_ns)
+
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as stream:
+        if not unchanged(os.fstat(stream.fileno())):
+            return None
+        data = stream.read(before.st_size + 1)
+        if (len(data) != before.st_size or not unchanged(os.fstat(stream.fileno()))
+                or not unchanged(path.lstat())):
+            return None
+    return hashlib.sha256(data).digest()
+
 
 if len(sys.argv) != 1:
     raise SystemExit('invalid-request')
+# Pin before loading any installed siblings. Missing source custody must
+# disable Source1 without changing packaged release admission.
+sys.dont_write_bytecode = True
+try:
+    build = _source_pin()
+except OSError:
+    build = None
 runpy.run_path('/opt/happyranch-desktop/libexec/remote-access/remote_access_helper.py',
-               run_name='__main__')
+               run_name='__main__', init_globals={'_source_build': build})

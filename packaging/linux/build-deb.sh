@@ -110,6 +110,9 @@ with tempfile.TemporaryDirectory(prefix='happyranch-deb-') as temporary:
             parser.error('payload symlink escapes its prefix')
     for required in ('bin/happyranch', 'bin/happyranch-daemon', 'bin/happyranch-app',
                      'bin/happyranch-remote-access-helper', 'bin/source-home-inspect',
+                     'bin/happyranch-source-home-v1', 'bin/source_files.py', 'bin/source_health.py',
+                     'bin/source_proof.py', 'libexec/remote-access/source_service.py',
+                     'libexec/remote-access/source_watcher.py',
                      'libexec/remote-access/source_inventory.py',
                      'libexec/remote-access/source_record.py',
                      'bin/happyranch-remote-access-policy-renew',
@@ -152,6 +155,14 @@ with tempfile.TemporaryDirectory(prefix='happyranch-deb-') as temporary:
         source = inventory / copy.name
         if copy.is_symlink() or not source.is_file() or copy.read_bytes() != source.read_bytes():
             parser.error('mixed Home helper payload')
+    for entry, source in (
+        ('happyranch-source-home-v1', inventory / 'source_launcher.py'),
+        ('happyranch-remote-access-helper', packaging / 'bin/happyranch-remote-access-helper'),
+        *((name, inventory / name) for name in ('source_files.py', 'source_proof.py', 'source_health.py')),
+    ):
+        copy = payload / 'bin' / entry
+        if copy.is_symlink() or copy.read_bytes() != source.read_bytes():
+            parser.error('mixed Home entry payload')
     inspector = payload / 'bin/source-home-inspect'
     if (inspector.is_symlink() or not inspector.stat().st_mode & 0o111
             or inspector.read_bytes() != (packaging / 'bin/source-home-inspect').read_bytes()):
@@ -205,6 +216,7 @@ with tempfile.TemporaryDirectory(prefix='happyranch-deb-') as temporary:
         ('dbus/ai.happyranch.RemoteAccess1.conf', 'usr/share/dbus-1/system.d/ai.happyranch.RemoteAccess1.conf'),
         ('dbus/ai.happyranch.RemoteAccess1.service', 'usr/share/dbus-1/system-services/ai.happyranch.RemoteAccess1.service'),
         ('polkit/ai.happyranch.remote-access.policy', 'usr/share/polkit-1/actions/ai.happyranch.remote-access.policy'),
+        ('systemd/happyranch-source-watcher.service', 'usr/lib/systemd/system/happyranch-source-watcher.service'),
         ('systemd/happyranch-remote-access-helper.service', 'usr/lib/systemd/system/happyranch-remote-access-helper.service'),
         ('systemd/happyranch-remote-access-policy-renew.service', 'usr/lib/systemd/system/happyranch-remote-access-policy-renew.service'),
         ('systemd/happyranch-remote-access-policy-renew.timer', 'usr/lib/systemd/system/happyranch-remote-access-policy-renew.timer'),
