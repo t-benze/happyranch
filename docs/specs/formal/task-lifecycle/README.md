@@ -10,6 +10,118 @@ or merge gate is added.
 
 New risky lifecycle changes must update a model per the [coding practice rules](../../../agent-guides/contracts/coding-practice-rules.md).
 
+## Fresh ordinary completions
+
+Manual review aid (THR-463). Rerun both checks after changing the three guards,
+stored statuses, admission, consumption or revisit. Recheck this mapping first.
+[Path B §A](../../2026-06-27-task-status-pathB-stored-design.md) and the
+[orchestrator contract](../../../agent-guides/orchestrator-contracts.md) make
+`completed`, `failed`, `cancelled` and `superseded` terminal. Fresh admission
+must refuse any of them. A delayed consumer that observes one must preserve
+that exact status, even across a retry on another ID.
+
+### Source membership
+
+From the repo root with Python 3.12+ and an absolute scratch `TMPDIR` outside
+the repo, run through the first Python command for real source. The rest
+demonstrates drift in copies only (Bash, expect exit 1 on the altered input).
+
+```bash
+set -eu
+check=scripts/check_task_terminal_states.py
+python3 -I "$check"
+copy=$(mktemp -d "$TMPDIR/source.XXXXXX")
+route=runtime/daemon/routes/tasks.py
+db=runtime/infrastructure/database.py
+step=runtime/orchestrator/run_step.py
+for f in runtime/models.py "$route" "$db" "$step"; do
+  mkdir -p "$copy/$(dirname "$f")"
+  cp "$f" "$copy/$f"
+done
+sed '/^_TERMINAL_TASK_STATUSES =/,/^})/s/TaskStatus.FAILED, //' "$route" > "$copy/$route"
+sed '/task\["status"\] in {$/,/^ *}:/s/"failed", //' "$db" > "$copy/$db"
+sed '/^TERMINAL_STATES =/,/^})/s/TaskStatus.FAILED,/TaskStatus.ESCALATED,/' "$step" > "$copy/$step"
+rc=0
+python3 -I "$check" --source-root "$copy" || rc=$?
+test "$rc" = 1
+for f in "$route" "$db" "$step"; do cp "$f" "$copy/$f"; cmp "$f" "$copy/$f"; done
+python3 -I "$check" --source-root "$copy"
+python3 -I "$check"
+```
+
+At `b57407fbafa5` on 2026-12-28 (Python 3.14.4), real source exited 0.
+Even with **all three** omitting `failed`, exit 1 reported `missing ['failed']`
+at tasks.py:494, database.py:2057 and run_step.py:73, plus `extra ['escalated']`
+at run_step.py:73. Restore all four and keep escalated nonterminal. No
+`cancelled_at` marker can hide an omission in this comparison. All copies
+matched on restoration, originals matched Git and both clean runs exited 0.
+Missing input and an inverted writer comparison separately exited 2.
+
+The AST reader resolves literal `TaskStatus` values in `_TERMINAL_TASK_STATUSES`
+and `TERMINAL_STATES`. It looks for a positive `row["status"] in {...}` in the
+writer's refusal alongside `row is None`. Review unfamiliar syntax. It neither
+imports the product nor verifies aliases, data flow, guard use or SQL.
+
+### Bounded ordering check
+
+* `Start` models `submit_completion` / `_require_task_active` on an existing ID.
+  `Admit` combines the locked recheck and
+  `Database.admit_task_completion_callback`'s current-row check and durable
+  admission under `BEGIN IMMEDIATE`. The stale fault trusts the first observation
+  across both rechecks.
+* `Close` abstracts a competing terminal outcome, including cancellation before
+  arrival, after observation or after admission. It leaves pending consumption
+  possible. If completion wins first, cancellation can no longer change status.
+  Other outcomes test all four terminal values without modeling their causes.
+* `Consume` models ordinary `done` via `_complete` / `_is_already_terminal`.
+  The blind fault ignores the new status. **The model takes one atomic step.**
+  Ordinary Python reads and updates separately. A writer between them is outside
+  this check. Runtime race freedom and liveness remain unverified.
+* `Revisit` abstracts `revisit_from_notification` through successor start for
+  an eligible completed, failed or cancelled root with no live successor.
+  Two IDs, one optional successor and at most one fresh callback per ID.
+  A retry likewise needs a distinct ID. Child retry eligibility is outside scope.
+
+Assume valid session, ownership and payload. Cancellation here combines
+`cancelled` and its marker. Real guards also refuse `cancelled_at` independently
+(including historical failed rows). Nonterminal feedback to pending and
+escalation/continue can reuse the ID. They, sequential replay of an existing
+result, recovery ownership and its conditional write are outside this fresh path.
+See [task orchestration](../../../agent-guides/contracts/task-orchestration.md).
+
+From this directory, use the [pinned jar](#run-tlc) in a fresh external
+`TASK_TMP`. Verify it before running. Each iteration replaces only scratch config.
+
+```bash
+set -eu
+: "${TASK_TMP:?set an absolute scratch directory}"
+echo "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88  $TASK_TMP/tla2tools.jar" | sha256sum -c - || exit 1
+mkdir "$TASK_TMP/tlc"
+cp FreshCompletion.tla fresh-completion.cfg "$TASK_TMP/tlc/"
+cd "$TASK_TMP/tlc"
+for fault in stale blind witness none; do
+  cp fresh-completion.cfg run.cfg
+  case "$fault" in
+    stale|blind) sed "s/\"none\"/\"$fault\"/" fresh-completion.cfg > run.cfg ;;
+    witness) echo 'INVARIANT NoWitness' >> run.cfg ;;
+    none) cmp run.cfg fresh-completion.cfg ;;
+  esac
+  rc=0
+  /usr/bin/java -XX:+UseParallelGC -Xmx512m -cp "$TASK_TMP/tla2tools.jar" tlc2.TLC -workers 1 -fp 0 -seed 1 -metadir "$TASK_TMP/states-$fault" -config run.cfg FreshCompletion > "$fault.log" 2>&1 || rc=$?
+  echo "$fault exit $rc"
+done
+```
+
+TLC 2.19 (5a47802), OpenJDK 21.0.13.1, 2026-12-28. Counts are generated/distinct.
+Only the last run exhausts the queue. Inspect the named violations in each log.
+
+| Run | Exit | States | Observation |
+| --- | ---: | ---: | --- |
+| stale | 13 | 25/24 | `NoLateAdmission` violated. Start → cancel → admit against cancelled. |
+| blind | 13 | 54/46 | `PreserveTerminal` violated. Start → admit → cancel → consume rewrites cancelled to completed. |
+| witness | 12 | 603/370 | `NoWitness` fails as intended. Start → admit → cancel → revisit → old ignores → new starts, admits and completes. |
+| none | 0 | 692/408 | Both action properties hold within these bounds. |
+
 ## Linux Codex handoff
 
 `CodexHandoff.tla` models a single waiting process. `Transfer` represents
