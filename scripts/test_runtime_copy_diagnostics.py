@@ -9,6 +9,7 @@ import importlib
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import sqlite3
 import stat
@@ -455,7 +456,8 @@ def test_unfinished_task_omits_attributes_and_records_degraded_validation(
     assert record['orgs_held_after_validation'] == 0
 
 
-def exports(harness: SimpleNamespace, capsys: pytest.CaptureFixture) -> dict:
+def exports(harness: SimpleNamespace, capsys: pytest.CaptureFixture, *,
+            private: dict | None = None) -> dict:
     def unique(items: list) -> dict:
         assert len(dict(items)) == len(items)
         return dict(items)
@@ -465,12 +467,22 @@ def exports(harness: SimpleNamespace, capsys: pytest.CaptureFixture) -> dict:
     assert stat.S_IMODE(harness.evidence.stat().st_mode) == 0o600
     for raw in (harness.evidence.read_text(), captured.out):
         parsed = json.loads(raw, object_pairs_hook=unique)
+        if private:
+            for value in private.values():
+                # Match whole integer tokens, including quoted aliases. A PID
+                # substring can occur in byte counts, hashes or temporary paths.
+                if type(value) is int:
+                    token = rf'''(?:^|[\s,:\[]|["']){value}(?=[\s,\]}}]|["']|$)'''
+                    assert not re.search(token, raw) and not re.search(token, repr(parsed))
+                else:
+                    assert value not in raw and value not in repr(parsed)
         differences = parsed.get('live_comparison', {}).get('differences', [])
         hashes = [item['session_sha256'] for item in differences if 'session_sha256' in item]
         assert hashes in ([], ['d'*64])
         assert raw.count('"session_sha256"') == len(hashes) and repr(parsed).count("'session_sha256'") == len(hashes)
         for bad in ('private-relative-canary', 'hidden-key', 'private-sql-value', 'secret-canary',
-                    'stub_pid', 'marker_extra', 'synthetic-session', 'private-nonce'):
+                    'stub_pid', 'marker_extra', 'synthetic-session', 'private-nonce',
+                    'private-agent-canary', 'private-org-canary', 'private-parameter-canary'):
             assert bad not in raw and bad not in repr(parsed)
     for restricted in (str(harness.target), 'unique-destination', 'startup_stack', 'row_sha256', 'session_sha256', 'retained_path'):
         assert restricted not in captured.out and restricted not in repr(parsed)
@@ -843,8 +855,22 @@ with patch.object(Path,'read_text',private), patch.object(os,'kill',gone):
 """
 
 
-MARKERS = ('timely', 'stale', 'flag', 'reused', 'gone', 'unknown', 'sibling', 'generation_changed',
-           'memory.high', 'memory.max', 'pids.max', 'unreadable', 'late')
+# Keep the real stub behind a distinct launcher. The launcher owns the wait,
+# and the test reaps the launcher after the usual bounded EOF exchange.
+LAUNCHER = """
+import subprocess, sys
+from pathlib import Path
+child = subprocess.Popen(sys.argv[1:])
+Path('child').write_text(str(child.pid))
+code = child.wait(timeout=12)
+Path('reaped').write_text(str(child.pid))
+raise SystemExit(code)
+"""
+DESCENDANTS = ('descendant', 'omitted', 'mismatch')
+CLOSING = ('closing-high', 'closing-max', 'closing-pids', 'closing-error', 'opening-only')
+MARKERS = (*DESCENDANTS, *CLOSING, 'no-start', 'timely', 'stale', 'flag', 'reused', 'gone',
+           'unknown', 'sibling', 'generation_changed', 'memory.high', 'memory.max', 'pids.max',
+           'unreadable', 'late')
 
 
 def synthetic_host(tmp: Path, org: object, manifest: dict, case: str, monkeypatch: pytest.MonkeyPatch,
@@ -858,6 +884,8 @@ def synthetic_host(tmp: Path, org: object, manifest: dict, case: str, monkeypatc
     backend = LinuxSystemdBackend(cgroup_root=tmp)
     supervisor = host.build_default_host_supervisor(backend=backend)
     monkeypatch.setattr(sessions, 'OrgFenceGuardian', Mock())
+    if case in ('no-start', 'markerless-no-start'):
+        monkeypatch.setattr(backend._census, 'start_identity', lambda _: None)
     monkeypatch.setattr(backend, '_start_exit_capture', Mock())
     monkeypatch.setattr(backend, '_safe_stop', Mock())
     monkeypatch.setattr(backend, 'abandon', Mock())
@@ -879,8 +907,11 @@ def synthetic_host(tmp: Path, org: object, manifest: dict, case: str, monkeypatc
         witness.append('spawn')
         if case in ('exit', 'reject'):
             return Mock(poll=lambda: 0)
-        child = subprocess.Popen([sys.executable, '-I', '-c', STUB, str(stub)], text=True, cwd=tmp,
-                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        command = [sys.executable, '-I', '-c', STUB, str(stub)]
+        if case in DESCENDANTS:
+            command = [sys.executable, '-I', '-c', LAUNCHER, *command]
+        child = subprocess.Popen(command, text=True, cwd=tmp, stdin=subprocess.PIPE,
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         children.append(child)
         (leaf / 'cgroup.procs').write_text(str(child.pid)+'\n')
         if case == 'early':
@@ -917,7 +948,7 @@ def synthetic_host(tmp: Path, org: object, manifest: dict, case: str, monkeypatc
         def body(running: object) -> object:
             witness.append('body')
             assert running.process is children[0] and not marker.exists()
-            if case in ('absent', 'changed'):
+            if case in ('absent', 'changed', 'markerless-no-start'):
                 if case == 'changed':
                     (leaf / 'memory.high').write_text('0')
                 reached.set()
@@ -937,7 +968,8 @@ def synthetic_host(tmp: Path, org: object, manifest: dict, case: str, monkeypatc
 
 
 async def selected(probe: ModuleType, org: object, case: str, monkeypatch: pytest.MonkeyPatch,
-                   calls: list | None = None, companion: object = None, health: object = None) -> dict:
+                   calls: list | None = None, companion: object = None, health: object = None,
+                   private: dict | None = None) -> dict:
     from runtime.daemon.routes.tasks import submit_task, SubmitTask
     from runtime.daemon.queue import TaskQueue
     from runtime.daemon.dispatcher import Dispatcher
@@ -982,7 +1014,8 @@ async def selected(probe: ModuleType, org: object, case: str, monkeypatch: pytes
     children, witness, submissions, inserts, removals, workers = [], [], [], [], [], []
     probes = []
     def signal_zero(pid: int, sig: int) -> None:
-        assert len(children) == 1 and children[0].pid == pid and sig == 0
+        assert len(children) == 1 and sig == 0
+        assert pid == (int((tmp / 'child').read_text()) if case in DESCENDANTS else children[0].pid)
         probes.append(True)
     monkeypatch.setattr(probe, 'os', SimpleNamespace(kill=signal_zero))
     launch, backend = synthetic_host(tmp, org, manifest, case, monkeypatch, reached, release, children, witness)
@@ -991,9 +1024,11 @@ async def selected(probe: ModuleType, org: object, case: str, monkeypatch: pytes
             reached.set()
             assert release.wait(8)
             raise task_pause.DeferredRootPause()
-        monkeypatch.setattr(task_pause.TaskInvocation, 'prepare', stop_at_eligibility)
+        # Hold the actual prepare call open, outside the writer.
+        monkeypatch.setattr(task_pause.TaskInvocation, '_prepare', stop_at_eligibility)
 
     def body(owned: object, tid: str, metadata: dict) -> None:
+        assert case != 'deferred'
         inv = task_pause.current_invocation()
         assert inv.prepare_complete and inv.task.id == tid
         if case in ('prepared', 'committed'):
@@ -1057,9 +1092,17 @@ async def selected(probe: ModuleType, org: object, case: str, monkeypatch: pytes
                 queue.enqueue('foreign', tid)
                 assert queue._queue.get_nowait()[:2] == ('foreign', tid)
                 queue._queue.task_done()
+            if case == 'deferred':
+                monkeypatch.setattr(orch._team_moves, '_teams_reader', lambda: None)
             work = queue._submit(dispatcher, item)
             assert work.attachment is org
-            if case in ('dispatch', 'run', 'cancel', 'reject', 'exit'):
+            if case == 'deferred':
+                await asyncio.wait_for(asyncio.shield(work.task), 7)
+                await asyncio.wait_for(queue._queue.join(), 2)
+                assert work.run.done() and not work.failures and not org._native_task_users
+                assert tid in orch._team_moves._deferred and not witness
+                reached.set()
+            elif case in ('dispatch', 'run', 'cancel', 'reject', 'exit'):
                 await asyncio.wait_for(asyncio.shield(work.task), 5)
                 reached.set()
             elif case in MARKERS:
@@ -1069,7 +1112,42 @@ async def selected(probe: ModuleType, org: object, case: str, monkeypatch: pytes
                         await asyncio.sleep(.01)
                 assert marker.exists(), (witness, work.failures)
                 actual = json.loads(marker.read_text())
-                assert actual['task_id'] == tid and actual['stub_pid'] == children[0].pid
+                assert actual['task_id'] == tid
+                if case in DESCENDANTS:
+                    parent = backend._reader.read_process(children[0].pid)
+                    pid = int((tmp / 'child').read_text())
+                    child = backend._reader.read_process(pid)
+                    assert child.ppid == parent.pid and pid == actual['stub_pid']
+                    assert child.start_identity == actual['stub_start']
+                    (tmp / 'scope/cgroup.procs').write_text(f'{parent.pid}\n{pid}\n')
+                    monkeypatch.setattr(backend._reader, 'read_all',
+                                        lambda: [parent] if case == 'omitted' else [parent, child])
+                    if case == 'mismatch':
+                        actual['stub_start'] = str(int(child.start_identity) + 1)
+                else:
+                    assert actual['stub_pid'] == children[0].pid
+                if case in CLOSING:
+                    # Start after launch and enforcement. Repeat the same fault
+                    # on both the timely attempt and the diagnostic cutoff.
+                    name = {'closing-max': 'memory.max', 'closing-pids': 'pids.max',
+                            'closing-error': 'pids.max'}.get(case, 'memory.high')
+                    path = tmp / 'scope' / name
+                    original_limit = path.read_text()
+                    read_unit = backend._cleanup_unit
+                    passes = []
+
+                    def change_leaf(*args: object) -> object:
+                        assert children[0].poll() is None and witness.count('check') == 1
+                        closing_pass = len(passes) % 2 == 1
+                        passes.append(probe.time.now)
+                        if closing_pass and case == 'closing-error':
+                            path.unlink()
+                        elif closing_pass == (case != 'opening-only'):
+                            path.write_text('0\n')
+                        else:
+                            path.write_text(original_limit)
+                        return read_unit(*args)
+                    monkeypatch.setattr(backend, '_cleanup_unit', change_leaf)
                 assert actual['session_sha256'] == hashlib.sha256(org.db.get_task(tid).current_session_id.encode()).hexdigest()
                 actual['marker_extra'] = {'hidden-key': ['secret-canary']}
                 if case == 'stale':
@@ -1106,10 +1184,10 @@ async def selected(probe: ModuleType, org: object, case: str, monkeypatch: pytes
         assert sum(i[:2] == (org.slug, tid) for i in inserts) == int(case not in ('generation', 'closed'))
         assert sum(i[:2] == (org.slug, tid) for i in removals) == int(case not in ('generation', 'closed', 'withheld'))
         assert len(workers) == int(case not in ('generation', 'closed', 'withheld', 'dispatch'))
-        assert (tid in orch._team_moves._deferred) == (case in ('dispatch', 'run'))
+        assert (tid in orch._team_moves._deferred) == (case in ('dispatch', 'run', 'deferred'))
         task = org.db.get_task(tid)
         assert not org.db.in_transaction
-        if case == 'before':
+        if case in ('before', 'deferred'):
             assert not org.db.execute('SELECT 1 FROM task_pause_controls WHERE root_task_id=?', (tid,)).fetchone()
         if case in ('prepared', 'committed', 'timely', 'changed', 'absent', 'early'):
             with org.db.coherent_read_view():
@@ -1118,15 +1196,21 @@ async def selected(probe: ModuleType, org: object, case: str, monkeypatch: pytes
             committed = case not in ('before', 'prepared')
             assert entry['phase'] == ('possible_launch' if committed else 'prepared')
             assert task.current_session_id == (entry['session_id'] if committed else None)
+        if private is not None:
+            private['task'] = tid
+            if children:
+                sid = task.current_session_id
+                private.update(pid=children[0].pid, session=sid, digest=hashlib.sha256(sid.encode()).hexdigest())
         info = output['unfinished_observation']
         trace = info['trace']
-        assert probes == ([True] if case == 'timely' else [])
+        success = case in ('timely', 'descendant')
+        assert probes == ([True] if success else [])
         assert trace['joined'] and info['status'] == task.status.value, trace
-        if case in ('generation', 'closed', 'withheld', 'dispatch', 'run', 'before', 'prepared'):
+        if case in ('generation', 'closed', 'withheld', 'dispatch', 'run', 'before', 'deferred', 'prepared'):
             assert info['status'] == 'pending' and info['session_present'] is False
-        if case in ('committed', 'early', 'absent', 'changed', *MARKERS):
+        if case in ('committed', 'early', 'absent', 'changed', 'markerless-no-start', *MARKERS):
             assert info['status'] == 'in_progress' and info['claim_match'] is True
-        if case in ('committed', 'absent', 'changed'):
+        if case in ('committed', 'absent', 'changed', 'markerless-no-start'):
             assert info['marker_present'] is False and info['digest_match'] is None
         if case == 'prepared':
             assert trace['missing'] == 'commit' and info['live'] is None
@@ -1151,8 +1235,14 @@ async def selected(probe: ModuleType, org: object, case: str, monkeypatch: pytes
                 assert 'prepare' not in steps
             else:
                 assert steps['worker'] and steps['run_filter'] and steps['run_ready'] and steps['eligible']
-                assert steps['prepare'] is (None if case == 'before' else True)
-                if case in ('prepared', 'before', 'committed'):
+                if case in ('before', 'deferred'):
+                    assert trace['last'] == 'eligible' and trace['missing'] == 'prepare'
+                    assert trace['in_flight'] is (case == 'before')
+                    assert steps['prepare'] is None and trace['refusal'] is None
+                    assert work.task.done() is (case == 'deferred')
+                else:
+                    assert steps['prepare'] is True
+                if case in ('prepared', 'before', 'deferred', 'committed'):
                     assert 'grant' not in steps and steps.get('commit', False) == (case == 'committed')
                 elif case == 'cancel':
                     assert trace['refusal'] == 'grant' and 'backend_prepare' not in steps
@@ -1162,7 +1252,7 @@ async def selected(probe: ModuleType, org: object, case: str, monkeypatch: pytes
                         assert witness.count('check') == 1
                         assert steps['enforcement'] == (case != 'reject')
                         assert (steps['binding'] if 'binding' in steps else False) == (case not in ('exit', 'reject'))
-        if case == 'timely':
+        if success:
             assert output['unfinished_session']['started_in_copy'] and info['timely'] and info['marker_valid']
             assert info['digest_match'] and info['scope_flag'] and trace['missing'] is None
         else:
@@ -1171,12 +1261,25 @@ async def selected(probe: ModuleType, org: object, case: str, monkeypatch: pytes
         if case in MARKERS:
             assert info['marker_present'] and info['marker_valid'] and info['task_match']
             assert info['scope_flag'] is (case != 'flag') and info['digest_match'] is (case != 'stale')
-            assert info['identity'] is (None if case in ('gone','unknown') else case != 'reused')
-            assert info['live'] is (None if case == 'unknown' else case != 'gone')
+            unknown = case in ('gone', 'unknown', 'no-start', 'omitted')
+            assert info['identity'] is (None if unknown else case not in ('reused', 'mismatch'))
+            assert info['live'] is (None if case in ('unknown', 'omitted') else case != 'gone')
             assert info['generation'] is (case != 'generation_changed')
             assert info['membership'] is (case not in ('sibling','generation_changed'))
             for key in ('memory.high','memory.max','pids.max'):
-                assert info[key] is (None if case == 'unreadable' and key == 'pids.max' else key != case)
+                if case in CLOSING:
+                    affected = {'closing-high': 'memory.high', 'closing-max': 'memory.max',
+                                'closing-pids': 'pids.max', 'closing-error': 'pids.max',
+                                'opening-only': 'memory.high'}
+                    comparison = None if case == 'closing-error' else False
+                    assert info[key] is (comparison if key == affected[case] else True)
+                else:
+                    assert info[key] is (None if case == 'unreadable' and key == 'pids.max' else key != case)
+        if case in CLOSING:
+            assert passes == [1., 1., 40., 40.]
+        if case == 'markerless-no-start':
+            assert info['generation'] and info['live'] and info['membership']
+            assert info['identity'] is None and info['memory.high'] and info['memory.max'] and info['pids.max']
         if case in ('absent', 'changed', 'timely'):
             assert info['live'] and info['identity'] and info['membership'] and info['generation']
             assert info['memory.high'] is (case != 'changed') and info['memory.max'] and info['pids.max']
@@ -1206,15 +1309,17 @@ async def selected(probe: ModuleType, org: object, case: str, monkeypatch: pytes
                 if child.poll() is None:
                     child.communicate('', timeout=12)
                 assert child.wait(2) == 0
+                if case in DESCENDANTS:
+                    assert (tmp / 'reaped').read_text() == (tmp / 'child').read_text()
 
 
-@pytest.mark.parametrize('case', ['generation', 'closed', 'withheld', 'dispatch', 'run', 'before', 'prepared',
-                                  'committed', 'cancel', 'exit', 'reject', 'early', 'absent', 'changed', *MARKERS])
+@pytest.mark.parametrize('case', ['generation', 'closed', 'withheld', 'dispatch', 'run', 'before', 'deferred', 'prepared',
+                                  'committed', 'cancel', 'exit', 'reject', 'early', 'absent', 'changed', 'markerless-no-start', *MARKERS])
 def test_selected_publication(probe: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
                               case: str, harness: SimpleNamespace, capsys: pytest.CaptureFixture) -> None:
     with closing(load_org(skeleton(tmp_path))) as org:
         setup = asyncio.run(selected(probe, org, case, monkeypatch))
-    if case != 'timely':
+    if case not in ('timely', 'descendant'):
         intents = []
         no_recovery = Mock(side_effect=AssertionError('unexpected recovery'))
         monkeypatch.setattr(harness.module, 'private_command',
@@ -1444,8 +1549,14 @@ def test_phase_writers(case: str, harness: SimpleNamespace, probe: ModuleType,
             light = attach_light()
         monkeypatch.setattr(probe, 'STARTUP', startup)
         probe.OBSERVATIONS['max_loop_gap_seconds'] = .75
+        private = {}
         setup = asyncio.run(selected(probe, org, 'dispatch' if health else 'timely', monkeypatch,
-                                     companion=light, health=health))
+                                     companion=light, health=health, private=private))
+        assert set(private) == ({'task'} if health else {'task', 'pid', 'session', 'digest'})
+        # Feed the real generated values back through unexpected aliases too.
+        setup['unfinished_observation']['marker_extra'] = dict(private, agent='private-agent-canary')
+        setup['unfinished_observation']['trace']['caller'] = {'org': 'private-org-canary'}
+        setup['startup_reads'][0]['values'] = ['private-parameter-canary', private]
         def recovery(manifest: dict) -> dict:
             assert light is not None
             light_stack.close()
@@ -1464,7 +1575,7 @@ def test_phase_writers(case: str, harness: SimpleNamespace, probe: ModuleType,
         code = harness.run()
         diagnostic = intents.pop()
         assert (case == 'sql' or 'Traceback' not in diagnostic), diagnostic
-        public = exports(harness, capsys)
+        public = exports(harness, capsys, private=private)
         local = json.loads(harness.evidence.read_text())
         assert code == (0 if case == 'success' else 1), (local.get('failure'), local.get('teardown_observation_failure'))
         assert local['live_comparison']['differences'] == [diff]
@@ -1485,7 +1596,38 @@ def test_phase_writers(case: str, harness: SimpleNamespace, probe: ModuleType,
             assert result['live_comparison']['all_differences_attributed'] is (case != 'unattributed')
             boot = result['unfinished_session_setup']
             observation = boot['unfinished_observation']
-            assert observation['trace']['joined'] is True
+            assert set(observation) == {
+                'trace', 'status', 'session_present', 'marker_present', 'marker_valid', 'task_match',
+                'digest_match', 'scope_flag', 'claim_match', 'timely', 'identity', 'live', 'generation',
+                'membership', 'memory.high', 'memory.max', 'pids.max',
+            }
+            trace = observation['trace']
+            assert set(trace) == {'joined', 'steps', 'refusal', 'missing', 'last', 'in_flight'}
+            assert trace['joined'] is True and trace['in_flight'] is False
+            steps = {'persist', 'pause', 'ownership', 'publisher', 'classification', 'receipt', 'enqueue',
+                     'put', 'dequeue', 'attachment', 'filter', 'dispatcher_ready', 'admission'}
+            if case != 'sql':
+                steps.update(('dispatcher_ownership', 'worker', 'run_filter', 'run_ready', 'eligible',
+                              'prepare', 'grant', 'backend_prepare', 'commit', 'launch', 'enforcement',
+                              'running', 'binding'))
+                assert set(boot['unfinished_session']) == {'native_scope', 'status_before_crash', 'started_in_copy'}
+            else:
+                assert 'unfinished_session' not in boot
+            assert set(trace['steps']) == steps
+            reader_keys = {'schema_only', 'pending', 'operational', 'acquisition', 'transaction',
+                           'deadline_predicate', 'eligible', 'defer_attempted', 'installed', 'light_pending',
+                           'first_wait_steps', 'locator_steps', 'light_reads', 'discoveries', 'locators',
+                           'selection', 'degraded_audit', 'final_audit'}
+            reader, = boot['startup_reads']
+            error_keys = {'sqlite_code', 'steps', 'limit', 'deadline_reached', 'interrupted',
+                          'original_meter', 'stage', 'dimension', 'cause'}
+            if case in ('sql', 'success', 'unattributed', 'teardown'):
+                reader_keys.add('error')
+                assert set(reader['error']) == error_keys
+                assert reader['error']['dimension'] == ('sql' if case == 'sql' else 'deadline')
+            assert set(reader) == reader_keys
+            assert 'unfinished_observation' not in result and 'unfinished_session' not in result
+            assert 'unfinished_session_recovery' not in boot
             if case == 'sql':
                 assert boot['failure'] == 'unfinished_session_not_observed'
                 assert result['failure'] == 'unfinished_session_setup_failed'
@@ -1497,12 +1639,18 @@ def test_phase_writers(case: str, harness: SimpleNamespace, probe: ModuleType,
                     hold, = boot[name]
                     assert hold['reason'] == 'org_database_interrupted'
                     reader = hold['reader']
+                    assert set(reader) == reader_keys
+                    assert set(reader['error']) == error_keys
                     assert reader['transaction'] is reader['deadline_predicate'] is reader['installed'] is False
                     assert reader['defer_attempted'] is reader['eligible'] is False
                     assert reader['error']['dimension'] == 'sql' and reader['error']['sqlite_code'] == 9
                     assert reader['error']['steps'] == 2_001_000 and reader['error']['limit'] == 2_000_000
                     if result is local:
-                        assert hold['org'] == 'scratch' and hold['startup_diagnostics'][0]['startup_stack']
+                        assert set(hold) == {'reason', 'reader', 'org', 'startup_diagnostics'}
+                        diagnostic, = hold['startup_diagnostics']
+                        assert set(diagnostic) == {'category', 'org', 'startup_step', 'startup_site', 'startup_stack'}
+                        assert hold['org'] == diagnostic['org'] == 'scratch' and diagnostic['startup_stack']
+                        assert all(set(site) == {'file', 'function', 'line'} for site in diagnostic['startup_stack'])
                     else:
                         assert set(hold) == {'reason','reader'}
             else:
@@ -1516,6 +1664,8 @@ def test_phase_writers(case: str, harness: SimpleNamespace, probe: ModuleType,
                     assert result['failure'] == 'unfinished_session_recovery_unobserved'
                     assert 'unfinished_session_recovery' not in result
                 else:
+                    assert set(result['unfinished_session_recovery']) == {
+                        'outcome', 'same_session', 'status_after_restart', 'restart_failure_audits', 'seconds'}
                     assert result['unfinished_session_recovery']['same_session']
                     assert result['unfinished_session_recovery']['restart_failure_audits'] == 1
         assert public['unfinished_session_setup']['unfinished_observation'] == local['unfinished_session_setup']['unfinished_observation']

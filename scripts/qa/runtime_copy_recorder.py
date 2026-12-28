@@ -213,6 +213,7 @@ class Publication:
         self.task = self.item = self.invocation = self.request = self.pending = None
         self.backend = self.running = self.generation = self.cg = self.ctx = None
         self.steps = {}
+        self.pending_calls: dict[str, tuple[int, FrameType]] = {}
         self.refusal = None
         self.incomplete = False
         self.lock = threading.Lock()
@@ -243,11 +244,15 @@ class Publication:
             host._AttemptContext.bind_running: 'binding', host._AttemptContext.freeze_terminal: 'terminal',
         })
 
-    def mark(self, step: str, passed: bool | None) -> None:
+    def mark(self, step: str, passed: bool | None, frame: FrameType | None = None) -> None:
         if self.steps.get(step) is not None:
             self.incomplete = True
             return
         self.steps[step] = passed
+        if passed is None and frame is not None:
+            self.pending_calls[step] = threading.get_ident(), frame
+        else:
+            self.pending_calls.pop(step, None)
         if passed is False and self.refusal is None:
             self.refusal = step
 
@@ -284,11 +289,11 @@ class Publication:
             if (obj is self.org.orchestrator._org_secrets and parent.f_locals.get('task_id') == self.task
                     and parent.f_code.co_name in ('task_admission_allowed', 'run_step')):
                 step = 'dispatcher_ready' if parent.f_code.co_name == 'task_admission_allowed' else 'run_ready'
-                self.mark(step, result if returned else None)
+                self.mark(step, result if returned else None, frame)
         elif name == 'eligible':
             if (local['orch'] is self.org.orchestrator and local['task'].id == self.task
                     and parent.f_code.co_name == '_run_step_owned'):
-                self.mark(name, result if returned else None)
+                self.mark(name, result if returned else None, frame)
         elif name in ('prepare', 'commit'):
             if obj.orch is not self.org.orchestrator or obj.task.id != self.task:
                 return
@@ -300,24 +305,24 @@ class Publication:
                     self.incomplete = True
                     return
                 self.mark(name, (obj.prepare_complete if name == 'prepare' else result and obj.admitted)
-                          if returned else None)
+                          if returned else None, frame)
         elif name == 'grant':
             if (self.invocation is not None and parent.f_locals.get('task_invocation') is self.invocation
                     and local['request'].invocation_kind == 'task'):
                 self.request = local['request']
-                self.mark(name, result is not None if returned else None)
+                self.mark(name, result is not None if returned else None, frame)
                 if returned and result is not None:
                     self.ctx = result.ctx
         elif name == 'backend_prepare':
             if self.request is not None and local['request'] is self.request:
-                self.mark(name, done)
+                self.mark(name, done, frame)
                 if returned:
                     self.backend, self.pending = obj, result
         elif name == 'launch':
             if self.pending is not None and local['pending'] is self.pending and obj is self.backend:
                 if not returned:
                     self.mark('launch', True)
-                    self.mark('running', None)
+                    self.mark('running', None, frame)
                 else:
                     self.running = result
                     self.generation = local['state'].invocation_id
@@ -325,26 +330,26 @@ class Publication:
         elif name == 'enforcement':
             if obj is self.backend and parent.f_locals.get('pending') is self.pending:
                 self.cg = local['cg']
-                self.mark(name, result[0] if returned else None)
+                self.mark(name, result[0] if returned else None, frame)
         elif name == 'terminal':
             if (obj is self.ctx and returned and 'launch' in self.steps and self.running is None
                     and self.steps.get('running') is None):
                 self.mark('running', False)
         elif name == 'binding':
             if obj is self.ctx and local['running'] is self.running:
-                self.mark(name, done)
+                self.mark(name, done, frame)
         elif local.get('task_id') == self.task:
             if name == 'pause' and parent.f_code is self.publisher and obj.db is self.org.db:
-                self.mark(name, done)
+                self.mark(name, done, frame)
             elif name == 'ownership' and local['db'] is self.org.db:
                 if parent.f_code is self.publisher:
-                    self.mark(name, result.kind == 'legacy' if returned else None)
+                    self.mark(name, result.kind == 'legacy' if returned else None, frame)
                 elif parent.f_code.co_name == 'task_admission_allowed':
-                    self.mark('dispatcher_ownership', result.kind == 'legacy' if returned else None)
+                    self.mark('dispatcher_ownership', result.kind == 'legacy' if returned else None, frame)
             elif name in ('classification', 'receipt') and local['orch'] is self.org.orchestrator:
-                self.mark(name, result == 'ordinary' if returned else None)
+                self.mark(name, result == 'ordinary' if returned else None, frame)
             elif name == 'filter' and local['slug'] == pair[0] and parent.f_code in self.filters:
-                self.mark('filter' if parent.f_code is self.filters[0] else 'run_filter', result if returned else None)
+                self.mark('filter' if parent.f_code is self.filters[0] else 'run_filter', result if returned else None, frame)
             elif local.get('slug') == pair[0]:
                 if name == 'enqueue' and obj is self.queue:
                     # The native publisher calls enqueue again on its loop.
@@ -353,9 +358,27 @@ class Publication:
                         if obj._stopping and 'put' not in self.steps:
                             self.mark('put', False)
                 elif name in ('admission', 'worker') and local.get('attachment', local.get('kwargs', {}).get('attachment')) is self.org:
-                    self.mark(name, result if name == 'admission' and returned else done)
+                    self.mark(name, result if name == 'admission' and returned else done, frame)
                 elif name == 'publisher' and local['state'].queue is self.queue:
-                    self.mark(name, done)
+                    self.mark(name, done, frame)
+
+    def in_flight(self, step: str | None) -> bool | None:
+        # PY_RETURN omits exceptional exits. Check only the selected frame by
+        # identity, without enabling global unwind events or reading locals.
+        if step is None or step not in self.pending_calls:
+            return False
+        thread, selected = self.pending_calls[step]
+        try:
+            current = sys._current_frames().get(thread)
+            for _ in range(64):
+                if current is None:
+                    return False
+                if current is selected:
+                    return True
+                current = current.f_back
+        except Exception:
+            pass
+        return None
 
     def snapshot(self, task_id: str) -> tuple:
         with self.lock:
@@ -368,7 +391,7 @@ class Publication:
                 missing = 'launch' if steps.get('commit') else 'commit'
             last = next((s for s in reversed(STEPS) if steps.get(s) is True), None)
             trace = dict(joined=joined, steps=steps, refusal=self.refusal if joined else None,
-                         missing=missing, last=last, in_flight=missing in steps and steps[missing] is None)
+                         missing=missing, last=last, in_flight=self.in_flight(missing) if joined else False)
             return (trace, self.session if joined and self.invocation else None,
                     (self.backend, self.running, self.cg, self.generation) if joined and self.running else None)
 
@@ -377,7 +400,7 @@ LIMITS = ('memory.high', 'memory.max', 'pids.max')
 
 
 def native_sample(handle: tuple | None, marker: dict, manifest: dict, deadline: float) -> dict:
-    """Check the selected unit and process on both sides of a fresh leaf read."""
+    """Require two complete matching observations of each selected native fact."""
     from runtime.platform.enforcement_policy import TASK_ENFORCEMENT_POLICY as policy
 
     facts = dict.fromkeys(('identity', 'live', 'membership', 'generation', *LIMITS))
@@ -386,7 +409,7 @@ def native_sample(handle: tuple | None, marker: dict, manifest: dict, deadline: 
     backend, running, cg, generation = handle
     root = running.root_pid
     pid = marker.get('stub_pid', root)
-    if type(pid) is not int or pid <= 1 or root <= 1 or not running.start_identity:
+    if type(pid) is not int or pid <= 1 or root <= 1:
         return facts
     expected = (policy.memory_high_bytes, policy.memory_max_bytes, policy.tasks_max)
     try:
@@ -395,7 +418,8 @@ def native_sample(handle: tuple | None, marker: dict, manifest: dict, deadline: 
             facts['membership'] = False
             return facts
         units, identities, lives, memberships = [], [], [], []
-        for turn in range(2):
+        limits = {name: [] for name in LIMITS}
+        for _ in range(2):
             unit = backend._cleanup_unit(running.token, deadline)
             if unit.result == 'ok':
                 units.append(unit.invocation == generation and unit.cgroup == cg and unit.active == 'active')
@@ -405,17 +429,22 @@ def native_sample(handle: tuple | None, marker: dict, manifest: dict, deadline: 
             child = proc
             if pid != root:
                 # A PID read from a marker cannot nominate an arbitrary target.
-                descendants = backend._census.descendants(root, running.start_identity)
-                child = next((p for p in descendants if p.pid == pid), None)
+                child = None
+                if running.start_identity:
+                    descendants = backend._census.descendants(root, running.start_identity)
+                    child = next((p for p in descendants if p.pid == pid), None)
+            # The census can omit unreadable children. Only an observed
+            # contradiction disproves identity, even if membership is known.
+            if proc is not None and running.start_identity and proc.start_identity:
+                if proc.pid != root or proc.start_identity != running.start_identity:
+                    identities.append(False)
+                elif child is not None and child.start_identity:
+                    expected_start = marker.get('stub_start', running.start_identity)
+                    identities.append(child.pid == pid and child.start_identity == expected_start)
             if proc is not None and child is not None:
-                identities.append(proc.start_identity == running.start_identity
-                    and child.pid == pid and proc.pid == root
-                    and child.start_identity == marker.get('stub_start', running.start_identity))
                 if proc.state and child.state:
                     lives.append(proc.state not in ('Z', 'X') and child.state not in ('Z', 'X'))
-            elif child is None and proc is not None and pid != root:
-                identities.append(False)
-            else:
+            elif proc is None:
                 try:
                     os.stat(f'/proc/{root}')
                 except FileNotFoundError:
@@ -425,14 +454,14 @@ def native_sample(handle: tuple | None, marker: dict, manifest: dict, deadline: 
             except OSError:
                 continue
             try:
-                if not turn:
-                    for name, want in zip(LIMITS, expected):
-                        try:
-                            with os.fdopen(os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=fd)) as stream:
-                                raw = stream.read(128)
-                                facts[name] = len(raw) < 128 and raw.strip() == str(want)
-                        except (OSError, UnicodeError):
-                            pass
+                for name, want in zip(LIMITS, expected):
+                    try:
+                        with os.fdopen(os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=fd)) as stream:
+                            raw = stream.read(128)
+                        if len(raw) < 128:
+                            limits[name].append(raw.strip() == str(want))
+                    except (OSError, UnicodeError):
+                        pass
                 with os.fdopen(os.open('cgroup.procs', os.O_RDONLY | os.O_NOFOLLOW, dir_fd=fd)) as stream:
                     raw = stream.read(65537)
                     if len(raw) <= 65536:
@@ -443,7 +472,7 @@ def native_sample(handle: tuple | None, marker: dict, manifest: dict, deadline: 
             finally:
                 os.close(fd)
         for key, values in (('identity', identities), ('live', lives), ('generation', units),
-                            ('membership', memberships)):
+                            ('membership', memberships), *limits.items()):
             facts[key] = False if False in values else True if len(values) == 2 else None
         if facts['generation'] is not True and facts['membership'] is True:
             facts['membership'] = facts['generation']
