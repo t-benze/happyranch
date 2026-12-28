@@ -71,7 +71,7 @@ function ConnectionDraft({ workspace, saving, save, onCancel, recover }: Props):
     if (!connection) return initialDraft('openai');
     const { provider, model } = connection;
     if (provider === 'custom') return { provider, model, base_url: connection.base_url };
-    if (connection.provider === 'qwen') return { provider, model: qwenModel, region: connection.region };
+    if (provider === 'qwen') return { provider, model: qwenModel, region: connection.region };
     return { provider: 'openai', model: connection.model };
   });
   const review = useRef<{ proof: string; dimensions: number; draft: Draft } | null>(null);
