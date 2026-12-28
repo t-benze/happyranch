@@ -44,6 +44,9 @@ alone cannot authorize sharing. Back permits editing. The server checks
 the exact selection, key, proof, dimensions, expiry and revision on explicit
 confirmation. Fresh setup and replacement start with no selected agents.
 Adding agents uses a strict superset and preserves continuing grants.
+Selecting more than 256 agents leaves focus on the checkbox. If the
+submitted selection would exceed 16 KiB, focus moves to the limit message.
+Both limits preserve the selection and prevent a write until corrected.
 Removal and disable have separate confirmations. The last removal turns
 sharing off. After uncertain writes the panel reads status again without
 replaying the write. Earlier notes, even if edited later, require separate

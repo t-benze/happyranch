@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import { Button } from '@/design-system/primitives/Button';
 import { Label } from '@/design-system/primitives/Label';
 import { useTranslation } from '@/hooks/i18n';
@@ -68,6 +68,12 @@ export function Sharing({ workspace, selection, adding = false, busy, onBack, on
   const { slug, names, status } = workspace;
   const [picked, setPicked] = useState<string[]>([]);
   const [tooLarge, setTooLarge] = useState(false);
+  const limitRef = useRef<HTMLParagraphElement>(null);
+  // Only a rejected submit disables the focused button. Keep focus on the checkbox for count errors.
+  useLayoutEffect(() => {
+    if (tooLarge) limitRef.current?.focus();
+  }, [tooLarge]);
+
   const existing = adding ? status.agents : [];
   const choices = [...names.keys()].filter(id => !existing.includes(id));
   const agents = [...existing, ...picked];
@@ -111,7 +117,12 @@ export function Sharing({ workspace, selection, adding = false, busy, onBack, on
         {picked.length ? t('settings.memory.selected', { agents: agents.map(id => agentLabel(names, id)).join(', ') })
           : t('settings.memory.none')}
       </strong>
-      {limit && <p role="alert" className="text-feedback-danger">{t('settings.memory.limit')}</p>}
+      {limit && (
+        <p ref={limitRef} role="alert" tabIndex={-1}
+          className="text-feedback-danger focus:outline-accent-default focus:outline-2 focus:outline-offset-2">
+          {t('settings.memory.limit')}
+        </p>
+      )}
       <div className={row}>
         <Button type="button" className={`${action} w-full @md:w-auto`} disabled={disabled}
           aria-disabled={busy || disabled} aria-busy={busy}
