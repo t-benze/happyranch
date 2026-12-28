@@ -2,8 +2,16 @@
 
 ## Stop and status
 
-Stop200 means an actual owned Stop signal request, never exit. CLI says “Stop
-requested”; inspect show/wait for the actual row/reason/nullable exit and output.
+An agent can stop its own job. A manager can also stop one job started by
+a worker currently on their team, even while the worker waits. Use the
+[bound command](../04-reference/01-commands.md) with the caller's task and
+session. The unbound command is for the founder. Other jobs continue, and
+the worker still receives the usual results once all waited jobs finish.
+This grants no additional access to job output.
+
+“Stop requested” means the daemon sent a signal or confirmed a retained job
+was already dead and recorded the failure. Check the actual status, reason,
+exit code (which can be missing) and output before relying on the result.
 Running without a signal target returns409 `job_runner_pending`,
 `job_runner_finalizing` or `job_liveness_unknown`. Unavailable attribution/history
 returns409 `job_owner_unavailable`. Stop no longer checks affected/causal team-move

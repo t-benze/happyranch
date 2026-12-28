@@ -26,7 +26,12 @@ integration files are SKIPPED THR211seq270/271 + THR243seq42, never PASS.
 
 ## Current job terminal/startup boundary
 
-Stop200 acknowledges an actual attributed signal request, never terminal state.
+Stop 200 acknowledges an attributed signal request or a proven-dead retained
+settlement without a signal. A manager can [Stop one job](2026-05-26-jobs-design.md#7-routes)
+started by a current team worker during a wait using the manager's own active
+binding. The original job task retains its wait. Terminal publication and the
+all-terminal predicate still govern delivery, including early completion and
+recovery of missed notifications. Sibling jobs and the parent are unaffected.
 Running without a signal target returns409 `job_runner_pending`,
 `job_runner_finalizing` or `job_liveness_unknown`. Unavailable attribution/history
 returns409 `job_owner_unavailable`. Stop no longer checks affected/causal team-move

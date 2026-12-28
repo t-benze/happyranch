@@ -2190,6 +2190,53 @@ asyncio.run(main())
                         self.assertTrue(org.db._retained_v2_job_source_uncommitted(job,
                             SimpleNamespace(session_id='sess-synthetic-retained', attempts=(object(),))))
 
+    async def test_manager_retained_stop(self) -> None:
+        url = '/api/v1/orgs/alpha/jobs/JOB-901/stop'
+        for prior_boot in (False, True):
+            with self.subTest(prior_boot=prior_boot):
+                async with self.retained(automatic=True) as (org, client, pids, ready):
+                    bindings = []
+                    for agent, team in (('manager', 'retiring'), ('keeper', 'engineering')):
+                        task = f'TASK-{902 + len(bindings)}'
+                        sid = f'sess-test-{agent}'
+                        org.db.insert_task(TaskRecord(id=task, brief='Stop caller', assigned_agent=agent,
+                            team=team, status=TaskStatus.IN_PROGRESS, current_session_id=sid))
+                        org.sessions.set_active(task, agent, sid, org_slug=org.slug)
+                        bindings.append(dict(task_id=task, session_id=sid))
+                    before = org.db.get_job('JOB-901')
+                    output = Path(before.stdout_path).read_bytes(), Path(before.stderr_path).read_bytes()
+
+                    async def stop(binding):
+                        return await client.post(url, headers={'Authorization': ''}, params=binding)
+
+                    with patch('os.killpg', wraps=os.killpg) as group, patch('os.kill', wraps=os.kill) as single:
+                        live = await stop(bindings[0])
+                        self.assertEqual((live.status_code, live.json()['detail']['code']), (409, 'job_liveness_unknown'))
+                        Path(str(ready) + '.exit').touch()
+                        await self.reap_pid(pids['pid'])
+                        if prior_boot:
+                            self.missing_record(org)
+                            self.witness(org)
+                        denied = await stop(bindings[1])
+                        self.assertEqual((denied.status_code, denied.json()['detail']['code']), (409, 'session_mismatch'))
+                        self.assertEqual(org.db.get_job('JOB-901'), before)
+                        responses = await asyncio.wait_for(asyncio.gather(stop(bindings[0]), stop(bindings[0])), 10)
+                        self.assertEqual(sorted(r.status_code for r in responses), [200, 409])
+                        group.assert_not_called()
+                        single.assert_not_called()
+                    row = org.db.get_job('JOB-901')
+                    reason = 'prior_boot_process_dead' if prior_boot else 'orphaned_process_dead'
+                    self.assertEqual((row.status, row.reason, row.exit_code, row.duration_ms), ('failed', reason, None, None))
+                    self.assertEqual((row.agent_name, row.task_id, row.reviewed_by), ('worker', 'TASK-901', 'worker'))
+                    self.assertEqual((Path(row.stdout_path).read_bytes(), Path(row.stderr_path).read_bytes()), output)
+                    audits = org.db.execute("SELECT task_id,agent,action,payload FROM audit_log WHERE action IN "
+                                            "('job_stopped','job_run_failed')").fetchall()
+                    self.assertEqual(len(audits), 1)
+                    self.assertEqual(tuple(audits[0][:3]), ('TASK-901', 'worker', 'job_run_failed'))
+                    self.assertEqual(json.loads(audits[0]['payload']), dict(script_request_id='JOB-901',
+                                     exit_code=None, duration_ms=None, reason=reason))
+                    self.assertEqual(org.orchestrator._queue._queue.qsize(), 1)
+
     async def test_alive_group_stop_refuses_without_signalling(self) -> None:
         async with self.retained() as (org, client, pids, ready):
             await self.stop(org, client, accepted=False)

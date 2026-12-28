@@ -211,6 +211,15 @@ happyranch jobs show JOB-NNN --org ORG
 happyranch jobs wait JOB-NNN --org ORG --task-id TASK --session-id SID --timeout-seconds 30
 ```
 
+Use your **own** current ordinary task and session for Stop, including across
+your tasks. As a manager you can also Stop one explicitly identified job
+started by a worker currently on your team, even while the worker is waiting.
+Use the same bound command above. The worker remains the owner and receives
+normal results when all waited jobs finish. Leave other jobs and tasks alone.
+This adds no read, receipt, wait or other operation on another agent's job.
+Only the founder uses unbound Stop. Both `jobs stop` and `scripts stop` reject
+partial or blank bindings. Never drop a refused binding to retry as founder.
+
 Stop 200 acknowledges an owned signal request or a positively proven dead
 retained-job settlement; it does not prove successful execution or cleanup.
 Inspect actual row/reason/nullable exit and output. Stop remains available under
@@ -444,7 +453,7 @@ action, never a fabricated earlier result or another task's callback.
 | `404 unknown_task` | Submission references a missing task. |
 | `404 unknown_job` | Show, receipt, output, Stop or wait references a missing job ID. |
 | `409 not_terminal` | Receipt/output requested before terminal state. |
-| `409 session_mismatch` | Receipt task differs from the job's owner, binding is missing, task/agent ownership differs, or session is inactive/different. Inspect the reason and expected/presented pair; do not retry with a predecessor SID. Historical unbound read-only show/output remain available. |
+| `409 session_mismatch` | Stop requires a complete current binding and an authorized target even with the CLI bearer. Receipt task differs from the job's owner, binding is missing, task/agent ownership differs, or session is inactive/different. Inspect the reason and expected/presented pair; do not retry with a predecessor SID. Historical unbound read-only show/output remain available. |
 
 Do not automatically retry submission or flip policy fields. Reconcile the
 actual ID and effects and resolve the error before a fresh authorized request.
