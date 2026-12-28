@@ -287,13 +287,25 @@ def observe(manifest: dict) -> None:
         OBSERVATIONS["held_org_reason"] = "; ".join(sorted(set(causes))) if causes else "none"
         OBSERVATIONS["startup_reads"] = list(STARTUP.records.values())
         OBSERVATIONS["startup_observer_incomplete"] = STARTUP.incomplete
-        OBSERVATIONS["held_orgs"] = [
-            {"org": key.removeprefix("org_admission:"),
-             "reason": block.get("cause") if block.get("cause") in allowed_causes else "unclassified_inherited_hold",
-             "startup_diagnostics": [record for record in ORG_STARTUP_DIAGNOSTICS
-                                     if record["org"] == key.removeprefix("org_admission:")]}
-            for key, block in sorted(facts["blocks"].items()) if key.startswith("org_admission:")
-        ]
+
+        def held_sample(blocks: dict) -> list[dict]:
+            # Snapshot each reader now, before a later refusal or audit update.
+            holds = []
+            for key, block in sorted(blocks.items()):
+                if not key.startswith("org_admission:"):
+                    continue
+                slug = key.removeprefix("org_admission:")
+                cause = block.get("cause")
+                hold = {"org": slug,
+                        "reason": cause if cause in allowed_causes else "unclassified_inherited_hold",
+                        "startup_diagnostics": [record for record in ORG_STARTUP_DIAGNOSTICS
+                                                if record["org"] == slug]}
+                if reader := STARTUP.records.get(slug):
+                    hold["reader"] = reader.copy()
+                holds.append(hold)
+            return holds
+
+        OBSERVATIONS["held_orgs"] = held_sample(facts["blocks"])
         OBSERVATIONS["held_org_startup_diagnostics"] = ORG_STARTUP_DIAGNOSTICS
         print(json.dumps({"private_held_org_observation": {"count": OBSERVATIONS["orgs_held"],
               "reason": OBSERVATIONS["held_org_reason"], "startup": ORG_STARTUP_DIAGNOSTICS}}), flush=True)
@@ -329,16 +341,7 @@ def observe(manifest: dict) -> None:
         OBSERVATIONS["orgs_loaded_after_validation"] = len(STATE.orgs_snapshot())
         OBSERVATIONS["orgs_held_after_validation"] = len(
             [key for key in facts["blocks"] if key.startswith("org_admission:")])
-        OBSERVATIONS["held_orgs_after_validation"] = [
-            {"org": key.removeprefix("org_admission:"),
-             "reason": block.get("cause") if block.get("cause") in allowed_causes else "unclassified_inherited_hold",
-             "startup_diagnostics": [record for record in ORG_STARTUP_DIAGNOSTICS
-                                     if record["org"] == key.removeprefix("org_admission:")]}
-            for key, block in sorted(facts["blocks"].items()) if key.startswith("org_admission:")]
-        for key in ("held_orgs", "held_orgs_after_validation"):
-            for hold in OBSERVATIONS[key]:
-                if record := STARTUP.records.get(hold["org"]):
-                    hold["reader"] = record.copy()
+        OBSERVATIONS["held_orgs_after_validation"] = held_sample(facts["blocks"])
         prefix = "orgs/" + manifest["org"] + "/"
         if manifest.get("scenario_phase") == "unfinished":
             selected = orgs[manifest["org"]]

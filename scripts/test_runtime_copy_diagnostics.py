@@ -457,7 +457,7 @@ def test_unfinished_task_omits_attributes_and_records_degraded_validation(
 
 
 def exports(harness: SimpleNamespace, capsys: pytest.CaptureFixture, *,
-            private: dict | None = None) -> dict:
+            private: dict | None = None, local_only: tuple[str, ...] = ()) -> dict:
     def unique(items: list) -> dict:
         assert len(dict(items)) == len(items)
         return dict(items)
@@ -484,7 +484,8 @@ def exports(harness: SimpleNamespace, capsys: pytest.CaptureFixture, *,
                     'stub_pid', 'marker_extra', 'synthetic-session', 'private-nonce',
                     'private-agent-canary', 'private-org-canary', 'private-parameter-canary'):
             assert bad not in raw and bad not in repr(parsed)
-    for restricted in (str(harness.target), 'unique-destination', 'startup_stack', 'row_sha256', 'session_sha256', 'retained_path'):
+    for restricted in (str(harness.target), 'unique-destination', 'startup_stack', 'row_sha256',
+                       'session_sha256', 'retained_path', *local_only):
         assert restricted not in captured.out and restricted not in repr(parsed)
     return parsed
 
@@ -731,33 +732,44 @@ def test_startup_reader(probe: ModuleType, tmp_path: Path, case: str, monkeypatc
 
 
 @contextmanager
-def interrupted_load(probe: ModuleType, root: Path, case: str, monkeypatch: pytest.MonkeyPatch) -> Iterator:
+def interrupted_load(probe: ModuleType, root: Path, case: str, monkeypatch: pytest.MonkeyPatch,
+                     *, smoke: str | None = None) -> Iterator:
     from runtime.config import Settings
     from runtime.runtime import RuntimeDir
     from runtime.daemon import state
-    from runtime.infrastructure.workflow_schema_load import _LoadValidation
+    from runtime.infrastructure.workflow_schema_load import _LoadValidation, _current
     from runtime.platform import backend_factory
     from runtime.platform.linux_systemd import LinuxSystemdBackend
     from runtime.workflows import sequential_history as history
     from runtime.workflows._read_exhaustion import ReadExhaustion
 
-    error = sqlite3.OperationalError('secret-canary')
-    error.sqlite_errorcode = 9
-    failed = []
-    direct = []
+    faults = {root.name: case}
+    loaded = set()
+    if smoke:
+        faults['without-cause'] = 'absent'
+        skeleton(probe.RUN, slug='without-cause')
+        if smoke != root.name:
+            skeleton(probe.RUN, light=True, slug=smoke)
+            loaded.add(smoke)
+    failed = {}
+    direct = {}
     def fault(conn: object, table: str, metadata: tuple, budget: object) -> None:
-        assert conn.in_transaction and not failed
-        failed.append(True)
-        if case == 'absent':
+        slug = _current.get().org_slug
+        assert conn.in_transaction and slug not in failed
+        error = sqlite3.OperationalError('secret-canary')
+        error.sqlite_errorcode = 9
+        failed[slug] = error
+        kind = faults[slug]
+        if kind == 'absent':
             raise error
-        if case == 'other':
+        if kind == 'other':
             try:
                 raise ReadExhaustion('interrupted', budget, 'deadline', 0, 0)
             except ReadExhaustion:
                 raise error from LookupError('secret-canary')
-        if case == 'sql':
+        if kind == 'sql':
             budget.sql_steps = 2_001_000
-        raise error from ReadExhaustion('interrupted', budget, 'sql' if case == 'sql' else 'deadline', 0, 0)
+        raise error from ReadExhaustion('interrupted', budget, 'sql' if kind == 'sql' else 'deadline', 0, 0)
 
     real = _LoadValidation.read_layout
     def borrow(self: object, conn: object, **kwargs: object) -> object:
@@ -770,8 +782,11 @@ def interrupted_load(probe: ModuleType, root: Path, case: str, monkeypatch: pyte
 
     original = state._startup_failure_reason
     def reason(exc: Exception) -> str:
-        direct.append(exc is error)
-        probe.ORG_STARTUP_DIAGNOSTICS.append(dict(category=original(exc), **probe.startup_failure_site(exc)))
+        site = probe.startup_failure_site(exc)
+        slug = site['org']
+        assert slug not in direct
+        direct[slug] = exc is failed[slug]
+        probe.ORG_STARTUP_DIAGNOSTICS.append(dict(category=original(exc), **site))
         return original(exc)
 
     observed = probe.Startup()
@@ -788,10 +803,11 @@ def interrupted_load(probe: ModuleType, root: Path, case: str, monkeypatch: pyte
     try:
         record = observed.records['scratch']
         assert record['schema_only'] is True
-        assert not observed.incomplete and failed == [True] and direct == [case != 'structure']
-        assert daemon.broken_orgs == {'scratch': 'org_load_refused' if case == 'structure'
-                                      else 'org_database_interrupted'}
-        assert not daemon.orgs_snapshot() and not daemon._attachment_owners
+        assert not observed.incomplete and failed.keys() == faults.keys()
+        assert direct == {slug: kind != 'structure' for slug, kind in faults.items()}
+        assert daemon.broken_orgs == {slug: 'org_load_refused' if kind == 'structure'
+                                     else 'org_database_interrupted' for slug, kind in faults.items()}
+        assert set(daemon.orgs_snapshot()) == loaded and not daemon._attachment_owners
         assert record['selection'] == 'full' and record['acquisition'] and not record['installed']
         assert record['eligible'] == record['defer_attempted'] == (case == 'structure')
         assert record['transaction'] is (case == 'transaction')
@@ -1386,7 +1402,9 @@ def inner_command(harness: SimpleNamespace, setup: dict, recovery: object, inten
                 qualified = json.loads((tmp / 'run/hr-qa/qualified.json').read_text())
                 obs = setup if qualified['scenario_phase'] == 'unfinished' else recovery(qualified)
                 obs['alias'] = {'hidden-key': ['secret-canary']}
-                obs['scope_blocks']['admission_wait']['hidden-key'] = 'private-sql-value'
+                scope = obs['scope_blocks']
+                phase = 'after_smoke' if case == 'smoke_org_held_or_unloaded' else 'admission_wait'
+                scope[phase]['hidden-key'] = 'private-sql-value'
                 if 'unfinished_observation' in obs:
                     obs['unfinished_observation']['trace']['steps']['hidden-key'] = True
                 module.write_json(tmp / 'run/hr-qa/observations.json', obs)
@@ -1446,6 +1464,102 @@ def inner_command(harness: SimpleNamespace, setup: dict, recovery: object, inten
             (results / 'launch.private.json').write_text('malformed secret-canary')
         return subprocess.CompletedProcess(argv, code)
     return launch
+
+
+@pytest.mark.parametrize(('smoke', 'refusal'), [
+    ('scratch', 'smoke_org_held_or_unloaded'),
+    ('candidate-light', 'org_admission_observation_unavailable'),
+])
+def test_early_hold_writers(smoke: str, refusal: str, harness: SimpleNamespace, probe: ModuleType,
+                            monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture) -> None:
+    held = ('scratch', 'without-cause')
+    unavailable = smoke not in held
+    http, signal, recovery = Mock(), Mock(), Mock()
+    with interrupted_load(probe, skeleton(probe.RUN), 'sql', monkeypatch, smoke=smoke) as (daemon, startup):
+        assert set(startup.records) == {*held, smoke}
+        if unavailable:
+            assert startup.records[smoke]['selection'] == 'light'
+        for slug in held:
+            reader = startup.records[slug]
+            sql = slug == 'scratch'
+            assert reader['selection'] == 'full' and reader['acquisition'] is True
+            assert reader['transaction'] is reader['deadline_predicate'] is reader['eligible'] is False
+            assert reader['defer_attempted'] is reader['installed'] is False
+            assert reader['degraded_audit'] is reader['final_audit'] is None
+            assert reader['error'] == dict(stage='reader', sqlite_code=9, interrupted=sql,
+                cause='exhaustion' if sql else 'absent', original_meter=sql, dimension='sql' if sql else None,
+                steps=2_001_000 if sql else None, limit=2_000_000 if sql else None, deadline_reached=None)
+
+        snapshot = daemon.admission_health_snapshot
+        first_readers = []
+        calls = 0
+
+        def health() -> dict | None:
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                # The first inventory must already be complete before any later snapshot.
+                first_readers.extend(hold.get('reader') for hold in probe.OBSERVATIONS['held_orgs'])
+            if unavailable and calls == 3:
+                return None
+            return dict(snapshot(), host_blocked=False)
+
+        monkeypatch.setattr(daemon, 'admission_health_snapshot', health)
+        monkeypatch.setattr(probe, 'STATE', daemon)
+        monkeypatch.setattr(probe, 'STARTUP', startup)
+        monkeypatch.setattr(probe, 'START', time.monotonic())
+        monkeypatch.setattr(probe, 'CGROUP_DIAGNOSTICS', [dict(phase='native_probe_before_smoke', levels=[])])
+        monkeypatch.setattr(probe, 'http', http)
+        monkeypatch.setattr(probe, 'os', SimpleNamespace(kill=signal))
+        probe.observe(dict(org=smoke, agent='worker', nonce='private-nonce', scenario_phase='unfinished'))
+        setup = json.loads((probe.RUN / 'observations.json').read_text())
+        assert calls == (4 if unavailable else 2) and not http.called and not signal.called
+        assert setup['failure'] == refusal
+    assert not daemon._attachment_owners
+
+    # Only the restricted evidence may retain the hold identities and code sites.
+    private = dict(task='private-task-canary', session='synthetic-session', agent='private-agent-canary',
+                   digest=hashlib.sha256(b'synthetic-session').hexdigest(), sql='SELECT private_parameter',
+                   log='private-log-canary', brief='private-nonce', value='private-parameter-canary')
+    for item in setup['held_orgs'] + setup['startup_reads']:
+        item['hidden-key'] = private
+    intents = []
+    monkeypatch.setattr(harness.module, 'private_command',
+                        inner_command(harness, setup, recovery, intents, refusal, monkeypatch))
+    capsys.readouterr()
+    assert harness.run() == 1
+    assert 'unfinished_session_setup_failed' in intents.pop()
+    assert not intents and not recovery.called and not harness.target.exists()
+    public = exports(harness, capsys, private=private,
+                     local_only=(*held, 'candidate-light', 'startup_site', 'startup_diagnostics', 'runtime/'))
+    local = json.loads(harness.evidence.read_text())
+    assert local['runtime_tree_deleted'] and local['bytes_freed'] > 0
+    samples = [setup]
+    for result in (local, public):
+        assert result['failure'] == 'unfinished_session_setup_failed' and result['end_to_end'] == 'FAIL'
+        assert 'copy_crash_exit_code' not in result and 'unfinished_session_recovery' not in result
+        boot = result['unfinished_session_setup']
+        assert boot['startup_reads'] == list(startup.records.values())
+        samples.append(boot)
+    for boot in samples:
+        assert boot['failure'] == refusal and boot['smoke_org_nonheld'] is unavailable
+        assert boot['orgs_held'] == len(boot['held_orgs']) == 2 and boot['orgs_loaded'] == int(unavailable)
+        assert not any(key.endswith('_after_validation') for key in boot)
+        assert 'unfinished_session' not in boot and 'unfinished_observation' not in boot
+        assert all(hold['reason'] == 'org_database_interrupted' for hold in boot['held_orgs'])
+    expected = [startup.records[slug] for slug in held]
+    readers = [[hold.get('reader') for hold in boot['held_orgs']] for boot in samples]
+    assert [first_readers, *readers] == [expected] * 4
+    assert all(sample is not original for sample, original in zip(first_readers, expected, strict=True))
+    for boot in samples[:2]:
+        assert boot['held_org_startup_diagnostics'] == probe.ORG_STARTUP_DIAGNOSTICS
+        for slug, hold in zip(held, boot['held_orgs'], strict=True):
+            site, = hold['startup_diagnostics']
+            if boot is not setup:
+                assert set(hold) == {'org', 'reason', 'startup_diagnostics', 'reader'}
+            assert hold['org'] == site['org'] == slug and site['category'] == 'org_database_interrupted'
+            assert site['startup_site'] and site['startup_stack'] and site in probe.ORG_STARTUP_DIAGNOSTICS
+    assert all(set(hold) == {'reason', 'reader'} for hold in samples[2]['held_orgs'])
 
 
 def recovered(probe: ModuleType, org: object, setup: dict, manifest: dict, case: str,
