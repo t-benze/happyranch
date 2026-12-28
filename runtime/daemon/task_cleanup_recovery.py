@@ -350,7 +350,8 @@ class TaskCleanupPublisher:
                 result.append(fact)
         return result
 
-    def _current(self, task_id: str, record: HostCleanupRecord, boundary_id: int, digest: str) -> Any:
+    def _current(self, task_id: str, record: HostCleanupRecord, boundary_id: int, digest: str,
+                 *, v2_refusal: bool = False) -> Any:
         o = record.owner
         task = self.db.get_task(task_id)
         if (task is None or task.assigned_agent != o.agent_id or task.current_session_id != o.session_id
@@ -377,6 +378,17 @@ class TaskCleanupPublisher:
             from runtime.orchestrator.active_authority_policy import load_session_policy_binding
             binding = load_session_policy_binding(db=self.db, task_id=task_id,
                 session_id=o.session_id, agent_name=o.agent_id)
+            if v2_refusal:
+                # Separate from normal death and terminal release. The same
+                # native fact can prove closure only for this preparation.
+                if (not binding or binding.get("mode") != "v2" or store is None
+                        or task.status != TaskStatus.IN_PROGRESS or task.block_kind is not None
+                        or task.parent_task_id is not None or task.task_type != "task"
+                        or self.db.get_latest_task_result(task_id, o.agent_id, o.session_id) is not None):
+                    return None
+                from runtime.orchestrator.task_pause import _ordinary_unknown_entries
+                entries = _ordinary_unknown_entries(store, task, control, v2_refusal=True)
+                return task if entries and entries[0]["id"] == o.preparation_id else None
             if binding is not None and binding.get("mode") == "v2":
                 return None
             if self.db._conn.execute("SELECT 1 FROM task_completion_recoveries WHERE task_id=? "
@@ -421,8 +433,11 @@ class TaskCleanupPublisher:
         boundary_id, task_id, _, boundary_digest = captured
         with self.db._lock:
             task = self._current(task_id, record, boundary_id, boundary_digest)
-            if task is None:
-                return False
+            refusal_only = task is None
+            if refusal_only:
+                task = self._current(task_id, record, boundary_id, boundary_digest, v2_refusal=True)
+                if task is None:
+                    return False
             fact = TaskProducerClosure(task_id=task_id, owner=o, launch_audit_id=boundary_id,
                 launch_digest=boundary_digest, task_digest=_digest(task.model_dump_json()),
                 step_count=task.orchestration_step_count, cleanup_record_id=record.record_id,
@@ -455,6 +470,11 @@ class TaskCleanupPublisher:
                     # Resolve an uncertain COMMIT using the SAME key below.
             if [v for v in self._facts(task_id) if v.key == fact.key] != [fact]:
                 return False
+        if refusal_only:
+            from runtime.orchestrator.task_pause import close_unknown_v2_refusal
+            close_unknown_v2_refusal(self.org.orchestrator, task, native_proof=lambda:
+                self._current(task_id, record, boundary_id, boundary_digest, v2_refusal=True) == task)
+            return False  # Never authorize native retirement from an escalation.
         if task.status not in TERMINAL:
             from runtime.orchestrator.run_step import _RootWorktreeTransitions, _root_worktree_batch
             transitions = _RootWorktreeTransitions()

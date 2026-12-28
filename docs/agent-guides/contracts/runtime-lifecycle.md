@@ -10,6 +10,20 @@ no close evidence. An interrupted unaccepted recovery retains its original
 claim and deadline history. Only a winning handoff retires its claim and
 preserves existing restart job cleanup.
 
+The refusal audit ID links the committed runtime handoff to the exact
+task, session and step. Restoring the Pause journal can mark that producer
+settled even after a cut before its separate close. Unknown native execution
+remains recorded. For a v2-bound manager without a result or attempt, only
+a current unanswered refusal with positive process death or exact native
+closure proof can take this path. A hold, live producer, replacement or
+cancellation prevents it. It never authorizes native release, policy spend
+or ordinary v2 death handling.
+
+The startup reaper applies its stale follow-up rule to the pre-sweep
+population. Fresh runnable follow-ups use the existing post-binding queue
+publication and token deduplication. The durable invocation remains the
+launch authority.
+
 ### D37 daily logical workflow audit
 
 The existing integrity-monitor tick also invokes one bounded, supervised

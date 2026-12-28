@@ -360,13 +360,10 @@ def _consume_zombie_fingerprint(
     _consume_completion_report (the same tail that run_step_impl uses for
     normal completions).
     """
-    from runtime.orchestrator.orchestrator import completion_report_from_result_row
-
-    orphaned_report = completion_report_from_result_row(
-        task_id, fingerprint,
-        fallback_agent=task.assigned_agent or "unknown",
-    )
-    from runtime.orchestrator.run_step import _consume_completion_report
+    from runtime.orchestrator.run_step import _consume_completion_report, _read_accepted_result
+    orphaned_report = _read_accepted_result(orchestrator, task_id, fingerprint)
+    if orphaned_report is None:
+        return "lost_owner"
     if orphaned_report.decision and orphaned_report.decision.escalation:
         accepted = db.get_accepted_task_completion_recovery_result(task_id=task_id, agent=task.assigned_agent)
         if accepted is not None:

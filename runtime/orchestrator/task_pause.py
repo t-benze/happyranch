@@ -1159,8 +1159,9 @@ def settle_live(invocation: TaskInvocation, *, failed: bool = False, cleanup: An
                         logging.getLogger(__name__).exception("mixed cancellation tail observation failed; original error preserved")
 
 
-def _ordinary_unknown_entries(store: TaskPauseStore, task: TaskRecord, row: dict | None) -> list[dict]:
-    """Select only the actual ordinary session; uncertainty is never cleanup."""
+def _ordinary_unknown_entries(store: TaskPauseStore, task: TaskRecord, row: dict | None, *,
+                              v2_refusal: bool = False) -> list[dict]:
+    """Select one session purpose. Neither selection proves native closure."""
     if row is None or row["held"] or not task.assigned_agent or not task.current_session_id:
         return []
     entries = [e for e in row["journal"]["entries"]
@@ -1172,12 +1173,14 @@ def _ordinary_unknown_entries(store: TaskPauseStore, task: TaskRecord, row: dict
             (identity["trigger"] == "block_submit" and identity["triggering_job_id"] is None)
             or (identity["trigger"] == "job_terminal" and isinstance(identity["triggering_job_id"], str)
                 and bool(identity["triggering_job_id"]))))
-    if not entries or any(e["owner"] != "ordinary" or e["phase"] != "unknown"
+    reserved = v2_refusal and len(entries) == 1 and entries[0]["owner"] == "v2"
+    if not entries or any(e["owner"] != ("v2" if reserved else "ordinary") or e["phase"] != "unknown"
             or e["agent"] != task.assigned_agent or e["session_id"] != task.current_session_id
             or e["fingerprint"]["count"] + 1 != task.orchestration_step_count
             or e["fingerprint"]["parent"] != task.parent_task_id
             or e["fingerprint"]["brief_digest"] != hashlib.sha256(task.brief.encode()).hexdigest()
-            or not ordinary_identity(e["owner_identity"]) or e["retry"] or e["id"] in store._live
+            or (not reserved and not ordinary_identity(e["owner_identity"]))
+            or (e["retry"] and not v2_refusal) or e["id"] in store._live
             for e in entries):
         return []
     db = store.db
@@ -1196,9 +1199,24 @@ def _ordinary_unknown_entries(store: TaskPauseStore, task: TaskRecord, row: dict
     try:
         binding = load_session_policy_binding(db=db, task_id=task.id,
             session_id=task.current_session_id, agent_name=task.assigned_agent)
-        if binding is not None and binding.get("mode") == "v2":
+        if v2_refusal:
+            refusal = db._escalation_refusal(task.id, task.assigned_agent,
+                task.current_session_id, task.orchestration_step_count)
+            if (not binding or binding.get("mode") != "v2" or len(entries) != 1 or not refusal
+                    or db.fetch_one_readonly("SELECT 1 FROM authority_policy_v2_attempts "
+                        "WHERE root_task_id=? AND manager_session_id=? LIMIT 1",
+                        (task.id, task.current_session_id))):
+                return []
+            # The host initializes the first launch's retry schedule before
+            # admission. Only this first, already-started turn can qualify.
+            retry = entries[0]["retry"]
+            if retry and (retry["ordinal"] != 0 or retry["boundary"] != "host"
+                    or not datetime.fromisoformat(retry["enqueued_at"]) <= datetime.fromisoformat(
+                        retry["not_before"]) <= datetime.fromisoformat(refusal["timestamp"])):
+                return []
+        elif binding is not None and binding.get("mode") == "v2":
             return []
-        if binding is not None:
+        elif binding is not None:
             load_session_policy_snapshot(db=db, store=AuthorityPolicyStore(db), task_id=task.id,
                 session_id=task.current_session_id, agent_name=task.assigned_agent)
     except (ActiveAuthorityPolicyError, ValueError, TypeError):
@@ -1312,6 +1330,72 @@ def ordinary_unknown_owner(db: Any, task: TaskRecord) -> OrdinaryUnknownOwner | 
         return OrdinaryUnknownOwner(store, task, deepcopy(entries)) if entries else None
 
 
+def close_unknown_v2_refusal(orch: Any, task: TaskRecord, *,
+                             native_proof: Callable[[], bool] | None = None) -> None:
+    """Only the unanswered pre-result refusal, never ordinary v2 death handling."""
+    if (orch is None or task.status != TaskStatus.IN_PROGRESS or task.block_kind is not None
+            or task.cancelled_at is not None or task.parent_task_id or task.task_type != "task"):
+        return
+    db = orch._db
+    store = db._task_pause_store
+    with db._lock:
+        entries = _ordinary_unknown_entries(store, task, store.row_uncommitted(task.id), v2_refusal=True)
+    if not entries:
+        return
+    owner = OrdinaryUnknownOwner(store, task, entries)
+    observation = owner._death_observation() if native_proof is None else None
+    try:
+        with store.writer(task.id) as (_, row):
+            if (db.get_task(task.id) != task
+                    or _ordinary_unknown_entries(store, task, row, v2_refusal=True) != entries
+                    or not (native_proof() if native_proof else owner._death_proven(*observation))):
+                return
+            if entries[0]["owner"] == "v2":
+                # Any unexpected settlement write must roll back with the
+                # writer, even though the observation normally reads only.
+                _authenticate_v2_retry(store, entries[0])
+            reason = db._settle_escalation_refusal_uncommitted(task.id, task.assigned_agent,
+                task.current_session_id, task.orchestration_step_count, restart=True)
+            if not reason:
+                return
+            _observe_refusal_handoff(store, row, db.get_task(task.id))
+            store.save_journal_uncommitted(row)
+    except DeferredRootPause:
+        return
+    from runtime.orchestrator.run_step import _surface_invalid_escalation
+    _surface_invalid_escalation(orch, task, reason)
+
+
+def _observe_refusal_handoff(store: TaskPauseStore, row: dict, task: TaskRecord) -> None:
+    """A committed handoff ends this logical producer, never its execution tree."""
+    if (task is None or task.status not in {TaskStatus.ESCALATED, TaskStatus.PENDING} or task.parent_task_id is not None
+            or not task.current_session_id or not task.assigned_agent):
+        return
+    entries = [e for e in row["journal"]["entries"] if e["task_id"] == task.id
+               and e["owner"] != "job" and not e["context"].get("producer_settled")]
+    if len(entries) != 1:
+        return
+    entry, = entries
+    sid, agent, step = task.current_session_id, task.assigned_agent, task.orchestration_step_count
+    if (entry["phase"] != "unknown" or entry["id"] in store._live
+            or entry["owner"] not in {"ordinary", "v2", "recovery"}
+            or entry["session_id"] != sid or entry["agent"] != agent
+            or entry["fingerprint"]["count"] + (entry["owner"] != "recovery") != step):
+        return
+    db = store.db
+    refusal = db._escalation_refusal(task.id, agent, sid, step)
+    if not refusal or db.get_latest_task_result(task.id, agent, sid) is not None:
+        return
+    latest = db.fetch_one_readonly(
+        "SELECT agent,payload FROM audit_log WHERE task_id=? AND action='escalation' ORDER BY id DESC LIMIT 1",
+        (task.id,))
+    if latest and latest["agent"] == agent:
+        payload = json.loads(latest["payload"])
+        if (isinstance(payload, dict) and payload.get("reason_code") == "invalid_escalation"
+                and type(payload.get("refusal_audit_id")) is int and payload["refusal_audit_id"] == refusal["id"]):
+            entry["context"].update(execution_unknown=True, producer_settled=True)
+
+
 def pause_deferred_owner(db: Any, task_id: str) -> bool:
     store = getattr(db, "_task_pause_store", None)
     if store is None:
@@ -1374,6 +1458,8 @@ def restore_pause_preparations(orch: Any) -> None:
                     entry["started_at"] = entry["captured_generation"] = None
                 retained.append(entry)
             row["journal"]["entries"] = retained
+            if retained:
+                _observe_refusal_handoff(store, row, store.db.get_task(root_id))
             store.save_journal_uncommitted(row)
 
 

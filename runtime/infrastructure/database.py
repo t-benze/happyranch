@@ -1028,7 +1028,7 @@ class Database(
     def _escalate_runtime_uncommitted(
         self, task_id: str, *, reason: str, agent: str, reason_code: str,
         now: str, state_predicate: str, state_args: tuple,
-        set_active_fanout: str = "",
+        set_active_fanout: str = "", refusal_audit_id: int | None = None,
     ) -> tuple[int, int] | None:
         """Existing compound write only; caller owns synchronization/transaction."""
         cursor = self._conn.execute(
@@ -1044,7 +1044,9 @@ class Database(
             task_id=task_id,
             agent=agent,
             action="escalation",
-            payload={"reason": reason, **({"reason_code": reason_code} if reason_code == "invalid_escalation" else {})},
+            payload={"reason": reason,
+                     **({"reason_code": reason_code} if reason_code in {"invalid_escalation", "unreadable_completion"} else {}),
+                     **({"refusal_audit_id": refusal_audit_id} if refusal_audit_id is not None else {})},
         )
         denominator_audit_id = self.insert_audit_log_uncommitted(
             task_id=task_id,

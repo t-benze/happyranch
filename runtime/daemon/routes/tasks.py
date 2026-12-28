@@ -1663,6 +1663,8 @@ async def submit_completion(task_id: str, body: CompletionBody, org: OrgDep, req
                  if decision_payload and decision_payload.get("action") == "escalate" else None)
         if not prior or prior.get("decision_json") != _json.dumps(decision_payload):
             escalation_errors = _prepare_escalation(decision_payload, body.output_summary, body.status)
+            if escalation_errors is not None and not 0 <= body.confidence <= 100:
+                escalation_errors += ("confidence",)
     expected = org.sessions.get_active(task_id, body.agent)
     # Reject callbacks the daemon never spawned. Both branches are 409 — the
     # tracker is the source of truth for "is this a real session". Unknown
@@ -1992,7 +1994,7 @@ async def submit_completion(task_id: str, body: CompletionBody, org: OrgDep, req
                        "Correct only in this same active uncommitted session. Do not retry an uncertain submission.")
         raise HTTPException(status_code=400, detail={
             "code": "invalid_escalation", "fields": exc.fields,
-            "message": "Fix " + ", ".join(exc.fields) + ". Use status=completed without wait IDs. "
+            "message": "Fix " + ", ".join(exc.fields) + ". Use confidence 0–100 and status=completed without wait IDs. "
             "Supply decision.action=escalate and only trigger, blocked_work, authority_gap, "
             "decision_requested and recommendation as distinct nonblank decision.escalation strings. "
             "Start summary with decision_requested, newline, recommendation, then optional blank line and context. "
@@ -2340,7 +2342,20 @@ async def resolve_escalation_in_process(
         verb = "continued"
         resolved_note = f"{actor} {verb}: {trimmed}" if trimmed else f"{actor} {verb}"
         async with org.db_lock:
-            with origin_guard(org, task_id):
+            with origin_guard(org, task_id), org.db._lock:
+                if org.db.get_task(task_id) != task:
+                    raise HTTPException(status_code=409, detail={"code": "task_not_escalated"})
+                # A prior admitted generation can retire only through its
+                # authenticated spend while still in progress. Never turn an
+                # unresolved fence into an undispatchable pending root.
+                from runtime.orchestrator.authority import _classify_generation_enqueue, ENQUEUE_DISPATCH_ORDINARY
+                if (_classify_generation_enqueue(org.orchestrator, task_id) != ENQUEUE_DISPATCH_ORDINARY
+                        or org.db.get_accepted_task_completion_recovery_result(
+                            task_id=task_id, agent=task.assigned_agent) is not None):
+                    raise HTTPException(status_code=409, detail={
+                        "code": "cannot_continue_generation_fenced",
+                        "remedy": "Prior automatic continuation is unresolved. Use supersede or cancel.",
+                    })
                 new_status = TaskStatus.PENDING
                 org.db.update_task(task_id, status=new_status, block_kind=None, note=resolved_note)
                 AuditLogger(org.db).log_escalation_resolved(

@@ -4034,12 +4034,37 @@ class TasksMixin:
     def _escalation_refusal(self, task_id: str, agent: str, sid: str, step: int) -> dict | None:
         """One bounded receipt for this invocation. Caller holds the database lock."""
         row = self._conn.execute(
-            """SELECT payload, timestamp FROM audit_log
+            """SELECT id, payload, timestamp FROM audit_log
                WHERE task_id=? AND agent=? AND action='escalation_refused'
                  AND json_extract(payload,'$.session_id')=? AND json_extract(payload,'$.step')=?
                ORDER BY id DESC LIMIT 1""", (task_id, agent, sid, step),
         ).fetchone()
-        return dict(timestamp=row["timestamp"], **json.loads(row["payload"])) if row else None
+        return dict(id=row["id"], timestamp=row["timestamp"], **json.loads(row["payload"])) if row else None
+
+    @_synchronized
+    def escalate_unreadable_completion(self, task_id: str, row: dict) -> str | None:
+        """Quarantine only the exact accepted root. Retain all result/receipt bytes."""
+        if self._conn.in_transaction:
+            raise RuntimeError("unreadable completion requires an independent writer")
+        agent, sid = row["agent"], row["session_id"]
+        with self._conn:
+            self._conn.execute("BEGIN IMMEDIATE").close()
+            current = self.get_latest_task_result(task_id, agent, sid)
+            # The recovery ledger returns the raw SQLite row. Ordinary
+            # consumers have already decoded the two list columns.
+            if current != row and self.get_accepted_task_completion_recovery_result(
+                    task_id=task_id, agent=agent) != row:
+                return None
+            reason = (f"{task_id} accepted result {row['id']} at {row['created_at']} but could not "
+                      "reconstruct the completion. Inspect the original result before resolving.")
+            if self._escalate_runtime_uncommitted(task_id, reason=reason, agent=agent,
+                    reason_code="unreadable_completion", now=datetime.now(timezone.utc).isoformat(),
+                    state_predicate="""task_type='task' AND status='in_progress' AND cancelled_at IS NULL
+                        AND block_kind IS NULL AND assigned_agent=? AND current_session_id=?
+                        AND NOT EXISTS (SELECT 1 FROM authority_policy_v2_attempts WHERE result_id=?)""",
+                    state_args=(agent, sid, row["id"])):
+                return reason
+        return None
 
     @_synchronized
     def settle_escalation_refusal(self, task_id: str, agent: str, sid: str, step: int,
@@ -4072,7 +4097,7 @@ class TasksMixin:
                 task_id, reason=reason, agent=agent, reason_code="invalid_escalation", now=now,
                 state_predicate="""status='in_progress' AND cancelled_at IS NULL AND block_kind IS NULL
                     AND assigned_agent=? AND current_session_id=? AND orchestration_step_count=?""",
-                state_args=(agent, sid, step)):
+                state_args=(agent, sid, step), refusal_audit_id=refusal["id"]):
             return None
         if claim:
             state = ("expired" if now >= claim["expires_at"] else

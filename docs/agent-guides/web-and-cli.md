@@ -3442,6 +3442,11 @@ thread cards show the causal `primary`, nullable `decision_requested` and
 diagnosis. Labels follow en and zh-CN. Authored text stays verbatim.
 The dashboard keeps `question` and masks all display text on disk.
 Older responses may omit the new fields. Historic reasons remain readable.
+Task detail takes the root status and escalation from one task response.
+Recall supplies the children. Continue and Cancel refresh both reads so
+a delayed recall cannot restore a resolved request or hide a new one.
+A 409 `cannot_continue_generation_fenced` leaves the escalation open.
+Inspect the prior continuation before choosing Cancel or supersession.
 
 An interrupted v2 episode follows its exact refusal attempt and result even
 before step logging. Without that proof, show the automatic explanation
@@ -3483,16 +3488,15 @@ The live `ThreadDetailTranscript` (THR-376 PR2) renders a centred stream
   identifiers wrap inside the chip.
 - **Declines.** `kind=decline` is an attention chip. A Why?/Hide expander shows
   `decline_reason` verbatim and is omitted when there is no reason.
-- **Escalations.** `task_escalated` is a card with a 3px attention left
-  border, built only from the payload's `task_id` and `reason`. The reason is
-  clamped to two lines with Show more/Show less only when it actually
-  overflows, and Open task links to the task.
+- **Escalations.** The `task_escalated` card links to the task. Its 3px
+  attention border marks the full reason and, when present, the labelled
+  decision, recommendation and automatic explanation. Older cards use
+  `reason`. Show more and Show less control overflowing content.
 
-`describeSystem` displays the complete supplied task-completion summary and
-escalation reason without a character limit, preserving line breaks and
-paragraphs (`whitespace-pre-wrap`) and safely rendering HTML-like content as
-literal text. It does not expose additional payload fields. CLI transcript
-formatting is unchanged.
+Task summaries and escalation prose preserve line breaks and display HTML-like
+content as literal text. CLI forwards and stored transcript previews use up to
+240 characters per escalation field. Thread prompts use a bounded preview
+and keep the task reference. The complete SYSTEM payload remains on the card.
 
 ### Sidebar height and scrolling
 

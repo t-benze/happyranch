@@ -60,7 +60,7 @@ export function TaskRecallTree({ node, depth = 0 }: { node: TaskRecallNode; dept
   const routes = useTasksRoutes();
   const { t } = useTranslation();
   const group = depth === 0 && node.status === 'escalated' &&
-    (node.escalation_reason?.decision_requested || node.escalation_reason?.secondary)
+    (node.escalation_reason?.primary || node.escalation_reason?.secondary)
     ? node.escalation_reason : null;
   const pl = DEPTH_PL[Math.min(depth, DEPTH_PL.length - 1)];
   return (

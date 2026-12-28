@@ -299,6 +299,19 @@ def _render_message(m: ThreadMessage, card: dict | None = None) -> str:
         )
     payload = m.system_payload or {}
     tag = payload.get("kind_tag", "system")
+    if tag == "task_escalated" and payload.get("task_id"):
+        # The trigger is mandatory. Keep the full SYSTEM card in storage,
+        # without embedding the cause and summary twice in the launch body.
+        from runtime.orchestrator.escalation_reason import escalation_preview
+        result = payload.get("causal_terminal_result")
+        payload = {
+            "task_id": payload["task_id"],
+            "root_task_id": payload.get("root_task_id"),
+            "original_task_id": payload.get("original_task_id"),
+            "causal_escalation_audit_id": payload.get("causal_escalation_audit_id"),
+            "result_id": result.get("result_id") if isinstance(result, dict) else None,
+            "preview": escalation_preview(payload),
+        }
     return f"[Message {m.seq} — {speaker} · {ts}]\nsystem: {tag} · {payload}\n---"
 
 

@@ -84,7 +84,6 @@ from runtime.orchestrator.active_authority_policy import (
 )
 from runtime.orchestrator.orchestrator import (
     Orchestrator,
-    completion_report_from_result_row,
 )
 from runtime.runtime import RuntimeDir
 
@@ -251,7 +250,7 @@ def _sweep_on_startup(
     Branch 1 degrades to liveness-probe-and-mark-failed only; no cascade
     notification to parent. Production always passes an orchestrator.
 
-    Returns the list of reply-delivery invocation tokens that must be
+    Returns the list of new follow-up and recovered reply invocation tokens that must be
     re-enqueued onto the thread queue after commit (retained valid queued
     wakes and daemon_restart replacements from interrupted running replies);
     the caller enqueues them once the event loop is live.
@@ -270,8 +269,16 @@ def _sweep_on_startup(
         # them; this entry observation never settles or repairs caller work.
         startup_connection = db._authority_policy_v2_startup_reads()
         startup_connection.require_sweep_entry()
+        # Only pre-boot invocations are stale. Keep the same boundary on a
+        # repeated sweep of this attachment, even after queue publication.
+        before = db.fetch_one_readonly("SELECT COALESCE(MAX(id),0) FROM thread_invocations")[0]
+        if orchestrator is not None:
+            if not hasattr(orchestrator, "_boot_invocation_cutoff"):
+                orchestrator._boot_invocation_cutoff = before
+            orchestrator._sweeping_followups = True
         from runtime.orchestrator.run_step import (
             TERMINAL_STATES,
+            _read_accepted_result,
             _enqueue_parent_if_waiting,
         )
 
@@ -327,6 +334,9 @@ def _sweep_on_startup(
             from runtime.orchestrator.task_pause import ordinary_unknown_owner, pause_deferred_owner
             unknown_owner = ordinary_unknown_owner(db, t)
             if pause_deferred_owner(db, task_id) and unknown_owner is None:
+                if not v2_discovery_unavailable and task_id not in v2_pre_final_roots:
+                    from runtime.orchestrator.task_pause import close_unknown_v2_refusal
+                    close_unknown_v2_refusal(orchestrator, t)
                 continue
             from runtime.workflows.recovery import recover_owned_task
             if recover_owned_task(db, queue, slug, task_id, orchestrator=orchestrator):
@@ -399,9 +409,9 @@ def _sweep_on_startup(
                     # stale PID happens to look alive after restart.  The ledger
                     # selects this immutable row; never substitute a latest row.
                     if orchestrator is not None:
-                        accepted_report = completion_report_from_result_row(
-                            task_id, accepted_result, fallback_agent=t.assigned_agent,
-                        )
+                        accepted_report = _read_accepted_result(orchestrator, task_id, accepted_result)
+                        if accepted_report is None:
+                            continue
                         from runtime.orchestrator.run_step import _consume_accepted_completion_recovery
                         _consume_accepted_completion_recovery(
                             orchestrator, task_id, accepted_report,
@@ -494,10 +504,9 @@ def _sweep_on_startup(
                         task_id, t.assigned_agent, t.current_session_id,
                     )
                 if orphaned_result_row is not None and orchestrator is not None:
-                    orphaned_report = completion_report_from_result_row(
-                        task_id, orphaned_result_row,
-                        fallback_agent=t.assigned_agent or "unknown",
-                    )
+                    orphaned_report = _read_accepted_result(orchestrator, task_id, orphaned_result_row)
+                    if orphaned_report is None:
+                        continue
                     # Audit: log the completion report so the consumed result is
                     # visible — the original session's log_completion_report call
                     # never ran (the daemon died before that point).
@@ -652,12 +661,23 @@ def _sweep_on_startup(
                 )
 
                 # 6d. Original reaper applies only outside held/C2-owned obligations.
+                cutoff = getattr(orchestrator, "_boot_invocation_cutoff", before)
                 cursor = db._conn.execute(
                     "UPDATE thread_invocations SET status = 'failed', "
                     "decline_reason = ?, consumed_at = ? "
-                    "WHERE status = 'pending' AND purpose IN ('bootstrap', 'task_followup')" + exclusions,
-                    ("daemon_restart", _now, *protected_ids),
+                    "WHERE status = 'pending' AND (purpose = 'bootstrap' OR "
+                    "(purpose = 'task_followup' AND id <= ?))" + exclusions,
+                    ("daemon_restart", _now, cutoff, *protected_ids),
                 )
+                # The move-aware runnable census below owns held, deferred
+                # and active entries. Only a store without that owner needs
+                # direct publication of this sweep's newly minted work.
+                if move is None:
+                    recovered_tokens.extend(row[0] for row in db.fetch_all_readonly(
+                        "SELECT invocation_token FROM thread_invocations WHERE id > ? "
+                        "AND purpose='task_followup' AND status='pending' AND started_at IS NULL"
+                        + exclusions + " ORDER BY id", (before, *protected_ids),
+                    ))
                 db._conn.commit()
             logger.debug(
                 "startup sweep: reaped %d orphaned pending BOOTSTRAP/TASK_FOLLOWUP "
@@ -680,6 +700,8 @@ def _sweep_on_startup(
         root_tail_failed = True
         raise
     finally:
+        if orchestrator is not None:
+            orchestrator._sweeping_followups = False
         root_delivery['active'] = False
         if startup_unsafe is not None:
             # In-memory reset only. teardown_incomplete still permits DB work

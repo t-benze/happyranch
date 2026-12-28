@@ -2569,6 +2569,7 @@ export const zhCN: Record<MessageKey, MessageValue> = {
 
   // --- W3b-1: Task dialogs + daemon error codes ---------------------------
   'tasks.error.notEscalated': '此任务当前未处于升级状态。',
+  'tasks.error.continuationFenced': '上一次自动继续尚未解决。此任务仍在等待您决定。请取消此任务，或用新任务替代它。',
   'tasks.error.cannotRevisit': '此任务当前的状态无法重做。',
   'tasks.error.invalidDecision': '决策值无效。',
   'tasks.error.notFound': '未找到任务。',

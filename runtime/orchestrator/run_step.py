@@ -1346,8 +1346,9 @@ def _run_step_owned(orch: "Orchestrator", task_id: str, metadata: dict | None = 
             # The existing consumer authenticates the actual INTEGER row and
             # current owner. A late callback ends this retry; no provider rerun
             # and no synthetic ExecutorResult or consumed-result replay.
-            from runtime.orchestrator.orchestrator import completion_report_from_result_row
-            report = completion_report_from_result_row(task_id, landed, fallback_agent=invocation.agent)
+            report = _read_accepted_result(orch, task_id, landed)
+            if report is None:
+                return
             orch._audit.log_completion_report(report=report)
             consumption = _consume_completion_report(orch, task_id, report, result_row_id=landed["id"])
         elif consumer_only:
@@ -1806,7 +1807,15 @@ def _close_invalid_escalation(orch: Orchestrator, task: TaskRecord, *, restart: 
             or not task.assigned_agent or not task.current_session_id):
         return False
     owner = (task.id, task.assigned_agent, task.current_session_id, task.orchestration_step_count)
-    if unknown_owner is None:
+    store = getattr(orch._db, "_task_pause_store", None)
+    if restart and unknown_owner is None and store is not None:
+        from runtime.orchestrator.task_pause import _observe_refusal_handoff
+        with store.writer(task.id) as (_, row):
+            reason = orch._db._settle_escalation_refusal_uncommitted(*owner, restart=True)
+            if reason and row:
+                _observe_refusal_handoff(store, row, orch._db.get_task(task.id))
+                store.save_journal_uncommitted(row)
+    elif unknown_owner is None:
         reason = orch._db.settle_escalation_refusal(*owner, restart=restart)
     else:
         with unknown_owner.writer() as current:
@@ -1826,6 +1835,21 @@ def _surface_invalid_escalation(orch: Orchestrator, task: TaskRecord, reason: st
     _maybe_post_thread_escalation(orch, task.id, reason=reason)
 
 
+def _read_accepted_result(orch: Orchestrator, task_id: str, row: dict) -> CompletionReport | None:
+    from runtime.orchestrator.orchestrator import completion_report_from_result_row
+    try:
+        return completion_report_from_result_row(task_id, row)
+    except (ValueError, TypeError, RecursionError):
+        # Historical callback confidence and other invalid typed fields must
+        # never become omission, a new callback opportunity or a boot failure.
+        logger.error("Unreadable accepted completion task=%s result=%s", task_id, row["id"])
+        reason = orch._db.escalate_unreadable_completion(task_id, row)
+        if reason:
+            orch.notify_escalated(task_id=task_id, agent=row["agent"], reason=reason, last_summary="")
+            _maybe_post_thread_escalation(orch, task_id, reason=reason)
+        return None
+
+
 def _close_escalation_owner(orch: Orchestrator, task: TaskRecord, agent: str,
                             sid: str | None) -> tuple[bool, CompletionReport | None]:
     """Re-read after the original producer closes, including an earlier empty read."""
@@ -1841,8 +1865,13 @@ def _close_escalation_owner(orch: Orchestrator, task: TaskRecord, agent: str,
         return True, None
     if _close_invalid_escalation(orch, current):
         return True, None
-    report = orch._read_completion_from_db(task.id, agent, sid)
-    if report and report.decision and report.decision.escalation is not None:
+    row = orch._db.get_latest_task_result(task.id, agent, sid)
+    if row is None:
+        return False, None
+    report = _read_accepted_result(orch, task.id, row)
+    if report is None:
+        return True, None
+    if report.decision and report.decision.escalation is not None:
         return False, report
     return False, None
 
@@ -1915,8 +1944,9 @@ def _finish_step_return(orch: "Orchestrator", task: TaskRecord, agent: str, resu
                     result, report = recovery_result, recovery_report
                     accepted_row = db.get_accepted_task_completion_recovery_result(task_id=task_id, agent=agent)
                     if accepted_row is not None:
-                        from runtime.orchestrator.orchestrator import completion_report_from_result_row
-                        report = completion_report_from_result_row(task_id, accepted_row, fallback_agent=agent)
+                        report = _read_accepted_result(orch, task_id, accepted_row)
+                        if report is None:
+                            return
                         accepted_recovery_callback = True
                 else:
                     report = orch._read_completion_from_db(task_id, agent, origin_session_id)
@@ -1987,10 +2017,9 @@ def _finish_step_return(orch: "Orchestrator", task: TaskRecord, agent: str, resu
                         task_id=task_id, agent=agent,
                     )
                     if accepted_row is not None:
-                        from runtime.orchestrator.orchestrator import completion_report_from_result_row
-                        report = completion_report_from_result_row(
-                            task_id, accepted_row, fallback_agent=agent,
-                        )
+                        report = _read_accepted_result(orch, task_id, accepted_row)
+                        if report is None:
+                            return
                         # The accepted callback is the durable terminal authority.
                         # Keep the provider result untouched for honest diagnostics and
                         # usage accounting, but do not let a late provider error erase
@@ -6129,8 +6158,9 @@ def _surface_authority_refusal(orch: Orchestrator, task_id: str, agent: str, res
     audit = next((row for row in rows if row["action"] == "escalation"), None)
     if not audit or audit["payload"].get("reason") != "authority_v2_refusal":
         return
-    projection = derive_current_escalation_reason(task_status="escalated", audit_rows=rows, db=orch._db)
     result = escalation_result(orch._db, audit)
+    proof = (audit["id"], result)
+    projection = derive_current_escalation_reason(task_status="escalated", audit_rows=rows, db=orch._db, proof=proof)
     if result and result["id"] != result_id:
         return
     reason = projection.primary or projection.secondary
@@ -6138,7 +6168,7 @@ def _surface_authority_refusal(orch: Orchestrator, task_id: str, agent: str, res
         return
     orch.notify_escalated(task_id=task_id, agent=agent, reason=reason,
                           last_summary=result["output_summary"] if result and projection.primary else "")
-    _maybe_post_thread_escalation(orch, task_id, reason=reason)
+    _maybe_post_thread_escalation(orch, task_id, reason=reason, proof=proof)
 
 
 def _maybe_post_thread_escalation(
@@ -6147,6 +6177,7 @@ def _maybe_post_thread_escalation(
     *,
     reason: str,
     current_owner: Callable[[], bool] | None = None,
+    proof: tuple[int, dict | None] | None = None,
 ) -> None:
     """Post a `task_escalated` SYSTEM message + re-invoke the dispatcher when a
     thread-dispatched task escalates to the founder.
@@ -6230,10 +6261,14 @@ def _maybe_post_thread_escalation(
     rows = db.get_escalation_episode_audit_tail(task_id)
     audit_row = next((row for row in rows if row["action"] == "escalation"), None)
     cause = audit_row["payload"] if audit_row else {}
-    projection = derive_current_escalation_reason(task_status="escalated", audit_rows=rows, db=db)
+    if proof and (not audit_row or proof[0] != audit_row["id"]):
+        return  # The notice raced resolution and a different escalation.
+    if proof is None and audit_row and ("result_id" in cause or "attempt_id" in cause):
+        proof = (audit_row["id"], escalation_result(db, audit_row))
+    projection = derive_current_escalation_reason(task_status="escalated", audit_rows=rows, db=db, proof=proof)
     if ("result_id" in cause or cause.get("reason") == "authority_v2_refusal"
-            or cause.get("reason_code") == "invalid_escalation"):
-        latest_result = escalation_result(db, audit_row) if projection.primary else None
+            or cause.get("reason_code") in ("invalid_escalation", "unreadable_completion")):
+        latest_result = proof[1] if proof and projection.primary else None
         reason = projection.primary or projection.secondary or reason
     else:
         results = db.get_task_results(task_id)

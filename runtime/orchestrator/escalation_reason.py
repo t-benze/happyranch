@@ -1,6 +1,7 @@
 """Read-only projection of the current task escalation episode."""
 from __future__ import annotations
 
+import json
 from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING
 
@@ -68,7 +69,8 @@ def escalation_preview(payload: dict, *, mask_prose: Callable[[str], str] = str)
     """Keep transcript previews bounded per field, including the automatic explanation."""
     group = payload.get("escalation_reason")
     if not isinstance(group, dict):
-        return mask_prose(payload.get("reason") or "").strip()[:240]
+        reason = payload.get("reason")
+        return mask_prose(reason).strip()[:240] if isinstance(reason, str) else ""
     return "\n".join(
         f"{label}: {mask_prose(group[key])[:240]}" for key, label in (
             ("primary", "Reason"), ("decision_requested", "Decision requested"),
@@ -89,7 +91,7 @@ def escalation_result(db: Database, audit: dict) -> dict | None:
         proof = db.fetch_one_readonly(
             "SELECT result_id FROM authority_policy_v2_attempts WHERE attempt_id=? AND root_task_id=?",
             (attempt_id, tid))
-        attempt = db.get_authority_policy_v2_attempt_for_result(proof["result_id"]) if proof else None
+        attempt = db.get_authority_policy_v2_attempt_for_result(proof["result_id"], for_display=True) if proof else None
         if (not attempt or attempt.attempt_id != attempt_id or attempt.root_task_id != tid
                 or attempt.manager_agent != agent or attempt.finalization_state != "refused"
                 or attempt.refusal_code != payload.get("refusal_code")):
@@ -98,7 +100,7 @@ def escalation_result(db: Database, audit: dict) -> dict | None:
     if not isinstance(sid, str) or type(result_id) is not int:
         return None
     row = db.fetch_one_readonly(
-        """SELECT r.* FROM task_results r JOIN tasks t ON t.id=r.task_id
+        """SELECT r.*, t.orchestration_step_count AS current_step FROM task_results r JOIN tasks t ON t.id=r.task_id
            WHERE r.id=? AND r.task_id=? AND r.agent=? AND r.session_id=?
              AND t.assigned_agent=r.agent AND t.current_session_id=r.session_id
              AND t.status='escalated' AND t.parent_task_id IS NULL""",
@@ -106,16 +108,48 @@ def escalation_result(db: Database, audit: dict) -> dict | None:
     return dict(row) if row else None
 
 
+def _legacy_summary_reason(result: dict, rows: Sequence[dict], current: dict) -> str | None:
+    """Only the old JSON fallback, corroborated by this exact logged step."""
+    from runtime.models import NextStep
+    try:
+        carrier = json.loads(result["decision_json"] or "{}")
+        if not isinstance(carrier, dict) or carrier.keys() - {"_manager_self_evaluation", "_authority_v2_admission"}:
+            return None
+        decision = NextStep.model_validate(json.loads(result["output_summary"]))
+    except (ValueError, TypeError, RecursionError):
+        return None
+    if decision.action != "escalate" or not decision.reason or decision.escalation:
+        return None
+    for row in reversed(rows):
+        if row["id"] >= current["id"]:
+            continue
+        if row["action"] == "escalation":
+            break
+        if row["action"] == "orchestration_step":
+            step = row.get("payload") or {}
+            if not isinstance(step, dict):
+                return None
+            logged = step.get("decision")
+            if (row.get("agent") == "orchestrator" and type(step.get("step_number")) is int
+                    and step["step_number"] == result["current_step"] and isinstance(logged, dict)
+                    and logged.get("action") == "escalate" and logged.get("reason") == decision.reason
+                    and not logged.get("escalation")):
+                return decision.reason
+            break
+    return None
+
+
 def derive_current_escalation_reason(
     *,
     task_status: str,
     audit_rows: Sequence[dict],
     db: Database | None = None,
+    proof: tuple[int, dict | None] | None = None,
 ) -> EscalationReason | None:
     """Derive only from the current escalation episode.
 
-    Prefer the exact committed result. Only historical unattributed episodes
-    can consult preceding steps within consecutive escalation audit IDs.
+    Prefer the exact committed result. Only historical episodes can
+    consult preceding steps within consecutive escalation audit IDs.
     """
     if task_status != "escalated":
         return None
@@ -129,15 +163,22 @@ def derive_current_escalation_reason(
     payload = current.get("payload") or {}
     stored_reason = payload.get("reason") or payload.get("question")
     ordinary_reason = stored_reason if isinstance(stored_reason, str) and stored_reason else None
-    if payload.get("reason_code") == "invalid_escalation":
+    if payload.get("reason_code") in ("invalid_escalation", "unreadable_completion"):
         return EscalationReason(primary=None, refusal_code=None, secondary=ordinary_reason)
     if db is not None and ("attempt_id" in payload or "result_id" in payload):
-        result = escalation_result(db, current)
+        result = proof[1] if proof and proof[0] == current["id"] else escalation_result(db, current)
         code = payload.get("refusal_code")
         explanation = AUTHORITY_V2_REFUSAL_EXPLANATIONS.get(code, code) if isinstance(code, str) else None
         if result:
             from runtime.orchestrator.orchestrator import completion_report_from_result_row
-            decision = completion_report_from_result_row(current["task_id"], result).decision
+            try:
+                decision = completion_report_from_result_row(current["task_id"], result).decision
+            except (ValueError, TypeError, RecursionError):
+                return EscalationReason(primary=None, refusal_code=code,
+                    secondary=explanation or "The stored escalation result could not be read.")
+            if decision is None and code:
+                return EscalationReason(primary=_legacy_summary_reason(result, rows, current),
+                                        secondary=explanation, refusal_code=code)
             if decision and decision.action == "escalate":
                 parts = decision.escalation
                 if parts and parts.reason == decision.reason and (code or ordinary_reason == parts.reason):

@@ -147,7 +147,10 @@ class ExecutorStub:
                 returncode=1, stderr_tail="No conversation found with session ID: synthetic-sid")
         if len(self.calls) == 1 and self.first == "no_callback":
             return ExecutorResult(success=True, duration_seconds=0, session_id="synthetic", returncode=0)
-        self.org.db.settle_conversational_reply(token=self.token, outcome="decline")
+        if self.org.db.get_invocation_any_status(self.token).purpose == "task_followup":
+            self.org.db.mark_invocation_declined(self.token, decline_reason="synthetic")
+        else:
+            self.org.db.settle_conversational_reply(token=self.token, outcome="decline")
         return ExecutorResult(success=True, duration_seconds=0, session_id="synthetic", returncode=0)
 
 
@@ -276,3 +279,42 @@ async def test_oversize_fails_before_phase_launch(org: OrgState, path: str, monk
     result = ExecutorResult(success=False, duration_seconds=0, session_id="synthetic",
                             failure_category="prompt_too_large", provider_launched=False)
     assert runner._qualifying_breaker_failure(result) is None
+
+
+async def test_large_escalation_followup(org: OrgState, monkeypatch: pytest.MonkeyPatch) -> None:
+    from runtime.models import TaskRecord, TaskStatus
+    from runtime.orchestrator.run_step import _maybe_post_thread_escalation
+    import asyncio
+
+    monkeypatch.setattr(runner, "THREAD_PROMPT_MAX_BYTES", 512 * 1024)
+    org.db.insert_thread(ThreadRecord(id="THR-size", subject="Escalation"))
+    org.db.add_thread_participant("THR-size", "worker", added_by="founder")
+    org.db.insert_task(TaskRecord(id="TASK-101", assigned_agent="worker", team="retiring", brief="Proof",
+        status=TaskStatus.ESCALATED, current_session_id="orig", dispatched_from_thread_id="THR-size"))
+    org.orchestrator._audit.log_thread_dispatch("THR-size", task_id="TASK-101", dispatcher="worker",
+        target_agent="worker", team="retiring")
+    parts = dict(trigger="时间\n" + "A" * (270 * 1024), blocked_work="Evidence missing", authority_gap="No approval",
+                 decision_requested="Increase?", recommendation="Hold")
+    reason = parts["trigger"] + "\nEvidence missing\nNo approval"
+    import json
+    org.db.insert_task_result("TASK-101", "worker", "orig", "Increase?\nHold", 90,
+        decision_json=json.dumps(dict(action="escalate", _escalation_format=1, escalation=parts, reason=reason)))
+    result, = org.db.get_task_results("TASK-101")
+    org.db.insert_audit_log("TASK-101", "worker", "escalation",
+        dict(session_id="orig", result_id=result["id"], reason=reason))
+    org.orchestrator.attach_thread_queue(org.thread_queue, asyncio.get_running_loop(), rediscover=False)
+    await asyncio.to_thread(_maybe_post_thread_escalation, org.orchestrator, "TASK-101", reason=reason)
+    message, = org.db.list_thread_messages("THR-size")
+    card = message.system_payload
+    assert card["reason"] == card["escalation_reason"]["primary"] == reason
+    assert card["causal_terminal_result"]["result_id"] == result["id"]
+    assert card["causal_escalation_audit_id"] > 0
+    assert org.thread_queue.size == 1
+    token = (await org.thread_queue.get()).invocation_token
+    executor = ExecutorStub(org, token)
+    await drive(org, token, executor)
+    assert len(executor.calls) == 1, org.db.get_invocation_any_status(token).decline_reason
+    prompt = executor.calls[0]["prompt"]
+    assert "TASK-101" in prompt and "时间" in prompt and "Increase?" in prompt
+    assert len((executors._session_preamble(org.slug, org.root / "workspaces/worker") + prompt).encode()) <= 512 * 1024
+    assert org.db.list_thread_messages("THR-size")[0].system_payload == card

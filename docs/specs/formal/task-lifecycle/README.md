@@ -529,15 +529,22 @@ one-shot recovery. A committed claim fences the origin before publication.
 A refused ordinary session may correct its request. Recovery cannot.
 Close, expiry and restart compete with acceptance, cancellation and
 replacement. A runtime handoff commits status, audit, linked hook and claim
-retirement together. Continue can then admit a fresh owner.
+retirement together. The model includes an interrupted logical producer
+settlement and a retained admitted generation. Only an unfenced root can
+Continue. Even if Continue precedes journal observation, readmission must
+wait for settlement. A current-boot follow-up can wait for queue binding.
 
-Rollbacks and replay stutter. Weak fairness assumes an outstanding close,
-accepted-result consumption and requested readmission eventually run when
-continuously enabled. The model abstracts clocks, policy eligibility,
-host custody, SQLite faults and external delivery. Use the pinned command
-below with `-config escalation.cfg Escalation` and a fresh scratch metadir.
-TLC 2.19 checked four invariants and two temporal properties, 69 distinct
-states at depth 8, exit 0.
+Rollbacks and replay stutter. Weak fairness assumes closure proof eventually
+arrives for a continuously eligible owner, committed handoffs are observed,
+queue wiring finishes and enabled consumption and readmission run. A cut
+before minting permits zero delivery. The model abstracts Pause holds and
+physical closure into close eligibility and treats an unresolved generation
+as a fixed input. It does not establish host custody, deadline measurement,
+SQLite atomicity, decoding, policy proof validity, UI behavior or real delivery.
+
+With the pinned command below and `-config escalation.cfg Escalation`, TLC
+2.19 checked five invariants and four temporal properties, 264 distinct
+states at depth 9, exit 0.
 
 ## Run TLC
 

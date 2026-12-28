@@ -604,8 +604,8 @@ function parseWorkStatus(rr: Record<string, unknown>): WorkStatusResponse | null
 
 function useChainWithBlock(slug: string | undefined, taskId: string | undefined) {
   return useQuery({
-    queryKey: ['task-chain-block', slug, taskId],
-    queryFn: () => getTask(slug as string, taskId as string),
+    queryKey: ['task', slug, taskId],
+    queryFn: ({ signal }) => getTask(slug as string, taskId as string, { signal }),
     select: (r): ChainWithBlock => {
       if (r.task?.task_id !== taskId) throw new Error('task_selection_mismatch');
       const rr = r as Record<string, unknown>;
@@ -1076,9 +1076,15 @@ export function TaskDetailPage(): JSX.Element {
   // The ordinary rows come from recall (and the presentation that classifies them): while either is still
   // pending the list is incomplete, so a Back restore waits for it to resolve or fail.
   const subtaskRowsPending = (recall.data === undefined && !recall.isError) || (chainQuery.data === undefined && !chainQuery.isError);
-  const recallNode = validRecall && isEscalated && projectedEscalation
-    ? { ...validRecall, escalation_reason: projectedEscalation }
-    : validRecall;
+  // Recall supplies the children. Only the current task envelope owns
+  // the root status and request, even if a prior recall finishes last.
+  const recallNode = validRecall && task.data ? {
+    ...validRecall,
+    status: task.data.status,
+    escalation_reason: isEscalated ? projectedEscalation : null,
+    output_summary: validRecall.status === task.data.status && !isEscalated
+      ? validRecall.output_summary : null,
+  } : null;
   const brief = task.data?.brief ?? '';
   // §G derived escalated flavor (graceful: null → plain "escalated").
   const escalationFlavor = isEscalated ? chainQuery.data?.escalationFlavor ?? null : null;

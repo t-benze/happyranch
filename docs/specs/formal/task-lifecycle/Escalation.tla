@@ -3,9 +3,11 @@ EXTENDS Naturals
 
 \* One root, one step, one possible recovery. Receipts outlive Continue.
 VARIABLES owner, refusal, accepted, claim, status, audits, hooks, effect, boundary
-vars == <<owner, refusal, accepted, claim, status, audits, hooks, effect, boundary>>
+VARIABLES fenced, journal, wake
+vars == <<owner, refusal, accepted, claim, status, audits, hooks, effect, boundary, fenced, journal, wake>>
 
-Init == /\ owner = "O" /\ refusal = "none" /\ accepted = "none"
+Init == /\ fenced \in BOOLEAN /\ journal = "owned" /\ wake = "none"
+        /\ owner = "O" /\ refusal = "none" /\ accepted = "none"
         /\ claim = "none" /\ status = "live"
         /\ audits = 0 /\ hooks = 0 /\ effect = "none" /\ boundary = "running"
 
@@ -52,15 +54,37 @@ Consume == /\ status = "live" /\ accepted = owner
            /\ audits' = IF status' = "escalated" THEN audits + 1 ELSE audits
            /\ claim' = IF owner = "R" THEN "consumed" ELSE claim
            /\ UNCHANGED <<owner, refusal, accepted, hooks, boundary>>
-Continue == /\ status = "escalated" /\ status' = "pending"
+Continue == /\ ~fenced
+            /\ status = "escalated" /\ status' = "pending"
             /\ UNCHANGED <<owner, refusal, accepted, claim, audits, hooks, effect, boundary>>
-Admit == /\ status = "pending" /\ claim # "claimed"
+Admit == /\ ~fenced /\ journal = "settled"
+         /\ status = "pending" /\ claim # "claimed"
          /\ status' = "readmitted" /\ owner' = "fresh"
          /\ UNCHANGED <<refusal, accepted, claim, audits, hooks, effect, boundary>>
 
-Next == Refuse \/ Accept \/ Claim \/ Publish \/ Displace \/ Omit \/ Close \/ Handoff \/ Consume \/ Continue \/ Admit
-Spec == Init /\ [][Next]_vars /\ WF_vars(Close) /\ WF_vars(Handoff) /\ WF_vars(Consume) /\ WF_vars(Admit)
+\* A retained admitted pointer is never silently retired. For an unspent
+\* reserved turn, refusal parks the task with an actionable Continue conflict.
+\* Boot can recover the exact journal cut without asserting physical cleanup.
+Finish == /\ (Handoff \/ Consume)
+          /\ UNCHANGED fenced
+          /\ journal' \in {"cut", "settled"}
+          /\ wake' \in IF status' = "escalated" THEN {"none", "boot"} ELSE {"none"}
+Observe == /\ journal = "cut" /\ journal' = "settled"
+           /\ UNCHANGED <<owner, refusal, accepted, claim, status, audits, hooks, effect, boundary, fenced, wake>>
+Bind == /\ wake = "boot" /\ wake' = "queued"
+        /\ UNCHANGED <<owner, refusal, accepted, claim, status, audits, hooks, effect, boundary, fenced, journal>>
 
+CloseTurn == Close /\ UNCHANGED <<fenced, journal, wake>>
+Next == \/ /\ (Refuse \/ Accept \/ Claim \/ Publish \/ Displace \/ Omit \/ Close \/ Continue \/ Admit)
+           /\ UNCHANGED <<fenced, journal, wake>>
+        \/ Finish \/ Observe \/ Bind
+Spec == Init /\ [][Next]_vars /\ WF_vars(CloseTurn) /\ WF_vars(Finish)
+        /\ WF_vars(Observe) /\ WF_vars(Bind) /\ WF_vars(Admit /\ UNCHANGED <<fenced, journal, wake>>)
+
+SafeAdmission == /\ (status \in {"pending", "readmitted"} => ~fenced)
+                 /\ (status = "readmitted" => journal = "settled")
+BootDelivery == (wake = "boot") ~> (wake = "queued")
+Settled == (journal = "cut") ~> (journal = "settled")
 OneWinner == /\ audits <= 1 /\ hooks <= audits
              /\ (accepted = "O" => claim = "none")
              /\ (accepted = "R" => claim \in {"accepted", "consumed"} /\ refusal = "none")

@@ -3391,7 +3391,18 @@ A claimed recovery fences the origin before publication. Refused recovery
 allows no correction and retains its original 120-second deadline. The
 handoff retires that exact unaccepted claim as `superseded` on early
 displacement, `expired` at expiry or `restart_settled` after interruption.
-Founder Continue permits ordinary readmission after settlement.
+Confidence must be between 0 and 100 on the first submission and on a
+correction. An unreadable historical root completion stays immutable. The
+consumer surfaces an automatic diagnosis for the exact ordinary owner.
+An existing v2 attempt keeps its policy disposition. No decoding failure
+creates another result or supplies proof of success.
+
+Founder Continue permits ordinary readmission after settlement when no
+generation or accepted recovery still owns the turn. An admitted generation
+cannot retire without the real reserved result and an authenticated spend
+while in progress. An unanswered invalid request or an interrupted result
+already escalated on that turn leaves the fence intact. Continue then returns
+409 with a remedy before changing the task or recording a resolution.
 
 #### Current-episode refusal reason projection
 
@@ -3403,6 +3414,13 @@ preceded step logging. Missing proof shows only automatic text. Historical
 unattributed reads use the newest 256 exact-task escalation and step rows
 bounded by consecutive escalation IDs. Never borrow a prior structured
 request or a later unrelated result. Resolved tasks have no current group.
+
+For display, authenticate a refusal once against at most 256 exact-root,
+manager result-stage records of up to 16 KiB each. Check one additional row
+for overflow. Exhaustion, duplicate admissions or ambiguous evidence suppress
+authored fields. The authority writers and replay readers retain their full
+proof requirements. A historical JSON-only cause also requires the matching
+step number, action and reason in this episode. It supplies no structured ask.
 The refusal-code explanation map is server-owned,
 covers the complete closed housekeeping refusal vocabulary, and falls back to
 the raw code for forward compatibility.
