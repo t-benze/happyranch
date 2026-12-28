@@ -3,6 +3,8 @@
 Use the source that matches the question:
 
 - [Project README](../README.md) — end-user setup and quick start.
+- [Daemon architecture](agent-guides/project-layout.md#architecture-summary) — how
+  a founder's message becomes a reply, who runs the work and what survives a restart.
 - [Agent and developer guides](agent-guides/) — maintained architecture,
   configuration, executor, orchestration, feature, web, and CLI guidance.
 - [Product E2E reporting and browser observations](../e2e/README.md#current-reporting-contract--slice-3-of-3-thr-291-seq659) — current lane/Health and standard diagnostic contract.

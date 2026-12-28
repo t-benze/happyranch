@@ -1207,6 +1207,22 @@ Successful adoption transfers the full held inventory and binds profile capture
 and hold callbacks to the adopted actual state. Startup recovery/enqueue stays
 synchronous, before serving, and visits runnable orgs only.
 
+Both runtime POST routes retire the old Direct Connect ledger, including the
+idle memory ledger, and publish the selected root's ledger, wrapper destination,
+coordinator and attachments together. Even on empty and same-root switches,
+a Direct Connect reader causes 409 `attachment_readers_in_flight` before
+registry or directory effects. This covers the awaited connect body, status,
+commit, retry, forget, companion mint and the generic submit exclusion. The
+sweep retains that reader through the actual projection thread return, including
+its per-item lookup of attached content. Cancelling its waiter cannot release
+the ledger. The reader admits the first receipt. Before each subsequent
+receipt the sweep checks the shutdown fence, even after a failed attempt.
+Unstarted receipts stay pending for the next sweep on that root. Final close
+stops admission and drains readers before closing orgs or the adopted
+ledger. Failed retirement keeps admission closed
+for requests and sweeps. Construction unwind accounts for local ledger and
+metrics handles even if ledger initialization itself failed.
+
 The four async runner entrypoints retain a private org lifetime through native
 finish (including failure), beyond the refresh Future. Org unload refuses active
 runners and fences detached instances against late starts. Runtime registration
@@ -2052,15 +2068,19 @@ masks follow canonical column names in the selected projection. The same generic
 from old Coding callbacks/runs/owners and retains a separate local proof inventory.
 Its native completion-audit acquisition recognizes a strict,
 duplicate-free full report matching exactly one such original result and its
-actual task/agent, including any existing INTEGER-result/SID attribution. Sources
-of another task or agent cost one traversal step and are skipped before any byte
-reservation, so unrelated starts do not multiply each audit's byte charge. Native
+actual task/agent, including any existing INTEGER-result/SID attribution.
+Each source costs a traversal step. A different task or agent, or a different
+result or session ID on a pinned report, rules out reconstruction before byte
+reservation. Unpinned reports still compare all sources for that task and agent. Native
 self-evaluation and every non-decision member retain their residual marker checks.
 Matched audits still pass full typed row equality; failed matches remain for the
 original discriminator and its first refusal. During default complete and startup observations,
 transient parse/comparison bytes, acquired rows and traversal settle after each record or run;
-complete table rows, retained native sources/audit objects, compiled definitions/settings, callback caches
-and queued audit keys remain charged. Every record still fits the original
+complete table rows, retained native sources/audit objects, compiled definitions/settings
+and queued audit keys remain charged. Each run shares its charged callback bytes
+and digests across references and releases them on exit. Each reference still
+checks native ownership and proofs. Writers keep the snapshot cache and its
+cumulative charges. Every record still fits the original
 remaining allowance; exhaustion is sticky and keeps its typed cause through
 settlement. The retained ledger folds only its settled totals into C. Retained
 rows, SQL and the original five-second deadline remain cumulative; per-value

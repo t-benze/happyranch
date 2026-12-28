@@ -28,6 +28,7 @@ export interface RequestOptions {
   body?: unknown;
   params?: Record<string, string | number | boolean | undefined | null>;
   signal?: AbortSignal;
+  redirect?: RequestRedirect;
   /** Additional request headers for endpoint-specific concurrency controls. */
   headers?: HeadersInit;
   /**
@@ -506,6 +507,7 @@ export async function request<T = unknown>(
   const init: RequestInit = {
     method: opts.method ?? 'GET',
     signal: opts.signal,
+    redirect: opts.redirect,
     headers: opts.headers,
   };
   if (opts.rawBody !== undefined) {

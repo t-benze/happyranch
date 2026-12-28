@@ -110,6 +110,30 @@ const featureBoundariesPlugin = {
 
 export default tseslint.config(
   {
+    files: ["public/thread-viewer-v1.html"],
+    // The fixed receiver is one inline script. Preserve source coordinates.
+    processor: {
+      preprocess(html) {
+        const script = html.match(/<script>([\s\S]*?)<\/script>/i);
+        if (!script) throw new Error("Expected the Thread viewer's inline script");
+        const prefix = html.slice(0, script.index + "<script>".length);
+        return [prefix.replace(/[^\n]/g, " ") + script[1]];
+      },
+      postprocess: ([messages]) => messages,
+    },
+    rules: {
+      "no-restricted-syntax": [
+        "error",
+        ...["Width", "Height"].map(axis => ({
+          selector: "CallExpression[arguments.0.value='scroll'] " +
+            "CallExpression[callee.property.name='min'] > BinaryExpression[operator='-']" +
+            `[left.property.name='scroll${axis}'][right.property.name='client${axis}']`,
+          message: "The viewer marker can inflate this scroll limit. Use the actual scroll offset and convert the viewport edge to local coordinates.",
+        })),
+      ],
+    },
+  },
+  {
     files: ["src/**/*.{ts,tsx}", "connection/src/**/*.ts"],
     plugins: { 'owned-copy': ownedCopyPlugin },
     rules: { 'owned-copy/no-untranslated-copy': 'error' },

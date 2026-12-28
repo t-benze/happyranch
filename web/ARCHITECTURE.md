@@ -107,8 +107,11 @@ read must be strictly newer than the refused basis; for `operation_conflict` it
 may equal that basis (both also respect the committed floor). The former
 Settings → Coding tab was removed (THR-336): `/orgs/:slug/settings/coding`
 redirects to Settings → Organization, which hosts workflow Setup since THR-424 v4
-(`/orgs/:slug/workflows/setup` redirects there too; on desktop both open the
-Settings dialog at Organization). Cleanup B also retires the old settings routes,
+(`/orgs/:slug/workflows/setup` redirects there too). Both clients keep the
+query and open Workflow setup on the shared Settings page. Browser URLs
+keep `organization#workflow-setup`. The app records the anchor as
+`location.state.settingsPage` on the Organization entry so native calls see
+a fragment-free document URI. Cleanup B also retires the old settings routes,
 client/DTOs and original-key lookup; historical rows remain dormant. See
 `docs/specs/2026-11-12-sequential-coding-u8.md`.
 
@@ -251,13 +254,10 @@ Organization hooks stay unconditional, and the general Save never sends
 
 `task_attributes_ui` (THR-390 PR6; development `true`; production `true`
 since PR9, kept in the registry until the founder confirms v1 release
-acceptance) gates Settings › Task attributes: the web `SettingsSubNav` item
-(between Organization and Executors), the `/orgs/:slug/settings/task-attributes`
-route (off: it falls through to the Capacity redirect), the org-less recovery
-route, the desktop Settings dialog `RUNTIME_ITEMS` entry (after Organization)
-and its page id (`dialogModel` treats `task-attributes` as an optional page the
-host enables, so with the flag off `isSection` is false and the default page
-opens). The daemon task-attribute routes exist either way.
+acceptance) gates Settings › Task attributes: the shared Organization group
+lists it after Secrets and before Storage in browser and desktop. Turning
+it off hides the entry and redirects `/orgs/:slug/settings/task-attributes`
+to Capacity. Org-less Settings never lists it. The daemon task-attribute routes exist either way.
 
 To add a flag, add a registry entry with all three metadata fields, add the key
 to BOTH profiles (production `false` until release), and read it only through
@@ -356,7 +356,7 @@ are named, and plurals declare explicit per-locale forms with a parity check.
 
 **W5a copy repair:** the mounted Jobs Run/Reject, Settings Capacity/Organization, Tasks Cancel/Revisit/Resolve, Threads Archive/Invite/RemoveParticipant and shared NewThread dialogs pass the existing `common.close` label to their built-in close control. Their actions and focus-return behavior are unchanged. `Markdown` accepts optional `mermaidLoadingLabel`, and `MessageBubble.labels.mermaidLoading` forwards it. KB, Task detail/recall, Threads supply `common.mermaidLoading`; omitted props retain “Rendering diagram…”. A private Markdown-local context carries only that string to the stable code renderer. Suspense remains per Mermaid block, and changing locale preserves loaded diagrams without another render. Authored Markdown/code and raw Mermaid failure source stay verbatim, including text equal to either loading label. Coverage markers remain inventory; W5a rendering acceptance requires the finite mounted-state/browser evidence. W5a finite mounted coverage is accepted (PR993); W5b enables full browser resolution and bilingual availability copy. Desktop N0/N1 remain deferred. Historical pending-import and SVG/error assertions used independent lazy-module instances before the web test retirement; those receipts do not establish current coverage.
 
-**Remote content in rendered Markdown (THR-406):** shared `Markdown` (threads, KB, task detail/recall, dreams) renders an image as `<img>` only when it resolves to the page's own scheme and host (relative or same-origin). `data:` and `blob:` images are not shown: react-markdown's default URL transform empties their `src` first, so they render as an `<img src="">` that fetches nothing and shows only the alt text. Any other image, including protocol-relative `//host/x`, renders as an inert placeholder: the localized `remoteImageLabel` (`common.remoteImageBlocked`; `MessageBubble.labels.remoteImage` forwards it), the alt text, and the URL as an ordinary `rel="noopener noreferrer"` link. Nothing is fetched unless the user follows that link; inside an authored link the URL is plain text, so anchors never nest. react-markdown's default URL transform and its refusal to render raw HTML are unchanged. Mermaid label HTML may not contain `img`/media/embedding tags or `style` attributes, and a diagram is not rendered when its source could carry a flowchart image shape (`A@{ img: … }`): shape metadata needs a literal `@`, and mermaid rewrites the source before parsing it (removing `%%` directives/comments, normalizing HTML quotes after `<`, dropping the `;` of a `style…#…;` run), so any source containing `@` that also contains, anywhere, `%%`, `<`, `#`, a backslash or the letters `img` in any case falls back. Sources without `@`, including ordinary `%%{init}%%` theming and `#` colors, render as before. The same applies to a source with `themeCSS`, a fetching CSS function (`url(`, `image-set(`, `image(`, `cross-fade(`, `src(`), `@import`/`@font-face` or a CSS hex escape. Each falls back to the existing raw-source view. There is no daemon Content-Security-Policy; that remains a separate follow-up.
+**Remote content in rendered Markdown (THR-406):** shared `Markdown` (threads, KB, task detail/recall, dreams) renders an image as `<img>` only when it resolves to the page's own scheme and host (relative or same-origin). `data:` and `blob:` images are not shown: react-markdown's default URL transform empties their `src` first, so they render as an `<img src="">` that fetches nothing and shows only the alt text. Any other image, including protocol-relative `//host/x`, renders as an inert placeholder: the localized `remoteImageLabel` (`common.remoteImageBlocked`; `MessageBubble.labels.remoteImage` forwards it), the alt text, and the URL as an ordinary `rel="noopener noreferrer"` link. Nothing is fetched unless the user follows that link; inside an authored link the URL is plain text, so anchors never nest. react-markdown's default URL transform and its refusal to render raw HTML are unchanged. Mermaid label HTML may not contain `img`/media/embedding tags or `style` attributes, and a diagram is not rendered when its source could carry a flowchart image shape (`A@{ img: … }`): shape metadata needs a literal `@`, and mermaid rewrites the source before parsing it (removing `%%` directives/comments, normalizing HTML quotes after `<`, dropping the `;` of a `style…#…;` run), so any source containing `@` that also contains, anywhere, `%%`, `<`, `#`, a backslash or the letters `img` in any case falls back. Sources without `@`, including ordinary `%%{init}%%` theming and `#` colors, render as before. The same applies to a source with `themeCSS`, a fetching CSS function (`url(`, `image-set(`, `image(`, `cross-fade(`, `src(`), `@import`/`@font-face` or a CSS hex escape. Each falls back to the existing raw-source view. The daemon serves the app parent without a Content-Security-Policy. The fixed Thread viewer document has a separate policy.
 **W5a Work Hours reachability:** the agent-detail reconciliation heading and local edit controls wrap within the page, including long raw agent/team names. The reconciliation and overview roster tables keep every column, value and provenance cell in a localized, named, keyboard-focusable horizontal scroll region; focus the region and use the arrow keys to reach the rightmost columns. Shared Button/AppShell and editor/action semantics are unchanged. The earlier 390px document-width checks did not establish child/control or column reachability: historical clipping captures remain failed evidence. The affected ordinary-build browser case is `web/scripts/w4a-browser-evidence.mjs --slice work-hours-reachability`, checking actual control bounds, readable headings and keyboard access to the final column in en/zh-CN at 390/1440, with mounted editor/draft/focus/navigation preservation. W5a finite coverage was independently reviewed, QA-verified and manager-accepted with PR993; W5b enables full browser locale resolution. Historical evidence keeps its original source/build identity. The tier editor now stacks field rows below the small-screen breakpoint, bounds grid children and field/control groups, wraps resets/day controls and full raw title/provenance/selected-timezone text, and allows the existing dialog to scroll vertically. Desktop retains the row hierarchy. Editor child and text-range bounds must be measured against actual dialog content and viewport after scrolling, with pointer hit testing and a real Tab cycle; page/table bounds alone do not establish editor readability. The affected browser cases include all three tiers, windowed/continuous and impact stages, long raw values, both locales at390/1440, and both-direction node/focus/selection/draft preservation with zero locale HTTP. Actual Save/PUT, reset-null and verbatim422 contracts require Product E2E evidence; historical mounted-test receipts and screenshots alone do not prove current writes.
 
 
@@ -526,8 +526,10 @@ those routes. When the viewer's own file read is refused as expired/deleted
 (410; a GET can move an active file to recoverable), the notice re-reads every
 lifecycle projection for the org and offers no action until a read newer than
 the refusal arrives. Success text is kept as data (action + expiry) and
-translated at render. Artifact byte reads use `cache: 'no-cache'` so a Retry
-after Restore reaches the daemon instead of a browser-cached 410. Task-scoped thread attachments are unchanged.
+translated at render. After a confirmed local Restore of expired HTML, the
+viewer asks the user to close and reopen the file. Other formats retain
+the existing access retry. Artifact byte reads use `cache: 'no-cache'` so the
+fresh attempt reaches the daemon after a 410. Task-scoped thread attachments are unchanged.
 When a projection carries `automatic_cleanup: false` the notice and chips say
 automatic cleanup is off (the stored date is shown as metadata only) and the
 recoverable copy promises no deletion date. Settings ▸ Organization ▸ Storage

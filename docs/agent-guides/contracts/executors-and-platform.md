@@ -22,6 +22,19 @@ covers normalization before effort composition. Apply the explicit Claude child
 switches again after the last environment refresh. Default inherits. Custom
 profiles have no provider capability, including those using a built-in workspace.
 
+### Linux Codex task handoff
+
+For ordinary Codex tasks and completion recovery, `ScopeAttempt` checks the
+entire original process list while the waiting process stages the command.
+After authorization and successful executable transfer, Codex can start
+short-lived helpers before it reads the prompt. For a single original process,
+the final check verifies that the same live PID and start identity remain in
+the original cgroup, with boot, unit invocation and directory identity checks
+on both sides of the process observation. The original deadline still applies.
+Other initial process lists retain exact comparison. Cleanup keeps the original
+target and continues to inspect the entire scope, including helpers.
+See the [handoff model](../../specs/formal/task-lifecycle/README.md#linux-codex-handoff).
+
 ## Private sub-thread launch specification
 
 `runtime.orchestrator.subthread_launch.build_child_launch` prepares one

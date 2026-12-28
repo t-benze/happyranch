@@ -16,6 +16,8 @@ import json
 import logging
 import sqlite3
 import threading
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 
 from runtime.models import ScheduleKind, ScheduleRecord, ScheduleStatus
@@ -250,6 +252,35 @@ class ScheduleStore:
                 (ScheduleStatus.ARMED.value,),
             ).fetchone()
         return row["n"]
+
+    @contextmanager
+    def locked_due(
+        self, selected: ScheduleRecord, cutoff: datetime,
+    ) -> Iterator[ScheduleRecord | None]:
+        """Revalidate a detached selection and serialize its decision and write.
+
+        Enter after native_claim. Keep the shared lock even without a producer
+        owner, and read mutable recurrence and renewal inputs only here.
+        """
+        with self._lock:
+            # Reserve the SQLite writer before reading so another connection
+            # cannot invalidate the decision either. The existing update or
+            # claim commits before audit/publication. Release on loss or error.
+            self._conn.execute("BEGIN IMMEDIATE").close()
+            try:
+                with closing(self._conn.cursor()) as cursor:
+                    cursor.execute(
+                        "SELECT * FROM schedules WHERE id = ? AND status = ? "
+                        "AND fire_at = ? AND fire_count = ? AND fire_at <= ?",
+                        (selected.id, ScheduleStatus.ARMED.value,
+                         self._utc(selected.fire_at).isoformat(), selected.fire_count,
+                         self._utc(cutoff).isoformat()),
+                    )
+                    row = cursor.fetchone()
+                yield self._row_to_model(row) if row is not None else None
+            finally:
+                if self._conn.in_transaction:
+                    self._conn.rollback()
 
     def claim_firing(self, schedule_id: str, *, now: datetime | None = None) -> bool:
         """Atomically claim an armed schedule for firing.

@@ -1,0 +1,180 @@
+<!doctype html>
+<meta charset="utf-8">
+<title></title>
+<script>
+/* This response contains no file data. Only this initial document can
+   offer the delivery endpoint. No listener accepts window messages. */
+(() => {
+  'use strict';
+  const url = location.href;
+  if (parent === window || self.origin !== 'null' || location.pathname !== '/thread-viewer-v1.html' ||
+      !/^\?[0-9a-f]{32}$/.test(location.search) || location.hash ||
+      !self.ReportingObserver || !self.RTCPeerConnection) return;
+  const policy = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src 'none'; frame-src 'none'; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'; sandbox allow-scripts";
+  const doc = document;
+  const {port1: receiver, port2: sender} = new MessageChannel();
+  const close = receiver.close.bind(receiver);
+  let phase = 'offer';
+  const current = () => document === doc && location.href === url && self.origin === 'null';
+  const stop = () => {
+    phase = 'ended';
+    close();
+  };
+  addEventListener('pagehide', stop, { once: true });
+
+  // document.open() clears the Window and Document listeners, even when
+  // the replacement stream stays open. Child-list observation is independent
+  // of those listeners. Check it on the actual stream reset before admission.
+  const getter = (prototype, name) => Function.prototype.call.bind(
+    Object.getOwnPropertyDescriptor(prototype, name).get);
+  const removed = getter(MutationRecord.prototype, 'removedNodes');
+  const count = getter(NodeList.prototype, 'length');
+  let endPreview = stop;
+  const lifetime = new MutationObserver(records => {
+    for (let i = 0; i < records.length; ++i) {
+      if (count(removed(records[i]))) return endPreview();
+    }
+  });
+
+  function check() {
+    // open resets listeners. Establish both signals on the resulting empty
+    // document, before parsing even the first byte of the attachment.
+    lifetime.observe(doc, { childList: true });
+    doc.open();
+    if (!lifetime.takeRecords().some(record => count(removed(record)))) return stop();
+    addEventListener('pagehide', stop, { once: true });
+    let csp = false;
+    let network = false;
+    const ready = () => {
+      if (phase !== 'checking' || !current() || !network || !csp) return;
+      phase = 'ready';
+      observer.disconnect();
+      receiver.postMessage('ready');
+    };
+    const observer = new ReportingObserver(reports => {
+      for (const {type, body} of reports) {
+        if (type === 'connection-allowlist' && body.disposition === 'enforce' &&
+            body.url === url && Array.isArray(body.allowlist) && !body.allowlist.length) network = true;
+      }
+      ready();
+    });
+    observer.observe();
+    const image = URL.createObjectURL(new Blob([], {type: 'image/png'}));
+    doc.addEventListener('securitypolicyviolation', event => {
+      csp = event.isTrusted && event.disposition === 'enforce' && event.documentURI === url &&
+        event.effectiveDirective === 'img-src' && event.originalPolicy === policy;
+      URL.revokeObjectURL(image);
+      ready();
+    }, { once: true });
+    new Image().src = image;
+    const peer = new RTCPeerConnection({ iceServers: [], iceTransportPolicy: 'relay' });
+    peer.createDataChannel('local');
+    peer.createOffer().then(offer => peer.setLocalDescription(offer)).catch(stop).finally(() => peer.close());
+  }
+
+  // Keep the reader's position in viewport pixels, independent of the
+  // inert marker's local coordinates. Only the opaque child knows either.
+  function keepRange() {
+    const extent = doc.createElement('span');
+    extent.inert = true;
+    extent.setAttribute('aria-hidden', 'true');
+    const style = extent.style;
+    style.cssText = 'all:initial;position:absolute;left:0;top:0;visibility:hidden;pointer-events:none';
+    let x = 0, y = 0;
+    let width = 0, height = 0;
+
+    function reconcile() {
+      const root = doc.scrollingElement;
+      if (!root) return;
+      const left = scrollX, top = scrollY;
+      if (!extent.isConnected && !left && !top) return;
+
+      // Layout can clamp an offset before either event arrives. Only
+      // preserve a lost offset at a newly constrained edge. Never derive
+      // a destination from scrollWidth or scrollHeight (they include us).
+      const resized = width !== root.clientWidth || height !== root.clientHeight;
+      width = root.clientWidth;
+      height = root.clientHeight;
+      if (!resized || left >= x || left + width < root.scrollWidth) x = left;
+      if (!resized || top >= y || top + height < root.scrollHeight) y = top;
+
+      // Measure over many local pixels for fractional zoom, keeping an
+      // idle axis small. Measure again on each resize, including late ones.
+      const span = 100;
+      style.width = x > 0 ? span + 'px' : '1px';
+      style.height = y > 0 ? span + 'px' : '1px';
+      if (!extent.isConnected) doc.documentElement.append(extent);
+      const rect = extent.getBoundingClientRect();
+      const position = getComputedStyle(extent);
+      function edge(target, client, actual, start, size, inset) {
+        if (target <= 0 || !size) return '0px';
+        const scale = size / span;
+        const origin = start + actual - parseFloat(inset) * scale;
+        return ((target + client - origin) / scale - span) + 'px';
+      }
+      style.left = edge(x, width, left, rect.left, rect.width, position.left);
+      style.top = edge(y, height, top, rect.top, rect.height, position.top);
+      // Correct a clamp in this layout only. Later scrolling wins immediately.
+      if (scrollX !== x || scrollY !== y) scrollTo({ left: x, top: y, behavior: 'instant' });
+    }
+    addEventListener('resize', reconcile);
+    addEventListener('scroll', reconcile);
+  }
+
+  function render(text) {
+    // Close delivery before any file code runs. The only live endpoint
+    // is local to these capture listeners. Bind native operations first.
+    const {port1, port2} = new MessageChannel();
+    const signal = port1.postMessage.bind(port1);
+    const retire = port1.close.bind(port1);
+    const key = getter(KeyboardEvent.prototype, 'key');
+    const repeat = getter(KeyboardEvent.prototype, 'repeat');
+    const stamp = getter(Event.prototype, 'timeStamp');
+    const origin = performance.timeOrigin;
+    const disconnect = lifetime.disconnect.bind(lifetime);
+    endPreview = () => {
+      disconnect();
+      signal('retired');
+      retire();
+    };
+    addEventListener('pagehide', endPreview, { capture: true, once: true });
+    keepRange();
+    addEventListener('keydown', event => {
+      if (event.isTrusted && key(event) === 'Escape' && !repeat(event)) signal({ escape: origin + stamp(event) });
+    }, true);
+
+    // UX only. Browser policies and opaque sandbox enforce isolation even
+    // without these handlers. Keep in-file anchors and scripted step actions.
+    function link(event) {
+      for (const node of event.composedPath()) {
+        if (!node.matches?.('a[href],area[href]')) continue;
+        const href = node.getAttribute('href').trim();
+        if (!href.startsWith('#')) event.preventDefault();
+        return;
+      }
+    }
+    addEventListener('click', link, true);
+    addEventListener('auxclick', link, true);
+    receiver.postMessage('rendering', [port2]);
+    stop();
+    // Leave the delivery event stack before invoking untrusted code.
+    const finish = doc.close.bind(doc);
+    queueMicrotask(() => {
+      if (!current()) return;
+      doc.write(text);
+      finish();
+    });
+  }
+
+  receiver.onmessage = ({data}) => {
+    if (!current()) return stop();
+    if (phase === 'offer' && data === 'check') {
+      phase = 'checking';
+      check();
+    } else if (phase === 'ready' && typeof data?.html === 'string' && data.html) {
+      render(data.html);
+    } else stop();
+  };
+  parent.postMessage(location.search, location.origin, [sender]);
+})();
+</script>

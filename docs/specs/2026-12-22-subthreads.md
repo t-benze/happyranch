@@ -242,7 +242,21 @@ outbound frame, bounded ID sets and one final. Discard stderr up to 256 KiB.
 The synchronous pump checks readiness in 50 ms intervals, with a ten-second
 idle budget, a one-second owner lock budget and the earlier of the owner's
 monotonic deadline and 300 seconds. Existing bounded history checks still
-apply. Close stdin on completion and drain both streams to EOF before
+apply. Before each page read and each write fragment, finish history,
+owner, evidence and admission checks under the gate. Poll for queued input
+without waiting. After a clear poll, compare clocks immediately before
+page entry and each nonblocking write through LF. Check the original
+monotonic idle and exchange ends and, for bound work, the original wall
+deadline and monotonic grant expiry. Do not run another admission callback
+between that poll and use. Keep the check after the page read.
+
+Apply those same ends before each pipe read after validation, through
+drain and after final validation before issuing a receipt. Only a complete
+line or a positive write can renew idle. Use the same still-live sample
+to test the old end and set its successor, even on a second line already
+in memory. Readiness, stderr and partial input earn no extension.
+Classify queued events before release and wait outside the gate.
+Close stdin on completion and drain both streams to EOF before
 accepting. Close all owned streams on exit. No background reader survives.
 Supervisor terminal status, kill and reap remain the caller's responsibility.
 No result establishes process success or authorizes publication.
@@ -419,6 +433,126 @@ parser and content checks outside SQL. Recheck the exact family and current
 authority in the effect transaction and through release. An uncertain
 commit, disposal or release requires readback. Expiry withholds new work
 and results. It never establishes failure, cleanup or a new attempt.
+
+### Received final handoff
+
+The disconnected owner prepares one private exchange from its original
+committed reservation. Its binding retains the store, keyed assignment,
+Start seal, complete pending claim, original work and control deadlines,
+and replayed admission. Use the reader at that assignment's stored cutoff.
+Check the exact rendered prompt, current transport evidence and the three
+owned pipe identities before release. The same non-reentrant owner gate
+serializes currentness with each wait return, buffered event, page read
+and write fragment. Bytes already buffered at the receiver count as
+disclosure.
+
+Before inserting the reservation step, the keyed owner retains the exact
+prospective claim and its dormant revocation cell under the gate. This
+preserves identity through lost commit acknowledgment, failed disposal or
+late validation. A fresh authorized read can prove a matching committed
+claim. It cannot create a sender. Only the uninterrupted reserve call can
+publish once, after commit, disposal and final validation, as its last
+gated action. Overflow remains dormant. A withheld successful return or
+uncertain release after publication can leave a live sender.
+
+A prepared exchange elects one transferee of the original
+process and three streams before its first admission wait. Only the
+transferee closes those objects on refusal or completion. A duplicate
+leaves the original exchange and streams alone. Local retirement leaves
+independent disposition with the original owner.
+
+Keyed Stop, failure and supplied result require the original owner, store
+and exact pending claim. An alternate writer with the same key cannot
+consume it. Selected Stop needs the canonical cell held independently for
+the assignment. Validate the complete action and both sealed views before
+cutting the sender under the common gate, immediately before possible
+effect. Earlier denials leave the sender alone. Preparation, buffered
+input, every release fragment and receipt consumption share this permanent
+veto. Independent live control can Stop a matching dormant reservation,
+before transfer, after work expiry or after drain.
+
+The shared cell records publication once, without a link back to work.
+Only the writer that won the veto, including selected Stop, may clear
+its decision flag on a never-published claim. Require proven rollback,
+clean disposal and revalidation under the original bounds. A rejected
+competitor cannot clear the holder. The sender stays disabled. A separate
+decision needs fresh proof and both matching sealed views of the same
+pending claim. Retained custody after resolution is not pending work.
+A close failure after reversal reports lost certainty even on a view
+without a rollback callback. Keep custody and the veto on uncertainty.
+Neither path rearms or retries work.
+
+After a matching valid final, turn completion and stdout and stderr
+drain, retain the received inner UTF-8 buffer in one private receipt.
+The destination consumes only its own outstanding receipt. Independent
+peer observations and the parsed candidate carry no writer authority.
+Release the transport gate before entering the keyed writer. Check the
+original live grant through both existing checked SQL windows, including
+after each successful BEGIN and before protected layout. Recheck before
+lookup, sealed load and effect. Compare the detached layout anchors,
+neighbor bounds, sealed family, pending claim and rendered admission.
+A competitor can win between consumption and writer entry. Revalidate the
+original eligibility at entry without restoring the consumed receipt.
+The checked winner cuts the sender before its own effect and commits those
+exact bytes with a writer-assigned reply ID. Only that call, still under
+writer exclusion, continues to validate the original transport, streams
+and admission through return. It cannot release any further bytes.
+
+Keep the original grant through valid rollback, commit, handle disposal
+and return. Recheck the first SQL window's original end after disposal,
+before replay or the second acquisition. Keep the second original end
+through construction and the last owner callback. After all checks, sample
+the applicable wall work deadline and finally require monotonic time
+strictly before every applicable SQL, control, content and exchange end.
+A late read refuses. A late writer with a possible effect reports
+uncertainty. Invalid custody ends application SQL, sync, reversal,
+disposition and handover. Safe handle disposal may still retire a handle.
+An uncertain result keeps its earlier debit, custody and original
+correlations. A new reservation still needs independently observed
+matching retirement. The lead reads the committed prefix and cites its
+writer-assigned ID. After a lost outer return, use fresh authorized keyed
+readback for the durable answer and summary.
+
+### Selected read and exact-version Stop
+
+A disconnected private owner may admit a read or one deliberate Stop by
+child identity. Independently bind the current store, org, permanent Founder,
+parent, child, operation, original assignment reference and Start seal. A
+child ID only addresses the index. Bind Stop to its own authorization and
+the exact integer version. Match the original generation and work deadline
+while checking the separate live control expiry. The selected context carries
+no raw Start key, work grant, keyed binding, prompt, transport or receipt,
+including through callbacks. The owner retains the current cell independently
+of the request. Match its identity, physical org, database lifetime, gate,
+assignment, scope, cutoff, original seal, generation, deadlines and complete
+replayed reservation before pending Stop. An equal copy cannot revoke work.
+A read or nonpending Stop requires no sender.
+
+Under the existing owner gate, recheck authorization before both SQL windows,
+after acquisition and connection/BEGIN waits before protected layout, and
+before each bounded exact child index lookup and family load. Require the
+indexed assignment to equal the independently bound assignment. Compare both
+verified views, including the two detached neighbors, validated edges,
+structural anchors, and sealed original and current family. Replay and
+perform real bounded content checks outside SQL. The second window can
+append only the selected Stop and update its progress seal by the current
+version and old seal. A read makes no durable change. The private response
+contains only confirmed loaded child identity, phase and version.
+
+Keep authority current through effect, commit, disposal and release.
+Check the first original SQL end after disposal and validation, before
+replay. Check the second end, content and control expiry after the last
+authorization, operation and version validation under the gate. A late
+read refuses and a possibly committed Stop reports uncertainty. An
+invalidated grant permits no application SQL, sync, reversal, disposition or
+handover. Safe handle retirement still applies. An uncertain write, disposal
+or release leaves outside pending state for fresh authorized inspection.
+Only a real return with independently confirmed committed visibility may
+be disposed of by the outside owner while authority and custody still hold.
+If transport then loses that return, use fresh selected reads with fresh
+authorized contexts. An earlier grant cannot revive and uncertainty never
+authorizes resend. This disconnected entry grants no work or execution and
+has no authenticated serving producer.
 
 See the [finite schedules](formal/subthread-intent/README.md#logical-turns).
 No installed compatibility, startup, settlement or product access follows.

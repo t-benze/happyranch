@@ -252,11 +252,21 @@ export async function runWorkHoursCases(h, { org, geometryOnly = false, entryOnl
       }
       // Agent Save is already owned by TierEditorDialog tests; cancel avoids proof-only writes.
       await clickSrc(page, button(tr(locale, 'common.cancel'), dialog));
+      const prompt = `document.querySelector('[data-owner-gate="prompt"]')`;
+      check(`${label} ${kind} Cancel protects the dirty tier`, await waitTrue(page,
+        `${prompt}?.querySelector('[data-owner-status="dirty"]')?.textContent.includes(${quote(tr(locale, 'owners.page.workHours.tier'))}) && window.__whInput.value === '5h'`,
+        'dirty Work Hours owner'), true);
+      await clickSrc(page, button(tr(locale, 'owners.gate.discard.close'), prompt));
+      check(`${label} ${kind} discard closes the owner prompt`, await waitTrue(page, `${prompt} === null`, 'owner closed'), true);
+      check(`${label} ${kind} discard sends no write`, ledger.slice(from).filter(row => row.method !== 'GET'), []);
       check(`${label} ${kind} existing Cancel action works`, await waitTrue(page, `${dialog} === null`, 'cancel closed'), true);
     }
     if (editorRed) return;
     await clickSrc(page, `[...document.querySelectorAll('main a')].find(a => a.textContent.trim() === ${quote(tr(locale, 'workHours.manageOperatingControl'))})`);
-    check(`${label} Operating-controls link navigates`, await waitTrue(page, `location.pathname === '/orgs/${org}/settings/organization'`, 'Operating controls'), true);
+    check(`${label} Operating-controls link navigates`, await waitTrue(page, `location.pathname + location.hash === '/orgs/${org}/settings/organization#work-hours' && !!document.querySelector('[data-settings-page="work-hours"] [data-testid="operating-controls"]')`, 'Operating controls'), true);
+    await clickSrc(page, `document.querySelector('main a[href="/orgs/${org}/work-hours"]')`);
+    check(`${label} roster link returns to Work Hours`, await waitTrue(page,
+      `location.pathname + location.hash === '/orgs/${org}/work-hours' && Boolean(${region(locale, false)}) && document.activeElement === document.querySelector('main')`, 'Work Hours roster and focus'), true);
   }
   for (const width of entryOnly || longOnly || editorRed || editorKeyboard ? [390] : [390, 1440]) {
     for (const locale of editorRed || editorKeyboard ? ['zh-CN'] : entryOnly ? ['en'] : ['en', 'zh-CN']) {

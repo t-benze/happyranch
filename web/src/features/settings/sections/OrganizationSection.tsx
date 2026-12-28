@@ -47,7 +47,7 @@ import { OwnerSaveNotice, useConfigOwner } from '@/shared/owners';
 import { REMOTE_OPS, isRemoteReadOnlyError, useRemoteReadOnly } from '@/lib/remotePolicy';
 import { RemoteReadOnlyNote } from '@/shared/remotePolicy/RemoteReadOnlyNote';
 import { useAgentsList } from '@/hooks/agents';
-import { useParams } from 'react-router-dom';
+import { Link, useParams } from 'react-router-dom';
 import { useTranslation } from '@/hooks/i18n';
 import { features } from '@/config/features';
 import { isOrgSecretContentRefused, ORG_SECRET_CONTENT_REFUSED_KEY } from '@/lib/orgSecretRefusal';
@@ -112,9 +112,10 @@ function patchApplied(patch: OrgSettingsPatch, org: OrgSettings): boolean {
 
 interface Props {
   org: OrgSettings;
+  page: 'organization' | 'storage' | 'work-hours' | 'workflow-setup';
 }
 
-export function OrganizationSection({ org }: Props): JSX.Element {
+export function OrganizationSection({ org, page }: Props): JSX.Element {
   const [fields, setFields] = useState<FieldState>(() => buildFieldState(org));
   const [lastSaved, setLastSaved] = useState<FieldState>(() => buildFieldState(org));
   const [saveState, setSaveState] = useState<SaveState>({ phase: 'idle' });
@@ -322,9 +323,11 @@ export function OrganizationSection({ org }: Props): JSX.Element {
     return () => window.removeEventListener('beforeunload', handler);
   }, [dirty]);
 
+  const general = page === 'organization';
+  const shared = general || page === 'storage';
   return (
-    <section>
-      <div className="mb-4"><AddressableNameEditor kind="founder" canonicalId="founder" /></div>
+    <section hidden={page === 'workflow-setup'}>
+      <div hidden={!general} className="mb-4"><AddressableNameEditor kind="founder" canonicalId="founder" /></div>
       {/* C3 failed / unknown + Check result / pending (S6-W2a). */}
       <OwnerSaveNotice owner={owner} detail={saveState.phase === 'error' ? (saveState.refused ? t(ORG_SECRET_CONTENT_REFUSED_KEY) : saveState.message) : null} />
       {saveState.phase === 'saved' && (
@@ -337,6 +340,7 @@ export function OrganizationSection({ org }: Props): JSX.Element {
           Hours) stays visible but read-only; native refuses the writes. */}
       {readOnlyHost && owner.remoteRefusal === null && <RemoteReadOnlyNote host={readOnlyHost} />}
       <fieldset disabled={readOnlyHost !== null} className="m-0 min-w-0 border-0 p-0" data-testid="organization-fields">
+      <div hidden={!general}>
       {/* session timeout */}
       <h4 className="mb-2 text-sm font-medium">{t('settings.organization.session.heading')}</h4>
       <div className="border-border-default divide-border-default mb-4 divide-y rounded-md border">
@@ -399,9 +403,10 @@ export function OrganizationSection({ org }: Props): JSX.Element {
         </EditableRow>
       </div>
 
+      </div>
+
       {/* Storage: Shared Artifacts automatic cleanup (THR-417 seq13–17). */}
-      <h4 className="mb-2 text-sm font-medium">{t('settings.organization.storage.heading')}</h4>
-      <div className="border-border-default divide-border-default mb-4 divide-y rounded-md border" data-testid="storage-controls">
+      <div hidden={page !== 'storage'} className="border-border-default divide-border-default mb-4 divide-y rounded-md border" data-testid="storage-controls">
         <EditableRow label={t('settings.organization.storage.cleanup')} labelId="shared-artifacts-cleanup-label" badge={t('settings.organization.badge.live')}>
           <BooleanToggle
             aria-labelledby="shared-artifacts-cleanup-label"
@@ -416,17 +421,17 @@ export function OrganizationSection({ org }: Props): JSX.Element {
       {/* THR-305: the whole Work Hours block is UI-gated; its hooks above stay
           unconditional and the general Save never sends working_hours. */}
       {features.work_hours_ui && (
-        <>
+        <div hidden={page !== 'work-hours'}>
           <h4 className="mb-2 text-sm font-medium">{t('settings.organization.operating.heading')}</h4>
           <p className="text-text-secondary mb-3 text-xs">
             {render('settings.organization.operating.description', {
               link: (
-                <a
-                  href={`/orgs/${orgSlug}/work-hours`}
+                <Link
+                  to={`/orgs/${orgSlug}/work-hours`}
                   className="text-accent-text hover:underline"
                 >
                   {t('settings.organization.operating.workHoursLink')}
-                </a>
+                </Link>
               ),
             })}
           </p>
@@ -484,14 +489,14 @@ export function OrganizationSection({ org }: Props): JSX.Element {
               </div>
             </EditableRow>
           </div>
-        </>
+        </div>
       )}
 
       </fieldset>
 
       {/* Sticky save bar */}
-      {dirty && (
-        <div className="border-border-default bg-surface-sunken sticky bottom-0 -mx-8 mt-8 -mb-8 flex items-center gap-3 border-t px-8 py-3">
+      {shared && dirty && (
+        <div className="border-border-default bg-surface-sunken sticky bottom-0 mt-8 flex flex-wrap items-center gap-3 border-t py-3">
           <button
             type="button"
             onClick={handleSave}

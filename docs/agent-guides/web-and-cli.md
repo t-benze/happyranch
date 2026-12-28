@@ -397,6 +397,52 @@ close can stop the daemon. Repair changes installation links without starting or
 stopping it; Turn off preserves externally enabled linger. Unknown/custom topology
 requires review. See [local lifecycle semantics](../operations/linux-release-handbook.md#keep-running-after-logout).
 
+## Thread viewer document (THR-458)
+
+The browser daemon reserves GET `/thread-viewer-v1.html` before either SPA
+fallback. It serves only the pinned, data-free web build asset with its own
+scripts-only sandbox, Content-Security-Policy, empty enforcing
+Connection-Allowlist and no-store response. Missing builds, missing assets
+and digest mismatches return HTTP errors. No attachment route, authorization
+or service worker behavior changes. Check the first HTTP response in a
+disposable venue with `python web/scripts/thread-viewer-serving.py` after building.
+
+A secure HTTP(S) page uses a fresh scripts-only, no-referrer iframe after
+access succeeds. Neither desktop Main creates a frame or probes support.
+The query is random correlation data only. The parent matches the browser's
+iframe timing entry to that request, a direct 200 and the expected length
+and digest receipt. The daemon emits the receipt only for the pinned build.
+This depends on a trusted daemon, response path and unmodified stream worker.
+Update the byte count and digest in AttachmentHtmlView and the daemon and
+direct serving pins together when changing the asset.
+
+The initial document offers a fresh port to the exact parent origin. On
+challenge it opens its input stream and requires opaque origin, a trusted
+enforcing CSP violation matching the whole policy and an enforcing empty
+connection list report in that document. The local checks use a blocked
+blob image and a relay-only peer without servers. Missing evidence, a
+timeout or a replacement ends the attempt. Only the current authorized
+attempt can send a complete file once through its document's port.
+Before accepting the file, the bootstrap verifies that a document mutation
+observer sees removal during its own stream reset. That observer survives
+listener removal. A later document rewrite retires the preview even if its
+input stream stays open. Delivery closes before parsing. A separate private
+port reports retirement and trusted, non-repeating Escape presses. With frame
+focus, one press exits expansion and a separate normal press closes the
+viewer. The app ignores file commands. Ordinary links retain local anchors.
+Browser policies enforce isolation independently of these controls. Access
+refusal, source change and Close retire the frame. Expansion and language
+changes keep the same live document. The frame keeps the latest reading
+position in viewport pixels. At each resize it measures the scale, origin
+and usable client area again on both axes. It reserves only the current
+position plus that client area, leaving longer content reachable. If layout
+clamps an offset, the frame corrects it during that resize. A later scroll
+or in-file jump takes precedence. Repeated jumps cannot extend the range.
+The frame sends no offsets or file data to the app.
+
+See [Thread attachment viewer](features-and-invariants.md#thread-attachment-viewer-thr-413-phase-1)
+for the user-visible refusal and full screen behavior.
+
 ## Browser attachment delivery (THR-413 P7)
 
 Streaming large thread attachments to media elements and Downloads on the loopback origin:
@@ -489,18 +535,18 @@ Behaviour:
   `send_id` with the same operation IDs (no re-upload). A lost response shows
   *Check message status* on the original `send_id`. A `committed` answer, direct or
   recovered, runs the same success path: the reply draft is cleared only if it
-  still equals the submitted text (in the mounted composer and the stored draft).
+  still matches the submitted revision and text.
   New thread navigation to the thread and close apply only to the original
   dialog that sent it, while it is still open and still owns the send; a closed
   dialog's send is recovered detached, through the draft settlement below and the
   unresolved-operations row (*Message sent*), and never navigates, closes or
-  clears a reopened replacement dialog. `not_started`
+  clears a reopened replacement dialog for naming sends. Legacy `not_started`
   keeps every control locked and offers **Send again**, which resends the
   identical frozen payload under the **same** `send_id`; edited content is never
   sent under that ID. Draft clearing on `committed` goes through a settlement
   channel owned with the custody (keyed by org and thread or `new`), not through
   the page that sent it: the Composer or New thread dialog mounted now (or the
-  next one to mount) clears its draft only if it still equals the submitted text,
+  next one to mount) acknowledges the settlement after matching the draft,
   and Send in that scope stays blocked until the settlement is applied. A later
   edit or a replacement draft is kept.
 - If capabilities turn true while a draft already holds small-file chips, that
@@ -557,7 +603,7 @@ Behaviour:
   through the verified repin above; nothing is checked or sent on its own, and the
   restored entry blocks Send in its scope while its send is unresolved. Rows read
   as unknown (a Ready file in the unresolved send stays Ready). Because no text was
-  kept, a restored send cannot be reissued: if it reads `not_started`, its files
+  kept, a restored send cannot be reissued. For legacy sends, `not_started` means its files
   are cancelled on their original IDs so a delayed original request cannot commit,
   and only when every cancel is confirmed terminal does the row read *This message
   wasn't sent… its files were released* (Dismiss); a `bound` answer or an
@@ -653,7 +699,7 @@ fences only its target-backed sections (Capacity, Organization, Secrets, Task
 attributes, Executors) inside the page, so the Settings sub-nav and the client-only
 Preferences section stay visible and usable. Settings → Secrets
 (`/orgs/:slug/settings/secrets`, org secrets v1, `features/settings/secrets/`)
-is a flat sibling after Organization in the page sub-nav and the dialog: it
+appears in Organization after Workflow setup. It
 lists names and updated times only, creates/replaces through a concealed
 value field (no reveal or copy; writes fail closed where the renderer cannot
 conceal), deletes with an inline confirmation, keeps Delete while the key is
@@ -661,32 +707,14 @@ locked, holds an unknown result for Check result without resending, and shows
 named unavailability (its context names the selected remote Host, not this
 computer) with no Secrets request on a remote Host. Sidebar and the AppBar Language
 selector stay reachable, and the index route does not redirect to onboarding.
-A recovery state met before any org is known (startup on `/`) has no org for
-the Sidebar's Settings link, so only while a state is active AND no org is
-active, Sidebar Settings opens the org-less recovery-only Settings at
-`/settings/*` (`RecoverySettingsPage` in `features/settings/SettingsPage.tsx`;
-the AppShell fence is bypassed there too). It shows the same sub-nav; its index
-opens Preferences, which is client-only (reaching it and switching language
-send no request), and the target-backed sections show only the recovery panel
-and mount no panel or query. The AppBar titles it Settings only during
-recovery. Outside a recovery state nothing changes: Sidebar Settings stays
-disabled without an org, and `/settings/*` renders the ordinary not-found page
-and title as before. The page becomes the recovery Settings as soon as it
-observes a state while mounted, at mount or later, so a reload or direct URL
-at `/settings/preferences` (where the startup bootstrap meets the native
-answer only after the first render) opens Preferences once the answer
-arrives; until then it shows the not-found page. It adds no query observer,
-so this entry still sends no request. When Retry/Recheck clears the state
-from inside that page it navigates to `/`, which routes to the first org or
-shows the panel again.
-The full-page Settings descriptions in this paragraph (the in-page sub-nav,
-`RecoverySettingsPage`, its index and Retry navigation) are **browser mode**.
-In the desktop app (native mode, see the dialog section below) the same
-`/orgs/:slug/settings/*` and org-less `/settings/*` URLs, including the
-recovery-only Sidebar entry, open the Settings dialog at that page instead;
-its panes keep the same per-section recovery gates (Language stays usable,
-target-backed sections show the recovery panel), and runtime pages with no
-org in Main show the recovery panel.
+With no organization, desktop recovery still offers Settings in the sidebar.
+The header and native entries work even during bootstrap. The desktop
+`/settings/*` page opens Language by default, shows unavailable General
+without an editor and offers Local service where supported. It shows no
+account identity or stale org data and mounts no org queries. Client connection
+opens Connection and Recovery returns to `/` for Retry or Recheck. A successful
+empty org list still lands on onboarding. In browser mode without an org,
+Settings stays disabled and `/settings/*` remains a not-found route.
 The panel content centers when it fits and otherwise starts at the scroll
 origin (short viewports or page zoom), keeping the action reachable by scroll. Copy (EN and
 zh-CN) follows handoff v2.4 §2/§5: `incompatible` side `host` → update
@@ -699,7 +727,7 @@ owner retries a read that failed with `NativeRecoveryError`, through its own
 generation-fenced path) and refetches active queries; a request that still
 meets the answer shows it again. No other read owner with a latched
 (skipToken/`enabled:false`) failure exists in `web/src`. The panel names
-Connection in copy only; it does not open the desktop dialogs below.
+Connection in copy only. The user opens Connection from the desktop header.
 
 `web/src/lib/apiContract.ts` is the web owner of `CLIENT_CONTRACT = 1`,
 `MIN_DAEMON = 1` and the pure `isCompatible(health)`: compatible iff
@@ -834,45 +862,21 @@ QueryObserver stubs (module coverage). `AppProvider`/`routes.tsx` wiring and
 rendered editors are not executed by them (JSX); live WebKitGTK/native
 behavior is not covered either.
 
-## Desktop Settings and Connection dialogs (THR-387 S6-W1)
+## Desktop Settings and Connection (THR-455 Draft 3)
 
-In the desktop app (handoff v2.4 §2–§3), Settings and Connection are web
-dialogs inside Main, in the same document. `web/src/features/desktop-dialogs/`
-owns the host: `DesktopDialogsProvider` (mounted around `AppRoutes` in
-`routes.tsx`) shows at most ONE top-level dialog; opening the other replaces it
-inside the same Radix root and never spawns a window. The one internal API is
-`useDesktopDialogs()` → `openDesktopDialog(request, invoker?)` /
-`requestDesktopDialogClose({ navigateTo? })`. The close button, Escape and
-in-pane links all go through `requestDesktopDialogClose`, the single seam
-where the S6-W2a contextual owner gate decides (before both closing and any
-Main navigation; see the next section). Backdrop clicks
-do not dismiss. Focus stays inside the dialog (Main is inert), moves to the
-dialog heading on open and on every switch, and returns on final close to the
-recorded invoker, else to the Main recovery control when a recovery panel is
-shown, else to the Main content landmark (`MAIN_CONTENT_ID`). The invoker is
-the Main link the user activated to reach a Settings route (for example the
-Sidebar Settings link), recorded while it is still in the document; a cold
-deep link or native entry has none and uses the fallback, as does an invoker
-removed before close. A same-document link inside a dialog pane (Coding →
-Open Coding setup, Executors → Agents page, and with `work_hours_ui` the
-Organization → Work Hours link) is handled by the host: it sends the close
-request with that destination, so the dialog closes, Main shows the page and
-focus moves to the Main content landmark. Links to another origin, a new tab,
-a download or a modified click are left to the browser. Pure rules
-(one-at-a-time replacement, repeated entry, route-to-page mapping, native
-payload validation, in-pane link targets) live in `dialogModel.ts`; focused
-checks:
+Settings uses [the shared page](#settings). The desktop web header, native
+menu and shortcut remain entry points. The web host in
+`features/desktop-dialogs/DesktopDialogs.tsx` owns Connection, which stays
+modal inside Main. Focus goes to the Connection heading and stays inside.
+Escape and Close return focus to the opener, falling back to a recovery
+control or the Main landmark. Backdrop clicks do nothing. The Settings
+action closes Connection and opens the fresh default without changing the
+connection attempt. Opening Connection from Settings goes through the
+Settings owner gate and leaves the selected page underneath.
+
+Native presentation mode (`isDesktopShell()`) detects the app scheme or the
+`call` and `on` facade. It confers no bridge capability. Focused checks use
 `node --experimental-transform-types --test web/scripts/desktop-dialogs.test.mjs`.
-
-Native mode is `isDesktopShell()`: the `happyranch-app:` scheme or a
-`window.happyranchConnection` `call`/`on` facade. This is presentation only
-and grants no bridge capability. In native mode, Main `/orgs/:slug/settings/*`
-and the org-less `/settings/*` render `DesktopSettingsRoute`: it opens the
-Settings dialog at exactly the requested page (bare, legacy
-`assistant`/`system`/`agents` and unknown org pages select Capacity, as the
-page route redirects; org-less defaults to Language), then replaces the URL
-with the previous Main page of the same org, else `/orgs/:slug/dashboard`
-(or `/`). Browser mode keeps both full-page routes unchanged.
 
 Native entry: in native mode the provider subscribes once, at the Main shell
 (including recovery states), to `app.dialogRequested` through the existing
@@ -881,23 +885,13 @@ data must be exactly `{"schema":2,"dialog":"settings"|"connection"}`
 (`protocol/native-connection-bridge.v2.json#/$defs/dialogRequested`, bridge
 spec “v2 dialog request event”); malformed JSON, missing or extra keys, another
 schema or an unknown dialog are ignored without changing the current dialog.
-A valid event opens the named dialog through `openDesktopDialog` with no
-invoker (focus returns to the Main fallback). Settings keeps the page already
-shown, else opens Capacity when Main shows an org and Language when it does
-not. A shell whose `on()` refuses the event name simply has no native entry.
+A valid event uses `openDesktopDialog` with no invoking control. A direct
+repeat keeps the current Settings editor. Fresh entries open General for
+the selected org or Language without one. A shell whose `on()` refuses the
+event name has no native entry.
 
-The Settings dialog body is `features/settings/SettingsDialogBody.tsx`,
-composed by `routes.tsx` so neither feature imports the other. Its nav follows
-v2.4 §2: This app → Language; This computer → HappyRanch on this computer;
-Runtime settings (with the current org named in full) → Capacity, Executors,
-Organization, Secrets, then Task attributes only with the `task_attributes_ui`
-build flag on (there is no Coding page); Open Connection. Panes are
-the existing sections through `SettingsPane` (same loading/error/recovery
-gates as the page), so there is one Settings editor. Runtime pages with no
-org in Main show the recovery panel during a recovery state, otherwise an
-"open an organization" note. The "This computer" group (S7-L2) lists
-HappyRanch on this computer (`features/settings/local/`, dialog page
-`local`, also reached by `/orgs/:slug/settings/local` or `/settings/local`)
+This computer lists Local service (`features/settings/local/` at
+`/orgs/:slug/settings/local` or `/settings/local`)
 whenever native admits `local.status`; a shell that refuses it
 `unsupportedCommand` (a shell without the S7-L2 local commands) lists nothing and that page says it is not
 available. While a remote target is selected (`app.status` target kind
@@ -965,7 +959,7 @@ per-PID absence before fallback. These checks do not prove sheet attachment.
 
 The Connection
 dialog body is `features/connection/ConnectionDialogBody.tsx`, composed by
-`routes.tsx` through `renderConnectionBody` exactly like Settings (see
+`routes.tsx` through `renderConnectionBody` (see
 “Connection dialog contents” below). THR-387 seq146: the desktop window header
 is web UI, not native chrome. `features/desktop-dialogs/DesktopHeader.tsx`
 (mounted by `AppShell` only behind the detected native bridge; browser mode is
@@ -1113,8 +1107,8 @@ is a pure registry (one per app document, created by `OwnerGateProvider` in
 hold unsent edits or a sent save registers an owner through
 `useConfigOwner()` (`web/src/shared/owners/`) while it is mounted, with
 `{scope: main|settings, page, subject?, org, computer, section?}`. `settings`
-owners are panes of the desktop Settings dialog (`<OwnerScope>` in
-`SettingsDialogBody`); everything else is `main`. `computer` is null for This
+owners are desktop Settings editors (`<OwnerScope>` in
+`SettingsPage.tsx`); everything else is `main`. `computer` is null for This
 computer (localized at render) until the S5 native status store supplies a
 selected remote name. Status is derived: `pending` (a sent save has no result)
 > `unknown` (transport/authority lost, 5xx, 408, `409 target_changed`,
@@ -1152,26 +1146,33 @@ native (`app.ownersChanged`) and S6-L/S7-L3 use for close/Quit/target commit: `l
 is `hold` when an affected owner is pending/unknown, `prompt` when one is
 dirty/failed, else `none`, plus the affected non-clean owner list.
 
-The ONE gate (`OwnerGateProvider`) is asked before: the desktop dialog close
-request (affects every Settings owner, plus Main owners when an in-pane link
-changes Main's page), a switch to Connection (Settings owners), a Settings
-page change (owners of the page being left), and every in-app navigation
-through a router blocker that is mounted only while some owner is not clean
-(Main owners when the path or query changes; Settings owners too when the org
-changes, so an org switch gathers Main AND Settings owners into one prompt).
+The shared gate (`OwnerGateProvider`) checks every affected owner before
+leaving a page, changing organizations or opening Connection over Settings.
+On desktop, a same-org Main editor with unfinished work stays mounted in its
+own route while Settings is visible. Returning to the same path and query
+keeps that editor. The mounted team escalation policy editor also stays
+on its route when the text is unchanged. An untouched starter can have a
+pending activation, a result awaiting verification or an exact retry.
+Opening Settings dismisses an unsubmitted confirmation. Returning does
+not reopen it or send anything. Only unsent edits require leave consent
+for this editor. Capacity still guards departure from its own Settings
+page. A successful custom skill
+creation behind Settings leaves the selected row and focus alone. Returning
+to the create entry opens the saved detail without another POST. A foreground
+creation opens detail immediately. Leaving for another page checks both
+editors together.
+The assignment link returns to the focused Agents roster without selecting
+the first agent. Changing organizations checks both scopes. Switching
+Organization fragments retains the same editors and their save owners.
 Path, query and org compare the page Main actually shows: while a Health URL
 is current that is the System health panel's background page
 (`lib/healthPanelLocation.ts`, THR-408), so opening or closing the panel over
 an editor (button, Esc/close/overlay, Back/Forward) and Health-only `?evidence=`
 replacements affect no owner and never prompt or hold, while a link out of the
-panel or Back/Forward to a different page still asks the gate. The editors'
-own leave guards (`useOwnNavigationBlocker`: Capacity, the team escalation
-policy page) use the same comparison (`mainPageChanged` in
-`lib/owners/ownerTransitions.ts`), so their private dialog never opens for
-the panel either; every router blocker goes through it.
-Opening a dialog over a Main editor is not consent: while an owner is not
-clean, desktop Main navigation to a Settings route opens the dialog in place
-instead of unmounting Main's page. Outcomes: nothing affected → the
+panel or Back/Forward to a different page still asks the gate. The blocker uses
+the same comparison (`mainPageChanged` in `lib/owners/ownerTransitions.ts`) for Capacity and team
+escalation policy, so their private dialogs also stay closed for the panel.
+Outcomes: nothing affected → the
 transition runs; dirty/failed → one prompt naming each owner's page · computer
 · org, **Keep editing** (default focus, Escape and the close button) or
 **Discard changes and close / open Connection / change page / change
@@ -1181,15 +1182,18 @@ discarded (no close button, Escape does nothing), naming each owner, with
 **Check result** for unknown owners that can reconcile (a fresh same-context
 read) and **Back to {page}** to cancel the transition; when the results arrive
 the gate re-evaluates and runs the transition or shows the prompt. A repeated
-request while the gate is open focuses it; there is never a second prompt. An
+request, including Back or Forward, refocuses the open gate. The original
+destination and action stay bound to the affected owners. Discard requires
+the current owners and draft revisions to match the displayed list. Keep
+or Back to the editor cancels that exit even if a save settles later. An
 old-org draft is never shown or saved under another org, which each editor
-proves individually rather than by assuming an unmount: the desktop Settings
-dialog panes and the browser Settings page panels (Capacity, Organization,
+proves individually rather than by assuming an unmount: the shared Settings
+page panels (Capacity, Organization,
 Executors) are keyed by org; the Main custom-skill create/detail routes remount
 on an org/skill change (`KeyedByParams` in `routes.tsx`, keyed on the route's own
 params, not the root router's real-URL splat, so the Health panel opening over
 them does not remount them); the team escalation
-policy card is keyed by org/agent; and every draft-holding owner resets its
+policy card is keyed by organization, agent and team; and every draft-holding owner resets its
 draft on Discard (`onDiscard`: Organization, Executors binary path, Capacity,
 custom-skill create/metadata/version/eligibility, agent detail including the
 typed Add repository fields, the agent system prompt, skill assignment,
@@ -1200,18 +1204,43 @@ before they can render or save under the new org. A reread (Check result,
 lifecycle, a save's refresh) moves an editor's saved baseline but never
 overwrites a newer unsent draft: custom-skill metadata adopts the reread
 values only while its draft still equals the previous baseline, so a newer
-draft stays dirty and leaving still prompts. React Router honours only the last registered blocker:
-editors with their own leave dialog (Capacity, the team escalation policy
-page, both registered with `ownNavigationGuard`) keep it only while exactly
-one such editor is mounted, it is the only unsaved owner and it has unsent
-edits (`sharedRouterGuardNeeded`). Otherwise the shared blocker mounts,
-re-registers last and covers them too, so a sent pending/unknown Capacity
-save gets the non-discardable hold (Capacity's own dialog also offers no
-Discard then) and the policy draft is never shadowed. A mounted shared
-blocker stays mounted while its gate is open, so the gate's proceed/reset
-always reaches the blocker that blocked the navigation. The Work Hours tier
-and eligibility dialogs ask the gate before their close button, Escape and
-Cancel.
+draft stays dirty and leaving still prompts.
+
+One router blocker handles both the shared gate and editor-specific leave
+dialogs. Capacity and team escalation policy
+register with `ownNavigationGuard`. When exactly one such editor is mounted
+and its unsent edits are the only outstanding work, `useOwnNavigationBlocker`
+presents its own **Stay on page** and **Discard and continue** prompt.
+The shared prompt or hold covers the other cases (`sharedRouterGuardNeeded`),
+including pending and unknown Capacity saves.
+
+The blocker stays mounted through settlement. A repeat, including an otherwise
+allowed history traversal or a desktop Settings or Connection request,
+refocuses Stay in the private dialog. Its original destination, proceed and
+cancel callbacks stay together. Stay and Escape cancel that exit. Discard
+checks the affected editor's identity, draft revision and unsent status again.
+If the draft changed or another affected owner now needs protection, the
+exit is cancelled and the user can request it again.
+
+The policy leave dialog stays available even when the Agents or Teams list
+is loading or fails. The editor keeps the unsent text pair, original
+selector, baseline, revision and unload warning. It also keeps any pending
+submission, result and exact retry, even for an unedited starter. The
+controls, confirmation and policy queries unmount. After a failure behind
+Settings, both list refreshes must settle before the card remounts,
+even if the user returns during recovery. Editing resumes only
+after the lists confirm the same organization, manager and team and the
+policy read succeeds. An interrupted submission is never replayed on
+recovery. Only an explicit exact retry reuses both original request IDs.
+
+A matching receipt waits for eligible authoritative readback. A verified
+save advances the baseline without replacing newer edits or reviving a
+cancelled exit. Confirmed identity or eligibility loss cancels an affected
+exit, including a shared one, and retires the editor and its operation.
+Regaining eligibility starts from the current projection.
+
+The Work Hours tier and eligibility dialogs ask the gate before their close
+button, Escape and Cancel.
 
 Registered editors: Settings Organization form (`settings.organization`) and
 its Work Hours toggle and eligibility editor (`settings.workHours`, all
@@ -2325,8 +2354,18 @@ the existing queue; notification loss never rolls back, remints or reapplies.
 
 ### Current Stop/status boundary — THR321seq6
 
-Stop200 means an actual owned Stop signal request, never exit. CLI says “Stop
-requested”; inspect show/wait for the actual row/reason/nullable exit and output.
+Web and unbound CLI Stop use the founder bearer. Agents use
+`happyranch jobs stop JOB-NNN --org ORG --task-id TASK --session-id SID`
+with their own current ordinary binding. Both CLI aliases reject partial or
+blank bindings locally. On HTTP either query field requires the complete pair,
+even with a bearer. An owner may act across tasks. The [manager grant](contracts/jobs-and-cleanup.md#stop-authority-thr-462)
+covers only a named job started by a worker currently on that team, including
+while waiting. A mismatch returns 409 and a recovery mutation returns 403.
+Detail, tail, wait and receipt access do not expand.
+
+Stop 200 acknowledges a signal request or a proven-dead retained settlement
+without a signal. CLI says “Stop requested”. Inspect the actual status, reason,
+nullable exit and output through authorized reads.
 Running without a signal target returns409 `job_runner_pending`,
 `job_runner_finalizing` or `job_liveness_unknown`. Unavailable attribution/history
 returns409 `job_owner_unavailable`. Stop no longer checks affected/causal team-move
@@ -2373,7 +2412,9 @@ readback and an uncertain nonzero exit, never a blind retry. Names confer no
 human authentication beyond the existing shared-bearer operator surface.
 
 Human `run --owner`, operator init/approve/reject/model/executor targets and
-compose/invite/forward recipients resolve names to canonical IDs. Founder
+compose/invite/remove-participant/forward recipients resolve names to canonical IDs.
+For invite and remove-participant, quote a spaced name as one argument, for
+example `--agent "健康 顾问"`. Only the permanent ID reaches the action. Founder
 recipients retain literal `@founder`, never agent participation/ownership.
 Task/audit/token/Todo/dream/work-hours human filters resolve names while retaining
 historical ID queries and naming-unavailable baseline ID access. Existing action
@@ -2494,7 +2535,7 @@ and closing the form does not select an agent later (browser regression:
 See the [naming contract](contracts/threads-and-naming.md) for derivation,
 transaction and rollback details. No manager-session enrollment contract changes.
 
-## Naming v1 core, API and routing source
+## Naming core, API and routing source
 
 Naming install alone uses N-SAC-1 transaction-time structural admission over the
 selected org DB, actual task/audit dependencies, closed naming interactions and
@@ -2529,20 +2570,24 @@ Resolver body is bounded addresses (1–128 raw names/IDs), context
 thread_recipient/task_owner/lookup and optional thread_id only for thread context.
 Responses retain input order and typed per-address statuses; unknown lookup is
 unknown_identity, former_name exposes current name with eligible=false and never
-forwards. ASCII fold and actual owner-bound canonical-ID defaults apply. Pending/
-terminated are lookup diagnostics, not eligible agent targets; founder is human,
+forwards. Human diagnostic lookup and task-owner lookup fold Unicode 15.0 names.
+The thread-recipient context keeps its existing ASCII syntax. Actual owner-bound
+canonical-ID defaults apply. Pending and terminated identities are lookup diagnostics, not eligible agent targets; founder is human,
 never task owner/agent participant. Reads grant no action authority/reservation;
 later action owners must revalidate. An optional thread must exist locally and
 be open, and agent recipients must be participants. Message parser/unknown @text
 is unchanged.
 
-Operator editing reuses shared bearer/human dependency, rejects raw body/query
-binding-key presence before decoding, and takes no authority from label headers.
-CAS/no-op/case-only/former reclaim and audit remain the A service. Lost-response
-clients read GET /identities before another CAS. No enrollment-label expansion,
-namespace generation or request receipt is added. CLI/prompt consumers are
-described above; the provider-aware UI/TS adapters, editors, current labels and
-pickers are described in the functional naming UI and API contract below.
+Operator editing reuses the existing bearer/human dependency and rejects raw
+body/query binding-key presence before decoding. Agent Settings, agent PUT and
+`identities rename` preserve the exact submitted Unicode 15.0 name. Use a letter
+or number first and 1–64 scalars total. Attached marks, underscores, hyphens and
+internal spaces are allowed. The Founder PUT and creation retain ASCII rules.
+Quote a name with spaces as a single CLI argument for human rename or resolve.
+The editor retains the draft on stale revisions, collisions and denials. An
+unconfirmed response leads to a fresh GET and deliberate CAS using the observed
+owner and revision. On deferred v1, enhanced edits preserve the input and report
+that an eligible cold load must complete the naming upgrade.
 
 
 Current routing source resolves names/IDs case-insensitively with the unchanged
@@ -3102,7 +3147,7 @@ dialogs keep their launch language until the next launch. Focused check:
 
 **W5a copy repair:** the mounted Jobs Reject, Settings Capacity/Organization, Tasks Cancel/Revisit/Resolve, Threads Archive/Invite/RemoveParticipant and shared NewThread dialogs pass the existing `common.close` label to their built-in close control. Their actions and focus-return behavior are unchanged. `Markdown` accepts optional `mermaidLoadingLabel`, and `MessageBubble.labels.mermaidLoading` forwards it. KB, Task detail/recall, Threads supply `common.mermaidLoading`; omitted props retain “Rendering diagram…”. A private Markdown-local context carries only that string to the stable code renderer. Suspense remains per Mermaid block, and changing locale preserves loaded diagrams without another render. Authored Markdown/code and raw Mermaid failure source stay verbatim, including text equal to either loading label. Coverage markers remain inventory; W5a rendering acceptance requires the finite mounted-state/browser evidence. W5a finite mounted coverage is accepted (PR993); W5b enables full browser resolution and bilingual availability copy. Desktop N0/N1 remain deferred. Historical pending-import assertions lived in Markdown.loading.test.tsx; Markdown.test.tsx SVG/error cases used an independent lazy-module instance to avoid cross-file import dependencies. Both files were retired under THR-343; web behavior belongs to Product E2E.
 
-**Remote content in rendered Markdown (THR-406):** shared `Markdown` (threads, KB, task detail/recall, dreams) renders an image as `<img>` only when it resolves to the page's own scheme and host (relative or same-origin). `data:` and `blob:` images are not shown: react-markdown's default URL transform empties their `src` first, so they render as an `<img src="">` that fetches nothing and shows only the alt text. Any other image, including protocol-relative `//host/x`, renders as an inert placeholder: the localized `remoteImageLabel` (`common.remoteImageBlocked`; `MessageBubble.labels.remoteImage` forwards it), the alt text, and the URL as an ordinary `rel="noopener noreferrer"` link. Nothing is fetched unless the user follows that link; inside an authored link the URL is plain text, so anchors never nest. react-markdown's default URL transform and its refusal to render raw HTML are unchanged. Mermaid label HTML may not contain `img`/media/embedding tags or `style` attributes, and a diagram is not rendered when its source could carry a flowchart image shape (`A@{ img: … }`): shape metadata needs a literal `@`, and mermaid rewrites the source before parsing it (removing `%%` directives/comments, normalizing HTML quotes after `<`, dropping the `;` of a `style…#…;` run), so any source containing `@` that also contains, anywhere, `%%`, `<`, `#`, a backslash or the letters `img` in any case falls back. Sources without `@`, including ordinary `%%{init}%%` theming and `#` colors, render as before. The same applies to a source with `themeCSS`, a fetching CSS function (`url(`, `image-set(`, `image(`, `cross-fade(`, `src(`), `@import`/`@font-face` or a CSS hex escape. Each falls back to the existing raw-source view. There is no daemon Content-Security-Policy; that remains a separate follow-up.
+**Remote content in rendered Markdown (THR-406):** shared `Markdown` (threads, KB, task detail/recall, dreams) renders an image as `<img>` only when it resolves to the page's own scheme and host (relative or same-origin). `data:` and `blob:` images are not shown: react-markdown's default URL transform empties their `src` first, so they render as an `<img src="">` that fetches nothing and shows only the alt text. Any other image, including protocol-relative `//host/x`, renders as an inert placeholder: the localized `remoteImageLabel` (`common.remoteImageBlocked`; `MessageBubble.labels.remoteImage` forwards it), the alt text, and the URL as an ordinary `rel="noopener noreferrer"` link. Nothing is fetched unless the user follows that link; inside an authored link the URL is plain text, so anchors never nest. react-markdown's default URL transform and its refusal to render raw HTML are unchanged. Mermaid label HTML may not contain `img`/media/embedding tags or `style` attributes, and a diagram is not rendered when its source could carry a flowchart image shape (`A@{ img: … }`): shape metadata needs a literal `@`, and mermaid rewrites the source before parsing it (removing `%%` directives/comments, normalizing HTML quotes after `<`, dropping the `;` of a `style…#…;` run), so any source containing `@` that also contains, anywhere, `%%`, `<`, `#`, a backslash or the letters `img` in any case falls back. Sources without `@`, including ordinary `%%{init}%%` theming and `#` colors, render as before. The same applies to a source with `themeCSS`, a fetching CSS function (`url(`, `image-set(`, `image(`, `cross-fade(`, `src(`), `@import`/`@font-face` or a CSS hex escape. Each falls back to the existing raw-source view. The daemon serves the app parent without a Content-Security-Policy. The fixed Thread viewer document has a separate policy.
 **W5a Work Hours reachability:** the agent-detail reconciliation heading and local edit controls wrap within the page, including long raw agent/team names. The reconciliation and overview roster tables keep every column, value and provenance cell in a localized, named, keyboard-focusable horizontal scroll region; focus the region and use the arrow keys to reach the rightmost columns. Shared Button/AppShell and editor/action semantics are unchanged. The earlier 390px document-width checks did not establish child/control or column reachability: historical clipping captures remain failed evidence. The affected ordinary-build browser case is `web/scripts/w4a-browser-evidence.mjs --slice work-hours-reachability`, checking actual control bounds, readable headings and keyboard access to the final column in en/zh-CN at 390/1440, with mounted editor/draft/focus/navigation preservation. W5a finite coverage was independently reviewed, QA-verified and manager-accepted with PR993; W5b enables full browser locale resolution. Historical evidence keeps its original source/build identity. The tier editor now stacks field rows below the small-screen breakpoint, bounds grid children and field/control groups, wraps resets/day controls and full raw title/provenance/selected-timezone text, and allows the existing dialog to scroll vertically. Desktop retains the row hierarchy. Editor child and text-range bounds must be measured against actual dialog content and viewport after scrolling, with pointer hit testing and a real Tab cycle; page/table bounds alone do not establish editor readability. The affected browser cases include all three tiers, windowed/continuous and impact stages, long raw values, both locales at390/1440, and both-direction node/focus/selection/draft preservation with zero locale HTTP. Actual Save/PUT, reset-null and verbatim422 contracts were checked by TierEditorDialog.test.tsx and work-hours.i18n.test.tsx before their THR-343 retirement. Current write evidence requires Product E2E; screenshots alone do not prove writes.
 
 
@@ -3496,7 +3541,31 @@ fidelity.
 
 ### Settings
 
-The Settings surface ships as a full page (`web/src/features/settings/SettingsPage.tsx`) at the `/orgs/:slug/settings/*` route, entered from the footer-pinned **Settings** item in the Sidebar, with four sub-nav links, in this order: Capacity · Organization · Executors · Preferences. Below640px these links wrap above the panel; at640px and wider the existing left rail remains. Preferences keeps full readable copy and a locally bounded panel. The Settings root, retired `assistant`, `system` and `agents` subroutes, and unknown subroutes resolve to Capacity with replace navigation outside the settings data gate. (`SettingsDialog` is retained unmounted for direct tests; it is not an application or prototype entry point.) It shows:
+The browser and desktop share `features/settings/SettingsPage.tsx`.
+The pinned Settings entry opens General. Direct repeats keep the selected
+page. Explicit links select their destination. Under `/orgs/:slug/settings/`
+the bare bookmark, retired `assistant`, `system`, `agents`, unknown and
+disabled destinations replace to `daemon-capacity` before data loads.
+
+- **Organization** names the selected slug. General (`organization`), Work
+  Hours (`organization#work-hours` when enabled), Workflow setup
+  (`organization#workflow-setup`), Secrets, Task attributes when enabled
+  and Storage (`organization#storage`) appear in that order. General and
+  Storage share one draft and save. Work Hours keeps independent writes.
+  The app uses the Organization path with the selected view in router
+  state for Work Hours, Workflow setup and Storage. The browser keeps the
+  literal fragments.
+- **Runtime** applies to all organizations. Capacity precedes Executors.
+  Individual assignment stays in Agents.
+- **Preferences** contains local Language (`preferences`).
+- **This computer** contains Local service where supported.
+
+At 600 CSS pixels and wider, the list and pane scroll independently.
+Tab and Shift+Tab move focus without changing the panel. Enter or click
+activates the row. Below 600 pixels the list wraps above the pane, activation
+focuses the heading with repeated scope, and Shift+Tab returns to the selected row.
+
+Panel behavior follows below.
 
 - **Capacity** — stages the paired daemon-wide `queue_workers` and
   `host_global_session_cap` values for a future operator-controlled restart.
@@ -3655,11 +3724,25 @@ removed with the picker.)
 The response includes operator-only `threads.default_turn_cap`, which has no
 browser control (nor, since THR-336, does `reviewer_agents`, above). Removing the former System rail does not move queue-worker facts into Health. The retired maximum orchestration step setting is absent from the settings API and browser surfaces; the historical step counter remains monotonic telemetry, not an execution limit.
 
+The [Memory consent controls](../../web/src/features/settings/memory/README.md)
+are isolated from production navigation. The component uses current identity
+names for display, starts with no agents selected and explains the separate consent
+required for any future inclusion of earlier notes, even after edits. It never stores
+keys or proofs in browser storage. After a lost response or uncertain save,
+read status before acting again. Do not replay the request. These owner
+operations do not process history or send notes or task briefs.
+
 **Backend routes:**
 
 | Method | Path | Purpose |
 | --- | --- | --- |
 | `GET` | `/api/v1/orgs/{slug}/settings` | Read-only System + Org snapshot (includes the raw per-tier `working_hours` blocks for the reconciliation view) |
+| `GET` | `/api/v1/orgs/{slug}/settings/memory/status` | [Memory connection and consent](../specs/2026-12-27-memory-connection.md). All six operations require the local owner and an available organization. Remote connectors deny them. Read the revision before testing or editing. Unreadable storage does not imply deletion. If only the agent list returns HTTP 500, the owner can still confirm removal or disable using freshly read status. New grants remain unavailable. |
+| `POST` | `/api/v1/orgs/{slug}/settings/memory/test` | Explicitly send “The orchard opens at dawn.” with a dedicated key. Charges may apply. Include the status revision for a review proof. A width alone cannot authorize sharing. Test saves and enables nothing. |
+| `POST` | `/api/v1/orgs/{slug}/settings/memory/confirm` | Confirm the revision, proof, dimensions, unchanged tested selection and full list of selected permanent agent IDs. Reconnect or switch only after fresh Test and explicit review. |
+| `POST` | `/api/v1/orgs/{slug}/settings/memory/change` | Add agents with the current revision and a strict superset of enrolled IDs. Continuing grants retain their original boundaries. |
+| `POST` | `/api/v1/orgs/{slug}/settings/memory/remove` | Revoke one permanent ID at the current revision. Removing the last agent turns sharing off. If an active agent’s name is unavailable, refresh to recover it without revoking the grant. |
+| `POST` | `/api/v1/orgs/{slug}/settings/memory/disable` | Revoke all grants and discard the saved key at the current revision. Revocation preserves notes and keyword search and cannot recall prior transfers. |
 | `PUT` | `/api/v1/orgs/{slug}/settings/org` | Partial-update editable Org settings |
 | `PUT` | `/api/v1/orgs/{slug}/settings/teams` | Worker-membership editing for teams |
 | `GET` | `/api/v1/orgs/{slug}/work-hours/next-wakes` | Preview the next N wake timestamps for an agent's resolved effective schedule |
@@ -3683,7 +3766,7 @@ after each pass and applies changes to undecided owners on its next read.
 Threads and compose read on the next request. Session timeout applies to the
 next session spawn. No daemon restart is required.
 
-The shipped frontend surface is `web/src/features/settings/SettingsPage.tsx` (left sub-nav + field panel per sub-route) with `lib/api/settings.ts`, `hooks/settings.ts`, and a `settings` domain in `DataContext`; the older `SettingsDialog.tsx` is unmounted retained test-only code.
+The shipped frontend surface is `web/src/features/settings/SettingsPage.tsx` (grouped navigation and one active pane) with `lib/api/settings.ts`, `hooks/settings.ts`, and a `settings` domain in `DataContext`; the older `SettingsDialog.tsx` is unmounted retained test-only code.
 
 ### Agents page
 
@@ -4443,6 +4526,10 @@ uses prereq `model_provider_mode` and shares Model's draft and Save. Custom
 profiles show a disabled field. The pane labels `invalid_model_provider` errors
 as Model provider. For Pi and OpenCode with a valid explicit provider, an
 empty or null model returns `required` on creation, enrollment and updates.
+With Pi, enter a model such as `zai-org/GLM-5.3` and the provider `sail` in
+separate fields. A leading prefix matching the provider exactly is optional
+and stripped once for launch only. With OpenCode, a slash-qualified model
+must start with the selected provider.
 A stale CLI requires reloading and reapplying provider, model and effort.
 Changing or clearing the provider can prevent pending Codex recovery.
 Whitespace alone in Model returns `blank_model` before
@@ -4922,13 +5009,94 @@ The Nightly integration workflow (schedule and manual lanes) was retired under T
 The existing org surface has an independent human-founder name editor. Active
 agent detail and terminated identity surfaces expose agent
 name editors, keeping immutable ID and definition settings separate. Editable
-names use exact ASCII 1–64 grammar (first letter/digit, then letters/digits/_/-),
-without trimming. PUT sends only `addressable_name` and positive
+agent names use the Unicode naming grammar above. Founder names use the original
+ASCII grammar. The editor submits the exact spelling. PUT sends only `addressable_name` and positive
 `expected_name_revision`. A stale conflict performs authoritative GET, retains
 the draft and requires explicit resubmission. An ambiguous response reads back
 and reports the observed name/revision or uncertainty, with no blind retry or
 claim that failed transport rolled back a commit. Absent/unavailable metadata
 cannot rename. A displayed human label provides no authentication proof.
+
+The CLI and browser discover supported naming operations before
+dispatching bracketed, ambiguous bare or enhanced To addressing. The CLI
+checks for ASCII after removing one optional `@`, before lowercasing for an
+ID match. Both `Kevin` and `@Kevin` use compatible lookup for `Kevin`, even
+with a literal message body. Browser mutations carry the captured org and
+generation beside the payload. The receiver checks raw To and the original
+body. The browser retains its draft
+on Not sent or Delivery unknown. A missing naming inventory route, including
+HTTP 404 with code `not_found`, means Not sent before resolution or upload.
+The CLI keeps the source input and exits nonzero on refusal or uncertain
+acknowledgment. Deliberate edits can
+disambiguate a short ID with brackets or a comma.
+
+On an enhanced text-only send, New thread and follow-up require resolve, text
+and references support on the captured receiver generation. They preflight the
+frozen draft with empty attachment references and submit the resulting comparison
+with the final POST. A final POST carrying a comparison that receives HTTP 409
+`naming_comparison_required` leaves Delivery unknown. The browser keeps the draft
+and blocks an unchanged Send. For New thread text and shared attachments,
+only the submitting org, dialog opening and draft revision can receive the
+result. Cancel and reopen starts a new draft. A late response cannot replace
+its warning, unlock it or navigate away. After delivery becomes uncertain,
+Send and Enter compare the org, subject, parsed recipients and body before
+any lookup or upload. Editing and restoring the same values still blocks
+submission. A different body can be sent explicitly.
+
+For follow-ups, Send and Enter stay blocked on
+that draft revision after switching threads, losing file chips or reloading.
+While the response is pending, the page claims the origin, org, thread and
+draft revision before discovery. Both controls check that claim even after
+leaving and returning. A different thread or a new revision can send
+independently. Definite refusal releases the claim for an explicit retry.
+The existing origin, org and thread key holds one body with its revision and
+uncertainty flag. Legacy plaintext loads as usual. Edits save after 300 ms
+up to 65,536 characters. An unknown result immediately marks only the
+submitted revision. A text change starts a new revision, and clearing the
+text or confirming delivery removes the matching draft. Storage failure
+leaves in-memory protection only while the page lives.
+A 409 at shared upload is a definite upload refusal and stops submission
+before the final POST.
+
+For naming Ready sends, direct and recovered success require the original
+`send_id`, a positive safe integer `message_seq` and either the exact reply
+thread or a new `THR-` ID with a positive ASCII decimal number padded to
+three digits for values below 100 (e.g. `THR-001`, `THR-099`, `THR-1000`).
+An incomplete or conflicting acknowledgment keeps the draft and files in
+custody. Only
+**Check message status** on the original target, generation and send ID can
+resolve it. Even `not_started` leaves the send unresolved after reload.
+A matching `failed` status has null thread and sequence. The attached composer
+keeps editable files, while a detached controller can release its own rows.
+A matching commit clears only the original reply revision or the same open
+New thread dialog revision. Reopening or retyping identical text creates a
+different revision. A restored journal has no draft identity and clears no
+draft. Legacy creation still compares subject and body.
+
+The CLI sends a comparison-bearing final POST once, even on `upload_busy`.
+A final HTTP 409 `naming_comparison_required` leaves text, multipart or reference delivery unknown
+(exit 5). For compatible Ready sends, the CLI validates direct success against
+the original send ID, destination and sequence rules above. After a lost or
+malformed reply it checks each original operation in order, then the original
+send on the same generation. A matching committed result must pass the same
+checks (exit 0). A matching failed result must include both `thread_id` and
+`message_seq` explicitly set to null (exit 3). Otherwise the CLI reports
+Delivery unknown (exit 5) with the generation, send ID, ordered operation IDs
+and status command. It never resends during recovery.
+If the second preflight fails after Finalize, no message was submitted.
+Use the printed operation IDs and generation with `threads attachments status`
+or `threads attachments cancel` and `--agent founder --naming-generation GENERATION`.
+The CLI does not renew the comparison or release the files automatically.
+
+For compatible file delivery, the CLI and browser preflight the frozen draft
+before upload or queue admission. They retain the original comparison and carry
+the actual attachment IDs or shared artifact generations into the writer.
+When the compatible receiver advertises a naming generation, the New thread
+and follow-up pickers insert `@[Current Name]` after a name or permanent ID
+lookup, including when a pending or Ready file is already selected.
+A separately Ready file can be sent with a new preflight for the same owner
+and destination without another Begin. Use the receipt’s naming generation
+with `threads message-status` to check an uncertain private-file send.
 
 Provider-aware naming hooks share one org-scoped identity list/query. Successful
 rename/readback refreshes identity metadata, preserving canonical IDs, settings
@@ -6871,8 +7039,7 @@ request. The settings GET's 404 `sequential_settings_not_found` means "nothing s
 yet" and does not fence the org; every other 403/404 keeps the U8a org-wide fence and F6
 applies to the settings read. `/orgs/:slug/settings/coding` no longer edits. Since
 THR-336 the Settings → Coding tab is removed; since THR-424 v4 that URL redirects to
-Settings → Organization (the desktop dialog host also maps the legacy `coding` page to
-Organization; other unknown Settings pages open Capacity). Cleanup B retires the old settings transport and original-key lookup;
+Settings → Organization → Workflow setup in both clients. Other unknown org Settings pages open Capacity. Cleanup B retires the old settings transport and original-key lookup;
 historical saved rows remain dormant. No historical command is converted or resent. See the
 [U8 specification](../specs/2026-11-12-sequential-coding-u8.md).
 
@@ -7608,12 +7775,15 @@ section.
 Setup (Coding Allow/Disable new runs, read-only limits, the setup status card
 and the read-only original-operation panel) renders in Settings → Organization
 under "Workflow setup". There is no workflow choice since THR-436 PR 3.
-In the desktop app both old URLs are Settings dialog requests for the
-Organization page: `/settings/coding` maps to Organization, and
-`/workflows/setup` opens that page over the Workflows list as a stable Main
-page, carrying its query (unread by Setup) and the `#workflow-setup`
-anchor. Main never returns to the redirect URL itself. Inside the dialog,
-Setup mounts under the Main `/orgs/:slug` route it reads its slug from.
+Both clients replace the old URLs with `/orgs/:slug/settings/organization`
+and preserve the query. The browser keeps the literal `#workflow-setup`
+anchor. On `happyranch-app://app`, the same link selects `workflow-setup`
+in the Organization history entry so the document URI stays usable by
+the bridge. When the app receives the document, it maps a direct link before
+the initial status read. Linux rejects a cold document request containing
+a fragment before the web app can run. Reload and same-document history
+traversal retain the mapped selection. Setup ignores the old preset
+query. Back skips the redirect.
 
 Browser authoring and authoring reads require the Founder bearer.
 The separate manager-create endpoint is CLI-only. Read-only rendering is driven by

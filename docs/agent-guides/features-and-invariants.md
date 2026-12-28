@@ -2163,8 +2163,15 @@ limits. Other authoring, revise, slice and total-step rules stay unchanged.
 
 ### Org & runtime
 
-- **Multi-org runtime.** A single daemon hosts multiple orgs in parallel under a schema-v2 container (`<runtime>/orgs/<slug>/...`); per-org routes live under `/api/v1/orgs/<slug>/...`. Specs `docs/specs/2026-04-26-multi-org-runtime-design.md` (superseded), `docs/specs/2026-04-28-parallel-multi-org-runtime-design.md`; current shape `docs/agent-guides/project-layout.md`; impl `runtime/daemon/org_state.py`, `runtime/daemon/runtimes.py`.
-- **Org content model.** Each org is loaded from `org/` — charter, `teams.yaml`, per-agent `agents/*.md`, and `config.yaml`. Guide `docs/agent-guides/project-layout.md`; impl `runtime/orchestrator/org_config.py`, `runtime/orchestrator/teams.py`, `runtime/orchestrator/agent_def.py`.
+- **Multi-org runtime.** See [daemon architecture](project-layout.md#architecture-summary)
+  for shared workers, eligible orgs and request routing.
+- **Org content model.** Without an example, [`_seed_skeleton`](../../runtime/daemon/routes/orgs.py)
+  creates [`org/`](project-layout.md#runtime-container) with an empty
+  [`agents/`](../../runtime/orchestrator/agent_def.py) directory and a
+  [`teams.yaml`](../../runtime/orchestrator/teams.py) roster. Examples can
+  supply agent definitions and extra files such as `charter.md`. The org's
+  `config.yaml` is optional. [`load_org_config`](../../runtime/orchestrator/org_config.py)
+  returns `OrgConfig` defaults when the file is absent.
 - **Org portability (Slice A).** CLI-only, relocation-only preflight + reconciliation. See [Org Portability](#org-portability-thr-187-slice-a) below. Impl `runtime/portability/` (pure classifier + eligibility), `runtime/daemon/routes/portability.py`, `cli/commands/runtime.py`.
 - **Token-usage tracking.** Per-task, per-agent, thread-scoped, dream-scoped, and work-hour-scoped token accounting with two complementary legacy metrics: **churn** (`churn_tokens` = input + normalized output, the cache-excluded value used for existing ranking/thresholds) and **context** (`context_tokens` = churn + cache_read + cache_creation). Codex ingest keeps issue #216's net-of-cache input normalization and now preserves integer `cache_write_input_tokens` exactly, including `0`; absence/non-integer stays `NULL`. The thread writer withholds all five counts for unsupported built-in Codex REPLY resumes, including declines. The Usage v1 pure normalizer distinguishes reported zero from `not_reported`, exposes uncached-only Fresh input as partial when cache write is absent, and counts reasoning once from declared parser semantics. Task token usage keeps the executor that produced each result, including a separate Codex completion recovery turn. Changing the agent’s executor before accounting leaves that attribution intact. Lifecycle cohort identity is captured when a run starts: thread rows carry nullable executor/model, task `session_start` carries session ID, actual spawn purpose, executor/model, and `dream_started` carries executor/model. `thread_invocations.reply_message_seq` is the nullable, transaction-owned link to the one persisted reply message; NULL means “reply outcome not recorded” (legacy or no persisted message), never an inferred negative. Missing configured models and pre-change history stay unattributed/NULL and are never guessed or backfilled. The lifecycle-first Workload/Efficiency read model is exposed through bearer-authenticated `GET /usage/workload` and `GET /usage/efficiency`; Workload rows require current-window activity, Replies count only linked consumed REPLY wakes, recorded/total-consumed reply outcome coverage is explicit, and any unknown outcome withholds only the Replies comparison. Missing/ambiguous usage remains in lifecycle denominators, and dream usage correlates by dream ID + agent rather than provider session ID. It never consumes legacy churn. Legacy totals reuse the same output normalizer and each harness's declared reasoning semantics, including historical Claude rows: Claude/Codex/Pi reasoning is already in output; OpenCode reasoning remains separate. Historical Claude rows with nonzero reasoning therefore drop the duplicated addend to match Usage v1; zero/NULL-reasoning Claude totals stay unchanged. Unknown/empty/missing executors preserve input + output + reasoning when normalized Output is not reported; no rows are rewritten. Specs `docs/specs/2026-05-05-token-usage-tracking-design.md`, `docs/specs/2026-06-08-thread-talk-token-usage-scope-design.md`, and `docs/specs/2026-09-30-usage-v1-design.md`; APIs `runtime/daemon/routes/tokens.py` and `runtime/daemon/routes/usage.py`; CLI `happyranch tokens` (issue #216).
 ### Web & CLI
@@ -3225,7 +3232,26 @@ Traps:
 - **Coalescing (GH-688 Phase 1).** A burst creates at most one unstarted `REPLY` per pair; new queue tokens are enqueued only after the arrival transaction commits. An arrival while queued or running only advances `required_through_seq`. A successful reply/decline acknowledges **only the claimed coverage** (the immutable `running_through_seq` snapshot at claim); arrivals during the run yield exactly one post-settlement follow-on. Failure/timeout never hot-loop: the range stays unacknowledged, projects `retry_required`, and the next conversational arrival covers the retained plus new range.
 - **Runner claim (GH-688 Phase 1).** A conversational `REPLY` first reserves its native INTEGER/SID/preparation owner and exact abort control before materialization; the final launch commitment revalidates its captured range and performs the durable queued→running CAS (`claim_conversational_reply`). Stale/duplicate notifications cannot launch. The per-`(thread, agent)` in-memory lock remains for process-local serialization only — it is not the durability mechanism. The prompt explicitly states the claimed inclusive `[running_from_seq, running_through_seq]` range and renders each required message in order.
 - **Settlement is exactly-once.** Route reply/decline and every runner terminal path (clean-no-callback, provider failure, timeout, materialization failure, runner crash) settle through the store. Abort/archive/participant-removal discard through an explicit boundary (`discard_reply_delivery`); discarded wakes never resurrect and a later message starts after the boundary.
-- **Startup recovery (GH-688 Phase 1).** `_sweep_on_startup` replaces only the conversational `REPLY` portion of the generic reaper: a valid queued wake — a pending, **unstarted** same-pair `REPLY` (the claim CAS enforces the same precondition) — is retained and re-enqueued; an interrupted running `REPLY` is terminalized once as `daemon_restart` and replaced by exactly one queued wake. A malformed queued slot referencing a **started** receipt fails closed: the owned pending `REPLY` receipts for the pair are retired with `invalid_queued_started_on_recovery`, the slot clears, nothing is re-enqueued, and the preserved `required_through_seq` lets the next conversational arrival mint the single covering wake. `BOOTSTRAP` and `TASK_FOLLOWUP` keep the generic `daemon_restart` reaping unchanged.
+- **Startup recovery (GH-688 Phase 1).** During `_sweep_on_startup`,
+  [`recover_reply_delivery_state`](../../runtime/infrastructure/db/reply_delivery.py)
+  skips protected `(thread, agent)` pairs. For an eligible pair with only
+  the queued slot occupied, the receipt determines the outcome.
+  - A pending, unstarted `REPLY` for that thread and agent keeps its token
+    and is requeued.
+  - A pending, **started** `REPLY` for that thread and agent triggers
+    `invalid_queued_started_on_recovery`. Recovery retires every pending
+    `REPLY` owned by the pair and clears the slot without a replacement.
+    It preserves `required_through_seq` so a later arrival can cover the range.
+  - If the receipt was consumed or belongs to another pair, recovery clears
+    the slot with `invalid_queued_token_on_recovery` even if the receipt
+    shows a start. This branch also handles missing receipts and other
+    purposes. It does not sweep the pair's pending replies.
+
+  For an eligible interrupted **running** `REPLY`, recovery fails the old
+  attempt with `daemon_restart` and queues one replacement. The startup
+  sweep separately reaps unprotected orphaned replies. See
+  [restart limits](project-layout.md#what-survives-a-restart) for protected
+  invocations, `BOOTSTRAP` and `TASK_FOLLOWUP`.
 - **Wire contract (GH-688 Phase 1).** `GET /threads/{id}` and `GET /threads/{id}/messages` carry a pair-level `reply_delivery` projection (running | queued | held | retry_required, inclusive `from_seq`/`through_seq`, store-computed `coalesced_message_count`, `started_at`, `last_terminal_reason`). Precedence is running > queued > held > retry_required > settled omission. Held requires BOTH an OPEN `thread_reply_exchange` and the participant's matching HELD `thread_exchange_deferrals` row; released/suppressed/closed/missing-half history never masks a genuine retry. Terminal reason is historical metadata, exposed only on a genuine current retry and never classification proof or fault copy for held. The projection is never fabricated from per-message rows and never claims a subprocess exists beyond `started_at`. Historical per-message `responder_status` strips are unchanged in shape and now ALSO carry the authoritative invocation `purpose` (`reply` | `task_followup`; BOOTSTRAP stays excluded from the grouped query) so wire classification never has to infer purpose from the triggering row kind — a coalesced REPLY delivery range can anchor on a SYSTEM row (the follow-on mint keys the first unacknowledged sequence, which may be a system divider).
 - **UI presentation (GH-688 Phase 1 Slice C).** The thread detail rail shows a compact "Reply delivery" section driven ONLY by the store projection: current `running` pairs stay individually visible first with full wrapping agent identities; `queued` pairs are visually distinct and grouped behind a native keyboard/screen-reader disclosure with truthful singular/plural counts; `held` stays visible as healthy neutral "waiting for current exchange" and is never typing, an active subprocess, or a fault; `retry_required` stays visible as an amber diagnostic. Detail captions preserve the inclusive range: queued reads "N message(s) coalesced · message(s) F–T" (static — never an active subprocess), running reads "replying · messages F–T" (the only subprocess evidence is `started_at`), held reads "waiting for current exchange · messages F–T", and retry-required reads "retry required · messages F–T" plus at most one bounded short caption derived from the required nullable `current_failure_category` (`no callback`, `no callback after reprompt`, or `infra fail`). Compact consumers never render or derive copy from raw `last_terminal_reason`; raw terminal detail remains confined to the existing detail-wire/audit surfaces. Fully settled pairs remain absent from this live store projection; their truthful terminal evidence remains in the per-message responder history rather than being recreated in the rail. The transcript tail's live indicator (TypingBubble) is driven only by queued/running pair projection; held and retry_required remain rail-only. Inferred per-message rows remain only for special-purpose wakes (BOOTSTRAP / TASK_FOLLOWUP) that are intentionally outside `reply_delivery` — preserved even when the same agent concurrently holds a conversational REPLY pair. Inferred-row suppression is purpose-aware (the wire `purpose`, never the triggering row's kind): a REPLY whose coalesced range anchors on a system row still reads `purpose=reply` and is masked by its pair row — exactly one replying bubble — while a same-agent TASK_FOLLOWUP stays visible (never agent-name-only). Per-message terminal responder history is unchanged (and now also renders under SYSTEM rows, so a settled system-row-anchored REPLY range shows its terminal `replied` marker). SSE tail events and the send/invite/remove/archive/resume/abort mutations invalidate the thread-detail query so the projection stays fresh — no new wire events were added.
 - **Audit lifecycle (GH-688 Phase 1 Slice C).** The six approved actions — `thread_reply_wake_created`, `thread_reply_wake_coalesced`, `thread_reply_wake_claimed`, `thread_reply_wake_settled`, `thread_reply_wake_cancelled`, `thread_reply_wake_recovered` — are emitted ATOMICALLY inside the store transitions (`record_conversational_arrival`, `claim_conversational_reply`, `settle_conversational_reply`, `discard_reply_delivery`, `recover_reply_delivery_state`) using the existing `audit_log.task_id = THR-*` scope convention. Duplicate queue notifications and idempotent recovery can never fabricate events (stale claim CAS no-ops, `seq <= required` idempotent arrivals, and pure slot-clears emit nothing). Payloads carry only truthfully observed fields — agent, inclusive range, 8-char token prefix, outcome/reason/follow-on — never full single-use tokens.
@@ -3373,7 +3399,11 @@ probe leases and supersession followups. An archived followup can remain
 pending without repeated queue posts. The next tick after resume checks
 eligibility again. See [pending replay](contracts/threads-and-naming.md#pending-invocation-replay-after-archive-2210).
 
-When a task dispatched from a thread reaches true terminal state, `_maybe_post_thread_followup` appends a system message and mints a `TASK_FOLLOWUP` invocation. Spec: `docs/specs/2026-05-28-thread-task-followup-design.md`.
+For a terminal thread-dispatched root, `_maybe_post_thread_followup` checks the original thread
+and dispatcher. A closed thread or unresolved dispatcher produces an audited
+skip. On ordinary completion the system message and the `TASK_FOLLOWUP`
+invocation are separate writes. See the [message walkthrough](project-layout.md#from-a-founders-message-to-an-answer)
+and [restart limits](project-layout.md#what-survives-a-restart).
 
 Only a team manager may use the bounded self-targeted, same-team replacement path
 from an ordinary followup. If the source task failed from infrastructure (launch
@@ -3418,9 +3448,19 @@ Traps:
   Existing missing rows stay unresolved; no supersession-link read fallback,
   backfill, migration or startup posting scan is added. See the thread contract.
 - Cross-thread enqueue uses `asyncio.run_coroutine_threadsafe(queue.put(job), main_loop)`.
-- Terminal gate is completion/failed **plus** `superseded` (completion-class → `task_completed` kind). A thread-originated task auto-resolved by a continuation must still emit its followup; missing this terminal silently drops the superseded state from the thread lifecycle.
-- **GH-688 Phase 1 isolation.** `TASK_FOLLOWUP` is a causal one-shot direct mint (`mint_followup_invocation_with_cap_extend`), never coalesced into reply delivery state and never routed through the claim/settle surface — even with a reply backlog on the same pair, the followup fires as its own `TASK_FOLLOWUP` row.
-- **Daemon lifespan ordering (THR-109).** `_attach_thread_queue_wiring` must run before `ensure_workers_started` so the orchestrator's `_thread_queue` and `_main_loop` references are populated before any task worker can execute a step. Without this ordering, a rapid terminal task fires `_append_followup_system_and_reinvoke` while those references are still `None`, producing `enqueue_unavailable` and stranding the invocation as permanently pending. The blocked-on-job recovery after wiring still has a wired queue (THR-109 PR).
+- The stored terminal status determines the message. Completed and superseded
+  roots use `task_completed`. Failed and cancelled roots use `task_failed`.
+- **GH-688 Phase 1 isolation.** `mint_followup_invocation_with_cap_extend`
+  creates a separate `TASK_FOLLOWUP` receipt even with a reply backlog on
+  the same pair. Conversational coalescing, claim and settlement skip it.
+- **Daemon lifespan ordering (THR-109).** The [startup sweep](../../runtime/daemon/__main__.py)
+  can enqueue a waiting task before wiring if all its jobs are terminal.
+  During [lifespan startup](../../runtime/daemon/app.py), `_attach_thread_queue_wiring`
+  runs before `ensure_workers_started` and the job-wait recheck, so even a
+  fast completion can post to the org's thread queue. Missing queue or loop
+  references produce `enqueue_unavailable`. A later
+  [runnable check](../../runtime/daemon/thread_breaker_scheduler.py) can
+  rediscover eligible pending invocations.
 
 ## Dreams
 
@@ -3573,7 +3613,7 @@ downloads. Download is an explicit button in the viewer header. Contract:
   (`artifacts.fetchThreadAttachmentBlob` / `fetchArtifactBlob` →
   `fetchDownloadBlob` in `web/src/lib/api/artifacts.ts`): bearer token, one
   re-send after a 401, pinned-target fencing and `parseArtifactError`. No new
-  route or public URL. Reads are bounded by the family budget
+  attachment route or public file URL. Reads are bounded by the family budget
   (`web/src/lib/attachmentPreview.ts`; the reader is cancelled past it); object
   URLs are revoked on change and close, and a load cancelled by close, change,
   Retry or a refusal stops after its next await and never creates an object
@@ -3583,8 +3623,9 @@ downloads. Download is an explicit button in the viewer header. Contract:
   cap checked again on the final tree after syntax highlighting; syntax
   highlighting only up to 2,000 lines; past any bound it is shown as bounded
   escaped text with the partial notice naming the reached bound, never a
-  half-formatted view), escaped text/code/JSON/CSV/YAML/log/diff and HTML
-  source (≤ 1 MiB fetched, ≤ 200,000 code points / 10,000 lines shown), raster
+  half-formatted view), escaped text/code/JSON/CSV/YAML/log/diff, XHTML
+  and HTML identified by MIME alone (≤ 1 MiB fetched, ≤ 200,000 code points
+  / 10,000 lines shown), raster
   images (≤ 20 MiB, ≤ 40 MP, ≤ 1,000 frames and ≤ 400 M frame-pixels, all read
   from the PNG/JPEG/GIF/WebP header before any byte reaches the decoder;
   over → "too complex", unreadable header → decode failure; with
@@ -3602,16 +3643,36 @@ downloads. Download is an explicit button in the viewer header. Contract:
   network load failure is the retryable preview failure; only a real
   unsupported type/encoding is "can't play this encoding"). Everything else is
   download-only.
+- Thread detail HTML (THR-458). Only explicit final `.html` or `.htm`
+  extensions, case-insensitive, use the self-contained HTML path. Show its
+  limit notice below the metadata in both modes. Only the checked opaque
+  [browser document](web-and-cli.md#thread-viewer-document-thr-458) may run
+  a complete self-contained file. Keep file content out of the app DOM,
+  explain unavailable isolation and retain permitted original Download.
+  Neither Main gets an HTML frame or probe. Show Full screen while HTML
+  loads, when it runs and for a verified empty file with available isolation.
+  Apply the 1 MiB limit to raw bytes. A complete file needs a full 200,
+  no range metadata or content coding, a valid length, agreement with any
+  message size and exact EOF. Show known excess, verified empty (0 bytes
+  or 3-byte UTF-8 BOM), invalid UTF-8 or NUL alongside any isolation failure.
+  Interrupted or conflicting reads get Retry, which starts a fresh access
+  check. Keep Download disabled while checking. A final HTML access refusal
+  clears the preview, notice, Download and preview Retry. Keep Close and
+  preserve any independent incomplete-transfer warning.
 - A source-access result (401 sign-in, 403 denied, 404 missing, 410
   expired/deleted) wins over every renderer fallback; unsupported and
   over-budget files are probed with a zero-byte read first. Sign-in/denied hide
-  the filename and metadata and disable Download with an adjacent reason.
+  the filename and metadata. Other formats keep disabled Download and its
+  adjacent reason. HTML removes the control as described above.
   Each open/Retry is one access generation: a refusal returned by any request
   (preview or Download) ends it, aborts the in-flight preview read and drops
   every older preview/renderer completion, so a late body never restores the
   filename, content or Download; only Retry or reopening starts a fresh
-  attempt. Download stays disabled while access is being checked (until the
-  preview response grants access or settles).
+  attempt. HTML requires a new open after refusal. After a successful local
+  Restore, replace an expired shared HTML message on that same attempt with
+  instructions to close and reopen the file. This includes a 410 received
+  during Restore. A later refusal still wins. Restore grants no preview or
+  Download on that attempt. Download stays disabled during the new access check.
 - The viewer selection is bound to the org, thread and native target
   generation it was opened under; a route, thread or target change closes it,
   and the old selection is never fetched against the new source.
@@ -3621,16 +3682,21 @@ downloads. Download is an explicit button in the viewer header. Contract:
   `target="_blank" rel="noopener noreferrer"`); every other target is inert text.
 - Radix dialog with `aria-modal`, focus trap and inert background; initial focus
   on the title, and Shift+Tab from the title wraps to the last dialog control;
-  Esc/Close return focus to the opener without moving the transcript scroll or
-  the reply draft; backdrop clicks do nothing. For Markdown and text, the
+  Full screen requests the entire mounted dialog and falls back to filling
+  the app window on denial or missing support. Exit full screen, one Esc or
+  system exit returns to the open preview. Close or a separate normal-mode
+  Esc restores opener focus without moving the transcript or changing the
+  draft. Pressing the backdrop keeps the viewer open and focus inside it,
+  including after a return from full screen. For Markdown and text, the
   reading scroller itself is a focusable named region (Tab reaches it,
   PageDown/arrows scroll it); wide Markdown tables/code blocks and wide source
   lines scroll inside their own focusable region. Narrow screens (< 640px) use
   a full-viewport layout with 44px targets.
 - Native shells: both main-app CSPs (macOS `AppScheme.csp`, Linux
   `app_scheme.CSP`) include `media-src 'self' blob:` so blob audio/video plays
-  there (`img-src 'self' data: blob:` covers images and SVG). Browser mode has
-  no CSP.
+  there (`img-src 'self' data: blob:` covers images and SVG). Only the
+  [fixed browser viewer document](web-and-cli.md#thread-viewer-document-thr-458)
+  has its own response policy. The app parent stays unchanged.
 
 The web thread composer (`web/src/design-system/patterns/Composer.tsx`), the thread detail page
 (`web/src/features/threads/ThreadsPage.tsx`) and the new-thread dialog
@@ -3684,6 +3750,15 @@ Traps:
 
 ### Current Stop/status boundary — THR321seq6
 
+For one named job, a manager using their own current ordinary task and session
+may Stop a job started by a current team worker, including during a wait.
+[Stop authority](contracts/jobs-and-cleanup.md#stop-authority-thr-462) checks
+both roles, membership, task ownership and the run initiator. The owning agent
+can still Stop across tasks. Only the unbound valid bearer selects founder.
+A binding mismatch refuses even with the bearer. The caller owns the request
+audit, the initiator owns the terminal audit, and only the worker's normal
+wait resumes. No manager read or other operation is added.
+
 Stop200 acknowledges an owned Stop signal request, or the proven-dead retained
 job settlement in [the jobs contract](contracts/jobs-and-cleanup.md#independent-runtime-budgets-and-retained-job-diagnostics-1699).
 The latter sends no signal and records `failed/orphaned_process_dead` after
@@ -3732,7 +3807,10 @@ wake. Holds/owners/session refusals, possible launch, race winners, limits and
 running CAS stay intact. Admission is not script success; completed/nonzero is
 unsuccessful. [Current contract](../specs/2026-05-26-jobs-design.md).
 
-Per-org jobs use a SQLite table and files at `<runtime>/orgs/<slug>/jobs/JOB-NNN.{out,err,script}`. Spec: `docs/specs/2026-05-26-jobs-design.md`.
+The org database stores the script in `jobs.script_text`. The
+[job runner](../../runtime/daemon/jobs_runner.py) sends it to the interpreter
+on stdin. See [Runtime Container](project-layout.md#runtime-container) for
+the captured output files.
 
 Current org-secret values are masked before `.out`/`.err` append, head retention
 or event publication, including chunk boundaries and EOF/cap/cancel flushes.

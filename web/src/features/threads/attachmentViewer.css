@@ -22,8 +22,8 @@
 }
 
 /* THR-413 v2 header: two rows at every width — row 1 title + actions
-   (Download, Close at 44 px), row 2 scope · type · size · Details. DOM order
-   (title, Download, Close, metadata, Details) equals the focus order. */
+   (Full screen, Download, Close at 44 px), row 2 scope · type · size · Details. DOM order
+   (title, mode, Download, Close, metadata, Details) equals the focus order. */
 .attachment-viewer-header {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
@@ -35,6 +35,20 @@
 .attachment-viewer-header > [data-area="title"] { grid-area: title; }
 .attachment-viewer-header > [data-area="meta"] { grid-area: meta; }
 .attachment-viewer-header > [data-area="actions"] { grid-area: actions; }
+
+/* Truncate the whole line when even the normal suffix competes with the
+   omission mark. Keep numeric stems and their extensions in filename order. */
+.attachment-viewer-header > [data-compact-name] > span {
+  display: block;
+  overflow: hidden;
+  white-space: pre;
+  text-overflow: ellipsis;
+  direction: rtl;
+  text-align: left;
+}
+.attachment-viewer-header > [data-compact-name] > span::before {
+  content: "\200e";
+}
 
 /* Details (full name, exact bytes, type, access, format help): bounded so the
    document keeps the reading space — 40% of the viewer narrow, 34% desktop. */
@@ -55,7 +69,7 @@
    viewer's definite height: at most 45% of the viewer at every width. The
    section is itself a flex column and the panel takes the remaining space and
    scrolls, so an open renew/restore form (or a resized textarea) never reserves
-   more than the capped height and the reading region keeps >= 55%. Desktop also
+   more than the capped height. Desktop also
    caps the panel at min(42vh, 360px). */
 .shared-retention {
   display: flex;
@@ -71,5 +85,69 @@
   .shared-retention-panel { max-height: min(42vh, 360px); }
 }
 
+/* When both panels are present, share the space below the actual header.
+   Their individual caps still apply. Keep the preview usable and let each
+   panel scroll independently instead of scrolling the dialog on focus. */
+.attachment-viewer > .shared-retention:has(> .shared-retention-panel):has(+ .attachment-viewer-details),
+.attachment-viewer > .shared-retention + .attachment-viewer-details {
+  flex-shrink: 1;
+  min-height: 0;
+}
+.attachment-viewer > .shared-retention + .attachment-viewer-details + div {
+  flex: 1 0 30%;
+}
+
 /* Details facts: label column sized to content, value column wraps. */
 .attachment-viewer-facts { grid-template-columns: auto minmax(0, 1fr); }
+
+/* Keep the current offset reachable as the viewport grows. The invisible
+   corner is out of flow to preserve text wrapping, canvas centering and Fit. */
+:is(.attachment-viewer [data-viewer-range], [data-thread-pane][data-viewer-range]) { position: relative; overflow-anchor: none; }
+:is(.attachment-viewer [data-viewer-range], [data-thread-pane][data-viewer-range])::after {
+  content: "";
+  position: absolute;
+  pointer-events: none;
+  width: 1px;
+  height: 1px;
+  right: calc(-1 * var(--viewer-left));
+  bottom: calc(-1 * var(--viewer-top));
+}
+
+.attachment-viewer:fullscreen,
+.attachment-viewer[data-window-full] {
+  inset: 0;
+  transform: none;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  border-radius: 0;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+}
+.attachment-mode[data-expanded] {
+  color: var(--color-accent-text);
+  border-color: currentColor;
+}
+.attachment-viewer [role="region"] { overflow-anchor: none; overscroll-behavior: contain; }
+
+@media (max-width: 639px) {
+  .attachment-viewer-header { column-gap: calc(2 * var(--spacing)); }
+  .attachment-mode { padding-inline: var(--spacing-button-sm-inline); }
+  .attachment-viewer-header [aria-expanded] {
+    min-height: calc(7 * var(--spacing));
+    margin-block: calc(-0.5 * var(--spacing));
+  }
+}
+@media (max-width: 370px) {
+  .attachment-viewer > header { padding-inline: calc(3 * var(--spacing)) calc(2 * var(--spacing)); }
+  .attachment-mode { padding-inline: calc(2 * var(--spacing)); gap: var(--spacing); }
+  .attachment-mode svg { display: none; }
+  .attachment-viewer-header > [data-area="meta"] { column-gap: var(--spacing); }
+}
+@media (max-height: 440px) {
+  .attachment-viewer > header { padding-block: var(--spacing); }
+  .attachment-viewer-details { max-height: 20%; }
+  .attachment-html-notice { margin-block: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .attachment-viewer button { transition: none; }
+}

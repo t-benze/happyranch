@@ -1,0 +1,40 @@
+#!/usr/bin/python3 -ISB
+"""Run only from the independently verified private extraction."""
+import os
+import stat
+import sys
+from pathlib import Path
+
+
+def main():
+    if (len(sys.argv) != 1 or not sys.flags.isolated or not sys.flags.no_site
+            or not sys.dont_write_bytecode or os.geteuid() != 0):
+        return 'invalid-invocation'
+    path = Path(__file__)
+    if not path.is_absolute() or '..' in path.parts or path.parts[-3:] != (
+            'happyranch-desktop', 'bin', 'source-home-inspect'):
+        return 'unsafe-stage'
+    prefix = path.parent.parent
+    stage = prefix.parent.parent
+    if prefix.parent.name != 'opt' or stat.S_IMODE(stage.lstat().st_mode) != 0o700:
+        return 'unsafe-stage'
+    siblings = prefix / 'libexec/remote-access'
+    for item in (*path.parents, path, prefix / 'libexec', siblings,
+                 siblings / 'source_inventory.py', siblings / 'source_record.py'):
+        info = item.lstat()
+        if (info.st_uid or info.st_gid or info.st_mode & 0o022 or
+                not (stat.S_ISDIR(info.st_mode) if item in path.parents or item in
+                     (prefix / 'libexec', siblings) else
+                     stat.S_ISREG(info.st_mode) and info.st_nlink == 1)):
+            return 'unsafe-stage'
+    sys.path.append(str(siblings))
+    import source_inventory
+    return source_inventory.inspect(prefix)
+
+
+try:
+    state = main()
+except Exception:
+    state = 'unverified'
+print(state)
+raise SystemExit(0 if state in ('free-absent', 'free-matching') else 1)

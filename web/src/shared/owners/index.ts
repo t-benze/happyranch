@@ -1,5 +1,6 @@
 /** Config owner registry + contextual owner gate (THR-387 S6-W2a). */
 export {
+  MainBehindSettings,
   OwnerGateProvider,
   useOwnerGate,
   useOwnerRecords,
@@ -9,7 +10,6 @@ export {
   orgOfPath,
   type OwnerGateEffect,
   type OwnerTransition,
-  type NavigationInterceptor,
 } from './OwnerGate';
 export { useConfigOwner, OwnerScope, type ConfigOwner, type ConfigOwnerOptions, type TrackResult } from './useConfigOwner';
 export { OwnerSaveNotice } from './OwnerSaveNotice';

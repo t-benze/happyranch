@@ -95,11 +95,17 @@ def normalize_selection(
                 raise ModelProviderError("Conflicting or repeated model_provider thinking suffix")
             model, effort = base, suffix
     first, slash, rest = model.partition("/")
-    if slash:
-        nested = rest.partition("/")[0]
-        if (first != provider or "/" in rest and (
-                nested == provider or mode == "flag" and nested.lower() == provider.lower())):
-            raise ModelProviderError("Conflicting model_provider prefix. Use provider/vendor/model", "prefix")
+    if slash and mode == "prefix":
+        nested, nested_slash, _ = rest.partition("/")
+        if first != provider or (nested_slash and nested == provider):
+            raise ModelProviderError("Use the selected model_provider prefix once: provider/vendor/model", "prefix")
+        model = rest
+    elif slash and first.lower() == provider.lower():
+        # Pi compares provider prefixes case-insensitively. Reserve the exact
+        # prefix for legacy qualification and keep other namespaces literal.
+        nested, nested_slash, _ = rest.partition("/")
+        if first != provider or (nested_slash and nested.lower() == provider.lower()):
+            raise ModelProviderError("Use the exact Pi model_provider prefix at most once", "prefix")
         model = rest
     _safe(model)
     if not all(model.split("/")):

@@ -9,7 +9,7 @@ from fastapi.responses import StreamingResponse
 import asyncio
 from pydantic import BaseModel, ConfigDict
 from fastapi.exceptions import RequestValidationError
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 
 from runtime.daemon.auth import require_token
 from runtime.daemon.org_state import OrgState
@@ -75,6 +75,18 @@ async def put_artifact(
     reason: str | None = Query(None), expires_at: str | None = Query(None),
     operation_id: str | None = Query(None),
 ) -> dict:
+    return await _put_artifact(
+        org, request, file=file, name=name, agent=agent, task_id=task_id, thread_id=thread_id,
+        purpose=purpose, retention=retention, reason=reason, expires_at=expires_at, operation_id=operation_id,
+    )
+
+
+async def _put_artifact(
+    org: OrgState, request: Request, *, file: UploadFile, name: str | None,
+    agent: str, task_id: str | None, thread_id: str | None, purpose: str | None,
+    retention: str | None, reason: str | None, expires_at: str | None, operation_id: str | None,
+    validate: Callable[[], None] | None = None,
+) -> dict:
     effective_name = name or file.filename or ''
     content = await file.read(MAX_ARTIFACT_BYTES+1)
     if len(content) > MAX_ARTIFACT_BYTES:
@@ -85,6 +97,14 @@ async def put_artifact(
         service.store.validate_name(effective_name)
         metadata = service.metadata(agent=agent,task_id=task_id,thread_id=thread_id,purpose=purpose,
             retention=retention,reason=reason,expires_at=expires_at,provisional=request.headers.get("X-HappyRanch-Surface") != "cli")
+        if validate is not None:
+            from runtime.infrastructure.async_work import joined_thread
+
+            def put_checked() -> dict:
+                validate()
+                return service.put(effective_name, content, metadata, operation_id=operation_id)
+
+            return await joined_thread(put_checked)
         return await asyncio.to_thread(service.put,effective_name,content,metadata,operation_id=operation_id)
     except (SharedArtifactError, InvalidArtifactName) as exc:
         if isinstance(exc,SharedArtifactError) and exc.detail['code'] == 'artifact_quota_exceeded':

@@ -45,10 +45,11 @@ from __future__ import annotations
 from contextlib import nullcontext
 from typing import Literal
 
-from fastapi import APIRouter, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, Field
 
 from runtime.daemon.auth import require_token
+from runtime.daemon.routes.direct_connect import pin_direct_reader
 from runtime.org_secrets.content import admit_attached
 from runtime.org_secrets.names import SecretError
 from runtime.daemon.direct_connect_projection import project
@@ -61,7 +62,7 @@ from runtime.daemon.direct_connect_store import (
 from runtime.orchestrator.executor_registry import get_registry
 from runtime.orchestrator.runtime_executor_store import load_runtime_profiles
 
-router = APIRouter()
+router = APIRouter(dependencies=[require_token(), Depends(pin_direct_reader, scope="function")])
 
 
 class DirectConnectStatusResponse(BaseModel):
@@ -101,7 +102,7 @@ class DirectConnectStatusResponse(BaseModel):
     )
 
 
-@router.post("/runtime/custom-cli/{operation_id}/commit", dependencies=[require_token()])
+@router.post("/runtime/custom-cli/{operation_id}/commit")
 async def commit(operation_id: str, request: Request) -> dict[str, str | None]:
     daemon = request.app.state.daemon
     authority_store = daemon.direct_connect_authority_store
@@ -141,7 +142,7 @@ async def commit(operation_id: str, request: Request) -> dict[str, str | None]:
     return result
 
 
-@router.post("/runtime/custom-cli/{operation_id}/retry", dependencies=[require_token()])
+@router.post("/runtime/custom-cli/{operation_id}/retry")
 async def retry(operation_id: str, request: Request) -> dict[str, str]:
     """Revalidate only an immutable terminal-failed receipt snapshot."""
     daemon = request.app.state.daemon
@@ -189,7 +190,7 @@ async def retry(operation_id: str, request: Request) -> dict[str, str]:
     return result
 
 
-@router.get("/runtime/custom-cli/status", dependencies=[require_token()], response_model=DirectConnectStatusResponse)
+@router.get("/runtime/custom-cli/status", response_model=DirectConnectStatusResponse)
 async def status_for_profile(intended_profile_name: str, request: Request) -> DirectConnectStatusResponse:
     daemon = request.app.state.daemon
     authority_store = daemon.direct_connect_authority_store
@@ -270,7 +271,7 @@ async def status_for_profile(intended_profile_name: str, request: Request) -> Di
     return DirectConnectStatusResponse.model_validate(result)
 
 
-@router.post("/runtime/custom-cli/{operation_id}/forget", dependencies=[require_token()])
+@router.post("/runtime/custom-cli/{operation_id}/forget")
 async def forget(operation_id: str, request: Request) -> dict[str, str]:
     daemon = request.app.state.daemon
     authority_store = daemon.direct_connect_authority_store

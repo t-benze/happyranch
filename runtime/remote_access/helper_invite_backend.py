@@ -3,12 +3,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import ssl
 import time
 from datetime import datetime
 from typing import Callable
 
-from runtime.remote_access import home_admin, invite_recovery
+from runtime.remote_access import home_admin, invite_recovery, source_record
 from runtime.remote_access.helper_control import ControlClient
 from runtime.remote_access.home_activation import (
     IDENTITY_KEYS, INVITE_CONFIG_PATH, HomeActivationStore,
@@ -116,6 +117,24 @@ class HelperInviteBackend:
             return (dict(outcome='uncertain', invite='uncertain', cleanup='uncertain') if self.dispatched
                     else dict(outcome='refused', invite='unknown', cleanup='unknown'))
 
+    def _check_admission(self) -> None:
+        # Invite operations have their own user lock, not an activation flock.
+        with self.io._directory(source_record.STATE) as directory:
+            epoch = self.io._release_epoch(directory)
+            identity = os.fstat(directory)
+            source_record._check_admission(identity, epoch)
+            if not os.path.samestat(identity, os.stat(self.io.root / source_record.STATE, follow_symlinks=False)):
+                raise ValueError('refused')
+
+    def _issuer_guard(self, deadline: float) -> Callable[[], None]:
+        # No live-caller IPC inside B11's short journal transactions. Keep
+        # the original child admission and never retry a lost publication.
+        def check() -> None:
+            source_record._check_release()
+            self._check_admission()
+            invite_recovery._check_deadline(deadline)
+        return check
+
     def _issue(self, uid: int, step: str, expected: str | None,
                deadline: float, before_commit: Callable[[], None]) -> dict:
         if step != 'issue' or type(expected) is not str or self.capture(uid) != expected:
@@ -128,6 +147,7 @@ class HelperInviteBackend:
             before_commit()
             if self.capture(uid) != expected:
                 raise ValueError('refused')
+            self._check_admission()
             invite_recovery._check_deadline(deadline)
 
         revalidate()
@@ -150,7 +170,8 @@ class HelperInviteBackend:
             minter = HeadscaleJoinKeyMinter(admin=_IssueAdmin(locked._admin, deadline, revalidate),
                 invite_user=locked._user, now_fn=locked._now_fn, records=locked._records)
             issuer = HomeInviteIssuer(config=config, minter=minter, pairing=pairing,
-                state_dir=self.io.root / HOME_ISSUER, now_fn=locked._now_fn, refresh_lineage=self._lineage())
+                state_dir=self.io.root / HOME_ISSUER, now_fn=locked._now_fn, refresh_lineage=self._lineage(),
+                check_admission=self._issuer_guard(deadline))
             try:
                 issued = issuer.issue()
             except IssuerError as error:
@@ -183,6 +204,7 @@ class HelperInviteBackend:
             before_commit()  # Actual live bus UID + B8 binding in the Gio parent.
             if self.capture(uid) != expected:
                 raise ValueError('refused')
+            self._check_admission()
             invite_recovery._check_deadline(deadline)
 
         # The existing per-invite-user directory lock/store/transport only.
@@ -193,7 +215,8 @@ class HelperInviteBackend:
             minter = invite_recovery.HeadscaleRecoveryMinter(admin=locked._admin,
                 invite_user=locked._user, now_fn=locked._now_fn, records=locked._records)
             issuer = HomeInviteIssuer(config=config, minter=locked, pairing=None,
-                state_dir=self.io.root / HOME_ISSUER, now_fn=locked._now_fn, refresh_lineage=self._lineage())
+                state_dir=self.io.root / HOME_ISSUER, now_fn=locked._now_fn, refresh_lineage=self._lineage(),
+                check_admission=self._issuer_guard(deadline))
             # Safely absent current state needs no connector or key-cleanup
             # availability. Release this short read before the serving IPC.
             with issuer._recovery_record() as (_, current):

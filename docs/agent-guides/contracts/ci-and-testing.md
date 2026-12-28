@@ -177,6 +177,8 @@ See [the reset coverage gap record](../../operations/python-test-reset.md) and
 Source boundary enforcement: `python scripts/check_source_boundaries.py` and
 `python scripts/validate_source_boundaries.py` use only stdlib (local Python 3.12+).
 `--source-root <root>` on the checker selects isolated repository-shaped sources.
+The same checker applies [PUMP001](../../operations/local-ci.md#source-boundary-lint)
+to the private Sub-threads pump's release and renewal syntax only.
 The import rule inspects infrastructure/orchestrator `*.py`; explicit daemon import/from
 forms at module time are forbidden, including classes/ordinary flow. Syntactic
 top-level TYPE_CHECKING/typing aliases exempt true branches but not else;

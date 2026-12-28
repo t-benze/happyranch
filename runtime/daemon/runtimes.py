@@ -31,13 +31,17 @@ def load() -> RegistryState:
     )
 
 
-def _save(state: RegistryState) -> None:
-    paths.ensure_daemon_home()
+def serialize(state: RegistryState) -> str:
     payload = {
         "active": str(state.active) if state.active else None,
         "registered": [str(p) for p in state.registered],
     }
-    paths.runtimes_file().write_text(yaml.dump(payload, default_flow_style=False))
+    return yaml.dump(payload, default_flow_style=False)
+
+
+def _save(state: RegistryState) -> None:
+    paths.ensure_daemon_home()
+    paths.runtimes_file().write_text(serialize(state))
 
 
 def register(path: Path) -> None:

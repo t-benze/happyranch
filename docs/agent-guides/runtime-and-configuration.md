@@ -1528,7 +1528,9 @@ guards are unchanged. Installer-only admission is naming structural compatibilit
 never a global authority grant. Every naming-installed F/E/G needs
 a compatible naming reader; existing explicit workflow commands preserve exact
 naming row identities/revisions and reject malformed naming without repair.
-One daemon controls each organization; no naming cross-process lease is added.
+Each attached org has one controlling daemon, which can
+[serve multiple orgs](project-layout.md#architecture-summary).
+Naming adds no cross-process lease.
 
 Bounded API reads need no new readiness gate for canonical IDs. Failed naming
 metadata returns explicit null addressable_name/name_revision and unavailable
@@ -1703,6 +1705,23 @@ Historical schema1 snapshots/bindings retain their original bytes and digests;
 version-aware readers exclude human principals from executable membership.
 
 ## Settings
+
+[Memory connection and consent](../specs/2026-12-27-memory-connection.md)
+uses local owner routes under `/api/v1/orgs/{slug}/settings/memory`. Read
+`/status` before Test and edits. Pass its `revision` in the Test JSON for
+a one-use proof. Only Test sends a fixed sample. Read status again after
+an interrupted save or `check_status` before taking further action. Confirm,
+change, remove and disable operate locally. The encrypted per-org snapshot
+starts absent, has its own OS account and never enters the general Settings
+snapshot, agent environment or `org_settings`. No startup work or automatic
+sharing is enabled by these APIs.
+
+A stale Test leaves the current review usable. A cancelled save can veto
+queued work until the worker starts the rename. After an uncertain outcome,
+check status. New grants require a clear creation boundary. On
+`history_unavailable`, check access and refresh the roster. For legacy-only
+notes, open the notes to finish normal migration. If both `memory/` and
+`learnings/` remain, preserve both for repair before retrying.
 
 Bundled skill sources resolve under the selected package root at
 `runtime/skills/bundled/`, including installed wheels. `Settings.get_bundled_skills_dir`
@@ -3413,6 +3432,29 @@ UI visibility only: daemon settings, scheduler, API and CLI behavior do not depe
 on them. See
 `web/ARCHITECTURE.md` § Build-time UI flags.
 
+**Linux source Home is unavailable in this build.** Only exact
+`scripts/daemon.sh start --home` selects the separate installed launcher.
+It requires an ordinary user, a private canonical passwd-home
+`~/.happyranch`, default packaged layout, safe active/first/default
+registration and literal `127.0.0.1`. A separate private registered runtime
+is supported. Linked, writable-by-others, redirected or overlapping names
+refuse, including overlap with an external runtime selected by the packaged
+registry. An absent historical path may remain registered if its name is
+safe. The selected registration must exist. The flagged child uses umask
+`0077` for new state. Each flagged interpreter supplies the checked
+`config.yaml` bytes to the initial and subsequent Settings calls. Constructor
+arguments still override environment, then YAML, then defaults.
+The launcher uses the configured startup timeout within the helper
+lease, with no curl, log tail or PID/port fallback. A failed or late attempt
+can leave a working local daemon. Verify local state before another start.
+The separate [Linux source Home inspection](../operations/remote-access-runbook.md#linux-source-home-inspection)
+is advisory. Private ownership exclusion adds no command for claiming,
+configuration key, startup behavior or source activation.
+A changed activation directory invalidates the writer even if its old
+descriptor remains locked. Leave interrupted state for the owning operator.
+See the [source proof contract](contracts/remote-access-and-remote-jobs.md#linux-source-launch-proof-thr-421-5356).
+The following startup behavior describes ordinary start.
+
 After uv preflight, the launcher requests mode `0700` for a new daemon home
 before opening `daemon.log`. Direct Python startup, offline maintenance,
 registry writes, token creation and default runtime provisioning use the same
@@ -3681,7 +3723,10 @@ from publishing S2 source.
 
 ## Root task Pause and Resume (THR-292)
 
-The supported single daemon per org owns task_pause_controls installation/complete validation before recovery/admission; fresh org creation initializes the same literal extension. Generic Database and runtime-audit remain pause-free. No new config, dependency or permission switch is introduced. Durable holds/release intent and deferred original owners survive lost notifications. Startup preserves possible-launch/ACTION uncertainty and uses actual existing callback consumers, never consumed-result replay. Complete independent schema references include the pause dimension without weakening F/E/G/H comparisons; v2 raw schema is still observed-only. Rollback requires compatible code, including for an empty extension. Deployment/restart/live migration require their separate operator authority. [Current contract](../specs/2026-10-10-root-task-pause-resume.md).
+For each org, [`OrgState.load`](../../runtime/daemon/org_state.py) installs
+and fully validates `task_pause_controls` before task recovery and admission.
+[Authorized workflow cutover recovery](../../runtime/workflows/cutover.py)
+can run before this installation. Fresh org creation initializes the same literal extension. Generic Database and runtime-audit remain pause-free. No new config, dependency or permission switch is introduced. Durable holds/release intent and deferred original owners survive lost notifications. Startup preserves possible-launch/ACTION uncertainty and uses actual existing callback consumers, never consumed-result replay. Complete independent schema references include the pause dimension without weakening F/E/G/H comparisons; v2 raw schema is still observed-only. Rollback requires compatible code, including for an empty extension. Deployment/restart/live migration require their separate operator authority. [Current contract](../specs/2026-10-10-root-task-pause-resume.md).
 
 Unclaimed completion recovery retains the actual original return and SIDs while held, with no running deadline. Its 120-second deadline is pinned atomically with the accepted real admission/claim, binding and launch journal. Preclaim/admission waiting spends nothing; claimed recovery retains its expiry across Resume, duplicates, retry and restart, including committed no-launch failure. Unresolved original host/tree evidence is separately retained under the original session/owner/generation before recovery conversion. It remains an unknown drain blocker after callbacks, terminal lifecycle, restart or quiescent recovery, without owning a new producer. Known-quiescent originals add no unknown blocker, and deferred unclaimed recovery alone is not execution.
 

@@ -202,10 +202,13 @@ def publish(io: object, *, operation_id: str, generation: int, state: str) -> No
             flags = os.O_WRONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK
             if retained is None:
                 flags |= os.O_CREAT | os.O_EXCL
+            check()
             descriptor = os.open(marker_pending, flags, 0o644, dir_fd=parent)
             try:
                 if retained is None:
+                    check()
                     os.fchown(descriptor, *io.root_owner)
+                    check()
                     os.fchmod(descriptor, 0o644)
                 elif (signature(os.fstat(descriptor)) != signature(before)
                         or signature(os.stat(marker_pending, dir_fd=parent, follow_symlinks=False)) != signature(before)):
@@ -213,9 +216,10 @@ def publish(io: object, *, operation_id: str, generation: int, state: str) -> No
                 # An interrupted empty/prefix temp remains the deny marker
                 # until the complete constant replaces it. Unlinking first
                 # would let a restarted service misread legacy absence.
-                with os.fdopen(descriptor, 'wb', closefd=False) as stream:
-                    stream.write(_REQUIRED)
-                    stream.flush()
+                with os.fdopen(descriptor, 'wb', buffering=0, closefd=False) as stream:
+                    check()
+                    if stream.write(_REQUIRED) != len(_REQUIRED):
+                        raise FenceRefused()
                     os.fsync(descriptor)
                 check()
                 os.replace(marker_pending, MARKER, src_dir_fd=parent, dst_dir_fd=parent)
@@ -226,19 +230,22 @@ def publish(io: object, *, operation_id: str, generation: int, state: str) -> No
             if marker != _REQUIRED:
                 raise FenceRefused()
             if retained is not None:
-                check()
                 if signature(os.stat(marker_pending, dir_fd=parent, follow_symlinks=False)) != signature(before):
                     raise FenceRefused()
+                check()
                 os.unlink(marker_pending, dir_fd=parent)
                 os.fsync(parent)
         try:
+            check()
             os.mkdir('home-refresh', mode=0o755, dir_fd=parent)
         except FileExistsError:
             pass
         else:
             child = os.open('home-refresh', _FLAGS | os.O_DIRECTORY, dir_fd=parent)
             try:
+                check()
                 os.fchown(child, *io.root_owner)
+                check()
                 os.fchmod(child, 0o755)
                 os.fsync(child)
             finally:
@@ -257,20 +264,25 @@ def publish(io: object, *, operation_id: str, generation: int, state: str) -> No
         except FileNotFoundError:
             pass
         else:
+            check()
             os.unlink(pending, dir_fd=parent)
             os.fsync(parent)
         try:
             io._read_file(parent, RECORD, owner=io.root_owner, mode=0o644)
         except FileNotFoundError:
             pass
+        check()
         descriptor = os.open(pending, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
                              0o644, dir_fd=parent)
         try:
+            check()
             os.fchown(descriptor, *io.root_owner)
+            check()
             os.fchmod(descriptor, 0o644)
-            with os.fdopen(descriptor, 'wb', closefd=False) as stream:
-                stream.write(data)
-                stream.flush()
+            with os.fdopen(descriptor, 'wb', buffering=0, closefd=False) as stream:
+                check()
+                if stream.write(data) != len(data):
+                    raise FenceRefused()
                 os.fsync(descriptor)
             check()
             os.replace(pending, RECORD, src_dir_fd=parent, dst_dir_fd=parent)

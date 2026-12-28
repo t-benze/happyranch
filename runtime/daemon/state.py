@@ -5,10 +5,11 @@ import asyncio
 import logging
 import sqlite3
 import threading
+from concurrent.futures import Future
 from contextlib import contextmanager
 from contextvars import copy_context
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass, field
+from dataclasses import InitVar, dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -111,11 +112,16 @@ class DaemonState:
     _startup_held_orgs: dict[str, OrgState] = field(init=False, default_factory=dict, repr=False)
     _attachment_closes: dict[int, dict] = field(init=False, default_factory=dict, repr=False)
     _thread_file_requests: dict[int, int] = field(init=False, default_factory=dict, repr=False)
+    # An idle or empty runtime still owns a ledger. A reader can finish on
+    # an AnyIO worker, so signal the serving loop with a thread-safe Future.
+    _direct_readers: set[Future[None]] = field(init=False, default_factory=set, repr=False)
+    _direct_submit_denials: set[str] = field(init=False, default_factory=set, repr=False)
     _org_readers: dict[int, int] = field(init=False, default_factory=dict, repr=False)
     _retiring_orgs: set[int] = field(init=False, default_factory=set, repr=False)
     _attachment_tasks: set[asyncio.Task] = field(init=False, default_factory=set, repr=False)
     _attachment_workers: dict[object, dict] = field(init=False, default_factory=dict, repr=False)
     _attachment_owners: dict[object, dict] = field(init=False, default_factory=dict, repr=False)
+    _construction_owner: InitVar[dict | None] = field(default=None, kw_only=True)
 
     def admission_health_snapshot(self) -> dict | None:
         """In-memory facts only; the watchdog must never wait on an owner."""
@@ -338,6 +344,59 @@ class DaemonState:
             owner["close_error"] = cleanup
             primary.add_note("runtime construction cleanup failed: " + type(cleanup).__name__)
         owner["closes"] = self._attachment_closes
+        self._close_runtime_stores(owner, primary)
+
+    @contextmanager
+    def direct_connect_reader(self) -> Iterator[DirectConnectAuthorityStore | None]:
+        """Pin the ledger, live content map and coordinator across replacement."""
+        done: Future[None] = Future()
+        with self._org_map_lock:
+            if self._runner_shutdown or self._attachment_swap_pending or self._attachment_swap_failed:
+                raise _OrgBusyError("attachment_retiring")
+            self._direct_readers.add(done)
+            store = self.direct_connect_authority_store
+        try:
+            yield store
+        finally:
+            with self._org_map_lock:
+                self._direct_readers.remove(done)
+            done.set_result(None)
+
+    async def _drain_direct_connect(self) -> None:
+        # _stop_runner_admission closed admission under this same mutex.
+        with self._org_map_lock:
+            pending = tuple(self._direct_readers)
+        if pending:
+            await asyncio.gather(*(asyncio.wrap_future(done) for done in pending))
+
+    def remember_direct_denial(self, fingerprint: str) -> None:
+        # Denial only, for the lifetime of the process registration challenges.
+        with self._org_map_lock:
+            self._direct_submit_denials.add(fingerprint)
+
+    def denies_direct_submit(self, fingerprint: str) -> bool:
+        with self._org_map_lock:
+            return fingerprint in self._direct_submit_denials
+
+    def _close_runtime_stores(self, owner: dict, primary: BaseException | None = None) -> None:
+        """Retire both local handles once, retaining uncertain closes on the owner."""
+        stores = (self.direct_connect_authority_store, self.metrics_store)
+        self.direct_connect_authority_store = self.metrics_store = None
+        owner.setdefault("stores", []).extend(stores)
+        first_error = None
+        for store in stores:
+            if store is None:
+                continue
+            try:
+                store.close()
+            except BaseException as error:
+                owner.setdefault("store_errors", []).append((store, error))
+                if primary is not None:
+                    primary.add_note("runtime store close failed: " + type(error).__name__)
+                elif first_error is None:
+                    first_error = error
+        if first_error is not None:
+            raise first_error
 
     def _assert_attachment_readers_idle(self, orgs: tuple[OrgState, ...]) -> None:
         with self._org_map_lock:
@@ -376,6 +435,8 @@ class DaemonState:
         # Prevent a new native reader from opening the close race afterward.
         with self._org_map_lock:
             self._assert_attachment_readers_idle(tuple(self._all_orgs_snapshot().values()))
+            if self._direct_readers:
+                raise _OrgBusyError("attachment_readers_in_flight")
             if self.profile_coordinator is not None and self.profile_coordinator._startup_missing_orgs:
                 raise _OrgBusyError("profile_consumer_unloaded")
             self._attachment_swap_pending = True
@@ -478,31 +539,36 @@ class DaemonState:
     @classmethod
     def idle(cls, settings: Settings) -> "DaemonState":
         state = cls(runtime=None, settings=settings)
-        state.metrics_store = MetricsStore(None)  # in-memory for idle state
-        state.direct_connect_authority_store = DirectConnectAuthorityStore(None)
+        state._open_runtime_stores(None)
         return state
 
-    def __post_init__(self) -> None:
-        """Construct metrics_store for runtime-backed state.
+    def __post_init__(self, _construction_owner: dict | None = None) -> None:
+        if self.runtime is not None:
+            self._open_runtime_stores(self.runtime.root, _construction_owner)
 
-        Called by from_runtime after the dataclass constructor.
-        Idle states have metrics_store set by idle().
-        """
-        if self.runtime is not None and self.metrics_store is None:
-            self.metrics_store = MetricsStore(
-                str(self.runtime.root / "metrics.db")
-            )
-        if self.runtime is not None and self.direct_connect_authority_store is None:
-            self.direct_connect_authority_store = DirectConnectAuthorityStore(
-                self.runtime.root / "direct_connect_authority.db",
-                runtime_root=self.runtime.root,
-            )
+    def _open_runtime_stores(self, root: Path | None, owner: dict | None = None) -> None:
+        if self.metrics_store is None:
+            self.metrics_store = MetricsStore(str(root / "metrics.db") if root else None)
+        if self.direct_connect_authority_store is None:
+            try:
+                self.direct_connect_authority_store = DirectConnectAuthorityStore(
+                    root / "direct_connect_authority.db" if root else None, runtime_root=root,
+                )
+            except BaseException as primary:
+                # from_runtime cannot assign its candidate until __init__
+                # returns. Keep cleanup on the original startup or swap owner.
+                if owner is None:
+                    owner = {}
+                owner["candidate"], owner["primary"] = self, primary
+                primary._attachment_owner = owner
+                self._close_runtime_stores(owner, primary)
+                raise
 
     @classmethod
     def from_runtime(cls, runtime: RuntimeDir, settings: Settings, *, construction_owner: dict | None = None,
                      startup_lock_proof: LockProof | None = None) -> "DaemonState":
-        state = cls(runtime=runtime, settings=settings)
         construction = construction_owner if construction_owner is not None else {}
+        state = cls(runtime=runtime, settings=settings, _construction_owner=construction)
         construction["candidate"] = state
         try:
             # __post_init__ constructs metrics_store at runtime.root/metrics.db
@@ -947,6 +1013,7 @@ class DaemonState:
             raise cancellation
 
     async def _close_all(self) -> None:
+        await self._drain_direct_connect()
         if self.host_cleanup_recovery is not None:
             await self.host_cleanup_recovery.close()
         await self._drain_attachments()

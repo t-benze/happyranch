@@ -60,12 +60,12 @@ test('non-Settings paths are not Settings requests', () => {
   }
 });
 
-test('one dialog at a time: opening the other replaces it', () => {
+test('Connection to Settings is a fresh General entry', () => {
   const settings = applyOpenRequest(CLOSED, { dialog: 'settings', section: 'organization' });
   assert.deepEqual(settings, { dialog: 'settings', section: 'organization' });
   const connection = applyOpenRequest(settings, { dialog: 'connection' });
   assert.deepEqual(connection, { dialog: 'connection' });
-  assert.deepEqual(applyOpenRequest(connection, { dialog: 'settings' }), { dialog: 'settings', section: 'daemon-capacity' });
+  assert.deepEqual(applyOpenRequest(connection, nativeDialogRequest('settings', '/orgs/acme/settings/executors')), { dialog: 'settings', section: 'organization' });
 });
 
 test('repeated Settings entry without a page keeps the page already shown', () => {
@@ -104,7 +104,7 @@ test('invalid app.dialogRequested payloads are ignored', () => {
 test('native Settings entry keeps the shown page, else defaults by Main context', () => {
   const inOrg = nativeDialogRequest('settings', '/orgs/acme/dashboard');
   const orgLess = nativeDialogRequest('settings', '/');
-  assert.deepEqual(applyOpenRequest(CLOSED, inOrg), { dialog: 'settings', section: 'daemon-capacity' });
+  assert.deepEqual(applyOpenRequest(CLOSED, inOrg), { dialog: 'settings', section: 'organization' });
   assert.deepEqual(applyOpenRequest(CLOSED, orgLess), { dialog: 'settings', section: 'preferences' });
   const shown = { dialog: 'settings', section: 'organization' };
   assert.equal(applyOpenRequest(shown, orgLess), shown);

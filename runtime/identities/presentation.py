@@ -26,7 +26,8 @@ def prompt_name_context(metadata, agent_id: str, roster_ids=()) -> str:
             identity_display(names, value) for value in others) + ".")
     if not names:
         lines.append("Naming metadata unavailable; this turn uses permanent IDs only.")
-    lines.append("Human destination arguments and @mentions may use current ASCII names or permanent IDs. "
+    lines.append("Human destination arguments may use current names or permanent IDs. "
+                 "For ordinary text on a compatible receiver, use @[Current Name] for a current agent name. "
                  "Former names do not forward; use the reported current name or ID. "
                  "Current names supersede remembered labels on resumed turns. "
                  "Automation is ID-only: callback actor/composer/speaker, task/session/invocation proofs, "

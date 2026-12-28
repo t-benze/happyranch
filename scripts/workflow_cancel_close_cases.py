@@ -160,12 +160,28 @@ async def run_cases(fixture: Callable[..., Any], installed: Callable[..., Any],
                 f.conn.execute('UPDATE task_pause_controls SET admission_journal_json=? WHERE root_task_id=?',
                     (json.dumps(changed), root['id'])); f.conn.commit()
                 await post(status=409, code='journal_launch_evidence'); saved.backup(f.conn)
-                changed = json.loads(journal); changed['entries'][0]['owner'] = 'recovery'
-                changed['entries'][0]['context']['recovery_return'] = dict(origin_session_id='old',provider_session_id='provider',
-                    duration_seconds=0,recovery_session_id='return',deadline_at=None)
-                f.conn.execute('UPDATE task_pause_controls SET admission_journal_json=? WHERE root_task_id=?',
-                    (json.dumps(changed), root['id'])); f.conn.commit()
-                await post(status=409, code='journal_launch_evidence'); saved.backup(f.conn)
+                for sid, status, detail in (
+                    ('return', 503, dict(code='evidence_unavailable', committed=None, readback_required=True)),
+                    ('reserved-0', 409, dict(code='journal_launch_evidence', committed=False)),
+                ):
+                    assert inventory(f) == original
+                    changed = json.loads(journal)
+                    entry = changed['entries'][0]
+                    assert entry['session_id'] == 'reserved-0' and entry['id'] == 'historical-0'
+                    entry['owner'] = 'recovery'
+                    entry['context']['recovery_return'] = dict(origin_session_id='old', provider_session_id='provider',
+                        duration_seconds=0, recovery_session_id=sid, deadline_at=None)
+                    raw = json.dumps(changed)
+                    f.conn.execute('UPDATE task_pause_controls SET admission_journal_json=? WHERE root_task_id=?',
+                        (raw, root['id']))
+                    f.conn.commit()
+                    assert f.conn.execute('SELECT admission_journal_json FROM task_pause_controls WHERE root_task_id=?',
+                        (root['id'],)).fetchone()[0] == raw
+                    response = await post(status=status, code=detail['code'])
+                    assert response.json() == {'detail': detail}
+                    saved.backup(f.conn)
+                    assert inventory(f) == original
+                    print('PASS cancel-close recovery', identity, sid, status, detail, flush=True)
                 changed = json.loads(journal); changed['entries'][0]['context']['audit_ids'] = [999999]
                 f.conn.execute('UPDATE task_pause_controls SET admission_journal_json=? WHERE root_task_id=?',
                     (json.dumps(changed), root['id'])); f.conn.commit()
@@ -222,6 +238,17 @@ async def run_cases(fixture: Callable[..., Any], installed: Callable[..., Any],
                     (root['id'],)).fetchone()[0] == journal
                 assert f.conn.execute('SELECT count(*) FROM workflow_seq_events').fetchone()[0] == event_count+1
                 assert f.conn.execute('SELECT count(*) FROM audit_log WHERE action=?', (ACTION,)).fetchone()[0] == 1
+                assert [(e['id'], e['session_id'], e['phase']) for e in json.loads(journal)['entries']] == [
+                    (f'historical-{n}', f'reserved-{n}', 'unknown') for n in range(256)]
+                assert tuple(f.conn.execute('SELECT state,terminal_outcome,cas FROM workflow_seq_runs WHERE id=?',
+                    (run['id'],)).fetchone()) == ('finished', 'cancelled', current['cas'] + 1)
+                assert [tuple(r) for r in f.conn.execute(
+                    "SELECT e.id,i.initiator_task_id FROM workflow_seq_events e LEFT JOIN workflow_seq_inbox i "
+                    "ON i.event_id=e.id WHERE e.run_id=? AND e.kind='cancellation_finished'", (run['id'],)
+                )] == [(receipt['event_id'], f.source.id)]
+                audit = f.conn.execute('SELECT task_id,agent,payload FROM audit_log WHERE action=?', (ACTION,)).fetchone()
+                assert tuple(audit)[:2] == (tid, 'founder')
+                assert json.loads(audit[2]) == dict(command=command, response=receipt)
                 assert f.db.get_task(f.source.id).status == 'cancelled'
                 assert not f.dispatcher.queue_admission_allowed(tid)
                 with patch.object(history_owner, '_reserve_generic_cancellation', side_effect=observe_reserve):

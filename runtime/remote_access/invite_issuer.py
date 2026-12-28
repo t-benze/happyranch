@@ -200,11 +200,15 @@ class HomeInviteIssuer:
     def __init__(self, *, config: HomeInviteConfig, minter: JoinKeyMinter,
                  pairing: PinnedPairingManager, state_dir: Path,
                  now_fn: Callable[[], datetime] | None = None,
-                 refresh_lineage: dict | None = None) -> None:
+                 refresh_lineage: dict | None = None,
+                 check_admission: Callable[[], None] | None = None) -> None:
         self._config, self._minter, self._pairing = config, minter, pairing
         self._state_dir = state_dir
         self._now_fn = now_fn or (lambda: datetime.now(timezone.utc))
         self._refresh_lineage = refresh_lineage
+        self._check_admission = check_admission
+        self._owner: os.stat_result | None = None
+        self._lost = False
 
     def __repr__(self) -> str:
         return "HomeInviteIssuer(<redacted>)"
@@ -259,26 +263,57 @@ class HomeInviteIssuer:
             raise IssuerError("state")
         return record
 
+    def _check_owner(self, parent: int | None = None) -> None:
+        """Fail closed across issuer acquisition, publication and error settlement."""
+        if self._lost:
+            raise IssuerError("uncertain")
+        try:
+            if parent is not None:
+                opened = os.fstat(parent)
+                if (not os.path.samestat(opened, os.stat(self._state_dir, follow_symlinks=False))
+                        or (self._owner is not None and not os.path.samestat(opened, self._owner))):
+                    raise IssuerError("state")
+                self._owner = opened
+            if self._check_admission is not None:
+                self._check_admission()
+        except Exception:
+            self._lost = True
+            raise IssuerError("uncertain") from None
+
+    @contextmanager
+    def _locked(self, parent: int) -> Iterator[None]:
+        self._check_owner(parent)
+        fd = os.open("invite-issuer.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK,
+                     0o600, dir_fd=parent)
+        with os.fdopen(fd, "rb") as lock:
+            _metadata(lock.fileno(), parent, "invite-issuer.lock")
+            try:
+                fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise IssuerError("busy") from None
+            self._check_owner(parent)
+            yield
+
     def _write(self, parent: int, record: dict) -> None:
-        # A fixed exclusive pending name is deliberate: crash residue refuses.
+        # Never clean up through a displaced name. An interrupted exclusive
+        # write leaves the fixed pending evidence for operator reconciliation.
+        data = json.dumps(record, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+        self._check_owner(parent)
         fd = os.open("invite-issuer.pending", os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
                      0o600, dir_fd=parent)
-        try:
-            with os.fdopen(fd, "wb") as stream:
-                _metadata(stream.fileno(), parent, "invite-issuer.pending")
-                stream.write(json.dumps(record, sort_keys=True, separators=(",", ":"), allow_nan=False).encode())
-                stream.flush()
-                os.fsync(stream.fileno())
-                _metadata(stream.fileno(), parent, "invite-issuer.pending")
+        with os.fdopen(fd, "wb", buffering=0) as stream:
+            _metadata(fd, parent, "invite-issuer.pending")
+            self._check_owner(parent)
+            if stream.write(data) != len(data):
+                raise IssuerError("state")
+            self._check_owner(parent)
+            os.fsync(fd)
+            _metadata(fd, parent, "invite-issuer.pending")
+            self._check_owner(parent)
             os.replace("invite-issuer.pending", "invite-issuer.json", src_dir_fd=parent, dst_dir_fd=parent)
-            os.fsync(parent)
-        finally:
-            # Only our exclusive pending inode exists on this path in the
-            # protected directory; an earlier crash's residue is never removed.
-            try:
-                os.unlink("invite-issuer.pending", dir_fd=parent)
-            except FileNotFoundError:
-                pass
+        self._check_owner(parent)
+        os.fsync(parent)
+        self._check_owner(parent)
 
     def _invalidate(self) -> None:
         # No secret exists for this random digest: it cannot be redeemed.
@@ -293,38 +328,26 @@ class HomeInviteIssuer:
         issuer's custody, binding and nonblocking lock without accepting IDs.
         """
         binding = self._binding()
+        self._check_owner()
         with _directory(self._state_dir) as parent:
-            fd = os.open("invite-issuer.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK,
-                         0o600, dir_fd=parent)
-            with os.fdopen(fd, "rb") as lock:
-                _metadata(lock.fileno(), parent, "invite-issuer.lock")
-                try:
-                    fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-                except BlockingIOError:
-                    raise IssuerError("busy") from None
+            with self._locked(parent):
                 try:
                     os.stat("invite-issuer.pending", dir_fd=parent, follow_symlinks=False)
                 except FileNotFoundError:
                     pass
                 else:
                     raise IssuerError("state")
-                yield parent, self._read(parent, binding)
+                record = self._read(parent, binding)
+                self._check_owner(parent)
+                yield parent, record
 
     def _operate(self, operation_id: str | None, recovery: bool) -> IssuedInvite | None:
         binding = self._binding()
+        self._check_owner()
         with _directory(self._state_dir) as parent:
-            fd = os.open("invite-issuer.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK,
-                         0o600, dir_fd=parent)
-            with os.fdopen(fd, "rb") as lock:
-                _metadata(lock.fileno(), parent, "invite-issuer.lock")
-                busy = False
-                try:
-                    fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-                except BlockingIOError:
-                    busy = True
-                if busy:
-                    raise IssuerError("busy")
+            with self._locked(parent):
                 record = self._read(parent, binding)
+                self._check_owner(parent)
                 if operation_id is not None:
                     if type(operation_id) is not str or record is None or operation_id != record["operation_id"]:
                         raise IssuerError("superseded")

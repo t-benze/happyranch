@@ -1,4 +1,4 @@
-"""Focused model selection checks in the existing no-launch ASGI venue.
+"""Focused model selection checks in the isolated ASGI and executable-stub venue.
 
 Run: uv run --frozen pytest scripts/test_model_shapes.py -v --tb=short
 No lifespan, provider, retired test suite or live org is used.
@@ -7,7 +7,11 @@ from __future__ import annotations
 
 from dataclasses import replace
 import json
+import os
 from pathlib import Path
+import subprocess
+import sys
+from typing import Any
 from unittest.mock import Mock, patch
 
 import pytest
@@ -17,11 +21,12 @@ from runtime.daemon.org_state import OrgState
 from runtime.models import TaskRecord, TaskStatus
 from runtime.orchestrator import prompt_loader
 from runtime.orchestrator._paths import OrgPaths
-from runtime.orchestrator.agent_def import render_agent_text
+from runtime.orchestrator.agent_def import AgentDef, render_agent_text
 from runtime.orchestrator.executor_registry import ExecutorProfile, get_registry
 from runtime.orchestrator.orchestrator import completion_report_from_result_row
 from runtime.orchestrator.run_step import _consume_completion_report
 from runtime.orchestrator.task_selection import TaskSelectionError, resolve_task_selection
+from runtime.platform.isolation import PlatformIsolation
 from scripts.test_agent_retirement import PREFIX, fixture
 
 
@@ -187,6 +192,14 @@ async def test_custom_profile_keeps_its_model_contract(tmp_path: Path) -> None:
 @pytest.mark.parametrize("cli,provider,model,effort,expected", [
     ("pi", "deepseek", "deepseek-flash", "high",
      ["--provider", "deepseek", "--model", "deepseek-flash", "--thinking", "high"]),
+    ("pi", "sail", "zai-org/GLM-5.3", "high",
+     ["--provider", "sail", "--model", "zai-org/GLM-5.3", "--thinking", "high"]),
+    ("pi", "sail", "sail/zai-org/GLM-5.3", None,
+     ["--provider", "sail", "--model", "zai-org/GLM-5.3"]),
+    ("pi", "lab", "other/m", None, ["--provider", "lab", "--model", "other/m"]),
+    ("pi", "lab", "other/LAB/vendor/m", None, ["--provider", "lab", "--model", "other/LAB/vendor/m"]),
+    ("pi", "lab", "lab/other/LAB/m", None, ["--provider", "lab", "--model", "other/LAB/m"]),
+    ("pi", "sail", "é" * 256, None, ["--provider", "sail", "--model", "é" * 256]),
     ("pi", "lab", "lab/vendor/m:high", None,
      ["--provider", "lab", "--model", "vendor/m", "--thinking", "high"]),
     ("pi", "lab", "m:high", "high", ["--provider", "lab", "--model", "m", "--thinking", "high"]),
@@ -213,13 +226,16 @@ def test_model_provider_argv(cli: str, provider: str | None, model: str | None,
         offset = {"opencode": 2, "codex": 4 if sid else 2}.get(cli, 1)
         assert argv[offset:offset + len(expected)] == expected
         assert argv.count("--model") + argv.count("-m") == int(model is not None)
+        if cli == "pi":
+            tail = ["-p", "--mode", "json"] + (["--session", sid] if sid else [])
+            assert argv == ["stub", *expected, *tail]
 
 
 @pytest.mark.parametrize("cli,provider,models", [
     ("pi", "lab", [None, "", " ", ":high", "lab/:high", "lab/vendor/:high", "lab/-m:high",
-                   "lab/LAB/m", "other/m", "m:high:high", "m:low:high", "m:low", "a"*513]),
+                   "lab/LAB/m", "LAB/m", "lab/lab/m", "m:high:high", "m:low:high", "m:low", "a"*513, "é"*256 + "a", "/m", "m/", "other//m"]),
     ("opencode", "lab", [None, "m#", "#high", "lab/#high", "lab/m#x/y", "m#a#b",
-                         "m#low", "Lab/m", "lab/lab/m", "lab/-m", "a//b", "m\u200b"]),
+                         "m#low", "other/m", "Lab/m", "lab/lab/m", "lab/-m", "a//b", "m\u200b"]),
     ("claude", "mantle", ["sonnet", "anthropic.claude-sonnet-4-5-v1:0", "claude-sonnet-4-5"]),
     ("codex", "lab", ["--config", "a b", "m\x00"]),
 ])
@@ -232,3 +248,130 @@ def test_model_provider_rejection(cli: str, provider: str, models: list[str | No
     for invalid in ("", " lab", "lab ", "-m", "a/b", "é", "a"*65, "a\n", "a=b", 1, True, [], {}):
         with pytest.raises(ValueError, match="provider"):
             validate_reasoning_selection(cli, "m", None, model_provider=invalid)
+
+
+def verify_pi_stub_launch(root: Path, agent: AgentDef, model_args: list[str]) -> None:
+    from runtime.orchestrator.executor_binary_registry import set_binary
+    from runtime.orchestrator.executor_registry import build_executor
+    from runtime.orchestrator.executors import PiExecutor
+    from runtime.platform.isolation import detect_platform_isolation
+
+    root.mkdir()
+    workspace = root / "workspace"
+    workspace.mkdir()
+    home = root / "home"
+    home.mkdir()
+    stub = root / "pi"
+    source = (
+        f"#!{sys.executable}\n"
+        "import json, sys\n"
+        "print(json.dumps({'argv': sys.argv, 'stdin': sys.stdin.read()}))\n"
+    ).encode()
+    stub.write_bytes(source)
+    stub.chmod(0o700)
+    isolation = type(detect_platform_isolation())
+    launch = isolation.launch_executor
+
+    def launch_stub(platform: PlatformIsolation, argv: list[str], **kwargs: Any) -> subprocess.Popen[str]:
+        assert argv[0] == str(stub) and not stub.is_symlink() and stub.read_bytes() == source
+        return launch(platform, argv, **kwargs)
+
+    with patch.dict(os.environ, {"HOME": str(home), "HAPPYRANCH_DAEMON_HOME": str(home),
+                                 "PATH": str(home), "LANG": "C.UTF-8"}, clear=True), patch.object(
+        isolation, "launch_executor", autospec=True, side_effect=launch_stub,
+    ) as spawned:
+        set_binary("pi", str(stub))
+        standard = build_executor("pi", config.Settings())
+        assert isinstance(standard, PiExecutor) and standard._adapter is not None
+        fallback = PiExecutor(str(stub), ["--model", "{model}"])
+        for executor in (standard, fallback):
+            for sid in (None, "synthetic-existing"):
+                prompt = "Synthetic Pi prompt\nwith an authored second line."
+                args = dict(model=agent.model, model_provider=agent.model_provider,
+                            reasoning_effort=agent.reasoning_effort, resume_session_id=sid)
+                expected = [str(stub), *model_args, "-p", "--mode", "json"]
+                if sid:
+                    expected.extend(["--session", sid])
+                spec = executor.build_launch_spec(workspace=workspace, prompt=prompt, **args)
+                assert list(spec.argv) == expected
+                result = executor.run(workspace, prompt, timeout_seconds=10, **args)
+                assert result.success, result.error
+                capture = json.loads(result.stdout_tail)
+                assert capture["argv"] == expected
+                assert capture["stdin"].endswith(prompt) and capture["stdin"].count(prompt) == 1
+                assert all(prompt not in arg for arg in capture["argv"])
+        assert spawned.call_count == 4
+
+
+async def test_pi_namespaced_selection_save_reload_and_launch(tmp_path: Path) -> None:
+    async with fixture(tmp_path / "scratch") as (org, client):
+        pin(org, "pi")
+        path = f"{PREFIX}/agents/worker/model"
+        fields = {"model_provider": "sail", "model": "zai-org/GLM-5.3", "reasoning_effort": "high"}
+        for label, body in (("selected", fields), ("cleared", {"reasoning_effort": None})):
+            response = await client.put(path, json={**body, "expected_executor": "pi"})
+            assert response.status_code == 200, response.text
+            fields.update(body)
+            agent = prompt_loader.load_agent(OrgPaths(org.root), "worker")
+            assert {key: getattr(agent, key) for key in fields} == fields
+            roster = await client.get(f"{PREFIX}/agents")
+            row = next(row for row in roster.json()["agents"] if row["name"] == "worker")
+            assert {key: row[key] for key in fields} == fields
+            model_args = ["--provider", "sail", "--model", "zai-org/GLM-5.3"]
+            if fields["reasoning_effort"]:
+                model_args.extend(["--thinking", "high"])
+            verify_pi_stub_launch(tmp_path / label, agent, model_args)
+        assert [row["payload"] for row in org.db.get_audit_logs("founder") if row["action"] == "agent_managed"] == [
+            {"action": "update", "name": "worker", "source": "founder"},
+            {"action": "update", "name": "worker", "source": "founder"},
+        ]
+
+
+async def test_pi_provider_selection_boundaries(tmp_path: Path) -> None:
+    from runtime.adapters.model_provider import ModelProviderError
+    from runtime.orchestrator.executors import PiExecutor
+
+    async with fixture(tmp_path / "scratch") as (org, client):
+        pin(org, "pi")
+        paths = OrgPaths(org.root)
+        path = f"{PREFIX}/agents/worker/model"
+        executor = PiExecutor("must-not-launch", ["--model", "{model}"])
+        good = [
+            ("sail", "m", None), ("sail", "sail/m", None),
+            ("Sail", "Sail/zai-org/GLM-5.3", "High"),
+            ("lab", "other/lab/vendor/m", None), ("lab", "other/m", None),
+            ("sail", "zai-org/GLM-5.3:high", None), ("sail", "zai-org/GLM-5.3:high", "high"),
+            ("sail", "zai-org/GLM-5.3:tag", None), ("sail", "é" * 256, None),
+            (None, "lab/m:high", None), (None, None, None),
+        ]
+        for provider, model, effort in good:
+            response = await client.put(path, json={"model_provider": provider, "model": model, "reasoning_effort": effort})
+            assert response.status_code == 200, response.text
+            agent = prompt_loader.load_agent(paths, "worker")
+            assert (agent.model_provider, agent.model, agent.reasoning_effort) == (provider, model, effort)
+        assert (await client.put(path, json={"model_provider": "sail", "model": "sail/m"})).status_code == 200
+        assert (await client.put(path, json={"model_provider": None})).status_code == 200
+        agent = prompt_loader.load_agent(paths, "worker")
+        assert (agent.model_provider, agent.model, agent.reasoning_effort) == (None, "sail/m", None)
+        definition = paths.agents_dir / "worker.md"
+        before = definition.read_bytes()
+        audit = org.db.get_audit_logs("founder")
+        bad = [None, "", "/m", "m/", "other//m", "--m", "sail/-m", "a b", "m\x00", "m\u200b",
+               "SAIL/m", "sail/sail/m", "sail/SAIL/m", "m:low", "m:high:high", "a" * 513, "é" * 256 + "a"]
+        with patch("runtime.orchestrator.executors._resolve_binary", side_effect=AssertionError(
+            "Invalid Pi selection reached executable resolution",
+        )) as resolve:
+            for provider, model in [*(("sail", model) for model in bad), ("bad/provider", "m")]:
+                response = await client.put(path, json={
+                    "model_provider": provider, "model": model, "reasoning_effort": "high",
+                })
+                assert response.status_code == 422, response.text
+                detail = response.json()["detail"]
+                assert set(detail) == {"code", "reason", "error"}
+                assert detail["code"] == "invalid_model_provider"
+                with pytest.raises(ModelProviderError) as refused:
+                    executor.run(tmp_path, "Must not launch", model=model, model_provider=provider, reasoning_effort="high")
+                assert detail == {"code": "invalid_model_provider", "reason": refused.value.reason,
+                                  "error": str(refused.value)}
+                assert definition.read_bytes() == before and org.db.get_audit_logs("founder") == audit
+            resolve.assert_not_called()

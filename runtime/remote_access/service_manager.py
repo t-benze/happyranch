@@ -19,6 +19,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Protocol
 
+from runtime.remote_access.source_record import _check_release
+
 _SYSTEM_UNIT_DIR = Path("/etc/systemd/system")
 _USER_UNIT_DIR = Path("~/.config/systemd/user").expanduser()
 _DEFAULT_VERIFY_SECONDS = 5.0
@@ -134,6 +136,7 @@ class SystemdServiceManager:
         if not self._system:
             argv.append("--user")
         argv.extend(args)
+        _check_release()
         code, out = self._run(argv, timeout=timeout)
         if code != 0:
             raise ServiceManagerError(
@@ -158,10 +161,12 @@ class SystemdServiceManager:
     def install(self, unit_text: str, unit_name: str, *, enable: bool = True) -> Path:
         """Write *unit_text* owner-only, back up any existing unit, reload."""
         path = self._unit_path(unit_name)
+        _check_release()
         path.parent.mkdir(parents=True, exist_ok=True)
         if path.exists():
             self._backup_current(unit_name)
         try:
+            _check_release()
             path.write_text(unit_text, encoding="utf-8")
             os.chmod(path, stat.S_IRUSR | stat.S_IWUSR)
         except OSError as exc:
@@ -182,6 +187,7 @@ class SystemdServiceManager:
             pass
         path = self._unit_path(unit_name)
         try:
+            _check_release()
             path.unlink(missing_ok=True)
         except OSError as exc:
             raise ServiceManagerError(f"cannot remove unit {path}: {exc}") from exc
@@ -266,8 +272,10 @@ class SystemdServiceManager:
         """
         backup = self._backup_current(unit_name)
         path = self._unit_path(unit_name)
+        _check_release()
         path.parent.mkdir(parents=True, exist_ok=True)
         try:
+            _check_release()
             path.write_text(unit_text, encoding="utf-8")
             os.chmod(path, stat.S_IRUSR | stat.S_IWUSR)
         except OSError as exc:
@@ -321,10 +329,13 @@ class SystemdServiceManager:
         path = self._unit_path(unit_name)
         if not path.exists():
             return None
+        _check_release()
         self.backup_dir.mkdir(parents=True, exist_ok=True)
         backup = self._backup_path(unit_name, f"{int(time.time() * 1000)}")
         try:
-            backup.write_text(path.read_text(encoding="utf-8"), encoding="utf-8")
+            current = path.read_text(encoding="utf-8")
+            _check_release()
+            backup.write_text(current, encoding="utf-8")
             os.chmod(backup, stat.S_IRUSR | stat.S_IWUSR)
         except OSError as exc:
             raise ServiceManagerError(f"cannot back up unit {path}: {exc}") from exc
@@ -337,7 +348,9 @@ class SystemdServiceManager:
     def _restore_backup(self, unit_name: str, backup: Path) -> None:
         path = self._unit_path(unit_name)
         try:
-            path.write_text(backup.read_text(encoding="utf-8"), encoding="utf-8")
+            previous = backup.read_text(encoding="utf-8")
+            _check_release()
+            path.write_text(previous, encoding="utf-8")
             os.chmod(path, stat.S_IRUSR | stat.S_IWUSR)
         except OSError as exc:
             raise ServiceManagerError(f"cannot restore unit {path}: {exc}") from exc

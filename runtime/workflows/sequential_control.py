@@ -420,7 +420,7 @@ def apply_control_uncommitted(conn: sqlite3.Connection, db: object, *, org_slug:
              hashlib.sha256(capture.command_bytes).hexdigest(), event_id, new_visit,
              receipt, hashlib.sha256(receipt).hexdigest()))
     validate_control_write(conn, org_slug=org_slug, deadline=budget.deadline,
-        reserve_cancellation=command.action != 'cancel',
+        reserve_cancellation=command.action != 'cancel', later_writer=command.action == 'cancel',
         run_ids=frozenset((run['id'],)), source_ids=frozenset((run['source_task_id'],)))
     return receipt
 
@@ -430,7 +430,8 @@ def validate_control_write(conn: sqlite3.Connection, *, org_slug: str, deadline:
                            run_ids: frozenset[str] | None = None,
                            source_ids: frozenset[str] = frozenset(),
                            definition_ids: frozenset[str] = frozenset(),
-                           settings_ids: frozenset[str] = frozenset()) -> None:
+                           settings_ids: frozenset[str] = frozenset(),
+                           fresh_start: dict | None = None, later_writer: bool = False) -> None:
     """Validate resulting history on the original deadline before commit.
 
     Admission, initiator delivery/consumption/source outer settlement, generic
@@ -448,14 +449,15 @@ def validate_control_write(conn: sqlite3.Connection, *, org_slug: str, deadline:
     first = frozenset((min(run_ids),)) if run_ids else run_ids
     selected = read_write_history(conn, expected_org_slug=org_slug, deadline=deadline,
         run_ids=first, source_ids=source_ids, definition_ids=definition_ids, settings_ids=settings_ids,
-        run_write=bool(run_ids), fresh_fences=fresh_fences)
+        run_write=bool(run_ids), fresh_fences=fresh_fences, fresh_start=fresh_start,
+        later_writer=later_writer)
     if selected.run_owned:
         from runtime.workflows.sequential_history_allowance import fresh_capacity, own_counters, require_room
         for key in sorted(run_ids):
             single = selected if key in first else read_write_history(conn,
                 expected_org_slug=org_slug, deadline=deadline, run_ids=frozenset((key,)),
                 source_ids=source_ids, definition_ids=definition_ids, settings_ids=settings_ids, run_write=True,
-                fresh_fences=fresh_fences)
+                fresh_fences=fresh_fences, later_writer=later_writer)
             if reserve_cancellation:
                 own = own_counters(single.budget)
                 # Decide the run's growth allowance before the unchanged raw org H.
@@ -468,7 +470,7 @@ def validate_control_write(conn: sqlite3.Connection, *, org_slug: str, deadline:
     if first != run_ids:
         selected = read_write_history(conn, expected_org_slug=org_slug, deadline=deadline,
             run_ids=run_ids, source_ids=source_ids, definition_ids=definition_ids, settings_ids=settings_ids,
-            run_write=True, fresh_fences=fresh_fences)
+            run_write=True, fresh_fences=fresh_fences, later_writer=later_writer)
     if reserve_cancellation:
         headroom = read_cancellation_headroom(conn, expected_org_slug=org_slug,
             metadata=selected.metadata, budget=selected.budget)
@@ -547,6 +549,6 @@ def finish_cancellation_uncommitted(conn: sqlite3.Connection, db: object, *, org
         _move(conn, run, event, state='finished', terminal_outcome='cancelled', progress=None,
               active_visit_id=None, held_node_id=None, held_event_id=None)
         _finish_member_carrier(conn, run)
-    validate_control_write(conn, org_slug=org_slug, deadline=budget.deadline,
+    validate_control_write(conn, org_slug=org_slug, deadline=budget.deadline, later_writer=True,
         run_ids=frozenset((run['id'],)), source_ids=frozenset((run['source_task_id'],)))
     return event

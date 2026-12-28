@@ -5,7 +5,7 @@
  * header bar or toolbar. This web header replaces the GTK `MainHeader`
  * (Linux) and carries the same entries and copy:
  *
- * 1. Connection and Settings buttons. They open the EXISTING web dialogs
+ * 1. Connection and Settings buttons. They open the Connection dialog and Settings page
  *    through `useDesktopDialogs().openDesktopDialog`, so the single-dialog
  *    host and its contextual owner gate decide every transition (a Keep
  *    editing choice keeps the current presentation; that is not a failure).
@@ -18,12 +18,12 @@
  *    is an explicit user action only: nothing is ever replayed automatically.
  *
  * What "fails" means here (stated assumption, THR-387 seq146 brief): an open
- * request fails when the web could not hand it to the single-dialog host or
+ * request fails when the web could not hand it to the desktop host or
  * the host did not present anything for it. Concretely, either
  *   (a) `openDesktopDialog` throws (host missing/unmounted, or its transition
  *       handler errors), or
  *   (b) after the request is committed (next animation frame) the document
- *       shows neither the requested dialog (`[data-desktop-dialog=<name>]`)
+ *       shows neither the requested page or dialog
  *       nor the owner gate (`[data-owner-gate]`, prompt or hold).
  * The owner gate asking the user (and the user choosing Keep editing) is a
  * decision, not unavailability, so it never shows Retry. A dialog whose own
@@ -89,10 +89,10 @@ const RETRY_LABEL: Record<HeaderDialog, MessageKey> = {
 /** Long labels wrap at 760x560 / 200% text instead of overflowing. */
 const WRAP = 'h-auto min-h-8 max-w-full whitespace-normal break-words text-left';
 
-/** True when the host presented the dialog or the owner gate for a request. */
+/** True when the host presented the page, dialog or owner gate for a request. */
 function presented(dialog: HeaderDialog): boolean {
   return (
-    document.querySelector(`[data-desktop-dialog="${dialog}"]`) !== null ||
+    document.querySelector(dialog === 'settings' ? '[data-settings-page]' : '[data-desktop-dialog="connection"]') !== null ||
     document.querySelector('[data-owner-gate]') !== null
   );
 }

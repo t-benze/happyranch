@@ -113,7 +113,12 @@ export function AgentsPage(): JSX.Element {
   // Capture the actual page column at profile departure. Only a POP to
   // that exact org and history entry restores it. A fresh team URL instead
   // reveals its disclosure once the registry (possibly delayed) renders.
-  const { key } = useLocation();
+  const { key, state } = useLocation();
+  const assignment = state?.fromExecutorSettings === true && !openAgentName && tab === 'active';
+  const roster = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (assignment) roster.current?.focus();
+  }, [assignment, key]);
   const navigation = useNavigationType();
   const page = useRef<HTMLDivElement>(null);
   const disclosure = useRef<HTMLButtonElement>(null);
@@ -183,7 +188,8 @@ export function AgentsPage(): JSX.Element {
     if (agentsQuery.isLoading || agentsQuery.isError) return;
     if (tab !== 'active') return;
     didAutoSelect.current = true;
-    if (!addOpen && !selectedAgent && agents.length > 0) {
+    // An explicit assignment link asks for the roster, not the first detail.
+    if (!assignment && !addOpen && !selectedAgent && agents.length > 0) {
       navigate(routes.detail(agents[0].name), { replace: true });
     }
   }, [
@@ -191,6 +197,7 @@ export function AgentsPage(): JSX.Element {
     agentsQuery.isError,
     tab,
     selectedAgent,
+    assignment,
     agents,
     navigate,
     routes,
@@ -296,7 +303,7 @@ export function AgentsPage(): JSX.Element {
       <div className="max-w-content mx-auto flex w-full flex-1 flex-col md:flex-row">
         {/* LEFT: Roster list — Pasture w-rail (244px) from md up */}
         <aside className="border-border-subtle bg-surface-sunken max-h-48 w-full shrink-0 overflow-y-auto border-b md:max-h-none md:w-rail md:overflow-visible md:border-r md:border-b-0">
-            <TabsContent value="active" className="mt-0">
+            <TabsContent ref={roster} value="active" className="mt-0">
               {agentsQuery.isLoading ? (
                 <div role="status" aria-label={t('agents.common.loading')} className="animate-pulse space-y-2 p-3">
                   {[1, 2, 3, 4, 5].map((i) => (

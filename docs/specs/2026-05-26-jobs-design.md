@@ -59,9 +59,12 @@ HTTP200 `{ok:true,id}` acknowledges a real Stop signal request, or the
 [positively proven dead retained-job settlement](../agent-guides/contracts/jobs-and-cleanup.md#independent-runtime-budgets-and-retained-job-diagnostics-1699)
 with original run attribution. That settlement records failure/NULL exit without
 signalling. CLI says “Stop requested”; inspect the durable row for the result.
-Existing409 `not_running` reports the
-actual nonrunning status, including pending, and existing session/auth precedence
-is unchanged. Running without a signal target returns409: `job_runner_pending`,
+Unknown jobs return 404 and 409 `not_running` reports the actual nonrunning
+status, including pending, before binding checks. THR-462 supersedes the old
+bearer-first rule for Stop only. Either query field selects the caller's
+ordinary task and session even alongside a valid bearer. Only a valid bearer
+with both fields absent selects founder. See §7 for the manager grant.
+Running without a signal target returns409: `job_runner_pending`,
 `job_runner_finalizing`, or (without retained death/attribution proof)
 `job_liveness_unknown`, each with job_id/status.
 Non-thread job Stop no longer checks an affected/causal move hold. The existing
@@ -521,8 +524,8 @@ CREATE TABLE IF NOT EXISTS jobs (
     -- Timestamps
     started_at          TEXT,                              -- set when status enters 'running'
     finished_at         TEXT,                              -- set when status enters terminal
-    reviewed_at         TEXT,                              -- set when founder reviews (rejected or running)
-    reviewed_by         TEXT,                              -- "founder" (only reviewer in v1)
+    reviewed_at         TEXT,                              -- review or run start
+    reviewed_by         TEXT,                              -- running initiator (submitting agent or legacy founder)
     reject_reason       TEXT,                              -- required when status='rejected'
     created_at          TEXT NOT NULL
 );
@@ -643,18 +646,31 @@ Per-org routes under `/api/v1/orgs/{slug}/jobs/`:
 
 | Method + path | Auth | Purpose |
 |--|--|--|
-| `POST /submit` | session-binding (agent callback) | Submit a new job. Excluded from OpenAPI. |
+| `POST /submit` | bearer and live task binding | Submit a new job. Excluded from OpenAPI. |
 | `GET /` | bearer (founder via web/CLI) | List, with filters: `?status=pending|running|completed|failed|rejected`, `?task=TASK-NNN`, `?review_required=true|false`, `?persistent=true|false` |
 | `GET /{id}` | bearer OR session-binding (agent inspects own job) | Detail (full row + head text). Agent path returns 409 `session_mismatch` for someone else's job, same shape as `/stop` and `/tail`. |
-| `POST /{id}/run` | bearer | Founder triggers run of a `pending` row. 409 if not pending. |
+| `POST /{id}/run` | bearer | Retired. Eligible pending rows get 410 without execution. |
 | `POST /{id}/reject` | bearer | Founder rejects a `pending` row with reason. 409 if not pending. |
-| `POST /{id}/stop` | bearer OR session-binding (agent stops own job) | Kill running subprocess. 409 if not running. |
+| `POST /{id}/stop` | unbound bearer or current owner/manager binding | Request Stop for one running ID. See the current Stop boundary above. |
 | `POST /{id}/wait?timeout_seconds=N` | bearer OR session-binding (own job) | Long-poll; returns when status terminal or timeout. |
-| `GET /{id}/output?stream=stdout|stderr&offset=N&limit=N` | bearer | Byte window into the on-disk file. |
+| `GET /{id}/output` | bearer | Terminal output with stream and byte limit. |
+| `GET /{id}/receipt` | exact owning task and current session even with bearer | Terminal job identity and output. |
 | `GET /{id}/tail?stream=stdout|stderr&lines=N` | bearer OR session-binding (own job) | Last N lines from the on-disk file. New for v1. |
-| `GET /{id}/events` | bearer OR session-binding (own job) | SSE stream (line events + terminal). Same pattern as SR. |
+| `GET /{id}/events` | bearer | SSE stream (line events + terminal). Same pattern as SR. |
 
-**Session-binding** for `/submit`, `/stop`, `/wait`, `/tail`, `/events` (when invoked by the agent) follows the same validation chain as `POST /api/v1/orgs/{slug}/scripts/submit` today: `task_not_active` checked before `session_mismatch`, `agent_name` derived from `task.assigned_agent` rather than payload.
+**Stop binding (THR-462).** Both `task_id` and `session_id` must identify
+the caller's uncancelled in-progress task, assigned agent and current session
+in this org's tracker and database. An owner can Stop across tasks. For a
+different agent's job, require exactly one executable manager registration
+for the caller and explicit membership of the worker on that team. Current
+active definitions must agree with the roster on both roles and team. The
+worker must own the job and its task and have started the run
+(`reviewed_by` equals the worker). Ancestry and asserted labels confer no
+authority. No worker session is required. A mismatch gets 409
+`session_mismatch`, and recovery-purpose Stop gets 403. This check precedes
+both signalling and retained settlement. Detail, tail and wait keep their
+bearer shortcut and same-agent session checks. Recovery reads stay confined
+to the exact task. Submit still derives the agent from the bound task.
 
 **OpenAPI** — `POST /submit` is in the EXCLUDED set (agent callback); everything else is in INCLUDED and mirrored in `web/src/lib/api/jobs.ts`.
 
@@ -670,9 +686,9 @@ happyranch jobs list [--status pending|running|completed|failed|rejected]
                    [--persistent true|false]
                    [--task TASK-NNN]
 happyranch jobs show <id>
-happyranch jobs run <id> [--max-runtime-seconds N]   # pending → running
+happyranch jobs run <id>                            # retired, exits 2 locally
 happyranch jobs reject <id> --reason "<text>"        # pending → rejected
-happyranch jobs stop <id>                            # running → failed (founder_stop)
+happyranch jobs stop <id>                            # founder request, inspect actual result
 happyranch jobs output <id> [--stream stdout|stderr]
 happyranch jobs tail <id> [--stream stdout|stderr] [--lines N]
 happyranch jobs wait <id> [--timeout-seconds N]
@@ -680,17 +696,18 @@ happyranch jobs wait <id> [--timeout-seconds N]
 
 ### 8.2 Agent-facing
 
-All agent-side invocations follow the established `--from-file` discipline so the Claude permission matcher sees one line:
+Use a single command line. Submission requires an absolute payload path.
 
 ```bash
 happyranch jobs submit --from-file /tmp/job-<rand>.json [--org <slug>]
 happyranch jobs tail   <id> [--stream stdout|stderr] [--lines N]
 happyranch jobs wait   <id> [--timeout-seconds N]
-happyranch jobs stop   <id>
+happyranch jobs stop   <id> --org ORG --task-id TASK --session-id SID
 happyranch jobs show   <id>
 ```
 
-Agent-facing commands fail with `409 session_mismatch` if invoked against a job the agent doesn't own (i.e., `agent_name` mismatch) or after the agent's session has been superseded.
+Use the caller's current binding. Both Stop aliases reject partial or blank
+bindings locally. A stale or unauthorized pair is refused without fallback.
 
 ### 8.3 `happyranch scripts ...` shim
 
@@ -799,7 +816,7 @@ The two flags are independent. All four combinations are valid:
 - `happyranch jobs tail JOB-NNN` — see recent output.
 - `happyranch jobs wait JOB-NNN --timeout-seconds 30` — block until terminal or timeout.
 - `happyranch jobs show JOB-NNN` — full status snapshot.
-- `happyranch jobs stop JOB-NNN` — kill it (useful if you're done with the dev server).
+- `happyranch jobs stop JOB-NNN --org ORG --task-id TASK --session-id SID` requests Stop as owner or eligible manager. Check the durable result through authorized reads.
 
 ## Cleanup
 
@@ -851,13 +868,19 @@ Audit-log entries from this path use `kind=job_killed` with payload `{job_id, re
 |--|--|--|
 | `job_submitted` | `POST /submit` succeeds | `{job_id, task_id, agent, review_required, persistent, max_runtime_seconds, max_output_bytes, title}` |
 | `job_auto_started` | `review_required=false` job transitions submit → running | `{job_id, task_id, agent}` |
-| `job_run_started` | Founder triggers `POST /{id}/run` (review_required=true path) | `{job_id, task_id, agent, max_runtime_seconds_override?}` |
+| `job_run_started` | Historical founder-initiated run (manual endpoint retired) | `{job_id, task_id, agent, max_runtime_seconds_override?}` |
 | `job_rejected` | Founder triggers `POST /{id}/reject` | `{job_id, task_id, agent, reject_reason}` |
-| `job_run_completed` | Runner exits naturally (including nonzero subprocess exit) | `{job_id, task_id, exit_code, duration_ms, stdout_bytes, stderr_bytes}` |
-| `job_run_failed` | Runner fails or is killed | `{job_id, task_id, reason, exit_code?, duration_ms?}` |
-| `job_stopped` | `POST /{id}/stop` triggers the kill (founder or agent) | `{job_id, task_id, stopped_by: "founder"|"agent"}` (precedes the eventual `job_run_failed`) |
+| `job_run_completed` | Runner exits naturally (including nonzero subprocess exit) | `{script_request_id, exit_code, duration_ms, stdout_bytes, stderr_bytes, truncated_stdout, truncated_stderr}` |
+| `job_run_failed` | Runner failure or proven-dead settlement | `{script_request_id, reason, exit_code, duration_ms}` (exit and duration nullable) |
+| `job_stopped` | Successful signal request, scoped to the original job task | `{script_request_id, stopped_by: "founder" or "agent"}` |
 
-For `job_run_completed` and `job_run_failed`, `audit_log.agent` is the actor that initiated that run: the submitting agent for an autonomous run, or `founder` for a founder-triggered run. This initiating-trigger attribution is fixed for the run and is not inferred later from exit code, lifecycle status, review requirements, a stop actor, or session state. A `job_stopped` row remains attributed to the actor who requested the stop, while the later terminal row remains attributed to the original run-trigger actor.
+For `job_run_completed` and `job_run_failed`, `audit_log.agent` is the actor that initiated that run: the submitting agent for an autonomous run, or `founder` for a founder-triggered run. This initiating-trigger attribution is fixed for the run and is not inferred later from exit code, lifecycle status, review requirements, a stop actor, or session state.
+
+For new `job_stopped` rows, `audit_log.agent` identifies the actual
+requester (founder, owner or manager). Older generic agent attribution is
+historical. No request audit is added for a refusal or retained settlement.
+The later terminal event keeps the original initiator and uses
+`script_request_id`, exit code and duration, plus reason for failure.
 
 ## 13. Feishu integration
 
@@ -904,7 +927,7 @@ Integration tests (under `tests/integration/`, opt-in via `-m integration`):
 - **No output rotation or public cap override.** Current public submissions use a fixed 50 MiB (52428800-byte) default per stream. Cap detection follows §10; it is not a strict on-disk byte ceiling. Agents cannot currently request a lower cap through the submission form. For a chatty process, reduce output at its source or stop the job when no longer needed. Configurable per-job output caps remain unimplemented design intent.
 - **No job dependencies / queueing.** All `review_required=false` jobs auto-run in parallel. A future enhancement could add a per-agent or per-org concurrency cap if the founder observes resource problems.
 - **Task-terminal kill is best-effort SIGTERM → SIGKILL.** A subprocess that ignores both (extremely unlikely with the 5s grace) would survive — the daemon would log the failure but not block the task transition. Startup and the 30-second sweep retain running rows unless process-tree death is positively proven; an unreachable subprocess alone is not proof. Proven-dead rows use Stop's shared terminal owner under [§5.3](#53-startup-recovery) and [Automatic retained-job settlement](#automatic-retained-job-settlement).
-- **No agent introspection of other agents' jobs.** Agent A cannot see or stop agent B's jobs even within the same org. Founder can see and stop everything. Adequate for v1; cross-agent coordination is the job of threads.
+- **Cross-agent access.** THR-462 supersedes the original owner-only agent Stop rule with the narrow §7 exception. Managers gain no access to inspect, wait on, submit, run or reject a worker's jobs. Founder access is unchanged.
 
 ### Automatic retained-job settlement
 

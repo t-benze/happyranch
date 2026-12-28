@@ -161,6 +161,9 @@ export async function runFeatureFlagsCases(h, { org, expectProfile, buildLog, di
     return heading && time;
   })()`;
   const switchSel = `document.querySelector('button[role="switch"][aria-labelledby="work-hours-switch-label"]')`;
+  const workReady = locale => `location.hash === '#work-hours' &&
+    document.querySelector('#settings-heading')?.textContent === ${quote(tr(locale, 'settings.nav.workHours'))} &&
+    Boolean(${switchSel}?.getClientRects().length)`;
   const button = (label, scope = 'document') => `[...${scope}.querySelectorAll('button')].find(b => b.textContent.trim() === ${quote(label)})`;
   const openDialog = `document.querySelector('[role="dialog"][data-state="open"]')`;
   const textIn = (text) => `document.body.textContent.includes(${quote(text)})`;
@@ -182,6 +185,12 @@ export async function runFeatureFlagsCases(h, { org, expectProfile, buildLog, di
       const from = ledger.length;
       const page = await openPage(`${base}${settingsUrl}`, { init: `${seedLocale(locale)}\n${chineseNavigator}`, width, height });
       check(`${id} settled on Organization heading and fixture values`, await waitTrue(page, settingsReady(locale), `${id} settle`), true);
+      const workLink = `document.querySelector('a[href="${settingsUrl}#work-hours"]')`;
+      check(`${id} dedicated Work Hours destination`, await evaluate(page, `Boolean(${workLink})`), wh);
+      if (wh) {
+        await clickSrc(page, workLink);
+        check(`${id} Work Hours pane`, await waitTrue(page, workReady(locale), 'Work Hours'), true);
+      }
       const rows = await observe(from);
       check(`${id} Work Hours nav link ${wh ? 'present' : 'absent'}`, (await evaluate(page, `${navWorkHours}.length`)) > 0, wh);
       check(`${id} operating heading ${wh ? 'present' : 'absent'}`, await evaluate(page, textIn(tr(locale, 'settings.organization.operating.heading'))), wh);
@@ -419,8 +428,8 @@ export async function runFeatureFlagsCases(h, { org, expectProfile, buildLog, di
       const id = 'FF-ON-SAVE-SWITCH-en-1440';
       beginCase(id, 'local: enabling the Work Hours switch saves a working_hours-only PUT; readback checked; schedules preserved');
       await reset('disabled');
-      const page = await openPage(`${base}${settingsUrl}`, { init: `${seedLocale('en')}\n${chineseNavigator}` });
-      check(`${id} settled with the switch off`, await waitTrue(page, `${settingsReady('en')} && ${switchSel}?.getAttribute('aria-checked') === 'false'`, `${id} settle`), true);
+      const page = await openPage(`${base}${settingsUrl}#work-hours`, { init: `${seedLocale('en')}\n${chineseNavigator}` });
+      check(`${id} settled with the switch off`, await waitTrue(page, `${workReady('en')} && ${switchSel}?.getAttribute('aria-checked') === 'false'`, `${id} settle`), true);
       const from = ledger.length;
       await clickSrc(page, switchSel);
       check(`${id} saved banner`, await waitTrue(page, textIn(tr('en', 'settings.organization.workHoursSaved')), 'wh banner'), true);
@@ -444,8 +453,8 @@ export async function runFeatureFlagsCases(h, { org, expectProfile, buildLog, di
       const locale = 'zh-CN';
       beginCase(id, 'local: eligibility edit → review → confirm saves working_hours.agents only (zh-CN, 390)');
       await reset();
-      const page = await openPage(`${base}${settingsUrl}`, { init: `${seedLocale(locale)}\n${chineseNavigator}`, width: 390, height: 844 });
-      check(`${id} settled`, await waitTrue(page, settingsReady(locale), `${id} settle`), true);
+      const page = await openPage(`${base}${settingsUrl}#work-hours`, { init: `${seedLocale(locale)}\n${chineseNavigator}`, width: 390, height: 844 });
+      check(`${id} settled`, await waitTrue(page, workReady(locale), `${id} settle`), true);
       const edit = button(tr(locale, 'settings.organization.operating.editEligibility'));
       await clickSrc(page, edit);
       check(`${id} editor open`, await waitTrue(page, `Boolean(${openDialog}) && ${openDialog}.textContent.includes(${quote(tr(locale, 'workHours.eligibilityEditor.title'))})`, 'editor'), true);
@@ -475,8 +484,8 @@ export async function runFeatureFlagsCases(h, { org, expectProfile, buildLog, di
       const id = 'FF-ON-SAVE-ERR-en-1440';
       beginCase(id, 'local: disable → confirm with a 422 shows the raw Work Hours detail; stored state unchanged; switch stays on');
       await reset();
-      const page = await openPage(`${base}${settingsUrl}?settingsFixture=error`, { init: `${seedLocale('en')}\n${chineseNavigator}` });
-      check(`${id} settled with the switch on`, await waitTrue(page, `${settingsReady('en')} && ${switchSel}?.getAttribute('aria-checked') === 'true'`, `${id} settle`), true);
+      const page = await openPage(`${base}${settingsUrl}?settingsFixture=error#work-hours`, { init: `${seedLocale('en')}\n${chineseNavigator}` });
+      check(`${id} settled with the switch on`, await waitTrue(page, `${workReady('en')} && ${switchSel}?.getAttribute('aria-checked') === 'true'`, `${id} settle`), true);
       await clickSrc(page, switchSel);
       check(`${id} disable confirmation open`, await waitTrue(page, `Boolean(${openDialog}) && ${openDialog}.textContent.includes(${quote(tr('en', 'settings.organization.disableDialog.title'))})`, 'confirm'), true);
       await pause(500); // let the Radix open animation settle before pointer input

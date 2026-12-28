@@ -10,6 +10,7 @@ import time
 from dataclasses import replace
 from ipaddress import ip_interface
 
+from runtime.remote_access.source_record import _check_release, release_epoch
 from runtime.remote_access import headscale_service, host_firewall
 from runtime.remote_access.home_activation import HomeActivationError
 from runtime.remote_access.home_activation_txn import HomeActivationTransaction, HomeActivationTransactionStore
@@ -34,7 +35,25 @@ with contextlib.redirect_stdout(quiet), contextlib.redirect_stderr(quiet):
     from ufw.frontend import UFWFrontend
     from ufw.util import create_lock, release_lock, hex_encode
 request = json.load(sys.stdin)
-assert request.keys() == {'action', 'subnet', 'dial_ip', 'index', 'deadline'}
+assert request.keys() == {'action', 'subnet', 'dial_ip', 'index', 'deadline', 'owner'}
+def check_owner():
+    # The supervisor keeps the original flock. The lock wait and distro
+    # rule reads in this worker precede the last possible CLI veto.
+    dev, ino, uid, gid, epoch = request['owner']
+    release_epoch = runpy.run_path(SOURCE_RECORD)['release_epoch']
+    path = '/var/lib/happyranch-remote-access'
+    fd = os.open(path, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        info = os.fstat(fd)
+        if ((info.st_dev, info.st_ino) != (dev, ino) or release_epoch(fd, (uid, gid)) != epoch):
+            raise RuntimeError('firewall ownership changed')
+        named = os.stat(path, follow_symlinks=False)
+        if ((named.st_dev, named.st_ino, named.st_uid, named.st_gid) != (dev, ino, uid, gid)
+                or not stat.S_ISDIR(named.st_mode) or stat.S_IMODE(named.st_mode) != 0o700):
+            raise RuntimeError('firewall ownership changed')
+    finally:
+        os.close(fd)
+
 deadline = request['deadline']
 def check_deadline():
     if time.monotonic() >= deadline:
@@ -103,6 +122,7 @@ try:
                 'allow', 'proto', protocol, 'from', subnet, 'to', dial_ip, 'port', str(port),
                 'comment', 'happyranch-home-headscale']
             try:
+                check_owner()
                 check_deadline()
                 runpy.run_path('/usr/sbin/ufw', run_name='__main__')
             except SystemExit as result:
@@ -130,7 +150,7 @@ try:
 finally:
     if lock is not None:
         release_lock(lock)
-'''
+'''.replace('SOURCE_RECORD', repr(str(Path(__file__).with_name('source_record.py'))))
 
 # This supervisor, rather than the killable backend, retains the inherited
 # activation-directory flock until every native descendant is dead and reaped.
@@ -220,6 +240,12 @@ def _ufw(action: str, subnet: str, dial_ip: str, index: int, *, timeout: float =
     deadline = min(time.monotonic() + timeout, deadline) if deadline is not None else time.monotonic() + timeout
     if deadline <= time.monotonic() or (action != 'inspect' and custody_fd is None):
         raise HomeActivationError('firewall')
+    owner = None
+    if action != 'inspect':
+        info = os.fstat(custody_fd)
+        owner = (info.st_dev, info.st_ino, info.st_uid, info.st_gid,
+                 release_epoch(custody_fd, (info.st_uid, info.st_gid)))
+    _check_release()
     process = subprocess.Popen(('/usr/bin/python3', '-I', '-c', _SUPERVISOR, _WORKER, str(os.getpid()),
         '1024', str(Path(__file__).with_name('helper_custody.py'))),
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
@@ -229,7 +255,7 @@ def _ufw(action: str, subnet: str, dial_ip: str, index: int, *, timeout: float =
         cwd='/')
     try:
         output, _ = process.communicate(json.dumps(dict(action=action, subnet=subnet,
-            dial_ip=dial_ip, index=index, deadline=deadline)).encode(), timeout=timeout)
+            dial_ip=dial_ip, index=index, deadline=deadline, owner=owner)).encode(), timeout=timeout)
     except subprocess.TimeoutExpired:
         process.terminate()
         # The outer helper may kill this backend at its original deadline.
@@ -242,6 +268,7 @@ def _ufw(action: str, subnet: str, dial_ip: str, index: int, *, timeout: float =
         raise
     if process.returncode != 0 or len(output) > 1024:
         raise HomeActivationError('firewall')
+    _check_release()
     value = json.loads(output)
     if value == {'skipped': 'ufw lock unavailable'}:
         raise _UFWLockUnavailable('firewall')

@@ -143,3 +143,150 @@ paths. Run SANY once and use each name below for the TLC invocation.
   fail after loss and restoration.
 - turnsPath negates reachability. Expect Witness to fail after rollback,
   lost return, two reopens, four answers and delivered terminal summary.
+
+### Disconnected selected read and Stop
+
+The separate selected schedule begins with two distinct committed assignments
+at opening version 1. The owner binds A independently of the requested child.
+The modeled intent index yields its own assignment reference, and the load
+supplies the identity and version carried through the detached view and into
+the packet. Enter and the post-wait Layout check guard both windows. Lookup
+and Load verify the association before the stored view is used. Between models
+first disposal, replay, exact Stop version and bounded content validation.
+The second window compares the complete abstract view before Effect. Both
+windows separate disposal from validation. Expiry during the latter
+refuses a read and keeps an uncertain Stop pending. Return follows final
+validation and outside Disposition precedes Withhold.
+
+Original generation, work deadline and live control are distinct. Work
+expiry allows read and Stop under live control. Revocation and regrant leave
+the old grant invalid. A proved abort preserves A's opening and clears modeled
+pending state. An unknown write, disposal or release keeps pending state and
+withholds the packet. Once a real Stop return is disposed of outside and then
+withheld, two useful fresh reopens can independently read A/stopped-v2. B
+keeps its original obligation throughout.
+
+Run the same SANY and TLC commands with fresh external Java temporary and TLC
+state directories for each invocation.
+
+| Configuration | Expected result |
+| --- | --- |
+| selected | SelectionSafety and SelectionCurrent hold. |
+| selectedPath | SelectionWitness fails on a reachable opaque B refusal, A read, committed/disposed A-only Stop, disposition, withheld return and two fresh reads. |
+| selectedIdentity | Removing the association checks admits B under A's binding and violates SelectionSafety. |
+| selectedCurrent | Accepting the regranted control for the old selection violates SelectionCurrent at protected layout after a wait. |
+| selectedLateWitness, selectedReadWitness | Expiry during second validation leaves a committed Stop uncertain or suppresses a read. |
+| selectedFirstValidation, selectedEndGuard | Removing the corresponding validation check allows a late first view or late release. |
+
+This is a finite check of identity, effects and ordering. The focus check
+observes real SQLite returns and coherent typed images before and after
+operations. The model abstracts SQL, contents, custody, fresh handles and
+authority. Connected authentication, current storage across restore, browser
+receipt, physical issue and retirement have separate evidence requirements.
+
+### Disconnected received final
+
+The handoff schedule starts with separate A and B assignments. The two
+reservations can be pending at the same version. `Attach` retains an opaque
+owner and claim before `HandoffReserve` can take effect. The writer can
+abort, lose the committed return before publication, or publish once.
+`MatchReservation` models fresh sealed inspection of a dormant claim.
+After reversal, `DisposeReversal` requires clean close and live validation
+to clear the winning dormant decision. `rolledDecision` identifies the
+writer. Another decision requires a fresh match. The sender remains cut.
+The first view in `ReverseFirst` has no callback. Failed disposal reports
+uncertainty there as well as after a winning veto. `Transfer` records a single
+owner before admission. `FirstAdmissionRefusal` retires its captured ends
+before any release, and `DuplicateRefusal` preserves the winner's ends.
+For A's captured opening, `WireValidate` starts with live authority and
+chooses a clear path or a permissible event already in the pump buffer.
+`HandoffNext` holds the gate through the sampled steps. `WireRenew`
+models `_line` testing the prior idle end before replacing it. An expired
+sample must leave the phase free, with refusal recorded in `wireCheck`.
+`WireRelease` samples again after validation. `WireCheck` distinguishes
+queued veto, idle expiry and, after a clear poll, wall work expiry or
+monotonic grant expiry alone. The wall cut also ends work. The grant cut
+is local to that sender, independent of selected control. The exchange
+end stays live in these schedules.
+
+The first release represents page entry and its first fragment, the
+second the remaining bytes through LF. Each pair of switches isolates
+one Python comparison at those positions. `HandoffSafety` freezes any
+previous prefix on refusal, excludes renewal of expired idle and forbids
+completion and receipt. A timely renewal before the suffix can reach
+`ReceiveReceipt`. Other transfers retain the ordinary timely path.
+These finite choices abstract bytes and time. They do not place a native
+overrun between a clock sample and a syscall.
+`BeginHandoffStop` represents each authorized writer closing eligibility
+before a possible effect. The same actions cover keyed and
+selected Stop, invalid failure and supplied result. The independent cell
+must belong to the original assignment. `EndHandoffStop` can confirm the
+decision or hold custody with an uncertain outcome. `ReceiveReceipt` requires the live
+original reservation after the last fragment. `ConsumeReceipt` checks
+independent receipt origin against the recipient's pending reservation.
+The fixture observes A rejecting B's packet and a fresh matched control
+advancing. `OutsideForeignDisposal` remains B's independent obligation.
+The fixture does not observe that disposal.
+
+A competing writer can win in the gap before `EnterWriter`. The checked
+writer revalidates before proceeding. Its own veto in `HandoffCompare`
+permits only the in-flight winner to complete validation and return.
+Expiry can intervene between each disposal and its validation.
+The post-wait layout guards hold in both SQL windows. The comparison uses
+a detached first-window version and the original recipient. A late first
+disposal refuses before the second acquisition. A late second disposal
+holds uncertainty after a possible effect and suppresses acceptance. Effect,
+commit, disposal, return and independently authorized outside retirement
+are distinct. The v4 summary cites A's committed v3 answer before v5
+readback. Stop freezes the pending prefix and keeps original custody.
+
+The model represents one deliberate opening per assignment and one lead
+summary for A. The existing turn and selected schedules retain their
+nomination, debit, terminal-version and control checks. A release models
+the authority check on a private fragment and abstracts the actual pipe
+buffer. The model abstracts bytes, parser validity, detached seals and
+anchors, real clocks, lock budgets, SQL, handle retirement and outside
+authority. Proved rollback preserves the prior durable state. Uncertainty
+withholds the return and retains custody. Fresh readback is represented
+by two separately authorized read steps with the original generation.
+
+Use the Turns SANY and TLC commands above with fresh state paths.
+
+| Configuration | Expected result |
+| --- | --- |
+| handoff | Original receipt and authority, custody, committed prefix and summary constraints hold. |
+| handoffPath | The negated witness fails after live B-to-A refusal, matched A through v5, outside retirement, loss and two useful reads. |
+| handoffStop | The negated witness fails after selected Stop on A and refusal of its previously held receipt, with live B pending. |
+| handoffSelectedPartial, handoffKeyedPartial | Each negated witness fails after its Stop entrance cuts a partial release and B can progress. |
+| handoffSavedReading | The negated witness fails after selected Stop before transfer. |
+| handoffAdmission, handoffDuplicate | Negated witnesses fail at pre-admission retirement and successful delivery after duplicate refusal. |
+| handoffStopUnknown | The negated witness fails after Stop opens possible effect following a partial release and holds original custody. |
+| handoffFirstDisposal, handoffSecondDisposal | Negated witnesses fail at first-window refusal and second-window withheld acceptance with retained custody. |
+| handoffLateRelease | Removing the release veto allows an additional fragment after Stop begins. |
+| handoffLateFirst, handoffLateSecond | Removing one post-disposal guard permits a second acquisition or late acceptance. |
+| handoffAbort | The negated witness fails after valid rollback with no committed final and original custody. |
+| handoffUncertain | The negated witness fails after a committed final whose return is uncertain, with original custody. |
+| handoffRegrant | The negated witness fails with the old receipt held at its first wait after regrant. |
+| handoffOrigin | Removing attribution admits a live sibling packet under A and violates handoff safety. |
+| handoffCurrent | Removing the first post-wait work check admits stale protected layout. |
+| handoffCurrentSecond | Removing the second post-wait work check admits stale protected layout after a legitimate first view. |
+| handoffDormantWitness, handoffDecisionWitness | A lost v2 can be stopped. A separately matched supplied decision follows a confirmed dormant rollback. |
+| handoffSelectedRollbackWitness | Selected Stop reverses, closes cleanly and releases only its decision. Fresh matching keyed Stop wins with the sender still cut and original custody. |
+| handoffViewCloseWitness, handoffDecisionCloseWitness | Failed close after reversal holds the first view without a callback or the dormant selected decision with one. |
+| handoffDecisionReleaseGuard, handoffDisposalGuard, handoffCleanCloseGuard | Strand a selected decision after clean rollback, lose uncertainty without a callback or release the winner on failed disposal. |
+| handoffIdlePageWitness, handoffIdleSuffixWitness, handoffQueuedWitness | At live work, block the page or suffix on idle expiry, or the suffix on queued input. |
+| handoffWorkPageWitness, handoffWorkSuffixWitness | Earlier validation succeeds, then work expires at release with control live. |
+| handoffGrantPageWitness, handoffGrantSuffixWitness | The original grant alone expires after validation at each position. |
+| handoffRenewPageWitness, handoffRenewSuffixWitness | A permissible buffered line reaches renewal too late before page or suffix. |
+| handoffRenewReceiptWitness | A timely buffered renewal permits completion and a held v2 receipt. |
+| handoffWorkPageGuard, handoffWorkSuffixGuard | Omitting the last wall check releases a page or completes a partial response after expiry. |
+| handoffGrantPageGuard, handoffGrantSuffixGuard | Omitting the last grant check permits the corresponding release. |
+| handoffRenewPageGuard, handoffRenewSuffixGuard | Replacing the prior end without checking it enters renewed state after expiry. |
+| handoffIdleGuard, handoffIdleSuffixGuard, handoffInputGuard | Removing one final check allows progress after idle expiry before the first page or on a partial frame, or despite queued input. |
+| handoffReadGenerationGuard | After loss and regrant, a stale useful read violates safety. |
+| handoffInvalidWitness, handoffSuppliedWitness | A held receipt is vetoed after failure. A supplied result cuts a partial send and B progresses. |
+| handoffGapWitness, handoffExpiredControlWitness | A supplied result wins the consume gap. Live selected control can Stop after work expires. |
+| handoffLateValidationWitness | Expiry after disposal holds a committed result without returning it. |
+| handoffRetentionGuard, handoffPublishGuard | Losing pre-effect evidence strands a pending claim. Early activation permits a sender before publication. |
+| handoffCellGuard, handoffConsumeGuard, handoffWriterGuard | Removing one check admits a copied cell, stale receipt consumption or a stale writer after the gap. |
+| handoffFirstValidation, handoffValidationGuard | Removing a validation check permits late replay or late acceptance. |

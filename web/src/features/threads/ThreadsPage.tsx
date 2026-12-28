@@ -1,4 +1,5 @@
-import { identityInitials, useFounderName, useIdentityOptions, useKnownAgentIds, usePreflightAddresses, namingAddressError } from '@/hooks/identities';
+import { identityInitials, useFounderName, useKnownAgentIds, useNamingDeliveryOptions, usePreflightAddresses, usePreflightNamingDelivery, NamingDeliveryError, namingAddressError } from '@/hooks/identities';
+import { needsNamingDelivery } from '@/lib/threadMentions';
 import { IdentityName } from '@/shared/identities/IdentityName';
 /**
  * ThreadsPage — list + detail reshape (§4.2, design-overhaul).
@@ -47,7 +48,7 @@ import type {
   ThreadMessage,
 } from '@/lib/api/types';
 import { allocateArtifactName, attachmentContentType } from '@/lib/threadAttachments';
-import type { PendingAttachment } from '@/design-system/patterns/Composer';
+import type { PendingAttachment, SubmittedDraft } from '@/design-system/patterns/Composer';
 import { useAgentsList } from '@/hooks/agents';
 import { useThreadFreshTokens } from '@/hooks/tokens';
 import {
@@ -71,6 +72,7 @@ import { InviteDialog } from './InviteDialog';
 import { GuestInviteDialog } from './GuestInviteDialog';
 import { GuestSeats } from './GuestSeats';
 import { AttachmentViewer } from './AttachmentViewer';
+import { useViewerScrollRange } from './useViewerFullscreen';
 import { lifecycleNote } from './SharedArtifactLifecycle';
 import { useSharedArtifactLifecycles } from './useSharedArtifactLifecycle';
 import {
@@ -749,7 +751,8 @@ export function ThreadsPage(): JSX.Element {
   // Send mutation lives at the page level so the Composer pattern is pure.
   const sendFollowUp = useSendFollowUp(threadId ?? '');
   const preflight = usePreflightAddresses();
-  const composerIdentityOptions = useIdentityOptions(composerAgents);
+  const namingPreflight = usePreflightNamingDelivery();
+  const bodyPicker = useNamingDeliveryOptions(composerAgents, !!threadId, JSON.stringify([slug, threadId]));
   const abortReplies = useAbortReplies(threadId ?? '');
   // THR-209 rename + pin mutations live at the page level; the detail toolbar
   // controls drive them.
@@ -857,7 +860,6 @@ export function ThreadsPage(): JSX.Element {
   const composerSettlement = settlements.length > 0 && slug && threadId ? {
     seq: settlements[settlements.length - 1].seq,
     threadKey: `${slug}:${threadId}`,
-    texts: settlements.map((x) => x.body),
   } : null;
 
   const onAttachmentsChange = useCallback((next: PendingAttachment[]) => {
@@ -881,7 +883,7 @@ export function ThreadsPage(): JSX.Element {
     setShowNew(true);
   };
 
-  const onSendFollowUpQueued = async (markdown: string) => {
+  const onSendFollowUpQueued = async (markdown: string, isDraftCurrent: () => boolean, draftRevision: string) => {
     const controller = uploadController;
     if (!threadId || !slug || !controller) return;
     const capturedSlug = slug;
@@ -892,8 +894,21 @@ export function ThreadsPage(): JSX.Element {
     // async boundary (naming preflight), not only from the send request.
     if (!controller.freeze()) throw new Error('send_blocked');
     setComposerError(null);
+    const privateAttempt = needsNamingDelivery(markdown) || controller.readyRows().some(row => row.naming)
+      ? controller.readyNamingAttempt() : undefined;
+    let naming;
     try {
-      await preflight.mutateAsync({ slug: capturedSlug, context: 'thread_recipient', thread_id: capturedThreadId, body: markdown, canonicalAgentIds: knownAgentIds, bodyAgentIds: composerAgents.map(a => a.name), allowFounder: true });
+      if (privateAttempt) {
+        const receiver = await namingPreflight.mutateAsync({
+          slug: capturedSlug, body: markdown, recipients: [], threadId: capturedThreadId,
+          selection: bodyPicker.selectionFor(markdown), privateFiles: { draftId: controller.draftId, ...privateAttempt },
+        });
+        if (!receiver.comparison || receiver.pinnedTarget !== controller.targetGeneration) throw new NamingDeliveryError('notSent');
+        naming = { ...receiver, comparison: receiver.comparison };
+      } else {
+        await preflight.mutateAsync({ slug: capturedSlug, context: 'thread_recipient', thread_id: capturedThreadId, body: markdown, canonicalAgentIds: knownAgentIds, bodyAgentIds: composerAgents.map(a => a.name), allowFounder: true });
+      }
+      if (!isCurrent() || !isDraftCurrent()) throw new NamingDeliveryError('notSent');
     } catch (err) {
       controller.unfreeze();
       if (isCurrent()) setComposerError({ detail: namingAddressError(err) ?? classifyThreadError(err) });
@@ -902,20 +917,22 @@ export function ThreadsPage(): JSX.Element {
     // U17: the controller freezes one send ID over this exact payload. The
     // same continuation runs for a direct receipt and a recovered commit (F1).
     // U20 + F1 + R2-F2: on commit (direct or recovered) the controller
-    // publishes a draft settlement; the mounted composer clears its draft only
-    // if it still equals the submitted text. R2-F3: the captured generation
+    // publishes a settlement for the submitted revision. The mounted composer
+    // acknowledges it. R2-F3: the captured generation
     // rides through the mutation into the request fence.
     const outcome = await controller.send({
       destination: { kind: 'thread', draft_id: controller.draftId, thread_id: capturedThreadId },
-      payload: { kind: 'thread', slug: capturedSlug, threadId: capturedThreadId, body_markdown: markdown },
+      sendId: privateAttempt?.commit.send_id,
+      payload: { kind: 'thread', slug: capturedSlug, threadId: capturedThreadId, body_markdown: markdown, naming, draftRevision },
       perform: async (payload, fileCommit, pinnedTarget) => {
-        const result = await sendFollowUp.mutateAsync({
+        return sendFollowUp.mutateAsync({
           body_markdown: payload.body_markdown,
           file_commit: fileCommit,
           destination: { slug: capturedSlug, threadId: capturedThreadId },
           pinnedTarget,
+          namingGeneration: payload.naming?.generation,
+          namingComparison: payload.naming?.comparison,
         } as Parameters<typeof sendFollowUp.mutateAsync>[0]);
-        return { threadId: result.thread_id, messageSeq: result.message_seq ?? result.seq };
       },
     });
     if (outcome.outcome === 'committed') return;
@@ -925,13 +942,14 @@ export function ThreadsPage(): JSX.Element {
     throw new Error(`send_${outcome.outcome}`);
   };
 
-  const onSendFollowUp = async (markdown: string, attachments: PendingAttachment[]) => {
+  const onSendFollowUp = async (markdown: string, attachments: PendingAttachment[], isDraftCurrent: () => boolean, submitted: SubmittedDraft) => {
     // R2-F1: refuse at the submission boundary (legacy path included) while
     // unresolved custody or a pending settlement blocks this thread.
     if (custodyBlocksSendNow(slug, uploadScope)) throw new Error('send_blocked');
+    const hasFiles = !!uploadController?.readyRows().length || attachments.length > 0;
     // F7: only a message with Ready files uses file_commit/send_id custody;
     // a text-only send keeps the existing legacy path.
-    if (uploadController && uploadController.readyRows().length > 0) return onSendFollowUpQueued(markdown);
+    if (uploadController && uploadController.readyRows().length > 0) return onSendFollowUpQueued(markdown, isDraftCurrent, submitted.revision);
     if (!threadId || !slug) return;
     // Capture the destination + payload at first submit. A later thread/org
     // switch must not retarget this submission, and its late results must not
@@ -955,7 +973,21 @@ export function ThreadsPage(): JSX.Element {
     // succeed so a later send failure is never blamed on the last file.
     let failedUpload: PendingAttachment | null = null;
     try {
-      await preflight.mutateAsync({ slug: capturedSlug, context: 'thread_recipient', thread_id: capturedThreadId, body: markdown, canonicalAgentIds: knownAgentIds, bodyAgentIds: composerAgents.map(a => a.name), allowFounder: true });
+      const receiver = needsNamingDelivery(markdown)
+        ? await namingPreflight.mutateAsync({
+          slug: capturedSlug, body: markdown, recipients: [],
+          threadId: capturedThreadId, selection: bodyPicker.selectionFor(markdown),
+          references: hasFiles ? {
+            attachments: attachments.flatMap(a => runRefs.has(a.id) ? [runRefs.get(a.id)!] : []),
+            upload: attachments.some(a => !runRefs.has(a.id)),
+          } : { attachments: [], upload: false, requireText: true },
+        })
+        : undefined;
+      if (receiver) {
+        if (!isCurrent() || !isDraftCurrent()) throw new NamingDeliveryError('notSent');
+      } else {
+        await preflight.mutateAsync({ slug: capturedSlug, context: 'thread_recipient', thread_id: capturedThreadId, body: markdown, canonicalAgentIds: knownAgentIds, bodyAgentIds: composerAgents.map(a => a.name), allowFounder: true });
+      }
       const refs: ThreadAttachmentRef[] = [];
       for (const pending of attachments) {
         failedUpload = pending;
@@ -985,9 +1017,11 @@ export function ThreadsPage(): JSX.Element {
             threadId: capturedThreadId,
             purpose: 'thread attachment',
             retention: 'default',
+            naming: receiver?.comparison ? { ...receiver, comparison: receiver.comparison } : undefined,
           });
           ref = {
             artifact_name: uploaded.name,
+            generation: uploaded.generation,
             display_name: pending.file.name,
             content_type: attachmentContentType(pending.file),
           };
@@ -998,8 +1032,10 @@ export function ThreadsPage(): JSX.Element {
         refs.push(ref);
       }
       failedUpload = null;
+      if (receiver && (!isCurrent() || !isDraftCurrent())) throw new NamingDeliveryError('notSent');
       await sendFollowUp.mutateAsync({
         body_markdown: markdown,
+        ...(receiver ? { namingGeneration: receiver.generation, namingComparison: receiver.comparison, pinnedTarget: receiver.pinnedTarget } : {}),
         ...(refs.length ? { attachments: refs } : {}),
         destination: { slug: capturedSlug, threadId: capturedThreadId },
       } as Parameters<typeof sendFollowUp.mutateAsync>[0]);
@@ -1009,7 +1045,9 @@ export function ThreadsPage(): JSX.Element {
         setPendingAttachments([]);
       }
     } catch (err) {
-      if (isCurrent()) {
+      if (err instanceof NamingDeliveryError && err.outcome === 'unknown') {
+        submitted.markUnknown();
+      } else if (isCurrent()) {
         setComposerError({
           ...(failedUpload
             ? {
@@ -1267,7 +1305,9 @@ export function ThreadsPage(): JSX.Element {
           pinError={pinError ? t(pinError) : null}
           composer={
             <Composer
-              agents={composerIdentityOptions}
+              agents={bodyPicker.options}
+              namingDelivery={!!bodyPicker.generation}
+              onMentionSelected={bodyPicker.select}
               threadId={threadId ?? ''}
               orgSlug={slug ?? ''}
               disabled={activeThread.data?.status !== 'open'}
@@ -1281,6 +1321,7 @@ export function ThreadsPage(): JSX.Element {
                 textareaAria: t('threads.page.composer.textareaAria'),
                 send: t('threads.page.composer.send'),
                 sendTitle: t('threads.page.composer.sendTitle'),
+                deliveryUnknown: t('identity.deliveryUnknown'),
                 stop: t('threads.page.composer.stop'),
                 abortReply: t('threads.page.composer.abort'),
                 aborting: t('threads.page.composer.aborting'),
@@ -1308,9 +1349,28 @@ export function ThreadsPage(): JSX.Element {
               onDraftSettlementApplied={(seq) => { if (slug) draftSettlement.ack(slug, uploadScope, seq); }}
               uploads={uploadController && uploadState ? {
                 panel: <ThreadUploadQueue controller={uploadController} state={uploadState} locale={locale} />,
-                onFilesSelected: (files) => uploadController.addFiles(files, {
-                  kind: 'thread', draft_id: uploadController.draftId, thread_id: threadId ?? '',
-                }),
+                onFilesSelected: async (files, markdown, isDraftCurrent) => {
+                  if (!slug || !threadId || !files.length) return;
+                  const generation = submissionGenRef.current;
+                  try {
+                    const receiver = needsNamingDelivery(markdown) ? await namingPreflight.mutateAsync({
+                      slug, body: markdown, recipients: [], threadId, selection: bodyPicker.selectionFor(markdown),
+                      privateFiles: { draftId: uploadController.draftId },
+                    }) : undefined;
+                    const naming = receiver?.comparison ? { ...receiver, comparison: receiver.comparison } : undefined;
+                    if (receiver && (!naming || naming.pinnedTarget !== uploadController.targetGeneration)) {
+                      throw new NamingDeliveryError('notSent');
+                    }
+                    if (generation !== submissionGenRef.current || !isDraftCurrent()) return;
+                    uploadController.addFiles(files, {
+                      kind: 'thread', draft_id: uploadController.draftId, thread_id: threadId,
+                    }, naming);
+                  } catch (err) {
+                    if (generation === submissionGenRef.current) {
+                      setComposerError({ detail: namingAddressError(err) ?? classifyThreadError(err) });
+                    }
+                  }
+                },
                 hasFiles: uploadController.readyRows().length > 0,
                 sendBlocked: !uploadController.canSend(),
                 frozen: uploadController.mutationsLocked(),
@@ -1487,9 +1547,14 @@ function DetailColumn({
   useEffect(() => {
     if (viewerSelection && !viewerCurrent) setViewerSelection(null);
   }, [viewerSelection, viewerCurrent]);
+  const detailRef = useRef<HTMLElement>(null);
+  const holdThreadRange = useViewerScrollRange(viewerCurrent, `${slug}/${threadId}/${targetGeneration}`);
   const openViewer = useCallback((attachment: ThreadAttachment) => {
-    if (slug && threadId) setViewerSelection({ attachment, slug, threadId, generation: targetGeneration });
-  }, [slug, threadId, targetGeneration]);
+    if (!slug || !threadId) return;
+    const panes = detailRef.current?.querySelectorAll<HTMLElement>('[data-thread-pane]');
+    if (panes) holdThreadRange(panes);
+    setViewerSelection({ attachment, slug, threadId, generation: targetGeneration });
+  }, [slug, threadId, targetGeneration, holdThreadRange]);
   // Latest responder state per agent — feeds the participants rail status
   // column (honest, derived from the same responder_status the strip shows).
   const statusByAgent = useMemo(() => latestResponderStatusByAgent(messages), [messages]);
@@ -1622,7 +1687,7 @@ function DetailColumn({
   };
 
   return (
-    <section className="flex h-full flex-col">
+    <section ref={detailRef} className="flex h-full flex-col">
       {/* THR-099 a-thread-detail cap: the mockup .td-grid caps the WHOLE
           two-pane surface (back link + header + convo + rail) at 1180 centered
           with height:100% and INTERNALLY-scrolling panes. Surgical mx-auto
@@ -1631,7 +1696,7 @@ function DetailColumn({
           stream and rail keep their own overflow-auto; nothing functional
           changes — presentational cap only. */}
       <div className="max-w-content mx-auto flex min-h-0 w-full flex-1 flex-col">
-      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto md:flex-row md:overflow-hidden">
+      <div data-thread-pane="" className="flex min-h-0 flex-1 flex-col overflow-y-auto md:flex-row md:overflow-hidden">
         <div className="flex min-h-64 min-w-0 shrink-0 flex-col md:min-h-0 md:flex-1">
           {/* THR-376 mockup .td-grid: the header (.td-head) sits at the top of
               the conversation column, so the rail runs the full height. */}
@@ -1713,6 +1778,7 @@ function DetailColumn({
             the 300px rail (THR-376 mockup .td-grid `1fr 300px`, .rail padding 20,
             sections 22px apart). Both panes stay mounted with every control. */}
         <aside
+          data-thread-pane=""
           aria-label={t('threads.page.rail.aria')}
           className="border-border-default md:w-rail-wide flex w-full min-w-0 shrink-0 flex-col gap-5.5 overflow-auto border-t p-5 md:border-t-0 md:border-l"
         >
@@ -2152,7 +2218,7 @@ function ThreadDetailTranscript({ messages, loading, slug, threadId, nowMs, repl
     // `relative` makes this scroller the containing block for the sr-only
     // (position:absolute) speaker/system-event labels; without it they escape
     // to the initial containing block and window-scroll the whole app (MEM-116).
-    <div className="@container relative h-full overflow-auto">
+    <div data-thread-pane="" className="@container relative h-full overflow-auto">
       <div className="px-3.5 pt-1 pb-5 @xl:px-7 @xl:pt-2 @xl:pb-7">
       <div className="mx-auto flex w-full max-w-3xl min-w-0 flex-col">
         {rows.map((row, i) => {

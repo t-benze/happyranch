@@ -285,6 +285,7 @@ class HomeActivationStore:
         with self._io._publication_parent(relative) as (parent, revalidate):
             if path == ACTIVATION_PATH:
                 self._io._check_directory(parent, relative, (0o700, self._io.root_owner))
+                self._io._release_epoch(parent)
             yield parent, revalidate
 
     def _read_at(self, parent: int, name: str) -> bytes:
@@ -359,10 +360,12 @@ class HomeActivationStore:
         self._publish_record(ACTIVATION_PATH, data, expected=expected, parse=HomeActivationReceipt.parse)
 
     def _publish_record(self, path: str, data: bytes, *, expected: object | None,
-                        parse: Callable[[bytes], object]) -> None:
+                        parse: Callable[[bytes], object], held: int | None = None) -> None:
         """Shared A5 writer; each closed store owns paths and transition checks."""
         try:
             with self._parent(path) as (parent, revalidate):
+                if held is not None and not os.path.samestat(os.fstat(parent), os.fstat(held)):
+                    raise HomeActivationError("state")
                 name = Path(path).name
                 self._io._headscale_no_pending(parent, name)
                 previous = None
@@ -376,6 +379,7 @@ class HomeActivationStore:
                             or _signature(os.stat(name, dir_fd=parent, follow_symlinks=False)) != before):
                         raise HomeActivationError("transition")
                 pending = "." + name + ".pending"
+                revalidate()
                 descriptor = os.open(pending, os.O_WRONLY | os.O_CREAT | os.O_EXCL
                                      | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=parent)
                 try:
@@ -400,6 +404,7 @@ class HomeActivationStore:
                                 or _signature(os.stat(name, dir_fd=parent, follow_symlinks=False)) != before):
                             raise HomeActivationError("transition")
                         updating = True
+                    revalidate()
                     self._io._rename_provision_entry(parent, pending, name, updating=updating)
                     os.fsync(parent)
                     revalidate()

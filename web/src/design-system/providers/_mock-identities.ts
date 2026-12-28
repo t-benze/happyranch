@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tansta
 import { MOCK_AGENTS } from '@/mocks';
 import { useOrgSlugOptional } from '@/lib/orgSlug';
 import { ApiError, type IdentityList, type IdentityView } from '@/lib/api';
-import { bodyAddresses, IdentityAddressError, isEditableAddressableName, type AddressPreflight } from '@/lib/api/identities';
+import { bodyAddresses, IdentityAddressError, isEditableAddressableName, NamingDeliveryError, type AddressPreflight } from '@/lib/api/identities';
 import type { IdentitiesApi } from './DataContext';
 
 type Model = { identities: IdentityView[]; claims: Record<string, { kind: IdentityView['kind']; id: string }> };
@@ -82,4 +82,7 @@ export const mockIdentitiesApi: IdentitiesApi = {
       return { recipients };
     }, retry: false });
   },
+  usePreflightNamingDelivery: () => useMutation({ mutationFn: async () => {
+    throw new NamingDeliveryError('notSent');
+  }, retry: false }),
 };

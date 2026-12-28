@@ -7,6 +7,7 @@ import os
 import re
 from dataclasses import dataclass, replace
 
+from runtime.remote_access.source_record import _check_release
 from runtime.remote_access.home_activation import (
     CONTROL_URL, HomeActivationReceipt, HomeActivationStore, _signature,
 )
@@ -341,6 +342,7 @@ class HomeLiveConfigOwner:
         with self._io._publication_parent() as (parent, check):
             self._io._headscale_no_pending(parent, name)
             pending = "." + name + ".pending"
+            _check_release()
             descriptor = os.open(pending, os.O_WRONLY | os.O_CREAT | os.O_EXCL
                                  | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=parent)
             try:

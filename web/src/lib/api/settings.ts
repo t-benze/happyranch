@@ -1,4 +1,4 @@
-import { request } from './client';
+import { ApiError, request } from './client';
 import type { SettingsSnapshot, OrgSettingsPatch, NextWakesResponse, DaemonCapacitySnapshot, DaemonCapacityWrite } from './types';
 
 // ── Registration token mint (THR-052 PR-3) ──
@@ -46,6 +46,71 @@ export const mintRuntimeRegistrationToken = (
 
 export const getSettings = (slug: string): Promise<SettingsSnapshot> =>
   request(`/orgs/${slug}/settings`);
+
+// Model IDs share a prefix with Tailwind text utilities. Keep the exact wire
+// names in the type without declaring utility class literals.
+type TextEmbedding<Variant extends string> = `${'text'}-embedding-${Variant}`;
+
+type MemoryDestination = (
+  | { provider: 'openai'; model: TextEmbedding<'3-small' | '3-large'> }
+  | { provider: 'qwen'; model: TextEmbedding<'v4'>; region: 'beijing' | 'singapore' | 'hong-kong' }
+  | { provider: 'custom'; base_url: string; model: string }
+);
+
+export type MemoryConnectionTest = { api_key: string } & MemoryDestination;
+export type MemoryConnectionStatus = {
+  revision: string;
+  enabled: boolean;
+  agents: string[];
+  connection: (MemoryDestination & { dimensions: number; version: number }) | null;
+  issue: 'storage_unavailable' | null;
+};
+
+const localMemory = { redirect: 'error', replayOnUnauthorized: false } as const;
+
+export const getMemoryConnection = (slug: string): Promise<MemoryConnectionStatus> =>
+  request(`/orgs/${encodeURIComponent(slug)}/settings/memory/status`, localMemory);
+
+// Only an explicit owner action may send this request. Never cache or replay the body.
+export const testMemoryConnection = async (
+  slug: string,
+  body: MemoryConnectionTest,
+  signal?: AbortSignal,
+  revision?: string,
+): Promise<{ dimensions: number; proof?: string }> => {
+  const result = await request<{ dimensions: number; proof?: string }>(`/orgs/${encodeURIComponent(slug)}/settings/memory/test`, {
+    method: 'POST',
+    // Both desktop adapters forward JSON and filter nonstandard headers.
+    body: revision === undefined ? body : { ...body, revision },
+    signal,
+    ...localMemory,
+  });
+  if (revision !== undefined && !result.proof) {
+    throw new ApiError(409, 'stale_review', { code: 'stale_review' });
+  }
+  return result;
+};
+
+export const confirmMemoryConnection = (
+  slug: string,
+  body: { revision: string; proof: string; dimensions: number; selection: MemoryConnectionTest; agents: string[] },
+): Promise<MemoryConnectionStatus> =>
+  request(`/orgs/${encodeURIComponent(slug)}/settings/memory/confirm`, { ...localMemory, method: 'POST', body });
+
+export const changeMemoryAgents = (
+  slug: string, body: { revision: string; agents: string[] },
+): Promise<MemoryConnectionStatus> =>
+  request(`/orgs/${encodeURIComponent(slug)}/settings/memory/change`, { ...localMemory, method: 'POST', body });
+
+export const removeMemoryAgent = (
+  slug: string, body: { revision: string; agent: string },
+): Promise<MemoryConnectionStatus> =>
+  request(`/orgs/${encodeURIComponent(slug)}/settings/memory/remove`, { ...localMemory, method: 'POST', body });
+
+export const disableMemoryConnection = (
+  slug: string, body: { revision: string },
+): Promise<MemoryConnectionStatus> =>
+  request(`/orgs/${encodeURIComponent(slug)}/settings/memory/disable`, { ...localMemory, method: 'POST', body });
 
 export const putOrgSettings = (
   slug: string,

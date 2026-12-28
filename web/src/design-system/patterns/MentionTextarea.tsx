@@ -12,8 +12,8 @@
  * inserts a literal newline. IME composition is respected — Enter while
  * composing CJK input commits the composition without triggering submit.
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { openMention } from '@/lib/threadMentions';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { openMention, openNamingMention } from '@/lib/threadMentions';
 import { MentionAutocomplete } from './MentionAutocomplete';
 import type { AddressOption } from './MentionAutocomplete';
 
@@ -39,6 +39,8 @@ export interface MentionTextareaProps {
   value: string;
   onChange: (next: string) => void;
   agents: AddressOption[];
+  namingDelivery?: boolean;
+  onMentionSelected?: (agent: AddressOption) => void;
   /** Fires on Enter when the mention popup is closed. */
   onSubmit?: (value: string) => void;
   disabled?: boolean;
@@ -58,6 +60,8 @@ export function MentionTextarea({
   value,
   onChange,
   agents,
+  namingDelivery,
+  onMentionSelected,
   onSubmit,
   disabled,
   placeholder,
@@ -69,17 +73,19 @@ export function MentionTextarea({
   className,
 }: MentionTextareaProps): JSX.Element {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const nextCaret = useRef<number | null>(null);
   useAutoGrow(textareaRef, value);
 
   const [mention, setMention] = useState<
-    | { query: string; tokenStart: number; anchor: { x: number; y: number; width: number; height: number } }
+    | { query: string; tokenStart: number; end: number; anchor: { x: number; y: number; width: number; height: number } }
     | null
   >(null);
 
   const mentionMatches = useMemo(() => {
     if (!mention) return [];
-    const q = mention.query.toLowerCase();
-    return agents.filter((a) => (a.name.toLowerCase().startsWith(q) || a.addressable_name?.toLowerCase().startsWith(q))).slice(0, 8);
+    const fold = (value: string) => value.normalize('NFD').toLowerCase();
+    const q = fold(mention.query);
+    return agents.filter((a) => (fold(a.name).startsWith(q) || fold(a.addressable_name ?? '').startsWith(q))).slice(0, 8);
   }, [mention, agents]);
 
   const popupOpen = mentionMatches.length > 0;
@@ -88,31 +94,39 @@ export function MentionTextarea({
     const el = textareaRef.current;
     if (!el || disabled) { setMention(null); return; }
     const caret = el.selectionStart ?? 0;
-    const m = openMention(value, caret);
+    const m = namingDelivery ? openNamingMention(value, caret) : openMention(value, caret);
     if (!m) { setMention(null); return; }
     const rect = el.getBoundingClientRect();
-    setMention({ query: m.query, tokenStart: m.tokenStart, anchor: { x: rect.left, y: rect.top, width: rect.width, height: rect.height } });
-  }, [value, disabled]);
+    setMention({ ...m, end: 'end' in m ? Number(m.end) : caret, anchor: { x: rect.left, y: rect.top, width: rect.width, height: rect.height } });
+  }, [value, disabled, namingDelivery]);
 
   useEffect(() => { refreshMention(); }, [refreshMention]);
+  useLayoutEffect(() => {
+    const el = textareaRef.current;
+    if (el && nextCaret.current !== null) {
+      const caret = nextCaret.current;
+      nextCaret.current = null;
+      el.focus();
+      el.setSelectionRange(caret, caret);
+    }
+  }, [value, mention]);
 
   const acceptMention = useCallback((agent: AddressOption) => {
     if (!mention) return;
     const el = textareaRef.current;
     if (!el) return;
-    const caret = el.selectionStart ?? 0;
     const before = value.slice(0, mention.tokenStart);
-    const after = value.slice(caret);
-    const inserted = `@${agent.addressable_name ?? agent.name} `;
+    const after = value.slice(mention.end);
+    const name = agent.addressable_name ?? agent.name;
+    const inserted = namingDelivery
+      ? `@[${name}]${!after || /^[\p{L}\p{M}\p{N}_\]-]/u.test(after) ? ' ' : ''}`
+      : `@${name} `;
     const next = before + inserted + after;
+    nextCaret.current = (before + inserted).length;
+    onMentionSelected?.(agent);
     onChange(next);
     setMention(null);
-    queueMicrotask(() => {
-      const newCaret = (before + inserted).length;
-      el.setSelectionRange(newCaret, newCaret);
-      el.focus();
-    });
-  }, [value, mention, onChange]);
+  }, [value, mention, onChange, namingDelivery, onMentionSelected]);
 
   return (
     <>

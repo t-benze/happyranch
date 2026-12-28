@@ -256,13 +256,21 @@ class DirectConnectAuthorityStore:
 
     def __init__(self, db_path: str | Path | None, runtime_root: Path | None = None) -> None:
         self._runtime_root = runtime_root
+        self._lock = threading.RLock()
         self._conn = sqlite3.connect(
             str(db_path) if db_path is not None else ":memory:", check_same_thread=False
         )
-        self._conn.row_factory = sqlite3.Row
-        self._lock = threading.RLock()
-        self._conn.execute("PRAGMA journal_mode=WAL")
-        self._init_schema()
+        try:
+            self._conn.row_factory = sqlite3.Row
+            self._conn.execute("PRAGMA journal_mode=WAL")
+            self._init_schema()
+        except BaseException as primary:
+            try:
+                self.close()
+            except BaseException as cleanup:
+                primary._direct_store_close = (self, cleanup)
+                primary.add_note("direct store close failed: " + type(cleanup).__name__)
+            raise
 
     def _table_exists(self, table_name: str) -> bool:
         return (

@@ -971,7 +971,7 @@ resource peaks. Rejected secret evidence includes **no content or secret detail*
 | T23 A14/A17 old sources | Private historical IDs; shared names pinned/unpinned/missing metadata; shared expired/deleted/replaced/pending states; replace unpinned G1 with G2 between scan and commit; disable writer/preview | Same historical source/lifecycle, no migration/renewal/substitution; old shared attachments open; new send pins scanned generation/hash/identity or refuses/rescans on CAS mismatch, never binds unscanned G2. Accepted large private Download works with switch off and reader-floor rollback. | H/B/N/C; seeded legacy DB +reader-floor build |
 | T24 CLI | New/old client-daemon pairs, short/long source, source mutates, SIGINT with confirmed/unknown cancel, fetch failure | Bounded chunked upload/fetch, progress/stdout contract, declared exits; >10 MiB old-daemon refusal no shared fallback; new daemon accepts legacy small path. | C/H; actual CLI processes |
 | T25 A15 memory done-test | 1/10MiB/100MB/1GB, two upload clients +legacy multipart +four slow downloads +send scan; connector newline-free, missing/false-length and oversized full-200 responses; cancel/revoke stalled remote reads | Logical byte budgets including connector two-upload/four-read slots enforced, RSS/PSS plateau documented; no 1 GB allocation; admission slots refuse excess before body buffering, guard/partial cleanup releases slots on cancel/revocation. Counter and OS measurements agree within explained allocator overhead. | H/B/N; profiler/shaping dev venue +connector process |
-| T26 A08/A09/A13 previews | Existing PRD byte/line/node/pixel budgets at −1/exact/+1, hostile Markdown/HTML/SVG/PDF and codec negatives | Bounded fetch/decode and safe fallback; no active/external content; original Download unaffected. No new preview class. | B/N; Phase 1 fixture matrix +network capture |
+| T26 A08/A09/A13 previews | Existing PRD byte/line/node/pixel budgets at −1/exact/+1, hostile Markdown/HTML/SVG/PDF and codec negatives | Bounded fetch/decode and safe fallback, no external requests, active HTML only in the isolated Thread detail document (THR-458), original Download unaffected. | B/N; Phase 1 fixture matrix +network capture |
 | T27 A01/A16/R3 | Both entry points/repeated occurrences, focused Markdown link, async/error/locale redraw, nonzero nested scroll; Close/Esc | Exact focus/reading/thread position and draft/caret retained; no stale title fallback when link remains; modal trap incl Shift+Tab, inert background. | B/N; 1440×900 and 390×844 EN/zh-CN light/dark 200% +screen reader |
 | T28 A15/A16 | 30 play/seek/open/close plus 30 interrupted cycles, reduced motion, locale changes while uploading/playing | Cleanup within timing/memory bounds; no live owned worker/URL/handle/request after close except explicit Download custody; no locale-triggered mutation or replay. | B/N; process/heap/handle profiler +requests |
 
@@ -1015,15 +1015,40 @@ API, storage, limits, preview budgets and access rules are unchanged.
   guests by their seat label). Shared Artifacts draw a shared glyph.
   Accessible names carry full name, type, size and scope; the sender line is
   the list entry's accessible description.
-- **Viewer.** Two header rows at every width: middle-truncated title with
-  Download and Close (44 px targets), then scope (private files: "Private to
-  this thread", viewer only) · type · size · Details. Details holds full name,
-  exact bytes, MIME type, access and the supported-format help.
+- **Thread detail viewer (THR-458).** The first row holds the truncated name,
+  Full screen for previewable files, permitted Download and Close (44 px targets).
+  When space is tight, keep a visible ellipsis and the complete extension.
+  Shorten the visible stem so the title stays clear of the action buttons
+  and their focus rings.
+  The second row holds private scope, type, size and Details. Details holds the
+  full name, exact bytes, MIME type, access and format help. Expand the same
+  dialog using native full screen with a window fallback. Exit or one Esc
+  returns to the mounted preview. Preserve the current page, zoom, pan,
+  reading position and playback through every resize in both directions.
+  In a positioned or scaled HTML document, repeated End presses or jumps
+  to the last section must stop at the same content edge on both axes.
+  Preserve the latest deliberate position through late resizes, even when
+  a breakpoint changes scale or a scrollbar appears or disappears. Keep
+  the final line visible on return and honor subsequent movement.
+  A backdrop press must leave focus inside the open viewer, including
+  on the Full screen button when it has focus after Exit or Esc.
+  Close or a separate normal Esc, including from a focused HTML field,
+  restores opener focus and keeps the transcript, rail and draft intact.
+  Explicit .html and .htm files have a self-contained file notice under the
+  metadata and a 1 MiB raw limit. Withhold the file unless isolation through
+  interaction is assured. Only the verified opaque browser document may
+  receive one complete file. Both desktop Main viewers stay frame-free.
+  Preserve the original Download subject to existing access and transfer
+  rules. See the
+  [viewer contract](../agent-guides/features-and-invariants.md#thread-attachment-viewer-thr-413-phase-1)
+  for completeness, error priority and recovery.
 - **Shared Artifacts retention.** One compact row "Shared with org · Kept until
   …" with Retention details and Renew…/Restore…; the explanation and the
   existing renew/restore forms open in a bounded panel (the whole retention
   section is capped at 45% of the viewer and the panel scrolls inside it, so
-  the reading region keeps its space). Never shown on private
+  the reading region keeps its space). With Details open, both panels share
+  the space below the header and scroll independently. Keep the form values,
+  preview and Retry reachable without moving the header. Never shown on private
   thread files. Renew/Restore availability is unchanged from THR-417: the
   row adds no Renew where none existed (`noExpiry`), and a pending-policy file
   without a deadline (`pendingNoExpiry`) keeps Renew; no hold state is

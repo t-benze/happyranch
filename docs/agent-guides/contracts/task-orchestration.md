@@ -51,6 +51,21 @@ pointer IDs in render order, with unique/disjoint exposure lists. See the
 [orchestrator contract](../orchestrator-contracts.md) for session binding and
 single-pass render accounting.
 
+`memory_matching.rank_memory_vectors` is a standalone local comparison. Task
+launch and the keyword digest do not call it. The caller supplies one screened
+snapshot of unique note IDs for the same org, permanent agent, grant and model.
+The matcher rounds signed cosine to 15 decimal places before applying the
+inclusive provisional floor of 0.80. It ranks by that same rounded score
+in descending order, breaking ties by ascending ID, without padding.
+The floor carries no provider quality claim.
+
+Vectors must have 1–8,192 finite numeric components and a finite nonzero norm.
+Unusable notes and widths differing from the query are skipped. An unusable
+query, more than 1,024 notes or expiry of the caller's absolute monotonic
+deadline returns no IDs. Comparison shares the caller's remaining time and
+discards partial results on expiry. The caller owns eligibility, revision and
+access rechecks, keyword fallback, deduplication, packing and impression order.
+
 ## Founder cancellation and delegated parent wake
 
 After the founder task-cancel route commits, it calls the existing parent-wake

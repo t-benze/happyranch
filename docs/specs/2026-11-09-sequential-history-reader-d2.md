@@ -14,6 +14,10 @@ original five-second deadline. Complete observations, including default and
 startup reads, settle transient record/run parse and comparison bytes,
 acquired rows and work after each check. Complete table data and retained native
 Coding sources/audit objects stay charged through explicit retention accounting.
+C pays for the wait-only receipt lookup once per discovery across all result
+pages. Only the current snapshot supplies candidate IDs. Complete observations
+release callback copies at run exit, while writers retain them for the snapshot.
+Neither operation refunds SQL steps.
 The record allowance is never larger than the existing remaining allowance;
 exhaustion is sticky; nested checks share the outer record's allowance. A/B,
 row, SQL and deadline limits are unchanged. Startup

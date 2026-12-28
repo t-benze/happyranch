@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Protocol
 
+from runtime.remote_access.source_record import _check_release
 from runtime.remote_access import headscale_service, home_admin, installer
 from runtime.remote_access.home_activation import (
     IDENTITY_KEYS, INVITE_CONFIG_PATH, MEMBER_PATHS, HomeActivationReceipt, HomeActivationStore,
@@ -406,10 +407,13 @@ class HomeActivationOwner(HomeSystemdProcessOwner):
                 self._policy_renewal_pending = False
                 self._common(receipt)  # Strict require_current BEFORE manager effects.
                 self._source.require(receipt)
+                _check_release()
                 self._io.manager.daemon_reload()
                 self._source.require(receipt)
+                _check_release()
                 self._io.manager.enable(_HEADSCALE)
                 self._source.require(receipt)
+                _check_release()
                 self._io.manager.start(_HEADSCALE, timeout=45)
             elif effect == "db_users":
                 users = self._admin.list_users(timeout_s=5)
@@ -421,6 +425,7 @@ class HomeActivationOwner(HomeSystemdProcessOwner):
                 for name in ("happyranch-node", "happyranch-invite"):
                     if name not in names:
                         self._source.require(receipt)
+                        _check_release()
                         self._admin.create_user(name=name, timeout_s=5)
             elif effect == "credential_staging":
                 key = self._key(receipt)
@@ -449,6 +454,7 @@ class HomeActivationOwner(HomeSystemdProcessOwner):
                 publish_home_unit(self._io, _SIDECAR, legacy=legacy,
                                   home=self._sidecar_unit(), require=require_publication)
                 self._source.require(receipt)
+                _check_release()
                 self._io.manager.daemon_reload()
                 self._managed_fragments(require_home=True)
                 # The coordinator already owns the SAME activation-directory
@@ -457,11 +463,14 @@ class HomeActivationOwner(HomeSystemdProcessOwner):
                 self._io._renew_policy_locked(fresh_auth=True)
                 from runtime.remote_access.policy_renew_units import TIMER_NAME
                 self._source.require(receipt)
+                _check_release()
                 self._io.manager.enable(TIMER_NAME)
                 for name in ("happyranch-release-verifier.socket", _TARGET):
                     self._source.require(receipt)
+                    _check_release()
                     self._io.manager.enable(name)
                 self._source.require(receipt)
+                _check_release()
                 self._io.manager.start(_TARGET, timeout=250)
                 # Like install(), discard the private enrollment input after start.
                 # No stop/retry/rollback on loss: coordinator records uncertainty.

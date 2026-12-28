@@ -47,6 +47,15 @@ public struct SurfaceAllowList: Sendable {
     /// `POST /agents/*/memory/entries/search` via plain `contains`.
     private let deniedSegmentEndsWithSuffixes: [(method: String, segment: String, suffix: String)]
 
+    private static let localMemory: [(String, String)] = [
+        ("GET", "/settings/memory/status"),
+        ("POST", "/settings/memory/test"),
+        ("POST", "/settings/memory/confirm"),
+        ("POST", "/settings/memory/change"),
+        ("POST", "/settings/memory/remove"),
+        ("POST", "/settings/memory/disable"),
+    ]
+
     // MARK: - Default policy
 
     /// The authoritative v2 remote-surface deny gate.
@@ -72,7 +81,7 @@ public struct SurfaceAllowList: Sendable {
 
         // ── Exact-match routes (no template placeholders) ──────────────────
         // These are denied for specific methods only.
-        let exactDenies: [(String, String)] = [
+        let exactDenies: [(String, String)] = localMemory + [
             // CLI-only live-agent secret reads (route classification, THR-400 seq65).
             ("POST", "/secrets/get"),
             ("POST", "/secrets/list"),
@@ -299,9 +308,13 @@ public struct SurfaceAllowList: Sendable {
         guard rawPath.hasPrefix("/"), !rawPath.hasPrefix("//"), !rawPath.contains("#") else {
             return false
         }
-        // Compare CLI-only secret, workflow and guest families with one-pass
+        // Compare local-only actions and route families with one-pass
         // denial normalization. Wildcards match one ID only; no extra allows.
         for candidate in [rawPath, path].map(Self.stageDenialCandidate) {
+            if Self.localMemory.contains(where: { $0.0 == method && $0.1 == candidate }),
+               deniedMethods.contains("\(method) \(candidate)") {
+                return false
+            }
             if method == "POST",
                ["/secrets/get", "/secrets/list", "/guests/mcp",
                 "/workflows/sequential/cancel-close-never-launched"].contains(candidate),
@@ -309,6 +322,25 @@ public struct SurfaceAllowList: Sendable {
                 return false
             }
             let parts = candidate.split(separator: "/", omittingEmptySubsequences: false)
+            if ["POST", "PUT"].contains(method),
+               deniedMethods.contains("POST /threads/compose-as-agent"),
+               parts.count >= 6, parts[0].isEmpty, parts[1] == "naming-delivery", parts[2] == "v1",
+               !parts[3].isEmpty, parts[4] == "threads", parts[5] == "compose-as-agent" {
+                if method == "POST",
+                   parts.count == 6 || (parts.count == 7 && parts[6] == "preflight")
+                       || (parts.count == 8 && parts[6] == "status" && !parts[7].isEmpty) {
+                    return false
+                }
+                if parts.count >= 8, parts[6] == "thread-file-operations", !parts[7].isEmpty {
+                    let suffix = Array(parts.dropFirst(8))
+                    if (method == "PUT" && (suffix.isEmpty
+                            || (suffix.count == 2 && ["check", "store"].contains(suffix[0]) && !suffix[1].isEmpty)))
+                        || (method == "POST" && suffix.count == 1
+                            && ["checked", "finalize", "status", "cancel"].contains(suffix[0])) {
+                        return false
+                    }
+                }
+            }
             if method == "GET", candidate == "/workflows/sequential/source-runs",
                deniedMethods.contains("GET \(candidate)") {
                 return false

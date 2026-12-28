@@ -241,8 +241,9 @@ class _ReadBudget(_Budget):
     def step(self) -> None:
         self.check()
         self.traversed += 1
-        _budget_check(self.traversed <= 65536, lambda ok: _require(ok, 'read_work_exhausted'),
-                      self, 'work', 1, 65536 - self.traversed + 1)
+        limit = self.traversal_limit
+        _budget_check(self.traversed <= limit, lambda ok: _require(ok, 'read_work_exhausted'),
+                      self, 'work', 1, limit - self.traversed + 1)
 
     def candidate(self) -> None:
         self.check()
@@ -618,7 +619,8 @@ def _read_layout(conn: sqlite3.Connection, observed: _ReadBudget,
     raise ValueError('workflow_seq_complete_layout_mismatch')
 
 
-def _native_contract(conn: sqlite3.Connection, budget: _ReadBudget) -> dict[str, tuple[tuple, ...]]:
+def _native_contract(conn: sqlite3.Connection, budget: _ReadBudget, *,
+                     observe_tasks_ddl: Callable[[str], None] | None = None) -> dict[str, tuple[tuple, ...]]:
     native = {}
     for table, key_type, columns in (
         ('tasks', 'TEXT', {'id', 'parent_task_id', 'assigned_agent', 'current_session_id'}),
@@ -635,6 +637,8 @@ def _native_contract(conn: sqlite3.Connection, budget: _ReadBudget) -> dict[str,
                  and sum(bool(row[5]) for row in metadata.values()) == 1, 'native_key_invalid')
         if table == 'task_results':
             _require('AUTOINCREMENT' in found[1].upper(), 'native_integer_identity_required')
+        elif observe_tasks_ddl is not None:
+            observe_tasks_ddl(found[1])
     return native
 
 

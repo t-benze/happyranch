@@ -486,7 +486,9 @@ happyranch jobs output JOB-019                          # fetch the full capture
 happyranch jobs output JOB-019 --stream stderr --max-bytes 5000000
 happyranch jobs tail JOB-019 --stream stdout --lines 100
 happyranch jobs wait JOB-019 --timeout-seconds 30
-happyranch jobs stop JOB-019
+happyranch jobs stop JOB-019                            # founder
+# Owner or current manager of the worker who started the job. Use your own task and session.
+happyranch jobs stop JOB-019 --org ORG --task-id TASK --session-id SID
 ```
 
 The same surface is in the web UI at `/jobs` (list with status chips,
@@ -579,6 +581,11 @@ scripts/daemon.sh start    # start in background (binds to localhost:8765)
 scripts/daemon.sh status   # check if running
 scripts/daemon.sh stop --force     # graceful shutdown (default daemon needs --force)
 ```
+
+Linux source Home sharing is unavailable in this build. The reserved
+`start --home` request requires a matching installed companion and fails
+before launch if it is missing. Use plain `start` for local work.
+A local startup message alone never means sharing is enabled.
 
 On first start, HappyRanch requests owner-only permissions (`0700`) for a new
 daemon home (`~/.happyranch` by default). It leaves existing permissions alone.

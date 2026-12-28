@@ -26,6 +26,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable, Iterator
 
+from runtime.remote_access.source_record import _check_release, _require_release
 from runtime.remote_access import headscale_service as headscale, home_refresh_fence
 from runtime.remote_access.home_activation import ACTIVATION_PATH, HomeActivationReceipt, _signature
 from runtime.remote_access.home_activation_txn import (
@@ -102,6 +103,7 @@ def run_native(argv: list[str], *, timeout: float, deadline: float, custody_fd: 
     if (until <= time.monotonic() or type(custody_fd) is not int
             or (input_bytes is not None and len(input_bytes) > 65536)):
         raise RefreshRefused()
+    _check_release()
     process = subprocess.Popen(('/usr/bin/python3', '-I', '-c', _SUPERVISOR,
         _NATIVE_WORKER, str(os.getpid()), '100000',
         str(Path(__file__).with_name('helper_custody.py'))), stdin=subprocess.PIPE,
@@ -168,6 +170,7 @@ def _journal_pending(io: ManagedInstaller, parent: int, *, name: str = NAME,
             or (named.st_uid, named.st_gid) != io.root_owner
             or stat.S_IMODE(named.st_mode) != 0o600 or named.st_size > maximum):
         raise RefreshRefused()
+    _check_release()
     descriptor = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=parent)
     try:
         before = os.fstat(descriptor)
@@ -337,6 +340,7 @@ def _refresh_pending(io: ManagedInstaller, *, retire: bool = False) -> None:
                     check()
                     if _signature(os.stat(leaf, dir_fd=parent, follow_symlinks=False)) != signature:
                         raise RefreshRefused()
+                    _check_release()
                     os.unlink(leaf, dir_fd=parent)
             # Repeat durability even after an interrupted unlink acknowledgement.
             os.fsync(parent)
@@ -380,6 +384,7 @@ def _address_recovery_status(io: ManagedInstaller, uid: int) -> str | None:
                     or (before.st_uid, before.st_gid) not in owners
                     or stat.S_IMODE(before.st_mode) not in modes or before.st_size > maximum):
                 raise RefreshRefused()
+            _check_release()
             descriptor = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
                                  dir_fd=directory)
             with os.fdopen(descriptor, 'rb') as stream:
@@ -549,8 +554,10 @@ def _write_holder(io: ManagedInstaller, value: dict, *, expected: dict | None) -
             check()
             if _signature(os.stat(pending, dir_fd=parent, follow_symlinks=False)) != signature:
                 raise RefreshRefused()
+            _check_release()
             os.unlink(pending, dir_fd=parent)
             os.fsync(parent)
+        _check_release()
         descriptor = os.open(pending, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
                              0o600, dir_fd=parent)
         try:
@@ -563,6 +570,7 @@ def _write_holder(io: ManagedInstaller, value: dict, *, expected: dict | None) -
             check()
             if _holder_record(io) != expected:
                 raise RefreshRefused()
+            _check_release()
             os.replace(pending, _HOLDER_NAME, src_dir_fd=parent, dst_dir_fd=parent)
             os.fsync(parent)
             check()
@@ -601,7 +609,8 @@ def hold_refresh(io: ManagedInstaller, deadline: float, dispatch: Callable[[], i
         try:
             custody = Custody(os.getppid())
             directory = setup.enter_context(HomeActivationTransactionStore(
-                root=io.root, root_owner=io.root_owner).locked())
+                root=io.root, root_owner=io.root_owner)._exclusive())
+            bind_producer = setup.enter_context(io._pin_release(directory))
             io._home_refresh_outer_fd = io._home_refresh_custody_fd = directory
             reader, writer = os.pipe2(os.O_CLOEXEC)
             opened.extend((reader, writer))
@@ -612,6 +621,7 @@ def hold_refresh(io: ManagedInstaller, deadline: float, dispatch: Callable[[], i
             sys.stdout.flush()
             if custody.cancelled or time.monotonic() >= deadline:
                 raise RefreshRefused()
+            _require_release(directory)
             original, digest = _holder_record(io), _holder_digest(io)
             if not _holder_settled(io, read_record(io), original, legacy=True):
                 raise RefreshRefused()
@@ -648,6 +658,7 @@ def hold_refresh(io: ManagedInstaller, deadline: float, dispatch: Callable[[], i
                 os.close(writer)
                 os.write(ready_writer, b'1')
                 os.close(ready_writer)
+                bind_producer()
                 code = dispatch()
                 sys.stdout.flush()
             except BaseException:
@@ -718,6 +729,7 @@ def hold_refresh(io: ManagedInstaller, deadline: float, dispatch: Callable[[], i
             except Exception:
                 pass  # Unknown custody/Job/process observations retain the lock.
             time.sleep(.05)
+        _require_release(directory)
         outcome = (result['outcome'] if result is not None and not buffered and code == 0
                    and not custody.cancelled and time.monotonic() < deadline else 'uncertain')
         try:
@@ -749,6 +761,9 @@ class HomeAddressRefresh:
             # Only the root fixed holder supplies this inherited descriptor.
             # Validate the SAME protected directory before borrowing its lock;
             # do not reacquire a different open-file description or unlock it.
+            if outer != getattr(self.io, '_home_refresh_custody_fd', None):
+                raise RefreshRefused()
+            _require_release(outer)
             with self.backend._transactions._parent(TRANSACTION_PATH) as (parent, check):
                 if _signature(os.fstat(parent)) != _signature(os.fstat(outer)):
                     raise RefreshRefused()
@@ -778,6 +793,7 @@ class HomeAddressRefresh:
     def _live(self) -> None:
         self._budget()
         self.live()
+        _check_release()
         self._budget()
 
     @staticmethod
@@ -849,8 +865,10 @@ class HomeAddressRefresh:
                 check()
                 if _signature(os.stat(pending, dir_fd=parent, follow_symlinks=False)) != signature:
                     raise RefreshRefused()
+                _check_release()
                 os.unlink(pending, dir_fd=parent)
                 os.fsync(parent)
+            _check_release()
             descriptor = os.open(pending, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
                                  0o600, dir_fd=parent)
             try:
@@ -861,6 +879,7 @@ class HomeAddressRefresh:
                     stream.flush()
                     os.fsync(descriptor)
                 check()
+                _check_release()
                 os.replace(pending, NAME, src_dir_fd=parent, dst_dir_fd=parent)
                 os.fsync(parent)
                 check()
@@ -900,6 +919,7 @@ class HomeAddressRefresh:
                 or stat.S_IMODE(named.st_mode) not in (0o600, item['mode'])
                 or named.st_size > 65536):
             raise RefreshRefused()
+        _check_release()
         descriptor = os.open(pending, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=parent)
         try:
             info = os.fstat(descriptor)
@@ -916,6 +936,7 @@ class HomeAddressRefresh:
             check()
             if _signature(os.stat(pending, dir_fd=parent, follow_symlinks=False)) != _signature(named):
                 raise RefreshRefused()
+            _check_release()
             os.unlink(pending, dir_fd=parent)
             os.fsync(parent)
             check()
@@ -939,6 +960,7 @@ class HomeAddressRefresh:
             if current == target:
                 check()
                 return
+            _check_release()
             descriptor = os.open(pending, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
                                  item['mode'], dir_fd=parent)
             try:
@@ -1103,8 +1125,15 @@ class HomeAddressRefresh:
             raise RefreshRefused()
         self.record['cancelled'] = True
         _, config = backend._config(uid)
+
+        def check_issuer() -> None:
+            _check_release()
+            backend._check_admission()
+            self._budget()  # The enclosing refresh has its own original deadline.
+
         issuer = HomeInviteIssuer(config=config, minter=None, pairing=None,
-            state_dir=self.io.root / HOME_ISSUER, refresh_lineage=backend._lineage())
+            state_dir=self.io.root / HOME_ISSUER, refresh_lineage=backend._lineage(),
+            check_admission=check_issuer)
         with issuer._recovery_record() as (_, current):
             if current is not None and current['outcome'] != 'recovered':
                 raise RefreshRefused()
@@ -1159,6 +1188,7 @@ class HomeAddressRefresh:
             props = self._settle_unit(name)
             if props['ActiveState'] == 'inactive':
                 continue
+            _check_release()
             self.io.manager.stop(name, timeout=self._budget(50))
             self._settle_unit(name, inactive=True)
         # Dependency-induced work on an earlier unit cannot authorize restore.
@@ -1301,6 +1331,7 @@ class HomeAddressRefresh:
                         or (named.st_uid, named.st_gid) != self.io.root_owner
                         or stat.S_IMODE(named.st_mode) != 0o600 or named.st_size > 4096):
                     raise RefreshRefused()
+                _check_release()
                 descriptor = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=parent)
                 try:
                     if _signature(os.fstat(descriptor)) != _signature(named):
@@ -1309,6 +1340,7 @@ class HomeAddressRefresh:
                     if _signature(os.stat(name, dir_fd=parent, follow_symlinks=False)) != _signature(named):
                         raise RefreshRefused()
                     self._budget()
+                    _check_release()
                     os.unlink(name, dir_fd=parent)
                     os.fsync(parent)
                     check()
@@ -1399,6 +1431,7 @@ class HomeAddressRefresh:
             self._live()
             if self._settle_unit(name)['ActiveState'] == 'active':
                 continue
+            _check_release()
             self.io.manager.start(name, timeout=self._budget(250))
             if self._settle_unit(name)['ActiveState'] != 'active':
                 raise RefreshRefused()
