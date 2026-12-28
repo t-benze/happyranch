@@ -3724,12 +3724,25 @@ removed with the picker.)
 The response includes operator-only `threads.default_turn_cap`, which has no
 browser control (nor, since THR-336, does `reviewer_agents`, above). Removing the former System rail does not move queue-worker facts into Health. The retired maximum orchestration step setting is absent from the settings API and browser surfaces; the historical step counter remains monotonic telemetry, not an execution limit.
 
+The [Memory consent controls](../../web/src/features/settings/memory/README.md)
+are isolated from production navigation. The component uses current identity
+names for display, starts with no agents selected and explains the separate consent
+required for any future inclusion of earlier notes, even after edits. It never stores
+keys or proofs in browser storage. After a lost response or uncertain save,
+read status before acting again. Do not replay the request. These owner
+operations do not process history or send notes or task briefs.
+
 **Backend routes:**
 
 | Method | Path | Purpose |
 | --- | --- | --- |
 | `GET` | `/api/v1/orgs/{slug}/settings` | Read-only System + Org snapshot (includes the raw per-tier `working_hours` blocks for the reconciliation view) |
-| `POST` | `/api/v1/orgs/{slug}/settings/memory/test` | [Local owner only](../specs/2026-12-27-memory-connection.md). Remote connectors deny this browser API. Test sends “The orchard opens at dawn.” to the selected embeddings service. Charges may apply. Nothing is enabled or saved. |
+| `GET` | `/api/v1/orgs/{slug}/settings/memory/status` | [Memory connection and consent](../specs/2026-12-27-memory-connection.md). All six operations require the local owner and an available organization. Remote connectors deny them. Read the revision before testing or editing. Unreadable storage does not imply deletion. If only the agent list returns HTTP 500, the owner can still confirm removal or disable using freshly read status. New grants remain unavailable. |
+| `POST` | `/api/v1/orgs/{slug}/settings/memory/test` | Explicitly send “The orchard opens at dawn.” with a dedicated key. Charges may apply. Include the status revision for a review proof. A width alone cannot authorize sharing. Test saves and enables nothing. |
+| `POST` | `/api/v1/orgs/{slug}/settings/memory/confirm` | Confirm the revision, proof, dimensions, unchanged tested selection and full list of selected permanent agent IDs. Reconnect or switch only after fresh Test and explicit review. |
+| `POST` | `/api/v1/orgs/{slug}/settings/memory/change` | Add agents with the current revision and a strict superset of enrolled IDs. Continuing grants retain their original boundaries. |
+| `POST` | `/api/v1/orgs/{slug}/settings/memory/remove` | Revoke one permanent ID at the current revision. Removing the last agent turns sharing off. If an active agent’s name is unavailable, refresh to recover it without revoking the grant. |
+| `POST` | `/api/v1/orgs/{slug}/settings/memory/disable` | Revoke all grants and discard the saved key at the current revision. Revocation preserves notes and keyword search and cannot recall prior transfers. |
 | `PUT` | `/api/v1/orgs/{slug}/settings/org` | Partial-update editable Org settings |
 | `PUT` | `/api/v1/orgs/{slug}/settings/teams` | Worker-membership editing for teams |
 | `GET` | `/api/v1/orgs/{slug}/work-hours/next-wakes` | Preview the next N wake timestamps for an agent's resolved effective schedule |

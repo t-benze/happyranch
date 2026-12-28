@@ -12,7 +12,7 @@ const regions = {
   'hong-kong': 'cn-hongkong.dashscope.aliyuncs.com',
 } as const;
 
-type Selection =
+export type Selection =
   | { provider: 'openai'; model: typeof openAIModels[number] }
   | { provider: 'qwen'; model: typeof qwenModel; region: keyof typeof regions }
   | { provider: 'custom'; model: string; base_url: string };
@@ -124,4 +124,31 @@ export function failureMessage(error: unknown): MessageKey {
     }
   }
   return 'settings.memory.network';
+}
+
+export function denied(error: unknown): boolean {
+  if (error instanceof BootstrapError) return true;
+  if (!(error instanceof ApiError)) return false;
+  return [401, 403, 404].includes(error.status) ||
+    ['unauthorized', 'not_found', 'org_unavailable', 'request_refused', 'target_changed'].includes(error.code ?? '');
+}
+
+export function recovery(error: unknown): MessageKey | null {
+  if (denied(error)) return 'settings.memory.access';
+  if (!(error instanceof ApiError)) return null;
+  switch (error.code) {
+    case 'stale_review': case 'stale_revision': return 'settings.memory.stale';
+    case 'unknown_agent': case 'invalid_selection': return 'settings.memory.refused';
+    case 'storage_unavailable': return 'settings.memory.storage';
+    case 'history_unavailable': return 'settings.memory.legacy';
+    case 'history_limit': case 'storage_limit': return 'settings.memory.inventory';
+    case 'check_status': return 'settings.memory.uncertain';
+    case 'fresh_key_required': return 'settings.memory.fresh';
+    case 'request_too_large': return 'settings.memory.limit';
+    default: return null;
+  }
+}
+
+export function fitsRequest(body: unknown): boolean {
+  return new TextEncoder().encode(JSON.stringify(body)).byteLength <= 16 * 1024;
 }
