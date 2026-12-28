@@ -290,6 +290,12 @@ ReadGenerationGuard == TRUE
 IdleGuard == TRUE
 IdleSuffixGuard == TRUE
 InputGuard == TRUE
+WorkPageGuard == TRUE
+WorkSuffixGuard == TRUE
+GrantPageGuard == TRUE
+GrantSuffixGuard == TRUE
+RenewPageGuard == TRUE
+RenewSuffixGuard == TRUE
 HandoffInit ==
     /\ KeyedInit
     /\ selection =
@@ -308,7 +314,7 @@ HandoffInit ==
          uncertainty |-> FALSE, rollback |-> FALSE, lost |-> FALSE, reads |-> 0,
          stoppedBy |-> "", lateStopped |-> FALSE, releaseAfterStop |-> FALSE,
          firstLate |-> FALSE, secondLate |-> FALSE, lateAcceptance |-> FALSE,
-         wireCheck |-> <<"ready", FALSE>>, admission |-> "unused", stopAt |-> "unused"]
+         wirePhase |-> "free", wireCheck |-> <<"ready", FALSE>>, admission |-> "unused", stopAt |-> "unused"]
 
 h == selection
 HandoffLive == h.work /\ h.control /\ h.generation = 0
@@ -355,22 +361,42 @@ FirstAdmissionRefusal ==
 DuplicateRefusal ==
     /\ h.admission = "captured" /\ h.sent.A = h.custody.A /\ HandoffPending("A")
     /\ selection' = [h EXCEPT !.admission = "duplicate-refused"]
-\* The gate covers validation through use. The ordinary path stays
-\* timely and quiet. Also explore a change during the last validation
-\* on A, before its first page or after the first response fragment.
-WireCheck(a) ==
-    IF a = "A" /\ h.stage = "idle" /\ h.admission = "captured" /\ h.custody.A = 2
-    THEN {"ready", "idle-expired", "queued"} ELSE {"ready"}
-WireRelease(a) ==
+\* Explore A's opening under one gate. After live validation, a buffered
+\* notification may need renewal before the final input and clock sample.
+WireEligible(a) ==
     /\ HandoffLive /\ h.transferred[a] = h.custody[a] /\ h.custody[a] # 0
     /\ (a # "A" \/ (h.admission # "retired" /\ h.wireCheck[1] = "ready"))
     /\ (Sender(a) \/ (a = "A" /\ h.stoppedBy # "" /\ ~StopReleaseGuard))
     /\ h.complete[a] # h.custody[a]
+WireOpening(a) ==
+    a = "A" /\ h.stage = "idle" /\ h.admission = "captured" /\ h.custody.A = 2
+WireValidate ==
+    /\ WireOpening("A") /\ WireEligible("A")
+    /\ \E phase \in {"checked", "buffered"} : selection' = [h EXCEPT !.wirePhase = phase]
+WireRenew ==
+    LET partial == h.sent.A = 2
+        guard == IF partial THEN RenewSuffixGuard ELSE RenewPageGuard
+    IN \E oldIdleLive \in BOOLEAN :
+        selection' = [h EXCEPT
+            !.wirePhase = IF oldIdleLive \/ ~guard THEN "renewed" ELSE "free",
+            !.wireCheck = IF oldIdleLive THEN @ ELSE <<"buffer-expired", partial>>]
+WireCheck(a) ==
+    IF WireOpening(a) THEN {"ready", "idle-expired", "queued", "work-expired", "grant-expired"}
+    ELSE {"ready"}
+WireRelease(a) ==
+    /\ WireEligible(a)
+    /\ (WireOpening(a) => h.wirePhase \in {"checked", "renewed"})
     /\ \E last \in WireCheck(a) :
         LET partial == h.sent[a] = h.custody[a]
             checkIdle == IF partial THEN IdleSuffixGuard ELSE IdleGuard
+            checkWork == IF partial THEN WorkSuffixGuard ELSE WorkPageGuard
+            checkGrant == IF partial THEN GrantSuffixGuard ELSE GrantPageGuard
             refuse == (checkIdle /\ last = "idle-expired") \/ (InputGuard /\ last = "queued")
+                      \/ (checkWork /\ last = "work-expired") \/ (checkGrant /\ last = "grant-expired")
         IN selection' = [h EXCEPT
+            !.wirePhase = IF a # "A" THEN @ ELSE IF partial /\ ~refuse /\ @ = "renewed"
+                          THEN "sent" ELSE "free",
+            !.work = @ /\ last # "work-expired",
             !.wireCheck = IF last = "ready" THEN @ ELSE <<last, partial>>,
             !.complete[a] = IF partial /\ ~refuse THEN h.custody[a] ELSE @,
             !.sent[a] = IF refuse THEN @ ELSE h.custody[a],
@@ -388,7 +414,8 @@ ConsumeReceipt(a, origin) ==
           THEN /\ ~h.denied
                /\ selection' = [h EXCEPT !.denied = TRUE]
           ELSE selection' = [h EXCEPT !.stage = "gap", !.receipt = h.held[origin], !.staleWork = ~Sender(a),
-                             !.recipient = a, !.held[origin] = NoReceipt, !.returned = FALSE]
+                             !.recipient = a, !.held[origin] = NoReceipt, !.returned = FALSE,
+                             !.wirePhase = IF origin = "A" THEN "free" ELSE @]
 OutsideForeignDisposal ==
     /\ h.denied /\ h.held.B # NoReceipt
     /\ selection' = [h EXCEPT !.held.B = NoReceipt, !.foreignDisposed = TRUE]
@@ -516,10 +543,10 @@ HandoffRevoke ==
 HandoffRegrant ==
     /\ h.generation = 1 /\ selection' = [h EXCEPT !.generation = 2, !.control = TRUE]
 
-HandoffNext ==
-    /\ ((\E a \in Origins : Attach(a) \/ Transfer(a) \/ WireRelease(a) \/ ReceiveReceipt(a)
+HandoffOutside ==
+    ((\E a \in Origins : Attach(a) \/ Transfer(a) \/ WireRelease(a) \/ ReceiveReceipt(a)
                          \/ OutsideRetirement(a) \/ (\E o \in Origins : ConsumeReceipt(a,o)))
-        \/ HandoffReserve \/ PublishReservation \/ LostReservation \/ MatchReservation
+        \/ WireValidate \/ HandoffReserve \/ PublishReservation \/ LostReservation \/ MatchReservation
         \/ EnterWriter \/ ExpireValidation \/ ValidateFirst \/ ValidateReturn
         \/ FirstAdmissionRefusal \/ DuplicateRefusal \/ OutsideForeignDisposal
         \/ HandoffLayout \/ HandoffLoad \/ FirstDisposal \/ HandoffCompare \/ HandoffCommit
@@ -528,6 +555,11 @@ HandoffNext ==
         \/ EndHandoffStop \/ ReverseFirst \/ DisposeReversal \/ StoppedDelivery \/ HandoffRollback \/ HandoffUnknown
         \/ WorkExpiry \/ ControlExpiry \/ HandoffRevoke \/ HandoffRegrant
         \/ UNCHANGED selection)
+
+HandoffNext ==
+    /\ CASE h.wirePhase = "buffered" -> WireRenew
+         [] h.wirePhase \in {"checked","renewed"} -> WireRelease("A")
+         [] OTHER -> HandoffOutside
     /\ UNCHANGED <<disk,audit,env,wire>>
 
 HandoffSafety ==
@@ -551,7 +583,7 @@ HandoffSafety ==
     /\ h.finals.B \in {<<>>, << <<"B",2>> >>}
     /\ (h.status.A = "stopped" => h.custody.A = 2 /\ h.versions.A = 3 /\ h.finals.A = <<>>)
     /\ (h.status.A = "finished" => h.versions.A = 5 /\ h.retired.A >= 2 /\ h.support = <<3>>)
-    /\ (h.wireCheck[1] # "ready" => h.complete.A = 0 /\ h.held.A = NoReceipt
+    /\ (h.wireCheck[1] # "ready" => h.wirePhase = "free" /\ h.complete.A = 0 /\ h.held.A = NoReceipt
          /\ h.sent.A = IF h.wireCheck[2] THEN 2 ELSE 0)
     /\ (h.rolledDecision # "" => h.dormant /\ h.cut.A = 2)
     /\ (h.stage = "lost-reserve" => h.stoppedBy = "")
@@ -570,6 +602,13 @@ ViewCloseWitness ==
     ~(h.stage = "close-failed" /\ h.uncertainty /\ h.stoppedBy = "" /\ h.anchor = 2 /\ HandoffLive)
 DecisionCloseWitness ==
     ~(h.stage = "close-failed" /\ h.uncertainty /\ h.stoppedBy = "selected" /\ h.dormant /\ HandoffLive)
+WorkPageWitness == ~(h.wireCheck = <<"work-expired", FALSE>> /\ ~h.work /\ h.control)
+WorkSuffixWitness == ~(h.wireCheck = <<"work-expired", TRUE>> /\ ~h.work /\ h.control)
+GrantPageWitness == ~(h.wireCheck = <<"grant-expired", FALSE>> /\ HandoffLive)
+GrantSuffixWitness == ~(h.wireCheck = <<"grant-expired", TRUE>> /\ HandoffLive)
+RenewPageWitness == ~(h.wireCheck = <<"buffer-expired", FALSE>> /\ HandoffLive)
+RenewSuffixWitness == ~(h.wireCheck = <<"buffer-expired", TRUE>> /\ HandoffLive)
+RenewReceiptWitness == ~(h.wirePhase = "sent" /\ HandoffLive /\ h.held.A = <<"A",2>>)
 IdlePageWitness == ~(h.wireCheck = <<"idle-expired", FALSE>> /\ HandoffLive)
 IdleSuffixWitness == ~(h.wireCheck = <<"idle-expired", TRUE>> /\ HandoffLive)
 QueuedWitness == ~(h.wireCheck = <<"queued", TRUE>> /\ HandoffLive)

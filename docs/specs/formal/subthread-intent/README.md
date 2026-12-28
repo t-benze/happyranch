@@ -198,13 +198,25 @@ The first view in `ReverseFirst` has no callback. Failed disposal reports
 uncertainty there as well as after a winning veto. `Transfer` records a single
 owner before admission. `FirstAdmissionRefusal` retires its captured ends
 before any release, and `DuplicateRefusal` preserves the winner's ends.
-`WireRelease` separates the initial page and first fragment from a suffix.
-Under one gate, `WireCheck` starts with live work and timely idle. Its
-last sample distinguishes a clear path from idle expiry alone or
-disqualifying input arriving during validation. The two idle switches
-isolate the same Python guard at each release position. Refusal freezes
-the prior bytes and prevents completion. Time, renewal and bytes are
-abstracted. This does not place a native overrun.
+For A's captured opening, `WireValidate` starts with live authority and
+chooses a clear path or a permissible event already in the pump buffer.
+`HandoffNext` holds the gate through the sampled steps. `WireRenew`
+models `_line` testing the prior idle end before replacing it. An expired
+sample must leave the phase free, with refusal recorded in `wireCheck`.
+`WireRelease` samples again after validation. `WireCheck` distinguishes
+queued veto, idle expiry and, after a clear poll, wall work expiry or
+monotonic grant expiry alone. The wall cut also ends work. The grant cut
+is local to that sender, independent of selected control. The exchange
+end stays live in these schedules.
+
+The first release represents page entry and its first fragment, the
+second the remaining bytes through LF. Each pair of switches isolates
+one Python comparison at those positions. `HandoffSafety` freezes any
+previous prefix on refusal, excludes renewal of expired idle and forbids
+completion and receipt. A timely renewal before the suffix can reach
+`ReceiveReceipt`. Other transfers retain the ordinary timely path.
+These finite choices abstract bytes and time. They do not place a native
+overrun between a clock sample and a syscall.
 `BeginHandoffStop` represents each authorized writer closing eligibility
 before a possible effect. The same actions cover keyed and
 selected Stop, invalid failure and supplied result. The independent cell
@@ -263,6 +275,13 @@ Use the Turns SANY and TLC commands above with fresh state paths.
 | handoffViewCloseWitness, handoffDecisionCloseWitness | Failed close after reversal holds the first view without a callback or the dormant selected decision with one. |
 | handoffDecisionReleaseGuard, handoffDisposalGuard, handoffCleanCloseGuard | Strand a selected decision after clean rollback, lose uncertainty without a callback or release the winner on failed disposal. |
 | handoffIdlePageWitness, handoffIdleSuffixWitness, handoffQueuedWitness | At live work, block the page or suffix on idle expiry, or the suffix on queued input. |
+| handoffWorkPageWitness, handoffWorkSuffixWitness | Earlier validation succeeds, then work expires at release with control live. |
+| handoffGrantPageWitness, handoffGrantSuffixWitness | The original grant alone expires after validation at each position. |
+| handoffRenewPageWitness, handoffRenewSuffixWitness | A permissible buffered line reaches renewal too late before page or suffix. |
+| handoffRenewReceiptWitness | A timely buffered renewal permits completion and a held v2 receipt. |
+| handoffWorkPageGuard, handoffWorkSuffixGuard | Omitting the last wall check releases a page or completes a partial response after expiry. |
+| handoffGrantPageGuard, handoffGrantSuffixGuard | Omitting the last grant check permits the corresponding release. |
+| handoffRenewPageGuard, handoffRenewSuffixGuard | Replacing the prior end without checking it enters renewed state after expiry. |
 | handoffIdleGuard, handoffIdleSuffixGuard, handoffInputGuard | Removing one final check allows progress after idle expiry before the first page or on a partial frame, or despite queued input. |
 | handoffReadGenerationGuard | After loss and regrant, a stale useful read violates safety. |
 | handoffInvalidWitness, handoffSuppliedWitness | A held receipt is vetoed after failure. A supplied result cuts a partial send and B progresses. |

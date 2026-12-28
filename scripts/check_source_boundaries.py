@@ -168,6 +168,72 @@ class AsyncioCalls(ast.NodeVisitor):
         self.generic_visit(node)
 
 
+def pump_deadlines(relative: str, tree: ast.Module) -> list[str]:
+    """Check the fixed page, fragment and renewal sites without running the pump."""
+    if relative != "runtime/daemon/subthread_exchange.py":
+        return []
+    errors: list[str] = []
+
+    def reject(node: ast.AST, fix: str) -> None:
+        errors.append(f"{relative}:{node.lineno} -> PUMP001: {fix}")
+
+    for cls in tree.body:
+        if not isinstance(cls, ast.ClassDef) or cls.name not in {"Prepared", "_Pipes"}:
+            continue
+        for method in cls.body:
+            if not isinstance(method, ast.FunctionDef):
+                continue
+            if method.name == "_check_deadlines":
+                # A call to a partial check would leave both release and renewal exposed.
+                body = method.body[1:] if ast.get_docstring(method) is not None else method.body
+                sample = ast.unparse(body[-1].value) if (body and isinstance(body[-1], ast.Return)
+                                                       and isinstance(body[-1].value, ast.Name)) else ""
+                if not sample or [ast.unparse(stmt) for stmt in body] != [
+                    "require(time() < self.prepared.work_deadline)",
+                    f"{sample} = monotonic()",
+                    f"require({sample} < min(self.idle, self.prepared.deadline, self.prepared.grant_expires))",
+                    f"return {sample}",
+                ]:
+                    reject(method, "compare wall work, then check one monotonic sample against idle, "
+                           "exchange and grant expiry and return that sample without intervening work")
+            guarded: dict[ast.AST, str] = {}
+            for block in ast.walk(method):
+                if not isinstance(block, ast.With) or len(block.items) != 1:
+                    continue
+                context = ast.unparse(block.items[0].context_expr)
+                first = block.body[0]
+                if context == "io.release()" and isinstance(first, ast.Assign):
+                    guarded[first.value] = "page"
+                if (context == "self.release(frame, data, writing=True)"
+                        and isinstance(first, ast.Try) and isinstance(first.body[0], ast.Assign)):
+                    guarded[first.body[0].value] = "write"
+                if context == "self.prepared._gate()":
+                    for stmt in block.body:
+                        if (isinstance(stmt, ast.If) and ast.unparse(stmt.test) == "not poll.poll(0)"
+                                and len(stmt.body) >= 2 and ast.unparse(stmt.body[0]) == "self._check_deadlines()"
+                                and isinstance(stmt.body[1], ast.Expr)):
+                            guarded[stmt.body[1].value] = "yield"
+            for node in ast.walk(method):
+                if isinstance(node, ast.Yield) and method.name == "release" and guarded.get(node) != "yield":
+                    reject(node, "check all deadlines with self._check_deadlines() after the clear "
+                           "poll under the gate immediately before yielding")
+                if isinstance(node, ast.Call):
+                    target = ast.unparse(node.func)
+                    if target == "self.attempt.page" or (
+                            target == "self.attempt._read_page" and guarded.get(node) != "page"):
+                        reject(node, "read the page with _read_page immediately inside io.release()")
+                    if target == "os.write" and guarded.get(node) != "write":
+                        reject(node, "write each fragment immediately inside self.release(frame, data, writing=True)")
+                if (isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Store)
+                        and ast.unparse(node) == "self.idle" and method.name != "__init__"):
+                    if method.name != "_renew" or not any(
+                            isinstance(stmt, ast.Assign) and stmt.targets == [node]
+                            and ast.unparse(stmt.value) == "self._check_deadlines() + 10" for stmt in method.body):
+                        reject(node, "renew idle only via self._renew() using the live "
+                               "self._check_deadlines() sample before replacing the old end")
+    return errors
+
+
 class ModuleImports(ast.NodeVisitor):
     """Preserve syntactic TYPE_CHECKING and callable-local exceptions."""
 
@@ -256,6 +322,7 @@ def scan(root: Path) -> tuple[int, list[str]]:
             tree = ast.parse(path.read_text(encoding="utf-8"), filename=relative)
         except (OSError, UnicodeError, SyntaxError) as error:
             raise ValueError(f"cannot read/parse {relative}: {error}") from error
+        violations.extend(pump_deadlines(relative, tree))
         for relative_dir in SCANNED_DIRS:
             if not relative.startswith(relative_dir + "/"):
                 continue
@@ -291,7 +358,7 @@ def main() -> int:
         return 2
     if violations:
         print("\n".join(violations), file=sys.stderr)
-        if any(" -> ASYNC001:" not in violation for violation in violations):
+        if any(" -> runtime.daemon" in violation for violation in violations):
             print(
                 "Lower-layer infrastructure/orchestrator modules may not import runtime.daemon "
                 "at module execution time. Move the dependency to a lower layer or defer it "

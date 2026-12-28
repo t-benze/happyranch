@@ -32,6 +32,53 @@ def expect(label: str, command: list[str], code: int, fragments: tuple[str, ...]
         print(output.strip())
 
 
+def validate_subthread_pump(root: Path, command: list[str]) -> None:
+    relative = "runtime/daemon/subthread_exchange.py"
+    pump = """class Prepared:
+    def _exchange(self):
+        with io.release():
+            page = self.attempt._read_page(cursor)
+class _Pipes:
+    def release(self):
+        with self.prepared._gate():
+            if not poll.poll(0):
+                self._check_deadlines()
+                yield
+    def send(self):
+        with self.release(frame, data, writing=True):
+            try:
+                written = os.write(self.writer, view)
+            except BlockingIOError:
+                return
+            self._renew()
+    def _renew(self):
+        self.idle = self._check_deadlines() + 10
+    def _line(self):
+        self._renew()
+    def _check_deadlines(self):
+        require(time() < self.prepared.work_deadline)
+        sample = monotonic()
+        require(sample < min(self.idle, self.prepared.deadline, self.prepared.grant_expires))
+        return sample
+"""
+    bad = (pump.replace("io.release()", "io._wait()")
+           .replace("self.release(frame, data, writing=True)", "self.prepared._gate()")
+           .replace("self._check_deadlines()\n", "self.prepared._live()\n")
+           .replace("self._renew()", "self.idle = monotonic() + 10")
+           .replace("self._check_deadlines() +", "monotonic() +"))
+    write(root, relative, bad)
+    expect("unguarded pump", command, 1, tuple(
+        f"{relative}:{line} -> PUMP001: {fix}" for line, fix in (
+            (5, "read the page"), (11, "check all deadlines"), (15, "write each fragment"),
+            (18, "renew idle"), (20, "renew idle"), (22, "renew idle"))))
+    write(root, relative, pump.replace(", self.prepared.grant_expires", ""))
+    expect("missing final grant check", command, 1,
+           (f"{relative}:23 -> PUMP001: compare wall work",))
+    write(root, relative, pump)
+    expect("guarded pump", command, 0)
+    (root / relative).unlink()
+
+
 def validate_asyncio_calls(root: Path, command: list[str]) -> None:
     """Observe the real CLI across source roots, aliases and callable bodies."""
     bad = "import asyncio\nloop = asyncio.get_event_loop()\n"
@@ -220,6 +267,7 @@ def main() -> int:
               "__import__('runtime.daemon.dynamic_unresolved')\n")
         write(root, "runtime/daemon/outside.py", "import runtime.daemon.outside\n")
         expect("other imports, outside layer and static limits", command, 0)
+        validate_subthread_pump(root, command)
         expect("nonexistent source root", command[:-1] + [str(root / "missing")], 2,
                ("source root is not a directory",))
         expect("file source root", command[:-1] + [str(root / relative)], 2,

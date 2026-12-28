@@ -9,7 +9,7 @@ import stat
 from contextlib import contextmanager
 from dataclasses import dataclass
 from threading import Lock
-from time import monotonic
+from time import monotonic, time
 from typing import Any, Protocol
 
 from runtime.daemon.subthread_input import Admission, SubthreadAttempt
@@ -88,8 +88,10 @@ class _FinalReceipt:
 class Prepared:
     """Preflight before launch. The caller binds a fresh process before exchange."""
 
-    def __init__(self, history: SubthreadHistory, owner: Owner):
+    def __init__(self, history: SubthreadHistory, owner: Owner, *,
+                 work_deadline: float = math.inf, grant_expires: float = math.inf) -> None:
         self.history, self.owner = history, owner
+        self.work_deadline, self.grant_expires = work_deadline, grant_expires
         self.deadline = monotonic() + 300
         self._transfer = Lock()
         self.process = None
@@ -194,7 +196,7 @@ class Prepared:
                     self._live()
                     cursor = self.dialog.tool(frame)
                 with io.release():
-                    page = self.attempt.page(cursor)
+                    page = self.attempt._read_page(cursor)
                     self._verify(page)
                     self.dialog.more = not decode(page)["end"]
                 io.send(dict(id=frame["id"], result=dict(
@@ -219,6 +221,7 @@ class Prepared:
                 data = decode(received)
                 value = candidate(data, self.grant, self.history.scope.lead)
                 self._verify(raw, data, encode(data))
+                io._check_deadlines()
                 if expected_prompt is not None:
                     self._receipt = _FinalReceipt(received, self.dialog.thread, self.dialog.turn, pipes)
                 return Outcome(value, self.dialog.usage, False), self._receipt
@@ -254,22 +257,33 @@ class _Pipes:
         self.total += size
         require(self.total <= WIRE)
 
+    def _check_deadlines(self) -> float:
+        """Only clock reads here. Owner and admission checks may take time."""
+        require(time() < self.prepared.work_deadline)
+        now = monotonic()
+        require(now < min(self.idle, self.prepared.deadline, self.prepared.grant_expires))
+        return now
+
+    def _renew(self) -> None:
+        # A buffered line or a completed write cannot revive expired idle.
+        self.idle = self._check_deadlines() + 10
+
     def _wait(self, writing: bool = False) -> bool:
         with self.prepared._gate():
             self.prepared._live()
-        require(monotonic() < self.idle)
+        self._check_deadlines()
         poll = select.poll()
         for fd in self.readers:
             poll.register(fd, select.POLLIN)
         if writing:
             poll.register(self.writer, select.POLLOUT)
         ready = dict(poll.poll(50))
-        require(monotonic() < min(self.idle, self.prepared.deadline))
+        self._check_deadlines()
         with self.prepared._gate():
             self.prepared._live()
             for fd in self.readers.intersection(ready):
                 self.prepared._live()
-                require(monotonic() < self.idle)
+                self._check_deadlines()
                 chunk = os.read(fd, 65536)
                 if not chunk:
                     self.readers.remove(fd)
@@ -293,7 +307,7 @@ class _Pipes:
         require(self.frames <= 4096 and end < FRAME)
         raw = bytes(self.buffer[:end])
         del self.buffer[:end + 1]
-        self.idle = monotonic() + 10
+        self._renew()
         return decode(raw)
 
     def notify(self, frame: dict, request: str | None) -> None:
@@ -309,6 +323,7 @@ class _Pipes:
                     return frame
                 if not self.readers:
                     require(draining and not self.buffer)
+                    self._check_deadlines()
                     return None
             self._wait()
 
@@ -331,10 +346,11 @@ class _Pipes:
                 continue
             with self.prepared._gate():
                 self.prepared._verify(*extra)
-                # _verify ends with live owner and admission checks. Neither
-                # they nor the final input poll may consume the idle budget.
+                if not writing:
+                    self.prepared.attempt._check_page()
+                # No more callbacks between the clear poll and the read or write.
                 if not poll.poll(0):
-                    require(monotonic() < min(self.idle, self.prepared.deadline))
+                    self._check_deadlines()
                     yield
                     return
             # Input arrived during verification. Never wait inside the gate.
@@ -353,7 +369,7 @@ class _Pipes:
                     continue
                 require(written > 0)
                 view = view[written:]
-                self.idle = monotonic() + 10
+                self._renew()
 
     def request(self, frame: dict) -> None:
         self.send(frame)

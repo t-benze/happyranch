@@ -244,10 +244,18 @@ idle budget, a one-second owner lock budget and the earlier of the owner's
 monotonic deadline and 300 seconds. Existing bounded history checks still
 apply. Before each page read and each write fragment, finish history,
 owner, evidence and admission checks under the gate. Poll for queued input
-without waiting and check the same idle and exchange ends immediately
-before release. An expired idle budget forbids even the next byte or LF.
-Only a timely write can renew idle for its successor. Classify queued
-events before trying to release, and wait for readiness outside the gate.
+without waiting. After a clear poll, compare clocks immediately before
+page entry and each nonblocking write through LF. Check the original
+monotonic idle and exchange ends and, for bound work, the original wall
+deadline and monotonic grant expiry. Do not run another admission callback
+between that poll and use. Keep the check after the page read.
+
+Apply those same ends before each pipe read after validation, through
+drain and after final validation before issuing a receipt. Only a complete
+line or a positive write can renew idle. Use the same still-live sample
+to test the old end and set its successor, even on a second line already
+in memory. Readiness, stderr and partial input earn no extension.
+Classify queued events before release and wait outside the gate.
 Close stdin on completion and drain both streams to EOF before
 accepting. Close all owned streams on exit. No background reader survives.
 Supervisor terminal status, kill and reap remain the caller's responsibility.

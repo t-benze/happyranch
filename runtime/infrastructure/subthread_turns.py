@@ -518,7 +518,8 @@ class _TurnBinding:
             require(history.digest == original.reserved.admission.digest)
         finally:
             self.lock.release()
-        prepared = Prepared(history, self)
+        prepared = Prepared(history, self, work_deadline=original.proof.deadline,
+                            grant_expires=original.proof.expires)
         with prepared._gate():
             prepared._live()
             require(prepared.prompt == original.reserved.prompt)

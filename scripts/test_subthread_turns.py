@@ -924,10 +924,28 @@ def _retired_pipes(identities: tuple) -> None:
 
 
 def _received_packet(reserved, store, cwd, child, rows, prefix=(), *, cut=None, pressure=None,
-                     before_admission=None, duplicate=False):
+                     before_admission=None, duplicate=False, buffered=None, longer_transport=False):
     from select import select
 
     from scripts.test_subthread_exchange import Owner as PipeOwner, Peer, wire
+
+    samples = []
+
+    class TimedOwner(PipeOwner):
+        def current(self, process: object | None) -> Any:
+            if buffered and process is not None and not samples and binding._prepared.dialog.pending == (0, "call_0"):
+                import array
+                import fcntl
+                import termios
+
+                # The RPC was accepted. Record whether the trailing event has
+                # already left the pipe before adding bounded owner latency.
+                queued = array.array("i", [0])
+                fcntl.ioctl(process.stdout.fileno(), termios.FIONREAD, queued, True)
+                start = monotonic()
+                sleep(10.1 if buffered == "late" else .01)
+                samples.append((queued[0], monotonic() - start))
+            return super().current(process)
 
     class RecordingPeer(Peer):
         wire_in = 0
@@ -940,10 +958,18 @@ def _received_packet(reserved, store, cwd, child, rows, prefix=(), *, cut=None, 
             self.event(id=ack, result={"data": [self.inventory]})
 
         def send(self, data, target=None):
-            super().send(data, target)
+            frame = json.loads(data) if target is None else {}
+            if buffered and frame.get("method") == "item/tool/call" and frame["id"] == 0:
+                event = dict(method="account/rateLimits/updated", params={})
+                self.sent.append(event)
+                data += wire(event) + b"\n"
+                fd = self.out.fileno()
+                assert len(data) <= os.fpathconf(fd, "PC_PIPE_BUF")
+                assert os.write(fd, data) == len(data)
+            else:
+                super().send(data, target)
             self.wire_in += len(data)
             if target is None:
-                frame = json.loads(data)
                 if frame.get("method") == "item/completed":
                     item = frame["params"]["item"]
                     if item.get("phase") == "final_answer":
@@ -953,11 +979,13 @@ def _received_packet(reserved, store, cwd, child, rows, prefix=(), *, cut=None, 
 
     claim = reserved.progress.pending
     binding = reserved._binding
-    owner = PipeOwner(SimpleNamespace(digest=reserved.admission.digest), claim.attempt)
+    owner = TimedOwner(SimpleNamespace(digest=reserved.admission.digest), claim.attempt)
     owner.grant = reserved.admission
     owner.lock = store.gate
     proof = store.current()
     deadline = min(proof.expires, monotonic() + .75) if before_admission == "expired" else proof.expires
+    if longer_transport:
+        deadline = monotonic() + 45
     owner.evidence = replace(owner.evidence, generation=proof.rights.generation,
                              deadline=deadline, cwd=str(cwd), roots=(str(cwd),))
     peer = RecordingPeer(owner)
@@ -1002,6 +1030,11 @@ def _received_packet(reserved, store, cwd, child, rows, prefix=(), *, cut=None, 
                    history=[dict(seq=seq, speaker=speaker, text=text) for seq, speaker, text in rows],
                    omitted=0))
         assert not any(marker.encode() in wire(p.trace[:4]) for marker in (QUESTION, child, rows[0][2]))
+        if buffered == "late":
+            p.announce(cursor=None)
+            p.call(namespace=None)
+            assert select([p.reader], [], [], 14)[0]
+            return  # Peer.run reads all subsequent bytes through raw EOF.
         if cut is not None:
             _cut_buffered_page(p, rows, lambda: cut(binding, owner, p), pressure)
             return
@@ -1054,6 +1087,18 @@ def _received_packet(reserved, store, cwd, child, rows, prefix=(), *, cut=None, 
         _retired_pipes(tuple(pipes))
         return tuple(pipes)
     outcome, packet = result
+    if buffered:
+        (queued, elapsed), = samples
+        assert queued == 0 and (elapsed >= 10) == (buffered == "late")
+        assert time() < proof.deadline and monotonic() < min(proof.expires, deadline)
+        print(f"coalesced {buffered}: unread={queued}, validation={elapsed:.3f}s, response={len(peer.extra)}")
+        if buffered == "late":
+            assert not peer.extra, "Buffered notification revived idle and released page bytes"
+            assert binding._prepared.attempt._pages._calls == 0
+            assert binding._prepared._receipt is None
+            assert outcome.candidate is None and outcome.uncertain and packet is None and not sent
+            _retired_pipes(tuple(pipes))
+            return tuple(pipes)
     if cut is not None:
         assert outcome.candidate is None and outcome.uncertain and packet is None and not peer.extra
         assert not sent
@@ -1164,7 +1209,8 @@ def _received_effect(before, after, turn, state, step, raw=None):
     (12, "dormant"), (12, "release-loss"), (12, "withheld"), (12, "overflow"),
     (12, "alternate-store"), (12, "alternate-reopen"),
     (12, "saved-invalid"), (12, "saved-supplied"), (12, "saved-keyed"),
-    (12, "buffer-idle"), (12, "buffer-input"),
+    (12, "buffer-idle"), (12, "buffer-input"), (12, "buffer-grant"),
+    (12, "coalesced-late"), (12, "coalesced-live"),
     (12, "buffer-invalid"), (12, "buffer-supplied"),
     (12, "direct-invalid"), (12, "direct-supplied"), (12, "direct-keyed"), (12, "direct-selected"),
     (12, "whole-invalid"), (12, "whole-supplied"), (12, "whole-keyed"), (12, "whole-selected"),
@@ -1328,7 +1374,7 @@ async def test_received_final(monkeypatch, excluded, case):
             short_work = case in ("buffer-expiry", "expired-receipt")
             proof = Authority(scope, replace(rights(parent), common=(A,), eligible=(A,), generation=17),
                               "policy", int(time()) + (6 if short_work else 120), 1,
-                              monotonic() + (6 if case == "control-expiry" else 45))
+                              monotonic() + (6 if case in ("control-expiry", "buffer-grant") else 45))
             live = [proof]
             IntentStore(org, layout, gate, lambda: proof).initialize()
             layout = replace(layout, fresh=False)
@@ -1580,9 +1626,9 @@ async def test_received_final(monkeypatch, excluded, case):
                     assert restored.custody == opening.progress.pending and restored.pending is None
                     assert restored.replies == () and restored.summary is None
 
-            def advance(turn, reserved, previous, *, pressure=None, duplicate=False):
+            def advance(turn, reserved, previous, *, pressure=None, duplicate=False, buffered=None):
                 packet, raw, pipes = _received_packet(reserved, store, cwd, turn.child, rows,
-                                                      pressure=pressure, duplicate=duplicate)
+                                                      pressure=pressure, duplicate=duplicate, buffered=buffered)
                 advanced = reserved._binding.deliver(packet)
                 reply, = advanced.progress.replies
                 assert advanced.progress.pending is None and re.fullmatch("[0-9a-f]{64}", reply.id)
@@ -1811,6 +1857,11 @@ async def test_received_final(monkeypatch, excluded, case):
                 after = observe(db)
                 denied(first.stop, 2)
                 assert observe(db) == after
+            elif case == "coalesced-live":
+                advance(first, opening, before, buffered="live")
+            elif case == "coalesced-late":
+                _received_packet(opening, store, cwd, first.child, rows, buffered="late")
+                assert first.read().progress == opening.progress and observe(db) == before
             elif case in ("buffer-idle", "buffer-input"):
                 facts = {}
 
@@ -1832,18 +1883,22 @@ async def test_received_final(monkeypatch, excluded, case):
                 assert facts["disclosed"] == facts["earlier"] + facts["capacity"]
                 assert opening._binding._prepared._receipt is None
                 assert first.read().progress == opening.progress and observe(db) == before
-            elif case in ("buffer-loss", "buffer-expiry"):
+            elif case in ("buffer-loss", "buffer-expiry", "buffer-grant"):
                 def cut(binding: Any, owner: Any, peer: Any) -> None:
                     if case == "buffer-loss":
                         with gate:
                             live[0] = replace(proof, allowed=False)
                             live[0] = replace(proof, rights=replace(proof.rights, generation=18))
+                    elif case == "buffer-grant":
+                        sleep(max(0, proof.expires - monotonic()) + .01)
+                        assert proof.expires <= monotonic() < owner.evidence.deadline and time() < proof.deadline
                     else:
                         sleep(max(0, proof.deadline - time()) + .01)
                         assert time() >= proof.deadline and monotonic() < proof.expires
 
-                _received_packet(opening, store, root / "workspaces" / A, first.child, rows, cut=cut)
-                assert observe(db) == before
+                _received_packet(opening, store, cwd, first.child, rows, cut=cut,
+                                 longer_transport=case == "buffer-grant")
+                assert opening._binding._prepared._receipt is None and observe(db) == before
                 if case == "buffer-loss":
                     denied(first.read)
                 else:
