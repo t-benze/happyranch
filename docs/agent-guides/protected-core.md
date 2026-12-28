@@ -297,6 +297,32 @@ LIVE owners or change production admission scope (THR-416 D2).
 Each boot has a bounded 210-second observation window for admission, deferred
 validation and smoke actions; the separate admission acceptance remains <=60s.
 
+The private recorder observes the original first schema read on each boot.
+`startup_reads` separates the schema-only request, pending layout, operational
+selection, actual light or complete read, receipt lookup charges, and any
+SQLite interruption. It records the direct cause, original SQL steps and
+limit, transaction at the locked catch, the actual deadline predicate and
+deferral attempt, installation and completed audit writes. SQL can interrupt
+before the clock is sampled. A missing reading stays unknown. The two held-org
+samples retain their own matching reader evidence. Parking the daily integrity
+pass leaves the light attachment and shutdown checks in force.
+
+For the unfinished task only, `unfinished_observation` follows the committed
+submission through actual queue insertion and removal, filters, readiness,
+preparation, claim, launch, enforcement and handle binding. The first refusal
+or missing transition remains visible even if the route returned an ID.
+The existing 40 seconds start at the response. At cutoff record task and
+session presence, marker validity, process identity and liveness, current
+unit generation, exact cgroup membership and each current limit independently,
+even without a marker. Null means unobserved. Late or incomplete proof never
+authorizes the crash. The private setup identity is used for recovery only.
+
+Keep the mode-0600 evidence file restricted. It retains required hold
+attribution and code sites, controller details, LIVE lifecycle attribution,
+signal and teardown receipts, and the QA-relative SQLite failure destination.
+Stdout omits those identifiers, paths and values. Neither output includes the
+unfinished task ID, PID, session digest, copied records, raw SQL or logs.
+
 In the QA task's `output/<task_id>/` evidence, record the PR head SHA,
 unfinished-session scenario, measurement methods and these observations:
 
