@@ -9,7 +9,16 @@ An escalation is not a failure. It means the agent reached a point where it
 should not guess: unclear scope, missing authority, a policy question, a risky
 action, or a decision only you can make.
 
-The task pauses until you resolve it.
+The task pauses until you resolve it. Read the **Escalation reason** to see
+what happened, what work is blocked and why the agent needs your authority.
+**Decision requested** states the question. **Recommendation** gives the
+agent’s proposed next step. Check the cause against the latest task result
+before deciding.
+
+**Automatic escalation** explains a runtime decision separately. If the
+agent’s request was incomplete or the runtime cannot verify which result
+caused the escalation, you may see only this explanation. Earlier requests
+and recommendations do not authorize the next action.
 
 ![placeholder: escalated task detail with Continue and Cancel actions](TODO)
 

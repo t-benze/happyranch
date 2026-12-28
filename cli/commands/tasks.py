@@ -728,14 +728,17 @@ def cmd_details(args: argparse.Namespace) -> None:
             prompt_excerpt = (leg.get("prompt") or "")[:40]
             print(f"  {marker} Leg {i}  {agent:<14} {prompt_excerpt}{verdict_note}")
     escalation_reason = body.get("escalation_reason")
-    is_v2_refusal = (
+    has_escalation_group = (
         task.get("status") == "escalated"
         and isinstance(escalation_reason, dict)
-        and bool(escalation_reason.get("refusal_code"))
+        and (escalation_reason.get("secondary") or escalation_reason.get("decision_requested"))
     )
-    if is_v2_refusal:
+    if has_escalation_group:
         if escalation_reason.get("primary"):
             print(f"Escalation reason: {escalation_reason['primary']}")
+        if escalation_reason.get("decision_requested"):
+            print(f"Decision requested: {escalation_reason['decision_requested']}")
+            print(f"Recommendation: {escalation_reason['recommendation']}")
         if escalation_reason.get("secondary"):
             print(f"Automatic escalation: {escalation_reason['secondary']}")
     elif task.get("note"):
@@ -1193,9 +1196,8 @@ def _completion_payload_from_file(path: str) -> tuple[str, dict]:
     # omit when the task is not part of a chain or the worker has no verdict.
     if data.get("verdict") is not None:
         body["verdict"] = data["verdict"]
-    # Manager-only. Workers omit `decision`; team managers set it to a
-    # NextStep object (delegate/done/escalate). Passed through verbatim —
-    # the orchestrator parses it via the NextStep pydantic model.
+    # Task owners include eligible worker roots. The server validates
+    # authored escalations and composes their causal reason.
     if data.get("decision") is not None:
         body["decision"] = data["decision"]
     # Preserve the caller's exact supplied evaluation value for daemon-side

@@ -1,5 +1,15 @@
 # Runtime lifecycle, launch and preparation contracts
 
+### Refused root escalations (THR-460)
+
+[Completion admission and settlement](../orchestrator-contracts.md#founder-escalation-admission-and-settlement-thr-460)
+distinguishes rejected escalation input from genuine omission. Provider exit,
+dead-session startup, native closure proof and zombie expiry use the exact
+task, agent, session and step. A handoff alone never releases host custody. A live producer, first zombie flag or unresolved Pause hold supplies
+no close evidence. An interrupted unaccepted recovery retains its original
+claim and deadline history. Only a winning handoff retires its claim and
+preserves existing restart job cleanup.
+
 ### D37 daily logical workflow audit
 
 The existing integrity-monitor tick also invokes one bounded, supervised

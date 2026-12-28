@@ -21,7 +21,7 @@ from runtime.org_secrets.content import admit, command_scope, decision_attachmen
 
 import asyncio
 from concurrent.futures import Future
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 import importlib.util
@@ -65,7 +65,7 @@ from runtime.orchestrator.task_prompt_headers import (
 )
 
 if TYPE_CHECKING:
-    from runtime.models import TaskRecord
+    from runtime.models import CompletionReport, TaskRecord
     from runtime.orchestrator.orchestrator import Orchestrator
 
 logger = logging.getLogger(__name__)
@@ -1662,6 +1662,9 @@ def _run_step_body(orch: "Orchestrator", task_id: str, metadata: dict | None = N
                 orch, task, agent, stale_orchestration_step_count=task.orchestration_step_count,
                 claimed_next_step_count=next_count,
             )
+        if reserved_session_id is None and task.task_type == "task" and task.parent_task_id is None:
+            # Retain this launch identity even if the executor raises after POST.
+            reserved_session_id = orch._build_session_id()
         if reserved_session_id is None:
             result, report = orch._run_agent(task_id, agent, prompt)
         else:
@@ -1703,6 +1706,14 @@ def _run_step_body(orch: "Orchestrator", task_id: str, metadata: dict | None = N
                            locations[-8:], trace is not None or len(locations) > 8)
         except Exception:
             pass
+        closed, accepted = _close_escalation_owner(orch, task, agent, reserved_session_id)
+        if closed:
+            return
+        if accepted is not None:
+            from runtime.orchestrator.executors import ExecutorResult
+            failed = ExecutorResult(success=False, duration_seconds=0, session_id=reserved_session_id,
+                                    error="agent invocation raised")
+            return _finish_step_return(orch, task, agent, failed, accepted, usage_already_recorded=True)
         note = f"agent invocation failed: {exc}"
         _fail(orch, task_id, note=note)
         _enqueue_parent_if_waiting(orch, task_id, root_auto_revisit_spawned=False)
@@ -1789,6 +1800,53 @@ def _refuse_recovery(orch, task, agent, result, invocation, claimed_sid, reason)
     _maybe_post_thread_followup(orch, tid, status=TaskStatus.FAILED, auto_revisit_spawned=False)
 
 
+def _close_invalid_escalation(orch: Orchestrator, task: TaskRecord, *, restart: bool = False,
+                              unknown_owner: Any = None) -> bool:
+    if (task.parent_task_id is not None or task.task_type != "task"
+            or not task.assigned_agent or not task.current_session_id):
+        return False
+    owner = (task.id, task.assigned_agent, task.current_session_id, task.orchestration_step_count)
+    if unknown_owner is None:
+        reason = orch._db.settle_escalation_refusal(*owner, restart=restart)
+    else:
+        with unknown_owner.writer() as current:
+            if not current:
+                return True  # A newer observation owns this task. No fallback.
+            reason = orch._db._settle_escalation_refusal_uncommitted(*owner, restart=restart)
+        if reason:
+            unknown_owner.settle(escalation_handoff=True)
+    if not reason:
+        return False
+    _surface_invalid_escalation(orch, task, reason)
+    return True
+
+
+def _surface_invalid_escalation(orch: Orchestrator, task: TaskRecord, reason: str) -> None:
+    orch.notify_escalated(task_id=task.id, agent=task.assigned_agent, reason=reason, last_summary="")
+    _maybe_post_thread_escalation(orch, task.id, reason=reason)
+
+
+def _close_escalation_owner(orch: Orchestrator, task: TaskRecord, agent: str,
+                            sid: str | None) -> tuple[bool, CompletionReport | None]:
+    """Re-read after the original producer closes, including an earlier empty read."""
+    if task.task_type != "task" or task.parent_task_id is not None or not sid:
+        return False, None
+    current = orch._db.get_task(task.id)
+    if current is not None and (current.current_session_id is None
+                                or current.current_session_id == task.current_session_id != sid):
+        return False, None  # No new published owner. Preserve existing prelaunch handling.
+    if (current is None or current.current_session_id != sid or current.assigned_agent != agent
+            or current.cancelled_at is not None or current.status != TaskStatus.IN_PROGRESS
+            or current.block_kind is not None):
+        return True, None
+    if _close_invalid_escalation(orch, current):
+        return True, None
+    report = orch._read_completion_from_db(task.id, agent, sid)
+    if report and report.decision and report.decision.escalation is not None:
+        return False, report
+    return False, None
+
+
 def _finish_step_return(orch: "Orchestrator", task: TaskRecord, agent: str, result, report,
                         *, usage_already_recorded: bool = False) -> _HumanFailedRecoveryOperation | str | None:
     db, task_id = orch._db, task.id
@@ -1812,6 +1870,17 @@ def _finish_step_return(orch: "Orchestrator", task: TaskRecord, agent: str, resu
             scope_id=task_id,
             thread_id=task.dispatched_from_thread_id,
         )
+
+    accepted_escalation = False
+    if report is None or not result.success:
+        closed, accepted = _close_escalation_owner(orch, task, agent, result.session_id)
+        if closed:
+            current = db.get_task(task_id)
+            if current is None or current.cancelled_at is None:
+                return
+            # Preserve the existing cancellation follow-up below.
+        if accepted is not None:
+            report, accepted_escalation = accepted, True
 
     # THR-247: a clean Codex provider return without the exact callback gets
     # one durably-spent, provider-resumed recovery before ordinary failure.
@@ -1932,6 +2001,10 @@ def _finish_step_return(orch: "Orchestrator", task: TaskRecord, agent: str, resu
                     # read and claim. Decode only that persisted invocation result.
                     accepted = orch._read_completion_from_db(task_id, agent, origin_session_id)
                     if accepted is None:
+                        closed, accepted = _close_escalation_owner(orch, task, agent, origin_session_id)
+                        if closed:
+                            return
+                    if accepted is None:
                         # A lost claim isn't a failure permit. Prove displacement
                         # or the competing episode before yielding ownership.
                         winner = db.get_task(task_id)
@@ -1949,6 +2022,10 @@ def _finish_step_return(orch: "Orchestrator", task: TaskRecord, agent: str, resu
                 recovery_session_id = pause_invocation.session_id
                 recovery_claimed = True
             origin_session_id = result.session_id
+            current = db.get_task(task_id)
+            if (current is not None and current.current_session_id in (origin_session_id, recovery_session_id)
+                    and _close_invalid_escalation(orch, current)):
+                return
             accepted = _refuse_recovery(orch, task, agent, result, pause_invocation,
                                         recovery_session_id if recovery_claimed else None, str(exc))
             if accepted is None:
@@ -2016,8 +2093,11 @@ def _finish_step_return(orch: "Orchestrator", task: TaskRecord, agent: str, resu
             )
         return
 
+    if recovery_claimed and not accepted_recovery_callback and refetch.current_session_id == recovery_session_id:
+        if _close_invalid_escalation(orch, refetch):
+            return
     # ---- 5. Classify outcome ----
-    if (not result.success or report is None) and not accepted_recovery_callback:
+    if (not result.success or report is None) and not (accepted_recovery_callback or accepted_escalation):
         note = _session_failed_note(result, report)
         _fail(orch, task_id, note=note)
         _enqueue_parent_if_waiting(orch, task_id, root_auto_revisit_spawned=False)
@@ -2068,7 +2148,10 @@ def _finish_step_return(orch: "Orchestrator", task: TaskRecord, agent: str, resu
         _result_row = db.get_latest_task_result(task_id, agent, result.session_id)
         if _result_row is not None:
             result_row_id = _result_row["id"]
-    orch._log_step_result(task_id, result, report, result_row_id=result_row_id)
+    # Structured recovery owns its completion audit in the same writer
+    # as the escalation and callback_consumed receipt.
+    if not (accepted_recovery_callback and report.decision and report.decision.escalation):
+        orch._log_step_result(task_id, result, report, result_row_id=result_row_id)
     if accepted_recovery_callback:
         return _consume_accepted_completion_recovery(
             orch, task_id, report, agent=agent,
@@ -3204,14 +3287,17 @@ def _consume_completion_report_body(
         # same report row but historically did not both propagate
         # ``recovery_reentry``; never append a second decision audit for the
         # already-recorded step.
-        if db.has_orchestration_step_audit(
-            task_id=task_id, step_number=next_count,
-        ):
-            _step_audit_id = None
-        else:
-            _step_audit_id = orch._audit.log_orchestration_step(
-                task_id, next_count, decision.model_dump(exclude_none=True),
-            )
+        with db._lock if decision.escalation is not None else nullcontext():
+            if decision.escalation is not None and not db._retry_claim_matches(expected_claim):
+                return
+            if db.has_orchestration_step_audit(
+                task_id=task_id, step_number=next_count,
+            ):
+                _step_audit_id = None
+            else:
+                _step_audit_id = orch._audit.log_orchestration_step(
+                    task_id, next_count, decision.model_dump(exclude_none=True),
+                )
     else:
         from runtime.models import NextStep
         decision = NextStep(action="done", summary=report.output_summary)
@@ -3383,28 +3469,7 @@ def _consume_completion_report_body(
                 and refused_task.completed_at is None
                 and (refused_task.note or "").startswith(expected_prefix)
             ):
-                # Policy surfacing uses the immutable causal result, never a
-                # caller-supplied report/reason or the bounded refusal sentinel.
-                surface_reason = reason
-                surface_summary = getattr(report, "output_summary", "") or ""
-                if refused_task.note == "authority_v2_refusal:policy_no_continue":
-                    causal = db.get_latest_task_result(
-                        task_id, refused_task.assigned_agent,
-                        refused_task.current_session_id,
-                    )
-                    if causal is None or causal.get("id") != result_row_id:
-                        return  # committed terminality supplies no missing tail proof
-                    from runtime.orchestrator.orchestrator import completion_report_from_result_row
-                    causal_report = completion_report_from_result_row(
-                        task_id, causal, fallback_agent=agent,
-                    )
-                    surface_reason = orch._parse_next_step(causal_report).reason or "Escalated"
-                    surface_summary = causal_report.output_summary or ""
-                orch.notify_escalated(
-                    task_id=task_id, agent=agent, reason=surface_reason,
-                    last_summary=surface_summary,
-                )
-                _maybe_post_thread_escalation(orch, task_id, reason=surface_reason)
+                _surface_authority_refusal(orch, task_id, agent, result_row_id)
             return
         # A bounded v2_pending outcome means refusal housekeeping did not
         # commit.  Failing closed must still terminate and surface the root, so
@@ -3417,11 +3482,11 @@ def _consume_completion_report_body(
         # If False: founder cancellation landed between Guard B's re-fetch and
         # here. Drop the escalate silently — the founder's terminal state wins.
         recovery_escalation = recovery_owner is not None
-        # Keep the ordinary Database contract (task_id + reason) intact.
-        # Recovery metadata is a separate, server-authorized transaction
-        # extension and must never leak into ordinary callers or their
-        # wrappers.
+        # Only structured decisions supply the immutable result claim.
+        # Recovery still requires the separate accepted callback receipt.
         escalate_kwargs: dict = {"reason": reason}
+        if decision.escalation is not None:
+            escalate_kwargs["escalation_claim"] = expected_claim
         if recovery_escalation:
             escalate_kwargs.update(
                 recovery_owner=recovery_owner,
@@ -3438,10 +3503,9 @@ def _consume_completion_report_body(
                 task_id,
             )
             return
-        # The recovery-aware CAS durably included this audit with its exact
-        # accepted-result receipt.  Ordinary consumers retain their existing
-        # independently committed audit path.
-        if not recovery_escalation:
+        # Recovery and structured requests already committed their causal
+        # audit with the disposition. Preserve the historical writer otherwise.
+        if not recovery_escalation and decision.escalation is None:
             orch._audit.log_escalation(task_id, agent, reason)
         orch.notify_escalated(
             task_id=task_id, agent=agent, reason=reason,
@@ -6058,6 +6122,25 @@ def _maybe_resume_blocked_task(
 from runtime.orchestrator.task_thread_posting import _append_followup_system_and_reinvoke
 
 
+def _surface_authority_refusal(orch: Orchestrator, task_id: str, agent: str, result_id: int | None) -> None:
+    from runtime.orchestrator.escalation_reason import derive_current_escalation_reason, escalation_result
+
+    rows = orch._db.get_escalation_episode_audit_tail(task_id)
+    audit = next((row for row in rows if row["action"] == "escalation"), None)
+    if not audit or audit["payload"].get("reason") != "authority_v2_refusal":
+        return
+    projection = derive_current_escalation_reason(task_status="escalated", audit_rows=rows, db=orch._db)
+    result = escalation_result(orch._db, audit)
+    if result and result["id"] != result_id:
+        return
+    reason = projection.primary or projection.secondary
+    if not reason:
+        return
+    orch.notify_escalated(task_id=task_id, agent=agent, reason=reason,
+                          last_summary=result["output_summary"] if result and projection.primary else "")
+    _maybe_post_thread_escalation(orch, task_id, reason=reason)
+
+
 def _maybe_post_thread_escalation(
     orch: "Orchestrator",
     task_id: str,
@@ -6143,8 +6226,18 @@ def _maybe_post_thread_escalation(
     # escalation path ran. Snapshot that exact durable row into the causal
     # message; the continuation route re-reads and compares it, so the caller
     # cannot substitute later repair descendants or prose as authority.
-    results = db.get_task_results(task_id)
-    latest_result = results[-1] if results else None
+    from runtime.orchestrator.escalation_reason import derive_current_escalation_reason, escalation_result
+    rows = db.get_escalation_episode_audit_tail(task_id)
+    audit_row = next((row for row in rows if row["action"] == "escalation"), None)
+    cause = audit_row["payload"] if audit_row else {}
+    projection = derive_current_escalation_reason(task_status="escalated", audit_rows=rows, db=db)
+    if ("result_id" in cause or cause.get("reason") == "authority_v2_refusal"
+            or cause.get("reason_code") == "invalid_escalation"):
+        latest_result = escalation_result(db, audit_row) if projection.primary else None
+        reason = projection.primary or projection.secondary or reason
+    else:
+        results = db.get_task_results(task_id)
+        latest_result = results[-1] if results else None
     causal_terminal_result = None
     if latest_result is not None:
         causal_terminal_result = {
@@ -6155,10 +6248,7 @@ def _maybe_post_thread_escalation(
             "output_summary": latest_result.get("output_summary"),
             "created_at": latest_result.get("created_at"),
         }
-    escalation_rows = [
-        row for row in db.get_audit_logs(task_id) if row["action"] == "escalation"
-    ]
-    causal_escalation_audit_id = escalation_rows[-1]["id"] if escalation_rows else None
+    causal_escalation_audit_id = audit_row["id"] if audit_row else None
     system_payload = {
         "kind_tag": "task_escalated",
         "task_id": task_id,
@@ -6168,6 +6258,8 @@ def _maybe_post_thread_escalation(
         "reason": reason,
         "revisit_chain_length": len(chain) if chain else 1,
     }
+    if projection.decision_requested or projection.secondary:
+        system_payload["escalation_reason"] = projection.model_dump()
     if causal_terminal_result is not None:
         system_payload["causal_terminal_result"] = causal_terminal_result
     if causal_escalation_audit_id is not None:

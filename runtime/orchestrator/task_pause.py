@@ -1281,11 +1281,14 @@ class OrdinaryUnknownOwner:
                 and (allow_result or db.get_latest_task_result(current.id, current.assigned_agent, current.current_session_id) is None)
                 and (not require_dead or self._death_proven(*observation)))
 
-    def settle(self) -> None:
-        """Record ended producer only AFTER terminal commit; retain unknown bytes."""
+    def settle(self, *, escalation_handoff: bool = False) -> None:
+        """Record ended producer only AFTER disposition. Retain unknown bytes."""
         with self.store.writer(self.task.id) as (_, row):
             current = self.store.db.get_task(self.task.id)
-            if (current is None or current.status not in {TaskStatus.COMPLETED, TaskStatus.FAILED, TaskStatus.CANCELLED}
+            outcomes = ({TaskStatus.ESCALATED} if escalation_handoff else
+                        {TaskStatus.COMPLETED, TaskStatus.FAILED, TaskStatus.CANCELLED})
+            if (current is None or current.status not in outcomes
+                    or (escalation_handoff and current.orchestration_step_count != self.task.orchestration_step_count)
                     or current.assigned_agent != self.task.assigned_agent
                     or current.current_session_id != self.task.current_session_id
                     or _ordinary_unknown_entries(self.store, current, row) != self.entries):

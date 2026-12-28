@@ -413,6 +413,12 @@ def _sweep_on_startup(
                     task_id=task_id, agent=t.assigned_agent,
                 )
                 if recovery is not None:
+                    from runtime.orchestrator.run_step import _close_invalid_escalation
+                    if (orchestrator is not None and recovery["recovery_session_id"] == t.current_session_id
+                            and _close_invalid_escalation(orchestrator, t, restart=True)):
+                        from runtime.orchestrator.run_step import _kill_jobs_for_terminating_task
+                        _kill_jobs_for_terminating_task(orchestrator, task_id)
+                        continue
                     settled_at = datetime.now(timezone.utc).isoformat()
                     with _capture_root_worktree_transition(orchestrator, task_id, '_sweep_on_startup.recovery', root_transitions):
                         settled = db.settle_interrupted_task_completion_recovery(
@@ -495,7 +501,10 @@ def _sweep_on_startup(
                     # Audit: log the completion report so the consumed result is
                     # visible — the original session's log_completion_report call
                     # never ran (the daemon died before that point).
-                    orchestrator._audit.log_completion_report(report=orphaned_report)
+                    if orphaned_report.decision and orphaned_report.decision.escalation:
+                        db.log_escalation_completion_once(orphaned_report, orphaned_result_row["id"])
+                    else:
+                        orchestrator._audit.log_completion_report(report=orphaned_report)
                     from runtime.orchestrator.run_step import _consume_completion_report
                     _consume_completion_report(
                         orchestrator, task_id, orphaned_report,

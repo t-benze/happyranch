@@ -2289,7 +2289,10 @@ class Orchestrator:
             except Exception:
                 logger.debug("memory collection reconciliation unavailable")
             return
-        self._audit.log_completion_report(report=report)
+        if result_row_id is not None and report.decision and report.decision.escalation:
+            self._db.log_escalation_completion_once(report, result_row_id)
+        else:
+            self._audit.log_completion_report(report=report)
         try:
             observer = getattr(self, "_memory_collection", None)
             if observer is not None and type(result_row_id) is int and result_row_id > 0:

@@ -70,6 +70,7 @@ from runtime.infrastructure.task_attachment_store import (
     resolve_content_type,
     sanitize_display_name,
 )
+from runtime.models import Escalation, InvalidEscalation, NextStep
 from runtime.models import BlockKind, TaskAttachmentRecord, TaskAttachmentRef, TaskRecord, TaskStatus, TaskPauseControlRequest, TaskPauseControlResponse, TaskPauseOverview
 from runtime.orchestrator import prompt_loader
 from runtime.orchestrator._paths import OrgPaths
@@ -1207,7 +1208,7 @@ def get_task(task_id: str, org: OrgDep) -> dict:
                 "active_chain": active_chain,
                 "superseded_by_task_id": superseded_by_task_id,
                 "escalation_reason": derive_current_escalation_reason(
-                    task_status=task.status.value,
+                    task_status=task.status.value, db=org.db,
                     audit_rows=org.db.get_escalation_episode_audit_tail(task_id),
                 ),
                 # TASK-5522: read-only derived work-status summary. Built from the
@@ -1268,6 +1269,10 @@ def _recall_node(
     try:
         with org.db._memory_collection_read_budget(), org.db.coherent_read_view():
             payload = org.db.get_recall_payload(task_id)
+            if payload and payload.get("status") == "escalated":
+                payload["escalation_reason"] = derive_current_escalation_reason(
+                    task_status="escalated", db=org.db,
+                    audit_rows=org.db.get_escalation_episode_audit_tail(task_id))
     except CensusReadUnavailable as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     if payload is None:
@@ -1314,16 +1319,72 @@ class CancelConflictResponse(BaseModel):
     detail: CancelConflictDetail
 
 
+def _prepare_escalation(decision: dict | None, summary: str, status: str) -> tuple[str, ...] | None:
+    """Compose for replay too. Only a fresh, authorized writer acts on errors."""
+    raw = decision or {}
+    raw.pop("_escalation_format", None)
+    if raw.get("action") != "escalate":
+        # Match both fallbacks in completion_report_from_result_row and
+        # _parse_next_step. An explicit reconstructable decision always wins.
+        try:
+            NextStep.model_validate({k: v for k, v in raw.items() if k != "_manager_self_evaluation"})
+            return None
+        except (TypeError, ValueError):
+            pass
+        try:
+            legacy = _json.loads(summary.strip())
+        except (TypeError, ValueError, RecursionError):
+            return None
+        if isinstance(legacy, dict) and legacy.get("action") == "escalate":
+            return ("decision.escalation",)
+        return None
+
+    errors = set()
+    if status != "completed":
+        errors.add("status")
+    try:
+        parts = Escalation.model_validate(raw.get("escalation"))
+    except ValidationError as exc:
+        for error in exc.errors(include_input=False):
+            loc = error["loc"]
+            field = loc[0] if loc else None
+            errors.add("decision.escalation." + field if field in Escalation.model_fields
+                       else "decision.escalation")
+    else:
+        seen = {}
+        for key, value in parts.model_dump().items():
+            normalized = " ".join(value.split())
+            if normalized in seen:
+                errors.update(("decision.escalation." + key, "decision.escalation." + seen[normalized]))
+            seen[normalized] = key
+        if summary != parts.prefix and not summary.startswith(parts.prefix + "\n\n"):
+            errors.add("output_summary")
+        if "reason" in raw and raw["reason"] != parts.reason:
+            errors.add("decision.reason")
+        if "summary" in raw and raw["summary"] != summary:
+            errors.add("decision.summary")
+        if not errors:
+            raw.update(reason=parts.reason, escalation=parts.model_dump(), _escalation_format=1)
+    try:
+        NextStep.model_validate(raw)
+    except ValidationError as exc:
+        for error in exc.errors(include_input=False):
+            loc = error["loc"]
+            errors.add("decision." + loc[0] if loc and loc[0] in NextStep.model_fields else "decision")
+    return tuple(sorted(errors))
+
+
 class CompletionBody(BaseModel):
     session_id: str
     agent: str
     status: str
     confidence: int
     output_summary: str
-    # Manager-only. Structured next-step decision; workers omit or pass null.
-    # Must be a dict matching the NextStep schema if present — validated
-    # on the orchestrator side when the parser runs.
+    # Task owners include eligible workers. Fresh root escalations require five parts.
     decision: dict | None = Field(default=None, json_schema_extra={
+        'description': 'Fresh agent-authored founder escalation on a structural root requires completed status, '
+                       'five distinct escalation fields and a matching output_summary prefix.',
+        'properties': {'escalation': Escalation.model_json_schema()},
         'if': {'type': 'object', 'properties': {'action': {'enum': ['workflow_start', 'workflow_control', 'workflow_wait']}}, 'required': ['action']},
         'then': {'anyOf': [sequential_start_decision_schema(), *continuation_decision_schemas()]},
     })
@@ -1514,7 +1575,6 @@ async def submit_completion(task_id: str, body: CompletionBody, org: OrgDep, req
                     and org.db.get_latest_task_result(task_id, body.agent, body.session_id) is None)):
             raise HTTPException(status_code=409, detail={'code': 'sequential_task_session_required'})
     if decision_payload is not None and decision_payload.get('action') in ('workflow_control', 'workflow_wait'):
-        from runtime.models import NextStep
         try:
             NextStep.model_validate(decision_payload)
         except ValueError:
@@ -1593,6 +1653,16 @@ async def submit_completion(task_id: str, body: CompletionBody, org: OrgDep, req
             if decision_payload is None:
                 decision_payload = {}
             decision_payload["_manager_self_evaluation"] = sanitized
+    owner = org.db.get_task(task_id)
+    escalation_errors = None
+    if (not workflow_draft and owner is not None and owner.task_type == "task"
+            and owner.parent_task_id is None):
+        # Preserve an exact old replay even when an ignored extra happened to
+        # use the new field name. Fresh submissions always use server composition.
+        prior = (org.db.get_latest_task_result(task_id, body.agent, body.session_id)
+                 if decision_payload and decision_payload.get("action") == "escalate" else None)
+        if not prior or prior.get("decision_json") != _json.dumps(decision_payload):
+            escalation_errors = _prepare_escalation(decision_payload, body.output_summary, body.status)
     expected = org.sessions.get_active(task_id, body.agent)
     # Reject callbacks the daemon never spawned. Both branches are 409 — the
     # tracker is the source of truth for "is this a real session". Unknown
@@ -1911,11 +1981,23 @@ async def submit_completion(task_id: str, body: CompletionBody, org: OrgDep, req
                         recovery_deadline_monotonic=recovery_deadline_monotonic,
                         v2_admission=v2_admission,
                         coding_admission=coding_capture,
+                        escalation_errors=escalation_errors,
                     ):
                         raise HTTPException(
                             status_code=status.HTTP_409_CONFLICT,
                             detail={"code": "recovery_callback_not_admissible"},
                         )
+    except InvalidEscalation as exc:
+        instruction = ("Recovery is final. Do not resubmit." if exc.recovery else
+                       "Correct only in this same active uncommitted session. Do not retry an uncertain submission.")
+        raise HTTPException(status_code=400, detail={
+            "code": "invalid_escalation", "fields": exc.fields,
+            "message": "Fix " + ", ".join(exc.fields) + ". Use status=completed without wait IDs. "
+            "Supply decision.action=escalate and only trigger, blocked_work, authority_gap, "
+            "decision_requested and recommendation as distinct nonblank decision.escalation strings. "
+            "Start summary with decision_requested, newline, recommendation, then optional blank line and context. "
+            "Omit decision.reason and decision.summary. Remove invalid siblings. " + instruction,
+        }) from None
     except SequentialContractError as exc:
         if (continuation is not None and decision_payload is not None
                 and decision_payload.get('action') == 'workflow_control'

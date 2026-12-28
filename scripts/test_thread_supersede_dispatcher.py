@@ -2,19 +2,34 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator
+import json
+import sqlite3
+import time
+from collections.abc import AsyncIterator, Callable
+from contextlib import closing, redirect_stdout
+from datetime import datetime, timedelta, timezone
+from io import StringIO
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import patch
 
 import httpx
 import pytest
 
-from scripts.test_agent_retirement import PREFIX, fixture
+from cli.commands import tasks as cli_tasks
+from runtime.daemon.__main__ import _sweep_on_startup
 from runtime.daemon.org_state import OrgState
-from runtime.models import (TaskRecord, TaskStatus, ThreadInvocationPurpose,
-                            ThreadMessageKind, ThreadRecord)
+from runtime.daemon.queue import TaskQueue
+from runtime.infrastructure.kb_store import KBStore
+from runtime.models import (JobRecord, JobStatus, TaskRecord, TaskStatus, TokenUsage,
+                            ThreadInvocationPurpose, ThreadMessageKind, ThreadRecord)
+from runtime.orchestrator.executors import ExecutorResult, _CodexOrigin
 from runtime.orchestrator.run_step import (_maybe_post_thread_escalation,
-                                           _maybe_post_thread_followup)
+                                          _maybe_post_thread_followup, run_step_impl)
+from runtime.orchestrator.task_pause import current_invocation
+from runtime.platform.session_backend import Receipt, CleanupStatus
+from scripts.test_agent_retirement import PREFIX, fixture
 
 THREAD = "THR-dispatch"
 PREDECESSOR = "TASK-001"
@@ -210,3 +225,1328 @@ async def test_no_retroactive_surfacing(org_client: OrgClient, old_status: TaskS
     assert dispatch_rows(org, "TASK-old") == []
     assert not any(message.system_payload and message.system_payload.get("task_id") == "TASK-old"
                    for message in org.db.list_thread_messages(THREAD))
+
+
+# THR-460. The client bridge runs the actual CLI in the executor thread.
+# Only the transport and external launch/delivery are local to this fixture.
+def escalation(zh: bool = False) -> dict:
+    parts = (["TASK-102 计时检查于 03:40 失败。", "三个作业缺少数据。", "只获准重跑已证实超时的作业。",
+              "将五个作业的上限提高到六个吗？", "建议在原时限内补跑一次。"] if zh else
+             ["TASK-102 failed at 03:40. Timing capture stopped.", "Three jobs need timing evidence.",
+              "Only proven timing misses are authorized.", "Raise the five-job limit to six?",
+              "I recommend one replacement within the existing time budget."])
+    details = dict(zip(("trigger", "blocked_work", "authority_gap", "decision_requested", "recommendation"), parts))
+    return dict(decision=dict(action="escalate", escalation=details),
+                output_summary="\n".join(parts[3:]) + "\n\n" + ("背景" if zh else "Context"))
+
+
+def callback(
+    client: httpx.AsyncClient, loop: asyncio.AbstractEventLoop, path: Path | None, slug: str,
+    agent: str, sid: str, *, cli: bool = False, **payload: Any) -> httpx.Response:
+    url = f"/api/v1/orgs/{slug}/tasks/{PREDECESSOR}/completion"
+    responses = []
+
+    def post(endpoint: str, **kwargs: Any) -> httpx.Response:
+        assert endpoint == url
+        response = asyncio.run_coroutine_threadsafe(client.post(endpoint, **kwargs), loop).result(timeout=10)
+        responses.append(response)
+        return response
+
+    body = dict(session_id=sid, agent=agent, confidence=90, status="completed") | payload
+    if not cli:
+        return post(url, json=body)
+    body["summary"] = body.pop("output_summary")
+    assert path is not None
+    path.write_text(json.dumps(dict(body, task_id=PREDECESSOR)))
+    out = StringIO()
+    code = 0
+    with patch.object(cli_tasks.OpcClient, "from_env", return_value=SimpleNamespace(post=post)), redirect_stdout(out):
+        try:
+            cli_tasks.cmd_report_completion(SimpleNamespace(org=slug, from_file=str(path)))
+        except SystemExit as exc:
+            code = exc.code
+    response, = responses
+    assert code == (0 if response.is_success else 1), out.getvalue()
+    if response.status_code == 400:
+        assert "decision.escalation" in out.getvalue()
+    return response
+
+
+async def launch_step(
+    org: OrgState,
+    agent: str, send: Callable[[str], None],
+    *, rc: int | str | None = 0, metadata: dict | None = None, recover: bool = False,
+    stale: bool = False) -> tuple[str, list[dict]]:
+    orch = org.orchestrator
+    launches, notices = [], []
+
+    def launch(
+        task_id: str, owner: str, prompt: str, *, runtime_session_id: str, **kwargs: Any) -> tuple[ExecutorResult, Any]:
+        invocation = current_invocation()
+        assert invocation.session_id == runtime_session_id and owner == agent
+
+        recovery = kwargs.get("recovery", False)
+        invocation.codex_original = recover and not recovery
+
+        def publish() -> bool:
+            cancelled = org.sessions._set_active_locked(task_id, agent, runtime_session_id,
+                                                         org_slug=org.slug, recovery=recovery)
+            if recovery:
+                with org.sessions._lock:
+                    org.sessions._recovery_deadlines[runtime_session_id] = invocation.recovery_deadline
+            return cancelled
+
+        invocation.publish_binding = publish
+        assert invocation.commit()
+        if not recovery:
+            with invocation.store.writer(task_id) as (_, row):
+                invocation._entry(row)["context"]["cleanup"] = {"suffix_lines": []}
+                invocation.store.save_journal_uncommitted(row)
+            invocation.price_launch()
+        invocation.started(987654)
+        launches.append(runtime_session_id)
+        try:
+            if recovery:
+                assert kwargs["resume_session_id"] == "provider-origin"
+                assert kwargs["origin_runtime_session_id"] == launches[0]
+            if not recover or recovery:
+                send(runtime_session_id)
+        except Exception as exc:
+            pytest.fail(f"callback failed: {exc!r}")
+        finally:
+            invocation.host_terminal(SimpleNamespace(
+                request=SimpleNamespace(org=org.slug, invocation_kind="task", logical_id=task_id,
+                                        agent_id=agent, retry_attempt=0, executor_profile="synthetic", enqueued_at=None),
+                receipt=Receipt("synthetic", "success", CleanupStatus.CLEAN, 0, True, 1),
+                cleanup_error=None, terminal_reason=SimpleNamespace(value="exited"), attempt=1))
+            org.sessions.clear_if_active_session(task_id, agent, runtime_session_id)
+        code = 0 if recover and not recovery else rc
+        if code == "raise":
+            raise RuntimeError("provider error")
+        result = ExecutorResult(success=code == 0, returncode=code, duration_seconds=1, session_id=runtime_session_id,
+                                provider_launched=True, token_usage=TokenUsage(input_tokens=11, output_tokens=7))
+        result.task_executor = "codex" if recover else "claude"
+        if recover and not recovery:
+            result.task_executor = "codex"
+            result.agent_session_id = "provider-origin"
+            result._codex_origin = _CodexOrigin(org.slug, task_id, agent, runtime_session_id, None)
+        return result, None if stale else orch._read_completion_from_db(task_id, agent, runtime_session_id)
+
+    with patch.object(orch, "_run_agent", launch), patch.object(orch, "notify_escalated", lambda **kw: notices.append(kw)):
+        await asyncio.to_thread(run_step_impl, orch, PREDECESSOR, metadata)
+    assert len(launches) == 1 + recover, launches
+    if rc != "raise":
+        usage = org.db.fetch_all_readonly("SELECT session_id, input_tokens, output_tokens FROM session_token_usage")
+        assert sorted(tuple(r) for r in usage if r[0] in launches) == sorted((sid, 11, 7) for sid in launches)
+    return launches[-1], notices
+
+
+@pytest.mark.parametrize("agent,cli", [("worker", True), ("manager", False), ("worker", False), ("manager", True)])
+async def test_root_escalation_request_only(tmp_path: Path, agent: str, cli: bool) -> None:
+    slug = "alpha" if cli else "beta"
+    loop = asyncio.get_running_loop()
+    async with fixture(tmp_path / slug, slug=slug) as (org, client):
+        org.db.insert_task(TaskRecord(id=PREDECESSOR, assigned_agent=agent, team="retiring", brief="Timing"))
+        if cli:
+            target = org.root / f"org/agents/{agent}.md"
+            executor = "codex" if agent == "worker" else "opencode"
+            target.write_text(target.read_text().replace("executor: claude", "executor: " + executor))
+        valid = escalation(zh=agent == "worker" and not cli)
+        fields = valid["decision"]["escalation"]
+        question = fields["decision_requested"]
+        cause = "\n".join(fields[key] for key in ("trigger", "blocked_work", "authority_gap"))
+
+        def send(sid: str) -> None:
+            def submit(**body: Any) -> httpx.Response:
+                return callback(client, loop, tmp_path / "report.json", slug, agent, sid, cli=cli, **body)
+
+            bad = submit(decision=dict(action="escalate", reason=question), output_summary=question)
+            assert bad.status_code == 400, bad.text
+            assert bad.json()["detail"]["code"] == "invalid_escalation"
+            assert question not in bad.text
+            assert org.sessions.get_active(PREDECESSOR, agent) == sid
+            assert org.db.get_latest_task_result(PREDECESSOR, agent, sid) is None
+            assert submit(**valid).status_code == 200
+            assert org.sessions.get_active(PREDECESSOR, agent) is None
+
+        sid, notices = await launch_step(org, agent, send, rc=1 if cli else "raise", stale=True)
+        row = org.db.get_latest_task_result(PREDECESSOR, agent, sid)
+        assert row["output_summary"] == valid["output_summary"]
+        decision = json.loads(row["decision_json"])
+        assert decision["reason"] == cause and decision["escalation"] == fields
+        logs = org.db.get_audit_logs(PREDECESSOR)
+        step, = [r["payload"] for r in logs if r["action"] == "orchestration_step"]
+        assert step["decision"]["escalation"] == fields
+        assert [r["payload"]["reason"] for r in logs if r["action"] == "escalation"] == [cause]
+        assert org.db.get_task(PREDECESSOR).status == TaskStatus.ESCALATED
+        assert len(notices) == 1
+        detail = await client.get(f"/api/v1/orgs/{slug}/tasks/{PREDECESSOR}")
+        shown = detail.json()["escalation_reason"]
+        assert shown["primary"] == cause
+        assert shown["decision_requested"] == question
+        assert shown["recommendation"] == fields["recommendation"]
+
+
+def malformed() -> dict:
+    value = escalation()
+    del value["decision"]["escalation"]["authority_gap"]
+    return value
+
+
+def audit(org: OrgState, action: str) -> list[dict]:
+    return [r for r in org.db.get_audit_logs(PREDECESSOR) if r["action"] == action]
+
+
+def assert_automatic(org: OrgState, sid: str) -> None:
+    task = org.db.get_task(PREDECESSOR)
+    assert task.status == TaskStatus.ESCALATED and task.completed_at is None and task.block_kind is None
+    assert task.current_session_id == sid
+    assert not org.db.get_task_results(PREDECESSOR) and not audit(org, "completion_report")
+    refusal, = audit(org, "escalation_refused")
+    assert refusal["payload"] == dict(session_id=sid, step=1, fields=["decision.escalation.authority_gap"])
+    event, = audit(org, "escalation")
+    assert task.note == event["payload"]["reason"]
+    assert refusal["timestamp"] in task.note and "authority_gap" in task.note and "TASK-102" not in task.note
+    hook, = audit(org, "authority_hook")
+    assert hook["payload"]["outcome"] == "not_applicable"
+    assert hook["payload"]["causal_escalation_audit_id"] == event["id"]
+    assert not audit(org, "authority_policy_v2_result_stage")
+
+
+@pytest.mark.parametrize("recover,rc", [(False, 0), (False, 1), (False, None), (False, "raise"),
+                                        (True, 0), (True, 1), (True, None)])
+async def test_refused_close_and_continue(tmp_path: Path, recover: bool, rc: int | str | None) -> None:
+    loop = asyncio.get_running_loop()
+    async with fixture(tmp_path / "org") as (org, client):
+        db = org.db
+        owner = org.root / "org/agents/worker.md"
+        owner.write_text(owner.read_text().replace("executor: claude", "executor: codex"))
+        db.insert_task(TaskRecord(id=PREDECESSOR, assigned_agent="worker", team="retiring", brief="Timing"))
+
+        def send(sid: str) -> None:
+            def post(body: dict) -> httpx.Response:
+                return callback(client, loop, tmp_path / "report.json", org.slug, "worker", sid, **body)
+
+            first = post(malformed())
+            assert first.status_code == 400 and "authority_gap" in first.text
+            assert org.sessions.get_active(PREDECESSOR, "worker") == sid
+            if recover:
+                assert post(escalation()).status_code == 409
+            else:
+                for body in [malformed(), dict(decision=dict(action="done"), output_summary="switch"),
+                             dict(decision=dict(action="delegate", agent="worker"), output_summary="switch"),
+                             dict(output_summary="switch")]:
+                    assert post(body).status_code == 400
+            assert len(audit(org, "escalation_refused")) == 1
+
+        if recover and rc is None:
+            import runtime.infrastructure.db.tasks as task_store
+            before = send
+            with patch.object(task_store, "datetime", wraps=datetime) as wall:
+                wall.now.side_effect = datetime.now
+                def at_timeout(sid: str) -> None:
+                    before(sid)
+                    claim = db.get_claimed_task_completion_recovery(task_id=PREDECESSOR, agent="worker")
+                    expiry = datetime.fromisoformat(claim["expires_at"])
+                    assert datetime.now(timezone.utc) < expiry
+                    wall.now.side_effect = lambda tz: expiry
+                sid, notices = await launch_step(org, "worker", at_timeout, rc=None, recover=True)
+        else:
+            sid, notices = await launch_step(org, "worker", send, rc=rc, recover=recover)
+        assert_automatic(org, sid)
+        assert len(notices) == 1 and not notices[0]["last_summary"]
+        rows = db.fetch_all_readonly("SELECT * FROM task_completion_recoveries")
+        if not recover:
+            assert not rows
+            return
+        receipt, = rows
+        if rc is None:
+            assert receipt["state"] == "expired" and receipt["settled_at"] >= receipt["expires_at"]
+            await asyncio.to_thread(_sweep_on_startup, db, TaskQueue(), org.slug, org.orchestrator)
+            assert dict(db.fetch_one_readonly("SELECT * FROM task_completion_recoveries")) == dict(receipt)
+            return
+        assert receipt["state"] == "superseded" and receipt["recovery_session_id"] == sid
+        assert receipt["accepted_result_id"] is None and receipt["accepted_result_session_id"] is None
+        assert datetime.fromisoformat(receipt["expires_at"]) - datetime.fromisoformat(receipt["claimed_at"]) == timedelta(seconds=120)
+        stale = [receipt["origin_session_id"], sid]
+        for old in stale:
+            assert not db.completion_recovery_callback_allowed(
+                task_id=PREDECESSOR, agent="worker", session_id=old, now=receipt["settled_at"])
+        with patch("runtime.daemon.routes.tasks.enqueue_task") as enqueue:
+            resolved = await client.post(f"{PREFIX}/tasks/{PREDECESSOR}/resolve-escalation",
+                json=dict(decision="continue", actor="founder", rationale="Collect evidence"))
+            assert resolved.status_code == 200, resolved.text
+        assert db.get_task(PREDECESSOR).status == TaskStatus.PENDING and len(audit(org, "escalation_resolved")) == 1
+        assert enqueue.call_count == 1
+        org = reopen(org, client)
+        db = org.db
+        queue = TaskQueue()
+        await asyncio.to_thread(_sweep_on_startup, db, queue, org.slug, org.orchestrator)
+        slug, tid, meta = queue._queue.get_nowait()
+        assert (slug, tid) == (org.slug, PREDECESSOR) and not meta and queue._queue.empty()
+
+        def readmitted(new: str) -> None:
+            task = db.get_task(PREDECESSOR)
+            assert task.orchestration_step_count == 2 and task.status == TaskStatus.IN_PROGRESS
+            assert new == task.current_session_id and new not in stale
+            for old in stale:
+                probe = callback(client, loop, None, org.slug, "worker", old, **escalation())
+                assert probe.status_code == 409 and probe.json()["detail"]["code"] == "session_mismatch"
+            assert org.sessions.get_active(PREDECESSOR, "worker") == new
+            assert not db.get_task_results(PREDECESSOR) and len(audit(org, "escalation")) == 1
+
+        await launch_step(org, "worker", readmitted, metadata=meta)
+
+
+def reopen(org: OrgState, client: httpx.AsyncClient) -> OrgState:
+    """Reopen only this disposable fixture. Keep the ASGI app on the new binding."""
+    state = client._transport.app.state.daemon
+    assert state.orgs[org.slug] is org
+    org.close()
+    fresh = OrgState.load(slug=org.slug, root=org.root, settings=org.orchestrator._settings)
+    state.orgs[org.slug] = fresh
+    fresh.bind_authority_v2_owner()
+    assert fresh.authority_v2_origin_boot_id != org.authority_v2_origin_boot_id
+    assert fresh.sessions.get_active(PREDECESSOR, "worker") is None
+    fresh.orchestrator.attach_thread_queue(fresh.thread_queue, asyncio.get_running_loop(), rediscover=False)
+    return fresh
+
+
+def active_root(org: OrgState, tid: str = PREDECESSOR, sid: str = "original", agent: str = "worker", **kw: Any) -> None:
+    org.db.insert_task(TaskRecord(id=tid, assigned_agent=agent, team="retiring", brief="Timing",
+        current_session_id=sid, orchestration_step_count=1, status=TaskStatus.IN_PROGRESS, **kw))
+    org.sessions.set_active(tid, agent, sid, org_slug=org.slug)
+
+
+def claim_recovery(org: OrgState, *, expired: bool = False) -> dict:
+    now = datetime.now(timezone.utc) - timedelta(seconds=120 if expired else 0)
+    ids = dict(task_id=PREDECESSOR, agent="worker", origin_session_id="original", recovery_session_id="recovery")
+    assert org.db.claim_task_completion_recovery(**ids, provider_session_id="provider-origin",
+        claimed_at=now.isoformat(), expires_at=(now+timedelta(seconds=120)).isoformat())
+    return ids
+
+
+def publish_recovery(org: OrgState, ids: dict, *, deadline: float | None = None) -> None:
+    assert org.sessions.publish_recovery_session(PREDECESSOR, "worker", "recovery", org_slug=org.slug,
+        publish=lambda: org.db.publish_task_completion_recovery_binding(**ids),
+        recovery_deadline_monotonic=time.monotonic()+119 if deadline is None else deadline)
+
+
+async def submit(
+    client: httpx.AsyncClient, sid: str, body: dict, tid: str = PREDECESSOR, agent: str = "worker") -> httpx.Response:
+    return await client.post(f"{PREFIX}/tasks/{tid}/completion",
+        json=dict(session_id=sid, agent=agent, status="completed", confidence=90) | body)
+
+
+async def test_committed_claim_before_publication(org_client: OrgClient) -> None:
+    org, client = org_client
+    active_root(org)
+    ids = claim_recovery(org)
+    with closing(sqlite3.connect(org.db.db_path)) as reader:
+        receipt, = reader.execute("SELECT * FROM task_completion_recoveries")
+        for body in (escalation(), malformed()):
+            resp = await submit(client, "original", body)
+            assert resp.status_code == 409 and resp.json()["detail"]["code"] == "recovery_callback_not_admissible"
+            assert org.sessions.get_active(PREDECESSOR, "worker") == "original"
+            assert org.db.get_task(PREDECESSOR).current_session_id == "original"
+            assert reader.execute("SELECT * FROM task_completion_recoveries").fetchall() == [receipt]
+            assert not audit(org, "escalation_refused") and not org.db.get_task_results(PREDECESSOR)
+    publish_recovery(org, ids)
+    assert org.sessions.is_recovery_session(PREDECESSOR, "worker", "recovery")
+    probe = await submit(client, "recovery", dict(output_summary="Action", decision=dict(action="delegate")))
+    assert probe.status_code == 403 and probe.json()["detail"]["code"] == "recovery_purpose_forbidden"
+    assert not audit(org, "escalation_refused")
+    from runtime.infrastructure import database
+    limit = org.sessions.recovery_deadline_monotonic(PREDECESSOR, "worker", "recovery")
+    expires = datetime.fromisoformat(org.db.fetch_one_readonly("SELECT expires_at FROM task_completion_recoveries")[0])
+    with patch.object(database, "_time", SimpleNamespace(monotonic=lambda: limit - 0.001)), patch.object(
+            database, "_now", return_value=expires - timedelta(microseconds=1)):
+        with patch.object(org.event_bus, "publish", wraps=org.event_bus.publish) as publish:
+            assert (await submit(client, "recovery", escalation())).status_code == 200
+            assert publish.await_count == 1
+    assert org.db.fetch_one_readonly("SELECT state FROM task_completion_recoveries")[0] == "callback_accepted"
+    org = reopen(org, client)
+    with patch.object(org.orchestrator, "notify_escalated") as notify:
+        for _ in range(2):
+            await asyncio.to_thread(_sweep_on_startup, org.db, TaskQueue(), org.slug, org.orchestrator)
+        assert notify.call_count == 1
+    row, = org.db.get_task_results(PREDECESSOR)
+    result = org.db.fetch_one_readonly("SELECT * FROM task_completion_recoveries")
+    assert result["state"] == "callback_consumed" and result["accepted_result_id"] == row["id"]
+    assert result["accepted_result_session_id"] == "recovery"
+    assert len(audit(org, "completion_report")) == len(audit(org, "escalation")) == 1
+
+
+@pytest.mark.parametrize("kind", ["wall", "monotonic", "restart", "zombie", "ordinary"])
+async def test_refusal_recovery_boundaries(org_client: OrgClient, kind: str) -> None:
+    from runtime.daemon import zombie_reaper
+    org, client = org_client
+    now = datetime.now(timezone.utc)
+    active_root(org)
+    org.db.update_task(PREDECESSOR, executor_pid=987654, last_heartbeat=(now-timedelta(days=1)).isoformat())
+    sid = "original"
+    if kind not in ("zombie", "ordinary"):
+        ids = claim_recovery(org, expired=kind == "wall")
+        publish_recovery(org, ids, deadline=time.monotonic() if kind == "monotonic" else None)
+        sid = "recovery"
+    if kind == "restart":
+        org.db.insert_job(JobRecord(id="JOB-1", task_id=PREDECESSOR, agent_name="worker", title="Synthetic",
+            rationale="Timing", script_text="true", interpreter="bash", status=JobStatus.RUNNING,
+            created_at=datetime.now(timezone.utc).isoformat()))
+    response = await submit(client, sid, malformed())
+    if kind in ("wall", "monotonic"):
+        assert response.status_code == 409 and not audit(org, "escalation_refused")
+        return
+    assert response.status_code == 400
+    if kind == "restart":
+        org = reopen(org, client)
+    with patch.object(org.orchestrator, "notify_escalated") as notify:
+        if kind == "zombie":
+            with patch.object(zombie_reaper, "_pid_is_dead", return_value=True):
+                for days in (0, 1):
+                    await asyncio.to_thread(zombie_reaper._sweep_org_zombies, org.db, now=now+timedelta(days=days),
+                        uptime=1000, warm_up_seconds=0, orchestrator=org.orchestrator)
+                    if not days:
+                        assert org.db.get_task(PREDECESSOR).zombie_flagged_at and not audit(org, "escalation")
+        else:
+            with patch("runtime.daemon.__main__.os.kill", side_effect=ProcessLookupError):
+                await asyncio.to_thread(_sweep_on_startup, org.db, TaskQueue(), org.slug, org.orchestrator)
+        assert_automatic(org, sid)
+        assert notify.call_count == 1
+        assert (await submit(client, sid, escalation())).status_code == 409
+        if kind == "restart":
+            assert org.db.fetch_one_readonly("SELECT state FROM task_completion_recoveries")[0] == "restart_settled"
+            job = org.db.get_job("JOB-1")
+            assert job.status == JobStatus.FAILED and job.reason == "task_ended"
+
+
+async def test_closed_fields_and_no_bypass(org_client: OrgClient) -> None:
+    org, client = org_client
+    active_root(org)
+    invalid = malformed()
+    for independent, code in [
+        ({"manager_self_evaluation": {}}, "manager_self_evaluation_not_available"),
+        ({"waiting_on_job_ids": []}, "empty_waiting_on_job_ids"),
+        ({"local_ci": {"command": "scripts/local_ci.sh all", "exit_code": False}}, "local_ci_invalid"),
+    ]:
+        response = await submit(client, "original", invalid | independent)
+        assert response.status_code == 400 and response.json()["detail"]["code"] == code
+        assert not audit(org, "escalation_refused")
+    for jid, owner in (("JOB-1", PREDECESSOR), ("JOB-foreign", "TASK-foreign")):
+        if owner != PREDECESSOR:
+            active_root(org, owner, "foreign")
+        org.db.insert_job(JobRecord(id=jid, task_id=owner, agent_name="worker", title="Synthetic",
+            rationale="Timing", script_text="true", interpreter="bash", status=JobStatus.RUNNING,
+            created_at=datetime.now(timezone.utc).isoformat()))
+    for body, status, code in [
+            (dict(waiting_on_job_ids=["JOB-1"]), 400, "waiting_on_job_ids_requires_blocked"),
+            (dict(status="blocked", waiting_on_job_ids=["JOB-foreign"]), 400, "job_not_owned_by_task"),
+            (dict(status="blocked", waiting_on_job_ids=["JOB-gone"]), 404, "job_not_found")]:
+        response = await submit(client, "original", invalid | body)
+        assert response.status_code == status and response.json()["detail"]["code"] == code
+        assert not audit(org, "escalation_refused")
+    valid = escalation()
+    cases = [dict(output_summary="　" + json.dumps(valid["decision"]) + "　")]
+    cases += [dict(output_summary=json.dumps(valid["decision"]), decision=value)
+             for value in (None, {"action": "done", "then": None})]
+    cases += [dict(output_summary=text, decision=dict(valid["decision"], then=None))
+              for text in (valid["output_summary"], '{"action":"done"}', '{"action":"delegate","agent":"worker"}')]
+    cases.extend([valid | dict(status="blocked"), valid | dict(status="blocked", waiting_on_job_ids=["JOB-1"]),
+                  valid | dict(output_summary="wrong"),
+                  valid | dict(decision=dict(valid["decision"], reason="conflict")),
+                  valid | dict(decision=dict(valid["decision"], summary="conflict"))])
+    fields = valid["decision"]["escalation"]
+    def with_parts(value: Any) -> dict:
+        return valid | dict(decision=dict(action="escalate", escalation=value))
+    cases.extend([with_parts([]), with_parts(dict(fields, extra="extra"))])
+    for key in fields:
+        cases.append(with_parts({k: v for k, v in fields.items() if k != key}))
+        for value in (None, "　 ", False, 12, {}, [], *[v.replace(" ", "  ") for k, v in fields.items() if k != key]):
+            cases.append(with_parts(fields | {key: value}))
+    for index, body in enumerate(cases):
+        # An earlier refusal must not hide a missed fresh-intent branch.
+        tid = f"TASK-case-{index}"
+        if body.get("waiting_on_job_ids"):
+            tid = PREDECESSOR
+            sid = "original"
+        else:
+            sid = f"case-{index}"
+            active_root(org, tid, sid)
+        response = await submit(client, sid, body, tid)
+        assert response.status_code == 400, body
+        assert response.json()["detail"]["code"] == "invalid_escalation"
+        assert not org.db.get_task_results(tid)
+        assert org.sessions.get_active(tid, "worker") == sid
+    assert len(audit(org, "escalation_refused")) == 1 and not org.db.get_task_results(PREDECESSOR)
+    assert org.sessions.get_active(PREDECESSOR, "worker") == "original"
+    wait = dict(status="blocked", output_summary="Job running", waiting_on_job_ids=["JOB-1"])
+    assert (await submit(client, "original", wait)).status_code == 400
+    assert org.db.get_job_status("JOB-1") == "running"
+    assert (await submit(client, "original", valid)).status_code == 200
+    assert (await submit(client, "original", invalid)).status_code == 200
+    assert len(org.db.get_task_results(PREDECESSOR)) == 1
+
+
+def bind_policy(org: OrgState, sid: str) -> dict:
+    from runtime.orchestrator.active_authority_policy import (
+        resolve_active_team_policy_snapshot, persist_session_policy_binding, load_session_policy_binding)
+    from runtime.orchestrator.authority_policy_store import AuthorityPolicyStore
+    db = org.db
+    org.bind_authority_v2_owner()
+    selector = db.get_authority_selector("retiring")
+    if not selector.v2_activation_id:
+        db.create_and_activate_authority_policy_v2(dict(
+            team="retiring", policy_id="scratch", title="Scratch policy", create_request_id="scratch-create",
+            activation_request_id="scratch-activate", based_on_selector_id=selector.selector_id,
+            expected_selector_id=selector.selector_id, action="bootstrap",
+            what_to_escalate="Uncertain authority", what_not_to_escalate="Ordinary work"))
+    snapshot = resolve_active_team_policy_snapshot(root=org.root, store=AuthorityPolicyStore(db),
+        teams=org.teams, agent_name="manager", team="retiring", eligible=True)
+    identity = dict(db=db, task_id=PREDECESSOR, session_id=sid, agent_name="manager")
+    persist_session_policy_binding(**identity, snapshot=snapshot, provider_id="claude", executor_kind="claude",
+                                   model_id="default")
+    binding = load_session_policy_binding(**identity)
+    return dict({key: binding[key] for key in ("activation_id", "contract_digest", "contract_id", "contract_version",
+        "executor_kind", "model_id", "policy_digest", "policy_version", "provider_id", "release_id")},
+        root_task_id=PREDECESSOR, manager_session_id=sid, activation_epoch=binding["selector_epoch"],
+        what_to_escalate=dict(applicability="does_not_apply", confidence=100, uncertainty_codes=[]),
+        what_not_to_escalate=dict(applicability="applies", confidence=100, uncertainty_codes=[]))
+
+
+@pytest.mark.parametrize("expected", ["policy_no_continue", "identity_mismatch", "continue"])
+async def test_bound_escalation(
+    org_client: OrgClient, tmp_path: Path, tmp_path_factory: pytest.TempPathFactory, expected: str) -> None:
+    org, client = org_client
+    loop = asyncio.get_running_loop()
+    org.db.insert_task(TaskRecord(id=PREDECESSOR, assigned_agent="manager", team="retiring",
+                                 brief="Timing", dispatched_from_thread_id=THREAD))
+    org.orchestrator._audit.log_thread_dispatch(THREAD, task_id=PREDECESSOR,
+                                              dispatcher="keeper", target_agent="manager", team="retiring")
+    queue = TaskQueue()
+    org.orchestrator._queue = queue
+
+    def send(sid: str) -> None:
+        assessment = bind_policy(org, sid)
+        if expected == "identity_mismatch":
+            assessment["manager_session_id"] = "other"
+        if expected == "policy_no_continue":
+            assessment["what_to_escalate"]["applicability"] = "applies"
+        def post(body: dict) -> httpx.Response:
+            return callback(client, loop, tmp_path / "bound.json", org.slug, "manager", sid,
+                            manager_self_evaluation=assessment, **body)
+        assert post(dict(output_summary="Raise the cap?", decision=dict(action="escalate", reason="Raise the cap?"))).status_code == 400
+        assert not audit(org, "authority_policy_v2_result_stage")
+        assert post(escalation()).status_code == 200
+        assert post(escalation()).status_code == 200
+        changed = escalation()
+        changed["output_summary"] += " changed"
+        assert post(changed).status_code == 409
+
+    sid, notices = await launch_step(org, "manager", send)
+    result, = org.db.get_task_results(PREDECESSOR)
+    attempt = org.db.get_authority_policy_v2_attempt_for_result(result["id"])
+    assert attempt.manager_session_id == sid
+    task = org.db.get_task(PREDECESSOR)
+    if expected == "continue":
+        assert task.status == TaskStatus.PENDING, (task.note, attempt)
+        assert not notices and not audit(org, "escalation")
+        assert attempt.finalization_state == "continued"
+        assert queue._queue.qsize() == 1
+        slug, task_id, meta = queue._queue.get_nowait()
+        assert (slug, task_id) == (org.slug, PREDECESSOR) and meta["authority_v2_generation"]
+        assert not org.db.list_thread_messages(THREAD)
+
+        class Interruption(BaseException):
+            pass
+
+        def interrupt(second_sid: str) -> None:
+            assert second_sid != sid
+            assert org.db.get_task(PREDECESSOR).orchestration_step_count == 2
+            assessment = bind_policy(org, second_sid)
+            second = callback(client, loop, None, org.slug, "manager", second_sid,
+                              manager_self_evaluation=assessment, **escalation(zh=True))
+            assert second.status_code == 200, second.text
+            raise Interruption
+
+        with pytest.raises(Interruption):
+            await launch_step(org, "manager", interrupt, metadata=meta)
+        assert len(audit(org, "orchestration_step")) == 1
+        assert not audit(org, "escalation")
+        second = org.db.get_task_results(PREDECESSOR)[-1]
+        assert second["id"] != result["id"]
+        org = reopen(org, client)
+        with patch.object(org.orchestrator, "notify_escalated") as notify:
+            await asyncio.to_thread(_sweep_on_startup, org.db, TaskQueue(), org.slug, org.orchestrator)
+            assert len(audit(org, "escalation")) == 1
+            assert notify.call_count == 1
+            assert notify.call_args.kwargs["last_summary"] == second["output_summary"]
+        response = await client.get(f"{PREFIX}/tasks/{PREDECESSOR}")
+        shown = response.json()["escalation_reason"]
+        assert shown["refusal_code"] == "interrupted_pre_final"
+        assert shown["decision_requested"] == escalation(True)["decision"]["escalation"]["decision_requested"]
+        message, = org.db.list_thread_messages(THREAD)
+        assert message.system_payload["causal_terminal_result"]["result_id"] == second["id"]
+        assert message.system_payload["escalation_reason"] == shown
+        org.db.insert_task_result(PREDECESSOR, "manager", "later", "Unrelated", 80)
+        assert (await client.get(f"{PREFIX}/tasks/{PREDECESSOR}")).json()["escalation_reason"] == shown
+        with patch.object(org.db, "get_authority_policy_v2_attempt_for_result", return_value=None):
+            missing = (await client.get(f"{PREFIX}/tasks/{PREDECESSOR}")).json()["escalation_reason"]
+            assert missing["primary"] is missing["decision_requested"] is missing["recommendation"] is None
+            assert missing["secondary"] == shown["secondary"]
+        return
+    assert task.note == "authority_v2_refusal:" + expected, (task.note, attempt)
+    event, = audit(org, "escalation")
+    assert event["payload"] == dict(reason="authority_v2_refusal", refusal_code=expected, attempt_id=attempt.attempt_id)
+    assert len(notices) == 1 and notices[0]["last_summary"] == result["output_summary"]
+    await assert_event(org, PREDECESSOR, "task_escalated", "escalated", "keeper")
+    message, = org.db.list_thread_messages(THREAD)
+    assert message.system_payload["causal_terminal_result"]["result_id"] == result["id"]
+    assert message.system_payload["causal_escalation_audit_id"] == event["id"]
+    from cli.thread_forward import build_forward_body_from_thread
+    from runtime.infrastructure.thread_store import render_transcript_body
+    for preview in (render_transcript_body([message]),
+                    build_forward_body_from_thread(source_id=THREAD, subject="Timing", messages=[message])):
+        assert "Decision requested: Raise the five-job limit to six?" in preview
+        assert "Recommendation: I recommend" in preview and "Automatic escalation:" in preview
+    projected = (await client.get(f"{PREFIX}/tasks/{PREDECESSOR}/recall")).json()["escalation_reason"]
+    assert projected == message.system_payload["escalation_reason"]
+    assert projected["decision_requested"] == "Raise the five-job limit to six?" and projected["secondary"]
+    assert (await client.get(f"{PREFIX}/dashboard/summary")).status_code == 503
+    assert await org.dashboard_projection.warm(org.db, KBStore(org.root / "kb"), org.teams)
+    dashboard = (await client.get(f"{PREFIX}/dashboard/summary")).json()
+    assert dashboard["escalations"][0]["escalation_reason"] == projected
+    assert org.dashboard_projection.load_from_disk().payload["escalations"][0]["escalation_reason"] == projected
+
+    def details(as_json: bool) -> str:
+        def get(path: Path | None, **kwargs: Any) -> httpx.Response:
+            return asyncio.run_coroutine_threadsafe(client.get(path, **kwargs), loop).result(10)
+        output = StringIO()
+        with patch.object(cli_tasks.OpcClient, "from_env", return_value=SimpleNamespace(get=get)), redirect_stdout(output):
+            cli_tasks.cmd_details(SimpleNamespace(org=org.slug, task_id=PREDECESSOR, json=as_json))
+        return output.getvalue()
+
+    assert json.loads(await asyncio.to_thread(details, True))["escalation_reason"] == projected
+    text = await asyncio.to_thread(details, False)
+    for label, key in [("Escalation reason", "primary"), ("Decision requested", "decision_requested"),
+                       ("Recommendation", "recommendation"), ("Automatic escalation", "secondary")]:
+        assert f"{label}: {projected[key]}" in text
+    if expected == "policy_no_continue":
+        # Actual synthetic responses for the private browser replay. No
+        # credentials, invocation records or transport headers are exported.
+        views = {"dashboard": dashboard}
+        for key, route in (("task", f"tasks/{PREDECESSOR}"), ("recall", f"tasks/{PREDECESSOR}/recall?tree=true"),
+                           ("thread", f"threads/{THREAD}"), ("messages", f"threads/{THREAD}/messages")):
+            result = await client.get(f"{PREFIX}/{route}")
+            assert result.status_code == 200
+            views[key] = result.json()
+        views["task"].pop("audit_log", None)
+        views["task"].pop("results", None)
+        (tmp_path_factory.mktemp("escalation") / "display.json").write_text(json.dumps(views))
+
+
+async def test_owner_examples(org_client: OrgClient, tmp_path: Path) -> None:
+    from runtime.orchestrator.capabilities import build_capabilities_prompt
+    org, client = org_client
+    prompts = [build_capabilities_prompt([], 1, self_only=flag) for flag in (True, False)]
+    prompts.append(Path("runtime/skills/bundled/start-task/SKILL.md").read_text())
+    for idx, text in enumerate(prompts):
+        example, = [json.loads(line.strip()) for line in text.splitlines()
+                    if line.lstrip().startswith("{") and '"decision": {"action": "escalate"' in line]
+        assert "invalid_escalation" in text
+        tid, sid = f"TASK-{idx + 300}", f"example-{idx}"
+        agent = "manager" if idx == 1 else "worker"
+        active_root(org, tid, sid, agent)
+        path = tmp_path / "example.json"
+        path.write_text(json.dumps(dict(example, task_id=tid, session_id=sid, agent=agent)))
+        task_id, body = cli_tasks._completion_payload_from_file(str(path))
+        response = await client.post(f"{PREFIX}/tasks/{task_id}/completion", json=body)
+        assert response.status_code == 200, response.text
+        row, = org.db.get_task_results(tid)
+        assert row["output_summary"] == example["summary"]
+
+
+async def test_v1_whole_reason_and_old_results(org_client: OrgClient, tmp_path: Path) -> None:
+    from runtime.orchestrator.authority import StrictFakeAuthorityEvaluator
+    from runtime.infrastructure.database import Database
+    from runtime.infrastructure.workflow_schema import initialize_complete_org_schema
+    from runtime.infrastructure.workflow_task_ownership import install_task_ownership
+    from runtime.infrastructure.thread_file_operations import install_thread_file_schema
+    from runtime.infrastructure.thread_message_operations import install_send_schema
+    from runtime.infrastructure.team_move_store import install_team_move_schema
+    from runtime.orchestrator.orchestrator import Orchestrator
+    source, _ = org_client
+    # Historical v1 grants require a legacy release schema. Fresh sequential
+    # extensions independently trigger the v1 protected-surface gate.
+    with closing(Database(tmp_path / "legacy.db")) as db:
+        initialize_complete_org_schema(db, expected_org_slug=source.slug, layout="J")
+        install_task_ownership(db, org_slug=source.slug)
+        install_team_move_schema(db, org_slug=source.slug)
+        install_thread_file_schema(db)
+        install_send_schema(db)
+        orch = Orchestrator(db, source.orchestrator._settings, source.orchestrator._paths,
+                            source.slug, source.teams, StrictFakeAuthorityEvaluator())
+        orch.attach_queue(TaskQueue())
+        org = SimpleNamespace(db=db, teams=source.teams, root=source.root, slug=source.slug, db_lock=asyncio.Lock(),
+                              sessions=source.sessions, event_bus=source.event_bus)
+        await exercise_v1(org, orch)
+
+
+async def exercise_v1(org: SimpleNamespace, orch: Any) -> None:
+    from runtime.orchestrator.run_step import _consume_completion_report
+    from runtime.orchestrator.orchestrator import completion_report_from_result_row
+    from runtime.daemon.routes.tasks import submit_completion, CompletionBody
+    routine = "routine same-root follow-through of the already-completed slice"
+    for idx, reason in enumerate((routine, routine + " ", None)):
+        tid, sid = f"TASK-{idx + 400}", f"history-{idx}"
+        org.db.insert_task(TaskRecord(id=tid, assigned_agent="keeper", team="engineering", brief="Review",
+            current_session_id=sid, status=TaskStatus.IN_PROGRESS, orchestration_step_count=1))
+        org.sessions.set_active(tid, "keeper", sid, org_slug=org.slug)
+        if reason is not None:
+            raw = json.dumps({"action": "escalate", "reason": reason, "escalation": "historical extra"})
+            org.db.insert_task_result(tid, "keeper", sid, "Old summary", 90, decision_json=raw)
+        else:
+            body = escalation()
+            body["decision"]["escalation"]["trigger"] = routine
+            request = CompletionBody(session_id=sid, agent="keeper", status="completed", confidence=90, **body)
+            assert (await submit_completion(tid, request, org)) == {"ok": True}
+        row, = org.db.get_task_results(tid)
+        report = completion_report_from_result_row(tid, row)
+        if reason is not None:
+            assert "escalation" not in report.decision.model_dump()
+        await asyncio.to_thread(_consume_completion_report, orch, tid, report, result_row_id=row["id"])
+        assert org.db.get_task_results(tid) == [row]
+        logs = org.db.get_audit_logs(tid)
+        outcomes = [r["payload"] for r in logs if r["action"] == "authority_hook"]
+        expected = TaskStatus.PENDING if idx == 0 else TaskStatus.ESCALATED
+        assert org.db.get_task(tid).status == expected, outcomes
+        assert len(outcomes) == 1 and outcomes[0]["outcome"] not in ("capture_failure", "ineligible"), outcomes
+
+
+async def test_recovery_callback_after_error(org_client: OrgClient) -> None:
+    org, client = org_client
+    loop = asyncio.get_running_loop()
+    owner = org.root / "org/agents/worker.md"
+    owner.write_text(owner.read_text().replace("executor: claude", "executor: codex"))
+    org.db.insert_task(TaskRecord(id=PREDECESSOR, assigned_agent="worker", team="retiring", brief="Timing"))
+
+    def send(sid: str) -> None:
+        assert callback(client, loop, None, org.slug, "worker", sid, **escalation()).status_code == 200
+
+    sid, notices = await launch_step(org, "worker", send, rc=1, recover=True, stale=True)
+    row, = org.db.get_task_results(PREDECESSOR)
+    ledger = org.db.fetch_one_readonly("SELECT * FROM task_completion_recoveries")
+    assert ledger["state"] == "callback_consumed"
+    assert ledger["accepted_result_id"] == row["id"] and ledger["accepted_result_session_id"] == sid
+    assert len(notices) == len(audit(org, "escalation")) == len(audit(org, "completion_report")) == 1
+
+
+@pytest.mark.parametrize("failure", ["receipt", "escalation", "authority_hook", "authored"])
+async def test_escalation_rollback(org_client: OrgClient, failure: str) -> None:
+    from runtime.orchestrator.run_step import _close_invalid_escalation, _consume_completion_report
+    from runtime.orchestrator.orchestrator import completion_report_from_result_row
+    db, orch = org_client[0].db, org_client[0].orchestrator
+    org, client = org_client
+    active_root(org)
+    if failure == "authored":
+        assert (await submit(client, "original", escalation())).status_code == 200
+        result, = db.get_task_results(PREDECESSOR)
+        report = completion_report_from_result_row(PREDECESSOR, result)
+        def close() -> None:
+            _consume_completion_report(orch, PREDECESSOR, report, result_row_id=result["id"])
+    else:
+        publish_recovery(org, claim_recovery(org))
+        assert (await submit(client, "recovery", malformed())).status_code == 400
+        def close() -> None:
+            _close_invalid_escalation(orch, db.get_task(PREDECESSOR))
+
+    old = db.insert_audit_log_uncommitted
+    def append(*args: Any, **kwargs: Any) -> int:
+        action = args[2] if args else kwargs["action"]
+        if action == ("escalation" if failure == "authored" else failure):
+            raise sqlite3.OperationalError("synthetic fault")
+        return old(*args, **kwargs)
+
+    with patch.object(orch, "notify_escalated") as notify:
+        with db._lock, patch.object(db, "insert_audit_log_uncommitted", side_effect=append):
+            if failure == "receipt":
+                db._conn.set_authorizer(lambda action, table, *_:
+                    sqlite3.SQLITE_DENY if action == sqlite3.SQLITE_UPDATE
+                    and table == "task_completion_recoveries" else sqlite3.SQLITE_OK)
+            try:
+                with pytest.raises(sqlite3.DatabaseError):
+                    close()
+            finally:
+                if failure == "receipt":
+                    db._conn.set_authorizer(None)
+        with closing(sqlite3.connect(db.db_path)) as reader:
+            assert reader.execute("SELECT status FROM tasks").fetchall() == [("in_progress",)]
+            assert reader.execute("SELECT 1 FROM audit_log WHERE action='escalation'").fetchone() is None
+            if failure != "authored":
+                assert reader.execute("SELECT state FROM task_completion_recoveries").fetchall() == [("claimed",)]
+                assert not audit(org, "authority_hook")
+        assert not notify.called
+    org = reopen(org, client)
+    db, orch = org.db, org.orchestrator
+    with patch.object(orch, "notify_escalated") as notify:
+        for _ in range(2):
+            await asyncio.to_thread(_sweep_on_startup, db, TaskQueue(), org.slug, orch)
+        assert notify.call_count == 1
+        if failure == "authored":
+            assert len(audit(org, "escalation")) == len(audit(org, "orchestration_step")) == 1
+        else:
+            assert_automatic(org, "recovery")
+
+
+async def test_v2_no_grant_housekeeping_pending(org_client: OrgClient) -> None:
+    org, client = org_client
+    loop = asyncio.get_running_loop()
+    db = org.db
+    db.insert_task(TaskRecord(id=PREDECESSOR, assigned_agent="manager", team="retiring", brief="Timing"))
+
+    def send(sid: str) -> None:
+        bind_policy(org, sid)
+        assert callback(client, loop, None, org.slug, "manager", sid, **escalation()).status_code == 200
+
+    old = db.insert_audit_log_uncommitted
+    def fault(*args: Any, **kwargs: Any) -> int:
+        if (args[2] if args else kwargs["action"]) == "escalation":
+            raise sqlite3.OperationalError("synthetic refusal fault")
+        return old(*args, **kwargs)
+
+    with patch.object(db, "insert_audit_log_uncommitted", side_effect=fault):
+        sid, notices = await launch_step(org, "manager", send)
+    result, = db.get_task_results(PREDECESSOR)
+    attempt = db.get_authority_policy_v2_attempt_for_result(result["id"])
+    assert attempt.manager_session_id == sid and attempt.finalization_state == "unfinalized"
+    assert db.get_task(PREDECESSOR).status == TaskStatus.IN_PROGRESS
+    assert not notices and not audit(org, "escalation")
+    org = reopen(org, client)
+    db = org.db
+    with patch.object(org.orchestrator, "notify_escalated") as notify:
+        await asyncio.to_thread(_sweep_on_startup, db, TaskQueue(), org.slug, org.orchestrator)
+        assert notify.call_count == 1
+    assert db.get_task(PREDECESSOR).note == "authority_v2_refusal:final_commit_failed"
+
+
+async def test_refusal_owner_race(org_client: OrgClient) -> None:
+    from runtime.orchestrator.run_step import _close_invalid_escalation
+    org, client = org_client
+    for priority in ("correct", "close", "cancel", "replace"):
+        tid = "TASK-" + priority
+        active_root(org, tid, tid)
+        assert (await submit(client, tid, malformed(), tid)).status_code == 400
+        owner = org.db.get_task(tid)
+        now = datetime.now(timezone.utc)
+        assert not org.db.claim_task_completion_recovery(
+            task_id=tid, agent="worker", origin_session_id=tid, recovery_session_id="unused",
+            provider_session_id="provider", claimed_at=now.isoformat(), expires_at=(now + timedelta(seconds=120)).isoformat())
+        if priority == "correct":
+            assert (await submit(client, tid, escalation(), tid)).status_code == 200
+        elif priority == "cancel":
+            org.db.update_task(tid, status=TaskStatus.CANCELLED, cancelled_at=datetime.now(timezone.utc).isoformat())
+        elif priority == "replace":
+            org.db.update_task(tid, current_session_id="replacement")
+            org.sessions.set_active(tid, "worker", "replacement", org_slug=org.slug)
+        with patch.object(org.orchestrator, "notify_escalated") as notify:
+            assert _close_invalid_escalation(org.orchestrator, owner) == (priority == "close")
+            assert notify.call_count == int(priority == "close")
+        if priority != "correct":
+            assert (await submit(client, tid, escalation(), tid)).status_code == 409
+            assert not org.db.get_task_results(tid)
+        if priority == "replace":
+            assert org.sessions.get_active(tid, "worker") == "replacement"
+
+
+async def test_real_wait_then_ordinary_resume(org_client: OrgClient) -> None:
+    from runtime.orchestrator.run_step import _maybe_resume_blocked_task
+    org, client = org_client
+    queue = TaskQueue()
+    org.orchestrator.attach_queue(queue)
+    org.db.insert_task(TaskRecord(id=PREDECESSOR, assigned_agent="worker", team="retiring", brief="Wait"))
+    loop = asyncio.get_running_loop()
+    jobs = ["JOB-1", "JOB-2"]
+    for jid in jobs:
+        org.db.insert_job(JobRecord(id=jid, task_id=PREDECESSOR, agent_name="worker", title="Synthetic",
+            rationale="Wait", script_text="true", interpreter="bash", status=JobStatus.RUNNING,
+            created_at=datetime.now(timezone.utc).isoformat()))
+
+    def send(sid: str) -> None:
+        reply = callback(client, loop, None, org.slug, "worker", sid, output_summary="Waiting",
+                         status="blocked", waiting_on_job_ids=["JOB-2", "JOB-1", "JOB-2"])
+        assert reply.status_code == 200, reply.text
+
+    _, notices = await launch_step(org, "worker", send)
+    parked = org.db.get_task(PREDECESSOR)
+    assert parked.block_kind == "blocked_on_job" and json.loads(parked.blocked_on_job_ids) == jobs
+    assert not notices and not audit(org, "escalation_refused")
+    for jid in jobs:
+        org.db.transition_job_to_terminal(jid, status=JobStatus.COMPLETED, exit_code=0,
+            finished_at=datetime.now(timezone.utc).isoformat(), duration_ms=1, stdout_head=None, stderr_head=None)
+        _maybe_resume_blocked_task(org.orchestrator, PREDECESSOR, trigger="job_terminal", triggering_job_id=jid)
+        assert queue._queue.empty() == (jid == "JOB-1")
+    _, _, meta = queue._queue.get_nowait()
+
+    def finish(sid: str) -> None:
+        task = org.db.get_task(PREDECESSOR)
+        assert task.block_kind is None and json.loads(task.blocked_on_job_ids) == jobs
+        response = callback(client, loop, None, org.slug, "worker", sid,
+                            output_summary="Finished", decision=dict(action="done", summary="Finished"))
+        assert response.status_code == 200
+
+    await launch_step(org, "worker", finish, metadata=meta)
+    await asyncio.to_thread(run_step_impl, org.orchestrator, PREDECESSOR, meta)
+    assert len(audit(org, "task_resumed_from_jobs")) == 1
+    assert org.db.get_task(PREDECESSOR).status == TaskStatus.COMPLETED
+
+
+async def test_diagnostic_and_nonroot_controls(org_client: OrgClient) -> None:
+    from runtime.orchestrator.run_step import _consume_completion_report
+    org, client = org_client
+    queue = TaskQueue()
+    org.orchestrator.attach_queue(queue)
+    for index, (body, diagnostic) in enumerate([
+            ({"output_summary": "No decision"}, "omitted"),
+            ({"output_summary": "[]"}, "non-object"),
+            ({"output_summary": "{}", "decision": {"action": "bogus"}}, "Malformed"),
+            ({"output_summary": '{"action":"escalate"}', "decision": {"action": "done"}}, None)]):
+        tid = f"TASK-{index+601}"
+        active_root(org, tid, tid)
+        assert (await submit(client, tid, body, tid)).status_code == 200
+        report = org.orchestrator._read_completion_from_db(tid, "worker", tid)
+        await asyncio.to_thread(_consume_completion_report, org.orchestrator, tid, report,
+                                result_row_id=org.db.get_task_results(tid)[0]["id"])
+        task = org.db.get_task(tid)
+        if diagnostic:
+            assert task.status == TaskStatus.ESCALATED and diagnostic in task.note
+            projection = (await client.get(f"{PREFIX}/tasks/{tid}")).json()["escalation_reason"]
+            assert projection["decision_requested"] is projection["recommendation"] is None
+        else:
+            assert task.status == TaskStatus.COMPLETED
+    for index, (task_type, body) in enumerate([
+            ("task", {"output_summary": "Ask", "decision": {"action": "escalate", "reason": "Ask"}}),
+            ("task", escalation()), ("subtask", {"output_summary": "Blocked", "status": "blocked"})]):
+        parent, child = f"TASK-{700+index}", f"TASK-{800+index}"
+        active_root(org, parent, parent, block_kind="delegated")
+        active_root(org, child, child, parent_task_id=parent, task_type=task_type)
+        assert (await submit(client, child, body, child)).status_code == 200
+        report = org.orchestrator._read_completion_from_db(child, "worker", child)
+        await asyncio.to_thread(_consume_completion_report, org.orchestrator, child, report,
+                                result_row_id=org.db.get_task_results(child)[0]["id"])
+        assert org.db.get_task(child).status == TaskStatus.FAILED
+        assert not any(row["action"] == "escalation" for row in org.db.get_audit_logs(child))
+        assert queue._queue.get_nowait()[:2] == (org.slug, parent)
+
+
+@pytest.mark.parametrize("damage", ["none", "wrong-type", "extra-null", "missing", "duplicate"])
+async def test_historical_v2_ordinary_evidence(org_client: OrgClient, damage: str) -> None:
+    """Preserve the pre-THR-460 wire, including absence of ignored NextStep extras."""
+    from runtime.daemon.routes.tasks import CompletionBody, _completion_v2_evidence
+    from runtime.orchestrator.active_authority_policy import load_session_policy_binding
+    from runtime.orchestrator.authority import reconcile_authority_policy_v2_post_final, POST_FINAL_RECONCILED
+
+    org, client = org_client
+    db, sid = org.db, "original"
+    active_root(org, agent="manager")
+    with db._task_pause_store.writer(PREDECESSOR):
+        db._task_pause_store.ensure_uncommitted(PREDECESSOR)
+    assessment = bind_policy(org, sid)
+    old = dict(action="escalate", reason="Prior ordinary assessment")
+    binding = load_session_policy_binding(db=db, task_id=PREDECESSOR, agent_name="manager", session_id=sid)
+    body = CompletionBody(session_id=sid, agent="manager", status="completed", confidence=90,
+                          output_summary="Prior summary", decision=old, manager_self_evaluation=assessment)
+    carrier, evidence = _completion_v2_evidence(org=org, body=body, binding=binding, task_id=PREDECESSOR)
+    raw = json.dumps(dict(old, _manager_self_evaluation=carrier))
+    # Original accepted state, prior to any new callback. Use real v2 stage
+    # writers, then stop before post-final receipt settlement and publication.
+    assert db.admit_task_completion_callback(task_id=PREDECESSOR, agent="manager", session_id=sid,
+        output_summary="Prior summary", confidence_score=90, risks_flagged=[], decision_json=raw, v2_admission=evidence)
+    result, = db.get_task_results(PREDECESSOR)
+    attempt = db.get_authority_policy_v2_attempt_for_result(result["id"])
+    replay = dict(decision=old, output_summary="Prior summary", manager_self_evaluation=assessment)
+    for _ in range(2):
+        assert (await submit(client, sid, replay, agent="manager")).status_code == 200
+    assert db.get_task_results(PREDECESSOR) == [result]
+    identity = dict(root_task_id=PREDECESSOR, manager_agent="manager", manager_session_id=sid, result_id=result["id"])
+    decision = dict(old, agent=None, prompt=None, expect_verdict=None, then=[], children=[], width_cap_ack=None,
+                    revisit_of_task_id=None, attachments=None, join_summary=None, summary=None, successor_brief=None,
+                    rationale=None, attestation=None)
+    historical = dict(task_id=PREDECESSOR, agent="manager", status="completed", confidence=90,
+        output_summary="Prior summary", verdict=None, decision=decision, manager_self_evaluation=carrier,
+        risks_flagged=[], dependencies=[], suggested_reviewer_focus=[], output_dir=None, waiting_on_job_ids=[],
+        local_ci=None, _result_row_id=result["id"], _result_session_id=sid)
+    if damage == "wrong-type":
+        historical["confidence"] = 90.0
+    if damage == "extra-null":
+        decision["escalation"] = None
+    if damage == "none":
+        report = org.orchestrator._read_completion_from_db(PREDECESSOR, "manager", sid)
+        org.orchestrator._log_step_result(PREDECESSOR, ExecutorResult(True, 1, sid), report, result_row_id=result["id"])
+        event, = audit(org, "completion_report")
+        # Compare to the frozen wire independently of the current NextStep model.
+        assert json.dumps(event["payload"], sort_keys=True) == json.dumps(historical, sort_keys=True)
+    else:
+        for _ in range({"duplicate": 2, "missing": 0}.get(damage, 1)):
+            db.insert_audit_log(PREDECESSOR, "manager", "completion_report", historical)
+    before = [tuple(r) for r in db.fetch_all_readonly("SELECT id,payload FROM audit_log WHERE action='completion_report'")]
+    for step, expected in (("claim_authority_policy_v2_candidate", "claimed"),
+                           ("audit_authority_policy_v2_candidate_claim", "claim_audited"),
+                           ("evaluate_authority_policy_v2_candidate", "evaluated"),
+                           ("audit_authority_policy_v2_candidate_evaluation", "evaluation_audited"),
+                           ("consume_authority_policy_v2_candidate", "consumed"),
+                           ("audit_authority_policy_v2_candidate_consumption", "consumed_audited"),
+                           ("finalize_authority_policy_v2_continuation", "continued")):
+        outcome = getattr(db, step)(**identity, origin_boot_id=attempt.origin_boot_id,
+                                    owner_attempt_id=attempt.owner_attempt_id)
+        assert outcome.status == expected, outcome
+    org = reopen(org, client)
+    db = org.db
+    queue = TaskQueue()
+    org.orchestrator.attach_queue(queue)
+    settled = reconcile_authority_policy_v2_post_final(org.orchestrator, root_task_id=PREDECESSOR)
+    assert (settled == POST_FINAL_RECONCILED) == (damage == "none"), settled
+    assert queue._queue.qsize() == int(damage == "none")
+    assert [tuple(r) for r in db.fetch_all_readonly("SELECT id,payload FROM audit_log WHERE action='completion_report'")] == before
+    assert db.get_task_results(PREDECESSOR) == [result] and result["decision_json"] == raw
+    assert not db.fetch_all_readonly("SELECT * FROM task_completion_recoveries")
+
+
+@pytest.mark.parametrize("bound", [False, True])
+async def test_duplicate_escalation_post_lease(org_client: OrgClient, bound: bool) -> None:
+    """Both callbacks saw the live SID. One clears it before the second writer."""
+    org, client = org_client
+    agent = "manager" if bound else "worker"
+    active_root(org, agent=agent)
+    body = escalation()
+    if bound:
+        body["manager_self_evaluation"] = bind_policy(org, "original")
+    observed = asyncio.Event()
+    get = org.sessions.get_active
+    seen = []
+
+    def read(*args: Any) -> str | None:
+        current = get(*args)
+        seen.append(current)
+        if len(seen) == 2:
+            observed.set()
+        return current
+
+    def post() -> Any:
+        return submit(client, "original", body, agent=agent)
+
+    with patch.object(org.event_bus, "publish", wraps=org.event_bus.publish) as publish:
+        async with org.db_lock:
+            with patch.object(org.sessions, "get_active", side_effect=read):
+                posts = [asyncio.create_task(post()) for _ in range(2)]
+                await asyncio.wait_for(observed.wait(), 5)
+                assert seen == ["original", "original"]
+        winner, loser = sorted(await asyncio.gather(*posts), key=lambda r: r.status_code)
+        assert winner.status_code == 200 and loser.status_code == 409
+        assert loser.json()["detail"]["code"] == "unknown_session"
+        assert publish.await_count == 1 and publish.call_args.args[1]["type"] == "completion_reported"
+        first, = org.db.get_task_results(PREDECESSOR)
+        assert (await post()).status_code == 200 and publish.await_count == 1
+        if bound:
+            for change in ({"confidence": 91}, {"output_summary": "Other"}, {"decision": {"action": "done"}},
+                           {"manager_self_evaluation": None}):
+                conflict = await submit(client, "original", body | change, agent=agent)
+                assert conflict.status_code == 409 and conflict.json()["detail"]["code"] == "v2_attempt_payload_mismatch"
+        org.sessions.set_active(PREDECESSOR, agent, "original", org_slug=org.slug)
+        assert (await post()).status_code == 200 and publish.await_count == 2
+        assert org.sessions.get_active(PREDECESSOR, agent) is None
+        assert org.db.get_task_results(PREDECESSOR) == [first]
+        assert len(org.db.fetch_all_readonly("SELECT * FROM authority_policy_v2_attempts")) == int(bound)
+
+
+@pytest.mark.parametrize("winner", ["close", "correction"])
+async def test_overlapping_close_and_correction(org_client: OrgClient, winner: str) -> None:
+    from runtime.orchestrator.run_step import _close_invalid_escalation
+    from runtime.daemon.routes import tasks
+    from threading import Barrier, Event
+    org, client = org_client
+    active_root(org)
+    assert (await submit(client, "original", malformed())).status_code == 400
+    captured = org.db.get_task(PREDECESSOR)
+    ready, released = Barrier(2, timeout=5), Event()
+    original = tasks.completion_content
+
+    def content(*args: Any, **kwargs: Any) -> None:
+        original(*args, **kwargs)
+        ready.wait()
+        if winner == "close":
+            assert released.wait(5)
+
+    def close() -> bool:
+        ready.wait()
+        if winner == "correction":
+            assert released.wait(5)
+        result = _close_invalid_escalation(org.orchestrator, captured)
+        released.set()
+        return result
+
+    with patch.object(tasks, "completion_content", content), patch.object(org.orchestrator, "notify_escalated") as notice:
+        closing_task = asyncio.create_task(asyncio.to_thread(close))
+        response = await submit(client, "original", escalation())
+        released.set()
+        assert await closing_task == (winner == "close")
+        assert response.status_code == (200 if winner == "correction" else 409)
+        assert notice.call_count == int(winner == "close")
+    if winner == "close":
+        assert_automatic(org, "original")
+    else:
+        assert not audit(org, "escalation")
+        assert len(org.db.get_task_results(PREDECESSOR)) == 1
+
+
+async def test_proven_dead_root_preserves_refusal(org_client: OrgClient) -> None:
+    from runtime.daemon.task_cleanup_recovery import fail_dead_session
+    from runtime.orchestrator.run_step import _RootWorktreeTransitions
+    org, client = org_client
+    active_root(org)
+    assert (await submit(client, "original", malformed())).status_code == 400
+    task = org.db.get_task(PREDECESSOR)
+    with patch.object(org.orchestrator, "notify_escalated") as notice:
+        for proof in (False, True):
+            fail_dead_session(org.db, org.orchestrator, task, "dead", None, _RootWorktreeTransitions(),
+                              proof=lambda: proof)
+            assert notice.call_count == int(proof)
+    assert_automatic(org, "original")
+
+
+async def test_other_owner_actions_and_budget(org_client: OrgClient) -> None:
+    from runtime.orchestrator.run_step import _consume_completion_report
+    org, client = org_client
+    queue = TaskQueue()
+    org.orchestrator.attach_queue(queue)
+    (org.root / "org/config.yaml").write_text("reviewer_agents: [other]\nmax_revise_rounds: 1\n")
+    leg = dict(agent="worker", prompt="Collect data")
+    attestation = dict(recovery_reason="Replace plan", policy_product_intent_unchanged=True,
+        no_budget_or_external_commitment=True, no_permission_or_cross_team_change=True,
+        no_schema_auth_security_privacy_or_data_access_change=True, no_unresolved_founder_gate=True)
+    for case, owner, decision, status, size in [
+            ("self", "worker", dict(action="delegate", **leg), "in_progress", 1),
+            ("peer", "worker", dict(action="delegate", agent="other", prompt="Outside team"), "pending", 0),
+            ("fanout", "manager", dict(action="fanout", children=[leg, leg], width_cap_ack=2), "in_progress", 2),
+            ("parallel", "manager", dict(action="parallel", children=[leg, leg], width_cap_ack=2), "in_progress", 2),
+            ("budget", "manager", dict(action="delegate", **leg), "escalated", 1),
+            ("successor", "manager", dict(action="supersede", successor_brief="New plan",
+                                          rationale="Split work", attestation=attestation), "superseded", 0)]:
+        tid = "TASK-" + case
+        active_root(org, tid, tid, owner, revision_count=int(case == "budget"))
+        if case == "budget":
+            org.db.insert_task(TaskRecord(id="TASK-worker", parent_task_id=tid, status=TaskStatus.COMPLETED,
+                                          assigned_agent="worker", brief="Prior work", task_type="subtask"))
+        response = await submit(client, tid, dict(output_summary="Action", decision=decision), tid, owner)
+        assert response.status_code == 200, response.text
+        result, = org.db.get_task_results(tid)
+        report = org.orchestrator._read_completion_from_db(tid, owner, tid)
+        await asyncio.to_thread(_consume_completion_report, org.orchestrator, tid, report, result_row_id=result["id"])
+        task = org.db.get_task(tid)
+        assert task.status.value == status and len(org.db.get_children(tid)) == size, (case, task.note)
+        rows = org.db.get_audit_logs(tid)
+        assert not any(r["action"] == "escalation_refused" for r in rows)
+        if case == "budget":
+            event, = [r for r in rows if r["action"] == "escalation"]
+            hook, = [r["payload"] for r in rows if r["action"] == "authority_hook"]
+            assert "iteration_budget_exhausted" in task.note and hook["outcome"] == "not_applicable"
+            assert hook["causal_escalation_audit_id"] == event["id"]
+        if case == "peer":
+            assert len(org.db.get_task_results(tid)) == 2
+        if case == "successor":
+            assert len(org.db.fetch_all_readonly("SELECT * FROM manager_supersessions")) == 1
+
+
+@pytest.mark.parametrize("kind", ["null", "malformed", "interrupted", "identity_pending"])
+async def test_v2_assessment_controls(org_client: OrgClient, kind: str) -> None:
+    from runtime.orchestrator.authority_policy_store import AuthorityPolicyStore
+    from runtime.orchestrator.run_step import _consume_completion_report
+    org, client = org_client
+    active_root(org, agent="manager")
+    with org.db._task_pause_store.writer(PREDECESSOR):
+        org.db._task_pause_store.ensure_uncommitted(PREDECESSOR)
+    evaluation = bind_policy(org, "original")
+    evaluation["manager_session_id"] = "wrong"
+    body = escalation()
+    body["decision"]["_manager_self_evaluation"] = evaluation
+    body["decision"]["_authority_v2_admission"] = {"forged": True}
+    if kind != "interrupted":
+        body["manager_self_evaluation"] = {"null": None, "malformed": False}.get(kind, evaluation)
+    assert (await submit(client, "original", body, agent="manager")).status_code == 200
+    row, = org.db.get_task_results(PREDECESSOR)
+    raw = json.loads(row["decision_json"])
+    assert "forged" not in row["decision_json"] and raw["_manager_self_evaluation"] != evaluation
+    attempt = org.db.get_authority_policy_v2_attempt_for_result(row["id"])
+    assert attempt and attempt.assessment_digest
+    report = org.orchestrator._read_completion_from_db(PREDECESSOR, "manager", "original")
+
+    async def consume() -> None:
+        await asyncio.to_thread(_consume_completion_report, org.orchestrator, PREDECESSOR, report, result_row_id=row["id"])
+
+    with patch.object(org.orchestrator, "notify_escalated") as notify:
+        if kind == "interrupted":
+            class PowerLoss(BaseException):
+                pass
+            with patch.object(AuthorityPolicyStore, "finalize_v2_attempt_refusal", side_effect=PowerLoss):
+                with pytest.raises(PowerLoss):
+                    await consume()
+            assert not notify.called and not audit(org, "escalation")
+            assert org.db.get_authority_policy_v2_attempt_for_result(row["id"]).stage == "consumed_audited"
+        elif kind == "identity_pending":
+            with patch.object(AuthorityPolicyStore, "finalize_v2_attempt_refusal", side_effect=sqlite3.OperationalError):
+                await consume()
+            assert notify.call_count == 1
+            assert audit(org, "escalation")[0]["payload"]["result_id"] == row["id"]
+        else:
+            await consume()
+            assert notify.call_count == 1
+    org = reopen(org, client)
+    with patch.object(org.orchestrator, "notify_escalated") as notify:
+        await asyncio.to_thread(_sweep_on_startup, org.db, TaskQueue(), org.slug, org.orchestrator)
+        assert notify.call_count == int(kind == "interrupted")
+    current = org.db.get_task(PREDECESSOR)
+    assert current.status == TaskStatus.ESCALATED and len(audit(org, "escalation")) == 1
+    if kind != "identity_pending":
+        assert current.note == "authority_v2_refusal:policy_no_continue"
+
+
+@pytest.mark.parametrize("cut", ["before_commit", "before_delivery", "after_delivery"])
+async def test_authored_interruption(org_client: OrgClient, cut: str) -> None:
+    from runtime.orchestrator.run_step import _consume_completion_report
+    from runtime.orchestrator.orchestrator import completion_report_from_result_row
+    org, client = org_client
+    active_root(org, dispatched_from_thread_id=THREAD)
+    org.orchestrator._audit.log_thread_dispatch(THREAD, task_id=PREDECESSOR, dispatcher="keeper",
+                                               target_agent="worker", team="retiring")
+    assert (await submit(client, "original", escalation())).status_code == 200
+    row, = org.db.get_task_results(PREDECESSOR)
+    report = completion_report_from_result_row(PREDECESSOR, row)
+    org.orchestrator._log_step_result(PREDECESSOR, ExecutorResult(True, 1, "original"), report, result_row_id=row["id"])
+
+    class PowerLoss(BaseException):
+        pass
+
+    async def consume() -> None:
+        await asyncio.to_thread(_consume_completion_report, org.orchestrator, PREDECESSOR, report, result_row_id=row["id"])
+
+    if cut == "before_commit":
+        with patch.object(org.db, "try_escalate", side_effect=PowerLoss), pytest.raises(PowerLoss):
+            await consume()
+    elif cut == "before_delivery":
+        with patch.object(org.orchestrator, "notify_escalated", side_effect=PowerLoss), pytest.raises(PowerLoss):
+            await consume()
+    else:
+        with patch.object(org.orchestrator, "notify_escalated") as notice:
+            await asyncio.gather(consume(), consume())
+            assert notice.call_count == 1
+    org = reopen(org, client)
+    with patch.object(org.orchestrator, "notify_escalated") as notice:
+        for _ in range(2):
+            await asyncio.to_thread(_sweep_on_startup, org.db, TaskQueue(), org.slug, org.orchestrator)
+        assert notice.call_count == int(cut == "before_commit")
+    assert len(org.db.list_thread_messages(THREAD)) == int(cut != "before_delivery")
+    event, = audit(org, "escalation")
+    assert event["payload"]["result_id"] == row["id"]
+    assert len(audit(org, "completion_report")) == len(audit(org, "orchestration_step")) == 1
+
+
+async def test_refusal_write_fault(org_client: OrgClient) -> None:
+    org, client = org_client
+    active_root(org)
+    with patch.object(org.db, "insert_audit_log_uncommitted", side_effect=sqlite3.OperationalError("receipt")):
+        with pytest.raises(sqlite3.OperationalError):
+            await submit(client, "original", malformed())
+    assert not audit(org, "escalation_refused") and not org.db.get_task_results(PREDECESSOR)
+    assert not org.db.in_transaction and org.sessions.get_active(PREDECESSOR, "worker") == "original"
+    assert (await submit(client, "original", escalation())).status_code == 200
+
+
+async def test_omission_and_pause_controls(org_client: OrgClient) -> None:
+    from runtime.infrastructure.task_pause_controls import PauseControlError
+    org, client = org_client
+    active_root(org)
+    response = await client.post(f"{PREFIX}/tasks/{PREDECESSOR}/pause", json=dict(expected_generation=0))
+    assert response.status_code == 200
+    with pytest.raises(PauseControlError):
+        claim_recovery(org)
+    assert not org.db.fetch_all_readonly("SELECT * FROM task_completion_recoveries")
+    assert not audit(org, "escalation_refused")
+    for index, legacy in enumerate((False, True)):
+        tid = f"TASK-old-{index}"
+        active_root(org, tid, tid)
+        if legacy:
+            org.db.insert_task_result(tid, "worker", tid, json.dumps(dict(action="escalate", reason="Old wording")), 90)
+    org = reopen(org, client)
+    with patch.object(org.orchestrator, "notify_escalated") as notify:
+        await asyncio.to_thread(_sweep_on_startup, org.db, TaskQueue(), org.slug, org.orchestrator)
+        assert notify.call_count == 1
+    assert org.db.get_task("TASK-old-0").status == TaskStatus.FAILED
+    assert org.db.get_task("TASK-old-1").note == "Old wording"
+
+
+@pytest.mark.parametrize("rc,recovery", [(0, False), (1, False), (None, False), (0, True), (1, True)])
+async def test_real_omission_without_escalation(org_client: OrgClient, rc: int | str | None, recovery: Any) -> None:
+    org, _ = org_client
+    owner = org.root / "org/agents/worker.md"
+    owner.write_text(owner.read_text().replace("executor: claude", "executor: codex"))
+    org.db.insert_task(TaskRecord(id=PREDECESSOR, assigned_agent="worker", team="retiring", brief="Timing"))
+    _, notices = await launch_step(org, "worker", lambda sid: None, rc=rc, recover=recovery)
+    assert org.db.get_task(PREDECESSOR).status == TaskStatus.FAILED
+    assert not notices and not audit(org, "escalation") and not audit(org, "escalation_refused")
+    assert len(org.db.fetch_all_readonly("SELECT * FROM task_completion_recoveries")) == int(recovery)
+
+
+async def test_historical_projection_limits(org_client: OrgClient) -> None:
+    org, client = org_client
+    db = org.db
+    active_root(org)
+    db.update_task(PREDECESSOR, status=TaskStatus.ESCALATED)
+    step = {"decision": dict(action="escalate", reason="Prior request")}
+    refusal = dict(reason="authority_v2_refusal", refusal_code="future_code")
+    db.insert_audit_log(PREDECESSOR, "orchestrator", "orchestration_step", step)
+    db.insert_audit_log(PREDECESSOR, "worker", "escalation", refusal)
+
+    async def read() -> dict | None:
+        return (await client.get(f"{PREFIX}/tasks/{PREDECESSOR}")).json()["escalation_reason"]
+
+    first = await read()
+    assert first["primary"] == "Prior request" and first["secondary"] == "future_code"
+    for other in ("config:" + PREDECESSOR, "TASK-other"):
+        db.insert_audit_log(other, "orchestrator", "orchestration_step", step)
+    db.insert_audit_log(PREDECESSOR, "orchestrator", "orchestration_step", {"decision": {"action": "done"}})
+    db.insert_audit_log(PREDECESSOR, "worker", "escalation", refusal)
+    assert (await read())["primary"] is None
+    with db._lock, db._conn:
+        db.insert_audit_log_uncommitted(PREDECESSOR, "orchestrator", "orchestration_step", step)
+        for _ in range(256):
+            db.insert_audit_log_uncommitted(PREDECESSOR, "orchestrator", "orchestration_step", {})
+        db.insert_audit_log_uncommitted(PREDECESSOR, "worker", "escalation", refusal)
+    rows = db.get_escalation_episode_audit_tail(PREDECESSOR)
+    assert len(rows) == 256 and rows[0]["id"] > rows[-1]["id"]
+    assert (await read())["primary"] is None
+    db.update_task(PREDECESSOR, status=TaskStatus.PENDING)
+    assert await read() is None
+
+
+@pytest.mark.parametrize("accepted", [False, True])
+async def test_zombie_recovery_arbitration(org_client: OrgClient, accepted: bool) -> None:
+    from runtime.daemon import zombie_reaper
+    org, client = org_client
+    active_root(org)
+    now = datetime.now(timezone.utc)
+    org.db.update_task(PREDECESSOR, executor_pid=987654, last_heartbeat=(now-timedelta(days=1)).isoformat())
+    if accepted:
+        publish_recovery(org, claim_recovery(org))
+        assert (await submit(client, "recovery", escalation())).status_code == 200
+    with patch.object(org.orchestrator, "notify_escalated") as notice:
+        for dead, days in ((False, 0), (True, 0), (True, 1), (True, 2)):
+            with patch.object(zombie_reaper, "_pid_is_dead", return_value=dead):
+                await asyncio.to_thread(zombie_reaper._sweep_org_zombies, org.db, now=now+timedelta(days=days),
+                    uptime=1000, warm_up_seconds=0, orchestrator=org.orchestrator)
+            if not days:
+                assert org.db.get_task(PREDECESSOR).status == TaskStatus.IN_PROGRESS
+                assert not notice.called
+        assert notice.call_count == int(accepted)
+    if accepted:
+        assert org.db.fetch_one_readonly("SELECT state FROM task_completion_recoveries")[0] == "callback_consumed"
+        assert len(audit(org, "completion_report")) == len(audit(org, "escalation")) == 1
+    else:
+        assert org.db.get_task(PREDECESSOR).status == TaskStatus.CANCELLED

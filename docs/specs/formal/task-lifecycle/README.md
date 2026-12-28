@@ -522,6 +522,23 @@ check is disabled deliberately, while temporal properties remain checked.
    Passing finite checks do not prove unbounded behavior or deployment state.
    No production mutation or reproduction was performed.
 
+## Structured founder escalation (THR-460)
+
+`Escalation.tla` and `escalation.cfg` model one step with a possible
+one-shot recovery. A committed claim fences the origin before publication.
+A refused ordinary session may correct its request. Recovery cannot.
+Close, expiry and restart compete with acceptance, cancellation and
+replacement. A runtime handoff commits status, audit, linked hook and claim
+retirement together. Continue can then admit a fresh owner.
+
+Rollbacks and replay stutter. Weak fairness assumes an outstanding close,
+accepted-result consumption and requested readmission eventually run when
+continuously enabled. The model abstracts clocks, policy eligibility,
+host custody, SQLite faults and external delivery. Use the pinned command
+below with `-config escalation.cfg Escalation` and a fresh scratch metadir.
+TLC 2.19 checked four invariants and two temporal properties, 69 distinct
+states at depth 8, exit 0.
+
 ## Run TLC
 
 `ProducerRecovery.tla` / `producer-recovery.cfg` model the #2087 startup recovery

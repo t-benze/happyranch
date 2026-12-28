@@ -276,6 +276,8 @@ export interface ActiveChainResponse {
 }
 
 export interface EscalationReason {
+  decision_requested?: string | null;
+  recommendation?: string | null;
   primary: string | null;
   refusal_code: string | null;
   secondary: string | null;
@@ -377,6 +379,7 @@ export interface AuditEntry {
 /** Recall payload. With `?tree=true`, `children` is recursive; without it,
  * `children` is a list of task-ID strings — UI must request the tree shape. */
 export interface TaskRecallNode {
+  escalation_reason?: EscalationReason | null;
   task_id: string;
   assigned_agent?: string | null;
   brief: string;

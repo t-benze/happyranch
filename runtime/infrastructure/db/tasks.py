@@ -4031,6 +4031,66 @@ class TasksMixin:
             self._refresh_chain_child_uncommitted(task.id)
             return True
 
+    def _escalation_refusal(self, task_id: str, agent: str, sid: str, step: int) -> dict | None:
+        """One bounded receipt for this invocation. Caller holds the database lock."""
+        row = self._conn.execute(
+            """SELECT payload, timestamp FROM audit_log
+               WHERE task_id=? AND agent=? AND action='escalation_refused'
+                 AND json_extract(payload,'$.session_id')=? AND json_extract(payload,'$.step')=?
+               ORDER BY id DESC LIMIT 1""", (task_id, agent, sid, step),
+        ).fetchone()
+        return dict(timestamp=row["timestamp"], **json.loads(row["payload"])) if row else None
+
+    @_synchronized
+    def settle_escalation_refusal(self, task_id: str, agent: str, sid: str, step: int,
+                                  *, restart: bool = False) -> str | None:
+        """A refusal is not omission. Only the still-unanswered owner can close it."""
+        if self._conn.in_transaction:
+            raise RuntimeError("escalation settlement requires an independent writer")
+        with self._conn:
+            self._conn.execute("BEGIN IMMEDIATE").close()
+            return self._settle_escalation_refusal_uncommitted(task_id, agent, sid, step, restart=restart)
+
+    def _settle_escalation_refusal_uncommitted(self, task_id: str, agent: str, sid: str, step: int,
+                                                *, restart: bool) -> str | None:
+        """Compose with the original Pause writer for an unknown producer."""
+        if not self._conn.in_transaction:
+            raise RuntimeError("escalation handoff requires a writer")
+        refusal = self._escalation_refusal(task_id, agent, sid, step)
+        if not refusal:
+            return None
+        if self.get_latest_task_result(task_id, agent, sid) is not None:
+            return None
+        claim = self.get_claimed_task_completion_recovery(task_id=task_id, agent=agent)
+        if claim and claim["recovery_session_id"] != sid:
+            return None
+        now = datetime.now(timezone.utc).isoformat()
+        reason = (f"{task_id} step {step} submitted an invalid escalation at {refusal['timestamp']}. "
+                  f"Fields needing correction: {', '.join(refusal['fields'])}. "
+                  "The session closed without a valid request. Founder intervention is required.")
+        if not self._escalate_runtime_uncommitted(
+                task_id, reason=reason, agent=agent, reason_code="invalid_escalation", now=now,
+                state_predicate="""status='in_progress' AND cancelled_at IS NULL AND block_kind IS NULL
+                    AND assigned_agent=? AND current_session_id=? AND orchestration_step_count=?""",
+                state_args=(agent, sid, step)):
+            return None
+        if claim:
+            state = ("expired" if now >= claim["expires_at"] else
+                     "restart_settled" if restart else "superseded")
+            changed = self._conn.execute(
+                """UPDATE task_completion_recoveries SET state=?,settled_at=?
+                   WHERE task_id=? AND agent=? AND recovery_session_id=? AND state='claimed'
+                     AND accepted_result_id IS NULL AND accepted_result_session_id IS NULL""",
+                (state, now, task_id, agent, sid))
+            if changed.rowcount != 1:
+                raise RuntimeError("unaccepted recovery changed")
+            if restart:
+                self._conn.execute(
+                    """UPDATE jobs SET status='failed', reason='task_ended', finished_at=?,
+                       duration_ms=COALESCE(duration_ms,0) WHERE task_id=? AND status='running'""",
+                    (now, task_id))
+        return reason
+
     def _claim_task_completion_recovery_uncommitted(
         self, *, task_id: str, agent: str, origin_session_id: str,
         recovery_session_id: str, provider_session_id: str,
@@ -4038,11 +4098,13 @@ class TasksMixin:
     ) -> bool:
         """Reuse original checks in a caller-owned admission transaction."""
         task = self._conn.execute(
-            "SELECT status, cancelled_at, assigned_agent, current_session_id "
+            "SELECT status, cancelled_at, assigned_agent, current_session_id, orchestration_step_count "
             "FROM tasks WHERE id = ?", (task_id,)
         ).fetchone()
         if task is None or task["cancelled_at"] is not None or task["status"] != TaskStatus.IN_PROGRESS.value \
                 or task["assigned_agent"] != agent or task["current_session_id"] != origin_session_id:
+            return False
+        if self._escalation_refusal(task_id, agent, origin_session_id, task["orchestration_step_count"]):
             return False
         existing = self._conn.execute(
             "SELECT 1 FROM task_results WHERE task_id = ? AND agent = ? AND session_id = ?",

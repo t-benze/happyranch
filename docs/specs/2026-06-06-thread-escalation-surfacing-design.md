@@ -1,7 +1,11 @@
 # Thread Escalation Surfacing — Design Spec
 
 **Date:** 2026-06-06
-**Status:** Draft, pending implementation.
+**Status** · Implemented. THR-460 adds a labelled request and recommendation
+to the root SYSTEM snapshot and distinguishes automatic explanations.
+Only a proven current result supplies the authored group. See the
+[current contract](../agent-guides/web-and-cli.md#current-escalation-reason-display)
+for changes to the original design below.
 **Origin:** Founder-reported gap on tourism-org THR-016 (2026-06-06): `TASK-893` (EH Phase-2 deploy) was dispatched from THR-016, escalated to `blocked/escalated`, and the daemon sent the Feishu escalation notification — but nothing appeared in THR-016. The founder watches the thread and expected the escalation to surface where the conversation lives.
 
 > **Supersession note (THR-277):** current escalation surfacing is root-only.

@@ -1,3 +1,4 @@
+import { EscalationText } from '@/shared/EscalationText';
 import { childWaitState, resolveTaskWaitingQualifier, taskWaitingLabels } from '@/shared/tasks/child-wait';
 import { finishedJobsQualifier, partitionJobsByLifecycle, type BlockedJobEntry } from '@/shared/tasks/finished-jobs';
 import { IdentityName } from '@/shared/identities/IdentityName';
@@ -1057,13 +1058,11 @@ export function TaskDetailPage(): JSX.Element {
   const escalationNote =
     isEscalated && typeof note === 'string' && note ? note : null;
   const projectedEscalation = chainQuery.data?.escalationReason ?? null;
-  const isAuthorityV2Refusal = !!projectedEscalation?.refusal_code;
-  const escalationPrimary = isAuthorityV2Refusal
-    ? projectedEscalation.primary
-    : escalationNote;
-  const escalationSecondary = isAuthorityV2Refusal
-    ? projectedEscalation.secondary
-    : null;
+  const escalation = isEscalated && (projectedEscalation?.primary || projectedEscalation?.secondary)
+    ? projectedEscalation
+    : escalationNote && !escalationNote.startsWith('authority_v2_refusal:')
+      ? { primary: escalationNote }
+      : null;
   const rawRecall = !recall.isError ? selectedRecall(recall.data, taskId) : null;
   const runsFailed = workflowQuery.isError || isProjectionUnavailable(workflowQuery.data);
   const validRecall = rawRecall && presentation ? presentTaskTree(rawRecall, presentation, runsFailed) : null;
@@ -1077,13 +1076,8 @@ export function TaskDetailPage(): JSX.Element {
   // The ordinary rows come from recall (and the presentation that classifies them): while either is still
   // pending the list is incomplete, so a Back restore waits for it to resolve or fail.
   const subtaskRowsPending = (recall.data === undefined && !recall.isError) || (chainQuery.data === undefined && !chainQuery.isError);
-  const recallNode = validRecall && isAuthorityV2Refusal
-    ? {
-        ...validRecall,
-        output_summary: [escalationPrimary, escalationSecondary]
-          .filter((value): value is string => !!value)
-          .join('\n\n') || null,
-      }
+  const recallNode = validRecall && isEscalated && projectedEscalation
+    ? { ...validRecall, escalation_reason: projectedEscalation }
     : validRecall;
   const brief = task.data?.brief ?? '';
   // §G derived escalated flavor (graceful: null → plain "escalated").
@@ -1317,22 +1311,9 @@ export function TaskDetailPage(): JSX.Element {
                 <span className="font-mono">{failureNote}</span>
               </div>
             )}
-            {(escalationPrimary || escalationSecondary) && (
-              <div
-                className="bg-attention-soft text-text-primary text-body mt-3 rounded-md px-3 py-2"
-              >
-                {escalationPrimary && (
-                  <p>
-                    <span className="font-semibold">{t('tasks.detail.escalationReason')}</span>{' '}
-                    <span>{escalationPrimary}</span>
-                  </p>
-                )}
-                {escalationSecondary && (
-                  <p className={escalationPrimary ? 'mt-1' : undefined}>
-                    <span className="font-semibold">{t('tasks.detail.automaticEscalation')}</span>{' '}
-                    <span>{escalationSecondary}</span>
-                  </p>
-                )}
+            {escalation && (
+              <div className="bg-attention-soft text-text-primary text-body mt-3 rounded-md px-3 py-2">
+                <EscalationText value={escalation} t={t} />
               </div>
             )}
             {task.data?.status === 'in_progress' && task.data.block_kind === 'delegated'

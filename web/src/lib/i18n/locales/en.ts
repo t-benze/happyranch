@@ -2522,6 +2522,8 @@ export const en = {
   'tasks.detail.revisitOf': '· revisit of {id}',
   'tasks.detail.supersededBy': '· superseded by {id}',
   'tasks.detail.failureReason': 'Failure reason:',
+  'tasks.detail.decisionRequested': 'Decision requested:',
+  'tasks.detail.recommendation': 'Recommendation:',
   'tasks.detail.escalationReason': 'Escalation reason:',
   'tasks.detail.automaticEscalation': 'Automatic escalation:',
   'tasks.detail.continue': 'Continue',

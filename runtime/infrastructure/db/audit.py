@@ -4,6 +4,7 @@ import json
 from datetime import datetime, timezone
 
 from runtime.infrastructure.db._shared import _synchronized
+from runtime.models import CompletionReport
 
 
 class AuditMixin:
@@ -145,6 +146,24 @@ class AuditMixin:
         """
         entries, _ = self.query_audit_logs(agent=agent, since=since, limit=limit)
         return entries
+
+    @_synchronized
+    def log_escalation_completion_once(self, report: CompletionReport, result_id: int) -> None:
+        """Share a result-keyed receipt across inline, startup and zombie consumption."""
+        row = self._conn.execute(
+            "SELECT session_id FROM task_results WHERE id=? AND task_id=? AND agent=?",
+            (result_id, report.task_id, report.agent),
+        ).fetchone()
+        if not row or self._conn.execute(
+            """SELECT 1 FROM audit_log WHERE task_id=? AND agent=? AND action='completion_report'
+               AND json_extract(payload, '$._result_row_id')=?
+               AND json_extract(payload, '$._result_session_id')=? LIMIT 1""",
+            (report.task_id, report.agent, result_id, row["session_id"]),
+        ).fetchone():
+            return
+        self.insert_audit_log(report.task_id, report.agent, "completion_report",
+                              {**report.model_dump(), "_result_row_id": result_id,
+                               "_result_session_id": row["session_id"]})
 
     @_synchronized
     def has_task_completion_report_audit(self, *, task_id: str, agent: str, session_id: str, result_row_id: int) -> bool:

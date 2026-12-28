@@ -271,6 +271,10 @@ def _sweep_org_zombies(
                 else:
                     flag_time = datetime.fromisoformat(t.zombie_flagged_at)
                 if (now - flag_time).total_seconds() >= ttl:
+                    from runtime.orchestrator.run_step import _close_invalid_escalation
+                    if orchestrator is not None and _close_invalid_escalation(
+                            orchestrator, t, unknown_owner=unknown_owner):
+                        continue
                     if policy_family == "malformed":
                         continue
                     if policy_family == "v2":
@@ -298,9 +302,14 @@ def _sweep_org_zombies(
                     # cancelled status transition, routed through shared
                     # terminal side-effects so a delegated parent parked on
                     # this child is woken (code_reviewer FIX 2).
-                    with unknown_owner.writer() if unknown_owner is not None else nullcontext(True) as current_owner:
+                    with (unknown_owner.writer() if unknown_owner is not None else nullcontext(True)) as current_owner, db._lock:
                         if not current_owner:
                             continue
+                        if (t.task_type == "task" and t.parent_task_id is None and t.current_session_id
+                                and (db.get_task(task_id) != t
+                                     or db.get_latest_task_result(task_id, agent, t.current_session_id)
+                                     or db._escalation_refusal(task_id, agent, t.current_session_id, t.orchestration_step_count))):
+                            continue  # The new owner, result or refusal wins over this stale flag.
                         with _capture_root_worktree_transition(orchestrator, task_id, '_sweep_org_zombies.legacy', root_transitions):
                             db.update_task(
                                 task_id,
@@ -358,6 +367,17 @@ def _consume_zombie_fingerprint(
         fallback_agent=task.assigned_agent or "unknown",
     )
     from runtime.orchestrator.run_step import _consume_completion_report
+    if orphaned_report.decision and orphaned_report.decision.escalation:
+        accepted = db.get_accepted_task_completion_recovery_result(task_id=task_id, agent=task.assigned_agent)
+        if accepted is not None:
+            if accepted["id"] != fingerprint["id"]:
+                return "lost_owner"
+            from runtime.orchestrator.run_step import _consume_accepted_completion_recovery
+            return _consume_accepted_completion_recovery(
+                orchestrator, task_id, orphaned_report, agent=task.assigned_agent,
+                session_id=task.current_session_id, result_row_id=accepted["id"])
+        db.log_escalation_completion_once(orphaned_report, fingerprint["id"])
+
     def bookkeeping() -> None:
         current = db.get_task(task_id)
         if (current is not None and current.assigned_agent == task.assigned_agent

@@ -3358,27 +3358,51 @@ non-escalate results receive zero writes and no fence. Missing/unreadable
 evidence, parser-unavailable callers, later stages, and parsed escalation keep
 the fail-closed refusal path. No schema or task-status value changes.
 
+#### Founder escalation admission and settlement (THR-460)
+
+Every fresh agent-authored `escalate` by a structural root task owner,
+including a worker, requires completed status and a closed `decision.escalation`.
+The CLI and HTTP endpoint accept the same five strict strings in every org.
+The daemon trims each, rejects blanks and whitespace-normalized copies,
+and LF-joins `trigger`, `blocked_work`, `authority_gap` into `decision.reason`.
+`output_summary` (file `summary`) must begin with `decision_requested`, LF,
+`recommendation`, then optionally two LFs and verbatim context. Supplied
+nested reason or summary must match. This cannot establish truth, detect a
+paraphrase or grant authority. Verify the causal result ID, outcome and time.
+Use the [completion example](../../runtime/skills/bundled/start-task/SKILL.md).
+
+The explicit decision must reconstruct. A JSON-only escalation, a broken
+escalation over another JSON action and a blocked escalation all receive
+400 `invalid_escalation` after independent checks. An explicit valid other
+action still wins. An accepted report lacking actionable intent keeps its
+diagnostic path. Non-root escalation fails the child and wakes its parent.
+An old prompt without an accepted result submits fresh. Persisted results,
+including historical JSON decisions and ordinary v2 audits, keep their
+original replay and consumption contracts.
+
+Each refused org/task/agent/session/step has one `escalation_refused` audit
+with field paths only. It carries no policy decision, result or new power.
+Only deliberate correction in the same live ordinary session can win. Do
+not retry after uncertain transport. A committed escalation survives provider
+error. Unanswered refusal on definitive close atomically commits the root
+status, diagnosis and linked `authority_hook` with outcome `not_applicable`.
+Cancellation and replacement retain priority. Genuine omission keeps THR-247.
+A claimed recovery fences the origin before publication. Refused recovery
+allows no correction and retains its original 120-second deadline. The
+handoff retires that exact unaccepted claim as `superseded` on early
+displacement, `expired` at expiry or `restart_settled` after interruption.
+Founder Continue permits ordinary readmission after settlement.
+
 #### Current-episode refusal reason projection
 
-For a root refusal, the retained `escalation` audit carries only
-`reason=authority_v2_refusal`, the closed `refusal_code`, and `attempt_id`, and
-`tasks.note` remains `authority_v2_refusal:<code>`. Founder-facing reads derive
-an additive `escalation_reason` without rewriting either invariant. A non-root
-refusal is terminal `failed`, writes no `escalation` audit, and therefore has no
-founder-facing escalation-reason projection. Two consecutive exact-task
-`escalation` audit IDs delimit the current root episode. For a root v2 refusal,
-only an intervening `orchestration_step` with
-`decision.action=escalate` may supply the manager-authored primary reason; a
-delegate/done/fanout callback therefore yields no primary and never reaches
-back to an older episode. Ordinary escalations keep their stored reason and no
-secondary explanation. Non-escalated tasks return no projection.
-
-The database read selects only `escalation` and `orchestration_step` rows with
-exact `task_id` equality, newest primary-key order, and a 256-row cap. Under the
-writer contract, the causal decision and refusal are adjacent in that
-action-filtered stream. If evidence is not inside the bounded tail, the primary
-stays absent rather than consulting older rows. Scope-prefixed rows such as
-`config:*` cannot match a `TASK-*` row.
+Ordinary structured escalation commits its status and causal audit with
+result and session IDs in one writer. V2 refusals keep the original
+`authority_v2_refusal`, refusal code and attempt ID. Read the exact
+attempt and result for that root, manager and session, even if interruption
+preceded step logging. Missing proof shows only automatic text. Historical
+unattributed reads use the newest 256 exact-task escalation and step rows
+bounded by consecutive escalation IDs. Never borrow a prior structured
+request or a later unrelated result. Resolved tasks have no current group.
 The refusal-code explanation map is server-owned,
 covers the complete closed housekeeping refusal vocabulary, and falls back to
 the raw code for forward compatibility.

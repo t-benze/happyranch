@@ -3435,25 +3435,20 @@ exposed by this list.
 
 ### Current escalation reason display
 
-Task detail (including its root recall-tree Outcome), `happyranch details`,
-and the dashboard Waiting on you inbox use
-the additive `escalation_reason` read projection. Ordinary escalations retain
-their existing `task.note`, API values, and presentation. When the current
-escalation audit is an `authority_v2_refusal`, `primary` comes only from an
-`orchestration_step` whose decision is `escalate` within the current episode;
-the previous and current `escalation` audit IDs are the exclusive episode
-boundaries. The UI and CLI show that manager-authored text first, followed by
-the server-owned plain-English explanation for the refusal code. A refusal
-episode with no escalate decision shows only the explanation, and an unknown
-code is shown verbatim. A resolved older episode is never searched. On task
-detail the two labels (`tasks.detail.escalationReason`,
-`tasks.detail.automaticEscalation`) follow the UI locale (W3b-1); the
-`primary`/`secondary` values are daemon text rendered verbatim in every locale.
+See [founder escalation admission](orchestrator-contracts.md#founder-escalation-admission-and-settlement-thr-460).
+Task detail, root recall Outcome, Waiting on you, CLI details and linked
+thread cards show the causal `primary`, nullable `decision_requested` and
+`recommendation` together. The separate `secondary` carries any automatic
+diagnosis. Labels follow en and zh-CN. Authored text stays verbatim.
+The dashboard keeps `question` and masks all display text on disk.
+Older responses may omit the new fields. Historic reasons remain readable.
 
-The read is exact-task scoped and bounded. It does not alter `tasks.note`, the
-refusal finalizer, any audit payload, or the `audit_log.task_id` scope-prefix
-contract. Task list rows and the resolution dialog do not display escalation
-reason text; their behavior is unchanged.
+An interrupted v2 episode follows its exact refusal attempt and result even
+before step logging. Without that proof, show the automatic explanation
+alone. Unrecognized refusal codes display verbatim. Pending and replay paths
+send no new notice. The notification and thread snapshot use the same proven
+cause and summary. Runtime invalid-input handoffs have no authored result.
+No changes to resolution controls, delivery guarantees or audit scope IDs.
 
 ### Thread-detail system rows
 

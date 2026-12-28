@@ -1,3 +1,4 @@
+import { EscalationText } from '@/shared/EscalationText';
 import { IdentityName } from '@/shared/identities/IdentityName';
 /**
  * EscalationInboxRow — inline continue-and-resolve expander for the
@@ -191,13 +192,10 @@ export function EscalationInboxRow({
           !expanded && 'before:absolute before:inset-0 before:rounded-md',
         )}
       >
-        {row.question}
+        {row.escalation_reason?.decision_requested || row.escalation_reason?.secondary
+          ? <EscalationText value={row.escalation_reason} t={t} />
+          : row.question}
       </button>
-      {row.escalation_reason?.refusal_code && row.escalation_reason.secondary && (
-        <p className="text-text-muted mt-1 text-xs">
-          {row.escalation_reason.secondary}
-        </p>
-      )}
 
       {expanded && (
         <div id={formId} className="mt-3 space-y-2">
