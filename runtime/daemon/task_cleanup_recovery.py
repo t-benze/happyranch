@@ -161,7 +161,7 @@ class _CleanupUnknownOwner:
             # the ordinary PID probe. This owner grants no standalone death proof.
             yield (not require_dead and current == self.task
                 and self.current_entries(current, row) == self.entries
-                and self.store.db.get_latest_task_result(current.id,
+                and self.store.db.get_callback_result_id(current.id,
                     current.assigned_agent, current.current_session_id) is None)
 
     def settle(self, *, escalation_handoff: bool = False) -> None:
@@ -213,7 +213,7 @@ def fail_dead_session(db: Any, orchestrator: Any, task: Any, reason: str,
         if (task.task_type == "task" and task.parent_task_id is None
                 and task.current_session_id and task.assigned_agent):
             owner = task.id, task.assigned_agent, task.current_session_id, task.orchestration_step_count
-            if db.get_latest_task_result(*owner[:3]) is not None:
+            if db.get_callback_result_id(*owner[:3]) is not None:
                 return False  # The exact result must be consumed instead.
             settle = (db._settle_escalation_refusal_uncommitted if unknown_owner is not None
                       else db.settle_escalation_refusal)
@@ -384,7 +384,7 @@ class TaskCleanupPublisher:
                 if (not binding or binding.get("mode") != "v2" or store is None
                         or task.status != TaskStatus.IN_PROGRESS or task.block_kind is not None
                         or task.parent_task_id is not None or task.task_type != "task"
-                        or self.db.get_latest_task_result(task_id, o.agent_id, o.session_id) is not None):
+                        or self.db.get_callback_result_id(task_id, o.agent_id, o.session_id) is not None):
                     return None
                 from runtime.orchestrator.task_pause import _ordinary_unknown_entries
                 entries = _ordinary_unknown_entries(store, task, control, refusal_only=True)
@@ -396,7 +396,7 @@ class TaskCleanupPublisher:
                     (task_id, o.session_id, o.session_id)).fetchone() is not None:
                 return None
             if (task.status != TaskStatus.IN_PROGRESS or task.block_kind is not None
-                    or self.db.get_latest_task_result(task_id, o.agent_id, o.session_id) is not None
+                    or self.db.get_callback_result_id(task_id, o.agent_id, o.session_id) is not None
                     or pause_deferred_owner(self.db, task_id)
                     and _cleanup_unknown_owner(self.db, task, o, boundary_id) is None):
                 return None

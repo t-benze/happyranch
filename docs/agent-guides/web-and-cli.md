@@ -3455,11 +3455,16 @@ An active v1 envelope, reserved generation or accepted recovery can still
 own the prior turn. The task dialog and Waiting on you keep the rationale,
 return focus to it and display the localized remedy.
 
-Read the current escalation before sizing full detail history. If that
-history would exceed the row or aggregate budget, detail returns
+Reserve proof for the current escalation only while escalated. Before
+reading either full history, size both results and audits for every task
+status. Continue and Cancel retain the rows. Detail and recall show the
+new status without the old request, and a later escalation shows only
+its own group. If history would exceed the row or aggregate budget,
+detail returns
 `history_truncated: true`, null results and an empty audit array. Never
-interpret this as complete evidence. Recall reads no full history. Both
-show the verified current group when it fits, otherwise an automatic
+interpret this as complete evidence. When history fits, detail returns
+both lists in full. Recall reads no full history. While escalated, both
+views show the verified current group when it fits, otherwise an automatic
 diagnostic. The limits remain 4 MiB per row, 64 MiB total, 100,000 rows
 and three SQL seconds.
 

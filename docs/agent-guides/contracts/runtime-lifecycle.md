@@ -19,6 +19,11 @@ manager with host retry ordinal zero. The exact session start, journal
 entry, binding and refusal must agree. Later attempts, results, recovery
 claims and existing v2 attempts retain their own dispositions.
 
+Startup and reaping distinguish a missing callback from an accepted
+result with unreadable lists. The latter still owns the invocation.
+Recheck its identity and contents before a linked diagnosis. Never
+treat it as an omission or as valid terminal cleanup evidence.
+
 If startup observes a live producer or a Pause hold, the periodic sweep on
 that boot can revisit the refusal after release. Warm-up, stale heartbeat,
 positive death, first flag and full TTL still apply. Recheck the task,

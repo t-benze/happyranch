@@ -5,7 +5,9 @@
 to the root SYSTEM snapshot and distinguishes automatic explanations.
 Only a proven current result supplies the authored group. If the proof
 exceeds the read budget, use the current diagnostic without borrowing an
-older request. A supported card keeps the full cause even when the
+older request. Resolution clears current attribution. The detail history
+budget still applies after Continue and Cancel, with stored records intact.
+A supported card keeps the full cause even when the
 dispatcher prompt needs a shorter preview. See the
 [current contract](../agent-guides/web-and-cli.md#current-escalation-reason-display)
 for changes to the original design below.

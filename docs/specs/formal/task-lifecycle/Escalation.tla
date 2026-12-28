@@ -3,10 +3,11 @@ EXTENDS Naturals
 
 \* One root, one step, one possible recovery. Receipts outlive Continue.
 VARIABLES owner, refusal, accepted, claim, status, audits, hooks, effect, boundary
-VARIABLES fence, journal, wake
-vars == <<owner, refusal, accepted, claim, status, audits, hooks, effect, boundary, fence, journal, wake>>
+VARIABLES fence, journal, wake, readable
+vars == <<owner, refusal, accepted, claim, status, audits, hooks, effect, boundary, fence, journal, wake, readable>>
 
-Init == /\ fence \in {"none", "v1", "v2"} /\ journal = "owned" /\ wake = "none"
+Init == /\ readable \in BOOLEAN
+        /\ fence \in {"none", "v1", "v2"} /\ journal = "owned" /\ wake = "none"
         /\ owner = "O" /\ refusal = "none" /\ accepted = "none"
         /\ claim = "none" /\ status = "live"
         /\ audits = 0 /\ hooks = 0 /\ effect = "none" /\ boundary = "running"
@@ -56,14 +57,16 @@ Handoff == /\ Open /\ refusal = owner /\ boundary \in {"return", "restart", "tim
            /\ status' = "escalated" /\ effect' = "automatic"
            /\ audits' = audits + 1 /\ hooks' = hooks + 1
            /\ UNCHANGED <<owner, refusal, accepted, boundary>>
-Consume == /\ status = "live" /\ accepted = owner
+\* Acceptance fences another callback. Only a reconstructible receipt supplies evidence.
+TypedResult == accepted # "none" /\ readable
+Consume == /\ status = "live" /\ accepted = owner /\ TypedResult
            /\ status' \in {"escalated", "authorized"}
            /\ effect' = "authored"
            /\ audits' = IF status' = "escalated" THEN audits + 1 ELSE audits
            /\ claim' = IF owner = "R" THEN "consumed" ELSE claim
            /\ UNCHANGED <<owner, refusal, accepted, hooks, boundary>>
 \* Reconstruction can fail after admission. Its receipt is still the winner.
-Diagnose == /\ status = "live" /\ accepted = owner
+Diagnose == /\ status = "live" /\ accepted = owner /\ ~TypedResult
             /\ status' = "escalated" /\ effect' = "unreadable"
             /\ audits' = audits + 1 /\ hooks' = hooks + 1
             /\ UNCHANGED <<owner, refusal, accepted, claim, boundary>>
@@ -71,6 +74,8 @@ MayContinue == fence = "none" /\ claim # "accepted"
 Continue == /\ MayContinue
             /\ status = "escalated" /\ status' = "pending"
             /\ UNCHANGED <<owner, refusal, accepted, claim, audits, hooks, effect, boundary>>
+Cancel == /\ status = "escalated" /\ status' = "cancelledAfterEscalation"
+          /\ UNCHANGED <<owner, refusal, accepted, claim, audits, hooks, effect, boundary>>
 Admit == /\ MayContinue /\ journal = "settled"
          /\ status = "pending" /\ claim # "claimed"
          /\ status' = "readmitted" /\ owner' = "fresh"
@@ -89,11 +94,13 @@ Bind == /\ wake = "boot" /\ wake' = "queued"
         /\ UNCHANGED <<owner, refusal, accepted, claim, status, audits, hooks, effect, boundary, fence, journal>>
 
 CloseTurn == (Close \/ Discover) /\ UNCHANGED <<fence, journal, wake>>
-Next == \/ /\ (Refuse \/ Accept \/ Claim \/ Publish \/ Displace \/ Omit \/ Close \/ Discover \/ Continue \/ Admit)
+Step == \/ /\ (Refuse \/ Accept \/ Claim \/ Publish \/ Displace \/ Omit \/ Close \/ Discover \/ Continue \/ Cancel \/ Admit)
            /\ UNCHANGED <<fence, journal, wake>>
         \/ Finish \/ Observe \/ Bind
-Spec == Init /\ [][Next]_vars /\ WF_vars(CloseTurn) /\ WF_vars(Finish)
-        /\ WF_vars(Observe) /\ WF_vars(Bind) /\ WF_vars(Admit /\ UNCHANGED <<fence, journal, wake>>)
+Next == Step /\ UNCHANGED readable
+Spec == Init /\ [][Next]_vars /\ WF_vars(CloseTurn /\ UNCHANGED readable) /\ WF_vars(Finish /\ UNCHANGED readable)
+        /\ WF_vars(Observe /\ UNCHANGED readable) /\ WF_vars(Bind /\ UNCHANGED readable)
+        /\ WF_vars(Admit /\ UNCHANGED <<fence, journal, wake, readable>>)
 
 SafeAdmission == /\ (status \in {"pending", "readmitted"} => MayContinue)
                  /\ (status = "readmitted" => journal = "settled")
@@ -102,13 +109,21 @@ Settled == (journal = "cut") ~> (journal = "settled")
 OneWinner == /\ audits <= 1 /\ hooks <= audits
              /\ (accepted = "O" => claim = "none")
              /\ (accepted = "R" => claim \in {"accepted", "consumed"} /\ refusal = "none")
-Atomic == /\ ((status \in {"escalated", "pending", "readmitted"}) <=> (audits = 1))
+Atomic == /\ ((status \in {"escalated", "pending", "readmitted", "cancelledAfterEscalation"}) <=> (audits = 1))
           /\ ((effect \in {"automatic", "unreadable"}) <=> (hooks = 1))
           /\ (effect = "automatic" => accepted = "none" /\ refusal # "none" /\ claim # "claimed")
 Closure == /\ (effect = "automatic" => boundary \in {"return", "restart", "timeout", "expiredFlag"})
            /\ (effect = "unreadable" => accepted # "none" /\ (accepted = "R" => claim = "accepted"))
 Retirement == (refusal = "R" /\ effect = "automatic") => claim = Retired
 NoGrant == status = "authorized" => accepted # "none" /\ effect = "authored"
+\* History size is independent of the current episode. Check both budget outcomes.
+Detail(fits) == [group |-> IF status = "escalated" THEN effect ELSE "none",
+                 history |-> IF fits THEN "full" ELSE "incomplete"]
+Evidence == /\ (~readable => ~TypedResult /\ effect # "authored")
+            /\ (effect = "unreadable" => ~readable)
+Resolution == audits = 1 => \A fits \in BOOLEAN :
+              /\ (Detail(fits).history = "full" <=> fits)
+              /\ (Detail(fits).group = "none" <=> status # "escalated")
 Disposition == (refusal # "none" \/ accepted # "none") ~> (status # "live")
 Readmission == (status = "pending") ~> (status = "readmitted")
 =============================================================================

@@ -500,7 +500,7 @@ def _sweep_on_startup(
                 # otherwise fall through unchanged to the dead-pid FAIL path.
                 orphaned_result_row = None
                 if t.current_session_id is not None and t.assigned_agent is not None:
-                    orphaned_result_row = db.get_latest_task_result(
+                    orphaned_result_row = db.get_callback_result_row(
                         task_id, t.assigned_agent, t.current_session_id,
                     )
                 if orphaned_result_row is not None and orchestrator is not None:

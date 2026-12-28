@@ -204,7 +204,7 @@ def _sweep_org_zombies(
             # from the current session?
             fingerprint = None
             if t.current_session_id is not None and t.assigned_agent is not None:
-                fingerprint = db.get_latest_task_result(
+                fingerprint = db.get_callback_result_row(
                     task_id, t.assigned_agent, t.current_session_id,
                 )
 
@@ -319,7 +319,7 @@ def _sweep_org_zombies(
                             continue
                         if (t.task_type == "task" and t.parent_task_id is None and t.current_session_id
                                 and (db.get_task(task_id) != t
-                                     or db.get_latest_task_result(task_id, agent, t.current_session_id)
+                                     or db.get_callback_result_id(task_id, agent, t.current_session_id) is not None
                                      or db._escalation_refusal(task_id, agent, t.current_session_id, t.orchestration_step_count))):
                             continue  # The new owner, result or refusal wins over this stale flag.
                         with _capture_root_worktree_transition(orchestrator, task_id, '_sweep_org_zombies.legacy', root_transitions):

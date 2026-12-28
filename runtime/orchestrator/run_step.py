@@ -1339,7 +1339,7 @@ def _run_step_owned(orch: "Orchestrator", task_id: str, metadata: dict | None = 
     root_token = _ROOT_WORKTREE_OWNER_EVENTS.set(root_delivery)
     try:
         consumer_only = getattr(invocation, "consumer_only", False)
-        landed = (orch._db.get_latest_task_result(task_id, invocation.agent,
+        landed = (orch._db.get_callback_result_row(task_id, invocation.agent,
                     invocation.consumer_session_id if consumer_only else invocation.session_id)
                   if invocation.admitted or consumer_only else None)
         if landed is not None:
@@ -1364,9 +1364,14 @@ def _run_step_owned(orch: "Orchestrator", task_id: str, metadata: dict | None = 
                 from runtime.orchestrator.executors import _CodexOrigin
                 result._codex_origin = _CodexOrigin(orch._slug, task_id, invocation.agent,
                                                      result.session_id, proof["requested_model_provider"])
-            consumption = _finish_step_return(orch, task, invocation.agent, result,
-                                orch._read_completion_from_db(task_id, invocation.agent, result.session_id),
-                                usage_already_recorded=True)
+            origin_row = orch._db.get_callback_result_row(task_id, invocation.agent, result.session_id)
+            report = None
+            if origin_row is not None:
+                report = _read_accepted_result(orch, task_id, origin_row)
+                if report is None:
+                    return
+            consumption = _finish_step_return(orch, task, invocation.agent, result, report,
+                                              usage_already_recorded=True)
         else:
             consumption = _run_step_body(orch, task_id, invocation.metadata)
         if _completion_consumption_pending(consumption):
@@ -1754,15 +1759,14 @@ def _refuse_recovery(orch, task, agent, result, invocation, claimed_sid, reason)
                 or not current.current_session_id or current.current_session_id not in (origin, claimed_sid)):
             return
         if current.current_session_id == origin:
-            accepted = orch._read_completion_from_db(tid, agent, origin)
+            accepted = db.get_callback_result_row(tid, agent, origin)
             if accepted is not None:
                 return accepted, False
         if claimed_sid is not None:
             accepted = db.get_accepted_task_completion_recovery_result(task_id=tid, agent=agent)
             if (accepted is not None and type(accepted["id"]) is int
                     and accepted["session_id"] == claimed_sid and current.current_session_id == claimed_sid):
-                from runtime.orchestrator.orchestrator import completion_report_from_result_row
-                return completion_report_from_result_row(tid, accepted, fallback_agent=agent), True
+                return accepted, True
         if invocation is not None:
             if not invocation.admitted and row["held"]:
                 raise DeferredRootPause("root_paused")
@@ -1865,7 +1869,7 @@ def _close_escalation_owner(orch: Orchestrator, task: TaskRecord, agent: str,
         return True, None
     if _close_invalid_escalation(orch, current):
         return True, None
-    row = orch._db.get_latest_task_result(task.id, agent, sid)
+    row = orch._db.get_callback_result_row(task.id, agent, sid)
     if row is None:
         return False, None
     report = _read_accepted_result(orch, task.id, row)
@@ -1949,9 +1953,12 @@ def _finish_step_return(orch: "Orchestrator", task: TaskRecord, agent: str, resu
                             return
                         accepted_recovery_callback = True
                 else:
-                    report = orch._read_completion_from_db(task_id, agent, origin_session_id)
-                    if report is None:
+                    origin_row = db.get_callback_result_row(task_id, agent, origin_session_id)
+                    if origin_row is None:
                         raise RecoveryRefused("prepared launch changed")
+                    report = _read_accepted_result(orch, task_id, origin_row)
+                    if report is None:
+                        return
             else:
                 origin_session_id = result.session_id
                 check_recovery_selection(orch, task, agent, result)
@@ -2028,8 +2035,12 @@ def _finish_step_return(orch: "Orchestrator", task: TaskRecord, agent: str, resu
                 else:
                     # An exact origin callback may have committed between the initial
                     # read and claim. Decode only that persisted invocation result.
-                    accepted = orch._read_completion_from_db(task_id, agent, origin_session_id)
-                    if accepted is None:
+                    origin_row = db.get_callback_result_row(task_id, agent, origin_session_id)
+                    if origin_row is not None:
+                        accepted = _read_accepted_result(orch, task_id, origin_row)
+                        if accepted is None:
+                            return
+                    else:
                         closed, accepted = _close_escalation_owner(orch, task, agent, origin_session_id)
                         if closed:
                             return
@@ -2059,7 +2070,11 @@ def _finish_step_return(orch: "Orchestrator", task: TaskRecord, agent: str, resu
                                         recovery_session_id if recovery_claimed else None, str(exc))
             if accepted is None:
                 return
-            report, accepted_recovery_callback = accepted
+            # Diagnosis needs its own writer after refusal arbitration exits.
+            accepted_row, accepted_recovery_callback = accepted
+            report = _read_accepted_result(orch, task_id, accepted_row)
+            if report is None:
+                return
 
     # A newer ordinary generation can replace the claimed recovery while its
     # preparation/admission path is waiting.  Its launch validator refuses to
@@ -2174,9 +2189,7 @@ def _finish_step_return(orch: "Orchestrator", task: TaskRecord, agent: str, resu
     if (not accepted_recovery_callback) and report is not None and isinstance(
         getattr(result, "session_id", None), str
     ) and result.session_id:
-        _result_row = db.get_latest_task_result(task_id, agent, result.session_id)
-        if _result_row is not None:
-            result_row_id = _result_row["id"]
+        result_row_id = db.get_callback_result_id(task_id, agent, result.session_id)
     # Structured recovery owns its completion audit in the same writer
     # as the escalation and callback_consumed receipt.
     if not (accepted_recovery_callback and report.decision and report.decision.escalation):

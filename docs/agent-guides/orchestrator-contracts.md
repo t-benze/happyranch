@@ -3395,8 +3395,13 @@ Confidence must be between 0 and 100 on the first submission and on a
 correction. An unreadable historical root completion stays immutable. The
 consumer surfaces an automatic diagnosis for the exact ordinary owner.
 A truncated risks or waiting-job list does not erase a result fingerprint.
-Keep the original bytes and any accepted recovery receipt. A malformed
-list appears as null in detail and cannot supply a completion or retry.
+Pause and launch arbitration check the exact callback ID. The consumer
+reconstructs the stored row and rechecks its bytes under the diagnosis
+writer, using the pinned result for an accepted recovery. Keep the
+original bytes and any accepted recovery receipt. Only detail can display
+an unreadable list as null. The shared result reader stays strict. A
+truncated list invalidates the entire scratch selection and leaves the
+private snapshot without usable result evidence, even on repeated reads.
 An existing v2 attempt keeps its policy disposition. No decoding failure
 creates another result or supplies proof of success.
 

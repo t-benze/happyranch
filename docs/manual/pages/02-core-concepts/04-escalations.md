@@ -38,6 +38,10 @@ Review the task record before choosing Cancel or using Supersede in the CLI.
 If the current result is too large to verify, the automatic explanation
 identifies the task to inspect. A previous request cannot answer it.
 
+After Continue or Cancel, the current request clears even when the full
+history is too large to show. The original records remain stored. If the
+task escalates again, review the new request.
+
 ## CLI-Only: Supersede
 
 There is a third resolution path today: **Supersede**. It replaces the paused

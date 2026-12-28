@@ -786,7 +786,7 @@ async def test_escalation_confidence(org_client: OrgClient, tmp_path: Path, cli:
     assert bool(audit(org, "completion_report")) == prior
 
 
-@pytest.mark.parametrize("path", ["startup", "consumer", "display", "recovery"])
+@pytest.mark.parametrize("path", ["startup", "consumer", "display", "recovery", "reaper"])
 @pytest.mark.parametrize("column", ["confidence_score", "risks_flagged", "waiting_on_job_ids"])
 async def test_unreadable_escalation(org_client: OrgClient, path: str, column: str) -> None:
     org, client = org_client
@@ -827,6 +827,22 @@ async def test_unreadable_escalation(org_client: OrgClient, path: str, column: s
     if path != "consumer":
         original = corrupt()
     receipts = [dict(r) for r in org.db.fetch_all_readonly("SELECT * FROM task_completion_recoveries")]
+    if path in ("startup", "recovery"):
+        # Same ID and owner, different bytes between observation and diagnosis.
+        stale = dict(original, output_summary="Earlier observation")
+        assert org.db.escalate_unreadable_completion(PREDECESSOR, stale) is None
+        assert org.db.get_task(PREDECESSOR).status == TaskStatus.IN_PROGRESS
+        assert not audit(org, "escalation")
+    if path == "reaper":
+        from runtime.daemon import zombie_reaper
+        now = datetime.now(timezone.utc)
+        org.db.update_task(PREDECESSOR, executor_pid=987654, last_heartbeat=(now-timedelta(days=1)).isoformat())
+        with patch.object(zombie_reaper, "_pid_is_dead", return_value=True), \
+                patch.object(org.orchestrator, "notify_escalated") as notice:
+            for days in (0, 1, 2):
+                await asyncio.to_thread(zombie_reaper._sweep_org_zombies, org.db, now=now+timedelta(days=days),
+                    uptime=1000, warm_up_seconds=0, orchestrator=org.orchestrator)
+            assert notice.call_count == 1 and org.db.get_task(PREDECESSOR).status == TaskStatus.ESCALATED
     org = reopen(org, client)
     org.db.insert_task(TaskRecord(id="TASK-002", assigned_agent="worker", team="retiring", brief="Independent"))
     queue = TaskQueue()
@@ -872,6 +888,55 @@ async def test_unreadable_escalation(org_client: OrgClient, path: str, column: s
         if not suffix and column != "confidence_score":
             result, = response.json()["results"]
             assert result["id"] == original["id"] and result[column] is None
+
+
+@pytest.mark.parametrize("column", ["risks_flagged", "waiting_on_job_ids"])
+async def test_unreadable_terminal_receipt(org_client: OrgClient, column: str) -> None:
+    from runtime.orchestrator.task_scratch_evidence import _snapshot
+
+    org, _ = org_client
+    db = org.db
+    workspace = org.root / "workspaces/worker"
+    for run in range(1, 4):
+        tid, sid = f"TASK-{run:03}", f"cleanup-{run}"
+        created = datetime(2026, 1, run, tzinfo=timezone.utc)
+        db.insert_task(TaskRecord(id=tid, assigned_agent="worker", team="retiring",
+            brief="HAPPYRANCH SYSTEM WORKSPACE CLEANUP RUN (daemon-triggered)",
+            status=TaskStatus.COMPLETED if run < 3 else TaskStatus.IN_PROGRESS,
+            current_session_id=sid, orchestration_step_count=1, created_at=created,
+            completed_at=created + timedelta(minutes=1) if run < 3 else None))
+        db.insert_audit_log(tid, "worker", "workspace_cleanup_triggered",
+            dict(run_number=run, brief_kind="cleanup" if run == 3 else "report"))
+        if run < 3:
+            db.insert_task_result(tid, "worker", sid, "Finished", 90, risks_flagged=["recorded"])
+
+    def observe(target: str) -> tuple:
+        reasons: set[str] = set()
+        with db._lock:
+            db._conn.execute("PRAGMA query_only=ON").close()
+            try:
+                selection = db.select_workspace_cleanup_reclamation_candidates(
+                    owner_task_id="TASK-003", agent="worker", stale_orchestration_step_count=0,
+                    claimed_next_step_count=1, canonical_workspace=workspace, authoritative_workspace=workspace)
+                snapshot = _snapshot(db, target, reasons, time.monotonic_ns() + 1_000_000_000)
+            finally:
+                db._conn.execute("PRAGMA query_only=OFF").close()
+        assert snapshot is not None
+        return selection, reasons, [entry[3] for entry in snapshot if entry[0] == "result"]
+
+    for index, target in enumerate((PREDECESSOR, "TASK-002")):
+        selection, reasons, results = observe(target)
+        assert [candidate.task_id for candidate in selection.candidates] == [PREDECESSOR, "TASK-002"]
+        assert not reasons and results == [selection.candidates[index].result]
+        assert results[0]["status"] == "completed" and results[0]["risks_flagged"] == ["recorded"]
+    with db._lock, db._conn:
+        db._conn.execute(f"UPDATE task_results SET {column}=? WHERE task_id=?",
+                         ('["truncated"', PREDECESSOR)).close()
+    before = db.fetch_all_readonly("SELECT * FROM task_results ORDER BY id")
+    assert before[0][column] == '["truncated"'
+    selection, reasons, results = observe(PREDECESSOR)
+    assert db.fetch_all_readonly("SELECT * FROM task_results ORDER BY id") == before
+    assert (selection is None, reasons, results) == (True, {"recovery_fingerprint_unavailable"}, [])
 
 
 async def test_closed_fields_and_no_bypass(org_client: OrgClient) -> None:
@@ -1980,6 +2045,55 @@ async def test_escalation_projection_bytes(org_client: OrgClient, size: str) -> 
         assert detail["history_truncated"] is True
         assert detail["results"] is None and not detail["audit_log"]
     assert db.get_latest_task_result(PREDECESSOR, "worker", "original") == original
+
+    url = f"{PREFIX}/tasks/{PREDECESSOR}"
+    # Retain every original row, including historical pairs, across resolution and B.
+    saved = {table: db.fetch_all_readonly(f"SELECT * FROM {table} WHERE task_id=? ORDER BY id", (PREDECESSOR,))
+             for table in ("task_results", "audit_log")}
+
+    async def read_after(status: str) -> tuple[dict, dict]:
+        responses = [await client.get(url + suffix) for suffix in ("", "/recall")]
+        assert [r.status_code for r in responses] == [200, 200]
+        current, recalled = (r.json() for r in responses)
+        assert current["task"]["status"] == recalled["status"] == status
+        for table, rows in saved.items():
+            assert db.fetch_all_readonly(f"SELECT * FROM {table} WHERE task_id=? AND id<=? ORDER BY id",
+                                         (PREDECESSOR, rows[-1]["id"])) == rows
+        if size == "supported":
+            assert not current.get("history_truncated")
+            assert current["results"] == db.get_task_results(PREDECESSOR)
+            assert current["audit_log"] == db.get_audit_logs(PREDECESSOR)
+        else:
+            assert current["history_truncated"] is True
+            assert current["results"] is None and current["audit_log"] == []
+        return current, recalled
+
+    cancel = size == "audit"
+    if cancel:
+        resolution = await client.post(url + "/cancel", json=dict(rationale="Stop"))
+    else:
+        resolution = await client.post(url + "/resolve-escalation",
+            json=dict(decision="continue", rationale="Collect evidence"))
+    assert resolution.status_code == 200
+    resolved = await read_after("cancelled" if cancel else "pending")
+    assert all(view.get("escalation_reason") is None for view in resolved)
+    if cancel:
+        return
+
+    second = escalation(zh=True)
+    loop = asyncio.get_running_loop()
+
+    def submit_second(sid: str) -> None:
+        assert callback(client, loop, None, org.slug, "worker", sid, **second).status_code == 200
+
+    await launch_step(org, "worker", submit_second)
+    request = second["decision"]["escalation"]
+    for view in await read_after("escalated"):
+        current = view["escalation_reason"]
+        assert current["primary"] == "\n".join(list(request.values())[:3])
+        assert current["decision_requested"] == request["decision_requested"]
+        assert current["recommendation"] == request["recommendation"]
+        assert parts["decision_requested"] not in str(current) and "Old ask" not in str(current)
 
 
 async def test_historical_projection_limits(org_client: OrgClient) -> None:

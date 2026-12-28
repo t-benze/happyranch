@@ -1180,13 +1180,13 @@ def get_task(task_id: str, org: OrgDep) -> dict:
             # Reserve the current escalation first. Never present partial
             # history as complete to clients that require all result IDs.
             escalation = None
-            truncated = False
             if task.status == TaskStatus.ESCALATED:
                 escalation = derive_current_escalation_reason(
                     task_status=task.status.value, db=org.db,
                     audit_rows=org.db.get_escalation_episode_audit_tail(task_id),
                 )
-                truncated = not org.db.escalation_read_fits(task_id)
+            # Resolution changes status but retains both histories.
+            truncated = not org.db.escalation_read_fits(task_id)
             audit_log = [] if truncated else org.db.get_audit_logs(task_id)
             prior_status = None
             if task.revisit_of_task_id is not None:
@@ -1670,7 +1670,7 @@ async def submit_completion(task_id: str, body: CompletionBody, org: OrgDep, req
             and owner.parent_task_id is None):
         # Preserve an exact old replay even when an ignored extra happened to
         # use the new field name. Fresh submissions always use server composition.
-        prior = (org.db.get_latest_task_result(task_id, body.agent, body.session_id)
+        prior = (org.db.get_callback_result_row(task_id, body.agent, body.session_id)
                  if decision_payload and decision_payload.get("action") == "escalate" else None)
         if not prior or prior.get("decision_json") != _json.dumps(decision_payload):
             escalation_errors = _prepare_escalation(decision_payload, body.output_summary, body.status)
@@ -1696,7 +1696,7 @@ async def submit_completion(task_id: str, body: CompletionBody, org: OrgDep, req
         # successful POST makes a duplicate of an exact persisted session reach
         # this read-only idempotency branch, while an unpersisted (genuinely
         # unknown / fabricated) session remains unknown_session.
-        prior = org.db.get_latest_task_result(task_id, body.agent, body.session_id)
+        prior = org.db.get_callback_result_row(task_id, body.agent, body.session_id)
         if prior is not None:
             if ownership.kind == 'seq_source_wait_set':
                 from runtime.infrastructure.database import completion_result_payload_matches

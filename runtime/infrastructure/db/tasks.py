@@ -4053,11 +4053,12 @@ class TasksMixin:
         agent, sid = row["agent"], row["session_id"]
         with self._conn:
             self._conn.execute("BEGIN IMMEDIATE").close()
-            current = self.get_latest_task_result(task_id, agent, sid)
-            # The recovery ledger returns the raw SQLite row. Ordinary
-            # consumers have already decoded the two list columns.
-            if current != row and self.get_accepted_task_completion_recovery_result(
-                    task_id=task_id, agent=agent) != row:
+            # Recheck the same raw bytes under the writer. A recovery ledger
+            # pins one immutable result even if a later row shares its SID.
+            current = self.get_accepted_task_completion_recovery_result(task_id=task_id, agent=agent)
+            if current is None:
+                current = self.get_callback_result_row(task_id, agent, sid)
+            if current != row:
                 return None
             reason = (f"{task_id} accepted result {row['id']} at {row['created_at']} but could not "
                       "reconstruct the completion. Inspect the original result before resolving.")
@@ -4088,7 +4089,7 @@ class TasksMixin:
         refusal = self._escalation_refusal(task_id, agent, sid, step)
         if not refusal:
             return None
-        if self.get_latest_task_result(task_id, agent, sid) is not None:
+        if self.get_callback_result_id(task_id, agent, sid) is not None:
             return None
         claim = self.get_claimed_task_completion_recovery(task_id=task_id, agent=agent)
         if claim and claim["recovery_session_id"] != sid:
@@ -5298,21 +5299,31 @@ class TasksMixin:
     def get_latest_task_result(
         self, task_id: str, agent: str, session_id: str,
     ) -> dict | None:
-        row = self._conn.execute(
+        """Typed evidence, including cleanup. A malformed list must fail the read."""
+        row = self.get_callback_result_row(task_id, agent, session_id)
+        return _decode_task_result_row(row) if row is not None else None
+
+    @_synchronized
+    def get_callback_result_id(self, task_id: str, agent: str, session_id: str) -> int | None:
+        """An accepted callback fences omission and retry even if its payload is unreadable."""
+        with closing(self._conn.execute(
+            """SELECT id FROM task_results WHERE task_id=? AND agent=? AND session_id=?
+               ORDER BY id DESC LIMIT 1""", (task_id, agent, session_id),
+        )) as rows:
+            row = rows.fetchone()
+            return row["id"] if row is not None else None
+
+    @_synchronized
+    def get_callback_result_row(self, task_id: str, agent: str, session_id: str) -> dict | None:
+        """Raw exact callback for arbitration and reconstruction, never proof of success."""
+        with closing(self._conn.execute(
             """SELECT * FROM task_results
                WHERE task_id = ? AND agent = ? AND session_id = ?
                ORDER BY id DESC LIMIT 1""",
             (task_id, agent, session_id),
-        ).fetchone()
-        if row is None:
-            return None
-        try:
-            return _decode_task_result_row(row)
-        except (ValueError, RecursionError):
-            # A damaged list cannot erase the exact callback fingerprint.
-            # Keep the raw carrier, as for a ledger-selected recovery. Strict
-            # reconstruction will diagnose it under the current owner.
-            return dict(row)
+        )) as rows:
+            row = rows.fetchone()
+            return dict(row) if row is not None else None
 
     @_synchronized
     def get_latest_completion_report(

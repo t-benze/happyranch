@@ -128,8 +128,8 @@ def _observe_settled_producers(store: TaskPauseStore, row: dict) -> None:
         task = store.db.get_task(entry["task_id"])
         sid = (entry["context"]["recovery_return"]["origin_session_id"]
                if entry["phase"] == "recovery_deferred" else entry["session_id"])
-        result = store.db.get_latest_task_result(entry["task_id"], entry["agent"], sid)
-        if (task is not None and result is not None and type(result["id"]) is int
+        result_id = store.db.get_callback_result_id(entry["task_id"], entry["agent"], sid)
+        if (task is not None and type(result_id) is int
                 and task.orchestration_step_count >= entry["fingerprint"]["count"] + (entry["owner"] != "recovery")
                 and (task.status != TaskStatus.IN_PROGRESS or task.block_kind is not None
                      or task.current_session_id != sid)):
@@ -541,7 +541,7 @@ class TaskInvocation:
                             raise DeferredRootPause("completion recovery ownership/budget lost")
                     if self.owner == "v2":
                         _authenticate_v2_retry(self.store, entry)
-                    if self.orch._db.get_latest_task_result(self.task.id, self.agent, self.session_id) is not None:
+                    if self.orch._db.get_callback_result_id(self.task.id, self.agent, self.session_id) is not None:
                         raise DeferredRootPause("callback already landed")
                 entry["phase"] = "possible_launch"
                 entry["captured_generation"] = None
@@ -668,7 +668,7 @@ class TaskInvocation:
             self.store.save_journal_uncommitted(row)
         try:
             with self.store.writer(self.task.id) as (_, row):
-                if self.store.db.get_latest_task_result(self.task.id, self.agent, result.session_id) is not None:
+                if self.store.db.get_callback_result_id(self.task.id, self.agent, result.session_id) is not None:
                     self._entry(row)["phase"] = "result_processing"
                     self.store.save_journal_uncommitted(row)
                     return False, result, None
@@ -915,8 +915,8 @@ def _deferred_invocation_uncommitted(orch: Any, task: TaskRecord, metadata: dict
         raise DeferredRootPause("deferred continuation changed")
     consumer_sid = (entry["context"]["recovery_return"]["origin_session_id"]
                     if entry["phase"] == "recovery_deferred" else entry["session_id"])
-    landed = store.db.get_latest_task_result(task.id, entry["agent"], consumer_sid)
-    consumer_only = landed is not None and type(landed["id"]) is int
+    result_id = store.db.get_callback_result_id(task.id, entry["agent"], consumer_sid)
+    consumer_only = type(result_id) is int
     if not consumer_only:
         if entry["context"].get("execution_unknown"):
             raise DeferredRootPause("preparation cleanup unknown")
@@ -1211,7 +1211,7 @@ def _ordinary_unknown_entries(store: TaskPauseStore, task: TaskRecord, row: dict
             refusal = db._escalation_refusal(task.id, task.assigned_agent,
                 task.current_session_id, task.orchestration_step_count)
             if (len(entries) != 1 or not refusal or task.parent_task_id is not None or task.task_type != "task"
-                    or db.get_latest_task_result(task.id, task.assigned_agent, task.current_session_id) is not None
+                    or db.get_callback_result_id(task.id, task.assigned_agent, task.current_session_id) is not None
                     or db.fetch_one_readonly("SELECT 1 FROM authority_policy_v2_attempts "
                         "WHERE root_task_id=? AND manager_session_id=? LIMIT 1",
                         (task.id, task.current_session_id))):
@@ -1306,7 +1306,7 @@ class OrdinaryUnknownOwner:
         observation = self._death_observation() if require_dead else (None, False)
         with self.store.writer(self.task.id) as (_, row):
             yield (self.current(row)
-                and (allow_result or db.get_latest_task_result(self.task.id, self.task.assigned_agent, self.task.current_session_id) is None)
+                and (allow_result or db.get_callback_result_id(self.task.id, self.task.assigned_agent, self.task.current_session_id) is None)
                 and (not require_dead or self._death_proven(*observation)))
 
     def settle(self, *, escalation_handoff: bool = False) -> None:
@@ -1388,7 +1388,7 @@ def _observe_refusal_handoff(store: TaskPauseStore, row: dict, task: TaskRecord)
         return
     db = store.db
     refusal = db._escalation_refusal(task.id, agent, sid, step)
-    if not refusal or db.get_latest_task_result(task.id, agent, sid) is not None:
+    if not refusal or db.get_callback_result_id(task.id, agent, sid) is not None:
         return
     latest = db.fetch_one_readonly(
         "SELECT agent,payload FROM audit_log WHERE task_id=? AND action='escalation' ORDER BY id DESC LIMIT 1",
@@ -1407,7 +1407,7 @@ def pause_deferred_owner(db: Any, task_id: str) -> bool:
     with db._lock:
         task = db.get_task(task_id)
         if task is not None and task.assigned_agent and task.current_session_id:
-            if (db.get_latest_task_result(task_id, task.assigned_agent, task.current_session_id) is not None
+            if (db.get_callback_result_id(task_id, task.assigned_agent, task.current_session_id) is not None
                     or db.get_accepted_task_completion_recovery_result(task_id=task_id, agent=task.assigned_agent) is not None):
                 return False
             recovery = db.get_claimed_task_completion_recovery(task_id=task_id, agent=task.assigned_agent)
@@ -1531,8 +1531,8 @@ def _discover_root_pause_work(org: Any, queue: Any, root_id: str, generation: in
                 continue
             sid = (entry["context"]["recovery_return"]["origin_session_id"]
                    if entry["phase"] == "recovery_deferred" else entry["session_id"])
-            result = org.db.get_latest_task_result(entry["task_id"], entry["agent"], sid)
-            if result is not None and type(result["id"]) is int:
+            result_id = org.db.get_callback_result_id(entry["task_id"], entry["agent"], sid)
+            if type(result_id) is int:
                 if "authority_v2_generation" in entry["owner_identity"]:
                     try:
                         with org.db.coherent_read_view():

@@ -531,7 +531,13 @@ Close, expiry and restart compete with acceptance, cancellation and
 replacement. A runtime handoff commits status, audit, linked hook and claim
 retirement together. The model includes an interrupted logical producer
 settlement, active v1 and v2 fences and an unreadable accepted winner.
-Diagnosis preserves the accepted recovery fence. A held or live first
+Acceptance fences a second callback even when reconstruction fails.
+`Evidence` separates that identity from a readable result. Diagnosis
+preserves the accepted recovery fence. `Resolution` checks both history
+budget outcomes through Continue and Cancel. Only the escalated state
+projects a current group. The model keeps one episode and abstracts the
+next admission. The metered HTTP cases exercise the next request.
+A held or live first
 launch at startup can progress through release, death, flag and expiry
 on the same boot. Only an unfenced root can Continue.
 Even if Continue precedes journal observation, readmission must
@@ -548,8 +554,10 @@ SQLite atomicity, decoding, read budgets, policy validity, UI refresh or
 delivery.
 
 With the pinned command below and `-config escalation.cfg Escalation`, TLC
-2.19 checked six invariants and four temporal properties, 690 generated
-states, 504 distinct at depth 10, exit 0.
+2.19 checked eight invariants and four temporal properties, 1,710 generated
+states, 1,161 distinct at depth 10, exit 0. Treating acceptance alone as
+typed evidence violated `Evidence`. Reading full history unconditionally
+after Continue violated `Resolution` in the pending state.
 
 ## Run TLC
 
