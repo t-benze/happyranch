@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from contextlib import ExitStack, contextmanager
 import errno
+import fcntl
 import hashlib
 import inspect
 import json
@@ -91,8 +92,28 @@ def configure(w):
     process = w.proof._process
     w.proof._process = lambda pid, expected: process(pid, uid if expected == 0 else expected)
     class Socket(socket.socket):
+        def sendall(self, value, *args):
+            if mode == 'watcher' and len(value) == 17 and self.getpeername() == w.ADDRESS:
+                with (root / 'packets').open('a') as stream:
+                    print(value[:1].decode(), value[1:].hex(), file=stream)
+            return super().sendall(value, *args)
+
         def recv(self, *args):
             value = super().recv(*args)
+            if (root / 'cut').exists():
+                if mode == 'helper' and self.getsockname() == w.ADDRESS and not value:
+                    (root / 'peer-eof').touch()
+                if mode == 'watcher' and not (root / 'paused').exists():
+                    cut = (root / 'cut').read_text()
+                    if ((cut == 'challenge' and value == b'!') or
+                            (cut == 'commit' and self.getpeername() == w.ADDRESS
+                             and len(value) == 17 and value[:1] == b'C')):
+                        (root / 'packet').write_text(value[1:].hex())
+                        (root / 'packet').rename(root / 'paused')
+                        end = time.monotonic() + 3
+                        while not (root / 'resume').exists():
+                            assert time.monotonic() < end
+                            time.sleep(.005)
             if (mode == 'helper' and self.getsockname() == w.ADDRESS
                     and len(value) == 17 and value.startswith(b'A') and (root / 'pause').exists()):
                 (root / 'after-ack').touch()
@@ -128,6 +149,7 @@ def configure(w):
             return 'happyranch installed 0.1.0-1'
         if args[-1] == 'list-units' and (root / 'watch-exit').exists():
             state = 'inactive dead' if (root / 'watch-exit').read_text() == '0' else 'failed failed'
+            (root / 'inventory-row').write_text(state)
             return inv.WATCHER + ' loaded ' + state
         if (root / 'mount').exists():
             if args[:2] == ('/usr/bin/passwd', '-S'):
@@ -150,7 +172,7 @@ def configure(w):
     inv._query = query
     return w
 if mode == 'unit':
-    if (root / 'slow').exists():
+    if (root / 'slow').exists() or (root / 'cut').exists():
         import select
         daemon_fd = os.pidfd_open(int((root / '.happyranch/daemon.pid').read_text()))
     result = subprocess.run(['/usr/bin/python3','-I','-B',__file__,'watcher'])
@@ -248,13 +270,15 @@ def mounts(path):
     return types.SimpleNamespace(f_flag=os.ST_RDONLY if kind == 'ro' else 0)
 module.os = types.SimpleNamespace(**{**vars(os), 'statvfs': mounts})
 connection = connect()
-if (root / 'slow').exists():
+if (root / 'slow').exists() or (root / 'cut').exists():
     # Observe only the terminal disposition for the original source Enable.
     pending = set()
     def observe(bus, message, incoming, data):
         if incoming and message.get_path() == service.OBJECT and message.get_member() == 'Enable':
             pending.add((message.get_sender(), message.get_serial()))
         if not incoming and (message.get_destination(), message.get_reply_serial()) in pending:
+            if helper.inflight is None:
+                (root / 'slot-free').touch()
             with (root / 'replies').open('a') as stream:
                 print(message.get_error_name() or 'success', file=stream)
         return message
@@ -327,7 +351,7 @@ def hold(owner, operation):
 
 @contextmanager
 def cold(*, complete: bool = True, release: str = "", mount: str = "", delay: bool = False,
-         slow: bool = False) -> Iterator:
+         slow: bool = False, cut: str = "") -> Iterator:
     with venue() as (root, env, _, _, _), ExitStack() as stack:
         from scripts.test_remote_access_helper import Authority, connect, eventually
         from scripts.test_source_ownership import native, kernel
@@ -350,6 +374,8 @@ def cold(*, complete: bool = True, release: str = "", mount: str = "", delay: bo
             manifest.write_text(json.dumps(data))
         if delay:
             (root / 'delay').touch()
+        if cut:
+            (root / 'cut').write_text(cut)
         if slow:
             (root / 'slow').touch()
             with (root / 'sitecustomize.py').open('a') as script:
@@ -622,6 +648,7 @@ class Companion(unittest.TestCase):
 
     def retry(self, root: Path, auth: Any) -> None:
         from scripts.test_remote_access_helper import eventually
+        original = (root / '.happyranch/daemon.pid').read_text()
         if (root / 'slow').exists():
             with draining(root):
                 eventually((root / 'refused').exists, 2)
@@ -633,17 +660,79 @@ class Companion(unittest.TestCase):
         eventually(lambda: (root / 'watch-exit').exists() and (root / 'helper-exit').exists(), 8)
         self.assertEqual((root / 'watch-exit').read_text(), '0', 'failed watcher blocks fresh launch')
         self.assertFalse((root / 'early-exit').exists(), 'watcher retired before daemon exit')
-        for name in ('helper-exit', 'holding', 'pause', 'resume', 'read', 'read-ok'):
+        self.relaunch(root, auth, original)
+
+    def relaunch(self, root: Path, auth: Any, original: str) -> None:
+        from scripts.test_remote_access_helper import eventually
+        pid = root / '.happyranch/daemon.pid'
+        self.assertFalse(pid.exists())
+        for name in ('helper-exit', 'holding', 'pause', 'resume', 'read', 'read-ok', 'cut', 'packets'):
             (root / name).unlink(missing_ok=True)
         result = subprocess.run(['/usr/bin/python3', '-I', '-B', root / 'driver.py', 'launch'],
                                 capture_output=True, timeout=35)
-        self.assertIn(b'Local daemon ready.', result.stderr)
+        self.assertEqual((result.returncode, result.stdout), (1, b''))
+        self.assertEqual(result.stderr.strip(), b'Local daemon ready. Home refused (activation unavailable in this version).')
+        self.assertEqual((root / 'inventory-row').read_text(), 'inactive dead')
+        self.assertNotEqual(pid.read_text(), original)
         eventually((root / 'holding').exists)
         self.assertEqual(len(auth.calls), 2)
         self.assertNotEqual(auth.calls[0][-1], auth.calls[1][-1])
+        operation = auth.calls[1][-1]
+        self.assertEqual((root / 'packets').read_text().splitlines(), ['A ' + operation, 'T ' + operation])
         stop_child(root)
         eventually((root / 'watch-exit').exists, 6)
         self.assertEqual((root / 'watch-exit').read_text(), '0')
+
+    def test_challenge_drain(self) -> None:
+        self.receive_drain('challenge', False)
+
+    def test_commit_drain(self) -> None:
+        self.receive_drain('commit', False)
+
+    def test_slow_commit_drain(self) -> None:
+        self.receive_drain('commit', True)
+
+    def receive_drain(self, cut: str, slow: bool) -> None:
+        from scripts.test_remote_access_helper import eventually
+        from runtime.remote_access import source_launcher as client
+        with cold(cut=cut, slow=slow) as (root, auth, launcher, bus):
+            eventually((root / 'paused').exists, 25)
+            request, = auth.calls
+            original = (root / '.happyranch/daemon.pid').read_text()
+            expected = ['A ' + request[-1]] if cut == 'commit' else []
+            self.assertEqual((root / 'paused').read_text(), request[-1] if expected else '')
+
+            def denied() -> None:
+                packets = root / 'packets'
+                self.assertEqual(packets.read_text().splitlines() if packets.exists() else [], expected)
+                self.assertEqual((root / 'replies').read_text().splitlines(), [client.BUS + '.Error.unavailable'])
+                self.assertFalse((root / 'holding').exists() or (root / 'read-ok').exists())
+                self.assertEqual(len(auth.calls), 1)
+
+            with draining(root):
+                (root / 'read').touch()
+                (root / 'resume').touch()
+                out, err = launcher.communicate(timeout=2)
+                self.assertEqual((launcher.returncode, out), (1, b''))
+                self.assertIn(b'authorization or handoff unconfirmed', err)
+                self.assertTrue((root / 'peer-eof').exists() and (root / 'slot-free').exists())
+                audit = root / 'stage/var/lib/happyranch-remote-access'
+                with ExitStack() as locks:
+                    for path in (audit, audit.parent):
+                        fd = os.open(path, os.O_DIRECTORY)
+                        locks.callback(os.close, fd)
+                        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                denied()
+                self.assertFalse((root / 'watch-exit').exists())
+            eventually(lambda: (root / 'watch-exit').exists() and (root / 'helper-exit').exists(), 6)
+            self.assertEqual((root / 'watch-exit').read_text(), '0')
+            self.assertFalse((root / 'early-exit').exists())
+            self.assertEqual(client._call(bus, 'NameHasOwner'), (False,))
+            denied()
+            if slow:
+                self.assertTrue((root / 'drained').exists())
+                (root / 'slow').unlink()
+            self.relaunch(root, auth, original)
 
     def test_incomplete(self) -> None:
         with cold(complete=False) as (root, auth, launcher, _):

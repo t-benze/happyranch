@@ -6,7 +6,7 @@ import hashlib
 import importlib.util
 import json
 import os
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 from pathlib import Path
 import select
 import socket
@@ -104,7 +104,8 @@ def transfer(arm: proof.Arm, pinned: bytes, operation: bytes,
         live()
 
 
-def _receive(peer: socket.socket, pinned: bytes, live: Callable) -> tuple[proof.Lifetime, bytes] | None:
+def _receive(peer: socket.socket, pinned: bytes, live: Callable,
+             exit_evidence: proof.Lifetime.ExitEvidence) -> tuple[proof.Lifetime, bytes] | None:
     fds = array.array('i')
     frame, ancillary, flags, _ = peer.recvmsg(FRAME.size, socket.CMSG_SPACE(2 * fds.itemsize),
                                               socket.MSG_CMSG_CLOEXEC)
@@ -125,8 +126,9 @@ def _receive(peer: socket.socket, pinned: bytes, live: Callable) -> tuple[proof.
     finally:
         for fd in fds:
             os.close(fd)
-    owner = proof.Lifetime(channel, pidfd, evidence)
+    owner = None
     try:
+        owner = proof.Lifetime(channel, pidfd, evidence, exit_evidence)
         require(time.monotonic() < expires)
         peer.sendall(b'A' + operation)
         # Only a live, authenticated helper can withdraw an uncommitted
@@ -142,7 +144,12 @@ def _receive(peer: socket.socket, pinned: bytes, live: Callable) -> tuple[proof.
         peer.sendall(b'T' + operation)
         return owner, operation
     except BaseException:
-        owner.close()
+        if owner is not None:
+            owner.close()
+        if exit_evidence.withdrawn:
+            # A concurrent expiry or changed build still fails the unit.
+            peer.close()
+            require(pinned == build() and time.monotonic() < expires)
         raise
 
 
@@ -150,6 +157,18 @@ def watch() -> None:
     require(os.geteuid() == 0 and os.getppid() == 1 and sys.flags.isolated and len(sys.argv) == 1)
     pinned = build()
     require(pinned == _boot_build)
+    failed = threading.Event()
+    with closing(proof.Lifetime.ExitEvidence()) as exit_evidence:
+        try:
+            _watch(pinned, exit_evidence, failed)
+        except proof.SourceRefused:
+            # Both proof and peer are closed before waiting, so the helper
+            # can settle and release admission even during a long drain.
+            require(exit_evidence.withdrawn and exit_evidence.fd is not None)
+            require(select.select([exit_evidence.fd], [], [], 60)[0] and not failed.is_set())
+
+
+def _watch(pinned: bytes, exit_evidence: proof.Lifetime.ExitEvidence, failed: threading.Event) -> None:
     with ExitStack() as stack:
         peer = stack.enter_context(socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET))
         peer.settimeout(30)
@@ -157,16 +176,13 @@ def watch() -> None:
         _, live = _peer(peer, HELPER, stack)
         inventory.running_unit(WATCHER, os.getpid())
         consumer = backend(pinned)
-        received = _receive(peer, pinned, live)
+        received = _receive(peer, pinned, live, exit_evidence)
         if received is None:
             return
         owner, operation = received
-        exit_fd = os.dup(owner._pidfd)
     try:
         # No listening socket, replay, restart recovery or generic verifier
         # protocol. Only the fixed in-process consumer can use this proof.
-        failed = threading.Event()
-
         def hold() -> None:
             try:
                 consumer.hold(owner, operation)
@@ -177,19 +193,10 @@ def watch() -> None:
         worker.start()
         while worker.is_alive():
             worker.join(0.25)
-            try:
-                owner.resolve()
-            except proof.SourceRefused:
-                # Fence before waiting. The HTTP drain, jobs and finalizers
-                # share a 60 s wrapper window. Only the original pidfd can
-                # confirm exit, and none of this time extends the proof.
-                owner.close()
-                require(select.select([exit_fd], [], [], 60)[0] and not failed.is_set())
-                return
+            owner.resolve()
         require(not failed.is_set())
     finally:
         owner.close()
-        os.close(exit_fd)
 
 
 def main() -> None:

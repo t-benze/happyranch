@@ -1580,7 +1580,8 @@ user in the checkout. Only that user executes uv and reads their YAML.
    root peer credentials, pidfds and PID 1's actual main processes.
    Pass the already authenticated channel and daemon pidfd by SCM_RIGHTS.
    The watcher checks the running build, daemon peer and transferred pidfd,
-   obtains its own pin, reproduces the launch evidence and challenges the
+   obtains its own pin and reproduces the launch evidence. Only then does
+   it duplicate the matching pidfd for exit observation and challenge the
    same channel before acknowledging. The helper rechecks the locked
    inventory, caller and launch after acknowledgment. A single commit
    packet orders that decision against cancellation. Loss beforehand
@@ -1595,8 +1596,12 @@ user in the checkout. Only that user executes uv and reads their YAML.
    each resolve and connected confirm. Death, channel loss or mismatch
    ends proof independently of an outstanding consumer. Precommit EOF
    from the authenticated live helper discards the offer. On ordinary
-   shutdown the watcher fences proof first, including fresh opens. It
-   then allows up to 60 seconds for confirmed exit on a duplicate of the
+   shutdown the watcher observes channel hangup before local close and
+   fences proof, including fresh opens. Withdrawal during the first challenge
+   suppresses acknowledgment. Withdrawal during validation after commit
+   suppresses the receipt. Both close the exchange without a consumer hold
+   so the helper can settle and release admission during the drain.
+   The watcher then allows up to 60 seconds for confirmed exit on the duplicate of the
    same daemon pidfd, covering the wrapper's stop budget. This wait grants
    no authority and cannot renew the lease. Both retire cleanly.
    Unconfirmed loss and consumer faults fail the unit. A new launch must

@@ -228,7 +228,18 @@ class _LiveProof:
 class Lifetime(_LiveProof):
     """Private watcher copy. The caller must authenticate the sending helper."""
 
-    def __init__(self, channel: socket.socket, pidfd: int, evidence: bytes) -> None:
+    class ExitEvidence:
+        """Owned by the watcher, independent of the serving descriptors."""
+
+        fd: int | None = None
+        withdrawn = False
+
+        def close(self) -> None:
+            if self.fd is not None:
+                os.close(self.fd)
+                self.fd = None
+
+    def __init__(self, channel: socket.socket, pidfd: int, evidence: bytes, exit_evidence: ExitEvidence) -> None:
         self._stack = ExitStack()
         self._lost = threading.Event()
         self._guard = threading.Lock()
@@ -250,11 +261,25 @@ class Lifetime(_LiveProof):
             self._listener_inode, _ = _tcp(self._port, None, self.uid)
             require(secrets.compare_digest(evidence, self.evidence()))
             channel.settimeout(1)
+            self._exit = exit_evidence
+            self._exit.fd = os.dup(pidfd)
             self._check()
             self._ready = True
         except Exception:
             self.close()
             raise SourceRefused() from None
+
+    def _check(self, peer: int | None = None) -> None:
+        try:
+            super()._check(peer)
+        except (OSError, ValueError) as error:
+            # Observe the daemon's shutdown before local disposal. Never
+            # consume a second reply or infer withdrawal from a refusal.
+            if not isinstance(error, TimeoutError) and not self._lost.is_set():
+                poll = select.poll()
+                poll.register(self._channel, select.POLLRDHUP)
+                self._exit.withdrawn = any(events & select.POLLRDHUP for _, events in poll.poll(0))
+            raise
 
     def _valid(self) -> None:
         require(not self._lost.is_set())

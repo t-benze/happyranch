@@ -6,12 +6,13 @@ instance == <<daemon, serving, drained>>
 vars == <<phase, launch, instance, caller, slot, auth, watch, ack, dial, late, bad>>
 Before == phase \in {"verified", "queued", "prompt", "cancelling", "granted", "overlap", "pinned"}
 After == phase \in {"committed", "held"}
+Checking == phase = "overlap" \/ After
 Serving == daemon = launch /\ serving
 Continuous == Serving /\ watch
 Current == Continuous /\ caller /\ slot /\ auth = launch /\ ack = launch
 
 Init == /\ late = 0 /\ phase = "idle" /\ launch = 0 /\ daemon = 0 /\ auth = 0 /\ ack = 0
-        /\ serving = FALSE /\ drained = 0
+        /\ serving = FALSE /\ drained = "none"
         /\ caller = FALSE /\ slot = FALSE /\ watch = FALSE /\ dial = 0 /\ bad = FALSE
 
 \* SourceHome.Health with a free, locked inventory and a new attempt.
@@ -36,6 +37,8 @@ LateGrant == /\ late # 0 /\ late' = 0
 Grant == /\ phase = "prompt" /\ caller /\ Serving
          /\ phase' = "granted" /\ auth' = launch
          /\ UNCHANGED <<launch, instance, caller, slot, watch, ack, dial, late, bad>>
+\* The authenticated watcher has matched identity and retained the exit pin.
+\* Overlap is the first challenge, before ACK. Pinned awaits commit or EOF.
 Offer == /\ phase = "granted" /\ auth = launch /\ caller /\ Serving
          /\ phase' = "overlap" /\ watch' = TRUE
          /\ UNCHANGED <<launch, instance, caller, slot, auth, ack, dial, late, bad>>
@@ -60,6 +63,11 @@ ProcessExit == /\ launch # 0 /\ daemon = launch
                /\ UNCHANGED <<phase, launch, drained, caller, slot, auth, watch, ack, dial, late, bad>>
 Die == /\ watch /\ watch' = FALSE
        /\ UNCHANGED <<phase, launch, instance, caller, slot, auth, ack, dial, late, bad>>
+\* Unproved or malformed transfer, expired exchange or consumer failure.
+Fault == /\ phase \in {"granted", "overlap", "pinned", "committed", "held"}
+         /\ phase' = "failed" /\ slot' = FALSE /\ caller' = FALSE /\ watch' = FALSE
+         /\ auth' = 0 /\ ack' = 0 /\ dial' = 0
+         /\ UNCHANGED <<launch, instance, late, bad>>
 Resolve == /\ phase = "held" /\ Continuous /\ dial = 0 /\ dial' = launch
            /\ UNCHANGED <<phase, launch, instance, caller, slot, auth, watch, ack, late, bad>>
 Confirm == /\ dial = launch /\ phase = "held" /\ Continuous /\ dial' = 0
@@ -71,10 +79,12 @@ Lost == (Before /\ ~caller) \/ ((Before \/ After) /\ ~Serving)
 Fence == /\ Lost /\ phase \notin {"prompt", "cancelling"}
          /\ phase' = IF (phase \in {"overlap","pinned"} \/ After) /\ ~watch
                      THEN "failed"
-                     ELSE IF After /\ daemon = launch THEN "fenced" ELSE "retiring"
+                     ELSE IF Checking /\ ~Serving THEN "fenced" ELSE "retiring"
          /\ caller' = FALSE /\ slot' = FALSE /\ watch' = FALSE
          /\ auth' = 0 /\ ack' = 0 /\ dial' = 0
-         /\ drained' = IF phase = "held" /\ ~caller /\ daemon = launch THEN launch ELSE drained
+         /\ drained' = IF launch = 1 /\ Checking /\ watch /\ ~serving /\ daemon = launch
+                          /\ (phase # "held" \/ ~caller)
+                       THEN phase ELSE drained
          /\ UNCHANGED <<launch, daemon, serving, late, bad>>
 \* While fenced the watcher retains only exit evidence. Model the bounded
 \* outcome, with no assumption that a withdrawn daemon eventually exits.
@@ -87,13 +97,19 @@ Quiesce == /\ phase = "retiring" /\ daemon # launch /\ phase' = "idle" /\ daemon
 
 Next == Start \/ Queue \/ Cancel \/ Settle \/ LateGrant \/ Quiesce
         \/ Prompt \/ Grant \/ Offer \/ Pin \/ Commit \/ Receipt \/ Exit
-        \/ Withdraw \/ ProcessExit \/ ExitResult \/ Die \/ Resolve \/ Confirm \/ Fence
+        \/ Withdraw \/ ProcessExit \/ ExitResult \/ Die \/ Fault \/ Resolve \/ Confirm \/ Fence
 Spec == Init /\ [][Next]_vars /\ WF_vars(Fence) /\ WF_vars(Cancel) /\ WF_vars(Settle) /\ WF_vars(ExitResult)
 Authorized == ~bad /\ (After => (auth = launch /\ ack = launch))
 Overlap == (Before => slot) /\ (phase = "held" => ~slot)
-Fenced == (phase = "fenced" => (~Serving /\ ~watch /\ ~slot /\ dial = 0))
+Fenced == (phase \in {"fenced", "failed"} => (~watch /\ ~slot /\ dial = 0))
+          /\ (phase = "fenced" => (~Serving /\ ~caller /\ ack = 0 /\ auth = 0))
+          /\ (drained # "none" /\ launch = 1 /\ daemon = launch => phase \in {"fenced", "failed"})
           /\ (phase = "idle" => daemon = 0)
-NoDrainedRetry == ~(drained = 1 /\ launch = 2 /\ phase = "held")
+FreshReceipt == launch = 2 /\ phase = "held" /\ Continuous /\ auth = 2 /\ ack = 2
+NoDrainedRetry == ~(drained = "held" /\ FreshReceipt)
+NoOverlapRetry == ~(drained = "overlap" /\ FreshReceipt)
+NoCommittedRetry == ~(drained = "committed" /\ FreshReceipt)
+NoTimeout == ~(drained = "committed" /\ launch = 1 /\ daemon = launch /\ phase = "failed")
 Closed == Lost ~> (phase \in {"retiring", "failed"} /\ dial = 0 /\ ~slot /\ ~watch)
 NoSurvivor == ~(phase = "held" /\ ~caller /\ Continuous /\ dial = launch)
 ==============================================================================
