@@ -1585,7 +1585,11 @@ user in the checkout. Only that user executes uv and reads their YAML.
    same channel before acknowledging. The helper rechecks the locked
    inventory, caller and launch after acknowledgment. A single commit
    packet orders that decision against cancellation. Loss beforehand
-   discards the offer. A matching receipt lets the helper relinquish proof.
+   discards the offer. After matching the commit, the watcher finishes
+   the blocking manifest check before it challenges the daemon and verifies
+   current serving proof again. It checks the original Arm deadline after
+   that validation, immediately before sending the receipt without waiting.
+   A matching receipt lets the helper relinquish proof.
    Only then may the launcher and idle helper normally exit. The watcher
    can tolerate reparenting and still requires the same live daemon, boot,
    process start, executable, channel, markers, lock and socket ownership.

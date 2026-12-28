@@ -139,8 +139,12 @@ def _receive(peer: socket.socket, pinned: bytes, live: Callable,
             live()
             return None
         require(packet == b'C' + operation and time.monotonic() < expires)
-        owner.resolve()
+        # The daemon can withdraw during manifest I/O. Revalidate serving
+        # last, then check the original lease and send without waiting.
         require(pinned == build() and time.monotonic() < expires)
+        peer.setblocking(False)
+        owner.resolve()
+        require(time.monotonic() < expires)
         peer.sendall(b'T' + operation)
         return owner, operation
     except BaseException:

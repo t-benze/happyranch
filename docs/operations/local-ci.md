@@ -1568,10 +1568,13 @@ fixture package. It substitutes PID 1, account and desktop observations
 and an isolated downstream consumer. It runs the staged helper entry with
 isolated system Python, including a no-writer manifest FIFO, and checks
 release dispatch, B8 mounts and consent during listener shutdown with the
-original pidfd still live. Pause after the first challenge reply or commit
-to check denial, helper and lock release during drain, and watcher exit
-after the original pidfd signals. Commit and held cases also use a 4.1 s
-HTTP drain. Fresh consent and transfer follow simulated unit quiescence
+original pidfd still live. Pause after the first challenge reply, at commit
+or inside the final manifest open to check denial, helper and lock release
+during drain, and watcher retirement after the original pidfd signals.
+Commit, manifest and held cases also use a 4.1 s HTTP drain. With service
+intact through the same open, require a receipt and two confirmed reads
+after helper exit. Expiry during the final challenge must instead fail
+the unit and prevent relaunch. Fresh consent and transfer follow simulated unit quiescence
 using the actual watcher status. Neither selection contacts live
 services or authorizes Home. Cases include fresh config imports, external
 packaged registration, stale history, private creation and retry with caller

@@ -145,6 +145,13 @@ without changing its state. Offer passes the original private channel and
 pidfd and matches the independent pin and evidence. Overlap includes the
 first challenge with exit evidence already retained. Pin completes that
 check and acknowledges. Commit is the helper's single decision against loss.
+The final manifest read in `_receive` is still in the committed phase.
+Withdrawal there disables Receipt and leads to Fence. Receipt requires
+`Continuous` at the transition. The watcher checks serving proof after
+the read, then checks the original deadline before sending T without
+waiting. Expiry maps to Fault. The model abstracts that order within
+the transition, so the private fixture pauses the actual manifest open
+and separately crosses the deadline during the last challenge.
 Receipt permits the old mutation slot to clear. Exit represents withdrawal
 of the old authority, including expiry or sender loss before commit, and
 normal launcher or helper exit afterward. Withdraw ends serving while the

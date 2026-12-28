@@ -140,9 +140,11 @@ listener close, even while it remains alive to drain requests and jobs.
 The mutation slot stays sealed until settlement. Only that launch
 may transfer the live channel and pidfd to the fixed PID 1 watcher.
 Ownership overlaps through acknowledgment. The watcher retains exit evidence
-after identity agreement, before its first challenge. Withdrawal before ACK
-or during validation after commit ends the exchange without a receipt or
-consumer hold. The helper releases admission before the daemon finishes
+after identity agreement, before its first challenge. After commit the
+watcher verifies the manifest, then rechecks serving proof and the original
+deadline immediately before receipt. Withdrawal before ACK or during
+either postcommit check ends the exchange without a receipt or consumer
+hold. Expiry during validation fails the unit. The helper releases admission before the daemon finishes
 draining. After transfer the watcher independently fences daemon or channel
 loss without restart adoption. After fencing, the watcher may wait up
 to 60 seconds solely for exit on the original pidfd. Confirmed exit and

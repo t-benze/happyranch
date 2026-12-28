@@ -91,6 +91,14 @@ def configure(w):
     w.ADDRESS = b'\0hr-test-' + (root / 'label').read_bytes()
     process = w.proof._process
     w.proof._process = lambda pid, expected: process(pid, uid if expected == 0 else expected)
+    def pause(packet):
+        (root / 'packet').write_text(packet[1:].hex())
+        (root / 'packet').rename(root / 'paused')
+        end = time.monotonic() + 3
+        while not (root / 'resume').exists():
+            assert time.monotonic() < end
+            time.sleep(.005)
+
     class Socket(socket.socket):
         def sendall(self, value, *args):
             if mode == 'watcher' and len(value) == 17 and self.getpeername() == w.ADDRESS:
@@ -105,15 +113,22 @@ def configure(w):
                     (root / 'peer-eof').touch()
                 if mode == 'watcher' and not (root / 'paused').exists():
                     cut = (root / 'cut').read_text()
-                    if ((cut == 'challenge' and value == b'!') or
-                            (cut == 'commit' and self.getpeername() == w.ADDRESS
-                             and len(value) == 17 and value[:1] == b'C')):
-                        (root / 'packet').write_text(value[1:].hex())
-                        (root / 'packet').rename(root / 'paused')
-                        end = time.monotonic() + 3
-                        while not (root / 'resume').exists():
-                            assert time.monotonic() < end
-                            time.sleep(.005)
+                    commit = len(value) == 17 and value[:1] == b'C' and self.getpeername() == w.ADDRESS
+                    if (cut == 'challenge' and value == b'!') or (cut == 'commit' and commit):
+                        pause(value)
+                    elif cut == 'manifest' and commit:
+                        # Arm only after C. Suspend the real open in _receive's final build().
+                        def barrier(event, args):
+                            if (event == 'open' and args[0] == str(w.PREFIX / inv.MANIFEST)
+                                    and not (root / 'paused').exists()):
+                                pause(value)
+                        sys.addaudithook(barrier)
+                    elif cut == 'expiry' and commit:
+                        (root / 'committed').write_text(value[1:].hex())
+                    elif cut == 'expiry' and value == b'!' and (root / 'committed').exists():
+                        # Cross the original Arm deadline during the last real challenge.
+                        w.time = types.SimpleNamespace(monotonic=lambda: time.monotonic() + 120)
+                        (root / 'expired').touch()
             if (mode == 'helper' and self.getsockname() == w.ADDRESS
                     and len(value) == 17 and value.startswith(b'A') and (root / 'pause').exists()):
                 (root / 'after-ack').touch()
@@ -692,6 +707,12 @@ class Companion(unittest.TestCase):
     def test_slow_commit_drain(self) -> None:
         self.receive_drain('commit', True)
 
+    def test_manifest_drain(self) -> None:
+        self.receive_drain('manifest', False)
+
+    def test_slow_manifest_drain(self) -> None:
+        self.receive_drain('manifest', True)
+
     def receive_drain(self, cut: str, slow: bool) -> None:
         from scripts.test_remote_access_helper import eventually
         from runtime.remote_access import source_launcher as client
@@ -699,7 +720,9 @@ class Companion(unittest.TestCase):
             eventually((root / 'paused').exists, 25)
             request, = auth.calls
             original = (root / '.happyranch/daemon.pid').read_text()
-            expected = ['A ' + request[-1]] if cut == 'commit' else []
+            expected = [] if cut == 'challenge' else ['A ' + request[-1]]
+            if expected:
+                self.assertEqual((root / 'packets').read_text().splitlines(), expected)
             self.assertEqual((root / 'paused').read_text(), request[-1] if expected else '')
 
             def denied() -> None:
@@ -734,6 +757,32 @@ class Companion(unittest.TestCase):
                 (root / 'slow').unlink()
             self.relaunch(root, auth, original)
 
+    def test_receipt_expiry(self) -> None:
+        from scripts.test_remote_access_helper import eventually
+        from runtime.remote_access import source_launcher as client
+        with cold(cut='expiry') as (root, auth, launcher, _):
+            out, err = launcher.communicate(timeout=35)
+            request, = auth.calls
+            self.assertEqual((root / 'committed').read_text(), request[-1])
+            self.assertTrue((root / 'expired').exists())
+            self.assertEqual((root / 'packets').read_text().splitlines(), ['A ' + request[-1]])
+            self.assertEqual((launcher.returncode, out), (1, b''))
+            self.assertIn(b'authorization or handoff unconfirmed', err)
+            eventually(lambda: (root / 'watch-exit').exists() and (root / 'helper-exit').exists(), 6)
+            self.assertEqual((root / 'watch-exit').read_text(), '1')
+            self.assertEqual((root / 'replies').read_text().splitlines(), [client.BUS + '.Error.unavailable'])
+            self.assertFalse((root / 'holding').exists())
+            self.assertEqual(direct(root / '.happyranch'), (401, 401, 200))
+            stop_child(root)
+            (root / 'helper-exit').unlink()
+            result = subprocess.run(['/usr/bin/python3', '-I', '-B', root / 'driver.py', 'launch'],
+                                    capture_output=True, timeout=35)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn(b'No local launch attempted', result.stderr)
+            self.assertEqual((root / 'inventory-row').read_text(), 'failed failed')
+            self.assertFalse((root / '.happyranch/daemon.pid').exists())
+            self.assertEqual(len(auth.calls), 1)
+
     def test_incomplete(self) -> None:
         with cold(complete=False) as (root, auth, launcher, _):
             out, err = launcher.communicate(timeout=20)
@@ -748,11 +797,24 @@ class Companion(unittest.TestCase):
             with self.subTest(slow=slow):
                 self.transfer(slow)
 
-    def transfer(self, slow: bool) -> None:
-        with cold(slow=slow) as (root, auth, launcher, connection):
+    def test_manifest_serving(self) -> None:
+        self.transfer(True, cut='manifest')
+
+    def transfer(self, slow: bool, *, cut: str = '') -> None:
+        with cold(slow=slow, cut=cut) as (root, auth, launcher, connection):
             from scripts.test_remote_access_helper import eventually
             from runtime.remote_access import source_launcher as client
+            if cut:
+                eventually((root / 'paused').exists, 25)
+                request, = auth.calls
+                operation = request[-1]
+                self.assertEqual((root / 'paused').read_text(), operation)
+                self.assertEqual((root / 'packets').read_text().splitlines(), ['A ' + operation])
+                (root / 'resume').touch()
             out, err = launcher.communicate(timeout=35)
+            if cut:
+                self.assertEqual((root / 'packets').read_text().splitlines(), ['A ' + operation, 'T ' + operation])
+                self.assertEqual((root / 'replies').read_text().splitlines(), ['success'])
             self.assertEqual(launcher.returncode, 1)
             self.assertEqual(err.strip(), b'Local daemon ready. Home refused (activation unavailable in this version).')
             self.assertFalse(out)
