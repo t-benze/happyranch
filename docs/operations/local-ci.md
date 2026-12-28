@@ -7716,14 +7716,16 @@ The adjacent logical-turn checks use real reviewed Starts, supplied
 synthetic authority and closure, the private renderer and final parser,
 independent SQLite writers and committed readback. No process is launched
 by a reservation. Use the same isolated environment. Allow time for
-contention, selective loss and repeated physical reopens.
+contention, selective loss and repeated physical reopens. Run the module
+in two groups because the handoff cases hold a daemon lock until process
+exit. Start with the logical-turn cases.
 
 ```sh
-env -i HOME="$TMPDIR" TMPDIR="$TMPDIR" PATH="$PWD/.venv/bin:/usr/bin:/bin" .venv/bin/python -B -m pytest scripts/test_subthread_turns.py -q --tb=short -p no:cacheprovider
+env -i HOME="$TMPDIR" TMPDIR="$TMPDIR" PATH="$PWD/.venv/bin:/usr/bin:/bin" .venv/bin/python -B -m pytest scripts/test_subthread_turns.py -k 'not test_received_final and not test_selected_stop' -q --tb=short -p no:cacheprovider
 ```
 
-For the disconnected received-final handoff, select the guarded standalone
-case and the separate selected Stop control. Use Linux anonymous pipes,
+Then run each parameter of `test_received_final` and the separate
+`test_selected_stop` control. Use Linux anonymous pipes,
 frozen offline dependencies, fresh task-private temporary and HOME paths,
 and no provider, route, shared connection tracing or global fault patch.
 
