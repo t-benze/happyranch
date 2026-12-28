@@ -6118,9 +6118,11 @@ Public-unexposed mentions_json, authentic debt/outage and genuine task/dream/cal
 proof require actual evidence and cannot be inferred from static/mock checks.
 
 Thread detail stacks its conversation/composer and properties below the medium
-breakpoint. The transcript opens at the latest message and follows new messages
-and reply activity. Scrolling up pauses following until the reader returns to
-the bottom or successfully sends a message in that conversation. Only the
+breakpoint. The transcript opens at the latest message, even when a restored
+draft grows to several lines. It follows new messages and reply activity until
+the reader scrolls up. Following resumes when the reader reaches the bottom
+or successfully sends a message in that conversation. A taller pane or a
+disappearing typing indicator can bring the bottom into view too. Only the
 transcript scrolls automatically. Properties and participant controls remain
 reachable in the detail scroll area. At desktop widths the properties retain
 their fixed rail. Resize and locale changes preserve the mounted composer,

@@ -2148,7 +2148,8 @@ function ThreadDetailTranscript({ localSendCount, messages, loading, slug, threa
   const { t, locale } = useTranslation();
   const guestLabels = useMemo(() => guestLabelMap(guests), [guests]);
   const paneRef = useRef<HTMLDivElement>(null);
-  const followingEnd = useRef(true);
+  const contentRef = useRef<HTMLDivElement>(null);
+  const followedEnd = useRef<number | null>(null);
   // Re-renders the day separators when the local date rolls over.
   const todayKey = useLocalDayKey();
 
@@ -2197,16 +2198,51 @@ function ThreadDetailTranscript({ localSendCount, messages, loading, slug, threa
       ? t('threads.page.typing.replyingAria', { agent })
       : t('threads.page.typing.queuedAria', { agent });
 
-  useLayoutEffect(() => {
-    followingEnd.current = true;
-  }, [slug, threadId, localSendCount]);
+  // Remember the end before growth. The browser can already have moved
+  // partway into the new range. Moving back, even a little, pauses follow.
+  const reconcileEnd = useCallback(() => {
+    const pane = paneRef.current;
+    if (!pane) return;
+    const end = pane.scrollHeight - pane.clientHeight;
+    const top = Math.round(pane.scrollTop);
+    const previous = followedEnd.current;
+    if (top < end && (previous === null || top < previous)) {
+      followedEnd.current = null;
+      return;
+    }
+    if (top < end) pane.scrollTop = pane.scrollHeight;
+    followedEnd.current = end;
+  }, []);
 
-  // Use the position before the new rows grew the transcript. Scrolling the
-  // pane itself leaves the outer phone scroll area and properties in place.
+  const populated = messages.length > 0;
   useLayoutEffect(() => {
     const pane = paneRef.current;
-    if (pane && followingEnd.current) pane.scrollTop = pane.scrollHeight;
-  }, [slug, threadId, localSendCount, messages.length, inFlightKey]);
+    const content = contentRef.current;
+    if (!pane || !content) return;
+
+    // A restored draft can change height after layout. Start at the first
+    // measured size, before paint, so an interim clamp isn't a reader scroll.
+    followedEnd.current = null;
+    let first = true;
+    const measure = () => {
+      if (first) {
+        first = false;
+        pane.scrollTop = pane.scrollHeight;
+      }
+      reconcileEnd();
+    };
+    if (typeof ResizeObserver === 'undefined') {
+      measure();
+      return;
+    }
+    // A taller pane or a shorter transcript can also reach the end silently.
+    const observer = new ResizeObserver(measure);
+    observer.observe(pane);
+    observer.observe(content);
+    return () => observer.disconnect();
+  }, [slug, threadId, localSendCount, populated, reconcileEnd]);
+
+  useLayoutEffect(reconcileEnd, [messages.length, inFlightKey, reconcileEnd]);
 
   // Error with retry for messages
   if (loading && messages.length === 0) {
@@ -2241,12 +2277,9 @@ function ThreadDetailTranscript({ localSendCount, messages, loading, slug, threa
       ref={paneRef}
       data-thread-pane=""
       className="@container relative h-full overflow-auto"
-      onScroll={({ currentTarget: pane }) => {
-        // scrollTop can be fractional, while both heights are integers.
-        followingEnd.current = Math.round(pane.scrollTop) + pane.clientHeight >= pane.scrollHeight;
-      }}
+      onScroll={reconcileEnd}
     >
-      <div className="px-3.5 pt-1 pb-5 @xl:px-7 @xl:pt-2 @xl:pb-7">
+      <div ref={contentRef} className="px-3.5 pt-1 pb-5 @xl:px-7 @xl:pt-2 @xl:pb-7">
       <div className="mx-auto flex w-full max-w-3xl min-w-0 flex-col">
         {rows.map((row, i) => {
           if (row.type === 'day') {
