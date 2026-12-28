@@ -171,7 +171,7 @@ function OwnerPanel({ slug }: { slug: string }): JSX.Element {
           </h3>
           {status && !status.issue && (
             <Badge toneClass={TONE_CLASS[enabled ? 'positive' : 'neutral']}
-              className={`shrink-0 gap-1.25 border px-2.5 py-0.75 ${enabled ? 'border-transparent' : 'bg-surface-canvas text-text-primary'}`}>
+              className={`shrink-0 gap-1.25 border px-2.5 py-0.75 ${enabled ? 'border-accent-soft' : 'bg-surface-canvas text-text-primary'}`}>
               {t(enabled ? 'settings.memory.on' : 'settings.memory.off')}
             </Badge>
           )}

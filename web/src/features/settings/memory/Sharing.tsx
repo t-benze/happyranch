@@ -14,7 +14,7 @@ export type Save = (send: () => Promise<settings.MemoryConnectionStatus>) => voi
 
 export const row = 'flex flex-wrap items-center gap-2';
 export const stack = 'flex min-w-0 flex-col gap-3';
-export const warning = 'bg-attention-soft flex flex-col gap-1.25 rounded-md border border-transparent px-3.5 py-3';
+export const warning = 'bg-attention-soft flex flex-col gap-1.25 rounded-md border border-attention-soft px-3.5 py-3';
 export const action = 'min-h-10 max-w-full whitespace-normal @max-md:px-button-sm-inline @md:min-h-9.5';
 
 export function Destination({ selection }: { selection: Selection }): JSX.Element {
