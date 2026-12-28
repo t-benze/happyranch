@@ -521,13 +521,17 @@ def repository_preparation_closed(events: list[dict]) -> bool:
     return complete
 
 
-def _decode_task_result_row(row: sqlite3.Row | dict[str, Any]) -> dict:
-    """The shared SELECT * representation used by readers and startup closure."""
+def _decode_task_result_row(row: sqlite3.Row | dict[str, Any], *, for_display: bool = False) -> dict:
+    """Authority and cleanup reads stay strict. Only detail can show an unknown list."""
     decoded = dict(row)
-    if decoded.get("risks_flagged"):
-        decoded["risks_flagged"] = json.loads(decoded["risks_flagged"])
-    if decoded.get("waiting_on_job_ids"):
-        decoded["waiting_on_job_ids"] = json.loads(decoded["waiting_on_job_ids"])
+    for key in ("risks_flagged", "waiting_on_job_ids"):
+        if decoded.get(key):
+            try:
+                decoded[key] = json.loads(decoded[key])
+            except (ValueError, RecursionError):
+                if not for_display:
+                    raise
+                decoded[key] = None
     return decoded
 
 
@@ -5221,11 +5225,53 @@ class TasksMixin:
         return True
 
     @_synchronized
-    def get_task_results(self, task_id: str) -> list[dict]:
+    def escalation_read_fits(self, task_id: str, *, result_id: int | None = None) -> bool:
+        """Size one proof row or both complete detail histories before SELECT *.
+
+        Count stored bytes (including JSON escaping), not characters in the
+        decoded request. The caller holds the coherent task snapshot. Allow
+        space for scalar columns, NULLs and record headers in each row.
+        """
+        from runtime.infrastructure.memory_collection import (
+            MAX_CENSUS_READ_BYTES, MAX_CENSUS_READ_ROWS, MAX_CENSUS_ROW_BYTES, _census_budget,
+        )
+        columns = ("task_id agent session_id status output_summary decision_json learnings risks_flagged "
+                   "output_dir created_at waiting_on_job_ids verdict local_ci")
+        sources = [("task_results", columns)]
+        if result_id is None:
+            sources.append(("audit_log", "task_id agent action payload timestamp"))
+        count = total = 0
+        with _census_budget() as budget:
+            for table, names in sources:
+                # octet_length reads the record header on newer SQLite.
+                widths = [f"octet_length({name})" if sqlite3.sqlite_version_info >= (3, 43)
+                          else f"length(CAST({name} AS BLOB))" for name in names.split()]
+                width = "256+" + "+".join(f"coalesce({value},0)" for value in widths)
+                where = "task_id=?" if result_id is None else "task_id=? AND id=?"
+                params = (task_id,) if result_id is None else (task_id, result_id)
+                try:
+                    n, amount, largest = self._conn.execute(
+                        f"SELECT count(*),total(size),max(size) FROM "
+                        f"(SELECT {width} AS size FROM {table} WHERE {where} LIMIT ?)",
+                        (*params, MAX_CENSUS_READ_ROWS + 1)).fetchone()
+                except sqlite3.DataError as exc:
+                    if exc.sqlite_errorcode == sqlite3.SQLITE_TOOBIG:
+                        return False
+                    raise
+                count += n
+                total += int(amount)
+                if (largest or 0) > MAX_CENSUS_ROW_BYTES:
+                    return False
+            return ((result_id is None or count == 1)
+                    and count + budget.sql_rows <= MAX_CENSUS_READ_ROWS
+                    and total + budget.sql_bytes <= MAX_CENSUS_READ_BYTES)
+
+    @_synchronized
+    def get_task_results(self, task_id: str, *, for_display: bool = False) -> list[dict]:
         rows = self._conn.execute(
             "SELECT * FROM task_results WHERE task_id = ? ORDER BY id", (task_id,)
         ).fetchall()
-        return [_decode_task_result_row(row) for row in rows]
+        return [_decode_task_result_row(row, for_display=for_display) for row in rows]
 
     @_synchronized
     def get_agent_task_results(self, agent: str, since: str | None = None) -> list[dict]:
@@ -5260,7 +5306,13 @@ class TasksMixin:
         ).fetchone()
         if row is None:
             return None
-        return _decode_task_result_row(row)
+        try:
+            return _decode_task_result_row(row)
+        except (ValueError, RecursionError):
+            # A damaged list cannot erase the exact callback fingerprint.
+            # Keep the raw carrier, as for a ledger-selected recovery. Strict
+            # reconstruction will diagnose it under the current owner.
+            return dict(row)
 
     @_synchronized
     def get_latest_completion_report(

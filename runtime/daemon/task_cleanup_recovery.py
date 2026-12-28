@@ -387,7 +387,7 @@ class TaskCleanupPublisher:
                         or self.db.get_latest_task_result(task_id, o.agent_id, o.session_id) is not None):
                     return None
                 from runtime.orchestrator.task_pause import _ordinary_unknown_entries
-                entries = _ordinary_unknown_entries(store, task, control, v2_refusal=True)
+                entries = _ordinary_unknown_entries(store, task, control, refusal_only=True)
                 return task if entries and entries[0]["id"] == o.preparation_id else None
             if binding is not None and binding.get("mode") == "v2":
                 return None
@@ -471,8 +471,9 @@ class TaskCleanupPublisher:
             if [v for v in self._facts(task_id) if v.key == fact.key] != [fact]:
                 return False
         if refusal_only:
-            from runtime.orchestrator.task_pause import close_unknown_v2_refusal
-            close_unknown_v2_refusal(self.org.orchestrator, task, native_proof=lambda:
+            from runtime.orchestrator.task_pause import close_unknown_refusal, ordinary_unknown_owner
+            owner = ordinary_unknown_owner(self.db, task, refusal_only=True)
+            close_unknown_refusal(self.org.orchestrator, owner, native_proof=lambda:
                 self._current(task_id, record, boundary_id, boundary_digest, v2_refusal=True) == task)
             return False  # Never authorize native retirement from an escalation.
         if task.status not in TERMINAL:

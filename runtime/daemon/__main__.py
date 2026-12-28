@@ -335,8 +335,8 @@ def _sweep_on_startup(
             unknown_owner = ordinary_unknown_owner(db, t)
             if pause_deferred_owner(db, task_id) and unknown_owner is None:
                 if not v2_discovery_unavailable and task_id not in v2_pre_final_roots:
-                    from runtime.orchestrator.task_pause import close_unknown_v2_refusal
-                    close_unknown_v2_refusal(orchestrator, t)
+                    from runtime.orchestrator.task_pause import close_unknown_refusal
+                    close_unknown_refusal(orchestrator, ordinary_unknown_owner(db, t, refusal_only=True))
                 continue
             from runtime.workflows.recovery import recover_owned_task
             if recover_owned_task(db, queue, slug, task_id, orchestrator=orchestrator):

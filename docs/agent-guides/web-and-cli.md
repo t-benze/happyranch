@@ -3443,10 +3443,25 @@ diagnosis. Labels follow en and zh-CN. Authored text stays verbatim.
 The dashboard keeps `question` and masks all display text on disk.
 Older responses may omit the new fields. Historic reasons remain readable.
 Task detail takes the root status and escalation from one task response.
-Recall supplies the children. Continue and Cancel refresh both reads so
-a delayed recall cannot restore a resolved request or hide a new one.
+Recall supplies the children. Continue and Cancel refresh both reads.
+The event stream ends on `task_blocked`. A mounted detail page that saw
+the escalation refreshes that task every three seconds while pending or
+in progress. This catches a later commit even if the completion beat came
+early. Refresh stops on another escalation, terminal status or unmount.
+A delayed recall cannot restore a resolved request or hide a new one.
+
 A 409 `cannot_continue_generation_fenced` leaves the escalation open.
-Inspect the prior continuation before choosing Cancel or supersession.
+An active v1 envelope, reserved generation or accepted recovery can still
+own the prior turn. The task dialog and Waiting on you keep the rationale,
+return focus to it and display the localized remedy.
+
+Read the current escalation before sizing full detail history. If that
+history would exceed the row or aggregate budget, detail returns
+`history_truncated: true`, null results and an empty audit array. Never
+interpret this as complete evidence. Recall reads no full history. Both
+show the verified current group when it fits, otherwise an automatic
+diagnostic. The limits remain 4 MiB per row, 64 MiB total, 100,000 rows
+and three SQL seconds.
 
 An interrupted v2 episode follows its exact refusal attempt and result even
 before step logging. Without that proof, show the automatic explanation

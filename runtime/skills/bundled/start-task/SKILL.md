@@ -529,8 +529,10 @@ Other store failures return closed 503. See [org secrets](../../../../docs/agent
 
    Use five distinct nonblank strings. Name the current trigger (include the
    causal task ID, verdict or status and time), blocked work and authority gap.
-   The server joins them with newlines as `decision.reason`. Start `summary`
-   with the exact decision requested, one newline and the recommendation.
+   The server joins them with newlines as `decision.reason`. Keep the cause
+   concise so the task and reason fit the 4 MiB row limit. Put long evidence
+   in task output. Start `summary` with the exact decision requested, one
+   newline and the recommendation.
    Separate optional context by a blank line. Omit nested reason and summary.
    Never submit an ask alone, JSON in place of a decision, or a blocked wait.
    On an explicit `invalid_escalation` refusal, correct only that escalation

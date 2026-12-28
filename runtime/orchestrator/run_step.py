@@ -6266,7 +6266,8 @@ def _maybe_post_thread_escalation(
     if proof is None and audit_row and ("result_id" in cause or "attempt_id" in cause):
         proof = (audit_row["id"], escalation_result(db, audit_row))
     projection = derive_current_escalation_reason(task_status="escalated", audit_rows=rows, db=db, proof=proof)
-    if ("result_id" in cause or cause.get("reason") == "authority_v2_refusal"
+    if ((audit_row and audit_row.get("unavailable")) or "result_id" in cause
+            or cause.get("reason") == "authority_v2_refusal"
             or cause.get("reason_code") in ("invalid_escalation", "unreadable_completion")):
         latest_result = proof[1] if proof and projection.primary else None
         reason = projection.primary or projection.secondary or reason

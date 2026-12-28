@@ -146,7 +146,12 @@ def _sweep_org_zombies(
             from runtime.orchestrator.task_pause import ordinary_unknown_owner, pause_deferred_owner
             unknown_owner = ordinary_unknown_owner(db, t)
             if pause_deferred_owner(db, task_id) and unknown_owner is None:
-                continue
+                # Startup may have seen a live process or a held root. Reuse
+                # the same narrow observation for flagging and TTL, never
+                # for ordinary cancellation or a new v2 decision.
+                unknown_owner = ordinary_unknown_owner(db, t, refusal_only=True)
+                if orchestrator is None or unknown_owner is None:
+                    continue
             from runtime.workflows.recovery import classify_task
             ownership = classify_task(db, task_id, org_slug=getattr(orchestrator, "_slug", None))
             if ownership.kind != "legacy":
@@ -202,6 +207,9 @@ def _sweep_org_zombies(
                 fingerprint = db.get_latest_task_result(
                     task_id, t.assigned_agent, t.current_session_id,
                 )
+
+            if unknown_owner is not None and unknown_owner.refusal_generation is not None and fingerprint is not None:
+                continue  # A concurrent callback owns consumption.
 
             # Tier-based TTL selection (requirement 2: fingerprint-tiered confidence)
             if fingerprint is not None:
@@ -271,6 +279,10 @@ def _sweep_org_zombies(
                 else:
                     flag_time = datetime.fromisoformat(t.zombie_flagged_at)
                 if (now - flag_time).total_seconds() >= ttl:
+                    if unknown_owner is not None and unknown_owner.refusal_generation is not None:
+                        from runtime.orchestrator.task_pause import close_unknown_refusal
+                        close_unknown_refusal(orchestrator, unknown_owner)
+                        continue
                     from runtime.orchestrator.run_step import _close_invalid_escalation
                     if orchestrator is not None and _close_invalid_escalation(
                             orchestrator, t, unknown_owner=unknown_owner):

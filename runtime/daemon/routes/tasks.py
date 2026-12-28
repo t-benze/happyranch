@@ -1153,15 +1153,6 @@ def get_task(task_id: str, org: OrgDep) -> dict:
             # so the read path must not 500 once the chain exceeds the defensive bound.
             chain = [t.id for t in org.db.walk_revisit_chain(task_id, truncate=True)]
             direct_revisits = org.db.get_direct_revisits(task_id)
-            audit_log = org.db.get_audit_logs(task_id)
-            prior_status = None
-            if task.revisit_of_task_id is not None:
-                for entry in audit_log:
-                    if entry["action"] == "revisit_of":
-                        payload = entry.get("payload") or {}
-                        prior_status = payload.get("prior_status")
-                        break
-
             # When a task is blocked waiting for jobs, include the id+status of each
             # blocking job so `happyranch details` can show the founder what to act on.
             blocked_on_jobs: list[dict] | None = None
@@ -1179,6 +1170,32 @@ def get_task(task_id: str, org: OrgDep) -> dict:
                 except _json.JSONDecodeError:
                     active_chain = None  # defensive — never 500 on malformed on-disk state
 
+            origins = task_associations(org.db, [task.id])
+            try:
+                presentation = task_workflow_presentation(org.db, task_id, org.slug)
+            except (sqlite3.Error, ValueError, TypeError, AttributeError):
+                presentation = None
+            task_data = _task_to_dict(task, org, ChildWaitBudget(), origins)
+            pause = _pause_projection(org, task_id)
+            # Reserve the current escalation first. Never present partial
+            # history as complete to clients that require all result IDs.
+            escalation = None
+            truncated = False
+            if task.status == TaskStatus.ESCALATED:
+                escalation = derive_current_escalation_reason(
+                    task_status=task.status.value, db=org.db,
+                    audit_rows=org.db.get_escalation_episode_audit_tail(task_id),
+                )
+                truncated = not org.db.escalation_read_fits(task_id)
+            audit_log = [] if truncated else org.db.get_audit_logs(task_id)
+            prior_status = None
+            if task.revisit_of_task_id is not None:
+                for entry in audit_log:
+                    if entry["action"] == "revisit_of":
+                        payload = entry.get("payload") or {}
+                        prior_status = payload.get("prior_status")
+                        break
+
             # DERIVE: a superseded predecessor is cited by the
             # escalation_superseded audit row whose structured successor_root
             # payload names the continuation task that superseded it.
@@ -1191,15 +1208,11 @@ def get_task(task_id: str, org: OrgDep) -> dict:
                         superseded_by_task_id = succ
                     break
 
-            origins = task_associations(org.db, [task.id])
-            try:
-                presentation = task_workflow_presentation(org.db, task_id, org.slug)
-            except (sqlite3.Error, ValueError, TypeError, AttributeError):
-                presentation = None
             result = {
                 "workflow_presentation": presentation,
-                "task": _task_to_dict(task, org, ChildWaitBudget(), origins),
-                "results": org.db.get_task_results(task_id),
+                "task": task_data,
+                "results": None if truncated else org.db.get_task_results(task_id, for_display=True),
+                **({"history_truncated": True} if truncated else {}),
                 "audit_log": audit_log,
                 "revisit_chain": chain,
                 "direct_revisits": direct_revisits,
@@ -1207,16 +1220,13 @@ def get_task(task_id: str, org: OrgDep) -> dict:
                 "blocked_on_jobs": blocked_on_jobs,
                 "active_chain": active_chain,
                 "superseded_by_task_id": superseded_by_task_id,
-                "escalation_reason": derive_current_escalation_reason(
-                    task_status=task.status.value, db=org.db,
-                    audit_rows=org.db.get_escalation_episode_audit_tail(task_id),
-                ),
+                "escalation_reason": escalation,
                 # TASK-5522: read-only derived work-status summary. Built from the
                 # task record (last_heartbeat) plus the existing audit rows
                 # (session_start / progress) — no schema, no synthetic audits, no
                 # background monitor. See runtime/daemon/work_status.py.
                 "work_status": derive_work_status(task, audit_log),
-                "pause": _pause_projection(org, task_id),
+                "pause": pause,
             }
         result["task"].update(_task_selection_view(task, org))
         return result
@@ -1655,6 +1665,7 @@ async def submit_completion(task_id: str, body: CompletionBody, org: OrgDep, req
             decision_payload["_manager_self_evaluation"] = sanitized
     owner = org.db.get_task(task_id)
     escalation_errors = None
+    oversized_note = False
     if (not workflow_draft and owner is not None and owner.task_type == "task"
             and owner.parent_task_id is None):
         # Preserve an exact old replay even when an ignored extra happened to
@@ -1663,6 +1674,17 @@ async def submit_completion(task_id: str, body: CompletionBody, org: OrgDep, req
                  if decision_payload and decision_payload.get("action") == "escalate" else None)
         if not prior or prior.get("decision_json") != _json.dumps(decision_payload):
             escalation_errors = _prepare_escalation(decision_payload, body.output_summary, body.status)
+            if escalation_errors == ():
+                # The ordinary writer also persists the composed reason as
+                # tasks.note. Unlike optional history, that row must fit both
+                # metered task reads. Keep composition intact for exact replay.
+                from runtime.infrastructure.memory_collection import MAX_CENSUS_ROW_BYTES
+                retained = sum(len(value.encode()) for value in owner.model_dump(exclude={"note"}).values()
+                               if isinstance(value, str))
+                oversized_note = len(decision_payload["reason"].encode()) + retained + 1024 > MAX_CENSUS_ROW_BYTES
+                if oversized_note:
+                    escalation_errors = ("decision.escalation.trigger", "decision.escalation.blocked_work",
+                                         "decision.escalation.authority_gap")
             if escalation_errors is not None and not 0 <= body.confidence <= 100:
                 escalation_errors += ("confidence",)
     expected = org.sessions.get_active(task_id, body.agent)
@@ -1992,6 +2014,8 @@ async def submit_completion(task_id: str, body: CompletionBody, org: OrgDep, req
     except InvalidEscalation as exc:
         instruction = ("Recovery is final. Do not resubmit." if exc.recovery else
                        "Correct only in this same active uncommitted session. Do not retry an uncertain submission.")
+        if oversized_note:
+            instruction = "Shorten the trigger, blocked work and authority gap to fit the 4 MiB task row. " + instruction
         raise HTTPException(status_code=400, detail={
             "code": "invalid_escalation", "fields": exc.fields,
             "message": "Fix " + ", ".join(exc.fields) + ". Use confidence 0–100 and status=completed without wait IDs. "
@@ -2350,14 +2374,17 @@ async def resolve_escalation_in_process(
                 # unresolved fence into an undispatchable pending root.
                 from runtime.orchestrator.authority import _classify_generation_enqueue, ENQUEUE_DISPATCH_ORDINARY
                 if (_classify_generation_enqueue(org.orchestrator, task_id) != ENQUEUE_DISPATCH_ORDINARY
+                        or org.db.get_active_authority_continue_envelope(task_id) is not None
                         or org.db.get_accepted_task_completion_recovery_result(
                             task_id=task_id, agent=task.assigned_agent) is not None):
                     raise HTTPException(status_code=409, detail={
                         "code": "cannot_continue_generation_fenced",
-                        "remedy": "Prior automatic continuation is unresolved. Use supersede or cancel.",
+                        "remedy": "A prior turn remains unresolved. Inspect its record, then supersede or cancel this task.",
                     })
                 new_status = TaskStatus.PENDING
-                org.db.update_task(task_id, status=new_status, block_kind=None, note=resolved_note)
+                # The next session needs its own first observation and TTL.
+                org.db.update_task(task_id, status=new_status, block_kind=None, note=resolved_note,
+                                   zombie_flagged_at=None)
                 AuditLogger(org.db).log_escalation_resolved(
                     task_id=task_id, decision=decision, rationale=rationale,
                     actor=actor, thread_id=thread_id, resolution_path=resolution_path,

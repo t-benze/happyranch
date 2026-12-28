@@ -2654,7 +2654,7 @@ export const en = {
 
   // --- W3b-1: Task dialogs + daemon error codes ---------------------------
   'tasks.error.notEscalated': 'This task is not currently escalated.',
-  'tasks.error.continuationFenced': 'The previous automatic continuation is unresolved. This task is still escalated. Cancel it or supersede it with a new task.',
+  'tasks.error.continuationFenced': 'This task cannot continue because a prior turn is unresolved. Review the task, then cancel it or supersede it with a new task.',
   'tasks.error.cannotRevisit': 'This task cannot be revisited from its current status.',
   'tasks.error.invalidDecision': 'Invalid decision value.',
   'tasks.error.notFound': 'Task not found.',

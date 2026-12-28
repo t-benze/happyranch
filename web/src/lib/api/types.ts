@@ -298,6 +298,8 @@ export interface TaskDetailResponse {
   pause?: TaskPauseProjection;
   task: TaskRecord;
   results: unknown[] | null;
+  /** Full history exceeded the read budget. The current escalation is independent. */
+  history_truncated?: boolean;
   audit_log: unknown[];
   revisit_chain: string[];
   direct_revisits: unknown[];

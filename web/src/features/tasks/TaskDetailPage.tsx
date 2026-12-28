@@ -602,10 +602,23 @@ function parseWorkStatus(rr: Record<string, unknown>): WorkStatusResponse | null
   return candidate;
 }
 
-function useChainWithBlock(slug: string | undefined, taskId: string | undefined) {
+function useChainWithBlock(slug: string | undefined, taskId: string | undefined, status?: TaskRecord['status']) {
+  // task_blocked ends the event stream. A Continue read may still be
+  // pending when the next result commits, with no further push to wake us.
+  const escalated = useRef<string | null>(null);
+  const scope = `${slug}:${taskId}`;
+  useEffect(() => {
+    if (status === 'escalated') escalated.current = scope;
+    else if (escalated.current !== scope || (status && TERMINAL_STATUSES.has(status))) escalated.current = null;
+  }, [scope, status]);
   return useQuery({
     queryKey: ['task', slug, taskId],
     queryFn: ({ signal }) => getTask(slug as string, taskId as string, { signal }),
+    refetchInterval: ({ state }) => {
+      const status = state.data?.task.status;
+      return escalated.current === scope && (status === 'pending' || status === 'in_progress')
+        ? 3000 : false;
+    },
     select: (r): ChainWithBlock => {
       if (r.task?.task_id !== taskId) throw new Error('task_selection_mismatch');
       const rr = r as Record<string, unknown>;
@@ -996,7 +1009,7 @@ export function TaskDetailPage(): JSX.Element {
   const task = {...taskQuery, data: !taskQuery.isError && taskQuery.data?.task_id === taskId ? taskQuery.data : undefined};
   const recall = useTaskRecall(taskId);
   const jobsQuery = useJobsList({ task_id: taskId, status: 'all', limit: 100 });
-  const chainQuery = useChainWithBlock(slug, taskId);
+  const chainQuery = useChainWithBlock(slug, taskId, task.data?.status);
   const workflowQuery = useTaskRunGroups(taskId);
   const presentation = !chainQuery.isError ? chainQuery.data?.presentation : null;
   const workflowData = !workflowQuery.isError && workflowQuery.data && !isProjectionUnavailable(workflowQuery.data) ? workflowQuery.data : null;

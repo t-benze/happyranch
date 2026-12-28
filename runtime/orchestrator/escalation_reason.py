@@ -91,12 +91,16 @@ def escalation_result(db: Database, audit: dict) -> dict | None:
         proof = db.fetch_one_readonly(
             "SELECT result_id FROM authority_policy_v2_attempts WHERE attempt_id=? AND root_task_id=?",
             (attempt_id, tid))
-        attempt = db.get_authority_policy_v2_attempt_for_result(proof["result_id"], for_display=True) if proof else None
+        if not proof or not db.escalation_read_fits(tid, result_id=proof["result_id"]):
+            return None
+        attempt = db.get_authority_policy_v2_attempt_for_result(proof["result_id"], for_display=True)
         if (not attempt or attempt.attempt_id != attempt_id or attempt.root_task_id != tid
                 or attempt.manager_agent != agent or attempt.finalization_state != "refused"
                 or attempt.refusal_code != payload.get("refusal_code")):
             return None
         sid, result_id = attempt.manager_session_id, attempt.result_id
+    elif type(result_id) is int and not db.escalation_read_fits(tid, result_id=result_id):
+        return None
     if not isinstance(sid, str) or type(result_id) is not int:
         return None
     row = db.fetch_one_readonly(
@@ -160,6 +164,10 @@ def derive_current_escalation_reason(
         return EscalationReason(primary=None, refusal_code=None, secondary=None)
 
     current = escalations[-1]
+    unavailable = (f"Could not verify the current escalation for {current['task_id']}. "
+                   "Inspect the original task result and audit before resolving.")
+    if current.get("unavailable"):
+        return EscalationReason(primary=None, refusal_code=None, secondary=unavailable)
     payload = current.get("payload") or {}
     stored_reason = payload.get("reason") or payload.get("question")
     ordinary_reason = stored_reason if isinstance(stored_reason, str) and stored_reason else None
@@ -188,7 +196,7 @@ def derive_current_escalation_reason(
                 if code and not parts:
                     return EscalationReason(primary=decision.reason, secondary=explanation, refusal_code=code)
         return EscalationReason(primary=None, refusal_code=code,
-                                secondary=explanation or "The escalation result could not be verified.")
+                                secondary=explanation or unavailable)
     if ordinary_reason != "authority_v2_refusal":
         return EscalationReason(
             primary=ordinary_reason,

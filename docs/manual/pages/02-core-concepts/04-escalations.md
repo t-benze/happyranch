@@ -32,6 +32,12 @@ On the task detail page, the stable web actions are:
 Use Continue when the work should proceed with new input. Use Cancel when the
 work should stop.
 
+If a prior turn is unresolved, Continue may be unavailable. The task stays
+escalated and your draft stays in the task dialog or **Waiting on you**.
+Review the task record before choosing Cancel or using Supersede in the CLI.
+If the current result is too large to verify, the automatic explanation
+identifies the task to inspect. A previous request cannot answer it.
+
 ## CLI-Only: Supersede
 
 There is a third resolution path today: **Supersede**. It replaces the paused

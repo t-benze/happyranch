@@ -86,7 +86,7 @@ export function EscalationInboxRow({
 }: EscalationInboxRowProps): JSX.Element {
   const { t, locale } = useTranslation();
   const [rationale, setRationale] = useState('');
-  const [refused, setRefused] = useState(false);
+  const [errorKey, setErrorKey] = useState<MessageKey | null>(null);
   const taRef = useRef<HTMLTextAreaElement>(null);
   const toggleRef = useRef<HTMLButtonElement>(null);
   const formId = useId();
@@ -102,13 +102,16 @@ export function EscalationInboxRow({
   }, [expanded]);
 
   async function submit() {
-    setRefused(false);
+    if (resolve.isPending) return;
+    setErrorKey(null);
     try {
       await resolve.mutateAsync({ decision: 'continue', rationale });
     } catch (err) {
-      // Org-secret refusal: keep the rationale and show the fixed catalog copy.
-      if (!isOrgSecretContentRefused(err)) throw err;
-      setRefused(true);
+      const code = (err as { code?: unknown } | null)?.code;
+      setErrorKey(isOrgSecretContentRefused(err) ? ORG_SECRET_CONTENT_REFUSED_KEY
+        : code === 'cannot_continue_generation_fenced' ? 'tasks.error.continuationFenced'
+        : 'tasks.dialog.resolve.failed');
+      taRef.current?.focus();
     }
   }
 
@@ -209,8 +212,8 @@ export function EscalationInboxRow({
             className="text-body-sm min-h-16"
             rows={3}
           />
-          {refused && (
-            <p role="alert" className="text-danger text-sm">{t(ORG_SECRET_CONTENT_REFUSED_KEY)}</p>
+          {errorKey && (
+            <p role="alert" className="text-danger text-sm">{t(errorKey)}</p>
           )}
           <div className="flex flex-wrap items-center gap-2">
             <span

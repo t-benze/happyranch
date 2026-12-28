@@ -3394,11 +3394,17 @@ displacement, `expired` at expiry or `restart_settled` after interruption.
 Confidence must be between 0 and 100 on the first submission and on a
 correction. An unreadable historical root completion stays immutable. The
 consumer surfaces an automatic diagnosis for the exact ordinary owner.
+A truncated risks or waiting-job list does not erase a result fingerprint.
+Keep the original bytes and any accepted recovery receipt. A malformed
+list appears as null in detail and cannot supply a completion or retry.
 An existing v2 attempt keeps its policy disposition. No decoding failure
 creates another result or supplies proof of success.
 
 Founder Continue permits ordinary readmission after settlement when no
-generation or accepted recovery still owns the turn. An admitted generation
+active v1 continuation envelope, reserved v2 generation or accepted recovery
+still owns the turn. A valid Continue clears the old producer's zombie flag
+so a new session gets its own first observation and TTL. A v1 envelope
+cannot charge a later manual turn for a missing decision. An admitted generation
 cannot retire without the real reserved result and an authenticated spend
 while in progress. An unanswered invalid request or an interrupted result
 already escalated on that turn leaves the fence intact. Continue then returns
@@ -3414,6 +3420,13 @@ preceded step logging. Missing proof shows only automatic text. Historical
 unattributed reads use the newest 256 exact-task escalation and step rows
 bounded by consecutive escalation IDs. Never borrow a prior structured
 request or a later unrelated result. Resolved tasks have no current group.
+
+Read only the current episode's payloads within a 4 MiB allowance and
+bound the result by stored bytes, including JSON escaping. If proof cannot
+fit, show a task-specific diagnostic. A new composed cause must also fit
+the mandatory 4 MiB task row. Count the retained text and allow 1 KiB for
+other fields and record overhead. Otherwise use the same invalid-input
+correction and unanswered-refusal handoff. Existing results stay immutable.
 
 For display, authenticate a refusal once against at most 256 exact-root,
 manager result-stage records of up to 16 KiB each. Check one additional row

@@ -13,11 +13,19 @@ preserves existing restart job cleanup.
 The refusal audit ID links the committed runtime handoff to the exact
 task, session and step. Restoring the Pause journal can mark that producer
 settled even after a cut before its separate close. Unknown native execution
-remains recorded. For a v2-bound manager without a result or attempt, only
-a current unanswered refusal with positive process death or exact native
-closure proof can take this path. A hold, live producer, replacement or
-cancellation prevents it. It never authorizes native release, policy spend
-or ordinary v2 death handling.
+remains recorded. A current unanswered refusal on the first host launch
+can close after proven death, including an ordinary worker or v2-bound
+manager with host retry ordinal zero. The exact session start, journal
+entry, binding and refusal must agree. Later attempts, results, recovery
+claims and existing v2 attempts retain their own dispositions.
+
+If startup observes a live producer or a Pause hold, the periodic sweep on
+that boot can revisit the refusal after release. Warm-up, stale heartbeat,
+positive death, first flag and full TTL still apply. Recheck the task,
+generation, unheld entry, absence of a winner and renewed death evidence
+under the original writer. Exact native closure remains a separate source
+of proof. Replacement or cancellation prevents the handoff. This grants
+no native release, policy spend, retries or ordinary v2 death handling.
 
 The startup reaper applies its stale follow-up rule to the pre-sweep
 population. Fresh runnable follow-ups use the existing post-binding queue
@@ -727,7 +735,8 @@ conservative. No schema or new clock is added.
 Startup preserves current-session result consumption with a missing or
 inconclusive PID, before requiring positive death proof for failure; otherwise
 it uses the existing FAILED, daemon_restart_failure and bounded parent tail.
-Periodic recovery retains stale-heartbeat/warm-up, first flag, fingerprint
+Except for the [unanswered refusal](#refused-root-escalations-thr-460)
+handoff, periodic recovery retains stale-heartbeat/warm-up, first flag, fingerprint
 consumption and TTL CANCELLED/zombie_cancelled behavior, including unchanged
 v2 handling outside this ordinary exception. Before flag/clear/terminal writes,
 the existing root/DB writer rechecks the exact task, entries, hold and ownership;
