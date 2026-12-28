@@ -2607,6 +2607,7 @@ export const en = {
   'tasks.exec.unavailable': '(unavailable)',
   'tasks.exec.update': 'Update',
   'tasks.exec.contentUnavailable': '(content unavailable)',
+  'tasks.exec.updateUnavailable': 'Update unavailable (task history too large)',
   'tasks.exec.noUpdate': 'No substantive update recorded',
   'tasks.exec.reason': 'Reason',
   'tasks.exec.label.newlyStarted': 'Newly started — awaiting first update',

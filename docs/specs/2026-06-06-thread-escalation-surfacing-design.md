@@ -7,6 +7,9 @@ Only a proven current result supplies the authored group. If the proof
 exceeds the read budget, use the current diagnostic without borrowing an
 older request. Resolution clears current attribution. The detail history
 budget still applies after Continue and Cancel, with stored records intact.
+Withheld history leaves Last start unknown. During the next live turn,
+work status also reports the update as unavailable and still shows the
+heartbeat observation. A later escalation supplies only its own group.
 A supported card keeps the full cause even when the
 dispatcher prompt needs a shorter preview. See the
 [current contract](../agent-guides/web-and-cli.md#current-escalation-reason-display)

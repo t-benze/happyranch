@@ -651,7 +651,7 @@ function useChainWithBlock(slug: string | undefined, taskId: string | undefined,
         superseded_by_task_id:
           typeof sbti === 'string' && sbti ? sbti : null,
         joinedFanout: latestFanoutJoin(r.audit_log),
-        lastRun: latestSessionSelection(r.audit_log),
+        lastRun: r.history_truncated ? undefined : latestSessionSelection(r.audit_log),
         revisitChain,
         directRevisits,
         workStatus: parseWorkStatus(rr),
@@ -769,10 +769,8 @@ function RailJobGroups({ jobs, slug }: { jobs: JobRecord[]; slug: string | undef
  * Honesty contract: the card visibly separates the heartbeat/liveness
  * observation (its own labeled row with an explicit freshness suffix) from
  * the actual agent-written update row, which is populated ONLY from a real
- * `progress` audit receipt. When no receipt is in scope the card says so
- * explicitly ('No substantive update recorded') — it never implies activity
- * from a fresh heartbeat, and for non-applicable tasks it never implies a
- * live agent at all.
+ * `progress` audit receipt. Distinguish withheld history from a confirmed
+ * absence of updates. A fresh heartbeat alone never implies progress.
  */
 export function ExecutionStatusDetails({ status }: { status: WorkStatusResponse }): JSX.Element {
   const { locale, t } = useTranslation();
@@ -824,6 +822,8 @@ export function ExecutionStatusDetails({ status }: { status: WorkStatusResponse 
                     <span className="text-text-muted"> {t('tasks.exec.contentUnavailable')}</span>
                   )}
                 </span>
+              ) : status.reason === 'history_truncated' ? (
+                <span className="text-text-secondary">{t('tasks.exec.updateUnavailable')}</span>
               ) : (
                 <span className="text-status-escalated font-medium">
                   {t('tasks.exec.noUpdate')}

@@ -2680,8 +2680,13 @@ State machine (live-task shape = `in_progress` + `block_kind IS NULL`):
 | `stale_old_receipt` | fresh heartbeat; latest receipt ≥ 5m old |
 | `heartbeat_stale` | live shape but heartbeat ≥ 60s old (existing zombie-reaper freshness semantics) |
 | `heartbeat_unavailable` | live shape, no heartbeat observed |
-| `unavailable` | cannot derive (missing session_start, unassigned, malformed historic data) |
+| `unavailable` | cannot derive (withheld history, missing session_start, unassigned, malformed historic data) |
 | `not_applicable` | terminal / pending / escalated / in_progress parked-on-block (`reason` discriminates) |
+
+Check applicability first. For a live unblocked task with withheld history,
+return `unavailable` with reason `history_truncated`. Leave the start and
+latest progress null and report heartbeat freshness independently. The
+empty audit array cannot establish whether a launch or update occurred.
 
 Policies: `STALE_PROGRESS_AFTER_SECONDS = 300` (5-minute display/derivation
 policy — it never reaps or acts); heartbeat freshness reuses the existing
@@ -2789,7 +2794,8 @@ population.
 
 **What this contract does and does not make observable.** `action=progress`
 remains optional and is the only persisted agent-written substantive receipt
-in the current contract. When it is absent, the server-derived `work_status`
+in the current contract. When full history shows no current receipt for a
+known start with a fresh heartbeat, the server-derived `work_status`
 explicitly reports `newly_started` (session under 5 minutes) or
 `stale_no_receipt` ("no substantive update recorded") for a live session —
 heartbeat is liveness evidence only and is never substantive work. That

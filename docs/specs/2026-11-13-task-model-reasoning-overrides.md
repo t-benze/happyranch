@@ -179,8 +179,10 @@ default) and the latest existing `session_start` audit row as what the most
 recent session was launched with. That projection is refreshed by the same
 invalidation as the detail read, and on live `progress` and
 `completion_reported` task events; the bus has no live `session_start` event.
-Loading and unreadable audit data are shown as such, never as "no session has
-started". A null effective value is "CLI default" only after a successful
+Loading has its own state. In every task status, unreadable audit data or
+`history_truncated: true` makes Last start unavailable. Only a complete
+audit list without `session_start` confirms that no session has started.
+A null effective value is "CLI default" only after a successful
 roster read contains the assigned agent and "Unavailable" only after one lacks
 it; a loading or failed roster read says so. A task with no stored assigned
 agent is never described as a removed agent and does not consult the roster:

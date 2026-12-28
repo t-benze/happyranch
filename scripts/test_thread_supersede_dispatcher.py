@@ -1073,6 +1073,18 @@ async def assert_fenced_resolution(org: OrgState, client: httpx.AsyncClient) -> 
     assert queue._queue.empty() and db.get_task(PREDECESSOR).status == TaskStatus.ESCALATED
 
 
+def cli_details(org_client: OrgClient, loop: asyncio.AbstractEventLoop, as_json: bool) -> str:
+    org, client = org_client
+
+    def get(path: str, **kwargs: Any) -> httpx.Response:
+        return asyncio.run_coroutine_threadsafe(client.get(path, **kwargs), loop).result(10)
+
+    output = StringIO()
+    with patch.object(cli_tasks.OpcClient, "from_env", return_value=SimpleNamespace(get=get)), redirect_stdout(output):
+        cli_tasks.cmd_details(SimpleNamespace(org=org.slug, task_id=PREDECESSOR, json=as_json))
+    return output.getvalue()
+
+
 @pytest.mark.parametrize("expected", ["policy_no_continue", "identity_mismatch", "continue", "invalid", "fenced"])
 async def test_bound_escalation(
     org_client: OrgClient, tmp_path: Path, tmp_path_factory: pytest.TempPathFactory, expected: str) -> None:
@@ -1200,16 +1212,8 @@ async def test_bound_escalation(
     assert dashboard["escalations"][0]["escalation_reason"] == projected
     assert org.dashboard_projection.load_from_disk().payload["escalations"][0]["escalation_reason"] == projected
 
-    def details(as_json: bool) -> str:
-        def get(path: Path | None, **kwargs: Any) -> httpx.Response:
-            return asyncio.run_coroutine_threadsafe(client.get(path, **kwargs), loop).result(10)
-        output = StringIO()
-        with patch.object(cli_tasks.OpcClient, "from_env", return_value=SimpleNamespace(get=get)), redirect_stdout(output):
-            cli_tasks.cmd_details(SimpleNamespace(org=org.slug, task_id=PREDECESSOR, json=as_json))
-        return output.getvalue()
-
-    assert json.loads(await asyncio.to_thread(details, True))["escalation_reason"] == projected
-    text = await asyncio.to_thread(details, False)
+    assert json.loads(await asyncio.to_thread(cli_details, org_client, loop, True))["escalation_reason"] == projected
+    text = await asyncio.to_thread(cli_details, org_client, loop, False)
     for label, key in [("Escalation reason", "primary"), ("Decision requested", "decision_requested"),
                        ("Recommendation", "recommendation"), ("Automatic escalation", "secondary")]:
         assert f"{label}: {projected[key]}" in text
@@ -1981,6 +1985,7 @@ async def test_real_omission_without_escalation(org_client: OrgClient, rc: int |
 async def test_escalation_projection_bytes(org_client: OrgClient, size: str) -> None:
     org, client = org_client
     db = org.db
+    loop = asyncio.get_running_loop()
     if size == "audit":
         active_root(org, dispatched_from_thread_id=THREAD)
         org.orchestrator._audit.log_thread_dispatch(THREAD, task_id=PREDECESSOR,
@@ -2014,6 +2019,12 @@ async def test_escalation_projection_bytes(org_client: OrgClient, size: str) -> 
             group = (await client.get(f"{PREFIX}/tasks/{PREDECESSOR}{suffix}")).json()["escalation_reason"]
             assert group["decision_requested"] is None and "invalid escalation" in group["secondary"]
         return
+    if size == "supported":
+        before = json.loads(await asyncio.to_thread(cli_details, org_client, loop, True))
+        assert before["audit_log"] == [] and not before.get("history_truncated")
+        assert before["work_status"]["reason"] == "no_session_start"
+        assert "No substantive update recorded" in await asyncio.to_thread(cli_details, org_client, loop, False)
+    org.orchestrator._audit.log_session_start(PREDECESSOR, "worker", "synthetic", session_id="original")
     if size != "history":
         parts["trigger"] = large if size == "supported" else "\n".join(["记录"] * (330_000 if size == "audit" else 165_000))
     response = await submit(client, "original", body)
@@ -2026,6 +2037,7 @@ async def test_escalation_projection_bytes(org_client: OrgClient, size: str) -> 
     views = [await client.get(f"{PREFIX}/tasks/{PREDECESSOR}{suffix}") for suffix in ("", "/recall")]
     assert [r.status_code for r in views] == [200, 200]
     detail, recall = (r.json() for r in views)
+    assert detail["work_status"]["reason"] == "escalated"
     group = detail["escalation_reason"]
     assert group == recall["escalation_reason"] and "Old ask" not in str(group)
     if size == "audit":
@@ -2056,6 +2068,10 @@ async def test_escalation_projection_bytes(org_client: OrgClient, size: str) -> 
         assert [r.status_code for r in responses] == [200, 200]
         current, recalled = (r.json() for r in responses)
         assert current["task"]["status"] == recalled["status"] == status
+        if status != "in_progress":
+            work = current["work_status"]
+            assert not work["applicable"] and work["state"] == "not_applicable"
+            assert work["reason"] == ("terminal" if status == "cancelled" else status)
         for table, rows in saved.items():
             assert db.fetch_all_readonly(f"SELECT * FROM {table} WHERE task_id=? AND id<=? ORDER BY id",
                                          (PREDECESSOR, rows[-1]["id"])) == rows
@@ -2081,9 +2097,44 @@ async def test_escalation_projection_bytes(org_client: OrgClient, size: str) -> 
         return
 
     second = escalation(zh=True)
-    loop = asyncio.get_running_loop()
 
     def submit_second(sid: str) -> None:
+        # Inspect the admitted turn before the callback makes work status inapplicable.
+        heartbeat = datetime.now(timezone.utc).isoformat()
+        db.update_task(PREDECESSOR, last_heartbeat=heartbeat)
+        org.orchestrator._audit.log_session_start(PREDECESSOR, "worker", "synthetic",
+                                                  session_id=sid, executor="claude", model="current-model")
+        if size == "supported":
+            started = json.loads(cli_details(org_client, loop, True))
+            assert started["work_status"]["state"] == "newly_started"
+            assert started["work_status"]["latest_progress"] is None
+            assert "No substantive update recorded" in cli_details(org_client, loop, False)
+
+        milestone = "Recorded current milestone"
+        org.orchestrator._audit.log_progress(PREDECESSOR, "worker", milestone)
+        starts = audit(org, "session_start")
+        assert [(r["agent"], r["payload"]["session_id"]) for r in starts] == [("worker", "original"), ("worker", sid)]
+        receipt, = audit(org, "progress")
+        assert receipt["id"] > starts[-1]["id"] and receipt["agent"] == "worker"
+        assert receipt["payload"]["message"] == milestone
+        live, recalled = asyncio.run_coroutine_threadsafe(read_after("in_progress"), loop).result(15)
+        assert live["escalation_reason"] is None and recalled.get("escalation_reason") is None
+        work = live["work_status"]
+        assert work["applicable"] and work["heartbeat"] == {"timestamp": heartbeat, "freshness": "fresh"}
+        machine = json.loads(cli_details(org_client, loop, True))
+        assert machine["work_status"] == work and machine.get("history_truncated") == live.get("history_truncated")
+        text = cli_details(org_client, loop, False)
+        assert "Heartbeat:" in text and "(fresh)" in text
+        if size == "supported":
+            assert work["state"] == "recent_progress" and work["reason"] is None
+            assert work["session_start_ts"] == starts[-1]["timestamp"]
+            assert work["latest_progress"] == dict(timestamp=receipt["timestamp"], agent="worker", message=milestone)
+            assert "Start:" in text and f'— "{milestone}"' in text
+        else:
+            assert work["state"] == "unavailable" and work["reason"] == "history_truncated"
+            assert work["session_start_ts"] is work["latest_progress"] is None
+            assert "Update unavailable" in text and "Start:" not in text and milestone not in text
+        assert "No substantive update recorded" not in text
         assert callback(client, loop, None, org.slug, "worker", sid, **second).status_code == 200
 
     await launch_step(org, "worker", submit_second)

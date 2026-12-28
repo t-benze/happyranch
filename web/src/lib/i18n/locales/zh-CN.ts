@@ -2522,6 +2522,7 @@ export const zhCN: Record<MessageKey, MessageValue> = {
   'tasks.exec.unavailable': '（不可用）',
   'tasks.exec.update': '更新',
   'tasks.exec.contentUnavailable': '（内容不可用）',
+  'tasks.exec.updateUnavailable': '任务历史记录过大，无法显示更新。',
   'tasks.exec.noUpdate': '没有记录实质性更新',
   'tasks.exec.reason': '原因',
   'tasks.exec.label.newlyStarted': '刚刚开始 — 等待首次更新',

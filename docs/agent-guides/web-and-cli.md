@@ -3461,8 +3461,11 @@ status. Continue and Cancel retain the rows. Detail and recall show the
 new status without the old request, and a later escalation shows only
 its own group. If history would exceed the row or aggregate budget,
 detail returns
-`history_truncated: true`, null results and an empty audit array. Never
-interpret this as complete evidence. When history fits, detail returns
+`history_truncated: true`, null results and an empty audit array. The
+array stands for withheld data. In every status the Web shows Last start
+as unavailable. For a live unblocked task, the CLI and Web show an
+unavailable update alongside the independent heartbeat observation.
+When history fits, detail returns
 both lists in full. Recall reads no full history. While escalated, both
 views show the verified current group when it fits, otherwise an automatic
 diagnostic. The limits remain 4 MiB per row, 64 MiB total, 100,000 rows
@@ -4102,14 +4105,21 @@ Work status: Stale-but-alive — no substantive update recorded
   suffix using the existing 60-second semantics (`fresh`/`stale`/
   `unavailable`) — it never claims execution progress.
 - The **Update** line comes ONLY from a real `progress` audit receipt
-  (timestamp + concise agent-written milestone). When none is in scope it
-  prints the explicit `No substantive update recorded`; a live session whose
-  start or last receipt is ≥ 5 minutes old renders `Stale-but-alive …`
+  (timestamp + concise agent-written milestone). With full history and no
+  current receipt, it prints `No substantive update recorded`. With a fresh
+  heartbeat, a session whose last receipt (or start, if no receipt) is
+  ≥ 5 minutes old renders `Stale-but-alive …`
   (policy `STALE_PROGRESS_AFTER_SECONDS = 300`).
+- When history is withheld for a live unblocked task, `work_status` is
+  applicable with state `unavailable` and reason `history_truncated`.
+  Both `session_start_ts` and `latest_progress` are null. The CLI and Web
+  omit the start time and show `Update unavailable (task history too large)`.
+  Heartbeat freshness still comes from the task record.
 - Terminal / pending / escalated / parked-on-block tasks print `Not
   applicable` with a reason — never an implied live agent.
 
-The full audit log (including inline `progress` messages) is unchanged.
+The stored audit log stays intact. Details include inline `progress`
+messages when full history fits.
 
 A job-parked task (`in_progress`, `block_kind=blocked_on_job`) whose
 `blocked_on_jobs` entries are ALL terminal (`completed`/`failed`/`rejected`)
@@ -4470,13 +4480,14 @@ clear action; nothing is dropped silently. HTTP422 `invalid_task_selection`
 is shown in the dialog with the server's reason, executor and valid effort
 options, and no task is created. Task detail's status rail shows the effective
 model and effort with each field's source (founder, manager or agent default),
-plus the latest `session_start` audit row as "Last start". Task detail's
-second Task GET (`task-chain-block`, which holds that audit projection) is
-invalidated together with the `task` detail key by the shared task-view
-invalidation, and by live `progress` / `completion_reported` task events;
-there is no live `session_start` bus event, so a start shows on the first of
-those. Loading or unreadable audit data reads as such, not as "No session has
-started yet". A null effective value reads "CLI default" only after a
+plus the latest `session_start` audit row as "Last start". The rail and
+page share the `task` detail query. Shared task-view invalidation also
+invalidates `task-recall` separately. Live `progress` and `completion_reported`
+events invalidate `task`. There is no live `session_start` event, so a
+start appears on the next successful refresh with full history. Loading
+has its own label. Unreadable or truncated history shows an unavailable
+launch record. Only complete history without a start shows "No session
+has started yet". A null effective value reads "CLI default" only after a
 successful roster read contains the assigned agent and "Unavailable" only
 after one lacks it; a loading or failed roster read says so. A task with no
 stored assigned agent is never called a removed agent and does not consult

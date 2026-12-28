@@ -50,10 +50,9 @@ HEARTBEAT_STALE_AFTER_SECONDS = 2 * HEARTBEAT_INTERVAL_SECONDS  # 60s
 # Summary states (machine-readable ``state`` + human ``label``)
 # ---------------------------------------------------------------------------
 #
-# States (a)-(d) apply ONLY to the live-task shape (in_progress, no
-# block_kind) with a FRESH observed heartbeat; outside that shape the summary
-# is explicitly non-applicable, and a stale/absent heartbeat is its own honest
-# state rather than being papered over with a progress label.
+# States (a)-(d) require a live task (in_progress, no block_kind), a known
+# session start and a fresh heartbeat. Without a known start, the heartbeat
+# observation still stands on its own.
 
 STATE_NEWLY_STARTED = "newly_started"          # (a)
 STATE_RECENT_PROGRESS = "recent_progress"      # (b)
@@ -82,6 +81,7 @@ _REASON_TERMINAL = "terminal"
 _REASON_PENDING = "pending"
 _REASON_ESCALATED = "escalated"
 _REASON_BLOCKED = "blocked"
+_REASON_HISTORY_TRUNCATED = "history_truncated"
 _REASON_NO_SESSION_START = "no_session_start"
 _REASON_UNASSIGNED = "unassigned"
 
@@ -166,13 +166,15 @@ def derive_work_status(
     task: TaskRecord,
     audit_log: list[dict],
     *,
+    history_truncated: bool = False,
     now: datetime | None = None,
 ) -> dict:
     """Derive the read-only work-status summary for the task-detail envelope.
 
     ``audit_log`` is the same chronological list ``GET /tasks/{task_id}``
-    already returns (``get_audit_logs`` ordering by id ASC). ``now`` is an
-    explicit clock input for deterministic tests; production callers omit it.
+    already returns (id ASC). When ``history_truncated`` is true the empty
+    list stands for withheld records, so only heartbeat is observable.
+    ``now`` is an explicit clock input for deterministic tests.
 
     The summary is a plain JSON-ready dict:
     ``applicable``, ``state``, ``label``, ``reason``, ``session_start_ts``,
@@ -218,34 +220,24 @@ def derive_work_status(
     hb_freshness, hb = _heartbeat_observation(task, now)
 
     # Current-session lower boundary: the LATEST assigned-agent session_start.
-    session_start_entry = _latest_for_agent(
-        _audit_entries_by_action(audit_log, "session_start"),
-        task.assigned_agent,
-    )
-    if session_start_entry is None:
-        # A live shape with no scoped session start is anomalous/historic
-        # data — we cannot honestly bound the current session, so the
-        # receipt-derived summary is unavailable (not fabricated).
-        return {
-            "applicable": True,
-            "state": STATE_UNAVAILABLE,
-            "label": _LABELS[STATE_UNAVAILABLE],
-            "reason": (
-                _REASON_UNASSIGNED
-                if task.assigned_agent is None
-                else _REASON_NO_SESSION_START
-            ),
-            "session_start_ts": None,
-            "heartbeat": hb,
-            "latest_progress": None,
-        }
-    session_start_ts = _parse_ts(session_start_entry.get("timestamp"))
+    session_start_ts = None
+    if history_truncated:
+        reason = _REASON_HISTORY_TRUNCATED
+    elif task.assigned_agent is None:
+        reason = _REASON_UNASSIGNED
+    else:
+        reason = _REASON_NO_SESSION_START
+        entry = _latest_for_agent(
+            _audit_entries_by_action(audit_log, "session_start"), task.assigned_agent,
+        )
+        if entry is not None:
+            session_start_ts = _parse_ts(entry.get("timestamp"))
     if session_start_ts is None:
         return {
             "applicable": True,
             "state": STATE_UNAVAILABLE,
             "label": _LABELS[STATE_UNAVAILABLE],
-            "reason": _REASON_NO_SESSION_START,
+            "reason": reason,
             "session_start_ts": None,
             "heartbeat": hb,
             "latest_progress": None,

@@ -598,6 +598,8 @@ def _print_work_status(ws: dict) -> None:
             print(f'  Update:     {_fmt_ts(prog["timestamp"])} — "{clipped}"')
         else:
             print(f"  Update:     {_fmt_ts(prog['timestamp'])} (content unavailable)")
+    elif ws.get("reason") == "history_truncated":
+        print("  Update:     Update unavailable (task history too large)")
     else:
         # Explicit actionable no-substantive-update state — never silence.
         print("  Update:     No substantive update recorded")

@@ -1225,7 +1225,7 @@ def get_task(task_id: str, org: OrgDep) -> dict:
                 # task record (last_heartbeat) plus the existing audit rows
                 # (session_start / progress) — no schema, no synthetic audits, no
                 # background monitor. See runtime/daemon/work_status.py.
-                "work_status": derive_work_status(task, audit_log),
+                "work_status": derive_work_status(task, audit_log, history_truncated=truncated),
                 "pause": pause,
             }
         result["task"].update(_task_selection_view(task, org))

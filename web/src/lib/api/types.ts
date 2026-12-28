@@ -298,7 +298,8 @@ export interface TaskDetailResponse {
   pause?: TaskPauseProjection;
   task: TaskRecord;
   results: unknown[] | null;
-  /** Full history exceeded the read budget. The current escalation is independent. */
+  /** When true, results are null and audit_log is a placeholder empty array.
+   *  Launch and progress records are unknown. Current escalation is independent. */
   history_truncated?: boolean;
   audit_log: unknown[];
   revisit_chain: string[];
@@ -320,10 +321,10 @@ export interface TaskDetailResponse {
 
 /** Machine state of the derived work-status summary (TASK-5522).
  *
- * (a)-(d) apply only to the live-task shape (in_progress, no block_kind)
- * with a FRESH observed heartbeat; every other shape is explicitly
- * not_applicable, and stale/absent heartbeat liveness is its own honest
- * state rather than being papered over with a progress label.
+ * (a)-(d) require a live task (in_progress, no block_kind), a known
+ * session start and a fresh heartbeat. A live task with withheld history
+ * retains its independent heartbeat observation. Other task shapes are
+ * not_applicable.
  */
 export type WorkStatusState =
   | 'newly_started'          // (a) no receipt yet, session start < 5m
@@ -332,7 +333,7 @@ export type WorkStatusState =
   | 'stale_old_receipt'      // (d) latest current-session receipt >= 5m
   | 'heartbeat_stale'        // live shape but heartbeat >= 60s old
   | 'heartbeat_unavailable'  // live shape, no heartbeat observed
-  | 'unavailable'            // cannot derive (absent/malformed audit data)
+  | 'unavailable'            // cannot derive (withheld, absent or malformed history)
   | 'not_applicable';        // terminal / pending / escalated / parked-on-block
 
 /** Read-only derived work-status summary for the task-detail envelope. */
@@ -343,7 +344,8 @@ export interface WorkStatusResponse {
    *  from a heartbeat and never claims a receipt when only liveness exists. */
   label: string;
   /** not_applicable / unavailable discriminator: terminal | pending |
-   *  escalated | blocked | no_session_start | unassigned. Null otherwise. */
+   *  escalated | blocked | history_truncated | no_session_start | unassigned.
+   *  Null otherwise. */
   reason: string | null;
   /** Latest assigned-agent session_start timestamp (current-session lower
    *  boundary). Null when not derivable. */
@@ -354,7 +356,8 @@ export interface WorkStatusResponse {
      *  intervals) — never a new monitor/reaper threshold. */
     freshness: 'fresh' | 'stale' | 'unavailable';
   };
-  /** Latest current-session progress receipt; `message` is null when the
+  /** Null with history_truncated means the update is unknown.
+   *  For a current-session receipt, `message` is null when the
    *  stored content is absent/malformed (unavailable, never fabricated). */
   latest_progress: {
     timestamp: string;

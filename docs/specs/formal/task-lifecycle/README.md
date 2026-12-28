@@ -536,7 +536,10 @@ Acceptance fences a second callback even when reconstruction fails.
 preserves the accepted recovery fence. `Resolution` checks both history
 budget outcomes through Continue and Cancel. Only the escalated state
 projects a current group. The model keeps one episode and abstracts the
-next admission. The metered HTTP cases exercise the next request.
+next admission. The model's `incomplete` history maps to
+`history_truncated: true`. Metered HTTP, CLI and mounted Web cases cover
+the next live turn and distinguish unknown launch and progress records
+from confirmed absence. TLC does not check those display choices.
 A held or live first
 launch at startup can progress through release, death, flag and expiry
 on the same boot. Only an unfenced root can Continue.
