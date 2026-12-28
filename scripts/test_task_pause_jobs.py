@@ -876,24 +876,32 @@ with base.open('ab', buffering=0) as pulse:
             self.assertTrue(org.db._task_pause_store.projection(a.task_id)["held"])
             self.assertTrue(state.queue._queue.empty())
 
-    async def test_manager_runner_conflicts(self):
+    async def test_manager_runner_conflicts(self) -> None:
         from runtime.orchestrator.team_move import DeferredTeamMove
         async with self.stop_fixture() as (org, client, state):
             worker = self.bind(org, "worker", 801)
             manager = self.bind(org, "manager", 802)
             spawn = jobs._spawn_job
             conflicts = []
+            failures = []
 
-            async def gated(**kwargs):
+            async def gated(**kwargs: object) -> jobs_runner.JobRunResult:
                 for phase in ("job_runner_pending", "job_runner_finalizing"):
-                    detail = await self.stop(kwargs["job_id"], manager, 409, code=phase)
-                    conflicts.append(detail["code"])
+                    # The runner converts spawn exceptions to job failures. Report
+                    # the original route assertion in the test after the gate.
+                    try:
+                        detail = await self.stop(kwargs["job_id"], manager, 409, code=phase)
+                        conflicts.append(detail["code"])
+                    except AssertionError as exc:
+                        failures.append(exc)
                     if phase == "job_runner_pending":
                         result = await spawn(**kwargs)
                 return result
 
             with patch.object(jobs, "_spawn_job", side_effect=gated):
                 a = await self.launch(org, client, worker, "selected")
+                if failures:
+                    raise failures[0]
                 registration, marker = self.running[0]
                 for cause, code in (("job_registration_unavailable", "job_owner_unavailable"),
                                     ("team_move_native_held", "team_move_native_held")):
@@ -903,6 +911,8 @@ with base.open('ab', buffering=0) as pulse:
                             self.assertEqual(detail["operation_id"], "move")
                 marker.with_suffix(".exit").touch()
                 await self.join_job(registration, marker)
+                if failures:
+                    raise failures[0]
             self.assertEqual(conflicts, ["job_runner_pending", "job_runner_finalizing"])
             self.assertEqual(org.db.get_job_status(a.id), "completed")
             self.assertFalse(self.audits(org, "job_stopped"))

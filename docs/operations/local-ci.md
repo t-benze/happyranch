@@ -7619,9 +7619,32 @@ unreadable-cgroup refusal, explicit backend-unavailable fallback and launcher-lo
 retained-recovery checks. It uses temporary synthetic orgs and test-owned
 subreaper cleanup; run outside a PID sandbox that cannot observe its own native
 scope. It changes no host config and signals only its own fixtures.
-`uv run --frozen python -B -m unittest scripts.test_task_pause_jobs -v` retains
-OPTION A pgid/sid and Darwin observation cases with an explicitly unavailable
-Linux scope backend. Healthy Linux scope closure is owned by JobScopeTests.
+
+For standalone Stop checks, use a fresh offline Linux container with private
+PID and network namespaces, its own `/proc`, subreaper support, private temporary
+homes and a read-only checkout prepared with `uv sync --frozen`. Run in order
+with offline uv. The synthetic ASGI clients use no listener or daemon lifespan.
+
+```bash
+uv run --frozen python -B -m unittest scripts.test_task_pause_jobs -v
+uv run --frozen python -B -m unittest scripts.test_job_receipts -v
+uv run --frozen python -B -m unittest \
+  scripts.test_job_guardian.RetainedJobStopTests.test_manager_retained_stop \
+  scripts.test_job_guardian.RetainedJobStopTests.test_dead_group_stop_terminalizes_and_wakes_owner \
+  scripts.test_job_guardian.RetainedJobStopTests.test_alive_group_stop_refuses_without_signalling \
+  scripts.test_job_guardian.RetainedJobStopTests.test_dead_leader_surviving_member_refuses \
+  scripts.test_job_guardian.RetainedJobStopTests.test_missing_invalid_identity_and_unavailable_fence_refuse \
+  scripts.test_job_guardian.RetainedJobStopTests.test_reused_pid_needs_empty_group_and_observed_fence \
+  scripts.test_job_guardian.RetainedJobStopTests.test_final_proof_recheck_and_audit_rollback \
+  scripts.test_job_guardian.RetainedJobStopTests.test_prior_boot_and_concurrent_stop_single_terminal \
+  scripts.test_job_guardian.RetainedJobStopTests.test_audit_selector_and_auth -v
+```
+
+These selections exercise manager, owner and founder Stop, child delivery,
+receipts and retained process proofs. The Pause fixture uses OPTION A pgid/sid
+and Darwin observations with the Linux scope backend unavailable. Only
+`JobScopeTests` above exercises healthy Linux scope closure. Selecting the
+entire guardian module would also run scope and lifespan recovery checks.
 These focused checks do not start a daemon or run the retired unit suite,
 general integration or Product E2E. Protected-core restart-on-copy QA is still
 a separate independent gate. The job-scope TLA+ model uses the existing pinned
