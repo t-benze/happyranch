@@ -3470,17 +3470,24 @@ directories, including a concurrent creator's directory, keep their mode and
 owner. A group- or world-writable home blocks cleanup discovery across all orgs.
 
 `scripts/daemon.sh start` preserves the previous PID for transition proof and
-launches the daemon. Lock-owning Python startup removes the stale port; the launcher
-waits up to `HAPPYRANCH_DAEMON_START_TIMEOUT` seconds (default `120`, positive
-integers only) for `GET /api/v1/health` to answer on the configured bind host.
-Readiness must name this launch (the uv wrapper or its Python child), so a
-competing daemon cannot hide this launch's lock refusal.
+checks whether it is live. A positive check reports the PID and lock path
+directly and exits 1 before launch. Otherwise the shell launches Python.
+Only the lock owner removes the stale port. The launcher waits up to
+`HAPPYRANCH_DAEMON_START_TIMEOUT` seconds (default `120`, positive integers
+only) for `GET /api/v1/health` to answer on the configured bind host.
+Readiness must name this launch (the uv wrapper or its Python child).
 Wildcard bind addresses are probed through their loopback equivalent. If the
-background process exits or readiness times out, startup exits 1 and prints
-the last 20 lines of `daemon.log`; if `curl` is unavailable, it announces a
-fallback to the fresh `daemon.port` file. Timeout can leave a possible launch
-running; the nonblocking daemon lifetime lock refuses a second startup before
-state/sweeps. Lock refusal is included in the startup log tail. Stop retains
+background process exits early or readiness times out, the shell exits 1
+and prints its own notice naming `daemon.log`, then the last 20 log lines.
+If `curl` is unavailable, the shell announces a fallback to the fresh
+`daemon.port` file. A timeout can leave the launch running. A second daemon
+that encounters the held lock exits 1 before state construction or sweeps,
+preserving the winner's PID and port. Before a usable secrets snapshot,
+the refusal in the log and its tail appears only as
+`org_secret_diagnostic_unavailable`. The notice and closed records alone
+cannot distinguish contention from other startup failures.
+
+The separate stop procedure retains
 60 seconds of TERM grace plus up to 2 seconds to observe exit after KILL;
 every success path also waits up to 2s for lifetime-lock release using the
 checkout's uv/Python and a no-follow nonblocking flock probe. Missing/stale PID
