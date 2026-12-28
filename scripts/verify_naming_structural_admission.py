@@ -312,18 +312,21 @@ def fixture(base: Path, name: str, *, historical: bool = True, pause: bool = Tru
     for kind, table, _, sql in inventory:
         if kind == 'table' and table != 'sqlite_sequence':
             dest.execute(obs['changed'].get(table, {}).get('live', sql) if historical else sql)
+    without_rowid = {r[1] for r in c.execute('PRAGMA main.table_list') if r[4]}
     for kind, table, _, _ in inventory:
         if kind != 'table':
             continue
         # Frozen historical tables omit columns added by later generic migrations.
         destination_cols = {r[1] for r in dest.execute(f'PRAGMA table_xinfo({qi(table)})') if r[6] == 0}
         cols = [r[1] for r in c.execute(f'PRAGMA table_xinfo({qi(table)})') if r[6] == 0 and r[1] in destination_cols]
+        if table not in without_rowid:
+            cols.insert(0, 'rowid')
         names = ','.join(qi(n) for n in cols)
-        rows = c.execute(f'SELECT rowid,{names} FROM {qi(table)}').fetchall()
+        rows = c.execute(f'SELECT {names} FROM {qi(table)}').fetchall()
         if table == 'sqlite_sequence':
             dest.execute('DELETE FROM sqlite_sequence')
         if rows:
-            dest.executemany(f'INSERT INTO {qi(table)}(rowid,{names}) VALUES ({",".join("?" for _ in range(len(cols)+1))})', [tuple(r) for r in rows])
+            dest.executemany(f'INSERT INTO {qi(table)}({names}) VALUES ({",".join("?" for _ in cols)})', [tuple(r) for r in rows])
     for kind, _, _, sql in inventory:
         if kind in ('index', 'trigger', 'view') and sql:
             dest.execute(sql)
@@ -631,6 +634,99 @@ def case03(base: Path) -> None:
         setup_sql(org, [statement])
         attempt(org, name, expected='naming_database_unavailable')
         org.db.close()
+
+    from unittest.mock import patch
+    from runtime.identities import admission, registry
+
+    org = fixture(base, 'lookup')
+    org.db.initialize_reviewer_agents([])
+    org.db.install_stage_lookup()
+    c = org.db._conn
+    installed = observe(org)
+    check = admission.validate_naming_install_admission
+    checks = []
+
+    def at_target(conn: sqlite3.Connection, **kwargs: object) -> int:
+        checks.append('target' if kwargs.get('load_target') else 'source')
+        if kwargs.get('load_target'):
+            conn.execute('DROP TRIGGER ordinary_stage_certify').close()
+        return check(conn, **kwargs)
+
+    with patch.object(admission, 'validate_naming_install_admission', at_target):
+        attempt(org, 'lookup-target-drift', expected='naming_database_unavailable')
+    assert checks == ['source', 'target'] and observe(org) == installed
+    originals = {r[1]: r[3] for r in installed['objects']['main']}
+
+    cases = {
+        'extra-trigger': ([variants['audit-trigger']], ['DROP TRIGGER synth_hazard']),
+        'body': (['DROP TRIGGER ordinary_stage_delete',
+                  'CREATE TRIGGER ordinary_stage_delete AFTER DELETE ON audit_log BEGIN SELECT 1; END'],
+                 ['DROP TRIGGER ordinary_stage_delete', originals['ordinary_stage_delete']]),
+        'target': (['DROP TRIGGER ordinary_stage_delete',
+                    originals['ordinary_stage_delete'].replace(' ON audit_log ', ' ON tasks ')],
+                   ['DROP TRIGGER ordinary_stage_delete', originals['ordinary_stage_delete']]),
+        'missing-guard': (['DROP TRIGGER ordinary_stage_dirty'], [originals['ordinary_stage_dirty']]),
+        'missing-index': (['DROP INDEX ordinary_stage_agent_cell_task_json'],
+                          [originals['ordinary_stage_agent_cell_task_json']]),
+        'inbound': (['CREATE TABLE unrelated(k INTEGER REFERENCES ordinary_stage_proof(id))'],
+                    ['DROP TABLE unrelated']),
+        'shadow-audit': (['CREATE TEMP TABLE audit_log(id)'], ['DROP TABLE temp.audit_log']),
+        'shadow-proof': (['CREATE TEMP TABLE ordinary_stage_proof(id)'], ['DROP TABLE temp.ordinary_stage_proof']),
+        'expression': (['CREATE INDEX synth_index ON audit_log(lower(action))'], ['DROP INDEX synth_index']),
+        'partial': (['CREATE INDEX synth_index ON audit_log(action) WHERE id>0'], ['DROP INDEX synth_index']),
+    }
+    for phase in ('absent', 'compare'):
+        if phase == 'compare':
+            attempt(org, 'lookup-install')
+        for key, (damage, restore) in cases.items():
+            setup_sql(org, damage)
+            before = observe(org)
+            try:
+                registry.reconcile_namespace(org, registry.capture_namespace(org.root, org.teams),
+                                             install=True, compare_only=phase == 'compare')
+            except ValueError as exc:
+                assert getattr(exc, 'code', None) == 'naming_database_unavailable', (phase, key, exc)
+            else:
+                raise AssertionError(('unsafe lookup accepted', phase, key))
+            assert before == observe(org)
+            record('lookup-' + phase + '-' + key, refused=True, preservation=True)
+            setup_sql(org, restore)
+        if phase == 'compare':
+            unchanged = observe(org)
+            assert registry.reconcile_namespace(org, registry.capture_namespace(org.root, org.teams),
+                                                install=True, compare_only=True)
+            assert unchanged == observe(org)
+    from runtime.orchestrator.producer_move import owner_for
+    from runtime.config import Settings
+    from runtime.daemon.org_state import OrgState
+    org.db.close()
+    org = OrgState.load(slug=SLUG, root=org.root, settings=Settings())
+    attached = observe(org)
+    assert set(attached['files']) - set(unchanged['files']) == {'org/.workflow-authority.json'}
+    assert all(attached['files'][k] == v for k, v in unchanged['files'].items())
+    assert org.naming_readiness == 'ready'
+    for name in ('identity_name_owners', 'identity_name_claims', 'identity_name_schema'):
+        assert attached['tables']['main.' + name] == unchanged['tables']['main.' + name]
+    org = reopen(org, 'lookup-clean')
+    owner = owner_for(org.db)
+    assert owner is not None
+    try:
+        before_epoch = owner.writer_epoch
+        with patch.object(owner, 'write_writer', wraps=owner.write_writer) as writes, patch.object(
+                org.workflow_authority, 'writer_interval',
+                          wraps=org.workflow_authority.writer_interval) as reserve:
+            assert registry.load_names(org) and org.naming_readiness == 'ready'
+            reserve.assert_not_called()
+            assert owner.writer_epoch == before_epoch
+            setup_sql(org, ['CREATE TEMP TABLE ordinary_stage_proof(id)'])
+            assert not registry.load_names(org)
+            assert org.naming_readiness == 'unavailable' and org.naming_diagnostic == 'naming_database_unavailable'
+            reserve.assert_called_once_with(publisher='identity_names_load')
+            assert [(v.args[0].publisher, v.args[0].state) for v in writes.call_args_list] == [
+                ('identity_names_load', 'active'), ('identity_names_load', 'unknown')]
+            record('lookup-load', unchanged_epoch=before_epoch, uncertain=True)
+    finally:
+        org.close()
 
 
 def case04(base: Path) -> None:

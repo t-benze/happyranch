@@ -5,7 +5,7 @@ CONSTANTS Boot, Repair, FinalFence
 \* Two successive delegates may look alike. The number stands for the whole
 \* dispatch proof. A change of epoch invalidates even the same dispatch.
 VARIABLES due, epoch, sent, retired, slot, taken, prepared, claims, stale,
-          lost, wired, valid, page, gate, account
+          lost, wired, valid, page, gate, account, storage
 vars == <<due, epoch, sent, retired, slot, taken, prepared, claims, stale,
           lost, wired, valid, page, gate>>
 Empty == <<0,0>>
@@ -24,6 +24,9 @@ Ready == due \in Ids /\ Clear /\ wired /\ valid
 NewAccount == [count |-> 0, first |-> 0, attempt |-> 1, phase |-> "take",
                sticky |-> FALSE, current |-> TRUE, wrong |-> FALSE]
 Init == /\ account = NewAccount
+        /\ storage \in {[raw |-> v, key |-> "gone", ready |-> FALSE,
+                         prepared |-> FALSE, claimed |-> FALSE, wrong |-> FALSE] :
+                         v \in {"gone","miss","hit"}}
         /\ due = 1 /\ epoch = 0 /\ sent = Boot /\ retired = Boot
         /\ slot = Empty /\ taken = IF Boot THEN Current ELSE Empty
         /\ prepared = [i \in Ids |-> Empty] /\ claims = [i \in Ids |-> 0] /\ stale = FALSE
@@ -87,7 +90,7 @@ Restore == /\ ~Clear /\ gate' = "restored"
 StartWork == \E i \in Ids : Prepare(i)
 Next == Original \/ Settle \/ Wire \/ Validate \/ Scan \/ Take \/ Lose
         \/ StartWork \/ (\E i \in Ids : Finish(i)) \/ Veto \/ Restore
-Spec == Init /\ [][Next /\ UNCHANGED account]_<<vars, account>>
+Spec == Init /\ [][Next /\ UNCHANGED <<account, storage>>]_<<vars, account, storage>>
         /\ WF_vars(Original) /\ WF_vars(Settle) /\ WF_vars(Scan)
         /\ WF_vars(Wire) /\ WF_vars(Validate) /\ WF_vars(Restore)
         /\ WF_vars(Take) /\ WF_vars(StartWork) /\ (\A i \in Ids : WF_vars(Finish(i)))
@@ -119,7 +122,7 @@ Retry == /\ account.phase = "retry" /\ account.current /\ ~account.sticky
 Fail == /\ account.phase = "fail" /\ (account.current \/ ~FinalFence)
         /\ account' = [account EXCEPT !.phase = "failed", !.wrong = ~account.current]
 RefusalNext == Fault \/ Change \/ Debit \/ Duplicate \/ Retry \/ Fail
-RefusalSpec == Init /\ [][RefusalNext /\ UNCHANGED vars]_<<vars, account>>
+RefusalSpec == Init /\ [][RefusalNext /\ UNCHANGED <<vars, storage>>]_<<vars, account, storage>>
                /\ WF_account(Fault) /\ WF_account(Debit) /\ WF_account(Retry) /\ WF_account(Fail)
 OnlyOwner == ~account.wrong
 BoundedDebit ==
@@ -129,4 +132,38 @@ BoundedDebit ==
     /\ (account.phase \in {"fail","failed"} => account.count = 3 \/ account.sticky)
     /\ (account.sticky => account.phase \notin {"take","retry"})
 Stops == <>(~account.current \/ account.phase = "failed")
+
+\* One changing audit ID among arbitrarily many unrelated covered misses.
+\* A key represents the disjunction of every conflict, including invalid
+\* evidence. "gone" includes replacement by a different action. Each move
+\* is one commit. A rollback or an ignored write that aborts stutters.
+Physical == {"gone","miss","hit"}
+Clean == IF storage.raw = "gone" THEN storage.key = "gone"
+         ELSE storage.key = storage.raw \/ storage.key = "dirty"
+Absent == IF storage.key = "dirty" THEN storage.raw = "miss"
+          ELSE storage.key \in {"gone","miss"}
+Install == /\ ~storage.ready
+           /\ storage' = [storage EXCEPT !.ready = TRUE, !.key = storage.raw]
+Write == /\ storage.ready
+         /\ \E v \in Physical :
+             \/ storage' = [storage EXCEPT !.raw = v, !.key = v]
+             \/ storage' = [storage EXCEPT !.raw = v,
+                            !.key = IF v = "gone" THEN v ELSE "dirty"]
+Promote == /\ storage.ready /\ storage.key = "dirty"
+           /\ \E proposed \in {"miss","hit"} :
+                /\ proposed = storage.raw \/ ~Repair
+                /\ storage' = [storage EXCEPT !.key = proposed]
+SelectReturn == /\ storage.ready /\ ~storage.prepared /\ ~storage.claimed /\ Absent
+                /\ storage' = [storage EXCEPT !.prepared = TRUE]
+FreshClaim == /\ storage.prepared
+              /\ LET win == Absent \/ ~FinalFence
+                 IN storage' = [storage EXCEPT !.prepared = FALSE, !.claimed = win,
+                                !.wrong = win /\ storage.raw = "hit"]
+LookupNext == Install \/ Write \/ Promote \/ SelectReturn \/ FreshClaim
+LookupSpec == /\ Init
+              /\ [][LookupNext /\ UNCHANGED <<vars, account>>]_<<vars, account, storage>>
+              /\ WF_storage(Install) /\ WF_storage(SelectReturn) /\ WF_storage(FreshClaim)
+Coverage == storage.ready => (Clean /\ (Absent = (storage.raw # "hit")))
+NoFalseClaim == ~storage.wrong
+LookupProgress == (<>[](storage.raw # "hit")) => <>storage.claimed
 =============================================================================

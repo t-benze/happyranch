@@ -1558,6 +1558,27 @@ Strict older readers may refuse; compatible-reader rollback preserves index/hist
 - **Graceful daemon shutdown preserves blocked-on-job recovery.** Uvicorn first bounds its open-HTTP/request-task drain to 5 seconds, then cancels remaining requests (including SSE) and enters lifespan teardown. The unchanged 60-second wrapper budget therefore reserves 30 seconds for job grace, up to 5 seconds for finalizers, and 20 seconds for other drains/overhead; this is not an overall hard cleanup deadline and does not waive native quiescence or DB-close barriers. Lifespan teardown first closes runner/attachment and task-queue producer admission, then fences job-terminal resume hooks and sends TERM before the first await and producer-runner drain. A Process already awaiting spawn is signalled on binding. The existing `TaskQueue.stop()` consumer/native drain stays after the runner/reaper drains. The final job phase waits out the remainder of 30 seconds from actual TERM, sends KILL and awaits finalizers before diagnostics drain and DB close. Daemon stop wrappers allow 60 seconds before KILL. This is THR-357 Fix 3 mitigation for graceful stops only. Jobs left running by a crash follow [automatic retained-job settlement](jobs-and-cleanup.md#automatic-retained-job-settlement); the rest of #1276 remains on hold. Startup job wiring resets the process-local resume fence. A genuinely owned signal request preserves the first actual timeout/cap/task/shutdown/Stop cause; a natural pre-signal exit keeps its result. The original job owner commits its row, terminal audit, producer observation and strict Pause disposition together; persistence failure remains unknown, never a fabricated terminal result. The stopped queue refuses `enqueue`, `put_nowait`, and `enqueue_if_absent` (`False`), so a terminal-job hook cannot claim the waiter during teardown. The task stays `in_progress(blocked_on_job)` with its session unchanged; startup Branch 3, the lifespan scan and the 30-second sweep rediscover only genuine all-terminal waits, subject to cancellation and Pause admission. Branch 3 and the sweep add a wake only when none is pending; the lifespan scan uses the ordinary enqueue, and the task claim admits only one. Unproven running jobs remain running/unknown. Resume headers and non-JSON `happyranch jobs show` expose the stored reason and exit code; the existing `task_resumed_from_jobs.job_outcomes` status values remain unchanged.
 
 
+## Ordinary result-stage coverage
+
+After workflow and native prerequisites and thread file installation,
+`OrgState.load` calls `Database.install_stage_lookup`. A deferred load still
+requires its own validation before any publication. Generic Database creation
+and runtime-audit do not install this extension. The first install holds
+the DB lock and one immediate transaction while it reads the indexed stage
+action in ID order, derives conflict keys and checks both directions of ID
+coverage before sealing version 1. An error rolls back DDL and data together.
+Later loads validate the sealed variant without scanning retained stages.
+An incomplete variant refuses use. Keep the compatible reader on rollback.
+
+Every audit insert, update, delete or replacement reconciles the old and
+destination IDs. Plain SQL only invalidates surviving stages. A proof is
+dirty while its raw bit differs from its certified bit. Only a checked
+promotion against all current stored cells can make them equal. Invalid
+payloads remain global vetoes. Native stage inserts promote inside their
+existing transaction. The committing helper owns its commit and the
+uncommitted helper leaves the enclosing owner in control. The audit ID,
+timestamp, action, payload encoding, prefixes and six columns are unchanged.
+
 ## Sequential ownership startup/recovery hold (THR336 U3a)
 
 OrgState attaches the holding-only `SequentialDispatcher` beside the historical

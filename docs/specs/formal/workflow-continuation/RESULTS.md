@@ -79,3 +79,21 @@ These checks update the `OrdinaryReturn` module only.
 
 The temporal counterexample uses the reported progress depth as above.
 The model does not establish physical capacity or release custody.
+
+## Stage coverage and fresh claims
+
+TLC 2.19, Java 21, one worker, seed 1, fingerprint 0. The three possible
+initial physical states are also held constant during the separate
+scheduling and refusal checks.
+
+| OrdinaryReturn config | Exit | Generated | Distinct | Outcome |
+| --- | ---: | ---: | ---: | --- |
+| lookup | 0 | 110 | 18 | Coverage, NoFalseClaim and LookupProgress hold |
+| negative-promotion | 12 | 35 | 11 | Coverage fails |
+| negative-lookup | 12 | 70 | 17 | NoFalseClaim fails |
+| periodic | 0 | 131457 | 28146 | Progress and safety hold |
+| boot | 0 | 90 | 63 | Single sweep progresses |
+| refusal | 0 | 105 | 87 | Bounded owner accounting holds |
+| negative-debit | 12 | 42 | 33 | OnlyOwner fails |
+| negative-wake | 13 | 24 | 21 | Progress fails |
+| negative-fence | 12 | 2749 | 999 | NoStaleClaim fails |

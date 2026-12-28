@@ -92,7 +92,10 @@ def _audit_shape(conn: sqlite3.Connection, objects: list[tuple]) -> None:
                 or row[3] != int(row[1].lower() not in ('id', 'payload')) or row[4] is not None
                 or row[5] != int(row[1].lower() == 'id')):
             _refuse()
-    if any(r[0] == 'trigger' and r[2].lower() == 'audit_log' for r in objects):
+    # A complete sealed stage lookup has exactly its source-defined audit
+    # triggers. All other triggers and partial or shadowed bundles refuse.
+    from runtime.infrastructure.db.stage_lookup import installed
+    if not installed(conn) and any(r[0] == 'trigger' and r[2].lower() == 'audit_log' for r in objects):
         _refuse()
     with closing(conn.execute('PRAGMA main.index_list(audit_log)')) as cursor:
         for index in cursor:

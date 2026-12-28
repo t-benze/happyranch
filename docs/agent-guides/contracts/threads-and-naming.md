@@ -590,7 +590,10 @@ an org-only, atomic three-table naming extension. Installer-only N-SAC-1 in
 `runtime/identities/admission.py` checks selected/actual DB ownership, task/audit
 shapes, closed naming interactions and unchanged workflow/Pause/move/naming
 validators inside the existing transaction; it builds no whole-release reference.
-Global workflow/legacy reference consumers remain strict and separate. Non-install
+The original trigger-free audit shape and the complete sealed
+[stage variant](runtime-lifecycle.md#ordinary-result-stage-coverage)
+are distinct. No other audit trigger qualifies. Global workflow/legacy
+reference consumers remain strict and separate. Non-install
 refreshes/readers keep their prior behavior. Finite synthetic verification uses
 `uv run --frozen python scripts/verify_naming_structural_admission.py --case B-SA-01
 --scratch NEW_ABSOLUTE_TASK_TMP_CHILD --evidence NEW_ABSOLUTE_EVIDENCE_CHILD`;

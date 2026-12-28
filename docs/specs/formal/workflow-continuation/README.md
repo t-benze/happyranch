@@ -106,3 +106,16 @@ agreement, including fault order, actor identity and JSON integer typing.
 Reader work and byte limits, SQLite progress and row charging, and classic
 admission exhaustion before the cancellation reserve also require separate
 evidence on the corresponding runtime paths.
+
+### Result-stage lookup
+
+Run the same pinned TLC command for `lookup.cfg`, `negative-promotion.cfg`
+and `negative-lookup.cfg`. The independent `LookupSpec` follows a changing
+audit ID. Installation and native writes publish a checked key atomically.
+Plain SQL dirties the key or removes the association when the stage leaves.
+A dirty read uses the current physical value. A writer may intervene after
+selection. A later hit cannot undo a committed claim. Fair progress assumes
+a lasting absence of conflicts and sufficient read budget. The controls
+allow a stale promotion or consume a selection without a fresh check.
+SQL shape, byte decoding, real transaction rollback and physical limits
+still require the native keeper.

@@ -10,6 +10,7 @@ import sqlite3
 import time
 from typing import Any
 
+from runtime.infrastructure.db import stage_lookup
 from runtime.infrastructure.db.authority_policy import AuthorityPolicyMixin
 from runtime.infrastructure.db.authority_v2_admission import OMISSION_KEY, _marker, _marker_matches
 from runtime.infrastructure.db.authority_v2_attempts import AuthorityV2AttemptsMixin
@@ -84,16 +85,26 @@ def _stage(raw: str | bytes, budget: _ReadBudget, decoder: json.JSONDecoder) -> 
 
 def _absence(conn: sqlite3.Connection, budget: _ReadBudget, *, task_id: str, agent: str,
              session: str, result_id: int, attempt_id: str, binding_id: str) -> None:
-    """The full action relation, including foreign and mixed-scope conflicts."""
+    """Prove omission anew, including unresolved writes in this transaction."""
     _require(conn.in_transaction, 'ordinary_snapshot_required')
-    # Scalar-only lookahead. Charge each candidate before fetching its cells
-    # by integer primary key in the same pinned snapshot. Never truncate.
+    _require(stage_lookup.installed(conn, budget=budget), 'ordinary_stage_unavailable')
+    budget.reserve(8192 + 4 * sum(map(len, (task_id, agent, session, attempt_id, binding_id))))
+    with closing(conn.cursor()) as seek:
+        seek.row_factory = None
+        for query, args in stage_lookup.probes(task_id, agent, session, result_id, attempt_id, binding_id):
+            budget.step()
+            budget.candidate()
+            seek.execute(query, args)
+            _require(seek.fetchone() is None, 'ordinary_stage_conflict')
+    # Do not let a dangling proof disappear through an inner join. Fetch
+    # only dirty IDs and their PK size headers before charging raw cells.
     query = """
-        SELECT id, typeof(task_id), length(CAST(task_id AS BLOB)),
-               typeof(agent), length(CAST(agent AS BLOB)),
-               typeof(payload), length(CAST(payload AS BLOB)), length(payload)
-        FROM audit_log INDEXED BY idx_audit_log_action
-        WHERE action='authority_policy_v2_result_stage' ORDER BY id
+        SELECT p.id, typeof(a.task_id), length(CAST(a.task_id AS BLOB)),
+               typeof(a.agent), length(CAST(a.agent AS BLOB)),
+               typeof(a.payload), length(CAST(a.payload AS BLOB)), length(a.payload)
+        FROM main.ordinary_stage_proof AS p INDEXED BY ordinary_stage_state
+        LEFT JOIN main.audit_log AS a ON a.id=p.id AND a.action='authority_policy_v2_result_stage'
+        WHERE p.state=2 ORDER BY p.id
     """
     decoder = _stage_decoder(budget)
     with closing(conn.cursor()) as sizes, closing(conn.cursor()) as data:
@@ -111,7 +122,7 @@ def _absence(conn: sqlite3.Connection, budget: _ReadBudget, *, task_id: str, age
             # UTF-8 text with one byte per character is ASCII. Charge the
             # wider representation on any mismatch (including embedded NUL).
             budget.reserve(768 + 4 * ((nt or 0) + (na or 0)) + size * (1 if size == chars else 4))
-            data.execute('SELECT task_id,agent,payload FROM audit_log WHERE id=?', (key,))
+            data.execute('SELECT task_id,agent,payload FROM main.audit_log WHERE id=?', (key,))
             physical_task, physical_agent, raw = data.fetchone()
             payload = _stage(raw, budget, decoder)
             budget.step()

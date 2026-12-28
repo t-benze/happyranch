@@ -1208,21 +1208,21 @@ dispatch or conflicting history cannot authorize recovery.
 
 An omitted v2 assessment requires absence of conflicting stage evidence
 across the whole indexed action, including foreign columns and payloads.
-The reader charges the bounded scan and decoding together. For flat ASCII
-objects up to 1,024 bytes with at most 18 members and no escapes, the
-JSON decoder supplies all name/value pairs. A shorter dictionary proves
-a duplicate key and refuses the record. Other inputs use the existing
-strict decoder with generic charges. Neither route treats invalid evidence
-as absence.
+In the current transaction the reader verifies the sealed org stage lookup,
+then seeks invalid evidence, result, attempt, binding and all four combinations
+of physical and payload task and agent with the payload session. Any hit
+refuses. The state index also selects every unresolved ID in order. Each
+requires a size check and a strict read by audit primary key in this view.
+The reader never promotes or repairs a record. The flat decoder checks
+duplicate members on small ASCII objects. Other inputs use the shared
+strict decoder. Selection gives no credit to the admission writer.
 
-One decoder serves the flat records in a single absence proof. Each
-record gets a fresh key memo and a reservation based on a conservative
-member bound before parsing. A worker's plain summary can be compared
-directly with the audit without an extra model round trip. Selection
-and admission each require a complete proof within the existing 8,192
-candidates, 65,536 traversals, 64 MiB, two million SQLite steps and five
-seconds. Other evidence consumes the same allowance. A retained history
-beyond capacity can keep refusing across restarts and repeated sweeps.
+Each fence still shares 8,192 candidates, 65,536 traversals, 64 MiB,
+two million SQLite steps and five seconds with the remaining proof.
+Unrelated certified misses require no payload reads. A large unresolved
+set or another exhausted dimension can still prevent progress. The raw
+attempt disjunction, omission marker, binding and dispatch proof remain
+mandatory. See [stage storage](runtime-lifecycle.md#ordinary-result-stage-coverage).
 
 Only active ordinary dependencies enter the bounded join observation; settled
 historical children and structural workflow carriers never impose a lifetime

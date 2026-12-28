@@ -942,10 +942,10 @@ stale-selection rejection at the reducer boundary, with zero persisted changes.
 | scratch | Generated counter carrier, first-task and second-visit IDs plus all four retained sequential ID forms pass real scratch preparation/manifest validation, canonical coverage and report discovery; malformed kind/digest/path components remain refused. No cleanup is performed. |
 | rediscovery | Coding v3 first-node real queue → prompt → scratch → launch COMMIT, plus an already-admitted queued/null DB restored into a fresh private runtime and rediscovered by `discover_pause_work` without Save/Allow. Both subprocess boundaries assert running/executing run, running visit/exact SID, in_progress native task/exact SID and rendered brief. Absolute `WORKFLOW_CODING_QUEUED_DB` exports/replays the actual pre-fix refused Coding DB, like the historical Draft export. |
 | ordinary_return | Trace intact delivery and both loss cuts (drop after dequeue and failed dependency read) through periodic and single-boot recovery. Verify the committed claim and executor input before the callback, then distinguish done with retained cleanup uncertainty from escalation with positive release. Keep ordinary worker Usage and reopen controls. |
-| ordinary_volume | Retain another 400 distinct 918-byte stages, a 64 KiB child summary and both together through the real claim. Check adjacent row exhaustion separately. Compare strict ordinary omission with the native reader at the last of 6,869 stage audits, including conflicting identities, malformed input, dispatch drift and budget exhaustion. Keep the volume through real admission for original delivery and periodic recovery. Run separately on both Python versions with and without `--pr2-classic`. |
+| ordinary_volume | Check transactional backfill, native projection, raw invalidation, replacement and stale promotion. Compare indexed seeks and the physical oracle. Retain 7,417 and 8,593 stages with 65,536 bytes of child output through original delivery, dropped periodic and single-boot repair and idle reopen. Retain another 400 distinct 918-byte stages, a 64 KiB child summary and both together through the real claim. Check adjacent row exhaustion separately. Compare strict ordinary omission with the native reader at the last of 6,869 stage audits, including conflicting identities, malformed input, dispatch drift and budget exhaustion. Keep the volume through real admission for original delivery and periodic recovery. Run separately on both Python versions with and without `--pr2-classic`. |
 | ordinary_validation | Interrupt the startup SQL deadline, then finish background validation before wiring or after Pause discovery. Check that invalid or exhausted validation cannot publish the return. |
 | ordinary_pages | Isolate the periodic source and Pause publishers after each loss. Check tail recovery beyond 32 source keys and 32 Pause controls, including single boot. |
-| ordinary_collisions | Reverse the winners of competing manager deliveries before and after dequeue. Check stale work across Resume and a second delegation to the same worker. |
+| ordinary_collisions | Reverse the winners of competing manager deliveries before and after dequeue. Check stale work across Resume and a second delegation to the same worker. Commit a projected hit, dirty replacement or malformed payload after preparation. Verify writer refusal, rollback, near misses and reversed commit order. |
 | ordinary_scale | At 0, 4, 12 and 61 unrelated settled sources, keep the target first. Compare the ordinary control, intact escalation, and both losses through periodic and single-boot recovery. Keep each layout and runtime separate. The scale groups record statements, plans, materialized rows and text/blob bytes, native ledger charges and outer lock wait/hold for the dependency reads. For envelope and coding scan labels, match the statement fingerprint to the SQL and check the work behind the plan. The time groups omit those observers. Measure through the writer’s post-commit callback and identify the fixture gate before dequeue. A missed claim has no latency sample. |
 | ordinary_mail | Trace the membership query in the snapshot that distinguishes ordinary work from notifications and the drained control wake. Delay both kinds of old return across a new two-member Start. Check stale refusal, rollback of a nonempty delivery before commit, mail arriving after snapshot, explicit spending and the drained wake. |
 | ordinary_contention | Complete eight admission captures before dequeue or overlap the last snapshot with the first eligibility read, prepared child read or final writer. Check roster order and nesting, a real timeout, concurrent writer and other-org progress, bounded diagnostic volume, changed manager bytes at admission and healthy rediscovery. |
@@ -962,6 +962,34 @@ stale-selection rejection at the reducer boundary, with zero persisted changes.
 | allocation_race | A concurrent ordinary SQLite writer allocates only after the workflow transaction. |
 | retained_ids | Old hash, carrier, first-task and visit IDs stay linked through full and scoped history. |
 | numbering | Atomic run numbers, replay, rollback, legacy rows, views, briefs, CLI and wake labels. |
+
+**Cross-version ordinary volume.** The normal `ordinary_volume` selector
+starts all three `physical` phases on current source. For an upgrade check,
+use the same child from `scripts/workflow_ordinary_return_cases.py::run_cases`
+and its private environment. Run these phases as separate processes, in
+order, with the same fresh 0700 home and layout for each group.
+
+| Phase argument | Working directory |
+| --- | --- |
+| `lose:drop:done:physical-old-X` | Verified pre-lookup source with the ordinary return keeper |
+| `boot:drop:done:physical-old-X` | Current source |
+| `reopen:drop:done:physical-old-X` | Current source |
+
+Use the absolute frozen interpreter for each process. Pass `-c`, the keeper’s
+`child` string, the phase argument, the absolute home, optional
+`--pr2-classic` and `--sequential=ordinary_volume`. Feed the Python here-document
+from `scripts/test-workflow-schema-load.sh` on stdin. Check the child and
+here-document match between versions and verify each printed source path.
+Keep the old package out of the current interpreter’s search path. The
+losing child drains without claiming. Before the first install, boot adds
+the conflicting raw row and unrelated rows to that very file. Check the
+unchanged backfill and a discovery veto with no put or claim, then a single
+step 3 → 4 after removing only the hit. Reopen must stay idle. Record every
+exit and remove the private home even on failure.
+
+Repeat with `X` replaced in all three arguments by each other key in
+`_physical_seed`’s `bad` table, including the `raw_only` additions. Run each
+group with both layouts on 3.12 and 3.14.
 
 Retain the ordinary focused keepers on **both** Python versions:
 `--start2=all`, `--setup-admission=all`, `--generic-abi=all`, `--s8a=all`,

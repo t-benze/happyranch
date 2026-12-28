@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 from contextlib import closing, contextmanager, ExitStack
 from datetime import datetime, timezone
 import json
@@ -51,7 +52,12 @@ OUTCOMES = dict(develop='produced', review='APPROVE', qa='PASS', finalize='merge
 TERMINAL_RETURNS = ('nested', 'recovered-child', 'refused-child')
 RECOVERY_CASES = ('resume', 'pause', 'landed', 'unlaunched')
 FAILED_CHILDREN = ('refused-child', 'blocked-child', 'executor-child', 'retry-child', 'capped-child')
-QUESTION = 'Does a separate authorization exist for the proposed out-of-scope work?'
+ESCALATION = dict(trigger='The child reported a scope conflict.', blocked_work='The next change is on hold.',
+                  authority_gap='The current brief excludes the change.',
+                  decision_requested='May the manager extend the scope?',
+                  recommendation='Keep the current boundary.')
+QUESTION = 'The child reported a scope conflict.\nThe next change is on hold.\nThe current brief excludes the change.'
+ANSWER = 'May the manager extend the scope?\nKeep the current boundary.'
 
 
 def run_cases(shell: dict, *, usage: bool = False, volume: bool = False, opportunity: str = '') -> None:
@@ -78,12 +84,15 @@ with guardian_test_scope():
     if opportunity:
         groups = []
         if opportunity == 'ordinary_validation':
+            groups.extend((f'intact:none:done:{case}',) for case in ('absent-names', 'broken-lookup'))
             for order, loss in (('early', 'drop'), ('late', 'fault'), ('invalid', 'drop'), ('exhaust', 'fault')):
                 phases = ['lose', 'boot']
                 if order in ('early', 'late'):
                     phases.append('reopen')
                 groups.append(tuple(f'{name}:{loss}:escalate:{order}' for name in phases))
         elif opportunity == 'ordinary_failures':
+            for cut in ('admit', 'claim', 'refusal', 'replaced', 'winner', 'publish', 'displaced', 'returned', 'decision'):
+                groups.append(tuple(f'{name}:none:escalate:cut-{cut}' for name in ('intact', 'reopen')))
             groups.append(('periodic:drop:done:legacy', 'reopen:drop:done:legacy'))
             for case in TERMINAL_RETURNS:
                 ending = 'done' if case == 'nested' else 'escalate'
@@ -114,6 +123,9 @@ with guardian_test_scope():
                 route, loss = ('periodic', cut) if cut in ('busy', 'drift') else ('intact', 'none')
                 groups.append(tuple(f'{name}:{loss}:escalate:{cut}' for name in (route, 'reopen')))
         elif opportunity == 'ordinary_collisions':
+            for route in ('native', 'dirty', 'malformed'):
+                for outcome in ('stop', 'rollback', 'miss', 'reverse'):
+                    groups.append(tuple(f'{name}:none:done:peer-{route}-{outcome}' for name in ('intact', 'reopen')))
             for origin in ('original', 'repair'):
                 for scenario in ('pending', 'prepared', 'live', 'late', 'next-taken', 'next-pending', 'resume'):
                     for end in ('done', 'escalate'):
@@ -127,8 +139,16 @@ with guardian_test_scope():
                 groups.append(tuple(f'{name}:{loss}:escalate:tail' for name in ('lose', 'boot', 'reopen')))
     elif volume:
         groups = [('volume:none:done', 'reopen:none:done'), ('volume:drop:done', 'reopen:drop:done')]
+        groups.append(tuple(f'{name}:drop:done:physical' for name in ('lose', 'boot', 'reopen')))
         for loss, size in (('none', 'growth'), ('none', 'large'), ('drop', 'combined')):
             groups.append((f'volume:{loss}:done:{size}', f'reopen:{loss}:done:{size}'))
+        for size in ('dense-7417', 'dense-8593'):
+            for route, loss, outcome in (('periodic', 'drop', 'select'), ('intact', 'none', 'stop'),
+                                         ('intact', 'none', 'miss')):
+                groups.append(tuple(f'{name}:{loss}:done:{size}-{outcome}' for name in (route, 'reopen')))
+            for route, loss in (('intact', 'none'), ('periodic', 'drop'), ('lose', 'drop')):
+                phases = [route, 'boot'] if route == 'lose' else [route]
+                groups.append(tuple(f'{name}:{loss}:done:{size}' for name in [*phases, 'reopen']))
     elif not usage:
         for route in ('intact', 'periodic', 'lose'):
             for loss in (('none',) if route == 'intact' else ('drop', 'fault')):
@@ -237,6 +257,8 @@ def _background_settings(shell: dict) -> SimpleNamespace:
 
 
 def _initialize(shell: dict, home: Path, mode: str) -> None:
+    if mode == 'volume:none:done':
+        _stage_storage(home / 'stage-storage.db')
     runtime = RuntimeDir.init(home / 'runtime')
     runtimes.register(runtime.root)
     root = runtime.orgs_dir / 'scratch'
@@ -256,6 +278,24 @@ def _initialize(shell: dict, home: Path, mode: str) -> None:
     with closing(shell['initialize_fresh_org_database'](paths.db_path, expected_org_slug='scratch')) as db:
         shell['initialize_fresh_reviewer_agents'](paths, db)
         _layout(shell, db, 'creation')
+        assert not db.execute("SELECT name FROM sqlite_schema WHERE name GLOB 'ordinary_stage_*'").fetchone()
+        if mode.endswith((':absent-names', ':broken-lookup')):
+            from runtime.infrastructure.team_move_store import install_team_move_schema
+            install_team_move_schema(db, org_slug='scratch')
+            if mode.endswith(':broken-lookup'):
+                db.install_stage_lookup()
+                with db.workflow_schema_transaction() as conn:
+                    conn.execute('DROP INDEX ordinary_stage_agent_cell_task_json').close()
+        if mode.endswith(':dense-7417') and not mode.startswith('periodic:'):
+            # Untouched pre-extension records, including a BLOB and an ID gap.
+            with db.workflow_schema_transaction() as conn:
+                for i in (1, 3, 4):
+                    conn.execute("INSERT INTO audit_log(task_id,agent,action,payload,timestamp) "
+                                 "VALUES ('foreign','peer','authority_policy_v2_result_stage',?,'old')",
+                                 (json.dumps(dict(result_id=-i)).encode(),)).close()
+                    if i == 1:
+                        conn.execute("INSERT INTO audit_log(task_id,agent,action,timestamp) "
+                                     "VALUES ('foreign','peer','unrelated','old')").close()
     if mode.endswith(':busy'):
         peer = runtime.orgs_dir / 'peer'
         shell['_seed_skeleton'](peer, from_example=None)
@@ -364,7 +404,7 @@ async def _callback(shell: dict, f: Any, sid: str, prompt: str) -> None:
             _pending_input(f, task, sid, binding, prompt)
         if action == 'causal':
             assert body['manager_self_evaluation']['what_not_to_escalate']['applicability'] == 'applies'
-            body['decision'] = dict(action='escalate', reason=QUESTION)
+            body.update(decision=dict(action='escalate', escalation=ESCALATION), output_summary=ANSWER)
         elif action == 'mail-start':
             body['decision'] = await shell['dr_compose'](f, count=2, overrides=dict(operation_key='later-start'))
         elif action == 'mail-wait':
@@ -379,6 +419,8 @@ async def _callback(shell: dict, f: Any, sid: str, prompt: str) -> None:
         elif action in ('delegate', 'missing-link', 'invalid-link', 'retry', 'over-depth', 'remote-retry'):
             if f.scenario in ('spent', 'later') and f.entries[-1][0] == 'causal':
                 _pending_input(f, task, sid, binding, prompt, tagged=True)
+                if f.cut == 'returned':
+                    _returned(f)
             body['decision'] = dict(action='delegate', agent=WORKER, prompt='ordinary work')
             if f.scenario == 'spent':
                 body['decision']['attributes'] = {'label': 'private'}
@@ -411,13 +453,13 @@ async def _callback(shell: dict, f: Any, sid: str, prompt: str) -> None:
                 assessment['what_to_escalate']['applicability'] = 'applies'
                 assessment['what_not_to_escalate']['applicability'] = 'does_not_apply'
                 f.assessment = assessment
-                body['decision'] = dict(action=action, reason=QUESTION)
+                body.update(decision=dict(action='escalate', escalation=ESCALATION), output_summary=ANSWER)
             else:
                 body['decision'] = dict(action='done', summary='Ordinary work complete')
     elif task_id in f.children:
         assert agent == WORKER and task.parent_task_id == f.parent
         action = 'child'
-        if f.phase == 'volume' and f.scenario in ('large', 'combined'):
+        if f.scenario in ('large', 'combined') or f.scenario.startswith('dense-'):
             body['output_summary'] = 'w' * 65536
         if task_id == getattr(f, 'failed_child', None):
             body.update(status='blocked', confidence=0, output_summary='Private child blocker')
@@ -438,7 +480,14 @@ async def _callback(shell: dict, f: Any, sid: str, prompt: str) -> None:
     probe = f.scenario in ('manager-tail', 'child-tail') and action in ('delegate', 'child')
     if probe:
         await _active_producer(f, task_id, sid, 'input')
+    if f.cut and action == 'escalate':
+        _prior_attempts(f)
+    if f.cut == 'admit' and action == 'escalate':
+        await _admission_cut(f, body, binding)
     response = await f.client.post(API + '/' + task_id + '/completion', headers=f.auth, json=body)
+    if f.cut == 'admit' and action == 'escalate':
+        assert response.status_code == 200
+        await _admission_replay(f, body)
     assert response.status_code == 200, (action, response.status_code)
     f.clock.append(('report', task_id, time.monotonic_ns()))
     if hasattr(f, 'views') and task_id in f.children:
@@ -518,11 +567,235 @@ def _reader(f: Any) -> sqlite3.Connection:
     return sqlite3.connect(f.db_path.as_uri() + '?mode=ro', uri=True, timeout=0)
 
 
+def _stage_storage(path: Path) -> None:
+    """Direct WAL observations of legacy install and plain writers, before org startup."""
+    from runtime.infrastructure.database import Database
+
+    action = 'authority_policy_v2_result_stage'
+    insert = 'INSERT INTO audit_log(id,task_id,agent,action,payload,timestamp) VALUES (?,?,?,?,?,?)'
+    old = [(i, 'foreign', 'peer', action if i != 9 else 'unrelated', raw, 'old')
+           for i, raw in ((2, '{"result_id":7}'), (9, None), (17, b'{"result_id":4,"result_id":7}'),
+                          (23, b'{"result_id":9}'))]
+    proofs = 'SELECT id,state FROM ordinary_stage_proof ORDER BY id'
+
+    def rows(c: sqlite3.Connection, sql: str) -> list[tuple]:
+        with closing(c.execute(sql)) as cursor:
+            return list(map(tuple, cursor))
+
+    def snapshot(c: sqlite3.Connection) -> tuple:
+        return (rows(c, 'SELECT * FROM sqlite_schema ORDER BY rowid'),
+                rows(c, 'SELECT * FROM audit_log ORDER BY id'), rows(c, 'SELECT * FROM sqlite_sequence'))
+
+    def rejected(c: sqlite3.Connection, sql: str, args: tuple = ()) -> None:
+        try:
+            c.execute(sql, args).close()
+        except sqlite3.DatabaseError:
+            return
+        raise AssertionError(('accepted forbidden maintenance', sql))
+
+    with closing(Database(path)) as db, closing(sqlite3.connect(path)) as peer:
+        assert not rows(peer, "SELECT name FROM sqlite_schema WHERE name GLOB 'ordinary_stage_*'")
+        with peer:
+            peer.executemany(insert, old).close()
+        before = snapshot(peer)
+        assert hasattr(db, 'install_stage_lookup'), 'no org installer for existing stage audits'
+        from runtime.infrastructure.db import stage_lookup
+        with db.workflow_schema_transaction() as conn:
+            try:
+                db.install_stage_lookup()
+            except ValueError:
+                assert conn.in_transaction and snapshot(conn) == before
+            else:
+                raise AssertionError('committed caller transaction')
+
+        project = stage_lookup.promote
+        for fault in ('after-ddl', 'midway', 'skip-middle', 'before-commit'):
+            seen = []
+
+            def interrupted(c: sqlite3.Connection, key: int) -> None:
+                seen.append(key)
+                assert snapshot(peer) == before
+                if fault == 'skip-middle' and key == 17:
+                    return
+                if fault == 'after-ddl' or fault == 'midway' and key == 17:
+                    raise sqlite3.OperationalError('private interruption')
+                project(c, key)
+
+            def stop_commit(op: int, arg: str, *rest: object) -> int:
+                return (sqlite3.SQLITE_DENY if op == sqlite3.SQLITE_TRANSACTION and arg == 'COMMIT'
+                        and fault == 'before-commit' else sqlite3.SQLITE_OK)
+
+            with db._lock, patch.object(stage_lookup, 'promote', interrupted):
+                db._conn.set_authorizer(stop_commit)
+                try:
+                    db.install_stage_lookup()
+                except sqlite3.DatabaseError:
+                    assert not db.in_transaction
+                else:
+                    raise AssertionError(('partial coverage committed', fault))
+                finally:
+                    db._conn.set_authorizer(None)
+            assert seen == {'after-ddl': [2], 'midway': [2, 17]}.get(fault, [2, 17, 23])
+            with closing(sqlite3.connect(path)) as independent:
+                assert snapshot(independent) == snapshot(peer) == before
+            print('INSTALL rollback', fault, seen, flush=True)
+        # One writer owns the entire build. Before it starts, even schema
+        # inspection must wait behind a writer, and during it no peer may slip in.
+        with db._lock:
+            timeout = db._conn.execute('PRAGMA busy_timeout').fetchone()[0]
+            db._conn.execute('PRAGMA busy_timeout=0').close()
+            peer.execute('BEGIN IMMEDIATE').close()
+            peer.execute("UPDATE audit_log SET timestamp='committed-first' WHERE id=17").close()
+            try:
+                db.install_stage_lookup()
+            except sqlite3.OperationalError as exc:
+                assert exc.sqlite_errorcode == sqlite3.SQLITE_BUSY
+            else:
+                raise AssertionError('installed across a competing writer')
+            finally:
+                db._conn.execute(f'PRAGMA busy_timeout={timeout}').close()
+                peer.commit()
+        before = snapshot(peer)
+        peer.execute('PRAGMA busy_timeout=0').close()
+        locked = []
+
+        def contend(c: sqlite3.Connection, key: int) -> None:
+            assert c.in_transaction and db._lock._is_owned()
+            try:
+                peer.execute('BEGIN IMMEDIATE').close()
+            except sqlite3.OperationalError as exc:
+                assert exc.sqlite_errorcode == sqlite3.SQLITE_BUSY
+                locked.append(key)
+            else:
+                raise AssertionError('backfill gap')
+            project(c, key)
+
+        with patch.object(stage_lookup, 'promote', contend):
+            db.install_stage_lookup()
+        assert locked == [2, 17, 23]
+        installed = snapshot(peer)
+        assert installed[1:] == before[1:] and rows(peer, proofs) == [(2, 0), (17, 1), (23, 0)]
+        with patch.object(stage_lookup, 'promote', side_effect=AssertionError('replayed old history')):
+            db.install_stage_lookup()
+        assert snapshot(peer) == installed
+        stale = rows(peer, 'SELECT certified,invalid,result_key,attempt_key,binding_key,sid,task_cell,'
+                     'task_json,agent_cell,agent_json FROM ordinary_stage_proof WHERE id=2')[0]
+        with peer:
+            peer.execute("UPDATE audit_log SET payload=? WHERE id=2", ('{"result_id":8}',)).close()
+        assert rows(peer, proofs) == [(2, 2), (17, 1), (23, 0)]
+        update = ('UPDATE ordinary_stage_proof SET certified=raw,invalid=?,result_key=?,attempt_key=?,'
+                  'binding_key=?,sid=?,task_cell=?,task_json=?,agent_cell=?,agent_json=? WHERE id=2')
+        for c in (peer, db._conn):
+            with db._lock, c:
+                rejected(c, 'UPDATE ordinary_stage_proof SET raw=certified WHERE id=2')
+                rejected(c, update, stale[1:])
+                rejected(c, 'DELETE FROM ordinary_stage_proof WHERE id=2')
+                rejected(c, 'REPLACE INTO ordinary_stage_proof(id) VALUES (2)')
+                rejected(c, 'UPDATE OR REPLACE ordinary_stage_proof SET id=23 WHERE id=2')
+                assert rows(c, proofs)[0] == (2, 2)
+        for statement, expected in (
+            ("REPLACE INTO audit_log SELECT id,task_id,agent,action,payload,timestamp FROM audit_log WHERE id=23",
+             [(2, 2), (17, 1), (23, 2)]),
+            ("REPLACE INTO audit_log VALUES(23,'t','m','other',NULL,'now')", [(2, 2), (17, 1)]),
+            (f"REPLACE INTO audit_log VALUES(9,'t','m','{action}',NULL,'now')",
+             [(2, 2), (9, 2), (17, 1), (23, 0)]),
+            ('UPDATE OR REPLACE audit_log SET id=23 WHERE id=17', [(2, 2), (23, 2)]),
+            ('UPDATE OR REPLACE audit_log SET id=23 WHERE id=9', [(2, 2), (17, 1)]),
+            ('UPDATE audit_log SET id=41 WHERE id=17', [(2, 2), (23, 0), (41, 2)]),
+        ):
+            baseline = rows(peer, proofs)
+            peer.execute(statement).close()
+            assert rows(peer, proofs) == expected
+            with closing(sqlite3.connect(path)) as check:
+                assert rows(check, proofs) == baseline
+            peer.rollback()
+            assert rows(peer, proofs) == baseline
+            with peer:
+                peer.execute(statement).close()
+            with closing(sqlite3.connect(path)) as check:
+                assert rows(check, proofs) == expected
+            with peer:
+                peer.execute('DELETE FROM audit_log').close()
+                peer.executemany(insert, old).close()
+                peer.execute("UPDATE audit_log SET payload=? WHERE id=2", ('{"result_id":8}',)).close()
+            with db.workflow_schema_transaction() as conn:
+                for key in (17, 23):
+                    project(conn, key)
+            assert rows(peer, proofs) == baseline
+        print('INSTALL fresh/old, stale promotion, replacement and rollback', flush=True)
+        # Native helpers retain different transaction owners. Cut the raw
+        # insert, the projection and standalone commit independently.
+        with peer:
+            peer.execute('DELETE FROM audit_log').close()
+        payload = {'result_id': 37, 'a': '非ASCII'}
+        native = ('t', 'm', action, payload)
+        for canonical in (False, True):
+            with db.workflow_schema_transaction() as conn:
+                conn.execute("INSERT INTO audit_log VALUES (1,'t','m','other',NULL,'s')").close()
+                conn.execute('SAVEPOINT caller').close()
+                ident = db.insert_audit_log_uncommitted(*native, canonical_payload=canonical)
+                text = json.dumps(payload, sort_keys=True, separators=(',', ':'), ensure_ascii=False) if canonical else json.dumps(payload)
+                assert rows(conn, 'SELECT id,payload FROM audit_log ORDER BY id') == [(1, None), (ident, text)]
+                assert rows(conn, proofs) == [(ident, 0)]
+                assert not rows(peer, proofs) and not rows(peer, 'SELECT * FROM audit_log')
+                conn.execute('ROLLBACK TO caller').close()
+                assert rows(conn, 'SELECT id FROM audit_log') == [(1,)] and not rows(conn, proofs)
+                conn.execute('DELETE FROM audit_log').close()
+        for inline in (False, True):
+            method = db.insert_audit_log if inline else db.insert_audit_log_uncommitted
+            for cut in ('projection', 'ignored', 'skipped', 'commit' if inline else 'outer'):
+                def stop_write(op: int, arg: str, *rest: object) -> int:
+                    return (sqlite3.SQLITE_DENY if op == sqlite3.SQLITE_TRANSACTION and arg == 'COMMIT'
+                            and cut == 'commit' else sqlite3.SQLITE_OK)
+
+                with db._lock, ExitStack() as stack:
+                    c = db._conn
+                    if cut == 'skipped':
+                        stack.enter_context(patch.object(stage_lookup, 'promote', return_value=None))
+                    if cut == 'projection':
+                        stack.enter_context(patch.object(stage_lookup, 'promote',
+                            side_effect=sqlite3.OperationalError('private projection failure')))
+                    if cut == 'ignored':
+                        c.execute('CREATE TEMP TRIGGER skip_key BEFORE INSERT ON main.ordinary_stage_proof '
+                                  'BEGIN SELECT RAISE(IGNORE); END').close()
+                    c.set_authorizer(stop_write)
+                    try:
+                        method(*native)
+                        assert cut == 'outer' and db.in_transaction and rows(c, proofs), (
+                            'unexpected native success', cut, inline, rows(c, proofs))
+                    except sqlite3.DatabaseError:
+                        assert cut != 'outer' and not rows(c, proofs) and not rows(c, 'SELECT * FROM audit_log')
+                    finally:
+                        c.set_authorizer(None)
+                        c.rollback()
+                        if cut == 'ignored':
+                            c.execute('DROP TRIGGER temp.skip_key').close()
+                    assert not rows(peer, proofs) and not rows(peer, 'SELECT * FROM audit_log')
+                print('WRITER rollback', inline, cut, flush=True)
+        key = db.insert_audit_log(*native)
+        empty = db.insert_audit_log('t', 'm', action, {})
+        assert rows(peer, proofs) == [(key, 0), (empty, 1)]
+        assert rows(peer, 'SELECT id,payload FROM audit_log ORDER BY id') == [(key, json.dumps(payload)), (empty, None)]
+        with peer:
+            peer.execute('CREATE TEMP TRIGGER skip_dirty BEFORE UPDATE OF raw ON main.ordinary_stage_proof '
+                         'BEGIN SELECT RAISE(IGNORE); END').close()
+            rejected(peer, 'UPDATE OR IGNORE audit_log SET payload=NULL WHERE id=?', (key,))
+            assert rows(peer, proofs) == [(key, 0), (empty, 1)]
+            assert rows(peer, 'SELECT id,payload FROM audit_log ORDER BY id')[0] == (key, json.dumps(payload))
+        with closing(Database(path)) as other:
+            final = other.insert_audit_log(*native)
+            assert rows(peer, proofs)[-1] == (final, 0) and final > empty
+        print('WRITER distinct handles, standalone, canonical and caller rollback', flush=True)
+
+
+
 def _stage_volume(f: Any) -> None:
     """Commit the representative volume before the unassisted worker take."""
     from runtime.models import authority_policy_v2_attempt_id
 
-    _, parent, sid, result_id = f.entries[-2]
+    dense = f.scenario.startswith('dense-')
+    early = dense and f.entries[-1][0] == 'delegate'
+    _, parent, sid, result_id = f.entries[-1 if early else -2]
     assert (parent, sid) == (f.parent, f.previous)
     binding = f.db.get_authority_policy_v2_session_binding(
         root_task_id=parent, manager_agent=MANAGER, manager_session_id=sid)
@@ -544,7 +817,12 @@ def _stage_volume(f: Any) -> None:
             selector_id='selector', assessment_digest='b' * 64, owner_attempt_id=f'owner-{index}',
             origin_boot_id='boot', finalization_state='unfinalized')
         scope, actor = f'foreign-{index}', 'other'
-        if damage == 'conflict':
+        if dense:
+            payload.update(manager_session_id=sid, manager_agent=MANAGER, root_task_id=f'other-{index}')
+            actor = MANAGER
+        if damage in ('last-hit', 'last-miss'):
+            payload.update(root_task_id=parent if damage == 'last-hit' else 'elsewhere', manager_agent='foreign')
+        elif damage == 'conflict':
             payload['result_id'] = result_id
         elif damage == 'attempt':
             payload['attempt_id'] = attempt
@@ -560,6 +838,27 @@ def _stage_volume(f: Any) -> None:
                 actor = MANAGER
             else:
                 payload['manager_agent'] = MANAGER
+        elif damage in ('X', 'Y', 'X-sid', 'Y-sid', 'X-task', 'Y-agent'):
+            payload.update(manager_session_id=sid + ('!' if damage.endswith('sid') else ''),
+                           root_task_id='other' if damage.startswith('X') else parent,
+                           manager_agent=MANAGER if damage.startswith('X') else 'other')
+            if damage.startswith('X') and damage != 'X-task':
+                scope = parent
+            if damage.startswith('Y') and damage != 'Y-agent':
+                actor = MANAGER
+        elif damage == 'wide':
+            payload['result_id'] = result_id + 2 ** 64
+        elif damage == 'decimal':
+            payload['result_id'] = str(result_id + 2 ** 64)
+        elif damage == 'null':
+            payload['result_id'] = None
+        elif damage == 'missing':
+            del payload['result_id']
+        elif damage in ('optional', 'columns-only'):
+            payload.update(attempt_id=None, binding_id=[], manager_agent=13, root_task_id={},
+                           manager_session_id=sid)
+            if damage == 'columns-only':
+                scope, actor = parent, MANAGER
         elif damage == 'boolean':
             payload['result_id'] = True
         elif damage == 'float':
@@ -603,26 +902,30 @@ def _stage_volume(f: Any) -> None:
         original = tuple(f.conn.execute(totals, (action,)).fetchone())
         added, added_bytes = 6869 - original[0], 6309334 - original[1]
         width, extra = divmod(added_bytes - 1024, added - 1)
+        target = int(f.scenario.split('-')[1]) if dense else 7269 if f.scenario in ('growth', 'combined') else 6869
         with f.conn:
-            f.conn.executemany(insert, (foreign(i, width + int(i < extra), '') for i in range(added - 1))).close()
-            with closing(f.conn.execute(insert, foreign(added - 1, 1024, ''))) as cursor:
-                f.last = cursor.lastrowid
+            reserve_last = dense and f.scenario.endswith(('-select', '-stop', '-miss'))
+            for last in range(target - original[0] - int(reserve_last)):
+                size = (1024 if last == added - 1 else width + int(last < extra)) if last < added else 918
+                scope, actor, _, raw, _ = foreign(last, size, '')
+                f.last = f.db.insert_audit_log_uncommitted(scope, actor, action, json.loads(raw))
+                if last == added - 1:
+                    assert tuple(f.conn.execute(totals, (action,)).fetchone()) == (6869, 6309334, 1024)
         assert not f.conn.in_transaction
+        now = f.conn.execute('SELECT timestamp FROM audit_log WHERE id=?', (f.last,)).fetchone()[0]
         f.volumes = totals, (action,)
-        assert tuple(f.conn.execute(*f.volumes).fetchone()) == (6869, 6309334, 1024)
-        f.volume = (6869, 6309334, 1024)
-        last, size = added - 1, 1024
-        if f.scenario in ('growth', 'combined'):
-            # Keep a distinct committed suffix through rediscovery, selection
-            # and the actual claim. Only the fault probes may roll back.
-            with f.conn:
-                for last in range(added, added + 400):
-                    with closing(f.conn.execute(insert, foreign(last, 918, ''))) as cursor:
-                        f.last = cursor.lastrowid
-            size = 918
-            f.volume = (7269, 6309334 + 400 * size, 1024)
-        assert not f.conn.in_transaction
-        f.summary = 'w' * 65536 if f.scenario in ('large', 'combined') else 'Private return'
+        f.volume = (target, 6309334 + (target - 6869) * 918, 1024)
+        f.summary = 'w' * 65536 if dense or f.scenario in ('large', 'combined') else 'Private return'
+        if reserve_last:
+            f.last_pair = tuple(foreign(last + 1, 918, name) for name in ('last-hit', 'last-miss'))
+            assert tuple(f.conn.execute(*f.volumes).fetchone()) == (target - 1, f.volume[1] - 918, 1024)
+            return
+        if dense:
+            with closing(_reader(f)) as reader:
+                assert reader.execute(*f.volumes).fetchone() == f.volume
+                assert reader.execute('SELECT count(*) FROM ordinary_stage_proof WHERE state=0').fetchone() == (target,)
+            print('DENSE committed', f.mode, f.volume, 'old', original, 'before child', early, flush=True)
+            return
         with closing(_reader(f)) as reader:
             assert reader.execute(*f.volumes).fetchone() == f.volume
             assert reader.execute('SELECT output_summary FROM task_results WHERE task_id=?',
@@ -631,10 +934,13 @@ def _stage_volume(f: Any) -> None:
         if f.scenario == 'combined':
             f.suffix = [foreign(last + n, 918, '') for n in range(1, 1325)]
         f.oracle = dict(task_id=parent, agent=MANAGER, result_id=result_id)
+        f.derived_attempt = attempt
         f.samples = {name: foreign(last, size, name) for name in (
             'clean', 'conflict', 'attempt', 'binding', 'identity', 'both-columns', 'task-column', 'agent-column',
             'duplicate', 'same', 'escaped', 'nested-duplicate', 'malformed', 'boolean', 'float',
-            'constant', 'root', 'bom', 'utf8', 'other-session', 'nested', 'order', 'exhaust')}
+            'constant', 'root', 'bom', 'utf8', 'other-session', 'nested', 'order', 'exhaust',
+            'X', 'Y', 'X-sid', 'Y-sid', 'X-task', 'Y-agent', 'wide', 'decimal', 'null', 'missing',
+            'optional', 'columns-only')}
         with closing(f.conn.execute(
                 "EXPLAIN QUERY PLAN SELECT id,typeof(payload),length(CAST(payload AS BLOB)) "
                 "FROM audit_log INDEXED BY idx_audit_log_action "
@@ -643,6 +949,19 @@ def _stage_volume(f: Any) -> None:
         assert any('SEARCH audit_log USING INDEX idx_audit_log_action' in line for line in plan), plan
         print('VOLUME plan', plan, flush=True)
         print('VOLUME prefix', original, 'added', added, 'count/bytes/max', (6869, 6309334, 1024), flush=True)
+
+
+def _persistent_volume(reader: sqlite3.Connection, f: Any, point: str) -> None:
+    count = int(f.scenario.split('-')[1])
+    actual = reader.execute("SELECT count(*),sum(length(CAST(payload AS BLOB))),max(length(CAST(payload AS BLOB))) "
+                            "FROM audit_log WHERE action='authority_policy_v2_result_stage'").fetchone()
+    assert tuple(actual) == (count, {7417: 6812398, 8593: 7891966}[count], 1024)
+    assert reader.execute('SELECT count(*) FROM ordinary_stage_proof WHERE state=0').fetchone()[0] == count
+    assert reader.execute('SELECT output_summary FROM task_results WHERE task_id=?', (f.children[0],)).fetchone()[0] == 'w' * 65536
+    results = reader.execute('SELECT count(*) FROM task_results').fetchone()[0]
+    assert results == (8 if point in ('before POST', 'loss') or f.veto else 9), (point, results)
+    assert f.step == 3
+    print('DENSE', f.mode, point, tuple(actual), 'summary', 65536, 'results', results, flush=True)
 
 
 def _volume_samples(f: Any, owner: Any = None, entry: Any = None, manager: Any = None) -> None:
@@ -711,21 +1030,37 @@ def _volume_samples(f: Any, owner: Any = None, entry: Any = None, manager: Any =
             assert tuple(f.conn.execute(read, (key,)).fetchone()) == original
             assert f.conn.in_transaction == (owner is not None)
         assert _watermark(f) == before and _attempts(f) == attempts
-    for case, (scope, actor, action, raw, stamp) in f.samples.items():
+    if f.scenario == 'combined':
+        _physical_attempts(f, task, manager, owner, entry, stage)
+    routes = [('dirty', name) for name in f.samples]
+    routes.extend(('projected', name) for name in f.samples if name not in
+                  ('duplicate', 'same', 'escaped', 'nested-duplicate', 'malformed', 'constant',
+                   'root', 'bom', 'utf8', 'exhaust'))
+    for route, case in routes:
+        scope, actor, action, raw, stamp = f.samples[case]
         with f.db._lock:
             assert f.conn.in_transaction == (owner is not None)
             f.conn.execute('SAVEPOINT last_stage').close()
             try:
-                f.conn.execute('UPDATE audit_log SET task_id=?,agent=?,payload=? WHERE id=?',
-                               (scope, actor, raw, f.last)).close()
+                if route == 'dirty':
+                    f.conn.execute('UPDATE audit_log SET task_id=?,agent=?,payload=? WHERE id=?',
+                                   (scope, actor, raw, f.last)).close()
+                else:
+                    f.conn.execute('DELETE FROM audit_log WHERE id=?', (f.last,)).close()
+                    inserted = f.db.insert_audit_log_uncommitted(scope, actor, action, json.loads(raw))
+                    assert inserted > f.last and not f.conn.execute(
+                        'SELECT 1 FROM ordinary_stage_proof WHERE state=2').fetchone()
                 assert tuple(f.conn.execute(*f.volumes).fetchone()) == f.volume
                 if case == 'exhaust':
+                    f.conn.execute('UPDATE audit_log SET payload=payload WHERE action=?', (action,)).close()
+                    assert f.conn.execute('SELECT count(*) FROM ordinary_stage_proof WHERE state=2').fetchone()[0] == f.volume[0]
                     f.conn.executemany('INSERT INTO audit_log(task_id,agent,action,payload,timestamp) '
                         'VALUES (?,?,?,?,?)', f.suffix if f.scenario == 'combined' else
                         [(scope, actor, action, raw, stamp)] * 1324).close()
                 native = authenticated_omitted_result(f.db, **f.oracle)
-                assert (native is not None) == (case in ('clean', 'other-session', 'nested', 'order', 'exhaust'))
-                f.sample = stage, case
+                assert (native is not None) == (case in ('clean', 'other-session', 'nested', 'order', 'exhaust',
+                                                         'X-sid', 'Y-sid', 'X-task', 'Y-agent', 'wide', 'optional'))
+                f.sample = stage, route + '-' + case
                 reached = len(f.probes)
                 if owner is not None and (native is None or case == 'exhaust'):
                     # This is the real prepared invocation, after the healthy
@@ -760,16 +1095,17 @@ def _volume_samples(f: Any, owner: Any = None, entry: Any = None, manager: Any =
                             assert writes == f.conn.total_changes and attempts == _attempts(f)
                         print('ADJACENT', stage, 'accepted', count, 'refused', count + 1, cause, flush=True)
                 else:
-                    assert (count, size) == f.volume[:2], (stage, case, f.probes[-1])
+                    expected_raw = (1, len(raw if isinstance(raw, bytes) else raw.encode())) if route == 'dirty' else (0, 0)
+                    assert (count, size) == expected_raw, (stage, route, case, f.probes[-1])
                     assert allowed == (native is not None) and cause not in ('rows', 'work', 'bytes', 'deadline', 'sql')
                     if case in ('conflict', 'attempt', 'binding', 'identity', 'both-columns',
-                                'task-column', 'agent-column', 'boolean', 'float'):
+                                'task-column', 'agent-column', 'boolean', 'float', 'X', 'Y', 'columns-only'):
                         assert cause == 'ordinary_stage_conflict'
                     if case in ('duplicate', 'same'):
                         assert cause == 'ordinary_stage_duplicate'
                     if native is not None:
                         assert cause is None
-                print('DIFFERENTIAL', stage, case, 'native', native is not None, 'admitted', allowed, flush=True)
+                print('DIFFERENTIAL', stage, route, case, 'native', native is not None, 'admitted', allowed, flush=True)
             finally:
                 f.sample = None
                 f.conn.execute('ROLLBACK TO last_stage').close()
@@ -779,6 +1115,588 @@ def _volume_samples(f: Any, owner: Any = None, entry: Any = None, manager: Any =
             assert f.conn.in_transaction == (owner is not None)
     assert _watermark(f) == before and _attempts(f) == attempts
     f.sized.append(stage)
+
+
+def _physical_attempts(f: Any, task: Any, manager: Any, owner: Any, entry: Any, stage: str) -> None:
+    """A corrupt unaudited attempt is still physical evidence, independently of all stages."""
+    from runtime.infrastructure.db import stage_lookup
+    from runtime.orchestrator.task_pause import DeferredRootPause
+    from runtime.workflows.sequential_history import _sql_budgets
+
+    def probe(veto: bool) -> None:
+        if owner is None or not veto:
+            assert eligible(f.org.orchestrator, task, manager=manager, invocation=owner) != veto
+        else:
+            try:
+                f.business(owner, entry, manager)
+            except DeferredRootPause:
+                return
+            raise AssertionError('fresh writer ignored physical veto')
+
+    with f.db._lock:
+        alternate, = f.conn.execute('SELECT id FROM task_results WHERE task_id=?', (f.children[0],)).fetchone()
+        assert alternate != f.oracle['result_id']
+        for arm in ('result', 'attempt', 'identity', 'miss'):
+            rid = f.oracle['result_id'] if arm == 'result' else alternate
+            key = f.derived_attempt if arm == 'attempt' else 'foreign-attempt'
+            triple = (f.parent, MANAGER, f.previous) if arm == 'identity' else ('foreign', 'peer', 'other')
+            f.conn.execute('SAVEPOINT physical').close()
+            try:
+                f.conn.execute("""INSERT INTO authority_policy_v2_attempts
+                    (attempt_id,team,root_task_id,manager_agent,manager_session_id,result_id,binding_id,
+                     contract_id,contract_version,contract_digest,release_id,activation_id,activation_epoch,
+                     selector_id,stage,finalization_state,origin_boot_id,owner_attempt_id,assessment_digest,
+                     canonical_payload_json,created_at)
+                    VALUES (?,'engineering',?,?,?,?,'other','contract','v1','digest','release','activation',1,
+                            'selector','admitted','unfinalized','boot','owner','digest','{','now')""",
+                    (key, *triple, rid)).close()
+                assert tuple(f.conn.execute('SELECT result_id,canonical_payload_json FROM authority_policy_v2_attempts '
+                                            'WHERE attempt_id=?', (key,)).fetchone()) == (rid, '{')
+                assert f.db.get_authority_policy_v2_attempt_for_result(rid) is None
+                assert (authenticated_omitted_result(f.db, **f.oracle) is None) == (arm != 'miss')
+                reached = len(f.stage_reads)
+                f.sample = stage, 'physical-' + arm
+                probe(arm != 'miss')
+                expected = None if arm == 'miss' else 'ordinary_competing_owner'
+                assert f.probes[-1] == (0, 0, expected), (arm, f.probes[-1])
+                assert len(f.stage_reads) == reached + int(arm == 'miss')
+                print('PHYSICAL attempt', stage, arm, expected, flush=True)
+            finally:
+                f.sample = None
+                f.conn.execute('ROLLBACK TO physical').close()
+                f.conn.execute('RELEASE physical').close()
+
+        # Spend the real remaining VM allowance inside a seek. Leave every
+        # other limit and the progress hook unchanged. Restore the outer
+        # meter and require a fresh successful read on the original rows.
+        interrupted = []
+        original = stage_lookup.probes
+
+        def expensive(*args: Any):
+            for sql, values in original(*args):
+                yield sql, values
+                conn, meter = _sql_budgets.get()[-1]
+                assert conn is f.conn and meter.sql_limit == 2000000
+                interrupted.append(meter)
+                with closing(conn.cursor()) as cursor:
+                    cursor.execute('WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n '
+                                   'WHERE x<200000) SELECT sum(x) FROM n').fetchone()
+                raise AssertionError('SQLite failed to interrupt')
+
+        f.sample = stage, 'sql-interrupt'
+        outer = _ReadBudget()
+        with _sql_budget(f.conn, outer), patch.object(stage_lookup, 'probes', expensive):
+            probe(True)
+            meter, = interrupted
+            assert meter._sql_exhaustion.dimension == 'sql' and meter.sql_steps == 2001000
+            assert f.probes[-1] == (0, 0, 'OperationalError')
+            initial = outer.sql_steps
+            with closing(f.conn.execute('SELECT count(*) FROM ordinary_stage_proof WHERE id+0>0')) as cursor:
+                assert cursor.fetchone()[0] == f.volume[0]
+            assert outer.sql_steps > initial and meter.sql_steps == 2001000
+        assert f.conn.in_transaction == (owner is not None)
+        f.sample = stage, 'sql-restored'
+        probe(False)
+        assert f.probes[-1] == (0, 0, None)
+        f.sample = None
+        print('PHYSICAL interrupted', stage, meter.sql_steps, 'outer restored', outer.sql_steps, flush=True)
+
+
+def _physical_seed(path: Path, checkpoint: Path, scenario: str) -> Any:
+    """Start from the drained loser. For an upgrade the loser ran the pre-extension release."""
+    from runtime.infrastructure.database import Database
+    from runtime.models import authority_policy_v2_attempt_id
+
+    parent, step, sid, _, inode, _ = json.loads(checkpoint.read_text())
+    assert step == 3 and path.stat().st_ino == inode
+    action = 'authority_policy_v2_result_stage'
+    with closing(Database(path)) as db, closing(sqlite3.connect(path)) as peer:
+        peer.row_factory = sqlite3.Row
+        result, = peer.execute('SELECT * FROM task_results WHERE task_id=? AND session_id=?', (parent, sid))
+        key = result['id']
+        oracle = dict(task_id=parent, agent=MANAGER, result_id=key)
+        assert authenticated_omitted_result(db, **oracle) == dict(result)
+        binding = db.get_authority_policy_v2_session_binding(
+            root_task_id=parent, manager_agent=MANAGER, manager_session_id=sid)
+        assert binding and binding.team == 'engineering'
+        attempt = authority_policy_v2_attempt_id(root_task_id=parent, manager_agent=MANAGER,
+            manager_session_id=sid, team=binding.team, result_id=key)
+
+        def row(task: str = 'foreign', agent: str = 'peer', raw: str | bytes | None = None, **fields: Any) -> tuple:
+            payload = dict(result_id=key + 1, attempt_id='elsewhere', binding_id='unrelated')
+            payload.update(fields)
+            return task, agent, action, json.dumps(payload) if raw is None else raw
+
+        x = dict(root_task_id='foreign', manager_agent=MANAGER)
+        y = dict(root_task_id=parent, manager_agent='peer')
+        optional = dict(root_task_id={}, manager_agent=13, attempt_id=None, binding_id=[])
+        # Pinned independently of either reader. Numbers are the first conflicting
+        # index in the real disjunction, including its leading invalid-row probe.
+        good = dict(clean=row(), wide=row(result_id=key + 2**64),
+            other=row(parent, MANAGER, manager_session_id=sid + '!'),
+            x_sid=row(parent, manager_session_id=sid + '!', **x),
+            y_sid=row(agent=MANAGER, manager_session_id=sid + '!', **y),
+            x_task=row(manager_session_id=sid, **x), y_agent=row(manager_session_id=sid, **y),
+            optional=row(manager_session_id=sid, **optional), absent=row(raw='{"result_id":-2}'),
+            nested=row(extra=[{'text': 'valid'}]), order=row(raw='{"extra": 2, "result_id": -7}'),
+            blob=row(raw=b'{"result_id":-1}'))
+        bad = {
+            'result': (2, row(result_id=key)), 'attempt': (3, row(attempt_id=attempt)),
+            'binding': (4, row(binding_id=binding.binding_id)),
+            'columns': (5, row(parent, MANAGER, manager_session_id=sid, root_task_id='other', manager_agent='peer')),
+            'Y': (6, row(agent=MANAGER, manager_session_id=sid, **y)),
+            'X': (7, row(parent, manager_session_id=sid, **x)),
+            'json': (8, row(manager_session_id=sid, root_task_id=parent, manager_agent=MANAGER)),
+            'nonstring': (5, row(parent, MANAGER, manager_session_id=sid, **optional)),
+            'blob-hit': (2, row(raw=json.dumps({'result_id': key}).encode())),
+            'decimal': (1, row(result_id=str(key + 2**64))), 'null': (1, row(result_id=None)),
+            'boolean': (1, row(result_id=True)), 'float': (1, row(result_id=1.0)),
+            'missing': (1, row(raw='{"other": 1}')),
+        }
+        raw_only = dict(duplicate='{"result_id":0,"result_id":1}', same='{"result_id":1,"result_id":1}',
+            escaped=r'{"st\u0061ge":1,"stage":1,"result_id":-1}',
+            nested='{"extra":{"k":1,"k":2},"result_id":-1}', constant='{"result_id":NaN}',
+            malformed='{"result_id":,}', root='[]', bom='\ufeff{"result_id":-1}', utf8=b'\xff')
+        bad.update({name: (1, row(raw=raw)) for name, raw in raw_only.items()})
+        # Cross-release arms start the lose child in the old source directory.
+        # Only boot/reopen consume this case name in the upgrading release.
+        case = scenario.removeprefix('physical-old-') if scenario != 'physical' else 'X'
+        installed = peer.execute("SELECT name FROM sqlite_schema WHERE name GLOB 'ordinary_stage_*'").fetchall()
+        assert bool(installed) == (scenario == 'physical')
+        insert = 'INSERT INTO audit_log(task_id,agent,action,payload,timestamp) VALUES (?,?,?,?,?)'
+        if installed:
+            task, agent, _, raw = bad[case][1]
+            hit = db.insert_audit_log(task, agent, action, json.loads(raw))
+            route = 'native'
+        else:
+            # Include gaps and survivors on both sides of the sole veto. No
+            # post-install UPDATE is allowed to turn this into a dirty test.
+            with peer:
+                peer.execute(insert, (*good['blob'], 'old')).close()
+                peer.execute(insert, ('foreign', 'peer', 'other', None, 'gap')).close()
+                hit = peer.execute(insert, (*bad[case][1], 'old')).lastrowid
+                peer.executemany(insert, [(*value, 'old') for value in good.values()]).close()
+            route = 'backfill'
+            assert not peer.execute("SELECT name FROM sqlite_schema WHERE name GLOB 'ordinary_stage_*'").fetchall()
+        stages = [tuple(r) for r in peer.execute('SELECT * FROM audit_log WHERE action=? ORDER BY id', (action,))]
+        assert authenticated_omitted_result(db, **oracle) is None
+        print('PHYSICAL seeded', route, case, parent, sid, key, hit, len(stages), flush=True)
+        return SimpleNamespace(action=action, good=good, bad=bad, raw_only=raw_only, oracle=oracle,
+            original=dict(result), insert=insert, case=case, hit=hit, stages=stages, route=route)
+
+
+def _physical_image(c: sqlite3.Connection, p: Any) -> tuple:
+    rows = tuple(map(tuple, c.execute('SELECT * FROM audit_log WHERE action=? ORDER BY id', (p.action,))))
+    proof = tuple(map(tuple, c.execute('SELECT * FROM ordinary_stage_proof ORDER BY id')))
+    assert [r[0] for r in rows] == [r[0] for r in proof]
+    assert all(r[-1] == (r[3] if r[1] == r[2] else 2) for r in proof)
+    return rows, proof
+
+
+def _physical_answer(f: Any, allowed: bool) -> None:
+    p = f.physical
+    assert authenticated_omitted_result(f.db, **p.oracle) == (p.original if allowed else None)
+    assert eligible(f.org.orchestrator, f.db.get_task(f.parent)) is allowed
+
+
+async def _physical_veto(f: Any, route: str, case: str, ident: int, start: int) -> None:
+    p = f.physical
+    index, row = p.bad[case]
+    dirty = route == 'plain'
+    with closing(_reader(f)) as check:
+        before = _physical_image(check, p)
+        assert check.execute('SELECT task_id,agent,action,payload FROM audit_log WHERE id=?',
+                             (ident,)).fetchone() == row
+        assert check.execute('SELECT state FROM ordinary_stage_proof WHERE id=?', (ident,)).fetchone() == (
+            2 if dirty else int(index == 1),)
+    assert authenticated_omitted_result(f.db, **p.oracle) is None
+    # Discovery itself must hit the right guard. An eligible() control alone
+    # says nothing about the real publisher or the absence of a put.
+    sweep = len(f.stage_reads)
+    await _periodic(f)
+    assert len(f.stage_reads) > sweep >= start
+    _no_entry(f, f.baseline, f.recovery_start, takes=0)
+    _idle(f)
+    reads = f.stage_reads[start:]
+    assert reads and not f.errors
+    for i, (seeks, unresolved, raw, _, _, target, failure) in enumerate(reads, start):
+        assert i in f.stage_charges and p.fetches[i] == ([ident] if dirty else [])
+        assert target['result_id'] == p.oracle['result_id'] and target['session'] == f.previous
+        if dirty:
+            assert len(seeks) == 8 and len(unresolved) == raw == 1
+            expected = {'duplicate': 'ordinary_stage_duplicate', 'same': 'ordinary_stage_duplicate',
+                        'malformed': 'JSONDecodeError', 'constant': 'ValueError'}
+            assert failure == expected.get(case, 'ValueError' if case in p.raw_only else 'ordinary_stage_conflict'), (
+                case, failure)
+        else:
+            assert len(seeks) == index and not unresolved and not raw and failure == 'ordinary_stage_conflict'
+    with closing(_reader(f)) as reopened:
+        assert _physical_image(reopened, p) == before
+    print('PHYSICAL veto', route, case, ident, len(reads), failure, 'no put or claim', flush=True)
+
+
+async def _physical_replacements(f: Any, peer: sqlite3.Connection) -> None:
+    from runtime.infrastructure.db import stage_lookup
+
+    p = f.physical
+    hit = p.bad['X'][1]
+    miss = p.good['clean']
+    other = ('foreign', 'peer', 'other', None)
+
+    def covered(row: tuple) -> int:
+        task, agent, action, raw = row
+        return f.db.insert_audit_log(task, agent, action, json.loads(raw) if raw else None)
+
+    def image(c: sqlite3.Connection, i: int, j: int) -> tuple:
+        rows = tuple(c.execute('SELECT * FROM audit_log WHERE id IN (?,?) ORDER BY id', (i, j)))
+        return rows, _physical_image(c, p)
+
+    def stale(i: int, original: tuple) -> None:
+        # Use the *current* dirty bit. No PK, raw or equality precondition
+        # should account for the validating connection rejecting old keys.
+        old = next(r for r in original[1][1] if r[0] == i)
+        assert old[1] == old[2] and old[-1] == 0
+        fields = 'invalid=?,result_key=?,attempt_key=?,binding_key=?,sid=?,task_cell=?,task_json=?,agent_cell=?,agent_json=?'
+        for c in (peer, f.conn):
+            for sql, args in (
+                ('UPDATE ordinary_stage_proof SET raw=certified WHERE id=?', (i,)),
+                ('UPDATE ordinary_stage_proof SET certified=raw,' + fields + ' WHERE id=?', (*old[3:-1], i)),
+                ('DELETE FROM ordinary_stage_proof WHERE id=?', (i,)),
+                ('REPLACE INTO ordinary_stage_proof(id) VALUES (?)', (i,)),
+            ):
+                with f.db._lock, c, patch.object(stage_lookup, '_project', wraps=stage_lookup._project) as compare:
+                    try:
+                        c.execute(sql, args).close()
+                    except sqlite3.DatabaseError as exc:
+                        if 'certified=raw' not in sql:
+                            assert str(exc) == {'UPDATE': 'stage dirty bit refused', 'DELETE': 'stage still present',
+                                                'REPLACE': 'stage insertion refused'}[sql.split()[0]]
+                        else:
+                            if c is peer:
+                                assert 'no such function: ordinary_stage_matches' in str(exc)
+                                compare.assert_not_called()
+                            else:
+                                assert 'stage certification refused' in str(exc)
+                                cells, encoding = compare.call_args.args
+                                assert compare.call_count == 1 and cells == (
+                                    'text', f.parent.encode(encoding), 'text', b'peer', 'text', hit[3].encode(encoding))
+                    else:
+                        raise AssertionError(('stale certification accepted', sql))
+        print('PHYSICAL stale plain missing function, validator compared current X', i, flush=True)
+
+    peer.execute('PRAGMA recursive_triggers=OFF').close()
+    for op, source, destination, replacement in (
+        ('update', miss, None, hit), ('replace', miss, None, hit), ('replace', hit, None, other),
+        ('replace', other, None, hit), ('move', hit, None, hit), ('move', hit, miss, hit),
+        ('move', other, hit, other), ('move', miss, hit, miss),
+    ):
+        i = covered(source)
+        j = covered(destination) if destination else i + 1
+        original = image(peer, i, j)
+        prior = source == hit or destination == hit
+        _physical_answer(f, not prior)
+        if prior:
+            await _physical_veto(f, 'native', 'X', i if source == hit else j, len(f.stage_reads))
+        if op == 'move':
+            sql, args = ('UPDATE OR REPLACE' if destination else 'UPDATE') + ' audit_log SET id=? WHERE id=?', (j, i)
+            survivor = j
+        elif op == 'update':
+            sql, args = 'UPDATE audit_log SET task_id=?,agent=?,action=?,payload=? WHERE id=?', (*replacement, i)
+            survivor = i
+        else:
+            sql, args = 'REPLACE INTO audit_log VALUES (?,?,?,?,?,?)', (i, *replacement, 'replace')
+            survivor = i
+        for commit in (False, True):
+            assert peer.execute(sql, args).rowcount == 1
+            changed = image(peer, i, j)
+            assert [r[:5] for r in changed[0]] == [(survivor, *replacement)]
+            active = [(r[0], r[-1]) for r in changed[1][1] if r[0] in (i, j)]
+            assert active == ([] if replacement == other else [(survivor, 2)])
+            with closing(_reader(f)) as reader:
+                assert image(reader, i, j) == original
+            if commit:
+                peer.commit()
+            else:
+                peer.rollback()
+            with closing(_reader(f)) as reopened:
+                assert image(reopened, i, j) == image(peer, i, j) == (changed if commit else original)
+            if not commit:
+                _physical_answer(f, not prior)
+        if op == 'update':
+            stale(i, original)
+            assert image(peer, i, j) == changed
+        if replacement == hit:
+            await _physical_veto(f, 'plain', 'X', survivor, len(f.stage_reads))
+        _physical_answer(f, replacement != hit)
+        with peer:
+            assert peer.execute('DELETE FROM audit_log WHERE id=?', (survivor,)).rowcount == 1
+        with closing(_reader(f)) as reopened:
+            assert not image(reopened, i, j)[0]
+        _physical_answer(f, True)
+        print('PHYSICAL rollback and commit', op, i, j, active, 'hit', replacement == hit, flush=True)
+
+
+async def _physical_delivery(f: Any) -> None:
+    p = f.physical
+    assert f.recovery_start == _attempts(f) == (0,) * 6 and _watermark(f) == f.baseline
+    with closing(sqlite3.connect(f.db_path, timeout=0)) as peer:
+        rows, proof = _physical_image(peer, p)
+        assert list(rows) == p.stages and all(r[-1] == 0 or r[0] == p.hit for r in proof)
+        assert f.stage_reads, 'boot never reached omission'
+        assert f.owned == [('seq_source_wait_set', True)]
+        print('PHYSICAL boot', p.route, p.case, len(f.stage_reads), 'no publication', flush=True)
+        await _physical_veto(f, p.route, p.case, p.hit, 0)
+        with peer:
+            assert peer.execute('DELETE FROM audit_log WHERE id=?', (p.hit,)).rowcount == 1
+        _physical_answer(f, True)
+        if p.route == 'native':
+            await _physical_replacements(f, peer)
+            for route in ('native', 'plain'):
+                def commit(row: tuple) -> int:
+                    if route == 'plain':
+                        with peer:
+                            return peer.execute(p.insert, (*row, 'plain')).lastrowid
+                    task, agent, action, raw = row
+                    with f.db.workflow_schema_transaction():
+                        return f.db.insert_audit_log_uncommitted(task, agent, action, json.loads(raw))
+
+                for case, (_, row) in p.bad.items():
+                    if route == 'native' and (case in p.raw_only or case in ('blob-hit', 'X')):
+                        continue
+                    ident = commit(row)
+                    await _physical_veto(f, route, case, ident, len(f.stage_reads))
+                    with peer:
+                        assert peer.execute('DELETE FROM audit_log WHERE id=?', (ident,)).rowcount == 1
+                    _physical_answer(f, True)
+                for case, row in p.good.items():
+                    if case == 'blob' and route == 'native':
+                        continue
+                    ident = commit(row)
+                    assert peer.execute('SELECT state FROM ordinary_stage_proof WHERE id=?', (ident,)).fetchone() == (
+                        2 if route == 'plain' else 0,)
+                    _physical_answer(f, True)
+                    print('PHYSICAL allow', route, case, ident, flush=True)
+        with closing(_reader(f)) as reopened:
+            assert _physical_image(peer, p) == _physical_image(reopened, p)
+            assert not peer.execute('SELECT 1 FROM ordinary_stage_proof WHERE id=?', (p.hit,)).fetchone()
+            p.dirty = reopened.execute('SELECT id,task_id,agent,payload FROM audit_log '
+                'JOIN ordinary_stage_proof USING(id) WHERE state=2 ORDER BY id').fetchall()
+            assert [r[1:] for r in p.dirty] == ([(task, agent, raw) for task, agent, _, raw in p.good.values()]
+                                              if p.route == 'native' else [])
+    assert f.recovery_start == _attempts(f) and f.baseline == _watermark(f)
+    p.clean = len(f.stage_reads)
+    await _periodic(f)
+    p.selected = len(f.stage_reads)
+    assert p.clean < p.selected and f.puts == [f.parent] and not f.takes
+    assert _queued_return(f).repair
+    print('PHYSICAL sole hit removed', p.route, p.case, 'dirty positives', len(p.dirty), flush=True)
+
+
+def _observe_stage_queries(stack: ExitStack, f: Any) -> None:
+    """Capture SQLite's expanded statements on the real handle, never EXPLAIN in the meter."""
+    from runtime.orchestrator import ordinary_return
+
+    from runtime.infrastructure.db import stage_lookup
+    from runtime.workflows.sequential_history import _sql_budgets
+
+    absence = ordinary_return._absence
+    f.stage_reads = []
+    f.stage_charges = {}
+    if hasattr(f, 'physical'):
+        f.physical.fetches = {}
+
+    def observed(conn: sqlite3.Connection, budget: _ReadBudget, **target: Any) -> None:
+        assert f.db._lock._is_owned() and conn is f.conn and conn.in_transaction
+        owner, meter = _sql_budgets.get()[-1]
+        assert owner is conn and meter is budget
+        deadline = budget.deadline
+        queries, paid, bindings, decoded = [], [], [], []
+        probes, decode = stage_lookup.probes, ordinary_return._stage
+
+        def ledger() -> tuple:
+            return budget.accepted_rows, budget.traversed, budget.consumed, budget.sql_steps
+
+        before = ledger()
+
+        def spent() -> tuple:
+            return tuple(b - a for a, b in zip(before, ledger(), strict=True))
+
+        def capture(statement: str) -> None:
+            queries.append(statement)
+            paid.append(spent())
+
+        def bound(*args):
+            # Observe key allocation and yielded arguments before SQLite expands them.
+            initial = spent()
+            for sql, values in probes(*args):
+                bindings.append((sql, values, initial))
+                yield sql, values
+
+        def decoding(raw, current, decoder):
+            assert current is budget
+            decoded.append((raw, spent()))
+            return decode(raw, current, decoder)
+
+        failure = None
+        try:
+            with ExitStack() as scope:
+                trace = scope.enter_context(f.db.observe_trace(capture))
+                if getattr(f, 'sample', None) is None:
+                    scope.enter_context(patch.object(stage_lookup, 'probes', bound))
+                    scope.enter_context(patch.object(ordinary_return, '_stage', decoding))
+                absence(conn, budget, **target)
+        except Exception as exc:
+            failure = getattr(exc, 'code', type(exc).__name__)
+            raise
+        finally:
+            assert not trace.failed and deadline == budget.deadline
+            assert _sql_budgets.get()[-1][1] is budget
+            delta = spent()
+            seeks = [q for q in queries if q.startswith('SELECT 1 FROM main.ordinary_stage_proof INDEXED BY')]
+            dirty = [q for q in queries if 'LEFT JOIN main.audit_log AS a' in q]
+            raw = sum(q.startswith('SELECT task_id,agent,payload FROM main.audit_log') for q in queries)
+            assert all(v > 0 for v in delta[:3]) and len(seeks) <= 8 and len(dirty) <= 1
+            # Savepoint probes have their own pinned answers and counters.
+            # Never use one of them as proof of the actual claim or veto.
+            if getattr(f, 'sample', None) is None:
+                f.stage_charges[len(f.stage_reads)] = paid, bindings, decoded, deadline - time.monotonic()
+            if hasattr(f, 'physical'):
+                f.physical.fetches[len(f.stage_reads)] = [int(q.rsplit('=', 1)[1]) for q in queries
+                    if q.startswith('SELECT task_id,agent,payload FROM main.audit_log WHERE id=')]
+            f.stage_reads.append((seeks, dirty, raw, delta, ledger(), target, failure))
+    stack.enter_context(patch.object(ordinary_return, '_absence', observed))
+
+
+def _check_stage_queries(f: Any, *, veto: bool = False) -> None:
+    """Map the actual index root page to the seek cursor and its full upper bound."""
+    real = list(f.stage_charges)
+    physical = getattr(f, 'physical', None)
+    if physical:
+        # The preceding boot and periodic vetoes were checked against their
+        # then-current sole hit. Control reads are not publisher evidence.
+        assert not veto and physical.clean < physical.selected <= f.writer_start
+        real = [i for i in real if i >= physical.clean]
+        assert any(i < physical.selected for i in real)
+    assert real and any(bool(f.stage_reads[i][-1]) == veto for i in real)
+    if f.phase == 'intact' or not veto:
+        assert any(i < f.writer_start for i in real), 'missing selection proof'
+        assert any(f.writer_start <= i < f.writer_end for i in real), 'missing writer proof'
+    with closing(_reader(f)) as c:
+        roots = dict(c.execute("SELECT rootpage,name FROM sqlite_schema WHERE type='index'"))
+        objects, width = c.execute("SELECT count(*),max(length(CAST(name AS BLOB))+length(CAST(tbl_name AS BLOB))"
+            "+length(CAST(sql AS BLOB))) FROM sqlite_schema WHERE name GLOB 'ordinary_stage_*'").fetchone()
+        assert objects and width
+        for i in real:
+            seeks, dirty, raw, delta, used, target, failure = f.stage_reads[i]
+            paid, bindings, decoded, remaining = f.stage_charges[i]
+            statements = len(paid)
+            charges = paid[4:4 + len(seeks)]
+            writer = hasattr(f, 'writer_start') and f.writer_start <= i < f.writer_end
+            # The original delivery passed selection before the dropped take.
+            # The periodic repair and every reopen read see the committed hit.
+            if veto and f.phase == 'periodic':
+                assert any(j < f.peer_commit for j in real) and any(j >= f.peer_commit for j in real)
+                assert not writer and bool(failure) == (i >= f.peer_commit)
+                if i < f.peer_commit:
+                    assert len(seeks) == 8 and dirty and not raw
+            else:
+                assert bool(failure) == (veto and (writer or f.phase != 'intact'))
+            assert seeks and len(seeks) == len(charges) == len(bindings)
+            assert remaining > 0 and all(value <= limit for value, limit in zip(used, (8192, 65536, 64 << 20, 2000000)))
+            if dirty:
+                assert len(seeks) == 8
+            else:
+                assert failure == 'ordinary_stage_conflict'
+            expected_raw = (writer or f.phase == 'reopen') and f.scenario in (
+                'peer-dirty-miss', 'peer-malformed-miss', 'peer-dirty-stop', 'peer-malformed-stop')
+            if physical:
+                assert physical.fetches[i] == [r[0] for r in physical.dirty]
+                assert raw == len(physical.dirty)
+                assert target['result_id'] == physical.oracle['result_id'] and target['session'] == f.previous
+            else:
+                assert raw == int(expected_raw), (f.mode, i, raw)
+            assert statements == 4 + len(seeks) + len(dirty) + raw, (statements, len(seeks), raw)
+            # Two schemas, one metadata reservation and its object visits,
+            # the seal and the keys are charged before the first seek.
+            key_bytes = 8192 + 4 * sum(len(target[k]) for k in ('task_id','agent','session','attempt_id','binding_id'))
+            metadata = objects * (512 + width * 4)
+            reserved = metadata + key_bytes
+            assert [p[:3] for p in paid[:4]] == [
+                (0, 1, 0), (0, 2 * objects + 3, metadata),
+                (objects, 2 * objects + 4, metadata), (objects + 1, 2 * objects + 5, metadata)]
+            assert bindings[0][2][:3] == (objects + 1, 2 * objects + 6, reserved)
+            for n, charge in enumerate(charges, 1):
+                assert charge[:3] == (objects + 1 + n, 2 * objects + 6 + n, reserved), (charge, objects, reserved)
+            assert delta[3] > 0 and delta[3] % 1000 == 0
+            rows, work, size, _ = charges[-1]
+            assert len(decoded) == raw
+            if dirty:
+                assert paid[4 + len(seeks)][:3] == (rows, work + 1, size + 8192)
+            if not raw:
+                assert delta[:3] == (rows, work + 2 * len(dirty), size + 8192 * len(dirty))
+            elif physical:
+                # Every committed plain positive must be fetched and decoded
+                # in order in both fresh views, including nested and BLOB data.
+                last = size + 8192
+                for n, ((_, task, agent, stored), (payload, at_decode)) in enumerate(
+                        zip(physical.dirty, decoded, strict=True), 1):
+                    assert type(payload) is type(stored) and payload == stored and payload.isascii()
+                    assert paid[4 + len(seeks) + n][:3] == at_decode[:3]
+                    assert at_decode[0] == rows + n and at_decode[1] >= work + 1 + 2 * n
+                    assert at_decode[2] >= last + 768 + 4 * (len(task.encode()) + len(agent.encode())) + len(stored)
+                    last = at_decode[2]
+                assert delta[0] == rows + raw and delta[1] > at_decode[1] and delta[2] > last
+            else:
+                # Only these peer cases have a dirty row. Verify the actual
+                # physical cells, not just the decoder count or a later total.
+                (payload, at_decode), = decoded
+                (task, agent, stored), = c.execute(
+                    'SELECT task_id,agent,payload FROM audit_log JOIN ordinary_stage_proof USING(id) WHERE state=2')
+                assert (task, agent, stored) == (f.parent, 'foreign', payload)
+                assert payload.isascii()
+                fetched = size + 8192 + 768 + 4 * (len(task.encode()) + len(agent.encode())) + len(payload)
+                assert paid[-1][:3] == at_decode[:3] == (rows + 1, work + 3, fetched)
+                if type(payload) is bytes:
+                    assert failure == 'ValueError' and payload == b'{"result_id":-71,"result_id":-71}'
+                    assert delta[:3] == (rows + 1, work + 8, fetched + 512 + 24 * len(payload))
+                else:
+                    assert len(json.loads(payload)) == 4
+                    assert delta[:3] == (rows + 1, work + 9 + int(not failure),
+                                         fetched + 192 + 2048 + 4 * 192 + len(payload))
+
+            expected = [(), (str(target['result_id']).encode(),), (target['attempt_id'].encode(),),
+                        (target['binding_id'].encode(),)]
+            expected.extend([(target['session'].encode(), target['agent'].encode(), target['task_id'].encode())] * 4)
+            indexes = []
+            for sql, (query, args, _), values in zip(seeks, bindings, expected[:len(seeks)], strict=True):
+                assert args == values and all(type(v) is bytes for v in args)
+                expanded = query
+                for value in values:
+                    expanded = expanded.replace('?', "x'" + value.hex() + "'", 1)
+                assert expanded == sql and ('WHERE state=0 AND' if values else 'WHERE state=1 LIMIT') in sql
+                plan = [r[3] for r in c.execute('EXPLAIN QUERY PLAN ' + query, args)]
+                assert len(plan) == 1 and 'SEARCH' in plan[0] and 'SCAN' not in plan[0], plan
+                program = c.execute('EXPLAIN ' + query, args).fetchall()
+                assert not any(r[1] in ('OpenAutoindex', 'SorterOpen', 'Rewind', 'OpenEphemeral') for r in program)
+                seek, = [r for r in program if r[1] == 'SeekGE']
+                stop, = [r for r in program if r[1] == 'IdxGT']
+                assert seek[2:6] == stop[2:6] and int(seek[5]) == len(values) + 1
+                page, = [r[3] for r in program if r[1:3] == ('OpenRead', seek[2])]
+                indexes.append(roots[page])
+                assert indexes[-1] in plan[0] and 'LIMIT 1' in sql
+            assert indexes == ['ordinary_stage_' + key for key in (
+                'state', 'result_key', 'attempt_key', 'binding_key', 'agent_cell_task_cell',
+                'agent_cell_task_json', 'agent_json_task_cell', 'agent_json_task_json')][:len(seeks)]
+            print('INDEXED', f.mode, 'writer' if writer else 'selection', 'statements', statements,
+                  'full seeks', len(seeks), 'hit', int(not dirty), 'dirty PK', raw,
+                  'decoded bytes', sum(len(p) for p, _ in decoded), 'precharged', 'ms left', int(remaining * 1000),
+                  'delta', delta, 'used', used, 'remaining',
+                  tuple(limit - n for limit, n in zip((8192, 65536, 64 << 20, 2000000), used)), flush=True)
+            if not dirty:
+                continue
+            plan = [r[3] for r in c.execute('EXPLAIN QUERY PLAN ' + dirty[0])]
+            assert len(plan) == 2 and 'ordinary_stage_state' in plan[0] and 'INTEGER PRIMARY KEY' in plan[1]
+            assert all('SEARCH' in line for line in plan)
 
 
 def _observe_volume(stack: ExitStack, f: Any) -> None:
@@ -841,9 +1759,12 @@ def _observe_volume(stack: ExitStack, f: Any) -> None:
                 assert identity[6:9] == (f.step, f.previous, f.oracle['result_id'])
                 assert identity[11][0] == f.children[0]
             except Exception as error:
+                error_code = str(error)
                 failure = error.__cause__
                 cause = failure.dimension if isinstance(failure, ReadExhaustion) else getattr(
                     error, 'code', type(error).__name__)
+                if type(error) is ValueError and error_code == 'ordinary_competing_owner':
+                    cause = error_code
                 raise
             finally:
                 f.probes.append((count, size, cause))
@@ -852,7 +1773,7 @@ def _observe_volume(stack: ExitStack, f: Any) -> None:
                       'remaining ms', int((budget.deadline - time.monotonic()) * 1000), 'cause', cause, flush=True)
                 assert not trace.failed
         if f.sample is None:
-            assert (count, size) == f.volume[:2]
+            assert (count, size) == (0, 0), 'clean indexed lookup decoded covered history'
             if selection == 'rediscovery':
                 f.discovery.append(identity)
             else:
@@ -914,6 +1835,8 @@ def _live_claim(f: Any, sid: str, binding: dict) -> None:
             assert len(f.deliveries) == 1
     with closing(_reader(f)) as reader:
         reader.execute('BEGIN')
+        if f.scenario.startswith('dense-'):
+            _persistent_volume(reader, f, 'before POST')
         if f.phase == 'volume':
             assert reader.execute(*f.volumes).fetchone() == f.volume
             assert reader.execute('SELECT output_summary FROM task_results WHERE task_id=?',
@@ -1201,6 +2124,8 @@ def _observe_return(stack: ExitStack, f: Any) -> None:
     f.sized = []
     if f.scale is not None and f.phase != 'reopen':
         _scale_observers(stack, f)
+    if f.phase == 'volume' or f.scenario.startswith(('dense-', 'peer-')) and (f.phase != 'reopen' or f.veto):
+        _observe_stage_queries(stack, f)
     if f.phase == 'volume':
         _observe_volume(stack, f)
     if f.phase == 'mail':
@@ -1294,7 +2219,14 @@ def _observe_return(stack: ExitStack, f: Any) -> None:
         return won
 
     def committed(owner: Any, ctx: Any = None) -> bool:
-        won = commit(owner, ctx)
+        measured = hasattr(f, 'stage_reads') and owner.task.id == f.parent and owner.metadata.get('ordinary_return')
+        if measured:
+            f.writer_start = len(f.stage_reads)
+        try:
+            won = commit(owner, ctx)
+        finally:
+            if measured:
+                f.writer_end = len(f.stage_reads)
         if won:
             f.commits.append(owner)
             f.clock.append(('commit', owner.task.id, time.monotonic_ns()))
@@ -1728,8 +2660,15 @@ def _escalated(f: Any, sid: str, result_id: int) -> None:
     assert not f.closures and tail['cleanup'].reason == 'no_action'
     batch = f.winning_batch if f.phase == 'collision' else f.batch.call_args
     assert not batch.args[1] and f.org.orchestrator._notifier is None
-    f.notified.assert_called_once_with(task_id=f.parent, agent=MANAGER, reason=QUESTION, last_summary='Private return')
-    f.followup.assert_called_once_with(f.org.orchestrator, f.parent, reason=QUESTION)
+    f.notified.assert_called_once_with(task_id=f.parent, agent=MANAGER, reason=QUESTION, last_summary=ANSWER)
+    audit_id, result = f.followup.call_args.kwargs['proof']
+    f.followup.assert_called_once_with(f.org.orchestrator, f.parent, reason=QUESTION, proof=(audit_id, result))
+    with closing(_reader(f)) as reader:
+        assert reader.execute("SELECT id FROM audit_log WHERE task_id=? AND agent=? AND action='escalation'",
+                              (f.parent, MANAGER)).fetchall() == [(audit_id,)]
+        assert (result['id'], result['session_id'], result['output_summary']) == (result_id, sid, ANSWER)
+        decision = json.loads(result['decision_json'])
+        assert decision['escalation'] == ESCALATION and decision['reason'] == QUESTION
     stages = ['claimed', 'claim_audited', 'evaluated', 'evaluation_audited', 'consumed', 'consumed_audited']
     assert [s for rid, s in f.stages if rid == result_id] == stages
     (request, proof), = [(req, value) for req, value in f.evaluations if req['result_id'] == result_id]
@@ -2197,6 +3136,541 @@ async def _refusals(f, key):
     print('REFUSAL terminal', f.scenario, failed.status, limit, flush=True)
 
 
+def _writer_image(f: Any) -> dict:
+    """Independent committed state. Include every prior effect, even non-stage audits."""
+    with closing(_reader(f)) as c:
+        c.execute('BEGIN').close()
+        assert c.execute('PRAGMA journal_mode').fetchone() == ('wal',)
+        tables = ['tasks', 'task_results', 'task_completion_recoveries', 'workflow_seq_inbox',
+                  'workflow_seq_inbox_deliveries', 'workflow_seq_consumed_notifications',
+                  'workflow_seq_runs', 'workflow_seq_visits', 'ordinary_stage_proof']
+        tables += ['authority_policy_v2_' + suffix for suffix in (
+            'attempts', 'candidates', 'pins', 'evaluations', 'candidate_audit', 'continue_envelopes',
+            'recovery_notifications', 'root_dispatch', 'session_bindings')]
+        image = {table: sorted(c.execute('SELECT * FROM ' + table).fetchall(), key=repr) for table in tables}
+        image['audit'] = c.execute('SELECT id,task_id,agent,action,payload,timestamp FROM audit_log ORDER BY id').fetchall()
+        pairs = c.execute('SELECT id,state,result_key,attempt_key,binding_key,sid,task_cell,task_json,agent_cell,'
+                          'agent_json FROM ordinary_stage_proof ORDER BY id').fetchall()
+        expected = []
+        for key, task, agent, action, raw, _ in image['audit']:
+            if action == 'authority_policy_v2_result_stage':
+                p = json.loads(raw)
+                fields = (str(p['result_id']), p.get('attempt_id'), p.get('binding_id'), p.get('manager_session_id'),
+                          task, p.get('root_task_id'), agent, p.get('manager_agent'))
+                expected.append((key, 0, *(v.encode() if v is not None else None for v in fields)))
+        assert pairs == expected
+        return image
+
+
+def _writer_stages(f: Any) -> list:
+    return [json.loads(row[4])['stage'] for row in _writer_image(f)['audit']
+            if row[3] == 'authority_policy_v2_result_stage']
+
+
+@contextmanager
+def _cut_projection(f: Any, stage: str, *, obligation: str | None = None):
+    """Fault the real public transaction after INSERT, before its caller can recover."""
+    from runtime.infrastructure.db import stage_lookup
+
+    assert not f.db.in_transaction
+    before = _writer_image(f)
+    reached = []
+
+    def fault(conn, key):
+        assert conn is f.conn and conn.in_transaction and f.db._lock._is_owned()
+        row, = conn.execute('SELECT a.task_id,a.agent,a.payload,p.state FROM audit_log a '
+                            'JOIN ordinary_stage_proof p USING(id) WHERE id=?', (key,)).fetchall()
+        payload = json.loads(row[2])
+        assert (row[0], row[1], payload['stage'], row[3]) == (f.parent, MANAGER, stage, 2)
+        assert key > before['audit'][-1][0] and _writer_image(f) == before
+        reached.append(payload)
+        raise sqlite3.IntegrityError('private projection cut')
+
+    error = None
+    with patch.object(stage_lookup, 'promote', fault):
+        try:
+            yield
+        except sqlite3.IntegrityError as exc:
+            assert str(exc) == 'private projection cut'
+            error = exc
+    payload, = reached
+    assert not f.db.in_transaction
+    after = _writer_image(f)
+    if obligation:
+        event = after['audit'].pop()
+        assert event[1:4] == (f.parent, MANAGER, 'authority_policy_v2_housekeeping_obligation')
+        note = json.loads(event[4])
+        assert (note['attempt_id'], note['result_id'], note['refusal_code']) == (
+            payload['attempt_id'], payload['result_id'], obligation)
+        assert (note['origin_boot_id'], note['owner_attempt_id']) == (
+            payload['origin_boot_id'], payload['owner_attempt_id'])
+        assert f.db._v2_live_attempt_owners == f.prior_owners and note['attempt_id'] not in f.prior_owners
+        assert f.db._v2_refusal_failed_owners[note['attempt_id']] == note['owner_attempt_id']
+    assert before == after, [table for table in before if before[table] != after[table]]
+    f.cuts.append(stage)
+    print('CUT', stage, 'prior commit retained', len(before['audit']), 'obligation', obligation, flush=True)
+    if error is not None:
+        raise error
+
+
+def _prior_attempts(f: Any) -> None:
+    """Start and wait retain live admissions. Delegate alone is omitted."""
+    expected = [(rid, sid, 'admitted', 'unfinalized') for action, task, sid, rid in f.entries
+                if task == f.parent and action in ('start', 'wait')]
+    with closing(_reader(f)) as c:
+        rows = c.execute('SELECT result_id,manager_session_id,stage,finalization_state,attempt_id,owner_attempt_id '
+                         'FROM authority_policy_v2_attempts ORDER BY result_id').fetchall()
+    assert len(expected) == 2 and [r[:4] for r in rows] == expected
+    f.prior_owners = dict(r[4:] for r in rows)
+    assert len(f.prior_owners) == 2 and f.db._v2_live_attempt_owners == f.prior_owners
+    assert not f.db._v2_refusal_failed_owners
+    image = _writer_image(f)
+    f.prior_attempts = image['authority_policy_v2_attempts']
+    f.prior_stages = [row for row in image['audit'] if row[3] == 'authority_policy_v2_result_stage']
+    assert [(p['result_id'], p['stage'], p['attempt_id'], p['owner_attempt_id'])
+            for p in map(json.loads, (row[4] for row in f.prior_stages))] == [
+                (rid, stage, key, owner) for rid, _, stage, _, key, owner in rows]
+    delegate, = [r for action, _, _, r in f.entries if action == 'delegate']
+    assert authenticated_omitted_result(f.db, task_id=f.parent, agent=MANAGER, result_id=delegate)
+    print('ATTEMPT retained start/wait', [row[0] for row in rows], 'omitted delegate', delegate, flush=True)
+
+
+def _new_stages(f: Any) -> list:
+    image = _writer_image(f)
+    stages = [row for row in image['audit'] if row[3] == 'authority_policy_v2_result_stage']
+    assert stages[:2] == f.prior_stages
+    attempts = image['authority_policy_v2_attempts']
+    assert [row for row in attempts if row in f.prior_attempts] == f.prior_attempts
+    assert len(attempts) == 2 + int(len(stages) > 2)
+    return [json.loads(row[4])['stage'] for row in stages[2:]]
+
+
+async def _admission_cut(f: Any, body: dict, binding: dict) -> None:
+    sid = body['session_id']
+    url = API + '/' + f.parent + '/completion'
+    assert classify_task(f.db, f.parent, org_slug='scratch').kind == 'seq_source_wait_set'
+    assert not _new_stages(f)
+    with _cut_projection(f, 'admitted'):
+        failed = await f.client.post(url, headers=f.auth, json=body)
+        assert failed.status_code == 409 and failed.json()['detail']['code'] == 'sequential_history_unverified'
+    assert f.db._v2_live_attempt_owners == f.prior_owners and not _new_stages(f)
+    assert not f.db._v2_refusal_failed_owners
+    assert f.org.sessions.get_by_session(sid) == (f.parent, MANAGER)
+    assert load_session_policy_binding(db=f.db, task_id=f.parent, agent_name=MANAGER, session_id=sid) == binding
+
+
+async def _admission_replay(f: Any, body: dict) -> None:
+    assert f.org.sessions.get_by_session(body['session_id']) is None
+    assert _new_stages(f) == ['admitted']
+    with closing(_reader(f)) as c:
+        (key, owner), = c.execute('SELECT attempt_id,owner_attempt_id FROM authority_policy_v2_attempts '
+                                  'WHERE root_task_id=? AND manager_agent=? AND manager_session_id=?',
+                                  (f.parent, MANAGER, body['session_id']))
+    assert key not in f.prior_owners and f.db._v2_live_attempt_owners == {**f.prior_owners, key: owner}
+    image = _writer_image(f)
+    for confidence, status in ((body['confidence'], 200), (body['confidence'] - 1, 409)):
+        response = await f.client.post(API + '/' + f.parent + '/completion', headers=f.auth,
+                                       json=dict(body, confidence=confidence))
+        assert response.status_code == status
+        if status == 409:
+            assert response.json()['detail']['code'] == 'workflow_callback_payload_mismatch'
+        assert f.db._v2_live_attempt_owners == {**f.prior_owners, key: owner} and _writer_image(f) == image
+    print('ADMISSION tracker retained then cleared, retry 200, replay 200, mismatch 409', flush=True)
+
+
+def _observe_claim_schema(f: Any) -> tuple:
+    """Read raw DDL and constraint metadata from a separate handle, without the release cache."""
+    def digest(value):
+        return hashlib.sha256(value.encode()).hexdigest()
+
+    with closing(_reader(f)) as c:
+        c.execute('BEGIN').close()
+        inventory = dict(tables={}, indexes={}, views={}, triggers={})
+        ddl = []
+        for kind, name, table, sql in c.execute('SELECT type,name,tbl_name,sql FROM sqlite_master ORDER BY name'):
+            if sql is not None:
+                ddl.append(sql)
+            if name.lower().startswith('sqlite_'):
+                continue
+            record = inventory['indexes' if kind == 'index' else kind + 's'][name] = dict(sql=sql)
+            if kind == 'table':
+                record['xinfo'] = c.execute('SELECT * FROM pragma_table_xinfo(?) ORDER BY cid', (name,)).fetchall()
+                record['fks'] = c.execute('SELECT * FROM pragma_foreign_key_list(?) ORDER BY id,seq', (name,)).fetchall()
+                record['indexes'] = {idx: dict(origin=origin, unique=unique, partial=partial,
+                    xinfo=c.execute('SELECT * FROM pragma_index_xinfo(?) ORDER BY seqno', (idx,)).fetchall())
+                    for _, idx, unique, origin, partial in c.execute('SELECT * FROM pragma_index_list(?)', (name,))}
+            else:
+                record['tbl'] = table
+                if kind == 'index':
+                    record['xinfo'] = c.execute('SELECT * FROM pragma_index_xinfo(?) ORDER BY seqno', (name,)).fetchall()
+        return (digest('\n'.join(ddl)), digest(json.dumps(inventory, sort_keys=True, separators=(',', ':'))),
+                sum(map(len, inventory.values())))
+
+
+def _attempt_cut(stack: ExitStack, f: Any) -> None:
+    db = f.db
+    claim = db.audit_authority_policy_v2_candidate_claim
+    refusal = db.finalize_authority_policy_v2_attempt_refusal
+    replaced = f.cut in ('replaced', 'winner')
+    observed = _observe_claim_schema(f)
+    if f.cut == 'claim':
+        with db.workflow_schema_transaction() as c:
+            c.execute('CREATE TABLE unrelated_observation(x TEXT UNIQUE)').close()
+        changed = _observe_claim_schema(f)
+        assert changed[0] != observed[0] and changed[1] != observed[1] and changed[2] == observed[2] + 1
+        observed = changed
+
+    def audit(**kw):
+        assert not db.in_transaction and _new_stages(f) == ['admitted']
+        f.claim_request = kw
+        print('ATTEMPT claim writer', kw['result_id'], flush=True)
+        with closing(_reader(f)) as c:
+            (key_attempt,), = c.execute("SELECT attempt_id FROM authority_policy_v2_attempts "
+                                        "WHERE result_id=? AND stage='claimed' AND finalization_state='unfinalized'",
+                                        (kw['result_id'],))
+            assert key_attempt not in f.prior_owners
+            for table in ('authority_policy_v2_candidates', 'authority_policy_v2_pins'):
+                actual = c.execute('SELECT schema_raw_digest,schema_inventory_digest,schema_object_count '
+                                   'FROM ' + table + ' WHERE result_id=?', (kw['result_id'],)).fetchall()
+                assert actual == [observed], (table, actual, observed)
+        f.observations.append(observed)
+        if f.cut != 'claim':
+            return claim(**kw)
+        with db._lock:
+            f.conn.execute('BEGIN IMMEDIATE').close()
+            try:
+                key = db.insert_audit_log_uncommitted(f.parent, MANAGER, 'sentinel')
+                assert claim(**kw).refusal_code == 'transaction_owned'
+                assert f.conn.in_transaction and f.conn.execute('SELECT action FROM audit_log WHERE id=?',
+                                                               (key,)).fetchone()[0] == 'sentinel'
+                assert db._v2_live_attempt_owners == {**f.prior_owners, key_attempt: kw['owner_attempt_id']}
+            finally:
+                f.conn.rollback()
+        with _cut_projection(f, 'claim_audited', obligation='claim_audit_missing'):
+            claim(**kw)
+        raise AssertionError('claim swallowed projection failure')
+
+    def refuse(**kw):
+        if f.cut == 'claim':
+            f.refusal_request = kw
+            return refusal(**kw)
+        assert kw['refusal_code'] == 'policy_no_continue' and not db.in_transaction
+        assert _new_stages(f) == ['admitted', 'claim_audited', 'evaluation_audited', 'consumed_audited']
+        if replaced:
+            with db.workflow_schema_transaction() as c:
+                with closing(c.execute("UPDATE tasks SET current_session_id='replacement' WHERE id=? "
+                                       "AND status='in_progress' AND current_session_id=?",
+                                       (f.parent, kw['manager_session_id']))) as update:
+                    assert update.rowcount == 1
+            f.winner = _writer_image(f)['tasks']
+        f.refusal_request = kw
+        if f.cut == 'winner':
+            return refusal(**kw)
+        with _cut_projection(f, 'refused', obligation='final_commit_failed'):
+            refusal(**kw)
+        raise AssertionError('refusal swallowed projection failure')
+
+    stack.enter_context(patch.object(db, 'audit_authority_policy_v2_candidate_claim', audit))
+    stack.enter_context(patch.object(db, 'finalize_authority_policy_v2_attempt_refusal', refuse))
+
+
+async def _attempt_result(f: Any) -> None:
+    db = f.db
+    claim = f.cut == 'claim'
+    lost = f.cut in ('replaced', 'winner')
+    print('ATTEMPT after', f.observations, f.cuts, _writer_stages(f), len(db._v2_live_attempt_owners), flush=True)
+    assert len(f.observations) == 1 and db._v2_live_attempt_owners == f.prior_owners
+    expected = 'owner_lost' if lost else 'refused'
+    code = 'owner_lost' if lost else 'claim_audit_missing' if claim else 'final_commit_failed'
+    if f.cut in ('refusal', 'replaced'):
+        assert f.cuts == ['refused']
+        assert _new_stages(f)[-1] == 'consumed_audited'
+        outcome = await asyncio.to_thread(db.finalize_authority_policy_v2_attempt_refusal, **f.refusal_request)
+        assert outcome.status == expected, outcome.status
+    if claim:
+        assert f.cuts == ['claim_audited']
+    before = _writer_image(f)
+    replay = await asyncio.to_thread(db.finalize_authority_policy_v2_attempt_refusal, **f.refusal_request)
+    assert replay.status == 'already_refused' and _writer_image(f) == before, replay.status
+    with closing(_reader(f)) as c:
+        result = f.entries[-1][3]
+        assert result == f.claim_request['result_id'] == f.refusal_request['result_id']
+        assert c.execute('SELECT stage,finalization_state,refusal_code FROM authority_policy_v2_attempts '
+                         'WHERE result_id=?', (result,)).fetchall() == [
+            ('claimed' if claim else 'consumed_audited', expected, code)]
+        assert not db._v2_refusal_failed_owners and db._v2_live_attempt_owners == f.prior_owners
+        assert not replay.receipt_settled and not c.execute(
+            'SELECT 1 FROM task_completion_recoveries WHERE accepted_result_id=?', (result,)).fetchall()
+        completions = [json.loads(row[0]) for row in c.execute(
+            "SELECT payload FROM audit_log WHERE task_id=? AND agent=? AND action='completion_report' ORDER BY id",
+            (f.parent, MANAGER))]
+        assert [p for p in completions if p.get('attempt_id') == replay.attempt_id] == [
+            dict(attempt_id=replay.attempt_id, result_id=result, refusal_code=code)]
+        assert [row[0] for row in c.execute('SELECT event FROM authority_policy_v2_candidate_audit ORDER BY id')] == (
+            ['refused'] if claim else ['claimed', 'evaluated', 'consumed', 'refused'])
+        assert c.execute("SELECT count(*) FROM audit_log WHERE action='escalation'").fetchone() == (int(not lost),)
+        assert not c.execute('SELECT * FROM authority_policy_v2_continue_envelopes').fetchall()
+    if lost:
+        assert _writer_image(f)['tasks'] == f.winner
+    assert _new_stages(f) == (['admitted'] if claim else [
+        'admitted', 'claim_audited', 'evaluation_audited', 'consumed_audited']) + ['refused']
+    print('ATTEMPT', f.cut, expected, code, 'claim schema', f.observations, flush=True)
+
+
+def _publication_cut(stack: ExitStack, f: Any) -> None:
+    db = f.db
+    failure = db.record_authority_policy_v2_notification_publication_failure
+    ack = db.acknowledge_authority_policy_v2_notification_publication
+    put = f.queue.put_nowait
+
+    def fail_put(*args, **kw):
+        if (kw.get('metadata') or {}).get('authority_v2_generation'):
+            assert not db.in_transaction and _writer_stages(f)[-1] == 'publish_claimed'
+            f.tagged.append(kw['metadata'])
+            raise asyncio.QueueFull
+        return put(*args, **kw)
+
+    def record(**kw):
+        with _cut_projection(f, 'publish_failed'):
+            result = failure(**kw)
+            assert (result.status, result.reason) == ('failure_pending', 'failure_failed')
+        f.publication = kw
+        return result
+
+    def interrupt_ack(**kw):
+        with _cut_projection(f, 'published'):
+            result = ack(**kw)
+            assert (result.status, result.reason) == ('ack_pending', 'ack_failed')
+        f.publication = kw
+        return result
+
+    f.tagged = []
+    if f.cut in ('publish', 'displaced'):
+        stack.enter_context(patch.object(f.queue, 'put_nowait', fail_put))
+        stack.enter_context(patch.object(db, 'record_authority_policy_v2_notification_publication_failure', record))
+    else:
+        stack.enter_context(patch.object(db, 'acknowledge_authority_policy_v2_notification_publication', interrupt_ack))
+
+
+def _publication_result(f: Any) -> None:
+    db = f.db
+    request = dict(f.publication)
+    boot = request.pop('publisher_boot_id')
+    attempt = request.pop('publication_attempt')
+    assert request['result_id'] == f.causal and f.cuts == ['publish_failed'] and boot
+    assert f.tagged == [dict(authority_v2_generation=f.generation, publication_attempt=attempt)]
+    assert not f.queue._queue.qsize() and _writer_stages(f)[-1] == 'publish_claimed'
+
+    def lease():
+        with closing(_reader(f)) as c:
+            notification, = c.execute('SELECT notification_id,state,publication_attempt,publisher_boot_id,'
+                                      'lease_deadline FROM authority_policy_v2_recovery_notifications').fetchall()
+            pointer, = c.execute('SELECT generation_id,state FROM authority_policy_v2_root_dispatch').fetchall()
+            assert notification[0] == pointer[0] == f.generation
+            return (*notification[1:], pointer[1])
+
+    retained = lease()
+    assert retained == ('publishing', attempt, boot, retained[3], 'pending') and retained[3]
+    invalidate = db.invalidate_authority_policy_v2_notification_generation
+    before = _writer_image(f)
+    assert invalidate(**request).reason == 'not_invalidatable' and _writer_image(f) == before
+    failure = db.record_authority_policy_v2_notification_publication_failure
+    assert failure(**f.publication).status == 'failure_recorded'
+    assert lease() == ('publishing', attempt, None, None, 'pending')
+    assert _writer_stages(f).count('publish_failed') == 1
+    before = _writer_image(f)
+    assert failure(**f.publication).status == 'failure_recorded' and _writer_image(f) == before
+    next_claim = db.claim_authority_policy_v2_notification_publication(**request)
+    assert (next_claim.status, next_claim.publication_attempt) == ('claimed', attempt + 1)
+    assert invalidate(**request).reason == 'not_invalidatable'
+    with db.workflow_schema_transaction() as c:
+        now = datetime.now(timezone.utc).isoformat()
+        with closing(c.execute("UPDATE tasks SET status='cancelled',cancelled_at=?,updated_at=? WHERE id=? AND status='pending' "
+                               "AND cancelled_at IS NULL", (now, now, f.parent))) as cur:
+            assert cur.rowcount == 1
+    cancelled = _writer_image(f)['tasks']
+    with _cut_projection(f, 'invalidated'):
+        outcome = invalidate(**request)
+        assert (outcome.status, outcome.reason) == ('invalidation_pending', 'invalidation_failed')
+    assert lease()[-1] == 'pending'
+    assert invalidate(**request).status == 'invalidated'
+    assert lease()[0] == 'invalidated' and lease()[-1] == 'retired'
+    assert _writer_stages(f).count('invalidated') == 1
+    before = _writer_image(f)
+    assert before['tasks'] == cancelled
+    assert invalidate(**request).status == 'already_invalidated' and _writer_image(f) == before
+    print('PUBLICATION failure retained lease, replay, reclaim', attempt + 1, 'cancelled, invalidated once', flush=True)
+
+
+async def _displaced_generation(f: Any) -> None:
+    """Only the initial pointer retirement is a fixture write. Both generations are real."""
+    from runtime.models import authority_policy_v2_canonical_json_bytes
+    from runtime.orchestrator.authority import (
+        authority_policy_v2_claim_eligibility,
+        enqueue_task_generation_aware,
+        publish_authority_policy_v2_notifications,
+    )
+    from runtime.orchestrator.authority_policy_store import AuthorityPolicyStore
+
+    db = f.db
+    request = dict(f.publication)
+    assert request.pop('publisher_boot_id') and request.pop('publication_attempt') == 1
+    assert request['result_id'] == f.causal and f.cuts == ['publish_failed']
+    assert not f.queue._queue.qsize() and f.tagged == [dict(authority_v2_generation=f.generation, publication_attempt=1)]
+    get = db.get_authority_policy_v2_root_dispatch
+    previous = get(f.parent)
+    assert previous.state == 'pending' and previous.generation_id == f.generation
+    retired = previous.model_copy(update={'state': 'retired'})
+    canonical = authority_policy_v2_canonical_json_bytes(retired.model_dump(mode='json')).decode()
+    with db.workflow_schema_transaction() as c:
+        with closing(c.execute("UPDATE authority_policy_v2_root_dispatch SET state='retired',canonical_payload_json=? "
+                               "WHERE root_task_id=? AND generation_id=? AND state='pending'",
+                               (canonical, f.parent, f.generation))) as cur:
+            assert cur.rowcount == 1
+    assert get(f.parent) == retired
+    f.actions.insert(0, 'causal')
+    assert enqueue_task_generation_aware(f.org.orchestrator, f.queue, 'scratch', f.parent) == 'ordinary'
+    await _advance(f, 'causal')
+    _, _, sid, result = f.entries[-1]
+    _settled(f, sid)
+    # Retirement alone does not release the earlier envelope. The second
+    # real POST is admitted, but its ordinary decision must not run.
+    assert get(f.parent) == retired and not f.queue._queue.qsize()
+    admitted = db.get_authority_policy_v2_attempt_for_result(result)
+    assert admitted.stage == 'admitted' and admitted.finalization_state == 'unfinalized'
+    assert db._v2_live_attempt_owners[admitted.attempt_id] == admitted.owner_attempt_id
+    identity = dict(root_task_id=f.parent, manager_agent=MANAGER, manager_session_id=sid, result_id=result)
+    owner = dict(**identity, origin_boot_id=admitted.origin_boot_id, owner_attempt_id=admitted.owner_attempt_id,
+                 max_revise_rounds=authority_policy_v2_claim_eligibility(f.org.orchestrator)['max_revise_rounds'])
+
+    # Establish the independent replacement at the writer boundary. Each
+    # writer authenticates the admitted owner and its own preceding commit.
+    store = AuthorityPolicyStore(db)
+    for write, expected in (
+        (store.claim_v2_candidate, 'claimed'),
+        (store.audit_v2_candidate_claim, 'claim_audited'),
+        (store.evaluate_v2_candidate, 'evaluated'),
+        (store.audit_v2_candidate_evaluation, 'evaluation_audited'),
+        (store.consume_v2_candidate, 'consumed'),
+        (store.audit_v2_candidate_consumption, 'consumed_audited'),
+    ):
+        stage = write(**owner)
+        assert stage.status == expected, (expected, stage.status, stage.refusal_code)
+    evaluation = store.get_authenticated_v2_consumed_evaluation(**owner)
+    assert evaluation.outcome == 'continue_applies' and evaluation.diagnostic_code is None
+    final = store.finalize_v2_continuation(**owner)
+    assert final.status == 'continued', (final.status, final.reason)
+    current = get(f.parent)
+    assert current.generation_id == final.generation_id and current.envelope_id == final.envelope_id
+    receipt, = publish_authority_policy_v2_notifications(f.org.orchestrator, f.queue, root_task_id=f.parent)
+    assert receipt['status'] == 'published' and receipt['generation_id'] == current.generation_id
+    assert current.state == 'pending' and current.generation_id != f.generation
+    assert sid != previous.expected_manager_session_id and current.expected_manager_session_id == sid
+    assert result != f.causal and f.db.get_task(f.parent).current_session_id == sid
+    queued, = f.queue._queue._queue
+    assert queued[1] == f.parent and queued[2] == dict(authority_v2_generation=current.generation_id, publication_attempt=1)
+
+    def evidence():
+        with closing(_reader(f)) as c:
+            c.execute('BEGIN').close()
+            notifications = dict(c.execute('SELECT notification_id,state FROM authority_policy_v2_recovery_notifications'))
+            replacement, = c.execute('SELECT * FROM authority_policy_v2_recovery_notifications WHERE notification_id=?',
+                                     (current.generation_id,))
+            pointer, = c.execute('SELECT * FROM authority_policy_v2_root_dispatch')
+            return notifications, replacement, pointer
+
+    def authenticate(old_state):
+        with db.workflow_schema_transaction():
+            read = db._authenticate_v2_post_final_evidence_uncommitted
+            error, old = read(**request, require_dispatch_generation=False)
+            assert error is None and old['generation_id'] == f.generation
+            assert old['notification'].state == old_state and old['notification'].next_session_id is None
+            error, new = read(**identity)
+            assert error is None and new['dispatch'] == current == old['dispatch']
+            assert new['notification'].state == 'published' and new['generation_id'] == current.generation_id
+            assert old['envelope'].envelope_id == previous.envelope_id != current.envelope_id
+            return old['attempt'].attempt_id, old['candidate'].candidate_id
+
+    attempt, candidate = authenticate('publishing')
+    prior = _writer_image(f)
+    before, notification, pointer = evidence()
+    assert before == {f.generation: 'publishing', current.generation_id: 'published'}
+    invalidate = db.invalidate_authority_policy_v2_notification_generation
+    outcome = invalidate(**request)
+    assert outcome.status == 'invalidated' and outcome.dispatch_state == 'pending'
+    assert get(f.parent) == current
+    assert evidence() == ({**before, f.generation: 'invalidated'}, notification, pointer)
+    assert _writer_stages(f).count('invalidated') == 1
+    image = _writer_image(f)
+    assert image['audit'][:-1] == prior['audit']
+    _, task, agent, action, raw, _ = image['audit'][-1]
+    assert (task, agent, action) == (f.parent, MANAGER, 'authority_policy_v2_result_stage')
+    assert json.loads(raw) == dict(stage='invalidated', result_id=f.causal, attempt_id=attempt,
+                                   candidate_id=candidate, envelope_id=previous.envelope_id,
+                                   generation_id=f.generation, notification_id=f.generation)
+    for table in prior.keys() - {'audit', 'ordinary_stage_proof', 'authority_policy_v2_recovery_notifications'}:
+        assert image[table] == prior[table], table
+    assert authenticate('invalidated') == (attempt, candidate)
+    assert invalidate(**request).status == 'already_invalidated' and _writer_image(f) == image
+    assert list(f.queue._queue._queue) == [queued]
+    print('PUBLICATION displaced old invalidated once, replacement pending and published', result, flush=True)
+
+
+def _returned(f: Any) -> None:
+    assert f.cuts == ['published']
+    ack = f.db.acknowledge_authority_policy_v2_notification_publication
+    before = _writer_image(f)
+    assert ack(**f.publication).status == 'publish_returned'
+    after = _writer_image(f)
+    assert [key for key in before if before[key] != after[key]] == ['ordinary_stage_proof', 'audit']
+    assert _writer_stages(f).count('publish_returned') == 1 and 'published' not in _writer_stages(f)
+    assert ack(**f.publication).status == 'publish_returned' and after == _writer_image(f)
+    print('PUBLICATION consumer before ack, settled preserved, one returned', flush=True)
+
+
+async def _decision_cut(f: Any) -> None:
+    ack = f.db.acknowledge_authority_policy_v2_decision_dispatch
+
+    def interrupt(**kw):
+        assert kw['result_id'] == f.causal and f.spawn[1] == f.children[0]
+        with _cut_projection(f, 'decision_applied'):
+            result = ack(**kw)
+            assert (result.status, result.reason) == ('ack_pending', 'ack_failed')
+        return result
+
+    with patch.object(f.db, 'acknowledge_authority_policy_v2_decision_dispatch', interrupt):
+        await _advance(f, 'delegate')
+    assert f.cuts == ['decision_applied'] and len(f.children) == 1
+    _, _, sid, spending = f.entries[-1]
+    assert f.spawn == (spending, f.children[0])
+    call, = [c for c in f.consume.call_args_list if c.kwargs.get('result_row_id') == spending]
+    assert call.args[1] == f.parent
+    before = _writer_image(f)
+    counts = f.consume.call_count, list(f.children), list(f.puts), list(f.inputs)
+    for n, state in enumerate(('claimed', 'refused', 'refused')):
+        with closing(_reader(f)) as c:
+            assert c.execute('SELECT d.generation_id,d.state,n.state,n.next_session_id,e.lifecycle_state,'
+                'e.spending_result_id,e.decision_state FROM authority_policy_v2_root_dispatch d '
+                'JOIN authority_policy_v2_continue_envelopes e USING(root_task_id,envelope_id) '
+                'JOIN authority_policy_v2_recovery_notifications n USING(root_task_id,envelope_id,result_id) '
+                'WHERE n.notification_id=d.generation_id').fetchall() == [
+                    (f.generation, 'retired', 'settled', sid, 'consumed', spending, state)]
+            assert c.execute('SELECT block_kind,current_session_id FROM tasks WHERE id=?', (f.parent,)).fetchone() == (
+                'delegated', sid)
+        now = _writer_image(f)
+        assert now['tasks'] == before['tasks'] and now['task_results'] == before['task_results']
+        assert counts == (f.consume.call_count, f.children, f.puts, f.inputs)
+        observed = [json.loads(row[4])['stage'] for row in now['audit']
+                    if row[3] == 'authority_policy_v2_result_stage' and json.loads(row[4]).get('spending_result_id') == spending]
+        assert observed == ['spent', 'decision_claimed'] + ['decision_dispatch_interrupted'] * (state == 'refused')
+        if n == 2:
+            assert before == now
+            break
+        before = now
+        await asyncio.to_thread(run_step._consume_completion_report, *call.args, result_row_id=spending)
+    print('DECISION applied cut, refused once, repeat skipped, one child', f.children[0], flush=True)
+
+
 async def _prefix(shell: dict, f: Any) -> None:
     await _configure(shell, f)
     if f.scale is not None:
@@ -2237,7 +3711,10 @@ async def _prefix(shell: dict, f: Any) -> None:
         await _advance(f, 'wait')
     if f.scenario in ('spent', 'later'):
         f.actions.insert(0, 'causal')
-        await _advance(f, 'causal')
+        with ExitStack() as publication:
+            if f.cut in ('publish', 'displaced', 'returned'):
+                _publication_cut(publication, f)
+            await _advance(f, 'causal')
         _, _, old, f.causal = f.entries[-1]
         _settled(f, old)
         with closing(_reader(f)) as reader:
@@ -2246,7 +3723,24 @@ async def _prefix(shell: dict, f: Any) -> None:
             (f.generation,), = reader.execute("SELECT generation_id FROM authority_policy_v2_root_dispatch "
                 "WHERE state='pending' AND expected_manager_session_id=?", (old,))
             assert reader.execute('SELECT state,next_session_id FROM authority_policy_v2_recovery_notifications '
-                'WHERE notification_id=?', (f.generation,)).fetchall() == [('published', None)]
+                'WHERE notification_id=?', (f.generation,)).fetchall() == [
+                    ('publishing' if f.cut in ('publish', 'displaced', 'returned') else 'published', None)]
+        if f.cut == 'displaced':
+            await _displaced_generation(f)
+            return
+        if f.cut == 'publish':
+            await asyncio.to_thread(_publication_result, f)
+            return
+        if f.cut == 'decision':
+            await _decision_cut(f)
+            return
+        if f.cut == 'returned':
+            await _advance(f, 'delegate')
+            f.receipt = (f.generation, f.causal, f.spawn[0])
+            with closing(_reader(f)) as reader:
+                _applied_receipt(f, reader)
+            assert _writer_stages(f).count('publish_returned') == 1
+            return
     if f.scenario == 'lineage-child':
         assert f.actions.pop(0) == 'delegate'
         f.actions[:0] = ['over-depth', 'remote-retry']
@@ -2277,6 +3771,10 @@ async def _prefix(shell: dict, f: Any) -> None:
         f.publish.reset_mock()
         f.child_wake.reset_mock()
         f.wake.reset_mock()
+    if f.scenario.startswith('dense-') and not (f.phase == 'periodic' and f.scenario == 'dense-7417'):
+        await asyncio.to_thread(_stage_volume, f)
+    if f.scenario.startswith(('peer-dirty-', 'peer-malformed-')):
+        f.covered = f.db.insert_audit_log('foreign', 'peer', 'authority_policy_v2_result_stage', {'result_id': -71})
     if f.mode in ('pause', 'landed'):
         await _defer(shell, f, child)
     if f.mode == 'unlaunched':
@@ -2910,6 +4408,133 @@ async def _pending_race(f: Any) -> None:
     print('COLLISION pending', f.mode, outcomes, flush=True)
 
 
+def _peer_stage(f: Any) -> None:
+    """A second WAL writer wins either immediately before or after the native claim."""
+    from runtime.infrastructure.database import Database
+
+    action = 'authority_policy_v2_result_stage'
+    dense = f.scenario.startswith('dense-')
+    _, route, outcome = f.scenario.split('-')
+    dirty = route in ('dirty', 'malformed')
+    miss = outcome == 'miss'
+    if dense:
+        # Y: foreign physical task, real physical agent. Only the JSON task
+        # and the physical agent can complete the final matching tuple.
+        scope, agent, _, raw, _ = f.last_pair[miss]
+        payload = json.loads(raw)
+        assert (scope != f.parent and agent == MANAGER and payload['manager_agent'] != MANAGER
+                and (payload['root_task_id'] == f.parent) != miss)
+    else:
+        # X: the other contradictory direction. Avoid any result/attempt hit.
+        scope, agent = f.parent, 'foreign'
+        payload = dict(result_id=-71, manager_session_id=f.previous + ('!' if miss else ''),
+                       root_task_id='elsewhere', manager_agent=MANAGER)
+    assert not f.db._lock._is_owned() and not f.conn.in_transaction
+    with ExitStack() as stack:
+        if dirty:
+            c = stack.enter_context(closing(sqlite3.connect(f.db_path, timeout=0)))
+        else:
+            peer = stack.enter_context(closing(Database(f.db_path)))
+            stack.enter_context(peer._lock)
+            c = peer._conn
+        assert c.execute('PRAGMA journal_mode').fetchone()[0] == 'wal'
+        c.execute('BEGIN IMMEDIATE').close()
+        prior = c.execute('SELECT max(id) FROM audit_log').fetchone()[0]
+        if dirty:
+            key = f.covered
+            raw = b'{"result_id":-71,"result_id":-71}' if route == 'malformed' and not miss else json.dumps(payload)
+            with closing(c.execute('UPDATE audit_log SET task_id=?,agent=?,payload=? WHERE id=?',
+                                   (scope, agent, raw, key))) as cur:
+                assert cur.rowcount == 1
+            assert c.execute('SELECT max(id) FROM audit_log').fetchone()[0] == prior
+        else:
+            key = peer.insert_audit_log_uncommitted(scope, agent, action, payload)
+            assert key > prior
+        lookup = 'SELECT a.task_id,a.agent,a.payload,p.state FROM audit_log a JOIN ordinary_stage_proof p USING(id) WHERE id=?'
+        pair = tuple(c.execute(lookup, (key,)).fetchone())
+        assert pair == (scope, agent, raw if dirty else json.dumps(payload), 2 if dirty else 0)
+        with closing(_reader(f)) as reader:
+            before = reader.execute(lookup, (key,)).fetchone()
+            assert before is None if not dirty else before[-1] == 0
+            if outcome == 'rollback':
+                c.rollback()
+            else:
+                c.commit()
+            assert reader.execute(lookup, (key,)).fetchone() == (before if outcome == 'rollback' else pair)
+            if dense:
+                assert reader.execute(*f.volumes).fetchone() == f.volume
+                assert reader.execute('SELECT max(id) FROM ordinary_stage_proof').fetchone() == (key,)
+    _peer_oracle(f)
+    print('LATE committed' if outcome != 'rollback' else 'LATE rollback', f.mode, key, pair[-1], flush=True)
+
+
+def _peer_oracle(f: Any) -> None:
+    with closing(_reader(f)) as reader:
+        result, = reader.execute('SELECT id FROM task_results WHERE task_id=? AND session_id=?',
+                                 (f.parent, f.previous)).fetchone()
+    allowed = f.scenario.endswith(('-miss', '-rollback'))
+    row = authenticated_omitted_result(f.db, task_id=f.parent, agent=MANAGER, result_id=result)
+    assert (row is not None) == allowed, (f.mode, allowed)
+    if row is not None:
+        assert row['id'] == result and row['session_id'] == f.previous
+
+
+def _late_writer(stack: ExitStack, f: Any) -> None:
+    from runtime.orchestrator.task_pause import TaskInvocation
+
+    commit = TaskInvocation._commit_local
+    f.late = []
+
+    def ordered(owner: Any, ctx: Any = None) -> bool:
+        assert owner.task.id == f.parent and owner.prepare_complete and not owner.admitted
+        assert not f.db._lock._is_owned() and not owner.orch._team_moves.gate._is_owned()
+        assert not f.queue._admission_lock._is_owned() and owner.metadata['ordinary_return'] is f.deliveries[-1]
+        f.late.append(owner)
+        if not f.scenario.endswith('-reverse'):
+            _peer_stage(f)
+        won = commit(owner, ctx)
+        if f.scenario.endswith('-reverse'):
+            assert won and owner.admitted
+            with closing(_reader(f)) as reader:
+                assert reader.execute('SELECT current_session_id,orchestration_step_count FROM tasks WHERE id=?',
+                                      (f.parent,)).fetchone() == (owner.session_id, f.step + 1)
+            _peer_stage(f)
+        return won
+
+    stack.enter_context(patch.object(TaskInvocation, '_commit_local', ordered))
+
+
+async def _stage_veto(f: Any) -> None:
+    state, attempts = _watermark(f), _attempts(f)
+    before = len(f.stage_reads)
+    if f.phase == 'intact':
+        f.permits.release()
+        await _worker_returned(f)
+        await _drained(f)
+        owner, = f.late
+        assert before <= f.writer_start < f.writer_end
+        assert all(not r[-1] for r in f.stage_reads[before:f.writer_start])
+        before = f.writer_start
+        assert owner.prepare_complete and not owner.admitted and not owner.attempt_committed
+        assert f.org.sessions.get_by_session(owner.session_id) is None
+        _no_entry(f, state, attempts)
+    else:
+        await _periodic(f)
+        _no_entry(f, state, attempts, takes=0)
+    _idle(f)
+    _peer_oracle(f)
+    reads = f.stage_reads[before:]
+    assert reads and not f.errors
+    for seeks, dirty, raw, delta, used, target, failure in reads:
+        assert failure == ('ValueError' if '-malformed-' in f.scenario else 'ordinary_stage_conflict'), failure
+        if f.scenario.startswith(('peer-dirty-', 'peer-malformed-')):
+            assert len(seeks) == 8 and len(dirty) == raw == 1
+        else:
+            assert len(seeks) == (6 if f.scenario.startswith('dense-') else 7) and not dirty and not raw
+    _check_stage_queries(f, veto=True)
+    print('LATE veto', f.mode, 'no claim or input', len(reads), flush=True)
+
+
 async def _taken_race(f: Any) -> None:
     """Admit two real consumers up to prepare. Release one at each boundary."""
     from runtime.orchestrator.task_pause import TaskInvocation
@@ -3504,6 +5129,116 @@ async def _one_publisher(f: Any) -> None:
 
 def _attempts(f: Any) -> tuple[int, ...]:
     return tuple(map(len, (f.puts, f.takes, f.inputs, f.claims, f.commits, f.snapshots)))
+
+
+def _observe_names(stack: ExitStack, phase: str, path: Path) -> list:
+    """Observe naming before any deferred validation or recovery can finish."""
+    from runtime.identities import registry
+    from runtime.workflows.authority import WorkflowAuthorityCoordinator
+
+    def image():
+        with closing(_reader(SimpleNamespace(db_path=path))) as c:
+            c.execute('BEGIN').close()
+            tables = ('identity_name_schema', 'identity_name_owners', 'identity_name_claims')
+            if not c.execute("SELECT 1 FROM sqlite_schema WHERE name GLOB 'identity_name_*'").fetchone():
+                return None
+            return tuple(c.execute('SELECT rowid,* FROM ' + table + ' ORDER BY rowid').fetchall()
+                         for table in tables)
+
+    before = image()
+    assert (before is None) == (phase == 'lose')
+    events, reserved = [], []
+    interval = WorkflowAuthorityCoordinator.writer_interval
+    refresh, load = registry.refresh_names, registry.load_names
+
+    def ready(org):
+        assert org.naming_readiness == 'ready' and org.naming_diagnostic is None
+        current = image()
+        marker, owners, claims = current
+        assert [row[1:] for row in marker] == [(1, 2, 'scratch')]
+        agents = (MANAGER, WORKER, 's3_alt', 's3_review')
+        assert sorted(row[1:] for row in owners) == sorted([
+            ('founder', 'founder', 'founder', 'founder', 1),
+            *(('agent', key, 'active', key, 1) for key in agents)])
+        assert sorted(row[1:] for row in claims) == sorted([
+            ('founder', 'founder', 'founder', 1, 0), *((key, 'agent', key, 1, 0) for key in agents)])
+        if before is not None:
+            assert current == before
+        with closing(_reader(SimpleNamespace(db_path=path))) as c:
+            assert c.execute('SELECT version FROM ordinary_stage_ready').fetchall() == [(1,)]
+
+    @contextmanager
+    def writer(owner, **kwargs):
+        with interval(owner, **kwargs) as lease:
+            if kwargs['publisher'] != 'identity_names_load':
+                yield lease
+                return
+            assert not reserved
+            reserved.append(lease.native_disposition)
+            yield lease
+            lease_owner = reserved.pop()
+            assert not lease_owner.uncertain
+            events.append('reserved')
+
+    def refreshing(org, *, install=False, writer=None):
+        assert writer is not None and reserved == [writer] and install == (phase == 'lose')
+        assert image() == before and not org._startup_publication_held
+        result = refresh(org, install=install, writer=writer)
+        assert result, org.naming_diagnostic
+        ready(org)
+        events.append('install' if install else 'refresh')
+        return result
+
+    def loading(org):
+        assert phase != 'boot'
+        result = load(org)
+        assert result, org.naming_diagnostic
+        ready(org)
+        events.append('load')
+        return result
+
+    stack.enter_context(patch.object(WorkflowAuthorityCoordinator, 'writer_interval', writer))
+    stack.enter_context(patch.object(registry, 'refresh_names', refreshing))
+    stack.enter_context(patch.object(registry, 'load_names', loading))
+    return events
+
+
+def _observe_deferred_store(stack: ExitStack) -> list:
+    """Distinguish a missing namespace from a structurally incomplete lookup."""
+    from runtime.identities import registry
+    from runtime.infrastructure.db.audit import AuditMixin
+    from runtime.orchestrator.producer_move import ProducerMoveAdmission
+
+    events = []
+    install, write, refresh = AuditMixin.install_stage_lookup, ProducerMoveAdmission.write_writer, registry.refresh_names
+
+    def checked(db):
+        assert db._coding_startup_validation.reason
+        try:
+            install(db)
+        except sqlite3.IntegrityError as exc:
+            assert str(exc) == 'ordinary_stage_lookup_invalid' and not db.in_transaction
+            events.append('refused')
+            raise
+        events.append('installed')
+
+    def recorded(admission, state):
+        write(admission, state)
+        if state.publisher == 'identity_names_load':
+            events.append((state.state, state.writer_id))
+
+    def reserved(org, *, install=False, writer=None):
+        assert not install and not org._startup_publication_held and writer.writer_id
+        assert events == ['installed', ('active', writer.writer_id)]
+        assert not refresh(org, install=install, writer=writer)
+        assert writer.uncertain and org.naming_readiness == 'unavailable'
+        assert org.naming_diagnostic == 'naming_not_installed'
+        events.append('absent')
+
+    stack.enter_context(patch.object(AuditMixin, 'install_stage_lookup', checked))
+    stack.enter_context(patch.object(ProducerMoveAdmission, 'write_writer', recorded))
+    stack.enter_context(patch.object(registry, 'refresh_names', reserved))
+    return events
 
 
 def _interrupt_load(stack: ExitStack) -> list[int]:
@@ -4400,6 +6135,25 @@ async def _finish(f: Any) -> None:
     assert begin['agent'] == end['agent'] == MANAGER and 'session_id' not in end['payload']
     if f.scenario == 'legacy':
         assert not parked and not f.db.get_authority_policy_v2_attempt_for_result(result_id)
+    elif f.scenario == 'peer-malformed-reverse':
+        # The winner committed before the peer. Duplicate members veto even
+        # an unrelated later result on replay. Isolate only the offending
+        # cell to authenticate the new callback, then roll that control back.
+        identity = dict(result_id=result_id, task_id=f.parent, agent=MANAGER)
+        assert authenticated_omitted_result(f.db, **identity) is None
+        with f.db._lock:
+            assert not f.conn.in_transaction
+            f.conn.execute('SAVEPOINT original_peer').close()
+            try:
+                with closing(f.conn.execute('UPDATE audit_log SET payload=? WHERE id=? AND payload=?',
+                        ('{"result_id":-71}', f.covered, b'{"result_id":-71,"result_id":-71}'))) as cur:
+                    assert cur.rowcount == 1
+                assert authenticated_omitted_result(f.db, **identity)['session_id'] == sid
+            finally:
+                f.conn.execute('ROLLBACK TO original_peer').close()
+                f.conn.execute('RELEASE original_peer').close()
+        assert authenticated_omitted_result(f.db, **identity) is None
+        print('LATE malformed replay refused, original winner authenticated in rollback control', flush=True)
     elif not parked:
         assert authenticated_omitted_result(f.db, result_id=result_id, task_id=f.parent, agent=MANAGER)
     if f.scenario == 'nested':
@@ -4445,6 +6199,8 @@ async def _finish(f: Any) -> None:
         if f.phase != 'boot':
             worker = {kind: at for kind, key, at in f.clock if key == f.children[0]}
             assert worker['report'] <= worker['terminal'] <= worker['release'] <= stamps['permit']
+    if hasattr(f, 'stage_reads'):
+        _check_stage_queries(f)
     print('ONE', f.mode, sid, counts, f.clock, flush=True)
 
 
@@ -4473,21 +6229,70 @@ async def _arm(shell: dict, phase: str, scratch: str) -> None:
         _initialize(shell, home, mode)
     else:
         assert lock.proof.proven
+    cut = scenario.removeprefix('cut-') if scenario.startswith('cut-') else ''
+    if cut in ('publish', 'displaced', 'returned', 'decision'):
+        scenario = 'spent'
     record_daemon_pid(home)
     runtime = RuntimeDir.load(home / 'runtime')
     assert runtimes.load().active == runtime.root
+    # Open the exact file before any startup owner can settle a pending task.
+    # A pending child or replacement manager is deliberately not dispatched.
+    writer_record = home / 'writer.json'
+    if cut and phase == 'reopen':
+        path = shell['OrgPaths'](runtime.orgs_dir / 'scratch').db_path
+        inode, digest = json.loads(writer_record.read_text())
+        assert path.stat().st_ino == inode
+        image = _writer_image(SimpleNamespace(db_path=path))
+        assert hashlib.sha256(repr(image).encode()).hexdigest() == digest
+        print('REOPEN writer image', cut, digest, flush=True)
+        return
+    physical = None
+    if phase == 'boot' and (scenario == 'physical' or scenario.startswith('physical-old-')):
+        path = shell['OrgPaths'](runtime.orgs_dir / 'scratch').db_path
+        physical = await asyncio.to_thread(_physical_seed, path, home / 'return.json', scenario)
     loop = asyncio.get_running_loop()
     with ExitStack() as stack:
         stack.enter_context(patch('runtime.platform.backend_factory.select_session_backend',
                                   return_value=MacOSProcessGroupBackend()))
         with ExitStack() as startup:
-            interrupted = _interrupt_load(startup) if deferred else []
+            names = None
+            if loss in ('drop', 'fault') and scenario in ('early', 'late', 'invalid', 'exhaust'):
+                names = _observe_names(startup, phase, shell['OrgPaths'](runtime.orgs_dir / 'scratch').db_path)
+            cold = scenario in ('absent-names', 'broken-lookup')
+            if cold:
+                path = shell['OrgPaths'](runtime.orgs_dir / 'scratch').db_path
+                with closing(_reader(SimpleNamespace(db_path=path))) as c:
+                    assert not c.execute("SELECT name FROM sqlite_schema WHERE name GLOB 'identity_name_*'").fetchall()
+                effects = _observe_deferred_store(startup)
+            interrupted = _interrupt_load(startup) if deferred or cold else []
             state = await asyncio.to_thread(DaemonState.from_runtime, runtime, shell['Settings'](),
                                             startup_lock_proof=lock.proof)
         queue = state.queue
         queue.bind_loop(loop)
         try:
+            if cold:
+                assert len(interrupted) == 1 and interrupted[0] > 0 and not queue._queue.qsize()
+                with closing(_reader(SimpleNamespace(db_path=path))) as c:
+                    assert not c.execute("SELECT name FROM sqlite_schema WHERE name GLOB 'identity_name_*'").fetchall()
+                    assert c.execute('SELECT version FROM ordinary_stage_ready').fetchall() == [(1,)]
+                    present = c.execute("SELECT name FROM sqlite_schema WHERE name="
+                                        "'ordinary_stage_agent_cell_task_json'").fetchall()
+                    if scenario == 'broken-lookup':
+                        assert effects == ['refused'] and not present and not state.orgs
+                        assert state.broken_orgs == {'scratch': 'org_database_unavailable'}
+                    else:
+                        assert present and not state.orgs and state.broken_orgs == {'scratch': 'profile_consumer_changed'}
+                        held = state._startup_held_orgs['scratch']
+                        assert held._runner_admission_closed and held.db._coding_startup_validation.reason
+                        assert held.naming_readiness == 'unavailable' and held.naming_diagnostic == 'naming_not_installed'
+                        assert effects == ['installed', ('active', effects[1][1]), 'absent', ('unknown', effects[1][1])]
+                print('NAMING deferred', scenario, effects, 'no namespace installed or work queued', flush=True)
+                return
             assert not state.broken_orgs, state.broken_orgs
+            if names is not None:
+                assert names == {'lose': ['install', 'reserved', 'load'], 'boot': ['refresh', 'reserved'],
+                                 'reopen': ['load']}[phase], names
+                print('NAMING', mode, names, 'v2 exact owners and claims', flush=True)
             org = state.orgs['scratch']
             f = SimpleNamespace(org=org, root=org.root, db=org.db, conn=org.db._conn, queue=queue,
                 db_path=shell['OrgPaths'](org.root).db_path, coordinator=state.profile_coordinator,
@@ -4495,8 +6300,10 @@ async def _arm(shell: dict, phase: str, scratch: str) -> None:
                 primary=shell['CODING'], catalog=shell['dr_catalog'](), phase=phase,
                 mode=mode, provider_id='10000000-0000-4000-8000-000000000002',
                 entries=[], snapshots=[], children=[], actions=[ending], loss=loss, ending=ending,
-                scenario=scenario, scale=scale, background=0)
+                scenario=scenario, scale=scale, background=0, cut=cut, cuts=[], observations=[])
             checkpoint = home / 'return.json'
+            f.peer = scenario.startswith('peer-') or scenario.startswith('dense-') and scenario.count('-') == 2
+            f.veto = f.peer and scenario.endswith(('-select', '-stop'))
             if phase in ('boot', 'reopen'):
                 f.parent, f.step, f.previous, child, inode, f.baseline = json.loads(checkpoint.read_text())
                 if scenario == 'nested':
@@ -4515,6 +6322,9 @@ async def _arm(shell: dict, phase: str, scratch: str) -> None:
             if phase == 'ordinary' or scenario == 'recovered-child' and phase not in ('boot', 'reopen'):
                 shell['usage_register'](f)
             _instrument(stack, shell, f)
+            if physical:
+                f.physical = physical
+                _observe_stage_queries(stack, f)
             if phase == 'boot':
                 f.clock.append(('boot', f.parent, entered))
                 f.recovery_start = _attempts(f)
@@ -4531,10 +6341,19 @@ async def _arm(shell: dict, phase: str, scratch: str) -> None:
                     validation.start(state, org)
                 await _boot_services(f, state, validation)
             _layout(shell, f.db, mode)
+            if physical:
+                await _physical_delivery(f)
             if phase == 'reopen':
                 assert not f.inputs and not f.puts and not f.takes
                 assert f.baseline == _watermark(f)
                 _idle(f)
+                if scenario.startswith('dense-'):
+                    with closing(_reader(f)) as reader:
+                        _persistent_volume(reader, f, 'idle reopen')
+                if f.veto:
+                    await _stage_veto(f)
+                elif f.peer:
+                    _peer_oracle(f)
                 print('REOPEN no replay', mode, 'retained', len(f.baseline['journal']), flush=True)
                 return
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=create_app(state)),
@@ -4546,9 +6365,36 @@ async def _arm(shell: dict, phase: str, scratch: str) -> None:
                 if phase != 'boot':
                     await _prefix(shell, f)
                     assert not shell['usage_failures'], shell['usage_failures']
+                    if cut:
+                        if cut == 'admit':
+                            await _finish(f)
+                            assert f.cuts == ['admitted'] and f.db._v2_live_attempt_owners == f.prior_owners
+                            assert _new_stages(f) == ['admitted', 'claim_audited', 'evaluation_audited',
+                                                      'consumed_audited', 'refused']
+                        elif cut in ('claim', 'refusal', 'replaced', 'winner'):
+                            with ExitStack() as attempt:
+                                _attempt_cut(attempt, f)
+                                await _advance(f, 'escalate')
+                            await _attempt_result(f)
+                        assert not f.errors
+                        _idle(f)
+                        assert all(handle.poll() is not None for handle in f.handles.values())
+                        digest = hashlib.sha256(repr(_writer_image(f)).encode()).hexdigest()
+                        writer_record.write_text(json.dumps((f.db_path.stat().st_ino, digest)))
+                        print('WRITER', cut, digest, flush=True)
+                        return
                     if background is not None:
                         await _seed_pages(shell, f, background)
                         _observe_pages(stack, f)
+                if f.peer:
+                    if phase == 'periodic':
+                        f.peer_commit = len(f.stage_reads)
+                        await asyncio.to_thread(_peer_stage, f)
+                        assert len(f.stage_reads) == f.peer_commit
+                    else:
+                        _late_writer(stack, f)
+                if scenario == 'dense-7417' and phase == 'periodic':
+                    await asyncio.to_thread(_stage_volume, f)
                 if phase == 'volume':
                     await asyncio.to_thread(_stage_volume, f)
                     await asyncio.to_thread(_volume_samples, f)
@@ -4561,7 +6407,7 @@ async def _arm(shell: dict, phase: str, scratch: str) -> None:
                     f.baseline = _watermark(f)
                 if phase == 'lose':
                     print('LOSS clock', f.mode, f.clock, flush=True)
-                if phase == 'periodic':
+                if phase == 'periodic' and not f.veto:
                     f.wake.reset_mock()
                     f.examinations.clear()
                     f.wake_reads.clear()
@@ -4574,12 +6420,20 @@ async def _arm(shell: dict, phase: str, scratch: str) -> None:
                     else:
                         await _periodic(f)
                 try:
-                    if phase != 'lose':
+                    if f.veto:
+                        await _stage_veto(f)
+                    elif phase != 'lose':
                         await _finish(f)
+                        if f.peer:
+                            assert len(f.late) == 1 and f.late[0].admitted
+                            _peer_oracle(f)
                 finally:
                     if scale is not None:
                         print('CLOCK', f.mode, f.parent, f.children[0], json.dumps(f.clock), flush=True)
                         _scale_report(f)
+                if scenario.startswith('dense-'):
+                    with closing(_reader(f)) as reader:
+                        _persistent_volume(reader, f, 'loss' if phase == 'lose' else 'retired')
                 if hasattr(f, 'commits'):
                     checkpoint.write_text(json.dumps((f.parent, f.step, f.previous, f.children[0],
                                                        f.db_path.stat().st_ino, _watermark(f))))

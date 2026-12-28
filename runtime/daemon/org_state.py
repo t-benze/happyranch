@@ -523,6 +523,8 @@ class OrgState:
                 with _startup_span("org_thread_file_schema", org=slug):
                     from runtime.infrastructure.thread_file_operations import install_thread_file_schema
                     install_thread_file_schema(db)
+                with _startup_span("org_stage_lookup", org=slug):
+                    db.install_stage_lookup()
                 with _startup_span("org_teams_load", org=slug):
                     teams = TeamsRegistry.load(root)
                 # THR-095: one-shot seed — copy the 4 web-writable knobs from

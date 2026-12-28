@@ -150,6 +150,10 @@ Reviewed exceptions are separate from the shrink-only #2190 baseline.
 | `runtime/infrastructure/database.py` | Owns shared SQLite connection construction, coordination and the database facade used by startup and runtime callers. |
 | `runtime/infrastructure/db/_shared.py` | Serializes shared database calls through the RLock and defines lock ordering and timing. |
 | `runtime/infrastructure/db/lock_diagnostics.py` | Wraps the native RLock and diagnoses holders/waiters without introducing another blocking lock cycle. |
+| `runtime/infrastructure/db/stage_lookup.py` | Installs and validates org stage coverage. A stale key could admit an invalid manager return after restart. |
+| `runtime/infrastructure/db/audit.py` | Keeps stage audits and certified keys in the same SQLite transaction. |
+| `runtime/identities/admission.py` | Checks the exact installed audit variant during naming install and no-op reload. |
+| `runtime/orchestrator/authority.py` | Builds separate complete schema references for legacy authority checks. |
 | `runtime/infrastructure/db/schema.py` | Bootstraps and migrates existing databases at startup, where history size and old layouts affect readiness. |
 
 ## Required QA: restart on a runtime copy
