@@ -321,21 +321,19 @@ def cmd_jobs_wait(args: argparse.Namespace) -> None:
 
 
 def cmd_jobs_stop(args: argparse.Namespace) -> None:
-    """Stop a running job (SIGTERM via the daemon).
-
-    Founder path: bearer token. Agent path:
-      - Task path: ``--task-id`` + ``--session-id``.
-    """
+    """Request Stop as founder (unbound), job owner or current team manager."""
+    params = {}
+    if args.task_id is not None or args.session_id is not None:
+        if not (args.task_id or "").strip() or not (args.session_id or "").strip():
+            print("Stop requires both --task-id and --session-id with nonblank values.", file=sys.stderr)
+            sys.exit(2)
+        params = {"task_id": args.task_id, "session_id": args.session_id}
     try:
         client = OpcClient.from_env()
     except (DaemonNotRunning, DaemonStateInconsistent) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         sys.exit(1)
     slug = resolve_org_slug(args_org=args.org, available=_shared._fetch_available_orgs(client))
-    params: dict = {}
-    if args.task_id and args.session_id:
-        params["task_id"] = args.task_id
-        params["session_id"] = args.session_id
     r = client.post(f"/api/v1/orgs/{slug}/jobs/{args.job_id}/stop", params=params)
     if r.status_code in (409, 503):
         try:

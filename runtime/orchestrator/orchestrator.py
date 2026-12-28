@@ -105,19 +105,15 @@ def completion_report_from_result_row(
         except (json.JSONDecodeError, TypeError, ValueError, ValidationError):
             pass
 
+    # Raw recovery rows and damaged ordinary rows must pass the same
+    # reconstruction gate. A truncated list is not an empty list.
     risks = row.get("risks_flagged") or []
     if isinstance(risks, str):
-        try:
-            risks = json.loads(risks)
-        except (json.JSONDecodeError, TypeError):
-            risks = []
+        risks = json.loads(risks)
 
     waiting_on_job_ids = row.get("waiting_on_job_ids") or []
     if isinstance(waiting_on_job_ids, str):
-        try:
-            waiting_on_job_ids = json.loads(waiting_on_job_ids)
-        except (json.JSONDecodeError, TypeError):
-            waiting_on_job_ids = []
+        waiting_on_job_ids = json.loads(waiting_on_job_ids)
 
     return CompletionReport(
         task_id=task_id,
@@ -2289,7 +2285,10 @@ class Orchestrator:
             except Exception:
                 logger.debug("memory collection reconciliation unavailable")
             return
-        self._audit.log_completion_report(report=report)
+        if result_row_id is not None and report.decision and report.decision.escalation:
+            self._db.log_escalation_completion_once(report, result_row_id)
+        else:
+            self._audit.log_completion_report(report=report)
         try:
             observer = getattr(self, "_memory_collection", None)
             if observer is not None and type(result_row_id) is int and result_row_id > 0:

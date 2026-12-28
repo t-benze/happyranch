@@ -251,7 +251,7 @@ def _current(invocation, *, refusal: bool = False, manager=None, prepared=False)
     result_sids = {invocation.session_id}
     if invocation.owner == "recovery":
         result_sids.add(invocation.task.current_session_id)
-    return all(sid is None or db.get_latest_task_result(task.id, invocation.agent, sid) is None
+    return all(sid is None or db.get_callback_result_id(task.id, invocation.agent, sid) is None
                for sid in result_sids)
 
 

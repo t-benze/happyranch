@@ -9,11 +9,18 @@ import { settings } from '@/lib/api';
 import type { MessageKey } from '@/lib/i18n';
 import { useRemoteHost } from '@/lib/remotePolicy';
 import {
-  endpoint, failureMessage, initialDraft, openAIModels, qwenModel, ready,
+  endpoint, failureMessage, fitsRequest, initialDraft, openAIModels, qwenModel, ready, recovery,
   validDimensions, validKey, validModel, type Draft,
 } from './connection';
+import { Sharing, type Save, type Workspace } from './Sharing';
 
-type Props = { slug: string; onCancel: () => void };
+type Props = {
+  workspace: Workspace;
+  saving: boolean;
+  save: Save;
+  onCancel: () => void;
+  recover: (message: MessageKey) => void;
+};
 type Outcome = 'idle' | 'busy' | 'success' | 'edited' | { error: MessageKey };
 
 const control = 'h-10 w-full min-w-0 px-2.25 py-1.5 @md:h-9.5';
@@ -47,17 +54,35 @@ function Choice<T extends string>({ title, value, choices, change, placeholder }
   );
 }
 
-export function MemoryConnectionForm({ slug, onCancel }: Props): JSX.Element {
+export function MemoryConnectionForm(props: Props): JSX.Element {
   const { t } = useTranslation();
   const remote = useRemoteHost();
-  if (remote !== null || !slug.trim()) return <p role="alert">{t('settings.memory.access')}</p>;
-  return <ConnectionDraft key={slug} slug={slug} onCancel={onCancel} />;
+  const { slug, status } = props.workspace;
+  if (remote !== null || !slug.trim() || !status.revision || status.issue) return <p role="alert">{t('settings.memory.access')}</p>;
+  return <ConnectionDraft key={JSON.stringify([slug, status.revision])} {...props} />;
 }
 
-function ConnectionDraft({ slug, onCancel }: Props): JSX.Element {
+function ConnectionDraft({ workspace, saving, save, onCancel, recover }: Props): JSX.Element {
   const { t } = useTranslation();
   const id = useId();
-  const [draft, setDraft] = useState(() => initialDraft('openai'));
+  const { slug, status: { revision, connection } } = workspace;
+  const [draft, setDraft] = useState<Draft>(() => {
+    // Project only editable fields. Status also carries dimensions and version.
+    if (!connection) return initialDraft('openai');
+    const { provider, model } = connection;
+    if (provider === 'custom') return { provider, model, base_url: connection.base_url };
+    if (provider === 'qwen') return { provider, model: qwenModel, region: connection.region };
+    return { provider: 'openai', model: connection.model };
+  });
+  const review = useRef<{ proof: string; dimensions: number; draft: Draft } | null>(null);
+  const [reviewing, setReviewing] = useState(false);
+  const step = useRef<HTMLElement>(null);
+  const next = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    if (reviewing) step.current?.querySelector('h4')?.focus();
+    else if (review.current) next.current?.focus();
+    else step.current?.querySelector('button')?.focus();
+  }, [reviewing]);
   const [outcome, setOutcome] = useState<Outcome>('idle');
   const [keyState, setKeyState] = useState<'empty' | 'invalid' | 'valid'>('empty');
   const keyInput = useRef<HTMLInputElement>(null);
@@ -78,10 +103,12 @@ function ConnectionDraft({ slug, onCancel }: Props): JSX.Element {
     function clear() {
       active.current?.abort();
       active.current = null;
+      review.current = null;
       input.value = '';
     }
     function exit() {
       clear();
+      setReviewing(false);
       setKeyState('empty');
       setOutcome('idle');
     }
@@ -93,6 +120,8 @@ function ConnectionDraft({ slug, onCancel }: Props): JSX.Element {
   }, []);
 
   function invalidate() {
+    review.current = null;
+    setReviewing(false);
     active.current?.abort();
     active.current = null;
     setOutcome(previous =>
@@ -126,18 +155,57 @@ function ConnectionDraft({ slug, onCancel }: Props): JSX.Element {
     const input = keyInput.current;
     if (active.current || !input || !canTest ||
         input.matches(':autofill') || !validKey(input.value)) return;
+    const body = { ...draft, api_key: input.value };
+    if (!fitsRequest({ ...body, revision })) {
+      setOutcome({ error: 'settings.memory.limit' });
+      return;
+    }
     const attempt = new AbortController();
     active.current = attempt;
     setOutcome('busy');
     try {
-      const result = await settings.testMemoryConnection(slug, { ...draft, api_key: input.value }, attempt.signal);
+      const result = await settings.testMemoryConnection(slug, body, attempt.signal, revision);
       if (active.current !== attempt) return;
-      setOutcome(validDimensions(draft, result?.dimensions) ? 'success' : { error: 'settings.memory.incompatible' });
+      if (!validDimensions(draft, result?.dimensions)) {
+        setOutcome({ error: 'settings.memory.incompatible' });
+      } else if (typeof result.proof !== 'string' || !result.proof.trim()) {
+        recover('settings.memory.stale');
+      } else if (input.value === body.api_key && !input.matches(':autofill')) {
+        review.current = { proof: result.proof, dimensions: result.dimensions, draft };
+        setOutcome('success');
+      } else {
+        invalidate();
+      }
     } catch (error) {
-      if (active.current === attempt) setOutcome({ error: failureMessage(error) });
+      if (active.current !== attempt) return;
+      const message = recovery(error);
+      if (message === 'settings.memory.fresh') {
+        clearKey();
+        setOutcome({ error: message });
+      } else if (message) recover(message);
+      else setOutcome({ error: failureMessage(error) });
     } finally {
       if (active.current === attempt) active.current = null;
     }
+  }
+
+  function confirm(agents: string[]): boolean {
+    const tested = review.current;
+    const input = keyInput.current;
+    if (!tested || tested.draft !== draft || !ready(draft) || !input ||
+        !validKey(input.value) || input.matches(':autofill')) {
+      invalidate();
+      return true;
+    }
+    const body = {
+      revision, proof: tested.proof, dimensions: tested.dimensions,
+      selection: { ...draft, api_key: input.value }, agents,
+    };
+    if (!fitsRequest(body)) return false;
+    review.current = null;
+    clearKey();
+    save(() => settings.confirmMemoryConnection(slug, body));
+    return true;
   }
 
   const region = draft.provider === 'qwen' && draft.region ? regions[draft.region] : null;
@@ -145,21 +213,15 @@ function ConnectionDraft({ slug, onCancel }: Props): JSX.Element {
   const badModel = draft.provider === 'custom' && !!draft.model && !validModel(draft.model);
   const failed = typeof outcome === 'object';
 
-  return (
-    <section
-      aria-labelledby={id}
-      className="@container text-text-primary flex min-w-0 flex-col gap-3 text-sm wrap-anywhere"
-      onKeyDown={event => {
-        if (event.key === 'Escape' && !event.defaultPrevented && !event.nativeEvent.isComposing) {
-          event.stopPropagation();
-          cancel();
-        }
-      }}
-    >
-      <span className="text-overline text-text-secondary tracking-wide uppercase">
+  // Keep the same password input mounted through review without moving its
+  // value into React state, an attribute, or the review record.
+  const fields = (
+    <div hidden={reviewing} className={reviewing ? 'hidden' : 'flex min-w-0 flex-col gap-3'}>
+      <span className="text-overline text-text-secondary tracking-wider uppercase">
         {t('settings.memory.step')}
       </span>
-      <h4 id={id} className="font-semibold">{t('settings.memory.title')}</h4>
+      <h4 id={id} className="font-semibold">{t(connection ? 'settings.memory.switch' : 'settings.memory.title')}</h4>
+      {connection && <p className="text-text-secondary">{t('settings.memory.unchanged')}</p>}
       <div className="grid min-w-0 grid-cols-1 gap-3 @md:grid-cols-2">
         <Choice<Draft['provider']>
           title={t('settings.memory.provider')}
@@ -271,19 +333,41 @@ function ConnectionDraft({ slug, onCancel }: Props): JSX.Element {
         <Button
           type="button"
           className={`${action} w-full disabled:border-border-default disabled:bg-surface-sunken disabled:text-text-secondary disabled:opacity-100 @md:w-auto`}
-          disabled={!canTest} aria-disabled={busy || !canTest} aria-busy={busy}
-          aria-describedby={id + '-notice'} onClick={test}
+          ref={next} disabled={!canTest} aria-disabled={busy || !canTest} aria-busy={busy}
+          aria-describedby={id + '-notice'} onClick={() => {
+            if (outcome === 'success' && review.current) setReviewing(true);
+            else void test();
+          }}
           onKeyDown={event => {
             if (event.key === 'Enter' && event.repeat) event.preventDefault();
           }}
         >
           {busy && <LoaderCircle aria-hidden="true" className="animate-spin" />}
-          {t(busy ? 'settings.memory.testing' : failed ? 'settings.memory.retry' : 'settings.memory.test')}
+          {t(busy ? 'settings.memory.testing' : outcome === 'success' ? 'settings.memory.review' :
+            failed ? 'settings.memory.retry' : 'settings.memory.test')}
         </Button>
         <Button type="button" className={`${action} bg-surface-raised`} variant="outline" onClick={cancel}>
           {t('common.cancel')}
         </Button>
       </div>
+    </div>
+  );
+
+  return (
+    <section ref={step} aria-labelledby={reviewing ? undefined : id}
+      className="@container text-text-primary min-w-0 text-sm wrap-anywhere"
+      onKeyDown={event => {
+        if (!saving && event.key === 'Escape' && !event.defaultPrevented && !event.nativeEvent.isComposing) {
+          event.stopPropagation();
+          cancel();
+        }
+      }}
+    >
+      {reviewing && ready(draft) && (
+        <Sharing workspace={workspace} selection={draft} busy={saving} onCancel={cancel}
+          onBack={() => setReviewing(false)} submit={confirm} />
+      )}
+      {fields}
     </section>
   );
 }

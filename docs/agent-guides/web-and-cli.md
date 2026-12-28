@@ -2354,8 +2354,18 @@ the existing queue; notification loss never rolls back, remints or reapplies.
 
 ### Current Stop/status boundary — THR321seq6
 
-Stop200 means an actual owned Stop signal request, never exit. CLI says “Stop
-requested”; inspect show/wait for the actual row/reason/nullable exit and output.
+Web and unbound CLI Stop use the founder bearer. Agents use
+`happyranch jobs stop JOB-NNN --org ORG --task-id TASK --session-id SID`
+with their own current ordinary binding. Both CLI aliases reject partial or
+blank bindings locally. On HTTP either query field requires the complete pair,
+even with a bearer. An owner may act across tasks. The [manager grant](contracts/jobs-and-cleanup.md#stop-authority-thr-462)
+covers only a named job started by a worker currently on that team, including
+while waiting. A mismatch returns 409 and a recovery mutation returns 403.
+Detail, tail, wait and receipt access do not expand.
+
+Stop 200 acknowledges a signal request or a proven-dead retained settlement
+without a signal. CLI says “Stop requested”. Inspect the actual status, reason,
+nullable exit and output through authorized reads.
 Running without a signal target returns409 `job_runner_pending`,
 `job_runner_finalizing` or `job_liveness_unknown`. Unavailable attribution/history
 returns409 `job_owner_unavailable`. Stop no longer checks affected/causal team-move
@@ -3435,25 +3445,48 @@ exposed by this list.
 
 ### Current escalation reason display
 
-Task detail (including its root recall-tree Outcome), `happyranch details`,
-and the dashboard Waiting on you inbox use
-the additive `escalation_reason` read projection. Ordinary escalations retain
-their existing `task.note`, API values, and presentation. When the current
-escalation audit is an `authority_v2_refusal`, `primary` comes only from an
-`orchestration_step` whose decision is `escalate` within the current episode;
-the previous and current `escalation` audit IDs are the exclusive episode
-boundaries. The UI and CLI show that manager-authored text first, followed by
-the server-owned plain-English explanation for the refusal code. A refusal
-episode with no escalate decision shows only the explanation, and an unknown
-code is shown verbatim. A resolved older episode is never searched. On task
-detail the two labels (`tasks.detail.escalationReason`,
-`tasks.detail.automaticEscalation`) follow the UI locale (W3b-1); the
-`primary`/`secondary` values are daemon text rendered verbatim in every locale.
+See [founder escalation admission](orchestrator-contracts.md#founder-escalation-admission-and-settlement-thr-460).
+Task detail, root recall Outcome, Waiting on you, CLI details and linked
+thread cards show the causal `primary`, nullable `decision_requested` and
+`recommendation` together. The separate `secondary` carries any automatic
+diagnosis. Labels follow en and zh-CN. Authored text stays verbatim.
+The dashboard keeps `question` and masks all display text on disk.
+Older responses may omit the new fields. Historic reasons remain readable.
+Task detail takes the root status and escalation from one task response.
+Recall supplies the children. Continue and Cancel refresh both reads.
+The event stream ends on `task_blocked`. A mounted detail page that saw
+the escalation refreshes that task every three seconds while pending or
+in progress. This catches a later commit even if the completion beat came
+early. Refresh stops on another escalation, terminal status or unmount.
+A delayed recall cannot restore a resolved request or hide a new one.
 
-The read is exact-task scoped and bounded. It does not alter `tasks.note`, the
-refusal finalizer, any audit payload, or the `audit_log.task_id` scope-prefix
-contract. Task list rows and the resolution dialog do not display escalation
-reason text; their behavior is unchanged.
+A 409 `cannot_continue_generation_fenced` leaves the escalation open.
+An active v1 envelope, reserved generation or accepted recovery can still
+own the prior turn. The task dialog and Waiting on you keep the rationale,
+return focus to it and display the localized remedy.
+
+Reserve proof for the current escalation only while escalated. Before
+reading either full history, size both results and audits for every task
+status. Continue and Cancel retain the rows. Detail and recall show the
+new status without the old request, and a later escalation shows only
+its own group. If history would exceed the row or aggregate budget,
+detail returns
+`history_truncated: true`, null results and an empty audit array. The
+array stands for withheld data. In every status the Web shows Last start
+as unavailable. For a live unblocked task, the CLI and Web show an
+unavailable update alongside the independent heartbeat observation.
+When history fits, detail returns
+both lists in full. Recall reads no full history. While escalated, both
+views show the verified current group when it fits, otherwise an automatic
+diagnostic. The limits remain 4 MiB per row, 64 MiB total, 100,000 rows
+and three SQL seconds.
+
+An interrupted v2 episode follows its exact refusal attempt and result even
+before step logging. Without that proof, show the automatic explanation
+alone. Unrecognized refusal codes display verbatim. Pending and replay paths
+send no new notice. The notification and thread snapshot use the same proven
+cause and summary. Runtime invalid-input handoffs have no authored result.
+No changes to resolution controls, delivery guarantees or audit scope IDs.
 
 ### Thread-detail system rows
 
@@ -3488,16 +3521,15 @@ The live `ThreadDetailTranscript` (THR-376 PR2) renders a centred stream
   identifiers wrap inside the chip.
 - **Declines.** `kind=decline` is an attention chip. A Why?/Hide expander shows
   `decline_reason` verbatim and is omitted when there is no reason.
-- **Escalations.** `task_escalated` is a card with a 3px attention left
-  border, built only from the payload's `task_id` and `reason`. The reason is
-  clamped to two lines with Show more/Show less only when it actually
-  overflows, and Open task links to the task.
+- **Escalations.** The `task_escalated` card links to the task. Its 3px
+  attention border marks the full reason and, when present, the labelled
+  decision, recommendation and automatic explanation. Older cards use
+  `reason`. Show more and Show less control overflowing content.
 
-`describeSystem` displays the complete supplied task-completion summary and
-escalation reason without a character limit, preserving line breaks and
-paragraphs (`whitespace-pre-wrap`) and safely rendering HTML-like content as
-literal text. It does not expose additional payload fields. CLI transcript
-formatting is unchanged.
+Task summaries and escalation prose preserve line breaks and display HTML-like
+content as literal text. CLI forwards and stored transcript previews use up to
+240 characters per escalation field. Thread prompts use a bounded preview
+and keep the task reference. The complete SYSTEM payload remains on the card.
 
 ### Sidebar height and scrolling
 
@@ -3714,12 +3746,25 @@ removed with the picker.)
 The response includes operator-only `threads.default_turn_cap`, which has no
 browser control (nor, since THR-336, does `reviewer_agents`, above). Removing the former System rail does not move queue-worker facts into Health. The retired maximum orchestration step setting is absent from the settings API and browser surfaces; the historical step counter remains monotonic telemetry, not an execution limit.
 
+The [Memory consent controls](../../web/src/features/settings/memory/README.md)
+are isolated from production navigation. The component uses current identity
+names for display, starts with no agents selected and explains the separate consent
+required for any future inclusion of earlier notes, even after edits. It never stores
+keys or proofs in browser storage. After a lost response or uncertain save,
+read status before acting again. Do not replay the request. These owner
+operations do not process history or send notes or task briefs.
+
 **Backend routes:**
 
 | Method | Path | Purpose |
 | --- | --- | --- |
 | `GET` | `/api/v1/orgs/{slug}/settings` | Read-only System + Org snapshot (includes the raw per-tier `working_hours` blocks for the reconciliation view) |
-| `POST` | `/api/v1/orgs/{slug}/settings/memory/test` | [Local owner only](../specs/2026-12-27-memory-connection.md). Remote connectors deny this browser API. Test sends “The orchard opens at dawn.” to the selected embeddings service. Charges may apply. Nothing is enabled or saved. |
+| `GET` | `/api/v1/orgs/{slug}/settings/memory/status` | [Memory connection and consent](../specs/2026-12-27-memory-connection.md). All six operations require the local owner and an available organization. Remote connectors deny them. Read the revision before testing or editing. Unreadable storage does not imply deletion. If only the agent list returns HTTP 500, the owner can still confirm removal or disable using freshly read status. New grants remain unavailable. |
+| `POST` | `/api/v1/orgs/{slug}/settings/memory/test` | Explicitly send “The orchard opens at dawn.” with a dedicated key. Charges may apply. Include the status revision for a review proof. A width alone cannot authorize sharing. Test saves and enables nothing. |
+| `POST` | `/api/v1/orgs/{slug}/settings/memory/confirm` | Confirm the revision, proof, dimensions, unchanged tested selection and full list of selected permanent agent IDs. Reconnect or switch only after fresh Test and explicit review. |
+| `POST` | `/api/v1/orgs/{slug}/settings/memory/change` | Add agents with the current revision and a strict superset of enrolled IDs. Continuing grants retain their original boundaries. |
+| `POST` | `/api/v1/orgs/{slug}/settings/memory/remove` | Revoke one permanent ID at the current revision. Removing the last agent turns sharing off. If an active agent’s name is unavailable, refresh to recover it without revoking the grant. |
+| `POST` | `/api/v1/orgs/{slug}/settings/memory/disable` | Revoke all grants and discard the saved key at the current revision. Revocation preserves notes and keyword search and cannot recall prior transfers. |
 | `PUT` | `/api/v1/orgs/{slug}/settings/org` | Partial-update editable Org settings |
 | `PUT` | `/api/v1/orgs/{slug}/settings/teams` | Worker-membership editing for teams |
 | `GET` | `/api/v1/orgs/{slug}/work-hours/next-wakes` | Preview the next N wake timestamps for an agent's resolved effective schedule |
@@ -4083,14 +4128,21 @@ Work status: Stale-but-alive — no substantive update recorded
   suffix using the existing 60-second semantics (`fresh`/`stale`/
   `unavailable`) — it never claims execution progress.
 - The **Update** line comes ONLY from a real `progress` audit receipt
-  (timestamp + concise agent-written milestone). When none is in scope it
-  prints the explicit `No substantive update recorded`; a live session whose
-  start or last receipt is ≥ 5 minutes old renders `Stale-but-alive …`
+  (timestamp + concise agent-written milestone). With full history and no
+  current receipt, it prints `No substantive update recorded`. With a fresh
+  heartbeat, a session whose last receipt (or start, if no receipt) is
+  ≥ 5 minutes old renders `Stale-but-alive …`
   (policy `STALE_PROGRESS_AFTER_SECONDS = 300`).
+- When history is withheld for a live unblocked task, `work_status` is
+  applicable with state `unavailable` and reason `history_truncated`.
+  Both `session_start_ts` and `latest_progress` are null. The CLI and Web
+  omit the start time and show `Update unavailable (task history too large)`.
+  Heartbeat freshness still comes from the task record.
 - Terminal / pending / escalated / parked-on-block tasks print `Not
   applicable` with a reason — never an implied live agent.
 
-The full audit log (including inline `progress` messages) is unchanged.
+The stored audit log stays intact. Details include inline `progress`
+messages when full history fits.
 
 A job-parked task (`in_progress`, `block_kind=blocked_on_job`) whose
 `blocked_on_jobs` entries are ALL terminal (`completed`/`failed`/`rejected`)
@@ -4451,13 +4503,14 @@ clear action; nothing is dropped silently. HTTP422 `invalid_task_selection`
 is shown in the dialog with the server's reason, executor and valid effort
 options, and no task is created. Task detail's status rail shows the effective
 model and effort with each field's source (founder, manager or agent default),
-plus the latest `session_start` audit row as "Last start". Task detail's
-second Task GET (`task-chain-block`, which holds that audit projection) is
-invalidated together with the `task` detail key by the shared task-view
-invalidation, and by live `progress` / `completion_reported` task events;
-there is no live `session_start` bus event, so a start shows on the first of
-those. Loading or unreadable audit data reads as such, not as "No session has
-started yet". A null effective value reads "CLI default" only after a
+plus the latest `session_start` audit row as "Last start". The rail and
+page share the `task` detail query. Shared task-view invalidation also
+invalidates `task-recall` separately. Live `progress` and `completion_reported`
+events invalidate `task`. There is no live `session_start` event, so a
+start appears on the next successful refresh with full history. Loading
+has its own label. Unreadable or truncated history shows an unavailable
+launch record. Only complete history without a start shows "No session
+has started yet". A null effective value reads "CLI default" only after a
 successful roster read contains the assigned agent and "Unavailable" only
 after one lacks it; a loading or failed roster read says so. A task with no
 stored assigned agent is never called a removed agent and does not consult
