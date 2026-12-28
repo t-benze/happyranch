@@ -321,7 +321,7 @@ async def reconcile_portability(
             if body.disposition == "consume_result":
                 fingerprint = None
                 if task.current_session_id is not None and task.assigned_agent is not None:
-                    fingerprint = org.db.get_latest_task_result(
+                    fingerprint = org.db.get_callback_result_row(
                         task_id, task.assigned_agent, task.current_session_id,
                     )
                 if fingerprint is None:

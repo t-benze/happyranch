@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 from datetime import datetime, timezone
 
 from runtime.infrastructure.db._shared import _synchronized
+from runtime.models import CompletionReport
 
 
 class AuditMixin:
@@ -98,18 +100,42 @@ class AuditMixin:
         a task with a long audit history from expanding the read model without
         bound and fails absent rather than consulting older rows.
         """
+        from runtime.infrastructure.memory_collection import MAX_CENSUS_ROW_BYTES
         rows = self._conn.execute(
-            "SELECT * FROM audit_log "
+            "SELECT id, task_id, agent, action, timestamp FROM audit_log "
             "WHERE task_id = ? AND action IN ('escalation', 'orchestration_step') "
             "ORDER BY id DESC LIMIT ?",
             (task_id, limit),
         ).fetchall()
-        result: list[dict] = []
-        for row in rows:
-            item = dict(row)
-            if item.get("payload"):
-                item["payload"] = json.loads(item["payload"])
-            result.append(item)
+        # Only the current episode can supply prose. Stop at the preceding
+        # escalation or an unreadable step, never step over a gap to older text.
+        result = [dict(row, payload=None) for row in rows]
+        remaining = MAX_CENSUS_ROW_BYTES
+        found = False
+        for item in result:
+            if item["action"] == "escalation":
+                if found:
+                    break
+                found = True
+            elif not found:
+                continue
+            try:
+                empty, payload = self._conn.execute(
+                    "SELECT payload IS NULL, CASE WHEN length(CAST(payload AS BLOB)) <= ? THEN payload END "
+                    "FROM audit_log WHERE id=?", (remaining, item["id"])).fetchone()
+            except sqlite3.DataError as exc:
+                if exc.sqlite_errorcode != sqlite3.SQLITE_TOOBIG:
+                    raise
+                empty, payload = False, None
+            if empty:
+                continue
+            if payload is None:
+                item.update(payload={}, unavailable=True)
+                break
+            remaining -= len(payload.encode())
+            item["payload"] = json.loads(payload) if payload else None
+            if item["action"] == "escalation" and "result_id" in (item["payload"] or {}):
+                break  # An ordinary structured episode needs no older step.
         return result
 
     @_synchronized
@@ -145,6 +171,24 @@ class AuditMixin:
         """
         entries, _ = self.query_audit_logs(agent=agent, since=since, limit=limit)
         return entries
+
+    @_synchronized
+    def log_escalation_completion_once(self, report: CompletionReport, result_id: int) -> None:
+        """Share a result-keyed receipt across inline, startup and zombie consumption."""
+        row = self._conn.execute(
+            "SELECT session_id FROM task_results WHERE id=? AND task_id=? AND agent=?",
+            (result_id, report.task_id, report.agent),
+        ).fetchone()
+        if not row or self._conn.execute(
+            """SELECT 1 FROM audit_log WHERE task_id=? AND agent=? AND action='completion_report'
+               AND json_extract(payload, '$._result_row_id')=?
+               AND json_extract(payload, '$._result_session_id')=? LIMIT 1""",
+            (report.task_id, report.agent, result_id, row["session_id"]),
+        ).fetchone():
+            return
+        self.insert_audit_log(report.task_id, report.agent, "completion_report",
+                              {**report.model_dump(), "_result_row_id": result_id,
+                               "_result_session_id": row["session_id"]})
 
     @_synchronized
     def has_task_completion_report_audit(self, *, task_id: str, agent: str, session_id: str, result_row_id: int) -> bool:

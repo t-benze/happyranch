@@ -4,6 +4,20 @@ from runtime.models import StepRecord
 from runtime.identities.presentation import identity_display
 
 
+_ESCALATION = (
+    "**escalate** — founder intervention, structural roots only. These are completion file fields. "
+    "Use your own task, session and agent. Include any required policy assessment beside decision.\n"
+    "```json\n"
+    r'{"status": "completed", "summary": "Raise the five-job cap to six?\nI recommend one replacement after independent verification.", "decision": {"action": "escalate", "escalation": {"trigger": "TASK-102 failed at 03:40 UTC before timing capture.", "blocked_work": "Three jobs need timing evidence.", "authority_gap": "Approval covers only proven timing misses.", "decision_requested": "Raise the five-job cap to six?", "recommendation": "I recommend one replacement after independent verification."}}}'
+    "\n```\n"
+    "Provide five distinct nonblank strings. Name the current result, time, blocked work and authority gap. "
+    "The server composes reason. Start summary with the exact decision requested, a newline and the "
+    "recommendation. Separate optional context by a blank line. Never use a JSON summary or a job wait. "
+    "On invalid_escalation correct only in the same live uncommitted ordinary session. Never switch "
+    "actions or retry after recovery, closure, replacement or transport uncertainty.\n"
+)
+
+
 def build_capabilities_prompt(
     agents: list[dict],
     step_number: int,
@@ -85,10 +99,7 @@ def build_capabilities_prompt(
             "```json",
             '{"action": "done", "summary": "<what was accomplished>"}',
             "```\n",
-            "**escalate** -- needs founder attention:",
-            "```json",
-            '{"action": "escalate", "reason": "<why>"}',
-            "```\n",
+            _ESCALATION,
             "**fanout** (`parallel` accepted as alias) -- NOT available in "
             "self-only mode. "
             "Fan-out (spawning N parallel sub-tasks across multiple agents, "
@@ -200,10 +211,7 @@ def build_capabilities_prompt(
         "```json",
         '{"action": "done", "summary": "<what was accomplished or your findings>"}',
         "```\n",
-        "**escalate** -- Needs founder attention:",
-        "```json",
-        '{"action": "escalate", "reason": "<why this needs escalation>"}',
-        "```\n",
+        _ESCALATION,
         "**supersede** -- Manager root replanning:",
         "```json",
         '{"action": "supersede", "successor_brief": "<nonblank replacement brief>", "rationale": "<nonblank factual reason>", "attestation": {"recovery_reason": "<nonblank recovery reason>", "policy_product_intent_unchanged": true, "no_budget_or_external_commitment": true, "no_permission_or_cross_team_change": true, "no_schema_auth_security_privacy_or_data_access_change": true, "no_unresolved_founder_gate": true}}',
