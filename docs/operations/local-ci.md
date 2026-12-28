@@ -3370,6 +3370,17 @@ python scripts/validate_private_operator_endpoints.py
 scripts/local_ci.sh boundary-lint [--source-root <isolated-root>]
 ```
 
+`PUMP001` checks the fixed page and fragment sites in
+`runtime/daemon/subthread_exchange.py`. Enter the page and write each
+fragment directly under `release`. Under the gate, follow a clear poll
+with `_check_deadlines()` immediately before yielding. After construction,
+replace idle only in `_renew()` from that same live check. The checker
+expects the direct wall comparison followed by one monotonic sample
+checked against idle, exchange and grant ends and returned unchanged.
+It matches these fixed expressions and statement order. Synthetic CLI
+cases exercise both accepted and rejected shapes. The AST rule does not
+track aliases, verify clock arithmetic or establish runtime timing.
+
 The local target runs the actual baseline CLI, shipped remote-access policy
 consistency check, private operator endpoint lint, and bounded standalone synthetic
 validation; `all` runs the same lane before Web and propagates its nonzero exit. Local lint requires Python
@@ -7789,11 +7800,74 @@ The adjacent logical-turn checks use real reviewed Starts, supplied
 synthetic authority and closure, the private renderer and final parser,
 independent SQLite writers and committed readback. No process is launched
 by a reservation. Use the same isolated environment. Allow time for
-contention, selective loss and repeated physical reopens.
+contention, selective loss and repeated physical reopens. Run the module
+in two groups because the handoff cases hold a daemon lock until process
+exit. Start with the logical-turn cases.
 
 ```sh
-env -i HOME="$TMPDIR" TMPDIR="$TMPDIR" PATH="$PWD/.venv/bin:/usr/bin:/bin" .venv/bin/python -B -m pytest scripts/test_subthread_turns.py -q --tb=short -p no:cacheprovider
+env -i HOME="$TMPDIR" TMPDIR="$TMPDIR" PATH="$PWD/.venv/bin:/usr/bin:/bin" .venv/bin/python -B -m pytest scripts/test_subthread_turns.py -k 'not test_received_final and not test_selected_stop' -q --tb=short -p no:cacheprovider
 ```
+
+Then run each parameter of `test_received_final` and the separate
+`test_selected_stop` control. Use Linux anonymous pipes,
+frozen offline dependencies, fresh task-private temporary and HOME paths,
+and no provider, route, shared connection tracing or global fault patch.
+
+Select one full pytest node ID per invocation. Repeat the whole block
+with a new directory for every case, including `test_selected_stop`.
+
+```sh
+node='scripts/test_subthread_turns.py::test_received_final[12-coalesced-late]'
+run=$(mktemp -d "$TMPDIR/turn.XXXXXXXX") || exit 1
+mkdir -m 700 "$run/home" "$run/daemon" "$run/cache" "$run/tmp" || exit 1
+env -i HOME="$run/home" HAPPYRANCH_DAEMON_HOME="$run/daemon" XDG_CACHE_HOME="$run/cache" TMPDIR="$run/tmp" PATH="$PWD/.venv/bin:/usr/bin:/bin" PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 .venv/bin/python -B -m pytest -p pytest_asyncio.plugin -p no:cacheprovider --assert=plain -s -q --tb=short "$node"
+```
+
+The fixture checks both exclusion positions and the ordered incoming
+pages, byte-exact stored finals, cited writer ID, independent logical
+retirement, two keyed reads and typed store complements. A held sibling
+receipt and a held result delivered after selected Stop have independent
+controls. Both Stop writers face a full pipe with live work, exact pre-cut
+bytes plus the queued prefix through raw EOF, a progressing sibling and
+a matched live full frame. Repeat the saved, full-pipe, drained direct
+consumption and separate whole-delivery orders with both failure and a
+distinctive supplied result. Check the outstanding packet on both sides
+of rejection. A saved reading after a winner keeps unused ends with its
+caller. Check alternate writers, control-only captures, copied cell
+refusal and independent control after work expiry.
+
+Run each selected node in its own process with fresh private paths.
+Compare matched publication with loss after writer disposal and at the
+last owner check. Both losses retain the same dormant claim through
+reacquisition and original Stop. Distinguish actual success withheld at
+the caller and overflow. Occupied and expired first admission retire original
+ends before outer teardown. A duplicate leaves the admitted owner able to
+complete and deliver the bound receipt. The seed checks wake ordering,
+invocation linkage and the exact consumption stamp.
+
+In the overflow case distinguish retained v2 custody after resolution
+from a pending sender. Reject that stale cell, then Stop the nonpending
+v3 through independent control. On a full response pipe, buffer-idle
+keeps work and exchange live past ten seconds. Buffer-input queues an
+unsolicited response before drain. Both require only the prior lines
+and exact queued prefix to EOF, retired pipes, no receipt and unchanged
+pending v2. Compare the matched timely full frame. Buffer-expiry crosses
+the work end alone. Buffer-grant crosses the original monotonic grant
+with a longer exchange and live wall time. Both retain the v2 image.
+Coalesced-late and coalesced-live send the first RPC and a permissible
+notification in one pipe write. Check zero unread bytes at the accepted
+call, measure owner latency, then require no page entry or response
+after idle expiry versus a complete timely delivery. These cuts do not
+locate expiry across the last poll or between a sample and a syscall. See the
+[finite release and disposal checks](../specs/formal/subthread-intent/README.md)
+for those abstract schedules.
+
+An unchanged committed image establishes the observed durable boundary.
+Review both original SQL deadlines after disposal and the second through
+acceptance. The first protected statement on either handle, tentative SQL
+rollback, native commit/disposal uncertainty, forced competition in the
+consume-to-writer gap and separately localized native overruns including
+the final callback remain **PROOF NOT RUN**.
 
 For the private duplex exchange and ordinary prompt controls, use the same
 isolated environment. These commands are focused developer checks only.

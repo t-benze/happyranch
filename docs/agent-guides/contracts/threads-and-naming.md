@@ -21,13 +21,41 @@ count. Stop freezes that prefix. Recheck the exact owner and generation,
 including on reopen. A pending slot or returned result grants no execution,
 cleanup or parent access.
 
+The [private received-final handoff](../../specs/2026-12-22-subthreads.md#received-final-handoff)
+binds exact received bytes to the original pending reservation. The owner
+checks current authority through release and both checked SQL windows.
+The first exchange caller captures its original three pipe streams before
+waiting for admission. Only that caller retires them, including on refusal.
+The owner retains the exact dormant claim before a possible reservation
+write. Only the original successful call can enable its sender at final
+validation. A lost return requires fresh sealed inspection. Each SQL window
+keeps its original deadline through disposal and validation under exclusion.
+A late first window refuses before replay. A late writer with a possible
+committed effect retains uncertainty and custody.
+The writer assigns the reply ID and stores the received bytes. An
+independent retirement of the original operation is required before
+succession or outside disposition. A fresh authorized keyed read can
+recover the committed answer and lead summary after a lost return.
+
 A private selected read or exact-version Stop requires an owner binding to
 the current store and the original assignment before index access. Recheck
 that binding before either protected layout and index lookup, compare both
 complete sealed views, and return only the confirmed loaded identity, phase
-and version after disposal. Stop uses separate live control. After an
-uncertain outcome, keep outside pending state and inspect with fresh
-authorization. A lost response does not authorize a resend.
+and version after disposal. Selected Stop uses independent live control
+and the original revocation cell, without the raw key or exchange state.
+Both Stops, logical failure, a supplied result and checked delivery revoke
+the exact pending sender under the common gate before a possible write.
+The veto covers preparation, each page and fragment, and receipt
+consumption. Finish validation before checking queued input and the
+original idle, exchange, wall work and monotonic grant ends immediately
+before release. Carry those ends through reads, drain and receipt. A
+buffered line or a positive write can renew idle only from a sample still
+within the previous end. Unknown ownership prevents the write. Only the veto winner
+on a never-published claim can release its decision after proven rollback,
+clean close and revalidation. The veto remains. Any new decision requires
+fresh authority and sealed views. A close failure after reversal is
+uncertain even without a callback. Keep outside pending state and inspect
+with fresh authorization. A lost response does not authorize a resend.
 
 A damaged link blocks operations that depend on it. An open owner can
 still use intact intervals. Orphaned rows prevent a fresh database open

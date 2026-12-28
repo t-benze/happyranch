@@ -114,7 +114,14 @@ class SubthreadAttempt:
         return data
 
     def page(self, cursor: str | None = None) -> bytes:
+        self._check_page()
+        return self._read_page(cursor)
+
+    def _check_page(self) -> None:
         require(self._ready and self._current() == self._grant)
+
+    def _read_page(self, cursor: str | None) -> bytes:
+        """The pump keeps the gate from _check_page through its final poll and this read."""
         data = self._pages.page(cursor)
         require(self._current() == self._grant)
         return data
