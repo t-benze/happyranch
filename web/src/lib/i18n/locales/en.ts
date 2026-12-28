@@ -2580,6 +2580,8 @@ export const en = {
   'tasks.detail.revisitOf': '· revisit of {id}',
   'tasks.detail.supersededBy': '· superseded by {id}',
   'tasks.detail.failureReason': 'Failure reason:',
+  'tasks.detail.decisionRequested': 'Decision requested:',
+  'tasks.detail.recommendation': 'Recommendation:',
   'tasks.detail.escalationReason': 'Escalation reason:',
   'tasks.detail.automaticEscalation': 'Automatic escalation:',
   'tasks.detail.continue': 'Continue',
@@ -2663,6 +2665,7 @@ export const en = {
   'tasks.exec.unavailable': '(unavailable)',
   'tasks.exec.update': 'Update',
   'tasks.exec.contentUnavailable': '(content unavailable)',
+  'tasks.exec.updateUnavailable': 'Update unavailable (task history too large)',
   'tasks.exec.noUpdate': 'No substantive update recorded',
   'tasks.exec.reason': 'Reason',
   'tasks.exec.label.newlyStarted': 'Newly started — awaiting first update',
@@ -2710,6 +2713,7 @@ export const en = {
 
   // --- W3b-1: Task dialogs + daemon error codes ---------------------------
   'tasks.error.notEscalated': 'This task is not currently escalated.',
+  'tasks.error.continuationFenced': 'This task cannot continue because a prior turn is unresolved. Review the task, then cancel it or supersede it with a new task.',
   'tasks.error.cannotRevisit': 'This task cannot be revisited from its current status.',
   'tasks.error.invalidDecision': 'Invalid decision value.',
   'tasks.error.notFound': 'Task not found.',

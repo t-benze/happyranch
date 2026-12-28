@@ -79,10 +79,10 @@ coordination.
 `happyranch details TASK-001` (and the Tasks task-detail page's **Execution
 status** card) summarize observed work activity: the current-session start
 time, the last heartbeat with an explicit freshness label, and the latest
-agent-written progress update when one exists. A live task with no
-substantive update is called out explicitly (e.g. `Stale-but-alive — no
-substantive update recorded`) rather than implying progress from heartbeats,
-so a task whose session is alive but silent is immediately visible.
+agent-written progress update. A heartbeat alone cannot tell you what work
+the agent has done. With full history, you can see when a live session has
+recorded no update. If the history is too large to display, the start and
+update are unavailable. You can still see when the last heartbeat arrived.
 
 ## What Happens Behind the Scenes
 

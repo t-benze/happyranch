@@ -9,7 +9,16 @@ An escalation is not a failure. It means the agent reached a point where it
 should not guess: unclear scope, missing authority, a policy question, a risky
 action, or a decision only you can make.
 
-The task pauses until you resolve it.
+The task pauses until you resolve it. Read the **Escalation reason** to see
+what happened, what work is blocked and why the agent needs your authority.
+**Decision requested** states the question. **Recommendation** gives the
+agent’s proposed next step. Check the cause against the latest task result
+before deciding.
+
+**Automatic escalation** explains a runtime decision separately. If the
+agent’s request was incomplete or the runtime cannot verify which result
+caused the escalation, you may see only this explanation. Earlier requests
+and recommendations do not authorize the next action.
 
 ![placeholder: escalated task detail with Continue and Cancel actions](TODO)
 
@@ -22,6 +31,16 @@ On the task detail page, the stable web actions are:
 
 Use Continue when the work should proceed with new input. Use Cancel when the
 work should stop.
+
+If a prior turn is unresolved, Continue may be unavailable. The task stays
+escalated and your draft stays in the task dialog or **Waiting on you**.
+Review the task record before choosing Cancel or using Supersede in the CLI.
+If the current result is too large to verify, the automatic explanation
+identifies the task to inspect. A previous request cannot answer it.
+
+After Continue or Cancel, the current request clears even when the full
+history is too large to show. The original records remain stored. If the
+task escalates again, review the new request.
 
 ## CLI-Only: Supersede
 

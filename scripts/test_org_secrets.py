@@ -1234,7 +1234,8 @@ raise SystemExit(0 if ok else 1)
             self.assertTrue('- **TASK-1** (' in history, 'history canonical identity changed')
             self.assertTrue('clean outcome' in history, 'history clean suffix lost')
             payload = {'escalations': [{'task_id': value, 'question': value, 'flavor': 'over-budget',
-                'escalation_reason': {'primary': value, 'secondary': value, 'refusal_code': 'native'}}],
+                'escalation_reason': {'primary': value, 'secondary': value, 'refusal_code': 'native',
+                                      'decision_requested': value, 'recommendation': value}}],
                 'pending_review_jobs': [{'id': 'JOB-1', 'title': value}],
                 'updates_this_week': [{'text': value, 'meta': value}]}
             projection = DashboardProjection(org_slug='alpha', generated_at=datetime.now(timezone.utc), payload=payload)
@@ -1244,6 +1245,10 @@ raise SystemExit(0 if ok else 1)
             self.assertFalse(value in saved['escalations'][0]['question'], 'projection prose disclosure')
             self.assertTrue(saved['escalations'][0]['task_id'] == value, 'projection identity changed')
             self.assertEqual(saved['escalations'][0]['flavor'], 'over-budget')
+            group = saved['escalations'][0]['escalation_reason']
+            self.assertEqual(group['refusal_code'], 'native')
+            for key in ('primary', 'secondary', 'decision_requested', 'recommendation'):
+                self.assertNotIn(value, group[key])
             # The synthetic identity explicitly exercises the proof exclusion;
             # remove this diagnostic fixture before the whole-scratch oracle.
             manager.projection_path.unlink()
@@ -2587,6 +2592,15 @@ raise SystemExit(0 if ok else 1)
             self.assertEqual(response.status_code, 409)
             self.assertTrue((rows(org, 'tasks'), rows(org, 'task_results'), rows(org, 'task_attachments'), rows(org, 'audit_log')) == before)
             self.assertEqual(org.sessions.get_active('TASK-attachment', 'manager'), sid)
+            for details in (dict(escalation={'trigger': value}), dict(attachments=[ref])):
+                response = await client.post('/api/v1/orgs/alpha/tasks/TASK-attachment/completion', json=dict(
+                    agent='manager', session_id=sid, status='completed', confidence=80, output_summary='Clean summary',
+                    decision=dict(action='escalate', **details)))
+                self.assertEqual(response.status_code, 409)
+                self.assertEqual(response.json()['detail']['code'], 'org_secret_content_refused')
+                self.assertEqual(org.sessions.get_active('TASK-attachment', 'manager'), sid)
+                self.assertTrue(tuple(rows(org, table) for table in
+                    ('tasks', 'task_results', 'task_attachments', 'audit_log')) == before)
             store.mutate('delete', 'SYNTH_NAME', None, operation())
             with patch('runtime.daemon.routes.tasks.enqueue_task'):
                 response = await client.post('/api/v1/orgs/alpha/tasks',

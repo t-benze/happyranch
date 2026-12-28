@@ -995,7 +995,7 @@ class AuthorityV2AttemptsMixin:
 
     @_synchronized
     def get_authority_policy_v2_attempt_for_result(
-        self, result_id: int,
+        self, result_id: int, *, for_display: bool = False,
     ) -> AuthorityPolicyV2Attempt | None:
         """Authenticated read of the admitted attempt bound to one result.
 
@@ -1014,7 +1014,29 @@ class AuthorityV2AttemptsMixin:
             attempt = self._authority_policy_v2_attempt_from_row(row)
         except ValueError:
             return None
-        if not self._authenticate_v2_attempt_admission_audit_uncommitted(dict(row)):
+        if for_display:
+            # Projection cannot authorize an effect. Require the same closed
+            # proof, but refuse on budget exhaustion instead of decoding an
+            # entire task history (or trusting a suffix that hides duplicates).
+            if attempt.finalization_state != "refused":
+                return None
+            try:
+                records = self._conn.execute(
+                    """SELECT CASE WHEN length(CAST(payload AS BLOB)) <= 16384 THEN payload END
+                       FROM audit_log WHERE task_id=? AND agent=? AND action=? LIMIT 257""",
+                    (attempt.root_task_id, attempt.manager_agent, AUTHORITY_POLICY_V2_RESULT_STAGE_ACTION),
+                ).fetchall()
+                if len(records) > 256:
+                    return None
+                history = [dict(agent=attempt.manager_agent, action=AUTHORITY_POLICY_V2_RESULT_STAGE_ACTION,
+                                payload=json.loads(record[0])) for record in records]
+            except (ValueError, TypeError, RecursionError, sqlite3.Error):
+                return None
+            if not self._authenticate_v2_result_stage_audit_uncommitted(
+                    dict(row), AUTHORITY_POLICY_V2_ATTEMPT_STAGE_ADMITTED,
+                    require_finalization=True, _history=history):
+                return None
+        elif not self._authenticate_v2_attempt_admission_audit_uncommitted(dict(row)):
             return None
         if attempt.finalization_state == "inert_closed" and not self._authenticate_v2_inert_close_uncommitted(attempt):
             return None

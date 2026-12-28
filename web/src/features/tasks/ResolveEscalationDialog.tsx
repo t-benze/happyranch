@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import {
   Dialog,
   DialogContent,
@@ -32,12 +32,14 @@ export function ResolveEscalationDialog({
   intent = 'continue',
 }: Props): JSX.Element {
   const { t } = useTranslation();
+  const input = useRef<HTMLTextAreaElement>(null);
   const [rationale, setRationale] = useState('');
   const [error, setError] = useState<TaskErrorView | null>(null);
   const resolve = useResolveEscalation(taskId);
   const isContinue = intent === 'continue';
 
   const onSubmit = async () => {
+    if (resolve.isPending) return;
     setError(null);
     try {
       const body: { decision: 'supersede' | 'continue'; rationale: string; brief?: string } = {
@@ -52,6 +54,7 @@ export function ResolveEscalationDialog({
       onClose();
     } catch (e: unknown) {
       setError(classifyTaskError(e, 'tasks.dialog.resolve.failed'));
+      input.current?.focus();
     }
   };
 
@@ -68,6 +71,7 @@ export function ResolveEscalationDialog({
           </DialogTitle>
         </DialogHeader>
         <Textarea
+          ref={input}
           value={rationale}
           onChange={(e) => setRationale(e.target.value)}
           rows={4}
@@ -77,7 +81,7 @@ export function ResolveEscalationDialog({
               : t('tasks.dialog.resolve.placeholderSupersede')
           }
         />
-        {error !== null && <p className="text-danger text-sm">{renderTaskError(error, t)}</p>}
+        {error !== null && <p role="alert" className="text-danger text-sm">{renderTaskError(error, t)}</p>}
         <DialogFooter>
           <Button variant="ghost" onClick={onClose}>
             {t('common.close')}

@@ -3864,42 +3864,9 @@ def refuse_authority_policy_v2_pre_final_on_startup(
                                         )
                                 reads.check()
                                 continue
-                            result = db.get_latest_task_result(
-                                target.root_task_id,
-                                target.manager_agent,
-                                target.manager_session_id,
-                            )
-                            last_summary = (
-                                result.get("output_summary", "")
-                                if result is not None and result.get("id") == target.result_id
-                                else ""
-                            )
-                            surface_reason = "authority_v2_refusal"
-                            if outcome.refusal_code == "policy_no_continue":
-                                from runtime.orchestrator.orchestrator import completion_report_from_result_row
-                                if result is None or result.get("id") != target.result_id:
-                                    raise ValueError("policy terminal causal result unavailable")
-                                causal_report = completion_report_from_result_row(
-                                    target.root_task_id, result, fallback_agent=target.manager_agent,
-                                )
-                                surface_reason = orchestrator._parse_next_step(causal_report).reason or "Escalated"
-                            orchestrator.notify_escalated(
-                                task_id=target.root_task_id,
-                                agent=target.manager_agent,
-                                reason=surface_reason,
-                                last_summary=last_summary or "",
-                            )
-                            # Import lazily to preserve the authority/run_step module
-                            # boundary.  The refusal transaction committed before this
-                            # external projection is attempted.
-                            from runtime.orchestrator.run_step import (
-                                _maybe_post_thread_escalation,
-                            )
-                            _maybe_post_thread_escalation(
-                                orchestrator,
-                                target.root_task_id,
-                                reason=surface_reason,
-                            )
+                            from runtime.orchestrator.run_step import _surface_authority_refusal
+                            _surface_authority_refusal(
+                                orchestrator, target.root_task_id, target.manager_agent, target.result_id)
                         reads.check()
                     except _V2StartupConnectionUnsafe:
                         reads.count("unsafe")

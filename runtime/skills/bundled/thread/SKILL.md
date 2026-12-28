@@ -522,7 +522,10 @@ knows), decline.
 
 **Escalation variant:** If the dispatched task **escalated** to the founder instead
 of finishing, the thread gets a `task_escalated` system message (with the escalation
-reason). Reply with the precise founder decision needed, or decline if there is nothing
+reason). Keep the current trigger, blocked work and authority gap together.
+Distinguish the requested decision and recommendation from any automatic
+explanation. If only a diagnostic is available, never infer a request from
+an earlier turn. Reply with the precise decision needed, or decline if there is nothing
 substantive to add. Do not dispatch repair work from this turn. Autonomous escalation
 continuation is retired; the replacement guidance below does not override
 these escalation restrictions or an unresolved founder decision.

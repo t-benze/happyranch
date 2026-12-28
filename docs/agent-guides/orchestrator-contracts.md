@@ -2680,8 +2680,13 @@ State machine (live-task shape = `in_progress` + `block_kind IS NULL`):
 | `stale_old_receipt` | fresh heartbeat; latest receipt ≥ 5m old |
 | `heartbeat_stale` | live shape but heartbeat ≥ 60s old (existing zombie-reaper freshness semantics) |
 | `heartbeat_unavailable` | live shape, no heartbeat observed |
-| `unavailable` | cannot derive (missing session_start, unassigned, malformed historic data) |
+| `unavailable` | cannot derive (withheld history, missing session_start, unassigned, malformed historic data) |
 | `not_applicable` | terminal / pending / escalated / in_progress parked-on-block (`reason` discriminates) |
+
+Check applicability first. For a live unblocked task with withheld history,
+return `unavailable` with reason `history_truncated`. Leave the start and
+latest progress null and report heartbeat freshness independently. The
+empty audit array cannot establish whether a launch or update occurred.
 
 Policies: `STALE_PROGRESS_AFTER_SECONDS = 300` (5-minute display/derivation
 policy — it never reaps or acts); heartbeat freshness reuses the existing
@@ -2789,7 +2794,8 @@ population.
 
 **What this contract does and does not make observable.** `action=progress`
 remains optional and is the only persisted agent-written substantive receipt
-in the current contract. When it is absent, the server-derived `work_status`
+in the current contract. When full history shows no current receipt for a
+known start with a fresh heartbeat, the server-derived `work_status`
 explicitly reports `newly_started` (session under 5 minutes) or
 `stale_no_receipt` ("no substantive update recorded") for a live session —
 heartbeat is liveness evidence only and is never substantive work. That
@@ -3358,27 +3364,87 @@ non-escalate results receive zero writes and no fence. Missing/unreadable
 evidence, parser-unavailable callers, later stages, and parsed escalation keep
 the fail-closed refusal path. No schema or task-status value changes.
 
+#### Founder escalation admission and settlement (THR-460)
+
+Every fresh agent-authored `escalate` by a structural root task owner,
+including a worker, requires completed status and a closed `decision.escalation`.
+The CLI and HTTP endpoint accept the same five strict strings in every org.
+The daemon trims each, rejects blanks and whitespace-normalized copies,
+and LF-joins `trigger`, `blocked_work`, `authority_gap` into `decision.reason`.
+`output_summary` (file `summary`) must begin with `decision_requested`, LF,
+`recommendation`, then optionally two LFs and verbatim context. Supplied
+nested reason or summary must match. This cannot establish truth, detect a
+paraphrase or grant authority. Verify the causal result ID, outcome and time.
+Use the [completion example](../../runtime/skills/bundled/start-task/SKILL.md).
+
+The explicit decision must reconstruct. A JSON-only escalation, a broken
+escalation over another JSON action and a blocked escalation all receive
+400 `invalid_escalation` after independent checks. An explicit valid other
+action still wins. An accepted report lacking actionable intent keeps its
+diagnostic path. Non-root escalation fails the child and wakes its parent.
+An old prompt without an accepted result submits fresh. Persisted results,
+including historical JSON decisions and ordinary v2 audits, keep their
+original replay and consumption contracts.
+
+Each refused org/task/agent/session/step has one `escalation_refused` audit
+with field paths only. It carries no policy decision, result or new power.
+Only deliberate correction in the same live ordinary session can win. Do
+not retry after uncertain transport. A committed escalation survives provider
+error. Unanswered refusal on definitive close atomically commits the root
+status, diagnosis and linked `authority_hook` with outcome `not_applicable`.
+Cancellation and replacement retain priority. Genuine omission keeps THR-247.
+A claimed recovery fences the origin before publication. Refused recovery
+allows no correction and retains its original 120-second deadline. The
+handoff retires that exact unaccepted claim as `superseded` on early
+displacement, `expired` at expiry or `restart_settled` after interruption.
+Confidence must be between 0 and 100 on the first submission and on a
+correction. An unreadable historical root completion stays immutable. The
+consumer surfaces an automatic diagnosis for the exact ordinary owner.
+A truncated risks or waiting-job list does not erase a result fingerprint.
+Pause and launch arbitration check the exact callback ID. The consumer
+reconstructs the stored row and rechecks its bytes under the diagnosis
+writer, using the pinned result for an accepted recovery. Keep the
+original bytes and any accepted recovery receipt. Only detail can display
+an unreadable list as null. The shared result reader stays strict. A
+truncated list invalidates the entire scratch selection and leaves the
+private snapshot without usable result evidence, even on repeated reads.
+An existing v2 attempt keeps its policy disposition. No decoding failure
+creates another result or supplies proof of success.
+
+Founder Continue permits ordinary readmission after settlement when no
+active v1 continuation envelope, reserved v2 generation or accepted recovery
+still owns the turn. A valid Continue clears the old producer's zombie flag
+so a new session gets its own first observation and TTL. A v1 envelope
+cannot charge a later manual turn for a missing decision. An admitted generation
+cannot retire without the real reserved result and an authenticated spend
+while in progress. An unanswered invalid request or an interrupted result
+already escalated on that turn leaves the fence intact. Continue then returns
+409 with a remedy before changing the task or recording a resolution.
+
 #### Current-episode refusal reason projection
 
-For a root refusal, the retained `escalation` audit carries only
-`reason=authority_v2_refusal`, the closed `refusal_code`, and `attempt_id`, and
-`tasks.note` remains `authority_v2_refusal:<code>`. Founder-facing reads derive
-an additive `escalation_reason` without rewriting either invariant. A non-root
-refusal is terminal `failed`, writes no `escalation` audit, and therefore has no
-founder-facing escalation-reason projection. Two consecutive exact-task
-`escalation` audit IDs delimit the current root episode. For a root v2 refusal,
-only an intervening `orchestration_step` with
-`decision.action=escalate` may supply the manager-authored primary reason; a
-delegate/done/fanout callback therefore yields no primary and never reaches
-back to an older episode. Ordinary escalations keep their stored reason and no
-secondary explanation. Non-escalated tasks return no projection.
+Ordinary structured escalation commits its status and causal audit with
+result and session IDs in one writer. V2 refusals keep the original
+`authority_v2_refusal`, refusal code and attempt ID. Read the exact
+attempt and result for that root, manager and session, even if interruption
+preceded step logging. Missing proof shows only automatic text. Historical
+unattributed reads use the newest 256 exact-task escalation and step rows
+bounded by consecutive escalation IDs. Never borrow a prior structured
+request or a later unrelated result. Resolved tasks have no current group.
 
-The database read selects only `escalation` and `orchestration_step` rows with
-exact `task_id` equality, newest primary-key order, and a 256-row cap. Under the
-writer contract, the causal decision and refusal are adjacent in that
-action-filtered stream. If evidence is not inside the bounded tail, the primary
-stays absent rather than consulting older rows. Scope-prefixed rows such as
-`config:*` cannot match a `TASK-*` row.
+Read only the current episode's payloads within a 4 MiB allowance and
+bound the result by stored bytes, including JSON escaping. If proof cannot
+fit, show a task-specific diagnostic. A new composed cause must also fit
+the mandatory 4 MiB task row. Count the retained text and allow 1 KiB for
+other fields and record overhead. Otherwise use the same invalid-input
+correction and unanswered-refusal handoff. Existing results stay immutable.
+
+For display, authenticate a refusal once against at most 256 exact-root,
+manager result-stage records of up to 16 KiB each. Check one additional row
+for overflow. Exhaustion, duplicate admissions or ambiguous evidence suppress
+authored fields. The authority writers and replay readers retain their full
+proof requirements. A historical JSON-only cause also requires the matching
+step number, action and reason in this episode. It supplies no structured ask.
 The refusal-code explanation map is server-owned,
 covers the complete closed housekeeping refusal vocabulary, and falls back to
 the raw code for forward compatibility.
