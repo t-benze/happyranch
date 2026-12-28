@@ -5,19 +5,26 @@ CONSTANTS Boot, Repair, FinalFence
 \* Two successive delegates may look alike. The number stands for the whole
 \* dispatch proof. A change of epoch invalidates even the same dispatch.
 VARIABLES due, epoch, sent, retired, slot, taken, prepared, claims, stale,
-          lost, wired, valid, page, gate
+          lost, wired, valid, page, gate, account
 vars == <<due, epoch, sent, retired, slot, taken, prepared, claims, stale,
           lost, wired, valid, page, gate>>
 Empty == <<0,0>>
 Current == <<due,epoch>>
 Ids == {1,2}
 Messages == {Empty} \cup (Ids \X {0,1})
+Controls == {"held","mail","control","busy","changed","ancestor","accepted","partial"}
+\* The epoch includes the live outer fanout path and the actual root's
+\* Pause generation. A consumed recovery or a definitive no-launch failure
+\* can be current. A partial refusal or merely accepted recovery cannot.
 Clear == gate \in {"open","restored"}
 Ready == due \in Ids /\ Clear /\ wired /\ valid
 
 \* Start the cold case with the sole original delivery already taken.
 \* Losing this take models both a drop and a preclaim read failure.
-Init == /\ due = 1 /\ epoch = 0 /\ sent = Boot /\ retired = Boot
+NewAccount == [count |-> 0, first |-> 0, attempt |-> 1, phase |-> "take",
+               sticky |-> FALSE, current |-> TRUE, wrong |-> FALSE]
+Init == /\ account = NewAccount
+        /\ due = 1 /\ epoch = 0 /\ sent = Boot /\ retired = Boot
         /\ slot = Empty /\ taken = IF Boot THEN Current ELSE Empty
         /\ prepared = [i \in Ids |-> Empty] /\ claims = [i \in Ids |-> 0] /\ stale = FALSE
         /\ lost = FALSE /\ wired = ~Boot /\ valid = ~Boot /\ page = 0 /\ gate = "open"
@@ -70,8 +77,8 @@ Finish(i) == /\ prepared[i] # Empty /\ prepared' = [prepared EXCEPT ![i] = Empty
 \* A transient veto can arrive between any two periodic actions. Boot
 \* progress concerns an already healthy sweep after successful validation.
 Veto == /\ ~Boot /\ gate = "open"
-        /\ gate' \in {"held","mail","busy","changed"}
-        /\ epoch' = IF gate' \in {"held","changed"} THEN 1 ELSE epoch
+        /\ gate' \in Controls
+        /\ epoch' = IF gate' \in {"held","changed","ancestor"} THEN 1 ELSE epoch
         /\ UNCHANGED <<due,sent,retired,slot,taken,prepared,claims,stale,
                        lost,wired,valid,page>>
 Restore == /\ ~Clear /\ gate' = "restored"
@@ -80,7 +87,7 @@ Restore == /\ ~Clear /\ gate' = "restored"
 StartWork == \E i \in Ids : Prepare(i)
 Next == Original \/ Settle \/ Wire \/ Validate \/ Scan \/ Take \/ Lose
         \/ StartWork \/ (\E i \in Ids : Finish(i)) \/ Veto \/ Restore
-Spec == Init /\ [][Next]_vars
+Spec == Init /\ [][Next /\ UNCHANGED account]_<<vars, account>>
         /\ WF_vars(Original) /\ WF_vars(Settle) /\ WF_vars(Scan)
         /\ WF_vars(Wire) /\ WF_vars(Validate) /\ WF_vars(Restore)
         /\ WF_vars(Take) /\ WF_vars(StartWork) /\ (\A i \in Ids : WF_vars(Finish(i)))
@@ -88,8 +95,38 @@ Spec == Init /\ [][Next]_vars
 TypeOK == /\ due \in 1..3 /\ epoch \in 0..1 /\ page \in 0..2
           /\ {slot,taken} \subseteq Messages /\ prepared \in [Ids -> Messages]
           /\ {sent,retired,stale,lost,wired,valid} \subseteq BOOLEAN
-          /\ gate \in {"open","restored","held","mail","busy","changed"}
+          /\ gate \in {"open","restored"} \cup Controls
 NoStaleClaim == ~stale
 ExactlyOnce == \A i \in Ids : claims[i] = (IF i < due THEN 1 ELSE 0)
 Progress == <>(due = 3)
+
+\* Independent fault cut for one fixed ordinary return. The attempt is
+\* never a PID or release proof. Changing owner stands for a competing
+\* claim, hold, cancellation, callback or supersession at either fence.
+Fault == /\ account.phase = "take" /\ account.current
+         /\ \E preparedFault \in BOOLEAN :
+              account' = [account EXCEPT !.phase = "debit", !.sticky = preparedFault]
+Change == /\ account.current /\ account.phase \in {"debit","fail"}
+          /\ account' = [account EXCEPT !.current = FALSE]
+Debit == /\ account.phase = "debit" /\ account.current
+         /\ account' = [account EXCEPT !.count = @+1,
+                         !.first = IF @ = 0 THEN account.attempt ELSE @,
+                         !.phase = IF account.sticky \/ account.count = 2 THEN "fail" ELSE "retry"]
+Duplicate == /\ account.phase \in {"retry","fail"} /\ account.current
+             /\ account' = account
+Retry == /\ account.phase = "retry" /\ account.current /\ ~account.sticky
+         /\ account' = [account EXCEPT !.phase = "take", !.attempt = @+1]
+Fail == /\ account.phase = "fail" /\ (account.current \/ ~FinalFence)
+        /\ account' = [account EXCEPT !.phase = "failed", !.wrong = ~account.current]
+RefusalNext == Fault \/ Change \/ Debit \/ Duplicate \/ Retry \/ Fail
+RefusalSpec == Init /\ [][RefusalNext /\ UNCHANGED vars]_<<vars, account>>
+               /\ WF_account(Fault) /\ WF_account(Debit) /\ WF_account(Retry) /\ WF_account(Fail)
+OnlyOwner == ~account.wrong
+BoundedDebit ==
+    /\ account.count \in 0..3
+    /\ account.first = (IF account.count = 0 THEN 0 ELSE 1)
+    /\ account.count = (IF account.phase \in {"take","debit"} THEN account.attempt-1 ELSE account.attempt)
+    /\ (account.phase \in {"fail","failed"} => account.count = 3 \/ account.sticky)
+    /\ (account.sticky => account.phase \notin {"take","retry"})
+Stops == <>(~account.current \/ account.phase = "failed")
 =============================================================================

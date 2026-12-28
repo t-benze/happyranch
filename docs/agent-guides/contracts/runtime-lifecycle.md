@@ -1775,6 +1775,23 @@ launch or cleanup uncertainty, including a local cleanup failure before
 a journal write, prevents this exclusion. An admitted retry retains its
 existing owner and retry budget.
 
+A consumed recovery can hand off a completed child synchronously under
+the exact receipt lock. For an ordinary return, take the parent roster
+first and carry the manager evidence through the sibling and dispatch
+reads. Release the roster before queue publication. An original handoff
+can overlap its own quiescent result-processing tail when the live
+invocation, journal, movement and consumed episode agree. Repair still
+requires retirement.
+
+An ordinary return manager's native refusal is charged only after
+rechecking that same delivery and manager under roster-before-DB order.
+Repeat the check for the conditional failure write. Duplicate attempts
+retain the existing debit and first cause. The third consecutive pure
+admission refusal ends the task. An unclosed preparation can fail on
+its first refusal. Recognizing that preparation for accounting preserves
+all cleanup uncertainty and grants no launch or release. Run terminal
+effects after releasing both locks.
+
 An independent SELECT-only observer uses logger
 `happyranch.workflows.sequential_settlement`. For a non-Held unfinished run with
 no verified live session and an unchanged fingerprint for five minutes it emits

@@ -1166,6 +1166,23 @@ excludes only its own preparation from competing custody. A later, identical
 delegation needs its own delivery. An ambiguous dispatch, a conflicting
 audit row or exhausted validation budget prevents admission.
 
+A nested manager retains its own session, step and wait set. Follow the
+live same-team fanout path to the actual root for Pause, within the native
+20-task ancestry bound. Validate the parent membership at each hop. A
+changed path, cancelled or superseded ancestor, cycle or conflicting
+control prevents use of that delivery. Finishing the nested task still
+leaves the enclosing join to its original owner.
+
+The child can complete through a consumed Codex recovery. Match its
+original worker and recovery starts, ends, agent, exact accepted result,
+ordinary and consumption audits and terminal settlement. Neither an
+unattributed start nor acceptance alone suffices. A child that never
+reached admission can also fail after three distinct bounded refusals.
+Verify the native pending owner, ordered consecutive refusal records
+after delegation, first cause and failure note, with no admission, launch,
+result or unresolved custody. The manager receives the existing failure
+context and decides what to do next.
+
 For a retired v2 pointer the reader authenticates the closed receipts for
 the current and earlier generations. A spending delegate must match the
 settled session, spending result and applied decision. The ordinary child
@@ -1182,6 +1199,15 @@ JSON decoder supplies all name/value pairs. A shorter dictionary proves
 a duplicate key and refuses the record. Other inputs use the existing
 strict decoder with generic charges. Neither route treats invalid evidence
 as absence.
+
+One decoder serves the flat records in a single absence proof. Each
+record gets a fresh key memo and a reservation based on a conservative
+member bound before parsing. A worker's plain summary can be compared
+directly with the audit without an extra model round trip. Selection
+and admission each require a complete proof within the existing 8,192
+candidates, 65,536 traversals, 64 MiB, two million SQLite steps and five
+seconds. Other evidence consumes the same allowance. A retained history
+beyond capacity can keep refusing across restarts and repeated sweeps.
 
 Only active ordinary dependencies enter the bounded join observation; settled
 historical children and structural workflow carriers never impose a lifetime

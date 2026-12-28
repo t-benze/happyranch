@@ -21,7 +21,7 @@ from runtime.org_secrets.content import admit, command_scope, decision_attachmen
 
 import asyncio
 from concurrent.futures import Future
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 import importlib.util
@@ -2529,7 +2529,7 @@ def _consume_accepted_completion_recovery(
             _handoff_consumed_recovery_terminal_effects(
                 orch, task_id, agent, session_id, result_row_id,
                 TaskStatus.COMPLETED.value,
-                after_recovery_cleanup=lambda: _enqueue_parent_if_waiting(orch, task_id),
+                after_recovery_cleanup=_RecoveredChildWake(orch, task_id, current.parent_task_id),
                 root_transitions=root_transitions,
             )
         return
@@ -4813,6 +4813,7 @@ def _fail(
     orch: "Orchestrator", task_id: str, *, note: str,
     reclaim_terminal_worktree: bool = True,
     current_owner: Callable[[], bool] | None = None,
+    refusal_view=None,
 ) -> bool:
     """Fail a live task; return whether this caller committed the transition."""
     root_transitions = _RootWorktreeTransitions()
@@ -4823,7 +4824,7 @@ def _fail(
     # overwrite the cancel route's "cancelled by <actor>: ..." note.
     if _is_already_terminal(orch, task_id):
         return False
-    with orch._db._lock:
+    with (refusal_view or nullcontext()) as refusal_owner, orch._db._lock:
         current = orch._db.get_task(task_id)
         if current is not None:
             try:
@@ -4837,6 +4838,8 @@ def _fail(
                     # provider failure cannot clear or overwrite its winner.
                     return False
         if _is_already_terminal(orch, task_id):
+            return False
+        if refusal_owner is not None and not refusal_owner():
             return False
         if current_owner is not None and not current_owner():
             return False
@@ -4874,7 +4877,7 @@ def _fail(
         task_id,
         reclaim_terminal_worktree=reclaim_terminal_worktree,
         root_transitions=root_transitions,
-        expected_note=note if current_owner is not None else None,
+        expected_note=note if current_owner is not None or refusal_view is not None else None,
     )
     return True
 
@@ -4956,6 +4959,38 @@ def _fail_terminal_tail(
 
 
 
+@dataclass(frozen=True)
+class _RecoveredChildWake:
+    orch: "Orchestrator"
+    child: str
+    parent: str | None
+
+    def __call__(self, *, manager=None, release=None):
+        _enqueue_parent_if_waiting(self.orch, self.child, recovery_manager=manager, release_roster=release)
+
+
+def _handoff_recovery_parent(db, *, effect, **receipt):
+    """Keep the exact consumed-owner fence inside the parent roster, after job drain."""
+    handoff = db.handoff_consumed_task_completion_recovery_parent_effect
+    if not isinstance(effect, _RecoveredChildWake) or effect.parent is None:
+        return handoff(effect=effect, **receipt)
+    from runtime.orchestrator.workflow_continuation import _source_roster
+    with ExitStack() as roster:
+        if not roster.enter_context(_source_roster(db, effect.parent)):
+            return handoff(effect=effect, **receipt)
+        parent = db.get_task(effect.parent)
+        if (parent is None or not parent.assigned_agent or parent.block_kind != BlockKind.DELEGATED
+                or parent.active_chain is not None or parent.active_fanout is not None):
+            roster.close()
+            return handoff(effect=effect, **receipt)
+        from runtime.orchestrator.prompt_loader import load_agent_with_revision
+        try:
+            manager = load_agent_with_revision(effect.orch._paths, parent.assigned_agent)
+        except (OSError, ValueError, TypeError, KeyError):
+            manager = None  # No proof. The nested reader refuses and discovery can retry.
+        return handoff(effect=lambda: effect(manager=manager, release=roster.close), **receipt)
+
+
 def _handoff_consumed_recovery_terminal_effects(
     orch: "Orchestrator", task_id: str, agent: str, session_id: str,
     result_row_id: int, terminal_status: str, *,
@@ -4995,7 +5030,7 @@ def _handoff_consumed_recovery_terminal_effects(
     if not recovery_job_ids:
         handed_off = False
         if after_recovery_cleanup is not None:
-            handed_off = orch._db.handoff_consumed_task_completion_recovery_parent_effect(
+            handed_off = _handoff_recovery_parent(orch._db,
                 task_id=task_id, agent=agent, recovery_session_id=session_id,
                 result_row_id=result_row_id, terminal_status=terminal_status,
                 effect=after_recovery_cleanup,
@@ -5141,7 +5176,7 @@ def _kill_jobs_for_terminating_task(
                 agent, session_id, result_row_id, terminal_status = recovery_owner
                 handed_off = False
                 if after_recovery_cleanup is not None:
-                    handed_off = db.handoff_consumed_task_completion_recovery_parent_effect(
+                    handed_off = _handoff_recovery_parent(db,
                         task_id=task_id, agent=agent,
                         recovery_session_id=session_id, result_row_id=result_row_id,
                         terminal_status=terminal_status,
@@ -5785,6 +5820,8 @@ def _enqueue_parent_if_waiting(
     root_auto_revisit_spawned: bool = False,
     current_owner: Callable[[], bool] | None = None,
     queue=None,
+    recovery_manager=None,
+    release_roster: Callable[[], None] | None = None,
 ) -> None:
     """Idempotent: advance the parent only if it's actually waiting on THIS
     lineage (in_progress+delegated) AND all its children are now terminal.
@@ -5862,9 +5899,14 @@ def _enqueue_parent_if_waiting(
             if parent_kind == 'seq_source_wait_set' and continuation is not None:
                 from runtime.infrastructure.task_pause_controls import PauseControlError
                 try:
-                    event, delivery = continuation.ordinary_delivery(parent.id, child_id=task_id)
+                    event, delivery = continuation.ordinary_delivery(
+                        parent.id, child_id=task_id, manager=recovery_manager)
                 except (ValueError, KeyError, TypeError, OverflowError, RecursionError, sqlite3.Error, PauseControlError):
                     return
+                if release_roster is not None:
+                    # Keep the native receipt lock through the synchronous
+                    # effect, but release the roster before queue publication.
+                    release_roster()
                 if event:
                     return  # workflow owner already tried its own wake
                 if delivery is not None:
@@ -5975,7 +6017,7 @@ def _enqueue_parent_if_waiting(
             pass
 
     from runtime.orchestrator.workflow_continuation import delegated_entry
-    _, siblings = delegated_entry(orch, parent, ordinary_return=True)
+    _, siblings = delegated_entry(orch, parent, ordinary_return=True, manager=recovery_manager)
     if siblings is None:
         return
     if any(

@@ -81,7 +81,8 @@ def fingerprint(task: TaskRecord) -> dict:
             "brief_digest": hashlib.sha256(task.brief.encode()).hexdigest()}
 
 
-def eligible(orch: Any, task: TaskRecord, *, manager: Any = None, invocation: Any = None) -> bool:
+def eligible(orch: Any, task: TaskRecord, *, manager: Any = None, invocation: Any = None,
+             refusal: bool = False) -> bool:
     """Ordinary session admission; chain owners and carriers stay passive."""
     from runtime.orchestrator.run_step import _child_has_landed_terminal_result, TERMINAL_STATES
     from runtime.orchestrator.task_terminal_readers import _owns_passive_chain
@@ -97,7 +98,7 @@ def eligible(orch: Any, task: TaskRecord, *, manager: Any = None, invocation: An
     if task.block_kind == BlockKind.DELEGATED:
         from runtime.orchestrator.workflow_continuation import delegated_entry
         event, children = delegated_entry(orch, task, ordinary_return=True, admission=True,
-                                          manager=manager, invocation=invocation)
+                                          manager=manager, invocation=invocation, refusal_check=refusal)
         if event:
             return True
         # An empty active set is a clear ordinary barrier. Historical settled

@@ -48,8 +48,9 @@ API = '/api/v1/orgs/scratch/tasks'
 OUTCOMES = dict(develop='produced', review='APPROVE', qa='PASS', finalize='merged')
 
 
+TERMINAL_RETURNS = ('nested', 'recovered-child', 'refused-child')
 RECOVERY_CASES = ('resume', 'pause', 'landed', 'unlaunched')
-FAILED_CHILDREN = ('blocked-child', 'executor-child', 'retry-child', 'capped-child')
+FAILED_CHILDREN = ('refused-child', 'blocked-child', 'executor-child', 'retry-child', 'capped-child')
 QUESTION = 'Does a separate authorization exist for the proposed out-of-scope work?'
 
 
@@ -84,6 +85,12 @@ with guardian_test_scope():
                 groups.append(tuple(f'{name}:{loss}:escalate:{order}' for name in phases))
         elif opportunity == 'ordinary_failures':
             groups.append(('periodic:drop:done:legacy', 'reopen:drop:done:legacy'))
+            for case in TERMINAL_RETURNS:
+                ending = 'done' if case == 'nested' else 'escalate'
+                for phases, loss in ((('intact',), 'none'), (('periodic',), 'drop'), (('lose', 'boot'), 'drop')):
+                    groups.append(tuple(f'{name}:{loss}:{ending}:{case}' for name in (*phases, 'reopen')))
+            for case in ('manager-capacity', 'manager-prepared'):
+                groups.append((f'intact:none:done:{case}', f'reopen:none:done:{case}'))
             for failure in ('blocked-child', 'executor-child'):
                 for phases, loss in ((('intact',), 'none'), (('periodic',), 'drop'), (('lose', 'boot'), 'fault')):
                     groups.append(tuple(f'{name}:{loss}:escalate:{failure}' for name in (*phases, 'reopen')))
@@ -120,6 +127,8 @@ with guardian_test_scope():
                 groups.append(tuple(f'{name}:{loss}:escalate:tail' for name in ('lose', 'boot', 'reopen')))
     elif volume:
         groups = [('volume:none:done', 'reopen:none:done'), ('volume:drop:done', 'reopen:drop:done')]
+        for loss, size in (('none', 'growth'), ('none', 'large'), ('drop', 'combined')):
+            groups.append((f'volume:{loss}:done:{size}', f'reopen:{loss}:done:{size}'))
     elif not usage:
         for route in ('intact', 'periodic', 'lose'):
             for loss in (('none',) if route == 'intact' else ('drop', 'fault')):
@@ -310,6 +319,24 @@ async def _callback(shell: dict, f: Any, sid: str, prompt: str) -> None:
         assert agent == WORKER and task.dispatched_from_thread_id == 'THR-private'
         action = 'linked'
         body['decision'] = dict(action='done', summary='Private linked return')
+    elif task_id == getattr(f, 'outer', None):
+        assert task.parent_task_id is None and agent == MANAGER and task.block_kind is None
+        body['manager_self_evaluation'] = _assessment(binding, task_id, sid)
+        if task.orchestration_step_count == 1:
+            action = 'fanout'
+            body['decision'] = dict(action='fanout', width_cap_ack=2, children=[
+                dict(agent='s3_alt', prompt='First sibling'), dict(agent=MANAGER, prompt='Nested manager')])
+        else:
+            action = 'join'
+            assert task.orchestration_step_count == 2 and task.active_fanout is None
+            assert f.db.get_task(f.parent).status == 'completed'
+            joins = [e['payload'] for e in f.db.get_audit_logs(task_id) if e['action'] == 'fanout_join']
+            assert len(joins) == 1 and joins[0]['children_ids'] == [f.sibling, f.parent]
+            assert f.sibling in prompt and f.parent in prompt
+            body['decision'] = dict(action='done', summary='Joined both children')
+    elif task_id == getattr(f, 'sibling', None):
+        action = 'sibling'
+        assert agent == 's3_alt' and task.parent_task_id == f.outer
     elif task_id == f.parent:
         assert task.team == 'engineering' and agent == MANAGER and task.block_kind is None
         if f.scenario == 'legacy':
@@ -319,6 +346,10 @@ async def _callback(shell: dict, f: Any, sid: str, prompt: str) -> None:
         f.source = task
         if hasattr(f, 'commits') and task.orchestration_step_count == getattr(f, 'step', -2) + 1:
             _live_claim(f, sid, binding)
+            if f.scenario == 'nested':
+                _outer_waiting(f)
+            if f.scenario == 'refused-child':
+                assert 'launch_refused: bounded_admission' in prompt
             if f.scenario in FAILED_CHILDREN:
                 _prior_steps(f, prompt)
             if f.phase == 'collision' and f.scenario == 'live':
@@ -386,6 +417,8 @@ async def _callback(shell: dict, f: Any, sid: str, prompt: str) -> None:
     elif task_id in f.children:
         assert agent == WORKER and task.parent_task_id == f.parent
         action = 'child'
+        if f.phase == 'volume' and f.scenario in ('large', 'combined'):
+            body['output_summary'] = 'w' * 65536
         if task_id == getattr(f, 'failed_child', None):
             body.update(status='blocked', confidence=0, output_summary='Private child blocker')
     else:
@@ -577,8 +610,28 @@ def _stage_volume(f: Any) -> None:
         assert not f.conn.in_transaction
         f.volumes = totals, (action,)
         assert tuple(f.conn.execute(*f.volumes).fetchone()) == (6869, 6309334, 1024)
+        f.volume = (6869, 6309334, 1024)
+        last, size = added - 1, 1024
+        if f.scenario in ('growth', 'combined'):
+            # Keep a distinct committed suffix through rediscovery, selection
+            # and the actual claim. Only the fault probes may roll back.
+            with f.conn:
+                for last in range(added, added + 400):
+                    with closing(f.conn.execute(insert, foreign(last, 918, ''))) as cursor:
+                        f.last = cursor.lastrowid
+            size = 918
+            f.volume = (7269, 6309334 + 400 * size, 1024)
+        assert not f.conn.in_transaction
+        f.summary = 'w' * 65536 if f.scenario in ('large', 'combined') else 'Private return'
+        with closing(_reader(f)) as reader:
+            assert reader.execute(*f.volumes).fetchone() == f.volume
+            assert reader.execute('SELECT output_summary FROM task_results WHERE task_id=?',
+                                  (f.children[0],)).fetchall() == [(f.summary,)]
+        print('VOLUME durable', f.volume, 'child summary', len(f.summary), flush=True)
+        if f.scenario == 'combined':
+            f.suffix = [foreign(last + n, 918, '') for n in range(1, 1325)]
         f.oracle = dict(task_id=parent, agent=MANAGER, result_id=result_id)
-        f.samples = {name: foreign(added - 1, 1024, name) for name in (
+        f.samples = {name: foreign(last, size, name) for name in (
             'clean', 'conflict', 'attempt', 'binding', 'identity', 'both-columns', 'task-column', 'agent-column',
             'duplicate', 'same', 'escaped', 'nested-duplicate', 'malformed', 'boolean', 'float',
             'constant', 'root', 'bom', 'utf8', 'other-session', 'nested', 'order', 'exhaust')}
@@ -611,6 +664,7 @@ def _volume_samples(f: Any, owner: Any = None, entry: Any = None, manager: Any =
     for name, key, update, cause in (
         ('parent-note', f.parent, "note='Delegated to s3_author (child=wrong)'", 'ordinary_child_owner'),
         ('child-brief', child, "brief=brief||'changed'", 'ordinary_child_ambiguous'),
+        ('child-summary', child, "output_summary='changed'", 'ordinary_report_body'),
         ('child-team', child, "team='wrong'", 'ordinary_child_ambiguous'),
         ('child-assignment', child, "assigned_agent='s3_alt'", 'ordinary_child_ambiguous'),
         ('child-timeout', child, 'session_timeout_seconds=coalesce(session_timeout_seconds,0)+1',
@@ -623,12 +677,15 @@ def _volume_samples(f: Any, owner: Any = None, entry: Any = None, manager: Any =
     ):
         with f.db._lock:
             assert f.conn.in_transaction == (owner is not None)
-            original = tuple(f.conn.execute('SELECT * FROM tasks WHERE id=?', (key,)).fetchone())
+            target = 'task_results' if name == 'child-summary' else 'tasks'
+            column = 'task_id' if name == 'child-summary' else 'id'
+            read = f'SELECT * FROM {target} WHERE {column}=?'
+            original = tuple(f.conn.execute(read, (key,)).fetchone())
             f.conn.execute('SAVEPOINT dispatch_damage').close()
             try:
-                with closing(f.conn.execute('UPDATE tasks SET ' + update + ' WHERE id=?', (key,))) as cur:
+                with closing(f.conn.execute(f'UPDATE {target} SET {update} WHERE {column}=?', (key,))) as cur:
                     assert cur.rowcount == 1
-                changed = f.conn.execute('SELECT * FROM tasks WHERE id=?', (key,)).fetchone()
+                changed = f.conn.execute(read, (key,)).fetchone()
                 assert tuple(changed) != original, ('unchanged dispatch input', stage, name)
                 if name == 'child-timeout':
                     prior = original[changed.keys().index('session_timeout_seconds')]
@@ -651,7 +708,7 @@ def _volume_samples(f: Any, owner: Any = None, entry: Any = None, manager: Any =
                 f.sample = None
                 f.conn.execute('ROLLBACK TO dispatch_damage').close()
                 f.conn.execute('RELEASE dispatch_damage').close()
-            assert tuple(f.conn.execute('SELECT * FROM tasks WHERE id=?', (key,)).fetchone()) == original
+            assert tuple(f.conn.execute(read, (key,)).fetchone()) == original
             assert f.conn.in_transaction == (owner is not None)
         assert _watermark(f) == before and _attempts(f) == attempts
     for case, (scope, actor, action, raw, stamp) in f.samples.items():
@@ -661,10 +718,11 @@ def _volume_samples(f: Any, owner: Any = None, entry: Any = None, manager: Any =
             try:
                 f.conn.execute('UPDATE audit_log SET task_id=?,agent=?,payload=? WHERE id=?',
                                (scope, actor, raw, f.last)).close()
-                assert tuple(f.conn.execute(*f.volumes).fetchone()) == (6869, 6309334, 1024)
+                assert tuple(f.conn.execute(*f.volumes).fetchone()) == f.volume
                 if case == 'exhaust':
                     f.conn.executemany('INSERT INTO audit_log(task_id,agent,action,payload,timestamp) '
-                        'VALUES (?,?,?,?,?)', [(scope, actor, action, raw, stamp)] * 1324).close()
+                        'VALUES (?,?,?,?,?)', f.suffix if f.scenario == 'combined' else
+                        [(scope, actor, action, raw, stamp)] * 1324).close()
                 native = authenticated_omitted_result(f.db, **f.oracle)
                 assert (native is not None) == (case in ('clean', 'other-session', 'nested', 'order', 'exhaust'))
                 f.sample = stage, case
@@ -684,9 +742,25 @@ def _volume_samples(f: Any, owner: Any = None, entry: Any = None, manager: Any =
                 count, size, cause = f.probes[-1]
                 if case == 'exhaust':
                     assert not allowed and cause in ('rows', 'work', 'bytes'), (count, cause)
-                    assert 6869 <= count < 8193
+                    assert f.volume[0] <= count < 8193
+                    if f.scenario == 'combined':
+                        # Pin the adjacent clean records on this exact ledger.
+                        # Only the independent 7,269-stage corpus is durable.
+                        assert cause == 'rows'
+                        for n in (count + 1, count):
+                            f.conn.execute('DELETE FROM audit_log WHERE action=? AND id IN '
+                                '(SELECT id FROM audit_log WHERE action=? ORDER BY id LIMIT -1 OFFSET ?)',
+                                (action, action, n)).close()
+                            assert f.conn.execute(*f.volumes).fetchone()[0] == n
+                            assert authenticated_omitted_result(f.db, **f.oracle) is not None
+                            writes = f.conn.total_changes
+                            f.sample = stage, 'boundary-' + str(n)
+                            assert eligible(f.org.orchestrator, task, manager=manager, invocation=owner) == (n == count)
+                            assert f.probes[-1] == (count, size, None if n == count else 'rows')
+                            assert writes == f.conn.total_changes and attempts == _attempts(f)
+                        print('ADJACENT', stage, 'accepted', count, 'refused', count + 1, cause, flush=True)
                 else:
-                    assert (count, size) == (6869, 6309334), (stage, case, f.probes[-1])
+                    assert (count, size) == f.volume[:2], (stage, case, f.probes[-1])
                     assert allowed == (native is not None) and cause not in ('rows', 'work', 'bytes', 'deadline', 'sql')
                     if case in ('conflict', 'attempt', 'binding', 'identity', 'both-columns',
                                 'task-column', 'agent-column', 'boolean', 'float'):
@@ -748,12 +822,12 @@ def _observe_volume(stack: ExitStack, f: Any) -> None:
         count = size = statements = 0
         cause = None
 
-        def observed(raw: str | bytes, meter: _ReadBudget) -> dict:
+        def observed(raw: str | bytes, meter: _ReadBudget, *decoder: json.JSONDecoder) -> dict:
             nonlocal count, size
             assert meter is budget
             count += 1
             size += len(raw if type(raw) is bytes else raw.encode())
-            return decode(raw, meter)
+            return decode(raw, meter, *decoder)
 
         def query(_: str) -> None:
             nonlocal statements
@@ -778,7 +852,7 @@ def _observe_volume(stack: ExitStack, f: Any) -> None:
                       'remaining ms', int((budget.deadline - time.monotonic()) * 1000), 'cause', cause, flush=True)
                 assert not trace.failed
         if f.sample is None:
-            assert (count, size) == (6869, 6309334)
+            assert (count, size) == f.volume[:2]
             if selection == 'rediscovery':
                 f.discovery.append(identity)
             else:
@@ -822,6 +896,8 @@ def _live_claim(f: Any, sid: str, binding: dict) -> None:
             assert f.lineage_checks == ['selection', 'writer'] * (f.step - 3)
             assert (item.identity[8] == f.spawn[0]) == (f.step == 4)
             assert (item.identity[11][0] == f.spawn[1]) == (f.step == 4)
+        if f.scenario in TERMINAL_RETURNS and f.phase == 'periodic':
+            assert f.lineage_checks == ['selection', 'writer']
         if f.scenario == 'lineage-child':
             assert item.identity[11][-1] == f.lineage
             assert f.lineage_checks == ['selection', 'writer']
@@ -839,7 +915,9 @@ def _live_claim(f: Any, sid: str, binding: dict) -> None:
     with closing(_reader(f)) as reader:
         reader.execute('BEGIN')
         if f.phase == 'volume':
-            assert reader.execute(*f.volumes).fetchone() == (6869, 6309334, 1024)
+            assert reader.execute(*f.volumes).fetchone() == f.volume
+            assert reader.execute('SELECT output_summary FROM task_results WHERE task_id=?',
+                                  (f.children[0],)).fetchall() == [(f.summary,)]
             assert f.actual == ['selection', 'writer']
             if f.loss == 'drop':
                 assert f.discovery and all(key == owner.metadata['ordinary_return'].identity for key in f.discovery)
@@ -866,7 +944,7 @@ def _live_claim(f: Any, sid: str, binding: dict) -> None:
         assert not reader.execute('SELECT 1 FROM task_results WHERE session_id=?', (sid,)).fetchone()
         assert not reader.execute('SELECT 1 FROM workflow_seq_inbox_deliveries WHERE session_id=?', (sid,)).fetchone()
         raw, = reader.execute('SELECT admission_journal_json FROM task_pause_controls WHERE root_task_id=?',
-                              (f.parent,)).fetchone()
+                              (getattr(f, 'outer', f.parent),)).fetchone()
         entry, = json.loads(raw)['entries']
         assert (entry['id'], entry['session_id'], entry['owner']) == (owner.identity, sid, 'ordinary')
         assert entry['phase'] in ('possible_launch', 'action_started', 'running')
@@ -1125,7 +1203,51 @@ def _observe_return(stack: ExitStack, f: Any) -> None:
         _scale_observers(stack, f)
     if f.phase == 'volume':
         _observe_volume(stack, f)
-    if f.scenario in ('lineage-child', 'spent', 'later'):
+    if f.phase == 'mail':
+        _observe_mail_reads(stack, f)
+    if f.scenario == 'recovered-child' and f.phase not in ('boot', 'reopen'):
+        # The native consumed-owner callback is synchronous under DB.
+        # Require uninterrupted earlier roster ownership for its nested reads,
+        # released before the real queue put.
+        roster = workflow_continuation._source_roster
+        f.recovery_locks = []
+        local = threading.local()
+
+        @contextmanager
+        def observed(db, task_id=None):
+            initial = db._lock._is_owned()
+            with roster(db, task_id) as held:
+                if held and task_id == getattr(f, 'parent', None) and f.consumptions:
+                    assert not initial
+                    local.owned = True
+                    try:
+                        yield held
+                    finally:
+                        local.owned = False
+                else:
+                    yield held
+
+        delivery = workflow_continuation.WorkflowContinuation.ordinary_delivery
+
+        def locked(bridge, task_id, **kwargs):
+            if kwargs.get('child_id') in f.children and task_id == f.parent:
+                assert f.db._lock._is_owned() and local.owned and kwargs.get('manager') is not None
+                f.recovery_locks.append('select')
+            return delivery(bridge, task_id, **kwargs)
+
+        publish = f.queue.enqueue_if_absent
+
+        def put(slug, task_id, **kwargs):
+            if f.recovery_locks == ['select'] and task_id == f.parent:
+                assert not local.owned
+                f.recovery_locks.append('put')
+            return publish(slug, task_id, **kwargs)
+
+        stack.enter_context(patch.object(workflow_continuation, '_source_roster', observed))
+        stack.enter_context(patch.object(workflow_continuation.WorkflowContinuation, 'ordinary_delivery', locked))
+        stack.enter_context(patch.object(f.queue, 'enqueue_if_absent', put))
+    if f.scenario in ('lineage-child', 'spent', 'later') or (
+            f.phase == 'periodic' and f.scenario in TERMINAL_RETURNS):
         from runtime.orchestrator.task_pause import DeferredRootPause
         business = TaskInvocation._business_uncommitted
         f.lineage_checks = []
@@ -1164,7 +1286,7 @@ def _observe_return(stack: ExitStack, f: Any) -> None:
         if f.phase == 'volume' and f.sized and args[0] == f.parent:
             assert f.db._lock._is_owned() and f.conn.in_transaction
             assert f.actual == ['selection', 'writer']
-            assert tuple(f.conn.execute(*f.volumes).fetchone()) == (6869, 6309334, 1024)
+            assert tuple(f.conn.execute(*f.volumes).fetchone()) == f.volume
         won = claim(*args, **kwargs)
         if won:
             assert f.conn.in_transaction
@@ -1375,7 +1497,8 @@ def _instrument(stack: ExitStack, shell: dict, f: Any) -> None:
                 return ExecutorResult(success=False, duration_seconds=1, session_id=session_id, returncode=7,
                                       provider_launched=True)
             linked = f.mode == 'linked'
-            worker = f.phase == 'ordinary' and (task in f.children or linked)
+            recovered = f.scenario == 'recovered-child' and task in f.children
+            worker = recovered or f.phase == 'ordinary' and (task in f.children or linked)
             recovery = f.org.sessions.is_recovery_session(task, agent, session_id)
             usage = None
             if worker:
@@ -1397,7 +1520,7 @@ def _instrument(stack: ExitStack, shell: dict, f: Any) -> None:
                     thread='THR-private' if linked else None)
                 if recovery:
                     assert cmd[1:4] == ['exec', 'resume', f.provider_id]
-                    assert f.mode in ('resume', 'pause') and f.origin != session_id
+                    assert (recovered or f.mode in ('resume', 'pause')) and f.origin != session_id
                     print('A7 attempts at recovery', f.mode, len(f.attempts), flush=True)
                     assert len(f.attempts) == 1 and f.db.get_task(task).orchestration_step_count == f.child_step
                     if f.mode == 'pause':
@@ -1408,7 +1531,7 @@ def _instrument(stack: ExitStack, shell: dict, f: Any) -> None:
                             (task,))
                         assert claim[:3] == (f.origin, session_id, f.provider_id) and claim[5:] == ('claimed', None)
                         assert (datetime.fromisoformat(claim[4]) - datetime.fromisoformat(claim[3])).total_seconds() == 120
-                elif f.mode in RECOVERY_CASES:
+                elif recovered or f.mode in RECOVERY_CASES:
                     assert not hasattr(f, 'origin') and 'resume' not in cmd
                     f.origin = session_id
                     f.child_step = f.db.get_task(task).orchestration_step_count
@@ -1531,7 +1654,7 @@ async def _retired(f: Any) -> list[dict]:
     # A retired worker and an empty live tracker can still leave a durable
     # unknown after outer cleanup. Require the original producers to be clear.
     with f.db.coherent_read_view() as conn:
-        control = f.db._task_pause_store.row_uncommitted(f.parent)
+        control = f.db._task_pause_store.row_uncommitted(getattr(f, 'outer', f.parent))
         assert control is not None
         entries = control['journal']['entries']
         retained = [(entry['task_id'], entry['phase']) for entry in entries]
@@ -1917,6 +2040,163 @@ async def _producer_tail(f: Any) -> None:
     assert _queued_return(f) is original
 
 
+def _outer_waiting(f):
+    outer, sibling, task = (f.db.get_task(key) for key in (f.outer, f.sibling, f.parent))
+    assert task.task_type == 'task' and task.parent_task_id == sibling.parent_task_id == f.outer
+    assert sibling.status == 'completed' and outer.orchestration_step_count == 1
+    assert outer.status == 'in_progress' and outer.block_kind == 'delegated'
+    assert json.loads(outer.active_fanout)['children_ids'] == [f.sibling, f.parent]
+    assert not any(e['action'] == 'fanout_join' for e in f.db.get_audit_logs(f.outer))
+    assert not any(item[1] == f.outer for item in f.queue._queue._queue)
+
+
+async def _refusals(f, key):
+    from runtime.infrastructure.task_pause_controls import JournalCapacity
+    from runtime.orchestrator import launch_refusals
+    from runtime.orchestrator.orchestrator import WorkspaceNotInitialized
+
+    manager = key == f.parent
+    prepared = f.scenario == 'manager-prepared'
+    limit = 1 if prepared else 3
+    before = _watermark(f)
+    attempts = []
+    settle = launch_refusals.settle_refusal
+    orch = f.org.orchestrator
+    store = f.db._task_pause_store
+
+    current = launch_refusals._current
+    gates = []
+    tails = []
+    active = []
+    terminal = run_step._fail_terminal_tail
+
+    @contextmanager
+    def view(invocation):
+        assert not f.db._lock._is_owned() and not active
+        with manager_view(invocation) as evidence:
+            assert evidence is not None
+            active.append(evidence)
+            try:
+                yield evidence
+            finally:
+                active.pop()
+
+    def checked(owner, **kwargs):
+        assert f.db._lock._is_owned() and active == [kwargs['manager']]
+        count, = f.conn.execute("SELECT count(*) FROM audit_log WHERE task_id=? AND "
+            "action='task_native_launch_boundary' AND json_extract(payload,'$.kind')='refused'", (key,)).fetchone()
+        gate = 'failure' if count == limit else 'debit'
+        gates.append(gate)
+        # Use the same invocation, lock and winner predicate as the actual
+        # debit and failure writers. Roll back only private competing facts.
+        for fault, sql, args in (
+            ('held', 'UPDATE task_pause_controls SET held=1,generation=generation+1 WHERE root_task_id=?', (key,)),
+            ('stale', 'UPDATE tasks SET orchestration_step_count=orchestration_step_count+1 WHERE id=?', (key,)),
+            ('changed', "UPDATE tasks SET assigned_agent='other' WHERE id=?", (key,)),
+            ('cancelled', 'UPDATE tasks SET cancelled_at=created_at WHERE id=?', (key,)),
+            ('callback', 'INSERT INTO task_results(task_id,agent,session_id,created_at) '
+                         'SELECT id,assigned_agent,?,created_at FROM tasks WHERE id=?', (owner.session_id, key)),
+        ):
+            f.conn.execute('SAVEPOINT refusal_loser').close()
+            try:
+                with closing(f.conn.execute(sql, args)) as cursor:
+                    assert cursor.rowcount == 1
+                writes = f.conn.total_changes
+                assert not current(owner, **kwargs), (gate, fault)
+                assert f.conn.total_changes == writes
+            finally:
+                f.conn.execute('ROLLBACK TO refusal_loser').close()
+                f.conn.execute('RELEASE refusal_loser').close()
+        agent, revision = active[0]
+        wrong = ('0' if revision[0] != '0' else '1') + revision[1:]
+        assert not current(owner, **dict(kwargs, manager=(agent, wrong)))
+        print('REFUSAL losers', f.scenario, gate, count, 'held stale changed cancelled callback roster', flush=True)
+        return current(owner, **kwargs)
+
+    def tail(*args, **kwargs):
+        assert not active and not f.db._lock._is_owned()
+        tails.append(args[1])
+        return terminal(*args, **kwargs)
+
+    from runtime.orchestrator.task_pause import TaskInvocation
+    manager_view = TaskInvocation._manager_view
+
+    def account(owner, error, **kwargs):
+        attempts.append(owner)
+        assert owner.task.id == key and not owner.admitted and not owner.launch_observed
+        assert owner.prepare_complete == kwargs['prepared'] == prepared
+        result = settle(owner, error, **kwargs)
+        if not prepared and len(attempts) == 1:
+            assert not result and not settle(owner, error, **kwargs)
+        return result
+
+    for n in range(1, limit + 1):
+        assert [item[1] for item in f.queue._queue._queue] == [key]
+        if manager:
+            assert _queued_return(f).repair == (n > 1)
+        with ExitStack() as faults:
+            faults.enter_context(patch.object(launch_refusals, 'settle_refusal', account))
+            if prepared:
+                faults.enter_context(patch.object(orch, '_readiness_marker', return_value=f.root / 'absent-marker'))
+            else:
+                faults.enter_context(patch.object(store, 'price_uncommitted', side_effect=JournalCapacity))
+            if manager:
+                # Keep the original metadata. Run the actual step directly
+                # after tracked dequeue so an unaccounted exception is
+                # visible here without losing the queue's native owner.
+                delivery = _queued_return(f)
+                faults.enter_context(patch.object(TaskInvocation, '_manager_view', view))
+                faults.enter_context(patch.object(launch_refusals, '_current', checked))
+                faults.enter_context(patch.object(run_step, '_fail_terminal_tail', tail))
+                await _advance(f, 'drop', drop=True)
+                try:
+                    await asyncio.to_thread(orch.run_step, key, dict(ordinary_return=delivery))
+                except (JournalCapacity, WorkspaceNotInitialized) as exc:
+                    recorded = [e['payload']['count'] for e in f.db.get_audit_logs(key)
+                                if e['action'] == 'task_native_launch_boundary' and e['payload']['kind'] == 'refused']
+                    assert len(attempts) == n and attempts[-1].prepare_complete == prepared
+                    print('UNACCOUNTED', f.scenario, type(exc).__name__, 'debits', recorded, flush=True)
+                    raise AssertionError(('unaccounted manager refusal', f.scenario, recorded)) from exc
+            else:
+                f.permits.release()
+                assert await asyncio.wait_for(f.retired.get(), 30) == key
+                if f.errors:
+                    raise f.errors[0]
+        assert len(attempts) == n, ('native refusal missing', key, n)
+        rows = [e['payload'] for e in f.db.get_audit_logs(key)
+                if e['action'] == 'task_native_launch_boundary' and e['payload']['kind'] == 'refused']
+        print('DEBIT', f.scenario, key, n, [r['count'] for r in rows], flush=True)
+        assert len(rows) == n and [r['count'] for r in rows] == list(range(1, n + 1)), ('debit', n, rows)
+        assert len({r['logical_owner'] for r in rows}) == 1
+        assert all(r['first_cause'] == rows[0]['first_cause'] for r in rows)
+        assert [r['attempt_id'] for r in rows] == [o.refusal_attempt_id for o in attempts]
+        assert [r['session_id'] for r in rows] == [o.session_id for o in attempts]
+        assert rows[-1]['refusal']['exception_class'] == (
+            WorkspaceNotInitialized.__name__ if prepared else JournalCapacity.__name__)
+        assert not any(o.commit_entered or o.attempt_committed or o.admitted or o.launch_observed for o in attempts)
+        after = _watermark(f)
+        assert all(after[k] == before[k] for k in ('results', 'starts', 'bindings', 'deliveries', 'inbox', 'spent'))
+        if n < limit:
+            assert before == after
+            await _periodic(f)
+    failed = f.db.get_task(key)
+    assert failed.status == 'failed' and failed.completed_at and not failed.cancelled_at
+    assert failed.note.startswith('launch_refused: ' + rows[-1]['disposition'] + f'; attempts={limit};')
+    if prepared:
+        entry, = after['journal']
+        assert entry['id'] == attempts[0].identity and entry['phase'] == 'unknown'
+        assert orch._team_moves._reservations[entry['id']].cleanup_failed
+    else:
+        assert not after['journal'] and not orch._team_moves._reservations
+    if manager:
+        assert gates == ['debit'] * (limit + int(not prepared)) + ['failure'] and tails == [key]
+        assert (failed.current_session_id, failed.orchestration_step_count) == (f.previous, f.step)
+        await _periodic(f)
+        assert after == _watermark(f) and f.puts == f.takes
+    _idle(f)
+    print('REFUSAL terminal', f.scenario, failed.status, limit, flush=True)
+
+
 async def _prefix(shell: dict, f: Any) -> None:
     await _configure(shell, f)
     if f.scale is not None:
@@ -1929,6 +2209,17 @@ async def _prefix(shell: dict, f: Any) -> None:
     f.parent = response.json()['task_id']
     pending = f.db.get_task(f.parent)
     assert pending.status.value == 'pending' and pending.current_session_id is None
+    if f.scenario == 'nested':
+        f.outer = f.parent
+        await _advance(f, 'fanout')
+        f.sibling, f.parent = json.loads(f.db.get_task(f.outer).active_fanout)['children_ids']
+        assert shell['s6queue'](f) == [f.sibling, f.parent]
+        f.permits.release()
+        assert await asyncio.wait_for(f.retired.get(), 30) == f.sibling
+        if f.errors:
+            raise f.errors[0]
+        assert f.entries[-1][:2] == ('sibling', f.sibling) and shell['s6queue'](f) == [f.parent]
+        _outer_waiting(f)
     if f.scenario == 'lineage-child':
         _lineage(shell, f)
     if f.scenario == 'capped-child':
@@ -1991,6 +2282,14 @@ async def _prefix(shell: dict, f: Any) -> None:
     if f.mode == 'unlaunched':
         await _without_callback(f, child)
         assert f.db.get_task(child).status.value == 'failed' and not f.db.get_latest_task_result(child, WORKER, f.origin)
+    elif f.scenario == 'refused-child':
+        f.failed_child = child
+        await _refusals(f, child)
+        failed = f.db.get_task(child)
+        assert failed.current_session_id is None and failed.orchestration_step_count == 0
+        assert not f.conn.execute('SELECT id FROM task_results WHERE task_id=?', (child,)).fetchall()
+        assert not any(e['action'] in ('session_start', 'session_end', 'completion_report')
+                       for e in f.db.get_audit_logs(child))
     elif f.scenario in FAILED_CHILDREN:
         f.failed_child = child
         if f.scenario == 'executor-child':
@@ -2016,6 +2315,13 @@ async def _prefix(shell: dict, f: Any) -> None:
         elif f.mode != 'landed' and f.scenario != 'manager-tail':
             await _advance(f, 'child')
         assert f.db.get_task(child).status.value == 'completed'
+    if f.scenario == 'recovered-child':
+        f.committed = _child_snapshot(shell, f, child, 'retired')
+        _check_consumption(f, child)
+        assert f.takes.count(child) == 1 and f.child_step == f.db.get_task(child).orchestration_step_count
+        assert f.returns[0]._codex_origin.session_id == f.origin
+        assert f.recovery_locks == ['select', 'put']
+        print('RECOVERED child', f.origin, f.entries[-1][2:], flush=True)
     if f.phase == 'ordinary':
         f.committed = _child_snapshot(shell, f, child, 'retired')
         print('A7 retired launches/deliveries/results/attempts/rows', f.mode,
@@ -2074,10 +2380,18 @@ async def _prefix(shell: dict, f: Any) -> None:
               stats['unattributed']['current']['recovery'], flush=True)
         assert rows['manager_decision']['runs'] == f.step
         assert sum(row['runs'] for row in rows.values()) == f.step + 1
+    elif f.scenario == 'recovered-child':
+        assert len(claims) == 1 and len(f.attempts) == 2 and all(p.poll() is not None for p in f.processes)
     else:
         assert not claims and len(f.attempts) == int(f.phase == 'ordinary')
     shell['check_usage'](f, 'A7 ' + f.mode)
     assert any(call.args[1] == child for call in f.child_wake.call_args_list)
+    if f.scenario in TERMINAL_RETURNS:
+        if f.scenario == 'nested':
+            _outer_waiting(f)
+        print('CURRENT handoff', f.scenario, f.parent, f.previous, child, shell['s6queue'](f), flush=True)
+        assert shell['s6queue'](f) == [f.parent], ('missing original', f.scenario)
+        assert not _queued_return(f).repair
     assert any(call.args[1] == f.parent for call in f.publish.call_args_list)
     assert shell['s6queue'](f) == [f.parent]
     if f.phase != 'ordinary':
@@ -2086,7 +2400,8 @@ async def _prefix(shell: dict, f: Any) -> None:
         extra = int(f.scenario == 'capped-child')
         remote = int(f.scenario in ('lineage-child', 'spent', 'later'))
         assert f.step == 3 + extra + remote
-        assert len(f.entries) == 8 + 2 * extra + remote - int(f.scenario == 'executor-child')
+        missing = int(f.scenario in ('executor-child', 'refused-child'))
+        assert len(f.entries) == 8 + 2 * extra + remote - missing + 2 * (f.scenario == 'nested')
         for _, _, sid, _ in f.entries:
             _settled(f, sid)
     if f.scale is not None:
@@ -2111,7 +2426,8 @@ async def _prefix(shell: dict, f: Any) -> None:
         f.clock.append(('loss', f.parent, time.monotonic_ns()))
         await _drained(f)
         _parked(f)
-        if f.scenario in ('lineage-child', 'spent', 'later'):
+        if f.scenario in ('lineage-child', 'spent', 'later') or (
+            f.phase == 'periodic' and f.scenario in TERMINAL_RETURNS):
             from runtime.orchestrator.prompt_loader import load_agent_with_revision
             manager = load_agent_with_revision(f.org.orchestrator._paths, MANAGER)
             assert manager is not None
@@ -2434,7 +2750,7 @@ def _watermark(f: Any) -> dict:
             'visits': 'SELECT id,state FROM workflow_seq_visits ORDER BY 1',
         }.items()}
         raw, = reader.execute('SELECT admission_journal_json FROM task_pause_controls WHERE root_task_id=?',
-                              (f.parent,)).fetchone()
+                              (getattr(f, 'outer', f.parent),)).fetchone()
         state['journal'] = json.loads(raw)['entries']
         return state
 
@@ -2738,6 +3054,34 @@ async def _resume_collision(f: Any) -> None:
     print('COLLISION resume', f.mode, 'generation 4', flush=True)
 
 
+def _observe_mail_reads(stack, f):
+    # Observe the actual bounded query in the very view that determines
+    # pending work. A second inbox read could race the late notification.
+    observe = sequential_initiator.observe_dependencies
+    f.mail_reads = []
+
+    def record(conn, db, task_id, **kwargs):
+        if db is not f.db or task_id != getattr(f, 'parent', None):
+            return observe(conn, db, task_id, **kwargs)
+        assert conn.in_transaction and db._lock._is_owned()
+        selected = []
+
+        def trace(sql):
+            if 'LIMIT 257' in sql and 'FROM tasks ' in sql and 'workflow_seq_runs' in sql:
+                selected.append(sql.startswith('SELECT rowid FROM tasks '))
+
+        with db.observe_trace(trace) as reader:
+            value = observe(conn, db, task_id, **kwargs)
+        assert not reader.failed
+        if value is not None and selected:
+            kind = ('control' if value['continuation_result_id'] is not None else
+                    'mail' if value['pending'] else 'unfinished' if value['has_unfinished'] else 'clear')
+            f.mail_reads.append((kind, any(selected)))
+        return value
+
+    stack.enter_context(patch.object(sequential_initiator, 'observe_dependencies', record))
+
+
 async def _mail_wait(f, sid, prompt):
     """Finish another admitted member only after observing the first real page."""
     page = f.pages[sid]
@@ -2890,6 +3234,10 @@ async def _later_mail(f, old, release, delayed, put_allowed, taken, allowed):
     f.previous, f.step = f.entries[-1][2], 6
     await _advance(f, f.ending)
     assert len(f.children) == 1 and not f.errors and f.retired.empty()
+    paths = set(f.mail_reads)
+    print('MAIL membership acquisition', sorted(paths), flush=True)
+    assert {('mail', False), ('control', False), ('clear', True)} <= paths
+    assert all(kind == 'clear' or not fast for kind, fast in paths), ('ordinary read for event', paths)
 
 
 async def _next_delegation(f: Any) -> None:
@@ -3513,6 +3861,61 @@ def _dispatch_checks(f: Any, task: Any, manager: Any, owner: Any = None,
         ('ordinary_child_owner', "UPDATE tasks SET note='Delegated to other (child=wrong)' WHERE id=?", (f.parent,)),
         ('ordinary_child_ambiguous', "UPDATE tasks SET brief='other' WHERE id=?", (f.children[-1],)),
     ]
+    if f.scenario in TERMINAL_RETURNS:
+        child = f.children[-1]
+        checks = [
+            ('ordinary_child_owner', "UPDATE tasks SET note='wrong' WHERE id=?", (f.parent,)),
+            ('ordinary_child_ambiguous', "UPDATE tasks SET brief='other' WHERE id=?", (child,)),
+            ('ordinary_held', 'UPDATE task_pause_controls SET held=1,generation=generation+1 WHERE root_task_id=?',
+             (getattr(f, 'outer', f.parent),)),
+        ]
+        if f.scenario == 'nested':
+            for fault, change in (
+                ('team', "team='other'"), ('actor', "assigned_agent='other'"),
+                ('cancelled', 'cancelled_at=created_at'), ('superseded', "status='superseded'"),
+                ('cycle', 'parent_task_id=id'), ('missing', "parent_task_id='absent'"),
+                ('join', "active_fanout=json_set(active_fanout,'$.children_ids[1]','wrong')"),
+            ):
+                checks.append(('ordinary_ancestry', f'UPDATE tasks SET {change} WHERE id=?', (f.outer,), fault))
+            checks.append(('ordinary_competing_owner', "UPDATE tasks SET parent_task_id='absent' WHERE id=?",
+                           (f.outer,), 'non-root-control'))
+            checks.append(('ordinary_control', 'UPDATE task_pause_controls SET root_task_id=? WHERE root_task_id=?',
+                           (f.sibling, f.outer)))
+        elif f.scenario == 'recovered-child':
+            for fault, change in (
+                ('claimed', "state='claimed'"), ('accepted', "state='callback_accepted'"),
+                ('agent', "agent='other'"), ('origin', "origin_session_id='other'"),
+                ('sid', "recovery_session_id='other'"), ('accepted-sid', "accepted_result_session_id='other'"),
+                ('result', 'accepted_result_id=accepted_result_id-1'), ('settlement', 'settled_at=NULL'),
+            ):
+                checks.append(('ordinary_recovery', f'UPDATE task_completion_recoveries SET {change} WHERE task_id=?',
+                               (child,), fault))
+            for action, aggregate, value in (
+                ('session_start', 'min', "agent='other'"), ('session_end', 'max', "agent='other'"),
+                ('completion_report', 'min', "action='withheld'"),
+                ('completion_report', 'max', "payload=json_set(payload,'$.confidence',1)"),
+            ):
+                code = 'ordinary_report_body' if 'confidence' in value else 'ordinary_recovery'
+                checks.append((code, f'UPDATE audit_log SET {value} WHERE id=(SELECT {aggregate}(id) FROM audit_log '
+                               'WHERE task_id=? AND action=?)', (child, action), aggregate, action))
+        else:
+            checks.extend([
+                ('ordinary_no_launch', "UPDATE tasks SET note='failed' WHERE id=?", (child,), 'note'),
+                ('ordinary_no_launch', 'UPDATE tasks SET orchestration_step_count=1 WHERE id=?', (child,), 'step'),
+                ('ordinary_competing_owner', "INSERT INTO task_results(task_id,agent,session_id,created_at) "
+                 "SELECT id,assigned_agent,'conflict',created_at FROM tasks WHERE id=?", (child,), 'result'),
+            ])
+            for fault, change in (
+                ('missing', "action='withheld'"), ('agent', "agent='other'"),
+                ('owner', "payload=json_set(payload,'$.logical_owner','other')"),
+                ('count', "payload=json_set(payload,'$.count',1)"),
+                ('started', "payload=json_set(payload,'$.kind','started')"),
+                ('unclosed', "payload=json_set(payload,'$.disposition','unclosed_preparation')"),
+                ('cause', "payload=json_set(payload,'$.first_cause.stage','changed')"),
+            ):
+                checks.append(('ordinary_no_launch', f'UPDATE audit_log SET {change} WHERE task_id=? '
+                               "AND action='task_native_launch_boundary' AND json_extract(payload,'$.count')=2",
+                               (child,), fault))
     if f.scenario == 'spent':
         _sibling_bounds(f, task, manager, owner, entry, business)
         # Replay only the shape of a retired producer inside each savepoint.
@@ -3602,6 +4005,13 @@ def _dispatch_checks(f: Any, task: Any, manager: Any, owner: Any = None,
         reached.clear()
         f.conn.execute('SAVEPOINT dispatch_fault').close()
         try:
+            if f.scenario == 'nested' and fault == ['missing']:
+                # A control on a non-root independently vetoes the walk.
+                # Isolate the missing ancestor without changing the prepared
+                # task's fingerprint. Keep the displaced-control case above.
+                with closing(f.conn.execute('UPDATE task_pause_controls SET root_task_id=? WHERE root_task_id=?',
+                                            (f.sibling, f.outer))) as control:
+                    assert control.rowcount == 1
             with closing(f.conn.execute(sql, args)) as cur:
                 assert cur.rowcount == 1
             writes = f.conn.total_changes
@@ -3881,6 +4291,9 @@ async def _at_cap(f: Any) -> None:
 
 
 async def _finish(f: Any) -> None:
+    if f.scenario in ('manager-capacity', 'manager-prepared'):
+        await _refusals(f, f.parent)
+        return
     if f.phase in ('boot', 'periodic'):
         if f.phase == 'boot':
             assert f.owned == [('seq_source_wait_set', True)], f.owned
@@ -3960,7 +4373,9 @@ async def _finish(f: Any) -> None:
         assert counts == (1, 4, 11, 1), counts
     elif f.scenario == 'later':
         assert f.step == 5 and len(set(f.children)) == 2 and counts == (1, 4, 12, 1), counts
-    elif f.scenario == 'executor-child':
+    elif f.scenario == 'nested':
+        assert counts == (1, 4, 11, 1), counts
+    elif f.scenario in ('executor-child', 'refused-child'):
         assert counts == (1, 4, 8, 1), counts
     elif f.scenario == 'retry-child':
         assert f.step == 6 and counts == (1, 4, 15, 1), counts
@@ -3987,7 +4402,15 @@ async def _finish(f: Any) -> None:
         assert not parked and not f.db.get_authority_policy_v2_attempt_for_result(result_id)
     elif not parked:
         assert authenticated_omitted_result(f.db, result_id=result_id, task_id=f.parent, agent=MANAGER)
-    if workflow and not parked:
+    if f.scenario == 'nested':
+        _settled(f, sid)
+        assert [item[1] for item in f.queue._queue._queue] == [f.outer]
+        await _advance(f, 'join')
+        assert f.db.get_task(f.outer).status == 'completed'
+        assert len([r for r in f.db.get_audit_logs(f.outer) if r['action'] == 'fanout_join']) == 1
+        await _drained(f)
+        print('NESTED joined once', f.outer, f.parent, f.sibling, flush=True)
+    elif workflow and not parked:
         await _retained_done(f, sid)
     else:
         await _drained(f)
@@ -3998,6 +4421,8 @@ async def _finish(f: Any) -> None:
             _settled(f, sid)
     watermark = _watermark(f)
     extra = int(f.phase == 'collision' and f.scenario.startswith('next-') or f.scenario in ('retry-child', 'later'))
+    if f.scenario == 'nested':
+        extra += 2
     if f.scenario == 'lineage-child':
         extra += 22  # twenty earlier roots and two failed workers
     if f.phase == 'mail':
@@ -4074,6 +4499,9 @@ async def _arm(shell: dict, phase: str, scratch: str) -> None:
             checkpoint = home / 'return.json'
             if phase in ('boot', 'reopen'):
                 f.parent, f.step, f.previous, child, inode, f.baseline = json.loads(checkpoint.read_text())
+                if scenario == 'nested':
+                    f.outer = f.db.get_task(f.parent).parent_task_id
+                    f.sibling, = [key for key in f.db.get_children(f.outer) if key != f.parent]
                 assert inode == f.db_path.stat().st_ino and f.baseline == _watermark(f)
                 f.children.append(child)
                 if scale is not None:
@@ -4084,7 +4512,7 @@ async def _arm(shell: dict, phase: str, scratch: str) -> None:
                         _observe_pages(stack, f)
             else:
                 f.actions = (['start', 'wait'] if phase != 'ordinary' else []) + ['delegate', ending]
-            if phase == 'ordinary':
+            if phase == 'ordinary' or scenario == 'recovered-child' and phase not in ('boot', 'reopen'):
                 shell['usage_register'](f)
             _instrument(stack, shell, f)
             if phase == 'boot':

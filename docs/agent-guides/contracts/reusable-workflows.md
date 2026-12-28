@@ -4411,6 +4411,13 @@ outside the current join remain in history and cannot veto readiness, startup
 rediscovery or final done. Active-set overflow is unavailable/nonterminal; it
 ceases to block once that work settles.
 
+Determine the purpose inside the same snapshot on both layouts. Read the
+inbox and unfinished work before choosing the membership query. Only a
+plain, unconsumed delegate with no pending mail, unfinished workflow or
+retained join uses the ordinary return query. Mail, a drained wait or
+control, and native joins retain their original reads. An unreadable
+inbox cannot establish absence.
+
 For an ordinary return to a delegated wait-set owner, select at most 257
 candidate rowids once per observation, then read each in rowid order with
 the layout's strict field projection. Keep the live-child index and separate

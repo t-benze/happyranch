@@ -89,6 +89,16 @@ def observe_dependencies(conn: sqlite3.Connection, db: Any, task_id: str, *,
                          'initiator_membership_conflict')
                 runs.extend(selected)
             addressed = runs
+        if not narrow:
+            inbox = _rows(conn, 'workflow_seq_inbox', budget, 'initiator_task_id=? AND NOT EXISTS '
+                '(SELECT 1 FROM workflow_seq_consumed_notifications c WHERE '
+                'c.initiator_task_id=workflow_seq_inbox.initiator_task_id '
+                'AND c.notification_id=workflow_seq_inbox.notification_id)', (task_id,))
+            pending = bool(inbox)
+        unfinished = [run['id'] for run in runs if run['state'] != 'finished']
+        if not narrow:
+            unfinished_exists = bool(unfinished)
+            next_after = None
         carriers = {run['carrier_task_id'] for run in runs}
         # Native joins retain only their current members. Historical settled
         # children and structural carriers are never a lifetime veto.
@@ -120,9 +130,11 @@ def observe_dependencies(conn: sqlite3.Connection, db: Any, task_id: str, *,
             args = (task_id, *join_ids)
         from runtime.workflows.sequential_engine import _engine_rows
         columns = SOURCE_COLUMNS if narrow else None
-        if (ordinary_return and expected_result is None and not preview and task['task_type'] == 'task'
-                and task['status'] == 'in_progress' and task['block_kind'] == 'delegated'
-                and task['cancelled_at'] is None and task['completed_at'] is None):
+        if (ordinary_return and expected_result is None and not preview and not pending
+                and not unfinished_exists and task['active_chain'] is None and task['active_fanout'] is None
+                and task['task_type'] == 'task' and task['status'] == 'in_progress'
+                and task['block_kind'] == 'delegated' and task['cancelled_at'] is None
+                and task['completed_at'] is None and _plain_delegate(conn, task, budget)):
             children = _return_children(conn, budget, membership, args, columns)
             # Allow for retained join references, deduplication, rowid ties,
             # sorting and the outstanding/returned ID lists in this view.
@@ -161,16 +173,6 @@ def observe_dependencies(conn: sqlite3.Connection, db: Any, task_id: str, *,
         # current leg just landed; an event wake must retain that barrier.
         if task['active_chain'] is not None:
             ordinary.append(task_id)
-        if not narrow:
-            inbox = _rows(conn, 'workflow_seq_inbox', budget, 'initiator_task_id=? AND NOT EXISTS '
-                '(SELECT 1 FROM workflow_seq_consumed_notifications c WHERE '
-                'c.initiator_task_id=workflow_seq_inbox.initiator_task_id '
-                'AND c.notification_id=workflow_seq_inbox.notification_id)', (task_id,))
-            pending = bool(inbox)
-        unfinished = [run['id'] for run in runs if run['state'] != 'finished']
-        if not narrow:
-            unfinished_exists = bool(unfinished)
-            next_after = None
         final_result = None
         preview_page = None
         clear_debt = not unfinished_exists and not ordinary
@@ -241,6 +243,30 @@ def observe_dependencies(conn: sqlite3.Connection, db: Any, task_id: str, *,
         if preview_page is not None:
             state['preview_page'] = preview_page
         return state
+
+
+def _plain_delegate(conn: sqlite3.Connection, task: dict, budget: _ReadBudget) -> bool:
+    """Choose acquisition only. A consumed wait/control can still owe a final wake."""
+    from runtime.workflows.sequential_engine import _engine_rows
+
+    key = (task['id'], task['assigned_agent'], task['current_session_id'])
+    results = _engine_rows(conn, 'task_results', budget,
+        'task_id=? AND agent=? AND session_id=? AND NOT EXISTS '
+        '(SELECT 1 FROM workflow_seq_consumption_receipts WHERE result_id=task_results.id)',
+        key, columns=('id', 'status', 'decision_json'))
+    if len(results) != 1 or results[0]['status'] != 'completed':
+        return False
+    raw = results[0]['decision_json']
+    if not raw:
+        legacy, = _engine_rows(conn, 'task_results', budget, 'id=?', (results[0]['id'],),
+                               columns=('output_summary',))
+        raw = legacy['output_summary']
+    if not raw:
+        return False
+    budget.reserve(4 * len(raw))
+    decision = native_decision(raw.encode(), budget)
+    return (decision.get('action') == 'delegate' and not decision.get('then')
+            and decision.get('expect_verdict') is None)
 
 
 def _return_children(conn: sqlite3.Connection, budget: _ReadBudget, membership: str,

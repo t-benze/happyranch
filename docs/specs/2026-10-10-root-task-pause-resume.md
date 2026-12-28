@@ -31,6 +31,12 @@ generation. A reservation, stale pending hint or refused put leaves release
 intent set. A workflow event needs its own untagged pending publication.
 The consumer rechecks eligibility and the current generation at admission.
 
+For a nested wait-set source the enclosing root owns the generation.
+The source keeps its own manager, session, decision and child. Both the
+original handoff and discovery recheck the live ancestry and actual
+root control. A hold or generation change also fences refusal accounting
+for an earlier ordinary return.
+
 An accepted Resume immediately rediscovers that root after the control COMMIT,
 using the same bounded per-root owner publishers and eligibility checks as the
 periodic sweep. Release intent is cleared only after complete inspection and

@@ -19,6 +19,9 @@ this QA step, in addition to the existing review and delivery gates.
 | --- | --- |
 | `runtime/daemon/admission_causes.py` | Declares admission causes and their clearing owners for static admission-cause validation. |
 | `runtime/orchestrator/host_supervisor.py` | Owns candidate-scoped admission, residue causes and generation-checked cause clearing, plus session containment and lease release. |
+| `runtime/orchestrator/launch_refusals.py` | Verifies the current owner before debiting a refusal and again at terminal failure. |
+| `runtime/orchestrator/run_step.py` | Hands off a consumed recovery under the original receipt fence and conditionally fails the current owner. |
+| `runtime/workflows/sequential_initiator.py` | Distinguishes ordinary membership from mail and control in the source snapshot. |
 | `runtime/orchestrator/ordinary_return.py` | Verifies the current delegation, terminal child and producer retirement for a wait-set owner before recovery and at admission. |
 | `runtime/orchestrator/workflow_continuation.py` | Rechecks source authority and delivery under the roster and DB locks during discovery, prompt preparation and saved-result consumption. |
 | `runtime/orchestrator/task_pause.py` | Fences stale deliveries at the native claim and preserves Resume release intent across publication failures. |

@@ -128,7 +128,7 @@ def _observe_in_view(conn: Any, db: Any, task_id: str, *,
                      expected_result: tuple[str, str, int] | None = None,
                      ordinary_wake: bool = False, preview: bool = False,
                      ordinary_return: bool = False, admission: bool = False, repair: bool = False,
-                     invocation: Any = None, child_id: str | None = None
+                     invocation: Any = None, child_id: str | None = None, refusal_check: bool = False
                      ) -> tuple[dict | None, dict | None]:
     """An ordinary purpose must be selected before entering an owned read."""
     from runtime.workflows.sequential_initiator import observe_dependencies
@@ -154,7 +154,8 @@ def _observe_in_view(conn: Any, db: Any, task_id: str, *,
                 and task['block_kind'] == 'delegated' and task['cancelled_at'] is None
                 and task['active_chain'] is None and task['active_fanout'] is None):
             from runtime.orchestrator.ordinary_return import check_omission
-            task['dispatch'] = check_omission(db, task, budget, conn=conn, repair=repair, invocation=invocation)
+            task['dispatch'] = check_omission(db, task, budget, conn=conn, repair=repair,
+                                              invocation=invocation, refusal_check=refusal_check)
     return value, task
 
 
@@ -198,11 +199,11 @@ def ready(orch: Any, task: Any, *, ordinary_wake: bool = True, manager: Any = No
 
 
 def delegated_entry(orch: Any, task: Any, *, ordinary_return: bool, admission: bool = False,
-                    manager: Any = None, invocation: Any = None) -> tuple[bool, list | None]:
+                    manager: Any = None, invocation: Any = None, refusal_check: bool = False) -> tuple[bool, list | None]:
     """Read both joins once. Only an eligible event may cross a live join."""
     from runtime.orchestrator.ordinary_return import Delivery
     expected = invocation.metadata.get('ordinary_return') if invocation else None
-    if expected is not None and not isinstance(expected, Delivery):
+    if (refusal_check or expected is not None) and not isinstance(expected, Delivery):
         return False, None
     db = orch._db
     ordinary_wake = not db._lock._is_owned()
@@ -211,7 +212,7 @@ def delegated_entry(orch: Any, task: Any, *, ordinary_return: bool, admission: b
             value, source = _observe_in_view(conn, db, task.id, ordinary_wake=ordinary_wake,
                 ordinary_return=ordinary_return, admission=admission,
                 repair=bool(expected and expected.repair), invocation=invocation,
-                child_id=expected.identity[11][0] if expected else None)
+                child_id=expected.identity[11][0] if expected else None, refusal_check=refusal_check)
             _observed_disposition(db, value, source, roster_owned=owned, manager=manager)
             if value is not None and value['disposition'] == 'unavailable':
                 if expected is not None:
@@ -893,18 +894,22 @@ class WorkflowContinuation:
             source_id = row[0]
         return bool(self.wake(source_id, queue=queue, settlement=settlement))
 
-    def ordinary_delivery(self, task_id: str, *, child_id: str | None = None) -> tuple[bool, Any]:
+    def ordinary_delivery(self, task_id: str, *, child_id: str | None = None,
+                          manager: Any = None) -> tuple[bool, Any]:
         """Bind a delivery after the fence and drain, outside the queue mutex."""
         from runtime.orchestrator.ordinary_return import Delivery, refusal
         started = time.monotonic_ns()
         try:
             ordinary_wake = not self.db._lock._is_owned()
             with _source_roster(self.db) as owned, self.db.coherent_read_view() as conn:
-                _require(owned, 'ordinary_manager_busy')
+                # Only the synchronous consumed-child handoff entered this
+                # parent's roster before taking the native receipt lock.
+                _require(owned or (not ordinary_wake and child_id is not None and manager is not None),
+                         'ordinary_manager_busy')
                 state, task = _observe_in_view(conn, self.db, task_id, ordinary_wake=ordinary_wake,
                     ordinary_return=True, admission=True, repair=child_id is None, child_id=child_id)
                 _require(state is not None, 'ordinary_owner_missing')
-                _observed_disposition(self.db, state, task, roster_owned=owned)
+                _observed_disposition(self.db, state, task, roster_owned=owned, manager=manager)
             _require(state['disposition'] == 'pending', 'ordinary_manager_busy')
             _require(task['status'] == 'in_progress' and task['block_kind'] == 'delegated'
                      and task['task_type'] == 'task' and task['cancelled_at'] is None

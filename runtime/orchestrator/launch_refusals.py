@@ -5,6 +5,7 @@ journal and move reservations retain their independent unknown effects.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager, ExitStack
 import hashlib
 import json
 from pathlib import Path
@@ -151,7 +152,24 @@ def _logical_owner(invocation) -> str:
     return hashlib.sha256(json.dumps(identity, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
-def _current(invocation, *, refusal: bool = False) -> bool:
+@contextmanager
+def _refusal_owner(invocation, prepared):
+    """Reacquire manager evidence before each DB gate. Never hold it over the tail."""
+    from runtime.orchestrator.task_pause import DeferredRootPause
+    with ExitStack() as stack:
+        manager = None
+        if 'ordinary_return' in invocation.metadata and not invocation.admitted:
+            try:
+                manager = stack.enter_context(invocation._manager_view())
+            except DeferredRootPause:
+                pass
+            if manager is None:
+                yield lambda: False
+                return
+        yield lambda: _current(invocation, refusal=True, manager=manager, prepared=prepared)
+
+
+def _current(invocation, *, refusal: bool = False, manager=None, prepared=False) -> bool:
     from runtime.orchestrator.task_pause import fingerprint, eligible
     db = invocation.orch._db
     task = db.get_task(invocation.task.id)
@@ -185,6 +203,14 @@ def _current(invocation, *, refusal: bool = False) -> bool:
             return False
         if "authority_v2_generation" in entry["owner_identity"]:
             _authenticate_deferred_v2(store, entry)
+    elif refusal and 'ordinary_return' in invocation.metadata:
+        if (manager is None or invocation.owner != 'ordinary' or invocation.launch_observed
+                or invocation.attempt_committed or invocation.commit_unknown
+                or prepared != invocation.prepare_complete or invocation.agent != task.assigned_agent
+                or fingerprint(task) != fingerprint(invocation.task)
+                or not eligible(invocation.orch, task, manager=manager, invocation=invocation,
+                                refusal=True)):
+            return False
     elif fingerprint(task) != fingerprint(invocation.task) or not eligible(invocation.orch, task):
         return False
     store = getattr(db, "_task_pause_store", None)
@@ -287,14 +313,14 @@ def settle_refusal(invocation, exc: Exception, *, prepared: bool) -> bool:
             or isinstance(exc, PauseControlError) and exc.detail["code"] == "root_paused"):
         return False
     db = invocation.orch._db
-    with db._lock:
-        if not _current(invocation, refusal=True):
+    with _refusal_owner(invocation, prepared) as current_owner, db._lock:
+        if not current_owner():
             return False
-        if db._conn.in_transaction:
+        if db.in_transaction:
             raise RuntimeError("launch_refusal_persistence_unavailable") from exc
         owner = _logical_owner(invocation)
         # Existing task-id index; at most three bounded payloads are decoded.
-        rows = db._conn.execute(
+        rows = db.execute(
             "SELECT CASE WHEN typeof(payload)='text' AND length(CAST(payload AS BLOB))<=8192 "
             "THEN payload END FROM audit_log WHERE task_id=? AND action=? ORDER BY id DESC LIMIT 3",
             (invocation.task.id, _ACTION)).fetchall()
@@ -350,7 +376,7 @@ def settle_refusal(invocation, exc: Exception, *, prepared: bool) -> bool:
     # Recheck the winner inside _fail; slow terminal effects stay outside
     # the ledger lock. Audit COMMIT by itself never proves terminal failure.
     won = _fail(invocation.orch, invocation.task.id, note=note,
-                current_owner=lambda: _current(invocation, refusal=True))
+                refusal_view=_refusal_owner(invocation, prepared))
     if not won:
         return False
     with db._lock:

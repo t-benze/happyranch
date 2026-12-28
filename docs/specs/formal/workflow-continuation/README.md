@@ -56,6 +56,21 @@ damage, unresolved ownership, repeated faults, mail handling itself and
 unbounded populations are outside the progress claim. Native tests must
 establish identity, settlement, cursor bounds and actual rollback.
 
+The epoch includes the enclosing root generation and ancestry. A temporary
+ancestor conflict, partial refusal history or accepted but unconsumed
+recovery can prevent selection or invalidate a preparation. Progress
+requires the conflict to clear. Mail and a drained control both have
+their own publisher. Physical history exhaustion can persist indefinitely
+and is outside this fairness assumption.
+
+The same module's independent `RefusalSpec` follows one manager delivery.
+Run `refusal.cfg` for the three-attempt bound, first cause, idempotent
+duplicate, sticky preparation and the second owner check at failure.
+`negative-debit.cfg` removes the second check and must violate `OnlyOwner`.
+Here owner change abstracts Pause, cancellation, callback and replacement
+winners. The model assumes the native identity and lock predicates.
+The worker cases check their actual implementation.
+
 Use the pinned jar/Java command documented in
 [task lifecycle](../task-lifecycle/README.md#run-tlc), replacing the module with
 `WorkflowContinuation` and config with `current.cfg` or `negative-return.cfg` / `negative-sum.cfg`,

@@ -62,3 +62,20 @@ stuttering. It did not print a separate final depth for that temporal
 counterexample. The finite checks assume the actions and fairness in the
 respective models. Actual admission, lock ordering, authority evidence,
 cleanup and latency require separate runtime checks.
+
+## Ordinary return ownership and refusal accounting
+
+TLC 2.19, OpenJDK 21.0.13.1 and the same pinned jar and options above.
+These checks update the `OrdinaryReturn` module only.
+
+| Configuration | Exit | Generated | Distinct | Depth | Observation |
+| --- | ---: | ---: | ---: | ---: | --- |
+| periodic | 0 | 43,819 | 9,382 | 27 | Progress and both safety invariants hold with the additional vetoes |
+| boot | 0 | 30 | 21 | 13 | One healthy boot completes the lost return |
+| negative-wake | 13 | 8 | 7 | 6¹ | Progress fails without repair |
+| negative-fence | 12 | 1,155 | 395 | 7 | Stale preparation violates NoStaleClaim |
+| refusal | 0 | 35 | 29 | 10 | OnlyOwner, BoundedDebit and Stops hold |
+| negative-debit | 12 | 16 | 13 | 5 | Owner changes after the debit and the unchecked failure violates OnlyOwner |
+
+The temporal counterexample uses the reported progress depth as above.
+The model does not establish physical capacity or release custody.
