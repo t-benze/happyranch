@@ -6088,10 +6088,13 @@ Public-unexposed mentions_json, authentic debt/outage and genuine task/dream/cal
 proof require actual evidence and cannot be inferred from static/mock checks.
 
 Thread detail stacks its conversation/composer and properties below the medium
-breakpoint. The transcript has bounded scrolling; all properties and participant
-controls remain reachable in the detail scroll area. At desktop widths the
-properties retain their fixed rail. Resize and locale changes preserve the mounted
-composer, draft, attachments and selection; neither action submits a message.
+breakpoint. The transcript opens at the latest message and follows new messages
+and reply activity. Scrolling up pauses following until the reader returns to
+the bottom or successfully sends a message in that conversation. Only the
+transcript scrolls automatically. Properties and participant controls remain
+reachable in the detail scroll area. At desktop widths the properties retain
+their fixed rail. Resize and locale changes preserve the mounted composer,
+draft, attachments and selection without submitting a message.
 The composer (THR-376) sits in the same 768px centred column as the transcript
 under a top border; it keeps the auto-growing textarea, attach, @mention, Stop
 (abort every in-flight reply, shown with visible "Stop" text) and send controls,

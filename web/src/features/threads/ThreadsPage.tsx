@@ -812,6 +812,9 @@ export function ThreadsPage(): JSX.Element {
   // Ownership generation: a submission may only mutate the view's state while
   // it is still the origin (no thread switch / unmount in between).
   const submissionGenRef = useRef(0);
+  // A successful send here can precede or follow its canonical message.
+  // Another tab can send as the same speaker without moving this reader.
+  const [localSendCount, setLocalSendCount] = useState(0);
 
   useEffect(() => {
     // Any destination change — thread AND/OR org, including an org switch that
@@ -935,7 +938,10 @@ export function ThreadsPage(): JSX.Element {
         } as Parameters<typeof sendFollowUp.mutateAsync>[0]);
       },
     });
-    if (outcome.outcome === 'committed') return;
+    if (outcome.outcome === 'committed') {
+      if (isCurrent()) setLocalSendCount(count => count + 1);
+      return;
+    }
     if (outcome.outcome === 'failed' && isCurrent()) {
       setComposerError({ detail: namingAddressError(outcome.error) ?? classifyThreadError(outcome.error) });
     }
@@ -1040,6 +1046,7 @@ export function ThreadsPage(): JSX.Element {
         destination: { slug: capturedSlug, threadId: capturedThreadId },
       } as Parameters<typeof sendFollowUp.mutateAsync>[0]);
       if (isCurrent()) {
+        setLocalSendCount(count => count + 1);
         attachmentRefsRef.current.clear();
         attachmentNamesRef.current.clear();
         setPendingAttachments([]);
@@ -1281,6 +1288,7 @@ export function ThreadsPage(): JSX.Element {
     <>
       {threadId ? (
         <DetailColumn
+          localSendCount={localSendCount}
           loading={activeThread.isLoading}
           errored={activeThread.isError || !activeThread.data}
           thread={activeThread.data}
@@ -1429,6 +1437,7 @@ export function ThreadsPage(): JSX.Element {
 /* ------------------------------------------------------------------ */
 
 interface DetailColumnProps {
+  localSendCount: number;
   loading: boolean;
   errored: boolean;
   threadId: string | undefined;
@@ -1473,6 +1482,7 @@ interface DetailColumnProps {
 }
 
 function DetailColumn({
+  localSendCount,
   loading,
   errored,
   threadId,
@@ -1753,6 +1763,7 @@ function DetailColumn({
           <PinErrorBanner message={pinError} />
           <div className="max-h-96 min-h-32 flex-1 overflow-auto md:max-h-none md:min-h-0">
             <ThreadDetailTranscript
+              localSendCount={localSendCount}
               messages={messages}
               loading={messagesLoading}
               slug={slug}
@@ -2115,6 +2126,7 @@ function DetailColumn({
 /* ------------------------------------------------------------------ */
 
 interface TranscriptProps {
+  localSendCount: number;
   messages: ThreadMessage[];
   loading: boolean;
   slug?: string;
@@ -2131,10 +2143,11 @@ interface TranscriptProps {
   attachmentMeta?: (attachment: ThreadAttachment) => { ariaLabel: string; sharedLabel: string | null };
 }
 
-function ThreadDetailTranscript({ messages, loading, slug, threadId, nowMs, replyDelivery, guests, onOpenAttachment, attachmentNote, attachmentMeta }: TranscriptProps): JSX.Element {
+function ThreadDetailTranscript({ localSendCount, messages, loading, slug, threadId, nowMs, replyDelivery, guests, onOpenAttachment, attachmentNote, attachmentMeta }: TranscriptProps): JSX.Element {
   const { t, locale } = useTranslation();
   const guestLabels = useMemo(() => guestLabelMap(guests), [guests]);
-  const endRef = useRef<HTMLDivElement>(null);
+  const paneRef = useRef<HTMLDivElement>(null);
+  const followingEnd = useRef(true);
   // Re-renders the day separators when the local date rolls over.
   const todayKey = useLocalDayKey();
 
@@ -2183,11 +2196,16 @@ function ThreadDetailTranscript({ messages, loading, slug, threadId, nowMs, repl
       ? t('threads.page.typing.replyingAria', { agent })
       : t('threads.page.typing.queuedAria', { agent });
 
-  useEffect(() => {
-    if (typeof endRef.current?.scrollIntoView === 'function') {
-      endRef.current.scrollIntoView({ behavior: 'smooth', block: 'end' });
-    }
-  }, [messages.length, inFlightKey]);
+  useLayoutEffect(() => {
+    followingEnd.current = true;
+  }, [slug, threadId, localSendCount]);
+
+  // Use the position before the new rows grew the transcript. Scrolling the
+  // pane itself leaves the outer phone scroll area and properties in place.
+  useLayoutEffect(() => {
+    const pane = paneRef.current;
+    if (pane && followingEnd.current) pane.scrollTop = pane.scrollHeight;
+  }, [slug, threadId, localSendCount, messages.length, inFlightKey]);
 
   // Error with retry for messages
   if (loading && messages.length === 0) {
@@ -2218,7 +2236,15 @@ function ThreadDetailTranscript({ messages, loading, slug, threadId, nowMs, repl
     // `relative` makes this scroller the containing block for the sr-only
     // (position:absolute) speaker/system-event labels; without it they escape
     // to the initial containing block and window-scroll the whole app (MEM-116).
-    <div data-thread-pane="" className="@container relative h-full overflow-auto">
+    <div
+      ref={paneRef}
+      data-thread-pane=""
+      className="@container relative h-full overflow-auto"
+      onScroll={({ currentTarget: pane }) => {
+        // scrollTop can be fractional, while both heights are integers.
+        followingEnd.current = Math.round(pane.scrollTop) + pane.clientHeight >= pane.scrollHeight;
+      }}
+    >
       <div className="px-3.5 pt-1 pb-5 @xl:px-7 @xl:pt-2 @xl:pb-7">
       <div className="mx-auto flex w-full max-w-3xl min-w-0 flex-col">
         {rows.map((row, i) => {
@@ -2373,7 +2399,6 @@ function ThreadDetailTranscript({ messages, loading, slug, threadId, nowMs, repl
             </div>
           </div>
         ))}
-        <div ref={endRef} />
       </div>
       </div>
     </div>
