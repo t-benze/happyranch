@@ -1,0 +1,822 @@
+"""Bounded evidence for a plain delegation after workflow consumption."""
+from __future__ import annotations
+
+from contextlib import closing
+from dataclasses import dataclass, field
+import hashlib
+import json
+import re
+import sqlite3
+import time
+from typing import Any
+
+from runtime.infrastructure.db.authority_policy import AuthorityPolicyMixin
+from runtime.infrastructure.db.authority_v2_admission import OMISSION_KEY, _marker, _marker_matches
+from runtime.infrastructure.db.authority_v2_attempts import AuthorityV2AttemptsMixin
+from runtime.infrastructure.db.authority_v2_continuation import AuthorityV2ContinuationMixin
+from runtime.infrastructure.db.tasks import TasksMixin, VerifiedRetry
+from runtime.infrastructure.db.threads import ThreadsMixin
+from runtime.models import (
+    _reject_authority_policy_v2_json_constant,
+    authority_policy_v2_attempt_id,
+    authority_policy_v2_canonical_json_bytes,
+    decode_authority_policy_v2_json,
+)
+from runtime.workflows.coding_authority_history import _decoded
+from runtime.workflows.sequential_engine import _engine_rows
+from runtime.workflows.sequential_history import _ReadBudget, _require
+
+
+# One native scan. No backtracking over separators. Counting even commas
+# inside strings can only send more inputs to the original strict decoder.
+# Exclude escapes, inner containers and non-ASCII before allocating pairs.
+_FLAT = re.compile(r'[ \t\n\r]*+\{(?:[^,{}\[\]\\]*+,){0,17}+[^,{}\[\]\\]*+\}[ \t\n\r]*+')
+
+
+def _strict_object(raw: str | bytes, budget: _ReadBudget) -> dict:
+    budget.reserve(512 + 24 * (len(raw) if type(raw) is bytes else len(raw.encode())))
+    # The shared fallback walks pairs in Python, even on duplicate refusal.
+    # Prepay one visit per possible pair, including nested objects. Colons
+    # inside strings overestimate work and confer no validity.
+    budget.step()
+    budget.work(raw.count(b':' if type(raw) is bytes else ':'))
+    value = decode_authority_policy_v2_json(raw)
+    _decoded(value, budget)
+    return value
+
+
+def _stage(raw: str | bytes, budget: _ReadBudget) -> dict:
+    budget.step()
+    if type(raw) is not str or len(raw) > 1024 or not raw.isascii() or not _FLAT.fullmatch(raw):
+        return _strict_object(raw, budget)
+
+    def distinct(pairs: list[tuple[str, object]]) -> dict:
+        budget.step()
+        _require(len(pairs) <= 18, 'ordinary_stage_size')
+        budget.step()
+        obj = dict(pairs)
+        # Keys are decoded strings. Insertion loses a pair iff two names
+        # compare equal, irrespective of value, including identical values.
+        _require(len(obj) == len(pairs), 'ordinary_stage_duplicate')
+        return obj
+
+    # At most 18 tuples + list slots, 36 scalar headers, decoder memo and
+    # result dict. No escape expansion, nested pairs or recursive Python walk.
+    # 18 * (64 + 2*64) + 2*1024 + 640 fixed, plus scalar contents.
+    budget.reserve(6144 + len(raw))
+    value = json.loads(raw, object_pairs_hook=distinct,
+                       parse_constant=_reject_authority_policy_v2_json_constant)
+    _require(type(value) is dict, 'ordinary_stage_invalid')
+    return value
+
+
+def _absence(conn: sqlite3.Connection, budget: _ReadBudget, *, task_id: str, agent: str,
+             session: str, result_id: int, attempt_id: str, binding_id: str) -> None:
+    """The full action relation, including foreign and mixed-scope conflicts."""
+    _require(conn.in_transaction, 'ordinary_snapshot_required')
+    # Scalar-only lookahead. Charge each candidate before fetching its cells
+    # by integer primary key in the same pinned snapshot. Never truncate.
+    query = """
+        SELECT id, typeof(task_id), length(CAST(task_id AS BLOB)),
+               typeof(agent), length(CAST(agent AS BLOB)),
+               typeof(payload), length(CAST(payload AS BLOB)), length(payload)
+        FROM audit_log INDEXED BY idx_audit_log_action
+        WHERE action='authority_policy_v2_result_stage' ORDER BY id
+    """
+    with closing(conn.cursor()) as sizes, closing(conn.cursor()) as data:
+        sizes.row_factory = data.row_factory = None
+        sizes.execute(query)
+        while True:
+            budget.step()  # also the terminal probe
+            row = sizes.fetchone()
+            if row is None:
+                return
+            budget.candidate()
+            key, tk, nt, ak, na, kind, size, chars = row
+            _require(tk in ('text', 'null') and ak in ('text', 'null') and kind in ('text', 'blob')
+                     and max(nt or 0, na or 0, size) <= 1048576, 'ordinary_stage_storage')
+            # UTF-8 text with one byte per character is ASCII. Charge the
+            # wider representation on any mismatch (including embedded NUL).
+            budget.reserve(768 + 4 * ((nt or 0) + (na or 0)) + size * (1 if size == chars else 4))
+            data.execute('SELECT task_id,agent,payload FROM audit_log WHERE id=?', (key,))
+            physical_task, physical_agent, raw = data.fetchone()
+            payload = _stage(raw, budget)
+            budget.step()
+            _require(not (
+                type(payload.get('result_id')) is not int
+                or payload['result_id'] == result_id
+                or payload.get('attempt_id') == attempt_id
+                or payload.get('binding_id') == binding_id
+                or ((physical_task == task_id or payload.get('root_task_id') == task_id)
+                    and (physical_agent == agent or payload.get('manager_agent') == agent)
+                    and payload.get('manager_session_id') == session)
+            ), 'ordinary_stage_conflict')
+
+
+class _Rows(list):
+    def fetchone(self):
+        _require(len(self) <= 1, 'ordinary_binding_ambiguous')
+        return self[0] if self else None
+
+    def fetchall(self):
+        return self
+
+
+class _BindingRead(AuthorityPolicyMixin):
+    """Run the original binding authenticator on guarded, charged cells.
+
+    Restrict its read port to the native singleton and ordered history queries.
+    A new query shape refuses until it has a bounded projection. Never swap
+    the shared connection, change its factory or intercept another caller.
+    """
+
+    def __init__(self, db: Any, budget: _ReadBudget):
+        self._lock = db._lock
+        self._conn = self
+        self.connection = db._conn
+        self.budget = budget
+        self.selectors = 0
+
+    def execute(self, sql: str, args: tuple) -> _Rows:
+        budget = self.budget
+        budget.step()
+        table, separator, clause = sql.removeprefix('SELECT * FROM ').partition(' WHERE ')
+        _require(separator and sql.startswith('SELECT * FROM '), 'ordinary_binding_query')
+        predicate, _, ordering = clause.partition(' ORDER BY ')
+        if table in ('authority_policy_v2_activations', 'authority_policy_v2_releases',
+                     'authority_policy_activations', 'authority_policy_releases') and not ordering:
+            expected = 'id=?'
+        elif table == 'authority_policy_v2_session_bindings' and not ordering:
+            expected = 'root_task_id=? AND manager_agent=? AND manager_session_id=?'
+        elif (table, ordering) in (('authority_policy_active_selector_history', 'selector_epoch'),
+                                  ('authority_policy_v2_control_audit', 'id')):
+            expected = 'team=?'
+        elif (table, ordering) == ('authority_policy_activations', 'epoch'):
+            expected = 'team=? AND epoch<=?'
+        else:
+            raise ValueError('ordinary_binding_query')
+        _require(predicate == expected, 'ordinary_binding_query')
+        rows = _Rows(_engine_rows(self.connection, table, budget, predicate, args))
+        if ordering:
+            budget.work(len(rows) * (1 + len(rows).bit_length()))
+            rows.sort(key=lambda r: r[ordering])
+        if table == 'authority_policy_active_selector_history':
+            self.selectors = len(rows)
+        if table == 'authority_policy_v2_control_audit':
+            # Prefix membership, receipt searches and selector comparisons.
+            budget.work(3 * self.selectors * (len(rows) + self.selectors))
+        for row in rows:
+            budget.work(4 * len(row))
+            budget.reserve(1024 + 24 * sum(len(v.encode()) for v in row.values() if type(v) is str))
+        return rows
+
+
+class _LineageRead(_BindingRead, AuthorityV2AttemptsMixin, AuthorityV2ContinuationMixin):
+    """Use native terminal receipt checks within one metered dispatch view."""
+
+    # Only indexed predicates reached by the native receipt authenticators.
+    # Reject new shapes rather than passing unbounded SQL to the connection.
+    _keys = {
+        'authority_policy_v2_attempts': ('root_task_id=? AND manager_agent=? AND result_id=?',
+            'root_task_id=? AND manager_agent=? AND manager_session_id=? AND result_id=?'),
+        'authority_policy_v2_evaluations': ('candidate_id=?',),
+        'authority_policy_v2_candidates': ('result_id=?',),
+        'authority_policy_v2_candidate_audit': ('candidate_id=? AND event=?',),
+        'authority_policy_v2_pins': ('candidate_id=?',),
+        'authority_policy_v2_continue_envelopes': ('candidate_id=?', 'envelope_id=?'),
+        'authority_policy_v2_recovery_notifications': ('envelope_id=?', 'notification_id=?'),
+        'authority_policy_v2_root_dispatch': ('root_task_id=?',),
+        'task_completion_recoveries': ('task_id=? AND agent=?',),
+        'task_results': ('id=?',),
+        'tasks': ('id=?',),
+    }
+
+    def __init__(self, proof: _Dispatch):
+        super().__init__(proof.db, proof.budget)
+        self.proof = proof
+        self.history: list[dict] | None = None
+
+    def execute(self, sql: str, args: tuple) -> _Rows:
+        sql = ' '.join(sql.split())
+        projection, _, rest = sql.partition(' FROM ')
+        table, _, predicate = rest.partition(' WHERE ')
+        if table not in self._keys:
+            return super().execute(sql, args)
+        _require(predicate in self._keys[table] and projection in (
+            'SELECT *', 'SELECT attempt_id', 'SELECT status, cancelled_at, assigned_agent, current_session_id'
+        ), 'ordinary_lineage_query')
+        columns = None if projection == 'SELECT *' else tuple(projection[7:].split(', '))
+        rows = _Rows(self.proof.rows(table, predicate, args, columns))
+        for row in rows:
+            self.budget.work(4 * len(row))
+            self.budget.reserve(2048 + 48 * sum(len(v.encode()) for v in row.values() if type(v) is str))
+        return rows
+
+    def get_audit_logs(self, task_id: str) -> list[dict]:
+        _require(task_id == self.proof.source, 'ordinary_lineage_root')
+        if self.history is None:
+            rows = self.proof.rows('audit_log', 'task_id=?', (task_id,))
+            for row in rows:
+                if row['payload']:
+                    row['payload'] = _strict_object(row['payload'], self.budget)
+            # _selected_rows walks the INTEGER PRIMARY KEY (audit id) in order.
+            self.history = rows
+        self.budget.work(4 * len(self.history))
+        return self.history
+
+
+class _RetryRead(TasksMixin, ThreadsMixin):
+    """Run the native cross-root verifier against this same locked snapshot.
+
+    The two sibling queries need the pre-insertion set. In particular, a
+    newly failed retry cannot have vetoed its own creation. No historical
+    child, competing edge or reconciliation receipt is excluded.
+    """
+
+    def __init__(self, db, budget, child):
+        self._conn, self._lock = self, db._lock
+        self.connection, self.budget, self.child = db._conn, budget, child
+        self.evidence = hashlib.sha256()
+
+    def execute(self, sql, args=()):
+        budget = self.budget
+        budget.step()
+        _require(self.connection.in_transaction and sql.startswith('SELECT '), 'ordinary_retry_view')
+        if sql in ("SELECT id FROM tasks WHERE parent_task_id=? AND assigned_agent=? AND status='failed'",
+                   "SELECT revisit_of_task_id FROM tasks WHERE parent_task_id=? AND revisit_of_task_id IS NOT NULL"):
+            sql += ' AND id<>?'
+            args = (*args, self.child)
+        elif sql == 'SELECT * FROM tasks WHERE id=?':
+            # Only identity and provenance enter this predicate, never
+            # changing clocks, notes or briefs on a live source.
+            sql = ('SELECT id,assigned_agent,team,status,parent_task_id,task_type,'
+                   'revisit_of_task_id,dispatched_from_thread_id FROM tasks WHERE id=?')
+        # Only private verifier SELECTs reach this port. Prepay the entire
+        # result before copying any cells, including native JSON work. Both
+        # queries run under the caller's SQL meter and absolute deadline.
+        with closing(self.connection.cursor()) as cursor:
+            cursor.execute(f'SELECT * FROM ({sql}) LIMIT 0', args)
+            names = [col[0] for col in cursor.description]
+            _require(names and all(name == '1' or name.isidentifier() for name in names),
+                     'ordinary_retry_columns')
+            lengths = ','.join(f'length(CAST("{name}" AS BLOB))' for name in names)
+            count = 0
+            for sizes in cursor.execute(f'SELECT {lengths} FROM ({sql})', args):
+                budget.candidate()
+                size = sum(n or 0 for n in sizes)
+                budget.reserve(1024 + 256 * len(names) + 32 * size)
+                budget.work(8 * len(names) + size)
+                count += 1
+            budget.step()
+            rows = _Rows(cursor.execute(sql, args))
+            _require(len(rows) == count, 'ordinary_retry_view')
+        for row in rows:
+            self.evidence.update(repr(tuple(row)).encode())
+        return rows
+
+
+@dataclass(frozen=True, repr=False)
+class Delivery:
+    # A process-local correlation key. Never an admission credential.
+    attachment: object
+    identity: tuple
+    roster: bytes
+    repair: bool
+    started: int = field(default_factory=time.monotonic_ns, compare=False)
+
+    @property
+    def pending_key(self):
+        return self.attachment, self.identity, self.roster
+
+    def observe(self, phase: str, reason: str, *, committed: bool = False):
+        end = time.monotonic_ns()
+        self.attachment._return_trace.append((self.started, phase, reason, end - self.started, committed))
+
+
+def refusal(error):
+    from runtime.workflows._read_exhaustion import exhausted
+    if exhausted(error):
+        return 'budget'
+    if isinstance(error, sqlite3.Error):
+        return 'database'
+    return {
+        'ordinary_manager_busy': 'roster',
+        'ordinary_held': 'held',
+        'ordinary_producer_busy': 'producer',
+        'ordinary_move_busy': 'producer',
+        'ordinary_tracker_busy': 'producer',
+        'ordinary_child_busy': 'outstanding',
+    }.get(getattr(error, 'code', None), 'owner')
+
+
+def check_omission(db: Any, task: dict, budget: _ReadBudget, *, repair=False, invocation=None) -> tuple | None:
+    """Additional fence on an ordinary delegate, never a reason to launch."""
+    from runtime.workflows.sequential_initiator import _rows
+
+    conn = db._conn
+    key = task['id'], task['assigned_agent'], task['current_session_id']
+    rows = _rows(conn, 'task_results', budget, 'task_id=? AND agent=? AND session_id=?', key)
+    row = _one(rows, 'ordinary_result_ambiguous')
+    _require((row['task_id'], row['agent'], row['session_id']) == key, 'ordinary_result_conflict')
+    decision = _strict_object(row['decision_json'] or row['output_summary'], budget)
+    if decision.get('action') != 'delegate' or decision.get('then') or decision.get('expect_verdict') is not None:
+        return None  # native chains, joins and workflow decisions have their own publishers
+    task_id, agent, session = key
+    result_id = row['id']
+    reader = _BindingRead(db, budget)
+    binding = reader.get_authority_policy_v2_session_binding(
+        root_task_id=task_id, manager_agent=agent, manager_session_id=session)
+    proof = _Dispatch(db, task, budget)
+    source = _one(proof.rows('tasks', 'id=?', (task_id,), ('note', 'session_timeout_seconds')), 'ordinary_source')
+    proof.task = {**task, **source}
+    proof.modern = binding is not None
+    conflict = ('result_id=? OR attempt_id=? OR (root_task_id=? AND manager_agent=? AND manager_session_id=?)')
+    attempt_id = authority_policy_v2_attempt_id(
+        manager_agent=agent, manager_session_id=session, result_id=result_id, root_task_id=task_id, team=task['team'])
+    args = (result_id, attempt_id, *key)
+    if binding is None:
+        _require(OMISSION_KEY not in decision, 'ordinary_binding_missing')
+        proof.absent('authority_policy_v2_attempts WHERE ' + conflict, *args)
+        return proof.prove(row, settled=repair, invocation=invocation)
+
+    _require(binding.team == task['team'], 'ordinary_team')
+    reader._authenticate_v2_session_binding_uncommitted(binding)
+    carrier = decision['_manager_self_evaluation']
+    budget.reserve(4096 + 8 * len(row['decision_json'].encode()))
+    digest = hashlib.sha256(authority_policy_v2_canonical_json_bytes(carrier)).hexdigest()
+    expected = _marker({**binding.model_dump(), 'binding_id': binding.binding_id, 'assessment_digest': digest})
+    if OMISSION_KEY not in decision:
+        attempt = _one(proof.rows('authority_policy_v2_attempts', conflict, args), 'ordinary_attempt_missing')
+        proof.attempt(attempt, expected, attempt_id, row)
+        return proof.prove(row, settled=repair, invocation=invocation)
+    _require(_marker_matches(decision[OMISSION_KEY], expected), 'ordinary_marker_invalid')
+    proof.absent('authority_policy_v2_attempts WHERE ' + conflict, *args)
+    identity = proof.prove(row, settled=repair, invocation=invocation)
+    _absence(conn, budget, task_id=task_id, agent=agent, session=session,
+             result_id=result_id, attempt_id=attempt_id, binding_id=binding.binding_id)
+    return identity
+
+
+def _one(rows: list, code: str):
+    _require(len(rows) == 1, code)
+    return rows[0]
+
+
+class _Dispatch:
+    """One proof, inside the existing source snapshot and its finite ledger."""
+
+    def __init__(self, db, task, budget):
+        self.db, self.conn, self.task, self.budget = db, db._conn, task, budget
+        self.source, self.agent = task['id'], task['assigned_agent']
+        self.org = db._task_ownership_org
+        self.metadata = {}
+        self.modern = False
+
+    def rows(self, table, where, args, columns=None):
+        from runtime.infrastructure.workflow_schema import _structure_cells
+        from runtime.workflows.sequential_run_validation import _selected_rows
+        if table not in self.metadata:
+            self.metadata[table] = tuple(_structure_cells(self.conn, 'SELECT * FROM pragma_table_xinfo(?)',
+                ('cid', 'name', 'type', 'notnull', 'dflt_value', 'pk', 'hidden'), ('cid',), self.budget, (table,)))
+        metadata = self.metadata[table]
+        selected = tuple(row[1] for row in metadata if row[1] != 'estimated_cost'
+                         and (columns is None or row[1] in columns))
+        _require(selected and (columns is None or set(selected) == set(columns)), 'ordinary_columns')
+        return list(_selected_rows(self.conn, table, metadata, self.budget,
+                                   columns=selected, where=where, args=args))
+
+    def absent(self, query, *args):
+        self.budget.step()
+        with closing(self.conn.execute('SELECT 1 FROM ' + query + ' LIMIT 1', args)) as cursor:
+            if cursor.fetchone() is not None:
+                self.budget.candidate()
+                raise ValueError('ordinary_competing_owner')
+
+    def no_envelope(self, *, except_team: str | None = None) -> None:
+        # The native no_v2 predicate is root-wide. The index starts with
+        # team, so seek once per distinct team, then probe its exact pair.
+        # Keep the key inside SQLite, including untrusted oversized values.
+        first = """
+            SELECT e.rowid, EXISTS (
+                SELECT 1 FROM authority_policy_v2_continue_envelopes AS r
+                INDEXED BY idx_authority_policy_v2_continue_envelopes_team_root
+                WHERE r.team=e.team AND r.root_task_id=? AND r.team IS NOT ?
+            )
+            FROM authority_policy_v2_continue_envelopes AS e
+            INDEXED BY idx_authority_policy_v2_continue_envelopes_team_root
+        """
+        after = " WHERE e.team > (SELECT team FROM authority_policy_v2_continue_envelopes WHERE rowid=?)"
+        key = None
+        with closing(self.conn.cursor()) as cursor:
+            while True:
+                self.budget.reserve(256)
+                args = (self.source, except_team) + (() if key is None else (key,))
+                cursor.execute(first + ('' if key is None else after) + ' ORDER BY e.team LIMIT 1', args)
+                row = cursor.fetchone()
+                if row is None:
+                    return
+                self.budget.candidate()
+                key, found = row
+                _require(not found, 'ordinary_competing_owner')
+
+    def lineage(self, result: dict) -> tuple:
+        pointers = self.rows('authority_policy_v2_root_dispatch', 'root_task_id=?', (self.source,))
+        if not pointers:
+            self.no_envelope()
+            return ()
+        pointer = _one(pointers, 'ordinary_pointer')
+        team = self.task['team']
+        _require(self.modern and pointer['state'] == 'retired', 'ordinary_live_generation')
+        self.no_envelope(except_team=team)
+        envelopes = self.rows('authority_policy_v2_continue_envelopes',
+                              'team=? AND root_task_id=?', (team, self.source))
+        notifications = self.rows('authority_policy_v2_recovery_notifications',
+                                  'root_task_id=?', (self.source,))
+        self.budget.work(8 * (len(envelopes) + len(notifications)))
+        self.budget.reserve(4096 + sum(1024 + 48 * len(r['canonical_payload_json'].encode())
+                                       for r in [pointer, *envelopes, *notifications]))
+        by_envelope = {n['envelope_id']: n for n in notifications}
+        _require(len(by_envelope) == len(notifications) == len(envelopes) and envelopes,
+                 'ordinary_generation_count')
+        current = _one([e for e in envelopes if e['envelope_id'] == pointer['envelope_id']],
+                       'ordinary_generation_missing')
+        notice = by_envelope[current['envelope_id']]
+        _require(notice['notification_id'] == pointer['generation_id']
+                 and all(e['manager_agent'] == self.agent and e['decision_state'] == 'applied'
+                         and e['result_id'] < e['spending_result_id'] <= current['spending_result_id']
+                         and e['envelope_id'] in by_envelope for e in envelopes),
+                 'ordinary_generation_conflict')
+        reader = _LineageRead(self)
+        # With a pointer, the native predicate authenticates each attempt via
+        # its envelope. Its separate pointer-absent branch alone uses attempts.
+        _require(not reader._v2_root_lineage_live_uncommitted(
+            root_task_id=self.source, dispatch_row=pointer, envelopes=envelopes, attempts=()),
+            'ordinary_live_generation')
+        if current['spending_result_id'] == result['id']:
+            _require(notice['next_session_id'] == result['session_id'], 'ordinary_spending_session')
+        else:
+            _require(reader._v2_later_result_provenance_uncommitted(
+                root_task_id=self.source, row=result, envelopes=envelopes), 'ordinary_later_result')
+        return tuple((by_envelope[e['envelope_id']]['notification_id'], e['result_id'], e['spending_result_id'])
+                     for e in envelopes)
+
+    def jobs(self, task):
+        # A resumed ordinary task retains the old wait list. Every named
+        # job must still belong to it and be terminal, as must unlisted jobs.
+        key = task['id']
+        self.absent("jobs INDEXED BY jobs_task_id_idx WHERE task_id=? "
+                    "AND status NOT IN ('completed','failed','rejected')", key)
+        raw = task['blocked_on_job_ids']
+        if raw is None:
+            return None
+        self.budget.reserve(1024 + 32 * len(raw.encode()))
+        ids = _decoded(json.loads(raw), self.budget)
+        _require(type(ids) is list and ids and all(type(j) is str and j for j in ids)
+                 and len(ids) == len(set(ids)), 'ordinary_wait_invalid')
+        self.budget.work(2 * len(ids))
+        for job in ids:
+            with closing(self.conn.execute('SELECT 1 FROM jobs WHERE id=? AND task_id=?', (job, key))) as cursor:
+                self.budget.step()
+                _require(cursor.fetchone() is not None, 'ordinary_wait_missing')
+                self.budget.candidate()
+        return hashlib.sha256(raw.encode()).digest()
+
+    def attempt(self, raw, expected, attempt_id, result):
+        # This branch has NO omission. Read the authoritative admitted event
+        # and immutable attempt. Never treat a failed typed read as absence.
+        self.budget.reserve(2048 + 24 * len(raw['canonical_payload_json'].encode()))
+        attempt = self.db._authority_policy_v2_attempt_from_row(raw)
+        _require(attempt.attempt_id == attempt_id and attempt.result_id == result['id']
+                 and (attempt.root_task_id, attempt.manager_agent, attempt.manager_session_id)
+                 == (self.source, self.agent, self.task['current_session_id'])
+                 and _marker_matches(_marker(raw), expected)
+                 and attempt.stage == 'admitted' and attempt.finalization_state in ('unfinalized', 'inert_closed'),
+                 'ordinary_attempt_identity')
+        history = self.rows('audit_log', 'task_id=?', (self.source,))
+        for event in history:
+            if event['payload']:
+                self.budget.reserve(512 + 24 * len(event['payload'].encode()))
+                event['payload'] = _decoded(json.loads(event['payload']), self.budget)
+        _require(self.db._authenticate_v2_result_stage_audit_uncommitted(
+            raw, 'admitted', require_finalization=True, _history=history), 'ordinary_attempt_admission')
+        if attempt.finalization_state == 'inert_closed':
+            from runtime.infrastructure.db.authority_v2_attempts import AUTHORITY_POLICY_V2_INERT_CLOSE_ACTION
+            rows = self.rows('audit_log', "action=? AND (task_id=? OR json_extract("
+                "CASE WHEN json_valid(payload) THEN payload ELSE '{}' END,'$.attempt_id')=?)",
+                (AUTHORITY_POLICY_V2_INERT_CLOSE_ACTION, self.source, attempt_id))
+            for row in rows:
+                self.budget.reserve(2048 + 48 * len(row['payload'].encode()))
+            self.budget.reserve(8192 + 32 * sum(len(v.encode()) for v in result.values() if type(v) is str))
+            _require(self.db._authenticate_v2_inert_close_uncommitted(attempt), 'ordinary_inert_receipt')
+
+    def membership(self):
+        from runtime.workflows.sequential_dispatch import _evidence_id
+        from runtime.workflows.sequential_engine import _identity
+        from runtime.workflows.sequential_initiator import validate_source_outer
+        from runtime.workflows.sequential_source_questions import RUN_COLUMNS
+        wait = _identity('wait-set', self.org, self.source)
+        owner = _one(self.rows('workflow_task_ownership', 'task_id=?', (self.source,)), 'ordinary_owner')
+        _require((owner['version'], owner['kind'], owner['owner_id'], owner['org_slug'])
+                 == (3, 'seq_source_wait_set', wait, self.org), 'ordinary_wait_set')
+        members = self.rows('workflow_seq_source_memberships', 'wait_set_id=?', (wait,))
+        runs = self.rows('workflow_seq_runs', 'source_task_id=?', (self.source,), RUN_COLUMNS)
+        by_id = {r['id']: r for r in runs}
+        _require(members and len(members) == len(by_id), 'ordinary_membership')
+        keys = []
+        for member in members:
+            self.budget.step()
+            run = by_id[member['run_id']]
+            _require((run['org_slug'], run['source_principal'], run['engine_version'], run['state'],
+                      run['active_visit_id'], run['source_result_id'], run['start_operation_key'])
+                     == (self.org, self.agent, 2, 'finished', None,
+                         member['source_result_id'], member['start_operation_key'])
+                     and member['source_task_id'] == self.source, 'ordinary_unsettled')
+            evidence = self.rows('workflow_seq_evidence', 'id=?', (_evidence_id(run['id'], None, 'outer'),))
+            outer = _one(evidence, 'ordinary_source_release')
+            _require(outer['run_id'] == run['id'], 'ordinary_release_identity')
+            validate_source_outer(self.conn, run, evidence, self.budget, targeted=True)
+            _require(json.loads(outer['evidence_bytes'])['positive'] is True, 'ordinary_source_failed')
+            keys.append((run['id'], run['cas'], outer['evidence_digest']))
+        return wait, tuple(keys)
+
+    def audits(self, task_id):
+        rows = self.rows('audit_log', "task_id=? AND action IN ('session_start','session_end',"
+            "'completion_report','orchestration_step','task_attribute_set','task_created','task_attachment_added')",
+            (task_id,), ('id', 'agent', 'action', 'payload'))
+        for row in rows:
+            row['payload'] = _strict_object(row['payload'], self.budget)
+        return rows
+
+    def report(self, task, row, events, *, manager, settled):
+        from runtime.orchestrator.orchestrator import completion_report_from_result_row
+        from runtime.workflows.coding_start_history import same
+        agent, sid = task['assigned_agent'], task['current_session_id']
+        _require(sid and agent, 'ordinary_result_owner')
+        start = _one([r for r in events if r['action'] == 'session_start'
+                      and r['payload']['session_id'] == sid], 'ordinary_start')
+        live = [r for r in events if r['id'] > start['id']]
+        self.budget.work(5 * len(events))
+        purpose = 'manager_decision' if manager else 'worker_execution'
+        _require(start['agent'] == agent and start['payload']['invocation_purpose'] == purpose
+                 and not any(r['action'] == 'session_start' for r in live), 'ordinary_session')
+        ends = [r for r in live if r['action'] == 'session_end']
+        _require((len(ends) == 1 or not settled and not ends)
+                 and all(r['agent'] == agent for r in ends), 'ordinary_session_end')
+        if row is None:
+            # _finish_step_return can fail an invocation without a callback.
+            # A note alone never identifies its owner or proves retirement.
+            _require(not manager and task['status'] == 'failed' and task['completed_at']
+                     and task['note'] and task['note'].startswith('agent session failed (')
+                     and task['note'].endswith(')') and len(ends) == 1
+                     and not any(r['action'] == 'completion_report' for r in live), 'ordinary_failed_session')
+            return None, ends[0]['id'], start['id']
+        _require((row['task_id'], row['agent'], row['session_id']) == (task['id'], agent, sid),
+                 'ordinary_result_owner')
+        completion = _one([r for r in live if r['action'] == 'completion_report'], 'ordinary_report')
+        self.budget.reserve(32768 + 80 * sum(len(v.encode()) for v in row.values() if type(v) is str))
+        report = completion_report_from_result_row(task['id'], row)
+        expected = report.model_dump()
+        if manager and self.modern:
+            expected.update(_result_row_id=row['id'], _result_session_id=sid)
+        _decoded(expected, self.budget)
+        _require(completion['agent'] == agent and same(expected, completion['payload']), 'ordinary_report_body')
+        return report, completion['id'], start['id']
+
+    def creation(self, child, events, decision, step):
+        from runtime.workflows.coding_start_history import same
+        target = (child['id'],)
+        admitted = _one(self.rows('task_attribute_admissions', 'task_id=?', target), 'ordinary_admission')
+        _require((admitted['actor_id'], admitted['actor_kind']) == (self.agent, 'agent'), 'ordinary_actor')
+        initial = self.rows('task_attribute_initial_values', 'task_id=?', target)
+        changes = self.rows('task_attribute_value_events', "task_id=? AND source='admission'", target)
+        attributes = {}
+        audits = [r for r in events if r['action'] == 'task_attribute_set' and r['payload']['revision'] == 1]
+        _require(len(initial) == len(changes) == len(audits), 'ordinary_attribute_count')
+        for item in initial:
+            self.budget.work(1 + len(changes) + len(audits))
+            key = item['definition_id']
+            version = item['definition_version']
+            change = _one([c for c in changes if c['definition_id'] == key], 'ordinary_attribute_event')
+            definition = _one(self.rows('task_attribute_definition_versions', 'definition_id=? AND version=?',
+                              (key, version), ('key',)), 'ordinary_attribute_definition')
+            _require((change['revision'], change['definition_version'], change['actor_id'], change['actor_kind'],
+                      change['at'], change['old_present'], change['new_present'], change['new_value_json'])
+                     == (1, version, self.agent, 'agent', admitted['admitted_at'], 0, 1, item['value_json']),
+                     'ordinary_attribute_admission')
+            self.budget.reserve(512 + 24 * len(item['value_json'].encode()))
+            value = json.loads(item['value_json'])
+            expected = dict(definition_id=key, definition_version=version, revision=1, actor_id=self.agent,
+                            actor_kind='agent', old=dict(present=False), new=dict(present=True, value=value))
+            _require(any(a['id'] > step and a['agent'] == self.agent and same(a['payload'], expected)
+                         for a in audits), 'ordinary_attribute_audit')
+            attributes[definition['key']] = value
+        _require(same(attributes, decision.attributes or {}), 'ordinary_attributes')
+        links = self.rows('task_attachments', 'task_id=?', target)
+        added = [r for r in events if r['action'] == 'task_attachment_added']
+        _require(len(links) == len(decision.attachments or ()) == len(added), 'ordinary_attachment_count')
+        for i, ref in enumerate(decision.attachments or ()):
+            self.budget.work(1 + len(links) + len(added))
+            link = _one([a for a in links if a['ordinal'] == i], 'ordinary_attachment')
+            body = {k: link[k] for k in ('storage_key', 'display_name', 'uploaded_by', 'content_type')}
+            _require(link['storage_key'] == ref.storage_key and link['uploaded_by'] == self.agent
+                     and (not ref.display_name or link['display_name'] == ref.display_name)
+                     and any(a['id'] > step and a['agent'] == self.agent and same(a['payload'], body)
+                             for a in added), 'ordinary_attachment_link')
+
+    def child(self, decision, step, *, settled):
+        from runtime.infrastructure.workflow_task_ownership import selected_owner
+        from runtime.orchestrator.task_selection import override_fields
+        from types import SimpleNamespace
+        fields = ('id', 'parent_task_id', 'task_type', 'assigned_agent', 'team', 'brief', 'session_timeout_seconds',
+                  'revisit_of_task_id', 'model_override', 'reasoning_effort_override', 'override_source',
+                  'current_session_id', 'status', 'completed_at', 'cancelled_at', 'created_at', 'block_kind',
+                  'blocked_on_job_ids')
+        children = self.rows('tasks', 'parent_task_id=?', (self.source,), fields)
+        candidates = []
+        for child in children:
+            self.budget.step()
+            if (child['task_type'], child['assigned_agent'], child['team'], child['brief'],
+                child['session_timeout_seconds'], child['revisit_of_task_id']) != (
+                    'subtask', decision.agent, self.task['team'], decision.prompt or '',
+                    self.task['session_timeout_seconds'], decision.revisit_of_task_id):
+                continue
+            events = self.audits(child['id'])
+            # A durable start necessarily follows insertion. A delayed first
+            # start gives no such proof, regardless of the task's timestamps.
+            if any(r['action'] == 'session_start' and r['id'] < step and r['agent'] == decision.agent
+                   and r['payload'].get('session_id') for r in events):
+                continue
+            candidates.append((child, events))
+        child, events = _one(candidates, 'ordinary_child_ambiguous')
+        worker, key = decision.agent, child['id']
+        _require(self.task['note'] == f'Delegated to {worker} (child={key})'
+                 and selected_owner(self.conn, key, self.org, targeted=True) == ('legacy', None, None),
+                 'ordinary_child_owner')
+        changes = decision.model_dump(include={'model', 'reasoning_effort'}, exclude_unset=True)
+        prior = {}
+        lineage = ()
+        evidence = None
+        if not decision.revisit_of_task_id:
+            _require(not any(c['status'] == 'failed' and c['assigned_agent'] == worker and c['id'] != key
+                             for c in children), 'ordinary_retry_missing')
+        if decision.revisit_of_task_id:
+            prior = _one(self.rows('tasks', 'id=?', (decision.revisit_of_task_id,), fields), 'ordinary_retry')
+            _require(prior['assigned_agent'] == worker and prior['team'] == child['team']
+                     and prior['status'] == 'failed' and prior['id'] != key, 'ordinary_predecessor')
+            lineage = (self.source,)
+            if prior['parent_task_id'] != self.source:
+                reader = _RetryRead(self.db, self.budget, key)
+                retry = reader.verify_retry_link(self.source, worker, prior['id'])
+                _require(isinstance(retry, VerifiedRetry), 'ordinary_predecessor')
+                lineage, evidence = retry.path, reader.evidence.digest()
+        model = changes.get('model', prior.get('model_override'))
+        effort = changes.get('reasoning_effort', prior.get('reasoning_effort_override'))
+        source = ('manager' if changes else prior.get('override_source')) if model or effort else None
+        _require((child['model_override'], child['reasoning_effort_override'], child['override_source'])
+                 == (model, effort, source), 'ordinary_overrides')
+        fields = override_fields(SimpleNamespace(**child))
+        created = [(r['agent'], r['payload']) for r in events if r['action'] == 'task_created']
+        _require(created == ([(source, fields)] if fields else []), 'ordinary_override_audit')
+        self.creation(child, events, decision, step)
+        sid = child['current_session_id']
+        _require(child['cancelled_at'] is None and child['block_kind'] is None and child['status'] in (
+            ('completed', 'failed') if settled else ('completed', 'failed', 'in_progress')),
+            'ordinary_child_busy')
+        rows = self.rows('task_results', 'task_id=? AND session_id=?', (key, sid))
+        row = _one(rows, 'ordinary_child_result') if rows else None
+        failure = None
+        if child['status'] == 'failed':
+            reason = _one(self.rows('tasks', 'id=?', (key,), ('note',)), 'ordinary_child_reason')['note']
+            _require(reason and child['completed_at'], 'ordinary_child_failure')
+            self.budget.reserve(128 + len(reason.encode()))
+            failure = hashlib.sha256(reason.encode()).digest()
+            child['note'] = reason
+        report, completion, start = self.report(child, row, events, manager=False, settled=settled)
+        _require(step < start < completion, 'ordinary_child_interval')
+        if report is not None:
+            if failure is not None:
+                _require(report.status == 'blocked' and not report.waiting_on_job_ids
+                         and child['note'] == 'self-blocked: ' + report.output_summary, 'ordinary_child_blocked')
+            else:
+                _require(report.status == 'completed', 'ordinary_child_outcome')
+        # Mirror the spawn writer's accounting only. Never spend again,
+        # reapply today's cap, or use creation order to identify the child.
+        self.budget.work(2 * len(children))
+        previous = min((c for c in children if c['id'] != key and c['status'] in ('completed', 'failed')),
+                       key=lambda c: (c['created_at'], c['id']), default=None)
+        delta = int(previous is not None and previous['assigned_agent'] == worker != self.agent)
+        _require(self.task['revision_count'] >= delta, 'ordinary_revision')
+        return (key, sid, row['id'] if row else None, completion, worker, failure, delta,
+                child['revisit_of_task_id'], self.jobs(child), evidence, lineage)
+
+    def producers(self, pause, child, *, settled, invocation):
+        from runtime.daemon.coding_startup_validation import reason
+        bridge = self.db._workflow_continuation
+        org = bridge.org
+        orch = org.orchestrator
+        _require(org.db is self.db and org.slug == self.org and orch._db is self.db
+                 and orch._workflow_continuation.org is org and not reason(self.db), 'ordinary_attachment')
+        entries = pause['journal']['entries']
+        _decoded(entries, self.budget)
+        producers = {self.source: self.task['current_session_id'], child[0]: child[1]}
+        moves = orch._team_moves
+        own = None
+        if invocation is not None and invocation.commit_entered:
+            from runtime.orchestrator.task_pause import fingerprint
+            # Only the first business writer can discount its own preparation.
+            # Native host/provider setup may already have priced attempt zero.
+            own = invocation.identity
+            entry = _one([e for e in entries if e['id'] == own], 'ordinary_preparation')
+            reservation = invocation.move_reservation
+            store = self.db._task_pause_store
+            self.budget.reserve(2048 + 4 * len(invocation.task.brief))
+            _require(invocation.orch is orch and invocation.prepare_complete
+                     and not invocation.admitted and not invocation.attempt_committed
+                     and not invocation.commit_unknown and not invocation.unsettled and not invocation.launch_observed
+                     and store._live.get(own) is invocation
+                     and store._live_tasks.get(self.source, {}).get(own) is invocation
+                     and entry['task_id'] == invocation.task.id == self.source
+                     and entry['agent'] == invocation.agent == self.agent
+                     and entry['session_id'] == invocation.session_id != self.task['current_session_id']
+                     and entry['owner'] == invocation.owner == 'ordinary' and not entry['owner_identity']
+                     and entry['generation'] == pause['generation'] and entry['phase'] == 'prepared'
+                     and entry['fingerprint'] == fingerprint(invocation.task)
+                     and not entry['context'] and entry['started_at'] is None and entry['captured_generation'] is None
+                     and entry['retry'].get('ordinal', 0) == 0, 'ordinary_preparation')
+            # Failed cleanup latches before any fallible journal write.
+            _require(reservation is not None and moves._reservations.get(own) is reservation
+                     and reservation.coordinator is moves and reservation.owner_id == own
+                     and reservation.task_id == self.source and reservation.session_id == invocation.session_id
+                     and reservation.identity.org_slug == self.org and reservation.identity.agent_id == self.agent
+                     and reservation.owner_live and not reservation.cleanup_failed
+                     and not reservation.possible_launch and not reservation.quiescent, 'ordinary_preparation')
+            self.budget.work(len(reservation.repository_obligations))
+            _require(all(reservation.repository_obligations.values()), 'ordinary_preparation')
+        for entry in entries:
+            if entry['id'] == own:
+                continue
+            # Only the original child handoff may beat its own clean tail.
+            _require(not settled and entry['phase'] != 'unknown' and not entry['context'].get('execution_unknown')
+                     and entry['owner'] == 'ordinary' and entry['task_id'] in producers
+                     and producers[entry['task_id']] == entry['session_id'], 'ordinary_producer_busy')
+        for key, reservation in moves._reservations.items():
+            self.budget.step()
+            if key != own and reservation.task_id in producers:
+                _require(not settled and reservation.owner_live and not reservation.cleanup_failed
+                         and reservation.session_id == producers[reservation.task_id], 'ordinary_move_busy')
+        if settled:
+            self.budget.work(2)
+            _require(orch._sessions is org.sessions and not org.sessions.get_active(self.source, self.agent)
+                     and not org.sessions.get_active(child[0], child[4]), 'ordinary_tracker_busy')
+        authority = org.workflow_authority
+        pointer = _one(self.rows('workflow_authority_pointers', 'namespace=?', (authority.namespace,)),
+                       'ordinary_authority')
+        _require(pointer['state'] == 'ready' and pointer['journal_id'], 'ordinary_authority_busy')
+        self.absent("workflow_publication_journals WHERE namespace=? AND state NOT IN ('cache_installed','aborted')",
+                    authority.namespace)
+        selector = self.rows('authority_policy_active_selector', 'team=?', (self.task['team'],))
+        return tuple(pointer.values()), tuple(tuple(row.values()) for row in selector)
+
+    def prove(self, result, *, settled, invocation):
+        from runtime.orchestrator.orchestrator import Orchestrator
+        from runtime.workflows.coding_start_history import same
+        wait, members = self.membership()
+        task = self.task
+        _require(task['parent_task_id'] is None
+                 and task['completed_at'] is None and not task['zombie_flagged_at'], 'ordinary_root')
+        self.absent('workflow_seq_consumption_receipts WHERE result_id=?', result['id'])
+        self.absent('manager_supersessions WHERE predecessor_task_id=?', self.source)
+        events = self.audits(self.source)
+        legacy = self.rows('audit_log', "task_id=? AND agent=? AND action='authority_policy_session_binding'",
+                           (self.source, self.agent), ('payload',))
+        bindings = [_strict_object(r['payload'], self.budget) for r in legacy]
+        selected = [v for v in bindings if v.get('session_id') == task['current_session_id']]
+        if self.modern:
+            _require(not selected, 'ordinary_mixed_binding')
+        else:
+            record = _one(selected, 'ordinary_legacy_binding')
+            _require(record['mode'] in ('legacy_static', 'db_release'), 'ordinary_legacy_mode')
+        report, completion, start = self.report(task, result, events, manager=True, settled=settled)
+        decision = Orchestrator._parse_next_step(None, report)
+        _require(report.status == 'completed' and decision.action == 'delegate'
+                 and not decision.then and decision.expect_verdict is None, 'ordinary_decision')
+        n = task['orchestration_step_count']
+        step = _one([r for r in events if r['action'] == 'orchestration_step'
+                     and r['payload']['step_number'] == n], 'ordinary_step')
+        _require(start < completion < step['id'] and step['agent'] == 'orchestrator'
+                 and same(step['payload'], dict(step_number=n, decision=decision.model_dump(exclude_none=True))),
+                 'ordinary_step_body')
+        child = self.child(decision, step['id'], settled=settled)
+        prior_wait = self.jobs(task)
+        for key in (self.source, child[0]):
+            self.absent("task_completion_recoveries WHERE task_id=? AND state IN ('claimed','callback_accepted')", key)
+        control = _one(self.rows('task_pause_controls', 'root_task_id=?', (self.source,)), 'ordinary_control')
+        self.budget.reserve(512 + 24 * len(control['admission_journal_json'].encode()))
+        pause = self.db._task_pause_store.row_uncommitted(self.source)
+        _require(pause and not pause['held'] and pause['generation'] == control['generation'], 'ordinary_held')
+        versions = self.producers(pause, child, settled=settled, invocation=invocation)
+        lineage = self.lineage(result)
+        result_digest = hashlib.sha256((result['decision_json'] or result['output_summary']).encode()).digest()
+        return (self.org, wait, members, self.source, self.agent, task['team'], n, task['current_session_id'],
+                result['id'], step['id'], task['revision_count'], child, pause['generation'], versions,
+                result_digest, prior_wait, lineage)

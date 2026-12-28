@@ -1291,11 +1291,27 @@ def _run_step_owned(orch: "Orchestrator", task_id: str, metadata: dict | None = 
     store = getattr(orch._db, "_task_pause_store", None)
     if store is None:
         return _run_step_body(orch, task_id, metadata)
+    delivery = (metadata or {}).get('ordinary_return')
+    if delivery is not None:
+        from runtime.orchestrator.ordinary_return import Delivery
+        if not isinstance(delivery, Delivery) or delivery.attachment is not getattr(orch, '_workflow_continuation', None):
+            return
+        delivery.observe('take', 'worker')
     task = orch._db.get_task(task_id)
     if task is None or task.cancelled_at is not None or task.status in TERMINAL_STATES:
         return
+    if delivery is not None and (
+            (task.id, task.assigned_agent, task.team, task.orchestration_step_count, task.current_session_id)
+            != delivery.identity[3:8] or task.status != TaskStatus.IN_PROGRESS or task.block_kind != BlockKind.DELEGATED
+            or task.active_chain is not None or task.active_fanout is not None):
+        delivery.observe('worker', 'owner')
+        return
     from runtime.workflows.recovery import classify_task, route_owned_task
-    if classify_task(orch._db, task_id, org_slug=orch._slug).kind not in ("legacy", "seq_source_wait_set"):
+    kind = classify_task(orch._db, task_id, org_slug=orch._slug).kind
+    if delivery is not None and kind != "seq_source_wait_set":
+        delivery.observe('worker', 'owner')
+        return
+    if kind not in ("legacy", "seq_source_wait_set"):
         route_owned_task(orch, task_id)
         return
     if _progress_passive_chain_owner(orch, task):
@@ -1307,17 +1323,26 @@ def _run_step_owned(orch: "Orchestrator", task_id: str, metadata: dict | None = 
     try:
         deferred = deferred_invocation(orch, task, metadata, adopt=False)
         if deferred is not None:
+            if delivery is not None:
+                delivery.observe('worker', 'producer')
+                return
             invocation = deferred
             adopt_deferred_invocation(invocation)
         else:
-            if not eligible(orch, task):
+            if not eligible(orch, task, invocation=invocation):
+                if delivery is not None:
+                    delivery.observe('worker', invocation.return_reason)
                 return
             invocation.prepare()
     except DeferredTeamMove as exc:
+        if delivery is not None:
+            delivery.observe('worker', 'move')
         logger.warning('task %s deferred by move admission: %s operation=%s', task_id, exc.code, exc.operation_id)
         orch._team_moves.defer_task(task_id, metadata)
         return
     except DeferredRootPause:
+        if delivery is not None:
+            delivery.observe('worker', 'deferred')
         return
     except Exception as exc:
         if isinstance(exc, PauseControlError) and exc.detail["code"] == "root_paused":
@@ -1383,6 +1408,8 @@ def _run_step_owned(orch: "Orchestrator", task_id: str, metadata: dict | None = 
             if settle_refusal(invocation, exc, prepared=True):
                 return
         if isinstance(exc, DeferredTeamMove):
+            if delivery is not None:
+                delivery.observe('worker', 'move')
             logger.warning('task %s deferred by move admission: %s operation=%s', task_id, exc.code, exc.operation_id)
             orch._team_moves.defer_task(task_id, metadata)
         with store.db._lock:
@@ -1478,9 +1505,9 @@ def _run_step_body(orch: "Orchestrator", task_id: str, metadata: dict | None = N
     if task.status == TaskStatus.PENDING:
         pass  # eligible
     elif task.status in _PARKED_CARRIER_STATUSES and task.block_kind == BlockKind.DELEGATED:
-        from runtime.orchestrator.workflow_continuation import ordinary_children, ready as workflow_ready
-        children = ordinary_children(orch, task)
-        event_entry = continuation_task and (workflow_ready(orch, task)
+        from runtime.orchestrator.workflow_continuation import delegated_entry
+        pending, children = delegated_entry(orch, task, ordinary_return=True)
+        event_entry = continuation_task and (pending
             or retained_invocation is not None and retained_invocation.admitted)
         if children is None:
             return
@@ -1656,7 +1683,21 @@ def _run_step_body(orch: "Orchestrator", task_id: str, metadata: dict | None = N
         db.update_task(task_id, assigned_agent=agent)
 
     try:
-        prompt = _build_agent_prompt(orch, task, agent)
+        # Retry feedback and a tagged continuation retain the previous SID
+        # until the native writer binds this invocation and snapshots delivery.
+        pending_preview = (
+            continuation_task and task.status == TaskStatus.PENDING and task.block_kind is None
+            and task.current_session_id is not None and task.orchestration_step_count > 0
+            and pause_invocation is not None and pause_invocation.owner in ("ordinary", "v2")
+            and not pause_invocation.admitted
+        )
+        if pending_preview:
+            from runtime.orchestrator.task_pause import fingerprint
+            if (pause_invocation.orch is not orch or pause_invocation.agent != agent
+                    or pause_invocation.task.id != task.id or pause_invocation.task.team != task.team
+                    or fingerprint(pause_invocation.task) != fingerprint(task)):
+                raise DeferredRootPause("pending manager changed")
+        prompt = _build_agent_prompt(orch, task, agent, pending_preview=pending_preview)
         if pause_invocation is None:
             prompt += _prepare_workspace_cleanup_reclamation_context(
                 orch, task, agent, stale_orchestration_step_count=task.orchestration_step_count,
@@ -4518,7 +4559,7 @@ def _prepare_workspace_cleanup_reclamation_context(
     )
 
 
-def _build_agent_prompt(orch: "Orchestrator", task, agent: str) -> str:
+def _build_agent_prompt(orch: "Orchestrator", task, agent: str, *, pending_preview: bool = False) -> str:
     """Build the per-task `role_guidance` body — i.e., what gets indented under
     `role_guidance: |` in the outer wrapper built by
     ``Orchestrator._build_agent_prompt``.
@@ -4589,7 +4630,7 @@ def _build_agent_prompt(orch: "Orchestrator", task, agent: str) -> str:
     )
     continuation = getattr(orch, '_workflow_continuation', None)
     if continuation is not None:
-        base += continuation.prompt_context(task)
+        base += continuation.prompt_context(task, pending_preview=pending_preview)
     headers: list[str] = []
     revisit = _revisit_header_if_applicable(orch, task.id)
     if revisit is not None:
@@ -5818,6 +5859,20 @@ def _enqueue_parent_if_waiting(
             return
         enqueue_if_absent = getattr(selected_queue, "enqueue_if_absent", None)
         if callable(enqueue_if_absent):
+            if parent_kind == 'seq_source_wait_set' and continuation is not None:
+                from runtime.infrastructure.task_pause_controls import PauseControlError
+                try:
+                    event, delivery = continuation.ordinary_delivery(parent.id, child_id=task_id)
+                except (ValueError, KeyError, TypeError, OverflowError, RecursionError, sqlite3.Error, PauseControlError):
+                    return
+                if event:
+                    return  # workflow owner already tried its own wake
+                if delivery is not None:
+                    put = enqueue_if_absent(orch._slug, parent.id,
+                        publisher=lambda: _enqueue_task_generation_aware(orch, parent.id,
+                            metadata=dict(ordinary_return=delivery), legacy='enqueue', queue=queue))
+                    delivery.observe('put', 'published' if put else 'refused')
+                    return
             enqueue_if_absent(
                 orch._slug,
                 parent.id,
@@ -5919,8 +5974,8 @@ def _enqueue_parent_if_waiting(
             # Carrier fail-closed is applied at that point, not here.
             pass
 
-    from runtime.orchestrator.workflow_continuation import ordinary_children
-    siblings = ordinary_children(orch, parent)
+    from runtime.orchestrator.workflow_continuation import delegated_entry
+    _, siblings = delegated_entry(orch, parent, ordinary_return=True)
     if siblings is None:
         return
     if any(

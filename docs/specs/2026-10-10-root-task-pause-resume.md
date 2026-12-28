@@ -24,6 +24,13 @@ refuse root_task_required and identify their actual root. Unknown tasks are404;
 terminal roots refuse task_terminal. Generation overflow, invalid control or
 journal evidence refuses pause_control_unavailable.
 
+When a wait-set initiator has a completed ordinary delegation, Resume uses
+the same delivery proof as periodic rediscovery. A pending ordinary item
+covers the return only for the matching attachment, dispatch, manager and
+generation. A reservation, stale pending hint or refused put leaves release
+intent set. A workflow event needs its own untagged pending publication.
+The consumer rechecks eligibility and the current generation at admission.
+
 An accepted Resume immediately rediscovers that root after the control COMMIT,
 using the same bounded per-root owner publishers and eligibility checks as the
 periodic sweep. Release intent is cleared only after complete inspection and

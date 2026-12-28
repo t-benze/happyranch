@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import sqlite3
 from collections.abc import Callable
+from contextlib import closing
 from typing import Any
 
 from runtime.infrastructure.workflow_task_ownership import selected_owner
@@ -27,6 +28,7 @@ def observe_dependencies(conn: sqlite3.Connection, db: Any, task_id: str, *,
                          reuse_validated_page: bool = False,
                          expected_result: tuple[str, str, int] | None = None,
                          ordinary_wake: bool = False,
+                         ordinary_return: bool = False,
                          preview: bool = False, later_writer: bool = True) -> dict | None:
     """Read dependencies in the caller's snapshot, without installing storage.
 
@@ -106,11 +108,33 @@ def observe_dependencies(conn: sqlite3.Connection, db: Any, task_id: str, *,
         # unavailable until work settles, never a permanent history veto.
         placeholders = ','.join('?' for _ in join_ids) or 'NULL'
         if narrow:
-            from runtime.workflows.sequential_engine import _engine_rows
-            children = _engine_rows(conn, 'tasks', budget, 'id IN (SELECT id FROM tasks INDEXED BY workflow_seq_live_children WHERE '
-                "parent_task_id=? AND status NOT IN ('completed','failed','cancelled','superseded') "
-                'AND NOT EXISTS (SELECT 1 FROM workflow_seq_runs r WHERE r.carrier_task_id=tasks.id) LIMIT 257)',
-                (task_id,), columns=SOURCE_COLUMNS)
+            membership = ("FROM tasks INDEXED BY workflow_seq_live_children WHERE parent_task_id=? "
+                "AND status NOT IN ('completed','failed','cancelled','superseded') "
+                "AND NOT EXISTS (SELECT 1 FROM workflow_seq_runs r WHERE r.carrier_task_id=tasks.id) LIMIT 257")
+            args = (task_id,)
+        else:
+            membership = ("FROM tasks WHERE parent_task_id=? AND "
+                "(status NOT IN ('completed','failed','cancelled','superseded') "
+                f"OR id IN ({placeholders})) AND NOT EXISTS "
+                "(SELECT 1 FROM workflow_seq_runs r WHERE r.carrier_task_id=tasks.id) LIMIT 257")
+            args = (task_id, *join_ids)
+        from runtime.workflows.sequential_engine import _engine_rows
+        columns = SOURCE_COLUMNS if narrow else None
+        if (ordinary_return and expected_result is None and not preview and task['task_type'] == 'task'
+                and task['status'] == 'in_progress' and task['block_kind'] == 'delegated'
+                and task['cancelled_at'] is None and task['completed_at'] is None):
+            children = _return_children(conn, budget, membership, args, columns)
+            # Allow for retained join references, deduplication, rowid ties,
+            # sorting and the outstanding/returned ID lists in this view.
+            width = len(children) + len(join_ids)
+            budget.reserve(width * 512)
+            budget.work(width * (width.bit_length() + 8 + 2 * len(join_ids)))
+        elif narrow:
+            children = _engine_rows(conn, 'tasks', budget, f'id IN (SELECT id {membership})',
+                                    args, columns=columns)
+        else:
+            children = _rows(conn, 'tasks', budget, f'id IN (SELECT id {membership})', args)
+        if narrow:
             for key in join_ids:
                 child = source_rows(conn, key, budget)
                 _require(len(child) == 1 and child[0]['parent_task_id'] == task_id
@@ -126,12 +150,6 @@ def observe_dependencies(conn: sqlite3.Connection, db: Any, task_id: str, *,
                 _require(len(row) == 1, 'initiator_dependency_missing')
                 order[child['id']] = row[0][0]
             children.sort(key=lambda child: (child['created_at'], order[child['id']]))
-        else:
-            children = _rows(conn, 'tasks', budget, 'id IN (SELECT id FROM tasks WHERE '
-                "parent_task_id=? AND (status NOT IN ('completed','failed','cancelled','superseded') "
-                f'OR id IN ({placeholders})) AND NOT EXISTS '
-                '(SELECT 1 FROM workflow_seq_runs r WHERE r.carrier_task_id=tasks.id) LIMIT 257)',
-                (task_id, *join_ids))
         _require(len(children) <= 256, 'initiator_dependency_bounds')
         _require(set(join_ids) <= {child['id'] for child in children}, 'initiator_dependency_missing')
         if not narrow:
@@ -223,6 +241,43 @@ def observe_dependencies(conn: sqlite3.Connection, db: Any, task_id: str, *,
         if preview_page is not None:
             state['preview_page'] = preview_page
         return state
+
+
+def _return_children(conn: sqlite3.Connection, budget: _ReadBudget, membership: str,
+                     args: tuple, columns: tuple[str, ...] | None) -> list[dict]:
+    """Acquire the capped keys once in this view, then gate every payload as usual."""
+    from runtime.workflows.sequential_engine import _engine_rows
+
+    # Only intrinsic integers cross this cursor. Preserve the original rowid
+    # traversal *after* LIMIT, including classic created_at ties. No sorting
+    # of historical siblings or repeating the parent lookup at every point.
+    budget.reserve(1024)
+    keys = []
+    with closing(conn.cursor()) as cursor:
+        cursor.row_factory = None
+        cursor.execute('SELECT rowid ' + membership, args)
+        while True:
+            budget.step()  # includes EOF
+            row = cursor.fetchone()
+            if row is None:
+                break
+            budget.candidate()  # including the overflow key
+            budget.reserve(256)  # tuple, integer, key and sort/list references
+            _require(type(row[0]) is int and len(keys) < 257, 'initiator_dependency_bounds')
+            keys.append(row[0])
+    count = len(keys)
+    budget.work(count * (count.bit_length() + 2))
+    keys.sort()
+    descriptors = {}
+    children = []
+    for key in keys:
+        budget.step()
+        rows = _engine_rows(conn, 'tasks', budget, 'rowid=?', (key,),
+                            columns=columns, descriptors=descriptors)
+        _require(len(rows) == 1 and rows[0]['parent_task_id'] == args[0]
+                 and type(rows[0]['id']) is str, 'initiator_dependency_missing')
+        children.append(rows[0])
+    return children
 
 
 def _rows(conn: sqlite3.Connection, table: str, budget: _ReadBudget,

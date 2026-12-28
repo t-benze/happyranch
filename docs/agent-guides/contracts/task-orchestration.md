@@ -240,6 +240,14 @@ not a durable task claim or an exactly-once queue guarantee. Cross-root provenan
 is bounded to 20 root records / 19 recorded supersession edges; failed history
 and original parent links stay intact. See orchestrator-contracts.md.
 
+A pending wait-set owner retains its prior session ID during ordinary retry
+feedback and generation-tagged v2 continuation. The preliminary prompt omits the
+workflow delivery request until admission binds a fresh session. The launched
+prompt includes its stored delivery, even when empty. For a cross-root retry,
+the ordinary return checks the recorded lineage again at selection and claim.
+It excludes the newly inserted child from the pre-spawn sibling checks. A
+changed manager, cycle or competing successor prevents admission.
+
 **Delegated retry failures.** An exhausted per-slice retry lineage is durable
 causal context for the owning manager, not a runtime `runtime_retry_ceiling`
 escalation or automatic successor. Apply the fresh-work rule above when selecting
@@ -1149,6 +1157,31 @@ control admission without changing the stored owner mark or consuming events.
 Actual delivery or an already-pending coalesced item acknowledges that owner's
 publication. Queue refusal, including a stopping queue, retains Resume release
 intent; no-longer-ready initiators need no publication.
+
+For a plain ordinary return on that source, queue metadata binds the org
+attachment, manager revision, step, session, result, committed child and
+Pause and authority generations. A worker checks the current dispatch
+before preparation. The native admission writer repeats the proof and
+excludes only its own preparation from competing custody. A later, identical
+delegation needs its own delivery. An ambiguous dispatch, a conflicting
+audit row or exhausted validation budget prevents admission.
+
+For a retired v2 pointer the reader authenticates the closed receipts for
+the current and earlier generations. A spending delegate must match the
+settled session, spending result and applied decision. The ordinary child
+must also be independently attributable to that step. A later delegate
+requires a newer result from the current owner and session after the
+lineage retired. A claimed decision without acknowledgement, interrupted
+dispatch or conflicting history cannot authorize recovery.
+
+An omitted v2 assessment requires absence of conflicting stage evidence
+across the whole indexed action, including foreign columns and payloads.
+The reader charges the bounded scan and decoding together. For flat ASCII
+objects up to 1,024 bytes with at most 18 members and no escapes, the
+JSON decoder supplies all name/value pairs. A shorter dictionary proves
+a duplicate key and refuses the record. Other inputs use the existing
+strict decoder with generic charges. Neither route treats invalid evidence
+as absence.
 
 Only active ordinary dependencies enter the bounded join observation; settled
 historical children and structural workflow carriers never impose a lifetime

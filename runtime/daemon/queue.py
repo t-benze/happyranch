@@ -170,6 +170,7 @@ class TaskQueue:
     def __init__(self) -> None:
         self._admission_lock = threading.RLock()
         self._pending_counts: Counter[tuple[str, str]] = Counter()
+        self._pending_deliveries: Counter[tuple] = Counter()
         self._admission_reservations: set[tuple[str, str]] = set()
         # Native async redelivery needs an insertion receipt that
         # survives dequeue while its native generation acknowledgement runs.
@@ -186,11 +187,28 @@ class TaskQueue:
 
     def _record_dequeue(self, item: _QueueItem) -> None:
         key = item[0], item[1]
+        delivery = (item[2] or {}).get('ordinary_return')
+        if item[2] is None or delivery is not None:
+            marker = (*key, delivery.pending_key if delivery is not None else None)
+            self._pending_deliveries[marker] -= 1
+            if not self._pending_deliveries[marker]:
+                del self._pending_deliveries[marker]
         count = self._pending_counts[key]
         if count <= 1:
             self._pending_counts.pop(key, None)
         else:
             self._pending_counts[key] = count - 1
+
+    def ordinary_pending(self, slug: str, task_id: str, delivery: Any) -> bool:
+        """Pause requires a matching pending delivery, never just a reservation."""
+        with self._admission_lock:
+            return not self._stopping and self._pending_deliveries[
+                slug, task_id, delivery.pending_key] > 0
+
+    def untagged_pending(self, slug: str, task_id: str) -> bool:
+        """Existing workflow mail can coalesce even after new admission closes."""
+        with self._admission_lock:
+            return self._pending_deliveries[slug, task_id, None] > 0
 
     def bind_loop(self, loop: asyncio.AbstractEventLoop) -> None:
         """Bind raw publication; DB-aware native publishers keep their own work."""
@@ -219,6 +237,10 @@ class TaskQueue:
                 return
             self._queue.put_nowait((slug, task_id, metadata))
             self._pending_counts[(slug, task_id)] += 1
+            delivery = (metadata or {}).get('ordinary_return')
+            if metadata is None or delivery is not None:
+                marker = delivery.pending_key if delivery is not None else None
+                self._pending_deliveries[slug, task_id, marker] += 1
             if (slug, task_id) in self._native_publication_puts:
                 self._native_publication_puts[(slug, task_id)] = True
 

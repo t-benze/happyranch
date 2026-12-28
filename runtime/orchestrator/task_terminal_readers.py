@@ -53,7 +53,7 @@ def _is_carrier(orch: "Orchestrator", parent: "TaskRecord") -> bool:
         return False
 
 
-def _owns_passive_chain(orch: "Orchestrator", task: "TaskRecord") -> bool:
+def _owns_passive_chain(orch: "Orchestrator", task: "TaskRecord", *, manager: object = None) -> bool:
     """An unfinished chain or passive fan-out parent cannot run a session.
 
     `_is_carrier` is a parent predicate: a plain fan-out worker also has the
@@ -61,8 +61,8 @@ def _owns_passive_chain(orch: "Orchestrator", task: "TaskRecord") -> bool:
     Pipeline allocation atomically inserts the carrier and its first child.
     """
     from runtime.orchestrator.workflow_continuation import ready
-    if task.task_type == 'task' and ready(orch, task):
-        return False
+    if task.task_type == 'task':
+        return task.active_chain is not None and not ready(orch, task, manager=manager)
     return task.active_chain is not None or (
         _is_carrier(orch, task) and bool(orch._db.get_children(task.id))
     )

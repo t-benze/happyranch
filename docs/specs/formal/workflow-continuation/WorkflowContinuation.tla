@@ -17,7 +17,7 @@ Init == /\ phase = [r \in Runs |-> "absent"]
         /\ batch = [r \in Runs |-> 0]
         /\ results = {} /\ receipts = {} /\ released = {} /\ closed = {}
         /\ recovered = {} /\ carrierDone = {} /\ inbox = {} /\ consumed = {}
-        /\ allowed = TRUE /\ ordinary = TRUE /\ sourceDone = FALSE /\ genuineDone = FALSE
+        /\ allowed = TRUE /\ ordinary = 2 /\ sourceDone = FALSE /\ genuineDone = FALSE
 Admit(S,b) == /\ ~sourceDone /\ allowed /\ b \in (1..2) \ results
               /\ S \subseteq {r \in Runs : phase[r] = "absent"}
               /\ Cardinality(S) \in 1..8 /\ AdmissionFits(S)
@@ -65,10 +65,12 @@ Drain == /\ ~sourceDone
                /\ consumed' = consumed \cup selected
          /\ UNCHANGED <<phase,batch,results,receipts,released,closed,recovered,carrierDone,
                          inbox,allowed,ordinary,sourceDone,genuineDone>>
-OrdinaryDone == /\ ordinary /\ ordinary' = FALSE
+\* Each ordinary writer discharges the current obligation. OrdinaryReturn
+\* models loss, rediscovery, stale deliveries and atomic admission.
+OrdinaryDone == /\ ordinary > 0 /\ ordinary' = ordinary - 1
                 /\ UNCHANGED <<phase,batch,results,receipts,released,closed,recovered,carrierDone,
                                 inbox,consumed,allowed,sourceDone,genuineDone>>
-Done == /\ ~sourceDone /\ ~ordinary /\ Active = {} /\ results # {}
+Done == /\ ~sourceDone /\ ordinary = 0 /\ Active = {} /\ results # {}
         /\ sourceDone' = TRUE /\ genuineDone' = TRUE
         /\ UNCHANGED <<phase,batch,results,receipts,released,closed,recovered,carrierDone,
                         inbox,consumed,allowed,ordinary>>
@@ -83,7 +85,7 @@ TypeOK == /\ phase \in [Runs -> {"absent","queued","running","held","cancelling"
           /\ batch \in [Runs -> 0..2] /\ results \subseteq 1..2 /\ receipts \subseteq 1..2
           /\ released \subseteq results /\ closed \subseteq Runs /\ recovered \subseteq Runs
           /\ carrierDone \subseteq Runs /\ inbox \subseteq Runs /\ consumed \subseteq inbox
-          /\ allowed \in BOOLEAN /\ ordinary \in BOOLEAN /\ sourceDone \in BOOLEAN /\ genuineDone \in BOOLEAN
+          /\ allowed \in BOOLEAN /\ ordinary \in 0..2 /\ sourceDone \in BOOLEAN /\ genuineDone \in BOOLEAN
 AtomicBatch == results = receipts /\ \A r \in Runs : (phase[r] = "absent") = (batch[r] = 0)
                /\ \A b \in results : Members(b) # {}
 OwnReservationSafe == \A r \in Active : OwnRead + Reserve <= Capacity
@@ -92,6 +94,6 @@ NoCountRefusal == (~sourceDone /\ allowed /\ results # {1,2}
                   ENABLED (\E S \in SUBSET Runs, b \in 1..2 : Admit(S,b))
 CarrierDrained == carrierDone = {r \in Runs : phase[r] = "finished"}
 OriginalSourceRelease == \A r \in Runs : phase[r] \in {"running","held","cancelling"} => batch[r] \in released
-SourceFinalOnly == sourceDone => genuineDone /\ ~ordinary /\ Active = {}
+SourceFinalOnly == sourceDone => genuineDone /\ ordinary = 0 /\ Active = {}
 Spec == Init /\ [][Next]_vars
 =============================================================================

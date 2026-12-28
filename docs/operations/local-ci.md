@@ -28,8 +28,8 @@ flag above. Use the original harness directly for `on-demand` work. Each
 enumerate accepted spellings, with comma-separated values for a common flag.
 Update classifications alongside selector changes and rerun `--check`.
 
-The 791 spellings include 129 full selectors, 1 conditional selector,
-15 on-demand selectors, 538 subsets and 108 aliases. Five additional classic
+The 799 spellings include 129 full selectors, 1 conditional selector,
+15 on-demand selectors, 546 subsets and 108 aliases. Five additional classic
 pairs bring the default plan to 134 processes, or 135 with `--notifications`.
 
 The no-argument harness is a serial subset of this pass. Its cases run via
@@ -886,7 +886,7 @@ WORKFLOW_SCHEMA_PYTHON=3.12 bash scripts/test-workflow-schema-load.sh --sequenti
 (
   usage_failed=0
   for py in 3.12 3.14; do
-    for name in successor ordinary_return ordinary_usage; do
+    for name in successor ordinary_return ordinary_usage ordinary_volume ordinary_validation ordinary_pages ordinary_collisions ordinary_failures ordinary_contention ordinary_mail ordinary_scale; do
       usage_rc=0
       WORKFLOW_SCHEMA_PYTHON="$py" bash scripts/test-workflow-schema-load.sh --sequential="$name" || usage_rc=$?
       printf 'WORKFLOW_SCHEMA_PYTHON=%s bash scripts/test-workflow-schema-load.sh --sequential=%s # exit %d\n' \
@@ -900,7 +900,7 @@ WORKFLOW_SCHEMA_PYTHON=3.12 bash scripts/test-workflow-schema-load.sh --sequenti
 )
 ```
 
-Use `--sequential=<name>` for any of the 43 selections below. The `all`
+Use `--sequential=<name>` for any of the 51 selections below. The `all`
 selection runs them in declaration order and emits one result per name.
 The old suite name and case IDs are retired without aliases.
 
@@ -932,7 +932,6 @@ stale-selection rejection at the reducer boundary, with zero persisted changes.
 | compose, assignments, admission, batch | Actual CLI compose@2, role/step overrides, authentic thread-origin native admission, mixed identities, second-member rollback and D33 atomic admission at widths four and eight on both layouts. |
 | addressed_output, returned_findings, exhaustion | Addressed immutable document and private recipient, canonical review approval, attributed REQUEST_CHANGES/history/invalidation, authored two-return exhaustion and lower revision1 exhaustion before attempt3. Source later done owns parent release. |
 | callback_bounds | Actual callback parser/actor/SID negatives, native INTEGER result identity and reducer output-result/stale-selection negatives, exact1MiB document/48KiB JSON acceptance through settlement/progression, +1-byte refusal and undeclared REVISE hold. |
-| ordinary_return | Check ordinary child return, intact and periodic continuation, and recovery after loss at dequeue. |
 | controls, mixed_return, replay | BLOCK/timeout holds, genuine initiator controls and final return, Coding QA REVISE coexistence, both completion orders and ordinary chain/fanout barriers, later wait-set reuse, original replay after Save/Disable and private reopen. |
 | ledgers | Actual mixed resource/selection ledgers under unchanged caps and SQL/row/work/byte/deadline refusal, no DDL/version changes. Retain `--fresh-catalog=registration`, `--bootstrap-startup`, and `--start2=native_bounds` for startup/populated qualification. |
 | retired_routes | Fourteen retired document routes return 404, six removed CLI verbs fail parsing and retained history reads without writes. |
@@ -942,7 +941,15 @@ stale-selection rejection at the reducer boundary, with zero persisted changes.
 | render | Exact queued/null rendering, nine invalid state/identity tuples, and the existing bound-rendering keeper. No stored binding is fabricated for pre-bind rendering. |
 | scratch | Generated counter carrier, first-task and second-visit IDs plus all four retained sequential ID forms pass real scratch preparation/manifest validation, canonical coverage and report discovery; malformed kind/digest/path components remain refused. No cleanup is performed. |
 | rediscovery | Coding v3 first-node real queue → prompt → scratch → launch COMMIT, plus an already-admitted queued/null DB restored into a fresh private runtime and rediscovered by `discover_pause_work` without Save/Allow. Both subprocess boundaries assert running/executing run, running visit/exact SID, in_progress native task/exact SID and rendered brief. Absolute `WORKFLOW_CODING_QUEUED_DB` exports/replays the actual pre-fix refused Coding DB, like the historical Draft export. |
-| ordinary_return | Ordinary delegated worker completion, parent wake and completion with and without prior sequential work, including private restart and periodic rediscovery. Checks task Usage for the ordinary worker. |
+| ordinary_return | Trace intact delivery and both loss cuts (drop after dequeue and failed dependency read) through periodic and single-boot recovery. Verify the committed claim and executor input before the callback, then distinguish done with retained cleanup uncertainty from escalation with positive release. Keep ordinary worker Usage and reopen controls. |
+| ordinary_volume | Compare strict ordinary omission with the native reader at the last of 6,869 stage audits, including conflicting identities, malformed input, dispatch drift and budget exhaustion. Keep the volume through real admission for original delivery and periodic recovery. Run separately on both Python versions with and without `--pr2-classic`. |
+| ordinary_validation | Interrupt the startup SQL deadline, then finish background validation before wiring or after Pause discovery. Check that invalid or exhausted validation cannot publish the return. |
+| ordinary_pages | Isolate the periodic source and Pause publishers after each loss. Check tail recovery beyond 32 source keys and 32 Pause controls, including single boot. |
+| ordinary_collisions | Reverse the winners of competing manager deliveries before and after dequeue. Check stale work across Resume and a second delegation to the same worker. |
+| ordinary_scale | At 0, 4, 12 and 61 unrelated settled sources, keep the target first. Compare the ordinary control, intact escalation, and both losses through periodic and single-boot recovery. Keep each layout and runtime separate. The scale groups record statements, plans, materialized rows and text/blob bytes, native ledger charges and outer lock wait/hold for the dependency reads. For envelope and coding scan labels, match the statement fingerprint to the SQL and check the work behind the plan. The time groups omit those observers. Measure through the writer’s post-commit callback and identify the fixture gate before dequeue. A missed claim has no latency sample. |
+| ordinary_mail | Delay both kinds of old return across a new two-member Start. Check stale refusal, rollback of a nonempty delivery before commit, mail arriving after snapshot, explicit spending and the drained wake. |
+| ordinary_contention | Complete eight admission captures before dequeue or overlap the last snapshot with the first eligibility read, prepared child read or final writer. Check roster order and nesting, a real timeout, concurrent writer and other-org progress, bounded diagnostic volume, changed manager bytes at admission and healthy rediscovery. |
+| ordinary_failures | Compare the next manager prompt with every direct child after a blocked callback or an executor failure without a result. Check intact delivery, a periodic sweep and one fresh boot. Exercise missing, invalid and over-depth retry links, the pending preview and fresh stored delivery, linked success, the 20-root boundary, changed ancestry at admission and the revision cap. Check a legacy summary-only delegate, a tagged spending delegate and an identical later delegation. Fail the initial attribute audit, verify rollback and refuse ambiguous children or damaged receipts at selection and admission. Check supersession, competing jobs, completion recovery, missing control, delayed first activity and tied or reversed worker clocks. Distinguish 256 active siblings, overflow at 257 and 262 settled siblings at eligibility and admission. Check tied ordering, retained joins, the child query plan, malformed and oversized rows, interruption and subsequent read health. At the spending delegate’s return, withhold or alter the writer’s preparation and move reservation. Verify the exact refusal without writes, then restore the initial attempt for one claim, applied decision and reopen. Cancel a sweep during a reserved put and check attachment ownership through native retirement. Delay each producer before journal close and before move release. |
 | ordinary_usage | Separate ordinary phases for thread dispatch, missing-callback recovery, Pause, consumer-only adoption and a false launch indication. |
 | successor | Historical Draft and fresh Coding successors through the real queue path after an actual ASGI completion callback and the first invocation's original terminal/outer settlement. Uses the existing real POSIX process-group backend and OS-selected process census around a harmless private sleep subprocess; only provider `_run_command` is stubbed. Checks both completed visits and the retained engine-1 author, plus per-invocation task Usage on waits, replay, holds, cancellation, teardown and storage faults. This private Linux lifecycle fixture is not Mac platform acceptance. |
 | stale_queue | Genuine initiator cancellation persists finished/cancelled before consuming the stale item for the formerly queued visit. Queue admission/publication and real stale-item consumption refuse it, with no subprocess, SID binding or persisted work/visit/task changes. This tests terminal cancellation rather than only cancelling progress. |
@@ -6239,6 +6246,10 @@ and the same command with `3.14`, or `--s6a=CASE`. Cases are
 `fanout_metadata_refused` (23 cases total). The fanout cases use the real native
 serializer, retain the unfinished-sibling barrier, publish one parent wake,
 and refuse malformed/oversize metadata without an empty join fallback.
+The control binding case also verifies the saved report and delegated
+preview before publication. It checks roster order, contention, changed
+manager and team, mismatched session and result, handled notices, cursor
+retention and reconsideration after restoration.
 The manager case covers structured and legacy-summary
 delegate/fanout/parallel callbacks behind two-manager fanout and manager then-leg
 barriers, followed by genuine final done and once-only continuation publication.

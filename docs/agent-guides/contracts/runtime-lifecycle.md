@@ -1754,6 +1754,27 @@ cancellation drain and readiness check. No diagnostic result feeds wake. Full
 startup/load/bootstrap sequential-history certification (STOP-1), all protecting
 checks and all reader/size/deadline limits stay unchanged.
 
+Wired startup takes a high key for wait-set sources and visits successive
+pages of 32 through that key. Each page uses a bounded read with one
+lookahead. The worker releases its view between pages. The visit cursor and
+periodic source cursor advance independently. A later successful validation
+can rediscover eligible returns after wiring. An unavailable or incomplete
+proof leaves the ordinary return for a healthy sweep.
+
+Recovery of a lost ordinary wake requires both the source and child producers
+to have retired. A retained unknown blocks repair even if marked producer
+settled. Host quiescence alone does not release that evidence. A delivery
+remains a hint until the normal manager claim, binding, session start and
+delivery snapshot commit together. The claim holds the binding lease and
+acquires the source roster before the root, move and DB writer gates.
+At first admission the writer excludes only its own fresh `prepared`
+entry. The invocation, task fingerprint, generation, agent, session and
+live move reservation must agree. Native host or provider setup may already
+have recorded retry ordinal zero. A prior attempt, captured generation,
+launch or cleanup uncertainty, including a local cleanup failure before
+a journal write, prevents this exclusion. An admitted retry retains its
+existing owner and retry budget.
+
 An independent SELECT-only observer uses logger
 `happyranch.workflows.sequential_settlement`. For a non-Held unfinished run with
 no verified live session and an unchanged fingerprint for five minutes it emits

@@ -19,6 +19,10 @@ this QA step, in addition to the existing review and delivery gates.
 | --- | --- |
 | `runtime/daemon/admission_causes.py` | Declares admission causes and their clearing owners for static admission-cause validation. |
 | `runtime/orchestrator/host_supervisor.py` | Owns candidate-scoped admission, residue causes and generation-checked cause clearing, plus session containment and lease release. |
+| `runtime/orchestrator/ordinary_return.py` | Verifies the current delegation, terminal child and producer retirement for a wait-set owner before recovery and at admission. |
+| `runtime/orchestrator/workflow_continuation.py` | Rechecks source authority and delivery under the roster and DB locks during discovery, prompt preparation and saved-result consumption. |
+| `runtime/orchestrator/task_pause.py` | Fences stale deliveries at the native claim and preserves Resume release intent across publication failures. |
+| `runtime/daemon/queue.py` | Distinguishes pending delivery of the current dispatch from reservations and older generations. |
 | `runtime/infrastructure/producer_admission.py` | Reads and persists producer/native-writer lifecycle evidence whose unknown or unsettled state prevents fresh work. |
 | `runtime/infrastructure/thread_admission.py` | Reads and validates thread lifecycle and producer-closure evidence used to retain or release admission blocks. |
 

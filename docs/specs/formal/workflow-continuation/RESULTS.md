@@ -35,3 +35,30 @@ The job exited 0 after checking each invocation's expected exit and invariant.
 | `current.cfg` | 0 | 17,617,690 | 1,828,726 | 37 | Invariants hold |
 | `negative-return.cfg` | 12 | 1,791 | 563 | 6 | Violates SourceFinalOnly |
 | `negative-sum.cfg` | 12 | 6 | 3 | 2 | Violates NoCountRefusal |
+
+## Two ordinary returns and recovery after dequeue
+
+TLC 2.19 ran with OpenJDK 21.0.13.1, the pinned jar above, one worker,
+fingerprint 0, seed 1, a 512 MiB heap and separate metadirs. The table
+records each TLC invocation. The surrounding verification job exited 1
+on a separate indexed S6a fanout fixture.
+
+| Module and configuration | Exit | Generated | Distinct | Depth | Observation |
+| --- | ---: | ---: | ---: | ---: | --- |
+| WorkflowContinuation current | 0 | 26,864,931 | 2,737,192 | 38 | Invariants hold with both ordinary obligations |
+| WorkflowContinuation negative-sum | 12 | 6 | 3 | 2 | Admit violates NoCountRefusal |
+| WorkflowContinuation negative-return | 12 | 1,964 | 616 | 6 | Admit, Settle, Launch, Close, Return violates SourceFinalOnly |
+| OrdinaryReturn periodic | 0 | 28,667 | 6,494 | 27 | Invariants and fair progress hold |
+| OrdinaryReturn boot | 0 | 30 | 21 | 13 | Finite boot progresses without a periodic sweep |
+| OrdinaryReturn negative-wake | 13 | 8 | 7 | 6¹ | Lose, Wire, Validate and two Scans end in stuttering without a claim |
+| OrdinaryReturn negative-fence | 12 | 667 | 251 | 7 | Original, Take, Prepare, Veto, Restore, Finish violates NoStaleClaim |
+| WorkflowDelivery delivery-current | 0 | 19,678 | 2,316 | 10 | Invariants and offer property hold |
+| WorkflowDelivery delivery-crossed | 12 | 673 | 163 | 5 | Take, Ack, Take, Crossed violates BoundReceipt |
+| WorkflowDelivery delivery-drop | 12 | 80 | 36 | 4 | Arrive, Take, Explicit violates Residual |
+| WorkflowDelivery delivery-stale | 12 | 876 | 237 | 6 | Arrive, Take, Explicit, Take, Replay violates Residual |
+
+¹ TLC reported progress at depth 6 and a six-state trace followed by
+stuttering. It did not print a separate final depth for that temporal
+counterexample. The finite checks assume the actions and fairness in the
+respective models. Actual admission, lock ordering, authority evidence,
+cleanup and latency require separate runtime checks.

@@ -23,13 +23,47 @@ NoCountRefusal. Closure is positive
 original evidence, never missing-PID inference. Authority, CAS, per-run counters,
 page/receipt bytes, SQLite rollback and providers require the private source
 cases; they are assumptions here, not a Python refinement or deployment proof.
-The original model and its liveness exceptions remain unchanged.
+
+## Two ordinary returns
+
+`OrdinaryDone` discharges one of two successive obligations. The companion
+`OrdinaryReturn` starts after consumption and expands this step. Each
+`Finish` that commits corresponds to one decrement. The dispatch number
+represents the exact parent step, session, result and child. The epoch
+represents the generation and owner checks.
+
+- `Original` represents the child publisher. `Settle` means both native
+  producers have positively retired. A repair requires this evidence even
+  when the original could arrive earlier. The workflow batch release in
+  `SequentialSourceProof` covers a different producer.
+- `Scan` models rediscovery after validation and wiring. The first page
+  excludes the target. The second reaches it. As in `FairPublication`,
+  a page advances independently of a successful put. A healthy single
+  boot stops at the high key. Either wiring or validation may finish first.
+  `StartupPublication` separately models joining the original publisher.
+- `slot` models a coalesced pending item. `Take` frees it even if the
+  item is subsequently lost. `QueuePublication` separately checks receipt
+  and timeout arbitration. Two preparations can race. Only `Finish` can
+  commit, with a fresh identity check and the native launch writes in
+  one transaction. A veto can intervene after preparation.
+
+Weak fairness covers publication, queue service, settlement and recovery
+from a transient veto. The periodic case allows one loss and one veto
+(Pause, mail, contention or owner change). The boot case begins with a
+taken original, requires its loss and checks one healthy sweep with no
+periodic assistance. The second delegation has normal service. Persistent
+damage, unresolved ownership, repeated faults, mail handling itself and
+unbounded populations are outside the progress claim. Native tests must
+establish identity, settlement, cursor bounds and actual rollback.
 
 Use the pinned jar/Java command documented in
 [task lifecycle](../task-lifecycle/README.md#run-tlc), replacing the module with
 `WorkflowContinuation` and config with `current.cfg` or `negative-return.cfg` / `negative-sum.cfg`,
-and a distinct task-scratch metadir. The negative config must violate
-SourceFinalOnly when a member return completes its source. TLC results belong in
+and a distinct task-scratch metadir. For `OrdinaryReturn` use `periodic.cfg`,
+`boot.cfg`, `negative-wake.cfg` and `negative-fence.cfg`. The last two
+must violate progress and stale-claim safety respectively. The original
+negative return config must violate SourceFinalOnly when a member return
+completes its source. TLC results belong in
 the PR/task evidence, not a new CI gate; the bounded renewal is recorded in
 [RESULTS.md](RESULTS.md).
 

@@ -4376,6 +4376,31 @@ Resume and the existing Pause discovery sweep publish ready wait-set initiators
 through that same continuation owner and coalescing queue. A wake consumed during
 Pause remains pending for Resume; native generation/current-ownership and
 TaskInvocation fences still decide session admission.
+
+After the last notice is handled, a plain delegate can still leave the
+initiator waiting for one ordinary child. Its original publisher can wake
+the manager on the authenticated child result. If that wake is lost,
+periodic and startup discovery can publish the same return after both
+producers retire. They first fence cancellation and drain pending work.
+Inbox events and drained control or wait receipts retain their own path.
+An ordinary repair requires a clear workflow barrier and proof of the
+current delegation. It creates no inbox row and spends no notification.
+
+The saved-result reader holds the canonical roster before opening the
+coherent DB view. In that view it checks the receipt, report, current
+manager and session, result and delivery, including outstanding dependencies.
+A delegated preview in the pending layout also requires the current
+executable manager. It filters handled keys and retains the ordered cursor.
+The ordinary read mode is selected before the initial read. Nested reads
+and writers retain full validation. The roster is released before publication.
+
+Ordinary retry feedback and a generation-tagged v2 continuation can leave this
+source pending with its previous session ID. The preliminary role checks the
+source, executable manager and dependencies. It requests no delivery page. Only the native admission writer
+can bind the new session and take its snapshot. Before launch, the final role
+reads the new session's stored delivery even if the caller still holds the
+original pending task object. A failed current-session check stops rendering.
+
 Resume acknowledges release only after actual delivery or an already-pending
 coalesced item. Queue admission refusal, including shutdown, retains the release
 generation; an initiator that is no longer ready needs no publication.
@@ -4385,6 +4410,16 @@ and retained native join members, excluding workflow carriers. Settled children
 outside the current join remain in history and cannot veto readiness, startup
 rediscovery or final done. Active-set overflow is unavailable/nonterminal; it
 ceases to block once that work settles.
+
+For an ordinary return to a delegated wait-set owner, select at most 257
+candidate rowids once per observation, then read each in rowid order with
+the layout's strict field projection. Keep the live-child index and separate
+retained joins on indexed layouts and the combined parent selection on classic.
+Order by creation time with rowid ties. A complete 256-member live join blocks
+ordinary admission. A 257th member or an incomplete read makes it unavailable.
+Charge keys and projections to the same reader and repeat the check in the
+writer. Preview, saved results, callbacks and source pages retain their
+existing reads.
 
 The internal closed decisions are `workflow_control` with `workflow` containing
 the existing `workflow-sequential-control@2` command, and `workflow_wait` with
