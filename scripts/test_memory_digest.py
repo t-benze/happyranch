@@ -4,11 +4,77 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import tempfile
+from time import monotonic
 import unittest
+from unittest.mock import patch
 
 from runtime.infrastructure.audit_logger import AuditLogger
 from runtime.infrastructure.database import Database
 from runtime.infrastructure.learnings_store import MemoryItem, MemoryStore
+from runtime.infrastructure.memory_matching import rank_memory_vectors
+
+
+class MemoryMatchingTests(unittest.TestCase):
+    def test_paraphrases_rank_by_direction(self) -> None:
+        # L04 labels are assigned before comparison. Only vectors reach the matcher.
+        queries = (
+            ('en', 'Promote secondary when primary dies.', [1, 0], 'MEM-104'),
+            ('zh', '主库宕机后，让从库接管服务。', [2, 0], 'MEM-104'),
+        )
+        notes = {'MEM-105': [40, 30], 'MEM-104': [1, 0]}
+        for language, _, query, target in queries:
+            with self.subTest(language=language):
+                self.assertEqual(rank_memory_vectors(query, notes, deadline=monotonic() + 1),
+                                 (target, 'MEM-105'))
+
+    def test_ties_and_signed_relevance_floor(self) -> None:
+        notes = {'MEM-105': [0.8, -0.6], 'MEM-104': [0.8, 0.6],
+                 'MEM-106': [0.79, 0.62], 'MEM-107': [0, 1], 'MEM-108': [-1, 0],
+                 'MEM-109': [5e-324, 5e-324]}
+        for snapshot in (notes, dict(reversed(notes.items()))):
+            ranked = rank_memory_vectors([2, 0], snapshot, deadline=monotonic() + 1)
+            self.assertEqual(ranked, ('MEM-104', 'MEM-105'))
+        self.assertEqual(rank_memory_vectors([1, 0], {'MEM-110': [0, -1]},
+                                             deadline=monotonic() + 1), ())
+
+    def test_invalid_query_or_note(self) -> None:
+        valid = [1, 0]
+        for case, bad in enumerate(([], [1], [0, 0], [float('nan'), 0], [float('inf'), 0],
+                                    [True, 0], ['1', 0], [10**400, 0], [1.6e308, 1.6e308])):
+            with self.subTest(case=case):
+                notes = {'MEM-103': bad, 'MEM-104': valid}
+                self.assertEqual(rank_memory_vectors(valid, notes, deadline=monotonic() + 1),
+                                 ('MEM-104',))
+                self.assertEqual(rank_memory_vectors(bad, {'MEM-104': valid},
+                                                     deadline=monotonic() + 1), ())
+
+    def test_width_and_snapshot_limits(self) -> None:
+        query = [1.0] * 1536
+        notes = {f'MEM-{i:03d}': [-1.0] * 1536 for i in range(1, 1024)}
+        notes['MEM-1024'] = query
+        start = monotonic()
+        self.assertEqual(rank_memory_vectors(query, notes, deadline=start + 1), ('MEM-1024',))
+        print(f'direct comparison 1024 x 1536 took {monotonic() - start:.4f}s')
+        notes['MEM-1025'] = query
+        self.assertEqual(rank_memory_vectors(query, notes, deadline=monotonic() + 1), ())
+        for width, expected in ((8192, ('MEM-104',)), (8193, ())):
+            vector = [1.0] * width
+            self.assertEqual(rank_memory_vectors(vector, {'MEM-104': vector},
+                                                 deadline=monotonic() + 1), expected)
+
+    def test_deadline_discards_winners(self) -> None:
+        notes = {'MEM-104': [1, 0], 'MEM-105': [1, 0]}
+        self.assertEqual(rank_memory_vectors([1, 0], notes, deadline=monotonic() + 1),
+                         ('MEM-104', 'MEM-105'))
+        self.assertEqual(rank_memory_vectors([1, 0], notes, deadline=monotonic()), ())
+        # Expire after the first comparison, with and without another note left.
+        for snapshot in (notes, {'MEM-104': notes['MEM-104']}):
+            with self.subTest(count=len(snapshot)), patch(
+                'runtime.infrastructure.memory_matching.monotonic',
+                side_effect=[10.0, 10.5, 11.0, 11.0],
+            ):
+                ranked = rank_memory_vectors([1, 0], snapshot, deadline=11.0)
+                self.assertEqual(ranked, ())
 
 
 class MemoryDigestTests(unittest.TestCase):
