@@ -27,6 +27,13 @@ class MemoryMatchingTests(unittest.TestCase):
                 self.assertEqual(rank_memory_vectors(query, notes, deadline=monotonic() + 1),
                                  (target, 'MEM-105'))
 
+        # The first note is exactly at 0.80 for either query magnitude.
+        boundary = {'MEM-104': [7, 1], 'MEM-105': [7.0001, 1]}
+        for query in ([1, 1], [3, 3]):
+            with self.subTest(query=query):
+                self.assertEqual(rank_memory_vectors(query, boundary, deadline=monotonic() + 1),
+                                 ('MEM-104',))
+
     def test_ties_and_signed_relevance_floor(self) -> None:
         notes = {'MEM-105': [0.8, -0.6], 'MEM-104': [0.8, 0.6],
                  'MEM-106': [0.79, 0.62], 'MEM-107': [0, 1], 'MEM-108': [-1, 0],
@@ -36,6 +43,16 @@ class MemoryMatchingTests(unittest.TestCase):
             self.assertEqual(ranked, ('MEM-104', 'MEM-105'))
         self.assertEqual(rank_memory_vectors([1, 0], {'MEM-110': [0, -1]},
                                              deadline=monotonic() + 1), ())
+
+        parallel = {'MEM-104': [1, 1], 'MEM-105': [3, 3]}
+        for snapshot in (parallel, dict(reversed(parallel.items()))):
+            with self.subTest(order=tuple(snapshot)):
+                ranked = rank_memory_vectors([1, 1], snapshot, deadline=monotonic() + 1)
+                self.assertEqual(ranked, ('MEM-104', 'MEM-105'))
+
+        distinct = {'MEM-104': [1, 1.00001], 'MEM-105': [1, 1]}
+        self.assertEqual(rank_memory_vectors([1, 1], distinct, deadline=monotonic() + 1),
+                         ('MEM-105', 'MEM-104'))
 
     def test_invalid_query_or_note(self) -> None:
         valid = [1, 0]

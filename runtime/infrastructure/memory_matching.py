@@ -52,7 +52,8 @@ def rank_memory_vectors(
         note = _unit_vector(vector, len(direction))
         if note is None:
             continue
-        score = math.sumprod(direction, note)
+        # Use the same precision for the floor and ties despite normalization noise.
+        score = round(math.sumprod(direction, note), 15)
         if score >= _MIN_COSINE:
             matches.append((-score, note_id))
 

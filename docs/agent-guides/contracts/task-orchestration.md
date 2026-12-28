@@ -54,9 +54,10 @@ single-pass render accounting.
 `memory_matching.rank_memory_vectors` is a standalone local comparison. Task
 launch and the keyword digest do not call it. The caller supplies one screened
 snapshot of unique note IDs for the same org, permanent agent, grant and model.
-The matcher returns IDs by descending signed cosine, then ascending ID, without
-padding. The provisional internal floor includes 0.80 and above. It carries no
-provider quality claim.
+The matcher rounds signed cosine to 15 decimal places before applying the
+inclusive provisional floor of 0.80. It ranks by that same rounded score
+in descending order, breaking ties by ascending ID, without padding.
+The floor carries no provider quality claim.
 
 Vectors must have 1–8,192 finite numeric components and a finite nonzero norm.
 Unusable notes and widths differing from the query are skipped. An unusable
