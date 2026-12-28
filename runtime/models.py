@@ -309,9 +309,42 @@ class ManagerSupersessionAttestation(BaseModel):
         return value
 
 
+class Escalation(BaseModel, extra="forbid"):
+    """The five authored parts. Only the callback writer admits new requests."""
+    trigger: StrictStr
+    blocked_work: StrictStr
+    authority_gap: StrictStr
+    decision_requested: StrictStr
+    recommendation: StrictStr
+
+    @field_validator("*")
+    @classmethod
+    def _trimmed(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("nonblank text required")
+        return value.strip()
+
+    @property
+    def reason(self) -> str:
+        return "\n".join((self.trigger, self.blocked_work, self.authority_gap))
+
+    @property
+    def prefix(self) -> str:
+        return self.decision_requested + "\n" + self.recommendation
+
+
+class InvalidEscalation(Exception):
+    """Only bounded, server-selected paths can cross the refusal boundary."""
+
+    def __init__(self, fields: tuple[str, ...], recovery: bool):
+        self.fields = fields
+        self.recovery = recovery
+
+
 class NextStep(BaseModel):
     """Decision returned by a task owner for what the orchestrator should do next."""
     action: Literal["delegate", "done", "escalate", "fanout", "parallel", "supersede", "workflow_start", "workflow_control", "workflow_wait"]
+    escalation: Escalation | None = None
     workflow: dict | None = None
     workflows: list[dict] | None = None
     run_ids: list[str] | None = None
@@ -370,6 +403,13 @@ class NextStep(BaseModel):
                 return SequentialStartDecision.model_validate(value).model_dump(mode="json")
             raise ValueError('workflow_start_format_invalid')
         if isinstance(value, dict):
+            # Historical extras never become newly significant on recovery.
+            version = value.get("_escalation_format")
+            if (value.get("action") == "escalate" and type(version) is int and version == 1
+                    and isinstance(value.get("escalation"), dict)):
+                value = {**value, "escalation": Escalation.model_validate(value["escalation"])}
+            elif not isinstance(value.get("escalation"), Escalation):
+                value = {k: v for k, v in value.items() if k != "escalation"}
             # These names were ignored extras on historical ordinary decisions.
             value = {key: item for key, item in value.items()
                 if key not in ('workflow', 'workflows', 'run_ids', 'consume_notifications')}
@@ -386,6 +426,8 @@ class NextStep(BaseModel):
         if self.action == "workflow_start":
             return {"action": self.action, "workflow": self.workflow}
         result = handler(self)
+        if self.escalation is None:
+            result.pop("escalation", None)
         for key in ('workflow', 'workflows', 'run_ids', 'consume_notifications'):
             result.pop(key, None)
         for key in ("model", "reasoning_effort", "attributes"):

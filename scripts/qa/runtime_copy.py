@@ -30,6 +30,11 @@ import uuid
 
 import yaml
 
+if __package__:
+    from .runtime_copy_evidence import CAPACITY, OBSERVATION, TRACE, evidence as report, project
+else:
+    from runtime_copy_evidence import CAPACITY, OBSERVATION, TRACE, evidence as report, project
+
 OWNED_CGROUP = None
 OWNED_SIGNALS = []
 
@@ -235,6 +240,28 @@ def sqlite_failure(error: sqlite3.Error, relative: Path | None = None) -> dict:
         require(not relative.is_absolute() and ".." not in relative.parts, "unsafe_sqlite_error_path")
         detail["qa_relative_path"] = str(relative)
     return detail
+
+
+def capture_details(error: QaRefusal) -> dict:
+    """No arbitrary detail merge, even for a failed partial capture."""
+    if str(error) == "insufficient_target_space":
+        return {"capacity_preflight": project(error.details.get("capacity_preflight"), CAPACITY)}
+    if str(error) != "sqlite_copy_failed":
+        return {}
+    info = error.details.get("sqlite_error")
+    if not isinstance(info, dict):
+        return {}
+    kind = getattr(sqlite3, info.get("exception"), None) if type(info.get("exception")) is str else None
+    if not isinstance(kind, type) or not issubclass(kind, sqlite3.Error):
+        return {}
+    relative = info.get("qa_relative_path")
+    if type(relative) is not str or Path(relative).is_absolute() or ".." in Path(relative).parts:
+        return {}
+    sanitized = kind(info.get("message") if type(info.get("message")) is str else "")
+    name = info.get("errorname")
+    if type(name) is str and name.startswith("SQLITE_") and type(getattr(sqlite3, name, None)) is int:
+        sanitized.sqlite_errorname = name
+    return {"sqlite_error": sqlite_failure(sanitized, Path(relative))}
 
 
 def copy_tree(source: Path, target: Path) -> int:
@@ -557,8 +584,8 @@ def observe_integrity_lifecycle(path: Path) -> dict:
                 boots[-1]['attachments'].append((index, attached[1]))
             else:
                 premature_attach = True
-        if line.endswith('workflow_integrity_monitor_closed cleared=True'):
-            closes.append(index)
+        if 'workflow_integrity_monitor_closed cleared=' in line:
+            closes.append(index if line.endswith('workflow_integrity_monitor_closed cleared=True') else -1)
         if line.endswith('Application shutdown complete.'):
             shutdowns.append(index)
     summaries = [dict(pending=boot['pending'], attached=len(boot['attachments']),
@@ -867,6 +894,20 @@ def inner_preflight(manifest: dict) -> dict:
     return proof
 
 
+def confirmed(observed: dict) -> bool:
+    """Recheck the complete private decision before the existing containment gate."""
+    sample = observed.get('unfinished_observation', {})
+    trace = sample.get('trace', {})
+    proof = observed.get('unfinished_session', {})
+    return (not observed.get('failure') and proof.get('started_in_copy') is True
+            and proof.get('status_before_crash') == sample.get('status') == 'in_progress'
+            and proof.get('native_scope') is True and type(proof.get('stub_pid')) is int and proof['stub_pid'] > 1
+            and bool(proof.get('task_id')) and bool(proof.get('session_sha256'))
+            and trace.get('joined') is True and trace.get('refusal') is trace.get('missing') is None
+            and all(trace.get('steps', {}).get(key) is True for key in TRACE['steps'])
+            and all(sample.get(key) is True for key, kind in OBSERVATION.items() if kind is bool))
+
+
 def inside() -> int:
     global OWNED_CGROUP
     manifest = json.loads(Path("/tmp/qa-control/manifest.json").read_text())
@@ -1014,7 +1055,7 @@ def inside() -> int:
                         result["unfinished_session_setup"].get("max_loop_gap_seconds") or 0)
                     break
                 result["unfinished_session_setup"] = observed
-                require("unfinished_session" in observed, "unfinished_session_setup_failed")
+                require(confirmed(observed), "unfinished_session_setup_failed")
                 manifest["unfinished_session"] = observed["unfinished_session"]
                 signal_owned(daemon, "kill")
                 daemon.wait(timeout=10)
@@ -1049,7 +1090,7 @@ def inside() -> int:
         result["private_bus_reaped"] = bus is None or bus.poll() is not None
         result["owned_signal_audit"] = OWNED_SIGNALS
         result["daemon_reaped"] = daemon is None or daemon.poll() is not None
-        write_json(Path("/tmp/qa-results/observations.json"), result)
+        write_json(Path("/tmp/qa-results/observations.json"), report(result, local=True))
     return 0
 
 
@@ -1375,7 +1416,8 @@ def main() -> int:
         cgroup = json.loads(manifest_path.read_text()).get("cgroup")
         observations = results / "observations.json"
         if observations.exists():
-            result.update(json.loads(observations.read_text()))
+            inner = report(json.loads(observations.read_text()), local=True)
+            result.update(inner)
         else:
             result["failure"] = "venue_failed_before_observations"
         result["end_to_end"] = "PASS" if (launch.returncode == 0 and result.get("thread_reply") == "PASS"
@@ -1392,7 +1434,7 @@ def main() -> int:
         # Fixed classifications plus explicitly sanitized SQLite/space details.
         result["failure"] = str(exc) if isinstance(exc, QaRefusal) else type(exc).__name__
         if isinstance(exc, QaRefusal):
-            result.update(exc.details)
+            result.update(capture_details(exc))
         elif isinstance(exc, sqlite3.Error):
             result["sqlite_error"] = sqlite_failure(exc)
         result["end_to_end"] = "FAIL"
@@ -1470,8 +1512,13 @@ def main() -> int:
             teardown_runtime_tree(target, root_identity, launched, args.retain_for_diagnosis, result)
         if args.evidence is not None:
             args.evidence.parent.mkdir(parents=True, exist_ok=True)
-            write_json(args.evidence, result)
-        print(json.dumps(result, indent=2, sort_keys=True), flush=True)
+            restricted = report(result, local=True)
+            # These originate only in the outer launcher and its finalizer.
+            for key in ("runtime_tree_path", "retained_reason", "retained_path", "sqlite_error"):
+                if key in result:
+                    restricted[key] = result[key]
+            write_json(args.evidence, restricted)
+        print(json.dumps(report(result, local=False), indent=2, sort_keys=True), flush=True)
     return 0 if result["end_to_end"] == "PASS" else 1
 
 

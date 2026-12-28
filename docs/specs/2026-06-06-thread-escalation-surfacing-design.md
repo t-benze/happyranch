@@ -1,7 +1,19 @@
 # Thread Escalation Surfacing — Design Spec
 
 **Date:** 2026-06-06
-**Status:** Draft, pending implementation.
+**Status** · Implemented. THR-460 adds a labelled request and recommendation
+to the root SYSTEM snapshot and distinguishes automatic explanations.
+Only a proven current result supplies the authored group. If the proof
+exceeds the read budget, use the current diagnostic without borrowing an
+older request. Resolution clears current attribution. The detail history
+budget still applies after Continue and Cancel, with stored records intact.
+Withheld history leaves Last start unknown. During the next live turn,
+work status also reports the update as unavailable and still shows the
+heartbeat observation. A later escalation supplies only its own group.
+A supported card keeps the full cause even when the
+dispatcher prompt needs a shorter preview. See the
+[current contract](../agent-guides/web-and-cli.md#current-escalation-reason-display)
+for changes to the original design below.
 **Origin:** Founder-reported gap on tourism-org THR-016 (2026-06-06): `TASK-893` (EH Phase-2 deploy) was dispatched from THR-016, escalated to `blocked/escalated`, and the daemon sent the Feishu escalation notification — but nothing appeared in THR-016. The founder watches the thread and expected the escalation to surface where the conversation lives.
 
 > **Supersession note (THR-277):** current escalation surfacing is root-only.
@@ -109,6 +121,9 @@ system_payload = {
   "status": "escalated",
   "reason": <escalation reason, the same text passed to notify_escalated>,
   "revisit_chain_length": <len(chain)>,
+  "causal_escalation_audit_id": <when available>,
+  "causal_terminal_result": <when attributable>,
+  "escalation_reason": <current labelled fields when available>,
 }
 ```
 
@@ -129,7 +144,14 @@ Both escalation paths in `runtime/orchestrator/run_step.py`, each **after** the 
 1. `decision.action == "escalate"` branch (line ~339): `_maybe_post_thread_escalation(orch, task_id, reason=reason)`.
 2. Max-steps-exceeded budget guard (line ~96): `_maybe_post_thread_escalation(orch, task_id, reason="max steps (<N>) exceeded")` (the same `reason` string already passed to `notify_escalated`).
 
+Startup preserves follow-ups minted by that sweep and publishes runnable
+tokens once the thread queue is bound. Pre-boot stale cleanup still applies.
+
 ## 8. Prompt builder change
+
+The mandatory SYSTEM message uses the exact task reference, causal IDs and
+a preview of up to 240 characters per field in both full and delta prompts.
+The 512 KiB final executor limit includes the preamble.
 
 `runtime/daemon/thread_runner.py::_purpose_note`, `task_followup` branch: when the triggering message's `system_payload["status"] == "escalated"` (equivalently `kind_tag == "task_escalated"`), return escalation-specific wording:
 
@@ -147,13 +169,10 @@ The completed/failed wording is unchanged for non-escalated `task_followup` turn
 
 ## 9. Renderers
 
-New `task_escalated` kind_tag case in the three thread system-message renderers (the only three; task-lifecycle `task_completed`/`task_failed` references elsewhere are unrelated event logs):
-
-- **`runtime/infrastructure/thread_store.py`** (transcript, ~line 103): mirror `task_failed`:
-  `**Task TASK-NNN escalated**` + ` (chain root TASK-MMM)` when root differs + ` · {reason[:240]}`.
-- **`cli/thread_forward.py`** (forward body, after `task_failed`): mirror `task_failed`:
-  `Task TASK-NNN escalated` + ` (chain root TASK-MMM)` when root differs + `: {reason[:240]}`.
-- **`web/src/features/threads/ThreadsPage.tsx`** (~line 530): `case 'task_escalated'` mirroring `task_failed` — task-id `<Link>` + ` · {reason[:240]}`.
+Stored transcript and CLI forward previews bound each supplied field at 240
+characters. The Web thread card links to the task and keeps full text available
+on expansion, with separate labels for the reason, request, recommendation
+and automatic explanation. Historical cards retain their reason.
 
 ## 10. Skill doc
 

@@ -513,12 +513,32 @@ Other store failures return closed 503. See [org secrets](../../../../docs/agent
      no successor is created.
    - `done` — the task is complete; requires `summary` of the outcome.
    - `escalate` — a decision-owning task's request for founder intervention;
-     requires `reason` and a structural root (`parent_task_id=null`). Ordinary
+     requires `decision.escalation` and a structural root (`parent_task_id=null`). Ordinary
      workers with such tasks retain this server-authorized action.
      This founder-facing disposition requires a structural root: if a non-root task owner
      returns it, the runtime fails that child and wakes its parent to decide.
 
    Use the decision shapes below; the daemon validates them at submission and consumption.
+
+   Example escalation fields for your completion file, alongside the actual
+   task, session, agent and any required launch-bound manager assessment.
+
+   ```json
+   {"status": "completed", "summary": "Raise the five-job cap to six?\nI recommend one replacement after independent verification.", "decision": {"action": "escalate", "escalation": {"trigger": "TASK-102 failed at 03:40 UTC before timing capture.", "blocked_work": "Three jobs need timing evidence.", "authority_gap": "Approval covers only proven timing misses.", "decision_requested": "Raise the five-job cap to six?", "recommendation": "I recommend one replacement after independent verification."}}}
+   ```
+
+   Use five distinct nonblank strings. Name the current trigger (include the
+   causal task ID, verdict or status and time), blocked work and authority gap.
+   The server joins them with newlines as `decision.reason`. Keep the cause
+   concise so the task and reason fit the 4 MiB row limit. Put long evidence
+   in task output. Start `summary` with the exact decision requested, one
+   newline and the recommendation.
+   Separate optional context by a blank line. Omit nested reason and summary.
+   Never submit an ask alone, JSON in place of a decision, or a blocked wait.
+   On an explicit `invalid_escalation` refusal, correct only that escalation
+   in the same still-active, uncommitted ordinary session. Never switch
+   actions or retry after transport uncertainty, recovery, closure or replacement.
+   An unanswered refusal goes to the founder as an automatic diagnostic.
 
    Example (delegation):
 

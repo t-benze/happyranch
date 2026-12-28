@@ -1,5 +1,42 @@
 # Runtime lifecycle, launch and preparation contracts
 
+### Refused root escalations (THR-460)
+
+[Completion admission and settlement](../orchestrator-contracts.md#founder-escalation-admission-and-settlement-thr-460)
+distinguishes rejected escalation input from genuine omission. Provider exit,
+dead-session startup, native closure proof and zombie expiry use the exact
+task, agent, session and step. A handoff alone never releases host custody. A live producer, first zombie flag or unresolved Pause hold supplies
+no close evidence. An interrupted unaccepted recovery retains its original
+claim and deadline history. Only a winning handoff retires its claim and
+preserves existing restart job cleanup.
+
+The refusal audit ID links the committed runtime handoff to the exact
+task, session and step. Restoring the Pause journal can mark that producer
+settled even after a cut before its separate close. Unknown native execution
+remains recorded. A current unanswered refusal on the first host launch
+can close after proven death, including an ordinary worker or v2-bound
+manager with host retry ordinal zero. The exact session start, journal
+entry, binding and refusal must agree. Later attempts, results, recovery
+claims and existing v2 attempts retain their own dispositions.
+
+Startup and reaping distinguish a missing callback from an accepted
+result with unreadable lists. The latter still owns the invocation.
+Recheck its identity and contents before a linked diagnosis. Never
+treat it as an omission or as valid terminal cleanup evidence.
+
+If startup observes a live producer or a Pause hold, the periodic sweep on
+that boot can revisit the refusal after release. Warm-up, stale heartbeat,
+positive death, first flag and full TTL still apply. Recheck the task,
+generation, unheld entry, absence of a winner and renewed death evidence
+under the original writer. Exact native closure remains a separate source
+of proof. Replacement or cancellation prevents the handoff. This grants
+no native release, policy spend, retries or ordinary v2 death handling.
+
+The startup reaper applies its stale follow-up rule to the pre-sweep
+population. Fresh runnable follow-ups use the existing post-binding queue
+publication and token deduplication. The durable invocation remains the
+launch authority.
+
 ### D37 daily logical workflow audit
 
 The existing integrity-monitor tick also invokes one bounded, supervised
@@ -703,7 +740,8 @@ conservative. No schema or new clock is added.
 Startup preserves current-session result consumption with a missing or
 inconclusive PID, before requiring positive death proof for failure; otherwise
 it uses the existing FAILED, daemon_restart_failure and bounded parent tail.
-Periodic recovery retains stale-heartbeat/warm-up, first flag, fingerprint
+Except for the [unanswered refusal](#refused-root-escalations-thr-460)
+handoff, periodic recovery retains stale-heartbeat/warm-up, first flag, fingerprint
 consumption and TTL CANCELLED/zombie_cancelled behavior, including unchanged
 v2 handling outside this ordinary exception. Before flag/clear/terminal writes,
 the existing root/DB writer rechecks the exact task, entries, hold and ownership;

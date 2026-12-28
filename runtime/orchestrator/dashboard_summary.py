@@ -505,7 +505,7 @@ def compute_escalations_open(db: Database, *, now: datetime) -> list[EscalationR
         payload = (current_escalation or {}).get("payload") or {}
         stored_reason = payload.get("reason") or payload.get("question") or ""
         projected = derive_current_escalation_reason(
-            task_status="escalated", audit_rows=episode_rows,
+            task_status="escalated", audit_rows=episode_rows, db=db,
         )
         assert projected is not None
         reason = projected.primary or projected.secondary or stored_reason

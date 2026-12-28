@@ -521,13 +521,17 @@ def repository_preparation_closed(events: list[dict]) -> bool:
     return complete
 
 
-def _decode_task_result_row(row: sqlite3.Row | dict[str, Any]) -> dict:
-    """The shared SELECT * representation used by readers and startup closure."""
+def _decode_task_result_row(row: sqlite3.Row | dict[str, Any], *, for_display: bool = False) -> dict:
+    """Authority and cleanup reads stay strict. Only detail can show an unknown list."""
     decoded = dict(row)
-    if decoded.get("risks_flagged"):
-        decoded["risks_flagged"] = json.loads(decoded["risks_flagged"])
-    if decoded.get("waiting_on_job_ids"):
-        decoded["waiting_on_job_ids"] = json.loads(decoded["waiting_on_job_ids"])
+    for key in ("risks_flagged", "waiting_on_job_ids"):
+        if decoded.get(key):
+            try:
+                decoded[key] = json.loads(decoded[key])
+            except (ValueError, RecursionError):
+                if not for_display:
+                    raise
+                decoded[key] = None
     return decoded
 
 
@@ -4031,6 +4035,92 @@ class TasksMixin:
             self._refresh_chain_child_uncommitted(task.id)
             return True
 
+    def _escalation_refusal(self, task_id: str, agent: str, sid: str, step: int) -> dict | None:
+        """One bounded receipt for this invocation. Caller holds the database lock."""
+        row = self._conn.execute(
+            """SELECT id, payload, timestamp FROM audit_log
+               WHERE task_id=? AND agent=? AND action='escalation_refused'
+                 AND json_extract(payload,'$.session_id')=? AND json_extract(payload,'$.step')=?
+               ORDER BY id DESC LIMIT 1""", (task_id, agent, sid, step),
+        ).fetchone()
+        return dict(id=row["id"], timestamp=row["timestamp"], **json.loads(row["payload"])) if row else None
+
+    @_synchronized
+    def escalate_unreadable_completion(self, task_id: str, row: dict) -> str | None:
+        """Quarantine only the exact accepted root. Retain all result/receipt bytes."""
+        if self._conn.in_transaction:
+            raise RuntimeError("unreadable completion requires an independent writer")
+        agent, sid = row["agent"], row["session_id"]
+        with self._conn:
+            self._conn.execute("BEGIN IMMEDIATE").close()
+            # Recheck the same raw bytes under the writer. A recovery ledger
+            # pins one immutable result even if a later row shares its SID.
+            current = self.get_accepted_task_completion_recovery_result(task_id=task_id, agent=agent)
+            if current is None:
+                current = self.get_callback_result_row(task_id, agent, sid)
+            if current != row:
+                return None
+            reason = (f"{task_id} accepted result {row['id']} at {row['created_at']} but could not "
+                      "reconstruct the completion. Inspect the original result before resolving.")
+            if self._escalate_runtime_uncommitted(task_id, reason=reason, agent=agent,
+                    reason_code="unreadable_completion", now=datetime.now(timezone.utc).isoformat(),
+                    state_predicate="""task_type='task' AND status='in_progress' AND cancelled_at IS NULL
+                        AND block_kind IS NULL AND assigned_agent=? AND current_session_id=?
+                        AND NOT EXISTS (SELECT 1 FROM authority_policy_v2_attempts WHERE result_id=?)""",
+                    state_args=(agent, sid, row["id"])):
+                return reason
+        return None
+
+    @_synchronized
+    def settle_escalation_refusal(self, task_id: str, agent: str, sid: str, step: int,
+                                  *, restart: bool = False) -> str | None:
+        """A refusal is not omission. Only the still-unanswered owner can close it."""
+        if self._conn.in_transaction:
+            raise RuntimeError("escalation settlement requires an independent writer")
+        with self._conn:
+            self._conn.execute("BEGIN IMMEDIATE").close()
+            return self._settle_escalation_refusal_uncommitted(task_id, agent, sid, step, restart=restart)
+
+    def _settle_escalation_refusal_uncommitted(self, task_id: str, agent: str, sid: str, step: int,
+                                                *, restart: bool) -> str | None:
+        """Compose with the original Pause writer for an unknown producer."""
+        if not self._conn.in_transaction:
+            raise RuntimeError("escalation handoff requires a writer")
+        refusal = self._escalation_refusal(task_id, agent, sid, step)
+        if not refusal:
+            return None
+        if self.get_callback_result_id(task_id, agent, sid) is not None:
+            return None
+        claim = self.get_claimed_task_completion_recovery(task_id=task_id, agent=agent)
+        if claim and claim["recovery_session_id"] != sid:
+            return None
+        now = datetime.now(timezone.utc).isoformat()
+        reason = (f"{task_id} step {step} submitted an invalid escalation at {refusal['timestamp']}. "
+                  f"Fields needing correction: {', '.join(refusal['fields'])}. "
+                  "The session closed without a valid request. Founder intervention is required.")
+        if not self._escalate_runtime_uncommitted(
+                task_id, reason=reason, agent=agent, reason_code="invalid_escalation", now=now,
+                state_predicate="""status='in_progress' AND cancelled_at IS NULL AND block_kind IS NULL
+                    AND assigned_agent=? AND current_session_id=? AND orchestration_step_count=?""",
+                state_args=(agent, sid, step), refusal_audit_id=refusal["id"]):
+            return None
+        if claim:
+            state = ("expired" if now >= claim["expires_at"] else
+                     "restart_settled" if restart else "superseded")
+            changed = self._conn.execute(
+                """UPDATE task_completion_recoveries SET state=?,settled_at=?
+                   WHERE task_id=? AND agent=? AND recovery_session_id=? AND state='claimed'
+                     AND accepted_result_id IS NULL AND accepted_result_session_id IS NULL""",
+                (state, now, task_id, agent, sid))
+            if changed.rowcount != 1:
+                raise RuntimeError("unaccepted recovery changed")
+            if restart:
+                self._conn.execute(
+                    """UPDATE jobs SET status='failed', reason='task_ended', finished_at=?,
+                       duration_ms=COALESCE(duration_ms,0) WHERE task_id=? AND status='running'""",
+                    (now, task_id))
+        return reason
+
     def _claim_task_completion_recovery_uncommitted(
         self, *, task_id: str, agent: str, origin_session_id: str,
         recovery_session_id: str, provider_session_id: str,
@@ -4038,11 +4128,13 @@ class TasksMixin:
     ) -> bool:
         """Reuse original checks in a caller-owned admission transaction."""
         task = self._conn.execute(
-            "SELECT status, cancelled_at, assigned_agent, current_session_id "
+            "SELECT status, cancelled_at, assigned_agent, current_session_id, orchestration_step_count "
             "FROM tasks WHERE id = ?", (task_id,)
         ).fetchone()
         if task is None or task["cancelled_at"] is not None or task["status"] != TaskStatus.IN_PROGRESS.value \
                 or task["assigned_agent"] != agent or task["current_session_id"] != origin_session_id:
+            return False
+        if self._escalation_refusal(task_id, agent, origin_session_id, task["orchestration_step_count"]):
             return False
         existing = self._conn.execute(
             "SELECT 1 FROM task_results WHERE task_id = ? AND agent = ? AND session_id = ?",
@@ -5134,11 +5226,53 @@ class TasksMixin:
         return True
 
     @_synchronized
-    def get_task_results(self, task_id: str) -> list[dict]:
+    def escalation_read_fits(self, task_id: str, *, result_id: int | None = None) -> bool:
+        """Size one proof row or both complete detail histories before SELECT *.
+
+        Count stored bytes (including JSON escaping), not characters in the
+        decoded request. The caller holds the coherent task snapshot. Allow
+        space for scalar columns, NULLs and record headers in each row.
+        """
+        from runtime.infrastructure.memory_collection import (
+            MAX_CENSUS_READ_BYTES, MAX_CENSUS_READ_ROWS, MAX_CENSUS_ROW_BYTES, _census_budget,
+        )
+        columns = ("task_id agent session_id status output_summary decision_json learnings risks_flagged "
+                   "output_dir created_at waiting_on_job_ids verdict local_ci")
+        sources = [("task_results", columns)]
+        if result_id is None:
+            sources.append(("audit_log", "task_id agent action payload timestamp"))
+        count = total = 0
+        with _census_budget() as budget:
+            for table, names in sources:
+                # octet_length reads the record header on newer SQLite.
+                widths = [f"octet_length({name})" if sqlite3.sqlite_version_info >= (3, 43)
+                          else f"length(CAST({name} AS BLOB))" for name in names.split()]
+                width = "256+" + "+".join(f"coalesce({value},0)" for value in widths)
+                where = "task_id=?" if result_id is None else "task_id=? AND id=?"
+                params = (task_id,) if result_id is None else (task_id, result_id)
+                try:
+                    n, amount, largest = self._conn.execute(
+                        f"SELECT count(*),total(size),max(size) FROM "
+                        f"(SELECT {width} AS size FROM {table} WHERE {where} LIMIT ?)",
+                        (*params, MAX_CENSUS_READ_ROWS + 1)).fetchone()
+                except sqlite3.DataError as exc:
+                    if exc.sqlite_errorcode == sqlite3.SQLITE_TOOBIG:
+                        return False
+                    raise
+                count += n
+                total += int(amount)
+                if (largest or 0) > MAX_CENSUS_ROW_BYTES:
+                    return False
+            return ((result_id is None or count == 1)
+                    and count + budget.sql_rows <= MAX_CENSUS_READ_ROWS
+                    and total + budget.sql_bytes <= MAX_CENSUS_READ_BYTES)
+
+    @_synchronized
+    def get_task_results(self, task_id: str, *, for_display: bool = False) -> list[dict]:
         rows = self._conn.execute(
             "SELECT * FROM task_results WHERE task_id = ? ORDER BY id", (task_id,)
         ).fetchall()
-        return [_decode_task_result_row(row) for row in rows]
+        return [_decode_task_result_row(row, for_display=for_display) for row in rows]
 
     @_synchronized
     def get_agent_task_results(self, agent: str, since: str | None = None) -> list[dict]:
@@ -5165,15 +5299,31 @@ class TasksMixin:
     def get_latest_task_result(
         self, task_id: str, agent: str, session_id: str,
     ) -> dict | None:
-        row = self._conn.execute(
+        """Typed evidence, including cleanup. A malformed list must fail the read."""
+        row = self.get_callback_result_row(task_id, agent, session_id)
+        return _decode_task_result_row(row) if row is not None else None
+
+    @_synchronized
+    def get_callback_result_id(self, task_id: str, agent: str, session_id: str) -> int | None:
+        """An accepted callback fences omission and retry even if its payload is unreadable."""
+        with closing(self._conn.execute(
+            """SELECT id FROM task_results WHERE task_id=? AND agent=? AND session_id=?
+               ORDER BY id DESC LIMIT 1""", (task_id, agent, session_id),
+        )) as rows:
+            row = rows.fetchone()
+            return row["id"] if row is not None else None
+
+    @_synchronized
+    def get_callback_result_row(self, task_id: str, agent: str, session_id: str) -> dict | None:
+        """Raw exact callback for arbitration and reconstruction, never proof of success."""
+        with closing(self._conn.execute(
             """SELECT * FROM task_results
                WHERE task_id = ? AND agent = ? AND session_id = ?
                ORDER BY id DESC LIMIT 1""",
             (task_id, agent, session_id),
-        ).fetchone()
-        if row is None:
-            return None
-        return _decode_task_result_row(row)
+        )) as rows:
+            row = rows.fetchone()
+            return dict(row) if row is not None else None
 
     @_synchronized
     def get_latest_completion_report(

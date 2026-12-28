@@ -82,9 +82,10 @@ def build_forward_body_from_thread(
                 label = f"Task {tid} escalated" + (
                     f" (chain root {orig})" if orig and orig != tid else ""
                 )
-                reason = (payload.get("reason") or "").strip()
+                from runtime.orchestrator.escalation_reason import escalation_preview
+                reason = escalation_preview(payload)
                 if reason:
-                    label += f": {reason[:240]}"
+                    label += f": {reason}"
                 rendered.append(f"(system: {label})")
             else:
                 rendered.append(f"(system: {tag})")

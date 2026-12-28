@@ -1,3 +1,4 @@
+import { EscalationText } from '@/shared/EscalationText';
 import { identityInitials, useFounderName, useKnownAgentIds, useNamingDeliveryOptions, usePreflightAddresses, usePreflightNamingDelivery, NamingDeliveryError, namingAddressError } from '@/hooks/identities';
 import { needsNamingDelivery } from '@/lib/threadMentions';
 import { IdentityName } from '@/shared/identities/IdentityName';
@@ -2706,7 +2707,7 @@ function EscalationCard({
     const ro = new ResizeObserver(measure);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [reason, open]);
+  }, [reason, open, t]);
 
   return (
     <div className="bg-surface-raised border-border-default border-l-attention mx-auto w-full max-w-xl rounded-md border border-l-3 px-3.5 py-2.75">
@@ -2727,7 +2728,9 @@ function EscalationCard({
           id={bodyId}
           className={`text-caption text-text-secondary mt-1.25 leading-relaxed break-words whitespace-pre-wrap ${open ? '' : 'line-clamp-2'}`}
         >
-          {reason}
+          {payload.escalation_reason
+            ? <EscalationText value={payload.escalation_reason} t={t} />
+            : reason}
         </p>
       )}
       {((reason && (clamped || open)) || (slug && taskId)) && (
@@ -2854,7 +2857,9 @@ function describeSystem(
       return (
         <>
           {render('threads.page.system.taskEscalated', { task: taskLinkFor(taskId) })}
-          {reason ? ` · ${reason}` : ''}
+          {payload.escalation_reason
+            ? <EscalationText value={payload.escalation_reason} t={t} />
+            : reason ? ` · ${reason}` : ''}
         </>
       );
     }
