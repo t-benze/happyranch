@@ -6,7 +6,7 @@ import { Button } from '@/design-system/primitives/Button';
 import { Card } from '@/design-system/primitives/Card';
 import { Dialog, DialogContent, DialogTitle } from '@/design-system/primitives/Dialog';
 import { useTranslation } from '@/hooks/i18n';
-import { identities, settings } from '@/lib/api';
+import { ApiError, identities, settings } from '@/lib/api';
 import type { MessageKey } from '@/lib/i18n';
 import { useRemoteHost } from '@/lib/remotePolicy';
 import { MemoryConnectionForm } from './MemoryConnectionForm';
@@ -15,7 +15,7 @@ import { denied, fitsRequest, recovery } from './connection';
 
 type Props = { owner: boolean; available: boolean; slug: string | null };
 type Modal = 'scope' | 'add' | 'disable' | { remove: string };
-type Page = 'loading' | 'denied' | 'unavailable' | Workspace;
+type Page = 'loading' | 'denied' | 'unavailable' | (Workspace & { activeIds: ReadonlySet<string> | null });
 
 function readable(status: settings.MemoryConnectionStatus): boolean {
   if (typeof status?.revision !== 'string' || !status.revision.trim()) return false;
@@ -79,17 +79,28 @@ function OwnerPanel({ slug }: { slug: string }): JSX.Element {
         return;
       }
       const names = new Map<string, string>();
+      const activeIds = new Set<string>();
       if (!status.issue) {
-        const roster = await identities.listIdentities(slug, signal);
+        let roster;
+        try {
+          roster = await identities.listIdentities(slug, signal);
+        } catch (error) {
+          // Only a roster server error can fall back to this load's owner status.
+          if (signal.aborted) return;
+          if (!(error instanceof ApiError) || error.status !== 500 || denied(error)) throw error;
+          setPage({ slug, status, names, activeIds: null });
+          return;
+        }
         if (signal.aborted) return;
         for (const agent of roster.identities) {
-          if (agent.kind === 'agent' && agent.lifecycle === 'active' &&
-              agent.naming_status === 'ready' && agent.addressable_name) {
+          if (agent.kind !== 'agent' || agent.lifecycle !== 'active') continue;
+          activeIds.add(agent.canonical_id);
+          if (agent.naming_status === 'ready' && agent.addressable_name) {
             names.set(agent.canonical_id, agent.addressable_name);
           }
         }
       }
-      setPage({ slug, status, names });
+      setPage({ slug, status, names, activeIds });
     } catch (error) {
       if (!signal.aborted) setPage(denied(error) ? 'denied' : 'unavailable');
     }
@@ -206,7 +217,11 @@ function OwnerPanel({ slug }: { slug: string }): JSX.Element {
                       <p className="text-text-secondary">{t('settings.memory.separate')}</p>
                     </>
                   )}
-                  {!page.names.size && <p role="status">{t('settings.memory.empty')}</p>}
+                  {page.activeIds === null ? (
+                    <p role="alert" className={warning}>{t('settings.memory.rosterUnavailable')}</p>
+                  ) : !page.names.size && (!enabled || !page.activeIds.size) && (
+                    <p role="status">{t('settings.memory.empty')}</p>
+                  )}
                   <div className={row}>
                     {page.names.size > 0 && (
                       <Button type="button" ref={opener} className={`${action} ${enabled ? 'text-accent-text' : 'w-full @md:w-auto'}`}
@@ -235,10 +250,13 @@ function OwnerPanel({ slug }: { slug: string }): JSX.Element {
                       <code className="min-w-0 text-xs leading-4.5 font-medium">
                         {agentLabel(page.names, agent)}
                       </code>
-                      {!page.names.has(agent) && <span>{t('settings.memory.former')}</span>}
+                      {page.activeIds && !page.activeIds.has(agent) && <span>{t('settings.memory.former')}</span>}
                       <Button type="button" variant="ghost" className="text-feedback-danger" aria-haspopup="dialog"
                         aria-label={t('settings.memory.removeLabel', { agent: agentLabel(page.names, agent) })}
                         onClick={event => open(event.currentTarget, { remove: agent })}>{t('settings.memory.remove')}</Button>
+                      {page.activeIds?.has(agent) && !page.names.has(agent) && (
+                        <span className="text-text-secondary">{t('settings.memory.nameUnavailable')}</span>
+                      )}
                     </div>
                   ))}
                 </>

@@ -10,7 +10,14 @@ alone cannot authorize a read or write.
 
 The panel reads owner status and current identities for this org. It displays
 current names, shows permanent IDs in the summary and binds only those IDs.
-Refresh discards the snapshot. An unavailable former ID remains removable.
+Refresh discards the snapshot. If the roster alone returns HTTP 500, the
+owner can still confirm removal by enrolled ID or turn off sharing using
+the revision from this read. New grants require a readable roster. Access
+loss or a failed status read clears the controls.
+
+An active agent whose name is unavailable keeps its grant. Show the ID
+and offer a refresh. Only absent or inactive agents get removal guidance.
+Only active agents with ready names appear in the selection list.
 Unreadable storage does not mean off. The owner can retry the read or confirm
 revocation of all grants, even when the key service is locked.
 

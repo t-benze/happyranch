@@ -1331,6 +1331,8 @@ export const zhCN: Record<MessageKey, MessageValue> = {
   'settings.memory.loading': "正在检查记忆设置…",
   'settings.memory.unavailable': "无法读取当前设置或智能体列表。请检查连接并刷新，然后再更改设置。",
   'settings.memory.refresh': "刷新状态",
+  'settings.memory.rosterUnavailable': "无法加载智能体列表。请刷新以查看名称并选择智能体。",
+  'settings.memory.nameUnavailable': "智能体仍在使用中，暂时无法显示名称。请刷新重试。",
   'settings.memory.empty': "没有可选的在用智能体。请检查组织并刷新。",
   'settings.memory.former': "该智能体不可用。请先移除此 ID，再添加其他智能体。",
   'settings.memory.locked': "无法读取记忆设置。此前的授权可能仍然有效。请解锁系统密钥服务并刷新，或关闭所有智能体的共享。",

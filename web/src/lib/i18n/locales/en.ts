@@ -1381,6 +1381,8 @@ export const en = {
   'settings.memory.loading': "Checking memory settings…",
   'settings.memory.unavailable': "Couldn’t read the current settings or agent list. Check the connection and refresh before making changes.",
   'settings.memory.refresh': "Refresh status",
+  'settings.memory.rosterUnavailable': "Couldn’t load the agent list. Refresh to see names and choose agents.",
+  'settings.memory.nameUnavailable': "This agent is active, but its name is unavailable. Refresh to try again.",
   'settings.memory.empty': "No active agents are available to select. Check the organization and refresh.",
   'settings.memory.former': "Unavailable. Remove this ID before adding more agents.",
   'settings.memory.locked': "Memory storage is unreadable. Existing consent may still be in place. Unlock the system key service and refresh, or turn off sharing for everyone.",
