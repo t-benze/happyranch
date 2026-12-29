@@ -4215,12 +4215,14 @@ captured after one second of stale heartbeat, with the eight stalest retained.
 This earlier diagnostic threshold does not relax acceptance and covers the
 watchdog's sampling window near the two-second limit, without selecting the
 retired Python suite. The full private harness refuses
-success for a loop gap over two seconds, admission over sixty seconds on either
-boot, or any unloaded/held org before or after deferred validation. The same
+success for a missing or invalid gap on either boot, a maximum over two seconds,
+admission over sixty seconds on either boot, or any unloaded/held org before or
+after deferred validation. Gap failures alone still allow safe teardown. The same
 focused command covers real synthetic-file capture and teardown through the
 harness CLI: deletion on failed runs and by default, read-only directories,
 symlink safety, `/tmp` target refusal, explicit diagnosis retention, missing
-process-reap proofs, malformed private receipts and nested-mount refusal. The
+process-reap proofs even with positive inner observations, malformed private
+receipts and nested-mount refusal. The
 socket-free paired fixtures use real startup, protected logging, registration,
 shutdown and ASGI acknowledgement with controlled native effects. They include
 full-only, mixed and deferred validation, missing or misdirected work,

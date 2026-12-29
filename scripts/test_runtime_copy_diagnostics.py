@@ -1687,6 +1687,12 @@ def inner_command(harness: SimpleNamespace, setup: dict, recovery: object, inten
             inner['integrity_lifecycle'] = dict(status='PASS', copy=True, shutdown=True,
                 companion=dict(status='PASS', pages=60, rows=2, build_match=True, outcome='incomplete', reaped=True))
             module.write_json(results / 'observations.json', inner)
+        if case in MISSING_REAPS:
+            assert code == 0
+            filename, field = MISSING_REAPS[case]
+            (results / filename).unlink()
+            inner[field] = True
+            module.write_json(results / 'observations.json', inner)
         if case == 'teardown':
             (results / 'launch.private.json').write_text('malformed secret-canary')
         return subprocess.CompletedProcess(argv, code)
@@ -1790,7 +1796,7 @@ def test_early_hold_writers(smoke: str, refusal: str, harness: SimpleNamespace, 
 
 
 def recovered(probe: ModuleType, org: object, setup: dict, manifest: dict, case: str,
-              monkeypatch: pytest.MonkeyPatch) -> dict:
+              monkeypatch: pytest.MonkeyPatch, recovery_gap: float | None) -> dict:
     assert manifest['unfinished_session'] == setup['unfinished_session']
     tid = manifest['unfinished_session']['task_id']
     db = org.db
@@ -1818,7 +1824,7 @@ def recovered(probe: ModuleType, org: object, setup: dict, manifest: dict, case:
             return 200, {'task_id':tid}
         return 200, {'messages':[dict(body_markdown='Private synthetic QA reply.', speaker=m['agent'])]}
 
-    output = dict(boot_seconds=.1, max_loop_gap_seconds=.25)
+    output = dict(boot_seconds=.1, max_loop_gap_seconds=recovery_gap)
     monkeypatch.setattr(probe, 'OBSERVATIONS', output)
     monkeypatch.setattr(probe, 'time', Clock())
     monkeypatch.setattr(probe, 'http', smoke)
@@ -1833,6 +1839,18 @@ def recovered(probe: ModuleType, org: object, setup: dict, manifest: dict, case:
     return output
 
 
+MISSING_REAPS = {
+    'missing-scope-reap': ('launch.private.json', 'scope_child_reaped'),
+    'missing-bwrap-reap': ('bwrap-launch.private.json', 'bwrap_reaped'),
+}
+# Setup sample, recovery sample, expected combined maximum.
+GAP_CASES = {
+    'missing-recovery-gap': (.75, None, None),
+    'missing-setup-gap': (None, .25, None),
+    'invalid-recovery-gap': (.75, False, None),
+    'gap-limit': (0, 2, 2),
+    'over-gap-limit': (2.000001, .25, 2.000001),
+}
 PASS_CASES = ('success','full','double','delay','idle-job','deadline-first','deadline-second',
               'full-mixed','mixed-full','swap','engine1')
 DEFERRED_FAILURES = ('lost-commit','failed-finish','failed-tail','pending-tail')
@@ -1844,7 +1862,8 @@ FAIL_CASES = ('copy-child','copy-role','copy-commit','copy-bytes','copy-attempt'
               *DEFERRED_FAILURES)
 
 
-@pytest.mark.parametrize('case', [*PASS_CASES,*FAIL_CASES,'unattributed','teardown','sql','sid','zero','two'])
+@pytest.mark.parametrize('case', [*PASS_CASES, *FAIL_CASES, *MISSING_REAPS, *GAP_CASES,
+                                  'unattributed', 'teardown', 'sql', 'sid', 'zero', 'two'])
 def test_phase_writers(case: str, harness: SimpleNamespace, probe: ModuleType,
                        monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture) -> None:
     phase_writers(case, harness, probe, monkeypatch, capsys)
@@ -1854,7 +1873,10 @@ def phase_writers(case, harness, probe, monkeypatch, capsys):
     from runtime.daemon.queue import TaskQueue
     from scripts.workflow_storage_fixture import populate_sequential
 
-    lights = 0 if case in ('missing-sample','full','idle-job','late-job','hidden-full','borrow-full','invalid-read',
+    passes = case in PASS_CASES or case == 'gap-limit'
+    retain = case == 'teardown' or case in MISSING_REAPS
+    lights = 0 if case in (*MISSING_REAPS, *GAP_CASES,
+                           'missing-sample','full','idle-job','late-job','hidden-full','borrow-full','invalid-read',
                            'missing-close','missing-ack','missing-completion') else (
         2 if case in ('double','wrong-root','lost-binding','swap') else 1)
     with ExitStack() as stack:
@@ -1898,7 +1920,8 @@ def phase_writers(case, harness, probe, monkeypatch, capsys):
                 with closing(load_org(live / 'runtime/orgs/family')) as initial, initial.db._lock:
                     populate_sequential(initial.db, settled=True, org_slug='family')
         monkeypatch.setattr(probe, 'STARTUP', startup)
-        probe.OBSERVATIONS['max_loop_gap_seconds'] = .75
+        setup_gap, recovery_gap, expected_gap = GAP_CASES.get(case, (.75, .25, .75))
+        probe.OBSERVATIONS['max_loop_gap_seconds'] = setup_gap
         private = {}
         setup = asyncio.run(selected(probe, org, 'dispatch' if health else 'timely', monkeypatch,
                                      companion=light, health=health, private=private))
@@ -1909,7 +1932,7 @@ def phase_writers(case, harness, probe, monkeypatch, capsys):
         setup['startup_reads'][0]['values'] = ['private-parameter-canary', private]
         def recovery(manifest: dict) -> dict:
             assert light is not None
-            return recovered(probe, org, setup, manifest, case, monkeypatch)
+            return recovered(probe, org, setup, manifest, case, monkeypatch, recovery_gap)
         intents = []
         harness.phases = inner_command(harness, setup, recovery, intents, case, monkeypatch)
         monkeypatch.setattr(harness.module, 'private_command', getattr(harness, 'wrap_launch', harness.phases))
@@ -1946,16 +1969,23 @@ def phase_writers(case, harness, probe, monkeypatch, capsys):
         assert (case == 'sql' or 'Traceback' not in diagnostic), diagnostic
         public = exports(harness, capsys, private=private)
         local = json.loads(harness.evidence.read_text())
-        assert code == (0 if case in PASS_CASES else 1), (local.get('failure'), local.get('integrity_lifecycle'))
+        if case in MISSING_REAPS:
+            _, field = MISSING_REAPS[case]
+            assert [r.get(field) is True for r in (local, public)] == [False, False]
+            assert local['retained_reason'] == 'unsafe_teardown:' + field
+            assert 'retained_reason' not in public and not harness.measured_sizes
+        if case != 'sql':
+            assert [r['max_loop_gap_seconds'] for r in (local, public)] == [expected_gap, expected_gap]
+        assert code == (0 if passes else 1), (local.get('failure'), local.get('integrity_lifecycle'))
         assert local['live_comparison']['differences'] == [diff]
         assert local['runtime_tree_path'] == str(harness.target)
-        assert local['runtime_tree_deleted'] is (case != 'teardown')
-        assert not harness.target.exists() if case != 'teardown' else harness.target.exists()
+        assert local['runtime_tree_deleted'] is public['runtime_tree_deleted'] is (not retain)
+        assert harness.target.is_dir() if retain else not harness.target.exists()
         assert len(intents) == int(case != 'sql')
         if intents:
             assert intents == [('kill', '/tmp/hr-source/scripts/qa/runtime_copy_daemon.py')]
             assert local['owned_signal_audit'][0] == dict(operation='kill', direct_popen_child=True, within_owned_cgroup=True)
-        if case == 'teardown':
+        if retain:
             assert local['retained_reason'].startswith('unsafe_teardown:')
             assert local['retained_path'] == str(harness.target)
             assert local['bytes_freed'] == public['bytes_freed'] == 0
@@ -1963,9 +1993,10 @@ def phase_writers(case, harness, probe, monkeypatch, capsys):
             assert local['bytes_freed'] == local['runtime_tree_bytes_before_delete'] == harness.measured_sizes[0] > 0
             assert local['retained_path'] is local['retained_reason'] is None
         for result in (local, public):
-            assert result['end_to_end'] == ('PASS' if case in PASS_CASES else 'FAIL')
+            assert result['end_to_end'] == ('PASS' if passes else 'FAIL')
             assert result['daemon_reaped'] and result['private_manager_reaped'] and result['private_bus_reaped']
-            if case != 'teardown':
+            if not retain:
+                assert result['scope_child_reaped'] is result['bwrap_reaped'] is True
                 assert result['bytes_freed'] == harness.measured_sizes[0]
                 assert all(type(result[k]) is int for k in ('target_free_bytes_before','target_free_bytes_after'))
             assert result['live_comparison']['all_differences_attributed'] is (case != 'unattributed')
@@ -2030,14 +2061,19 @@ def phase_writers(case, harness, probe, monkeypatch, capsys):
                     else:
                         assert set(hold) == {'reason','reader'}
             else:
-                assert result['max_loop_gap_seconds'] == .75
-                if case == 'teardown':
-                    # Malformed scope receipt loses the independent reap proof,
-                    # even though every original log-order check still passes.
+                assert boot['max_loop_gap_seconds'] == setup_gap
+                if retain:
                     grade = result['integrity_lifecycle']
                     assert grade['status'] == 'FAIL' and not grade['copy_build_match']
                     assert grade['monitor_clear_close_before_shutdown_complete']
-                    assert len(grade['boots']) == 2 and all(b['load_before_light_attach'] for b in grade['boots'])
+                    if case == 'teardown':
+                        assert len(grade['boots']) == 2 and all(b['load_before_light_attach'] for b in grade['boots'])
+                    else:
+                        # Without both receipts the raw full-only logs cannot prove zero obligations.
+                        other = 'bwrap_reaped' if case == 'missing-scope-reap' else 'scope_child_reaped'
+                        assert result[other] is True
+                        assert grade['copy'] is grade['shutdown'] is False
+                        assert grade['boots'] == [dict(pending=0, attached=0, load_before_light_attach=False)] * 2
                     assert grade['companion']['status'] == 'PASS'
                 else:
                     check_grade(result['integrity_lifecycle'], case, lights)

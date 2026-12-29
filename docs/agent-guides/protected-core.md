@@ -339,7 +339,7 @@ unfinished-session scenario, measurement methods and these observations:
 | Boot time | Elapsed time from process start to startup complete (`Application startup complete` / `startup_total`). |
 | Org loading | Record loaded/held counts and `held_orgs`: each org slug, closed reason, and matching original startup diagnostics (step, source file/line and code-only stack). Missing attribution is explicit; exception text, SQL values and other frame locals are excluded. All configured orgs must load with none held on both boots, before and after deferred validation; preserve every hold on failure. |
 | Admission | Time from process start to admission open is **<= 60 s**. Export redacted `scope_blocks` at the admission wait boundary (including timeout) and after smoke: public counts by kind, registered reason codes and truncation/unavailable flags, without org/agent/session/record identities or generations. |
-| Event-loop responsiveness | The maximum observed gap across both boots and smoke actions must be **<= 2 s**. Diagnostic capture starts after one second of stale heartbeat so watchdog sampling can observe borderline delays; it retains the eight stalest source-relative code stacks, with no locals or copied values. Diagnostic capture does not change acceptance. |
+| Event-loop responsiveness | The maximum observed gap across both boots and smoke actions must be **<= 2 s**. Both boots must supply a valid measurement. A missing or invalid sample leaves the maximum unknown and fails the run. Diagnostic capture starts after one second of stale heartbeat so watchdog sampling can observe borderline delays; it retains the eight stalest source-relative code stacks, with no locals or copied values. Diagnostic capture does not change acceptance. |
 | Thread reply | One thread reply succeeds on the copy. |
 | Task launch | One task launch succeeds on the copy. |
 | Unfinished session | Copy-only SIGKILL, original session identity retained, real restart-failure audit, recovery outcome and seconds recorded. |
@@ -406,7 +406,11 @@ Deletion is the default, on both successful and failed runs; the existing
 `--delete` option remains accepted. A failed smoke, capture or LIVE comparison
 does not prevent deletion once it is safe. The harness removes only the root
 it created, after proving the owned scope inactive, cgroup absent and all
-private processes reaped (or that no launch was attempted). It makes directories
+private processes reaped (or that no launch was attempted). Only `launch.private.json`
+can prove the scope child was reaped and only `bwrap-launch.private.json` can
+prove bwrap was reaped. Inner observations cannot supply either proof. A missing
+proof fails integrity and retains the root with its exact reason.
+The harness makes directories
 owner-writable through no-follow directory descriptors, never changes linked
 targets or traverses another filesystem, refuses nested mounts (including bind
 mounts), and verifies the root is absent after removal.

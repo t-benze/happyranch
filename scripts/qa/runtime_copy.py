@@ -1058,9 +1058,13 @@ def inside() -> int:
                 record = dict(start=start, pid=daemon.pid, facts=observed.pop('integrity_private', None))
                 proof['phases'].append(record)
                 if phase == "recovery":
-                    result.update(observed)
-                    result["max_loop_gap_seconds"] = max(observed.get("max_loop_gap_seconds") or 0,
-                        result["unfinished_session_setup"].get("max_loop_gap_seconds") or 0)
+                    setup = result["unfinished_session_setup"]
+                    result.update(observed, unfinished_session_setup=setup)
+                    setup_gap = project(setup.get("max_loop_gap_seconds"), float)
+                    recovery_gap = project(observed.get("max_loop_gap_seconds"), float)
+                    result["max_loop_gap_seconds"] = (
+                        max(setup_gap, recovery_gap) if setup_gap is not None and recovery_gap is not None else None
+                    )
                     break
                 result["unfinished_session_setup"] = observed
                 require(confirmed(observed), "unfinished_session_setup_failed")
@@ -1440,7 +1444,9 @@ def main() -> int:
         observations = results / "observations.json"
         if observations.exists():
             inner = report(json.loads(observations.read_text(), object_pairs_hook=companion.unique), local=True)
-            inner.pop('integrity_lifecycle', None)  # Only the parent can qualify either producer.
+            # Inner observations cannot qualify the producers or prove either launcher's reap.
+            for key in ("integrity_lifecycle", "scope_child_reaped", "bwrap_reaped"):
+                inner.pop(key, None)
             result.update(inner)
         else:
             result["failure"] = "venue_failed_before_observations"
@@ -1505,12 +1511,12 @@ def main() -> int:
             result["namespace_processes_quiescent"] = bool(result["owned_scope_inactive"] and result["owned_cgroup_absent"])
             comparison = result["live_comparison"]
             if bwrap_receipt.exists():
-                receipt = json.loads(bwrap_receipt.read_text())
+                receipt = companion.read_private(bwrap_receipt)
                 result["outer_owned_signal_audit"] = receipt.get("owned_signal_audit", [])
                 result["bwrap_reaped"] = receipt.get("bwrap_reaped", False)
             scope_receipt = results / "launch.private.json"
             if scope_receipt.exists():
-                receipt = json.loads(scope_receipt.read_text())
+                receipt = companion.read_private(scope_receipt)
                 result["outer_owned_signal_audit"] = result.get("outer_owned_signal_audit", []) + receipt.get("owned_signal_audit", [])
                 result["scope_child_reaped"] = receipt.get("scope_child_reaped", False)
             result["no_outside_owned_scope_signal"] = bool(result.get("preflight", {}).get("delegated_cgroup_verified")
