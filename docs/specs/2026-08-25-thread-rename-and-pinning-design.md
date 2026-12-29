@@ -182,9 +182,11 @@ sentences) to stay in parity with the audit row shapes.
   server rule (TASK-5987), rolls back the exact snapshot (state + order) on
   failure, and invalidates on settle. `useRenameThread` patches the detail
   cache and invalidates the list.
-- Responsive seam (TASK-5987): the AppShell rail collapses from `w-rail`
-  (244px) to the compact `w-rail-narrow` (56px) icon rail below `md`
-  (768px) — nav labels stay in the a11y tree via `sr-only` — and the
+- Responsive seam (TASK-5987, THR-464): from `md` (768px), the AppShell
+  defaults to `w-rail` (244px) and remembers the desktop choice of that
+  width or the 56px icon rail. Below `md` it always uses the compact
+  `w-rail-narrow` (56px) layout without the toggle, retaining accessible
+  names via `sr-only` and preserving the desktop choice. The
   ThreadsPage header tabs+filter row wraps (`flex-wrap`) with the filter
   going full-width below `sm`, so the thread list is readable and actionable
   at 375x812 with no sliver/clip/overflow; OPEN and ARCHIVED buckets share

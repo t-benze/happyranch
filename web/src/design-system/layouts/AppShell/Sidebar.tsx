@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { createContext, useContext, useRef, useState } from 'react';
 import * as SelectPrimitive from '@radix-ui/react-select';
 import {
   Book,
@@ -15,6 +15,8 @@ import {
   type LucideProps,
   MessageSquare,
   Moon,
+  PanelLeftClose,
+  PanelLeftOpen,
   Settings,
   SquareCheck,
   Terminal,
@@ -26,6 +28,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/design-system/primitives/Tooltip';
+import { Button } from '@/design-system/primitives/Button';
 import { AddOrgDialog } from '@/features/orgs/AddOrgDialog';
 import { useDashboardSummary } from '@/hooks/dashboard';
 import { useTranslation } from '@/hooks/i18n';
@@ -38,6 +41,41 @@ import { useThreadRoutes } from '@/hooks/threads';
 import { useOpenConnection } from '@/shared/connection/openConnection';
 import { useOrgSlugOptional } from '@/lib/orgSlug';
 import { features } from '@/config/features';
+
+import { useSidebarLayout } from './useSidebarLayout';
+
+const IconRail = createContext(false);
+
+function RailHint({ label, children, switcher }: { label: string; children: React.ReactElement; switcher?: boolean }): JSX.Element {
+  // Radix dismisses a tooltip on ancestor scroll, including the scroll
+  // caused by Tab bringing a link into view. Keep that keyboard hint open.
+  const [focused, setFocused] = useState(false);
+  const [open, setOpen] = useState(false);
+  return (
+    <Tooltip open={!!label && (focused || open)} onOpenChange={setOpen} delayDuration={0} disableHoverableContent>
+      <TooltipTrigger
+        asChild
+        onFocus={(event) => setFocused(event.currentTarget.matches(':focus-visible'))}
+        onBlur={() => setFocused(false)}
+      >
+        {children}
+      </TooltipTrigger>
+      {label && (
+        <TooltipContent
+          side="right"
+          sideOffset={switcher ? 10 : 16}
+          alignOffset={switcher ? 40 : 0}
+          align={switcher ? 'start' : 'center'}
+          hideWhenDetached
+          onEscapeKeyDown={() => setFocused(false)}
+          className="bg-text-primary text-surface-canvas shadow-pasture-sm pointer-events-none max-w-60 border-0 px-2.25 py-0.5 text-xs font-semibold break-words"
+        >
+          {label}
+        </TooltipContent>
+      )}
+    </Tooltip>
+  );
+}
 
 /**
  * IA-1: Grouped left sidebar + desktop window chrome, retiring the legacy tab bar.
@@ -71,6 +109,13 @@ export function Sidebar(): JSX.Element {
   const isPrototype = location.pathname.startsWith('/__prototypes');
   const orgsQuery = useOrgsList();
   const [addOrgOpen, setAddOrgOpen] = useState(false);
+  const { rail, switcher, toggle, wide, expanded, flip } = useSidebarLayout();
+  // Select suppresses outside pointers and restores focus on dismissal.
+  // Only its adjacent toggle stays clickable and takes focus on that path.
+  const [orgOpen, setOrgOpen] = useState(false);
+  const togglingFromMenu = useRef(false);
+  const action = t(expanded ? 'shell.collapseSidebar' : 'shell.expandSidebar');
+  const ToggleIcon = expanded ? PanelLeftClose : PanelLeftOpen;
   const routes = useThreadRoutes();
   // THR-387 S1b: a native recovery state met before any org is known (startup
   // on `/`) would leave Settings disabled. Only then, Settings opens the
@@ -119,6 +164,8 @@ export function Sidebar(): JSX.Element {
 
   return (
     <aside
+      ref={rail}
+      id="primary-sidebar"
       role="navigation"
       aria-label={t('shell.nav.primary')}
       className="border-border-default bg-surface-sunken w-rail-narrow md:w-rail flex h-full shrink-0 flex-col border-r"
@@ -127,57 +174,68 @@ export function Sidebar(): JSX.Element {
           org switcher (BUG-01/08). Keeps the existing org-switch route logic. */}
       <section aria-label={t('shell.orgSwitcher')} className="flex shrink-0 flex-col">
         <SelectPrimitive.Root
+          onOpenChange={setOrgOpen}
           value={activeSlug ?? undefined}
           onValueChange={onOrgChange}
           disabled={!switchEnabled}
         >
-          <SelectPrimitive.Trigger asChild aria-label={t('shell.activeOrg')}>
-            <button
-              type="button"
-              // THR-376 sidebar (TASK-18017): Pasture `.org` — an inset rounded
-              // block (margin 4px 12px 8px, padding 8px 10px, radius 12px,
-              // gap 10px, hover --surface). Below md the 56px icon rail keeps a
-              // tighter inset so the 30px brandmark still fits.
-              className="hover:bg-surface-raised focus-visible:ring-accent-default group mx-1 mt-1 mb-2 flex items-center gap-2.5 rounded-md px-2 py-2 text-left transition-colors focus-visible:ring-2 focus-visible:outline-none disabled:cursor-not-allowed md:mx-3 md:px-2.5"
-            >
-              <Brandmark />
-              {/* TASK-5987: below md the rail collapses to icons only — the
-                  wordmark + context line are hidden but stay in the DOM; the
-                  combobox keeps its "Active org" label. */}
-              <span className="min-w-0 flex-1 flex-col max-md:hidden md:flex">
-                <span className="font-['Baloo_2',sans-serif] text-[1rem] leading-normal font-extrabold tracking-[-0.03em]">
-                  <span className="text-brand-foreground">Happy</span>
-                  <span className="text-text-primary">Ranch</span>
-                </span>
-                {/* Context line — "Day N · <team>" (BUG-08). Day-N is the real
-                    org_age_days from the dashboard summary; the team is the active
-                    org slug. On a brand-new org (org_age_days 0/undefined) the day
-                    token degrades away, leaving the bare slug — never "Day 0". */}
-                {/* Pasture `.org-sub`: 11px, one --ink-3 colour throughout. */}
-                <span className="text-text-muted truncate text-[0.6875rem] leading-normal">
-                  {activeSlug ? (
-                    orgAgeDays && orgAgeDays > 0 ? (
-                      <>
-                        <span>{t('shell.dayCount', { count: orgAgeDays })}</span>{' '}
-                        · <span>{activeSlug}</span>
-                      </>
+          <RailHint switcher label={orgOpen ? '' : activeSlug ? `${t('shell.activeOrg')} · ${activeSlug}` : t('shell.noOrg')}>
+            <SelectPrimitive.Trigger asChild aria-label={t('shell.activeOrg')}>
+              <button
+                ref={switcher}
+                type="button"
+                className="hover:bg-surface-raised focus-visible:ring-accent-default group mx-1 mt-1 mb-2 flex items-center gap-2.5 rounded-md px-2 py-2 text-left transition-colors focus-visible:ring-2 focus-visible:outline-none disabled:cursor-not-allowed md:relative md:h-14 md:min-w-0 md:pr-8 md:pl-2.25"
+              >
+                <Brandmark />
+                {/* TASK-5987: below md the rail collapses to icons only — the
+                    wordmark + context line are hidden but stay in the DOM; the
+                    combobox keeps its "Active org" label. */}
+                <span className="min-w-0 flex-1 flex-col overflow-hidden whitespace-nowrap max-md:hidden md:flex md:opacity-(--sidebar-brand)">
+                  <span className="font-['Baloo_2',sans-serif] text-[1rem] leading-normal font-extrabold tracking-[-0.03em]">
+                    <span className="text-brand-foreground">Happy</span>
+                    <span className="text-text-primary">Ranch</span>
+                  </span>
+                  {/* Context line — "Day N · <team>" (BUG-08). Day-N is the real
+                      org_age_days from the dashboard summary; the team is the active
+                      org slug. On a brand-new org (org_age_days 0/undefined) the day
+                      token degrades away, leaving the bare slug — never "Day 0". */}
+                  {/* Pasture `.org-sub`: 11px, one --ink-3 colour throughout. */}
+                  <span className="text-text-muted truncate text-[0.6875rem] leading-normal">
+                    {activeSlug ? (
+                      orgAgeDays && orgAgeDays > 0 ? (
+                        <>
+                          <span>{t('shell.dayCount', { count: orgAgeDays })}</span>{' '}
+                          · <span>{activeSlug}</span>
+                        </>
+                      ) : (
+                        <span>{activeSlug}</span>
+                      )
                     ) : (
-                      <span>{activeSlug}</span>
-                    )
-                  ) : (
-                    t('shell.noOrg')
-                  )}
+                      t('shell.noOrg')
+                    )}
+                  </span>
                 </span>
-              </span>
-              {/* Pasture `.org .chev`: --ink-3, flips 180deg while the popover is open. */}
-              <ChevronDown
-                size={14}
-                aria-hidden="true"
-                className="text-text-muted hidden shrink-0 transition-transform duration-150 group-data-[state=open]:rotate-180 md:block"
-              />
-            </button>
-          </SelectPrimitive.Trigger>
-          <OrgSelectContent>
+                {/* Pasture `.org .chev`: --ink-3, flips 180deg while the popover is open. */}
+                <ChevronDown
+                  size={14}
+                  aria-hidden="true"
+                  className="text-text-muted hidden shrink-0 transition-transform duration-150 group-data-[state=open]:rotate-180 md:absolute md:right-4.5 md:block md:opacity-(--sidebar-brand)"
+                />
+              </button>
+            </SelectPrimitive.Trigger>
+          </RailHint>
+          <OrgSelectContent
+            wide={wide}
+            expanded={expanded}
+            onOutside={(target) => { togglingFromMenu.current = target === toggle.current; }}
+            onClose={(event) => {
+              if (togglingFromMenu.current) {
+                event.preventDefault();
+                toggle.current?.focus({ preventScroll: true });
+                togglingFromMenu.current = false;
+              }
+            }}
+          >
             {orgs.map((o) => (
               <OrgSelectItem key={o.slug} value={o.slug} badge={identityInitials(o.slug)}>
                 {o.slug}
@@ -195,74 +253,103 @@ export function Sidebar(): JSX.Element {
         </SelectPrimitive.Root>
       </section>
 
-      <nav
-        aria-label={t('shell.nav.primaryItems')}
-        // Pasture `.nav`: padding 4px 12px 12px, rows stacked with no gap.
-        className="relative flex min-h-0 flex-1 scroll-py-1 flex-col overflow-y-auto px-3 pt-1 pb-3"
-      >
-        <SidebarNavItem {...sidebarLink('dashboard', true)} icon={House}>
-          {t('shell.nav.home')}
-        </SidebarNavItem>
-        <SidebarNavItem
-          to={routes.inboxForOrg(activeSlug ?? '')}
-          enabled={!!activeSlug}
-          icon={MessageSquare}
+      {wide && (
+        <div className="relative flex shrink-0 items-center gap-2.5 px-3 pb-2">
+          <Button
+            ref={toggle}
+            type="button"
+            variant="outline"
+            size="icon"
+            aria-label={action}
+            aria-expanded={expanded}
+            aria-controls="primary-sidebar"
+            onClick={flip}
+            className={`peer relative after:absolute after:inset-0 border-border-strong bg-surface-raised text-text-secondary shadow-pasture-sm hover:bg-surface-raised hover:text-text-primary active:bg-accent-soft active:text-accent-text focus:ring-accent-text focus-visible:ring-accent-text shrink-0 p-0 focus:ring-2 focus:ring-offset-2 [&_svg]:size-5 ${orgOpen ? 'pointer-events-auto' : ''}`}
+          >
+            <ToggleIcon aria-hidden="true" strokeWidth={1.75} />
+          </Button>
+          <span className="bg-border-default h-px flex-1 opacity-(--sidebar-label)" />
+          <span
+            aria-hidden="true"
+            className={`bg-text-primary text-surface-canvas shadow-pasture-sm pointer-events-none absolute -top-6 left-13.5 z-50 hidden w-max rounded-sm px-2.25 py-0.5 text-xs font-semibold peer-hover:block peer-focus-visible:block ${
+              orgOpen ? 'translate-y-[calc(var(--sidebar-label)*var(--spacing)*6)]' : 'translate-y-[calc(var(--sidebar-label)*var(--spacing)*7.5)]'
+            }`}
+          >
+            {action}
+          </span>
+        </div>
+      )}
+
+      <IconRail.Provider value={!wide || !expanded}>
+        <nav
+          aria-label={t('shell.nav.primaryItems')}
+          // Pasture `.nav`: padding 4px 12px 12px, rows stacked with no gap.
+          className="relative flex min-h-0 flex-1 scroll-py-1 flex-col overflow-x-hidden overflow-y-auto px-3 pt-1 pb-3 [scrollbar-width:none]"
         >
-          {t('shell.nav.threads')}
-        </SidebarNavItem>
-        <SidebarNavItem {...sidebarLink('tasks', true)} icon={SquareCheck}>
-          {t('shell.nav.tasks')}
-        </SidebarNavItem>
-        <SidebarNavItem {...sidebarLink('workflows', true)} icon={WorkflowsIcon}>
-          {t('shell.nav.workflows')}
-        </SidebarNavItem>
-        <SidebarNavItem {...sidebarLink('jobs', true)} icon={Terminal}>
-          {t('shell.nav.jobs')}
-        </SidebarNavItem>
-        <SidebarNavItem {...sidebarLink('todos', true)} icon={ListTodo}>
-          {t('shell.nav.todos')}
-        </SidebarNavItem>
-        <SidebarNavItem {...sidebarLink('agents', true)} icon={Users}>
-          {t('shell.nav.agents')}
-        </SidebarNavItem>
-        {features.work_hours_ui && (
-          <SidebarNavItem {...sidebarLink('work-hours', true)} icon={Clock}>
-            {t('shell.nav.workHours')}
+          <SidebarNavItem {...sidebarLink('dashboard', true)} icon={House}>
+            {t('shell.nav.home')}
           </SidebarNavItem>
-        )}
-        <SidebarNavItem {...sidebarLink('skills', true)} icon={Lightbulb}>
-          {t('shell.nav.skills')}
-        </SidebarNavItem>
-        <SidebarNavItem {...sidebarLink('kb', true)} icon={Book}>
-          {t('shell.nav.knowledge')}
-        </SidebarNavItem>
-        <SidebarNavItem {...sidebarLink('audit', true)} icon={FileText}>
-          {t('shell.nav.audit')}
-        </SidebarNavItem>
-        <SidebarNavItem {...sidebarLink('dreams', true)} icon={Moon}>
-          {t('shell.nav.dreams')}
-        </SidebarNavItem>
-        <SidebarNavItem {...sidebarLink('usage', true)} icon={ChartLine}>
-          {t('shell.nav.usage')}
-        </SidebarNavItem>
-      </nav>
+          <SidebarNavItem
+            to={routes.inboxForOrg(activeSlug ?? '')}
+            enabled={!!activeSlug}
+            icon={MessageSquare}
+          >
+            {t('shell.nav.threads')}
+          </SidebarNavItem>
+          <SidebarNavItem {...sidebarLink('tasks', true)} icon={SquareCheck}>
+            {t('shell.nav.tasks')}
+          </SidebarNavItem>
+          <SidebarNavItem {...sidebarLink('workflows', true)} icon={WorkflowsIcon}>
+            {t('shell.nav.workflows')}
+          </SidebarNavItem>
+          <SidebarNavItem {...sidebarLink('jobs', true)} icon={Terminal}>
+            {t('shell.nav.jobs')}
+          </SidebarNavItem>
+          <SidebarNavItem {...sidebarLink('todos', true)} icon={ListTodo}>
+            {t('shell.nav.todos')}
+          </SidebarNavItem>
+          <SidebarNavItem {...sidebarLink('agents', true)} icon={Users}>
+            {t('shell.nav.agents')}
+          </SidebarNavItem>
+          {features.work_hours_ui && (
+            <SidebarNavItem {...sidebarLink('work-hours', true)} icon={Clock}>
+              {t('shell.nav.workHours')}
+            </SidebarNavItem>
+          )}
+          <SidebarNavItem {...sidebarLink('skills', true)} icon={Lightbulb}>
+            {t('shell.nav.skills')}
+          </SidebarNavItem>
+          <SidebarNavItem {...sidebarLink('kb', true)} icon={Book}>
+            {t('shell.nav.knowledge')}
+          </SidebarNavItem>
+          <SidebarNavItem {...sidebarLink('audit', true)} icon={FileText}>
+            {t('shell.nav.audit')}
+          </SidebarNavItem>
+          <SidebarNavItem {...sidebarLink('dreams', true)} icon={Moon}>
+            {t('shell.nav.dreams')}
+          </SidebarNavItem>
+          <SidebarNavItem {...sidebarLink('usage', true)} icon={ChartLine}>
+            {t('shell.nav.usage')}
+          </SidebarNavItem>
+        </nav>
 
-      {/* Footer — Settings + account row (BUG-07). */}
-      {/* Keep the collapsed rail wide enough for the avatar at 200% text.
-          Pasture `.side-foot`: 10px 12px padding from md up, gap 4px. */}
-      <div className="border-border-default mt-auto flex shrink-0 flex-col gap-1 border-t px-0 py-2.5 md:px-3">
-        <SidebarNavItem
-          state={onSettings ? location.state : undefined}
-          to={onSettings ? location.pathname + location.search + location.hash : settingsEntry}
-          enabled={!isPrototype && (!!activeSlug || !!recovery || (desktop && onSettings))}
-          icon={Settings}
-        >
-          {t('shell.nav.settings')}
-        </SidebarNavItem>
-        {/* Account row — avatar + the human Founder's current name. */}
-        {(activeSlug || !desktop) && <AccountRow />}
-      </div>
+        {/* Footer — Settings + account row (BUG-07). */}
+        {/* Keep the collapsed rail wide enough for the avatar at 200% text.
+            Pasture `.side-foot`: 10px 12px padding from md up, gap 4px. */}
+        <div className="border-border-default mt-auto flex shrink-0 flex-col gap-1 border-t px-0 py-2.5 md:px-3">
+          <SidebarNavItem
+            state={onSettings ? location.state : undefined}
+            to={onSettings ? location.pathname + location.search + location.hash : settingsEntry}
+            enabled={!isPrototype && (!!activeSlug || !!recovery || (desktop && onSettings))}
+            icon={Settings}
+          >
+            {t('shell.nav.settings')}
+          </SidebarNavItem>
+          {/* Account row — avatar + the human Founder's current name. */}
+          {(activeSlug || !desktop) && <AccountRow />}
+        </div>
 
+      </IconRail.Provider>
       {!isPrototype && <AddOrgDialog open={addOrgOpen} onOpenChange={setAddOrgOpen} />}
     </aside>
   );
@@ -278,42 +365,54 @@ function BoundAccountRow(): JSX.Element {
 }
 function AccountRowView({ name }: { name: string }): JSX.Element {
   const { t } = useTranslation();
+  const iconRail = useContext(IconRail);
+  const label = t('shell.account.label', { name, role: t('shell.account.founder') });
   // Keyboard reachable as account context after the footer-pinned Settings item.
   return (
-    <div
-      tabIndex={0}
-      aria-label={t('shell.account.label', { name, role: t('shell.account.founder') })}
-      // Pasture `.founder`: padding 6px 8px from md up, radius-sm, hover --surface.
-      className="hover:bg-surface-raised focus-visible:ring-accent-default flex items-center justify-center gap-2.5 rounded-sm px-0 py-1.5 transition-colors focus-visible:ring-2 focus-visible:outline-none md:justify-start md:px-2"
-    >
-      {/* Pasture `.avatar` is 26px; the primitive's md step is 30px. `!`
-          wins over the primitive's own size class without changing it. */}
-      <Avatar initials={identityInitials(name)} tone="founder" size="md" className="size-6.5!" />
-      <span className="min-w-0 flex-col max-md:hidden md:flex">
-        <span className="text-text-primary text-body-sm truncate font-semibold">{name}</span>
-        <span className="text-text-muted truncate text-[0.6875rem] leading-normal">
-          {t('shell.account.founder')}
+    <RailHint label={iconRail ? label : ''}>
+      <div
+        role="group"
+        tabIndex={0}
+        aria-label={label}
+        // Pasture `.founder`: padding 6px 8px from md up, radius-sm, hover --surface.
+        className="hover:bg-surface-raised focus-visible:ring-accent-default flex items-center justify-center gap-2.5 rounded-sm px-0 py-1.5 transition-colors focus-visible:ring-2 focus-visible:outline-none md:justify-start md:gap-0 md:pl-0.75"
+      >
+        {/* Pasture `.avatar` is 26px; the primitive's md step is 30px. `!`
+            wins over the primitive's own size class without changing it. */}
+        <Avatar initials={identityInitials(name)} tone="founder" size="md" className="size-6.5!" />
+        <span className="min-w-0 flex-col overflow-hidden whitespace-nowrap max-md:hidden md:ml-2.5 md:flex md:opacity-(--sidebar-label)">
+          <span className="text-text-primary text-body-sm truncate font-semibold">{name}</span>
+          <span className="text-text-muted truncate text-[0.6875rem] leading-normal">
+            {t('shell.account.founder')}
+          </span>
         </span>
-      </span>
-    </div>
+      </div>
+    </RailHint>
   );
 }
 
 /**
  * Sidebar-local org popover (Pasture `.org-pop`): --elevated fill, --border-2
- * border, radius 12, padding 5, 4px below the header and inset 6px on each
- * side. Built on Radix Select directly so the shared `SelectContent` /
+ * border, radius 12, padding 5. Keep the button and its hint clear. Built on Radix Select directly so the shared `SelectContent` /
  * `SelectItem` (check on the left) stay unchanged for every other caller.
  */
-function OrgSelectContent({ children }: { children: React.ReactNode }): JSX.Element {
+function OrgSelectContent({ children, wide, expanded, onOutside, onClose }: {
+  children: React.ReactNode;
+  wide: boolean;
+  expanded: boolean;
+  onOutside: (target: EventTarget | null) => void;
+  onClose: (event: Event) => void;
+}): JSX.Element {
   return (
     <SelectPrimitive.Portal>
       <SelectPrimitive.Content
         position="popper"
         side="bottom"
         align="start"
-        sideOffset={4}
-        alignOffset={6}
+        sideOffset={wide ? (expanded ? 32 : 13) : 4}
+        alignOffset={wide ? 46 : 6}
+        onPointerDownOutside={(event) => onOutside(event.target)}
+        onCloseAutoFocus={onClose}
         className="border-border-strong bg-surface-overlay text-text-primary shadow-pasture-lg data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 relative z-50 max-h-96 w-[calc(var(--radix-select-trigger-width)-(--spacing(3)))] min-w-48 overflow-hidden rounded-md border"
       >
         <SelectPrimitive.Viewport className="p-1.25">{children}</SelectPrimitive.Viewport>
@@ -418,17 +517,29 @@ export function SidebarNavItem({
   icon: LucideIcon | React.ComponentType<LucideProps>;
   tooltip?: string;
 }): JSX.Element {
+  const iconRail = useContext(IconRail);
+  const hint = iconRail && typeof children === 'string' ? children : '';
+  const content = (
+    <>
+      <span className="grid shrink-0 place-items-center md:w-8">
+        <Icon size={17} aria-hidden="true" className="opacity-85 group-aria-[current=page]:opacity-100" />
+      </span>
+      <span className="sr-only md:not-sr-only md:ml-1 md:min-w-0 md:overflow-hidden md:whitespace-nowrap md:opacity-(--sidebar-label)">
+        {children}
+      </span>
+    </>
+  );
+  const row = 'text-nav flex shrink-0 items-center justify-center gap-2.5 rounded-sm px-2 py-1.5 md:h-9 md:justify-start md:gap-0 md:px-0 md:py-2';
   if (!enabled) {
     const span = (
       <span
-        className="text-text-muted text-nav flex cursor-not-allowed items-center justify-center gap-2.5 rounded-sm px-2 py-1.5 font-medium md:justify-start md:gap-2.75 md:px-2.5 md:py-2"
+        className={`${row} text-text-muted cursor-not-allowed font-medium`}
         aria-disabled="true"
       >
-        <Icon size={17} aria-hidden="true" className="shrink-0 opacity-85" />
-        <span className="sr-only md:not-sr-only">{children}</span>
+        {content}
       </span>
     );
-    if (!tooltip) return span;
+    if (!tooltip) return <RailHint label={hint}>{span}</RailHint>;
     return (
       <Tooltip>
         <TooltipTrigger asChild>{span}</TooltipTrigger>
@@ -437,26 +548,14 @@ export function SidebarNavItem({
     );
   }
   return (
-    <NavLink
-      to={to}
-      state={state}
-      className={({ isActive }) =>
-        // THR-376 PR2: Pasture `[data-dir="a"] .nav-item.active` — accent-soft
-        // fill, accent-text ink, weight 600, no left bar; rows 13.5px/500.
-        // THR-376 PR12: `.nav-item` padding 8px 10px and gap 11px from md up.
-        // Below md the 56px icon rail keeps the base py-1.5 px-2 gap-2.5 rows.
-        `group flex items-center gap-2.5 rounded-sm px-2 py-1.5 md:gap-2.75 md:px-2.5 md:py-2 text-nav transition-colors focus-visible:ring-2 focus-visible:outline-none focus-visible:ring-accent-default justify-center md:justify-start ${
-          isActive
-            ? 'bg-accent-soft text-accent-text font-semibold'
-            : 'text-text-secondary font-medium hover:bg-surface-raised hover:text-text-primary'
-        }`
-      }
-    >
-      {/* Pasture `.nav-item .ico`: 17px at .85 opacity, full opacity when active. */}
-      <Icon size={17} aria-hidden="true" className="shrink-0 opacity-85 group-aria-[current=page]:opacity-100" />
-      {/* TASK-5987: sr-only below md keeps the accessible name when the rail
-          collapses to icons; md+ restores the visible label. */}
-      <span className="sr-only md:not-sr-only">{children}</span>
-    </NavLink>
+    <RailHint label={hint}>
+      <NavLink
+        to={to}
+        state={state}
+        className={`${row} group text-text-secondary font-medium transition-colors hover:bg-surface-raised focus-visible:relative focus-visible:z-10 focus-visible:ring-2 focus-visible:outline-none focus-visible:ring-accent-default aria-[current=page]:bg-accent-soft aria-[current=page]:text-accent-text aria-[current=page]:font-semibold`}
+      >
+        {content}
+      </NavLink>
+    </RailHint>
   );
 }

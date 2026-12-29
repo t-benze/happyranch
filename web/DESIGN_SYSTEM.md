@@ -179,7 +179,7 @@ Feature compositions keep using the stable `@/design-system/...` import paths.
   count loads the page passes `messageCount={null}` and the sub-line shows the
   thread id alone, never raw participant ids). The
   thread-detail properties rail uses `--spacing-rail-wide` (300px,
-  `md:w-rail-wide`); the 244px `--spacing-rail` stays the AppShell rail.
+  `md:w-rail-wide`); the expanded AppShell uses the 244px `--spacing-rail`.
   Detail, onboarding and story headings are not migrated yet.
 - `Card` and `CardHeader` (`primitives/Card.tsx`, THR-376 PR7) are Pasture
   ds.css `.card` / `.card-pad` / `.card-head` / `.card-title`: `bg-surface-raised`
@@ -334,10 +334,16 @@ Feature compositions keep using the stable `@/design-system/...` import paths.
 - The `Sidebar` active nav row follows Pasture `[data-dir="a"]
   .nav-item.active`: `bg-accent-soft text-accent-text font-semibold`, with no
   left bar or border. Nav rows use `text-nav` (13.5px) at weight 500, and the
-  brand mark is 30px. From `md` up, rows follow ds.css `.nav-item` padding
-  8px 10px and gap 11px (`md:py-2 md:px-2.5 md:gap-2.75`, THR-376 PR12);
-  below `md` the 56px icon rail keeps its base `py-1.5 px-2 gap-2.5` rows
-  unchanged.
+  brand mark is 30px. From `md` up, the outlined icon Button (32px) sits
+  below the org switcher and above the scrolling nav. THR-464 Draft 3 keeps
+  the button, brand, destination icons, Settings and avatar centred 28px
+  from the left edge in both layouts. Desktop rows stay 36px high. The
+  sidebar defaults to `w-rail` (244px) and folds to `w-rail-narrow` (56px).
+  A reversible 180ms cosine ease moves the edge and adjacent content together.
+  Single-line labels fade before running out of room. Hover and keyboard
+  focus expose icon labels. Load, restore, viewport changes and reduced
+  motion settle without a slide. Below `md` the 56px compact rail keeps
+  its base `py-1.5 px-2 gap-2.5` rows and omits the toggle.
 - Colour contrast (THR-376 seq9, WCAG AA). `web/design/pasture-ds.css` is
   the visual authority for Direction A light/dark colour values; it is a
   reference copy only and is not imported by the app build. `tokens.css`

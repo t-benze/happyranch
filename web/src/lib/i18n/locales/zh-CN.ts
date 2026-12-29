@@ -896,6 +896,8 @@ export const zhCN: Record<MessageKey, MessageValue> = {
   'shell.nav.primary': '主导航',
   'shell.nav.primaryItems': '主导航项',
   'shell.orgSwitcher': '组织切换器',
+  'shell.collapseSidebar': '收起侧边栏',
+  'shell.expandSidebar': '展开侧边栏',
   'shell.activeOrg': '当前组织',
   'shell.addOrgOption': '新建组织',
   'shell.noOrg': '无组织',
