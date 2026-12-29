@@ -26,6 +26,7 @@ if TYPE_CHECKING:
     from runtime.remote_access.pairing import PinnedPairingManager
 
 from runtime.remote_access.models import Decision, Header, RemoteRequest
+from runtime.remote_access.streams import StreamClosed
 from runtime.remote_access.attachment_reads import client_socket
 from runtime.remote_access.thread_uploads import PROOF_HEADER, UploadBody, upload_route
 from runtime.remote_access.normalization import NormalizationError, normalize_request
@@ -146,13 +147,18 @@ def parse_request(handler: BaseHTTPRequestHandler) -> RemoteRequest:
     )
 
 
-def send_json(handler: BaseHTTPRequestHandler, status: int, payload: dict) -> None:
-    """Send a small JSON error/status response and close the connection."""
+def _prepare_json(handler: BaseHTTPRequestHandler, status: int, payload: dict) -> bytes:
     body = json.dumps(payload).encode("utf-8")
     handler.send_response(status)
     handler.send_header("Content-Type", "application/json")
     handler.send_header("Content-Length", str(len(body)))
     handler.send_header("Connection", "close")
+    return body
+
+
+def send_json(handler: BaseHTTPRequestHandler, status: int, payload: dict) -> None:
+    """Send a small JSON error/status response and close the connection."""
+    body = _prepare_json(handler, status, payload)
     handler.end_headers()
     handler.wfile.write(body)
     handler.wfile.flush()
@@ -164,9 +170,39 @@ def serve_decision(handler: BaseHTTPRequestHandler, decision: Decision) -> None:
     for attachment overflow/busy); allowed HTTP relays the loopback response; allowed
     SSE pumps the tracked stream until EOF/closure (fail closed on
     revocation — the sealed handle raises and the pump terminates)."""
+    reason = decision.denied.reason if decision.denied else None
+    denial_status = 503 if reason in {"release_verification_refused", "source_verification_refused"} else _DENY_STATUS
+    if getattr(decision.stream, "managed_sse", False):
+        handle = decision.stream
+        try:
+            if handle.closed:
+                return
+            # Even an ordinary open failure can race a seal between decision
+            # and delivery. Never flush these headers through the generic writer.
+            body = b""
+            if decision.allowed:
+                handler.send_response(200)
+                handler.send_header("Content-Type", "text/event-stream")
+                handler.send_header("Connection", "close")
+            else:
+                body = _prepare_json(handler, denial_status, {"error": decision.audit_category or "denied"})
+            handler.connection.setblocking(False)
+            handle.write_sse(handler.connection, b"".join(handler._headers_buffer) + b"\r\n" + body)
+            handler._headers_buffer.clear()
+            if decision.allowed:
+                while (chunk := handle.receive()) is not None:
+                    handle.write_sse(handler.connection, chunk)
+        except (OSError, StreamClosed):
+            return
+        finally:
+            try:
+                handle.close()
+            except Exception:
+                # The registry retains the failed ID. Never send another
+                # response or forward a raw transport error to socketserver.
+                handler.close_connection = True
+        return
     if not decision.allowed:
-        category = decision.audit_category or "denied"
-        reason = decision.denied.reason if decision.denied else None
         if reason in {"attachment_response_too_large", "attachment_reads_busy"}:
             # Fixed bytes and no upstream headers, across every provider.
             handler.close_connection = True
@@ -179,8 +215,7 @@ def serve_decision(handler: BaseHTTPRequestHandler, decision: Decision) -> None:
             handler.wfile.write(body)
             handler.wfile.flush()
             return
-        status = 503 if reason in {"release_verification_refused", "source_verification_refused"} else _DENY_STATUS
-        send_json(handler, status, {"error": category})
+        send_json(handler, denial_status, {"error": decision.audit_category or "denied"})
         return
     if decision.response is not None:
         handler.send_response(decision.response.status)
