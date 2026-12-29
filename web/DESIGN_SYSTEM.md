@@ -337,8 +337,9 @@ Feature compositions keep using the stable `@/design-system/...` import paths.
   brand mark is 30px. From `md` up, the outlined icon Button (32px) sits
   below the org switcher and above the scrolling nav. THR-464 Draft 3 keeps
   the button, brand, destination icons, Settings and avatar centred 28px
-  from the left edge in both layouts. Desktop rows stay 36px high. The
-  sidebar defaults to `w-rail` (244px) and folds to `w-rail-narrow` (56px).
+  from the left edge in both layouts. Desktop rows stay 36px high with
+  Pasture padding of 8px 10px and an 11px gap (`md:py-2 md:px-2.5 md:gap-2.75`).
+  The sidebar defaults to `w-rail` (244px) and folds to `w-rail-narrow` (56px).
   A reversible 180ms cosine ease moves the edge and adjacent content together.
   Single-line labels fade before running out of room. Hover and keyboard
   focus expose icon labels. Load, restore, viewport changes and reduced

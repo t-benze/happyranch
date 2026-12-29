@@ -1,4 +1,4 @@
-import { createContext, useContext, useRef, useState } from 'react';
+import { createContext, forwardRef, useContext, useRef, useState } from 'react';
 import * as SelectPrimitive from '@radix-ui/react-select';
 import {
   Book,
@@ -348,7 +348,6 @@ export function Sidebar(): JSX.Element {
           {/* Account row — avatar + the human Founder's current name. */}
           {(activeSlug || !desktop) && <AccountRow />}
         </div>
-
       </IconRail.Provider>
       {!isPrototype && <AddOrgDialog open={addOrgOpen} onOpenChange={setAddOrgOpen} />}
     </aside>
@@ -521,19 +520,19 @@ export function SidebarNavItem({
   const hint = iconRail && typeof children === 'string' ? children : '';
   const content = (
     <>
-      <span className="grid shrink-0 place-items-center md:w-8">
-        <Icon size={17} aria-hidden="true" className="opacity-85 group-aria-[current=page]:opacity-100" />
+      {/* Centre the glyph 16px into the row in either desktop layout. */}
+      <span className="flex shrink-0 justify-center md:-ml-0.5 md:w-4">
+        <Icon size={17} aria-hidden="true" className="shrink-0 opacity-85 group-aria-[current=page]:opacity-100" />
       </span>
-      <span className="sr-only md:not-sr-only md:ml-1 md:min-w-0 md:overflow-hidden md:whitespace-nowrap md:opacity-(--sidebar-label)">
+      <span className="sr-only md:not-sr-only md:min-w-0 md:overflow-hidden md:whitespace-nowrap md:opacity-(--sidebar-label)">
         {children}
       </span>
     </>
   );
-  const row = 'text-nav flex shrink-0 items-center justify-center gap-2.5 rounded-sm px-2 py-1.5 md:h-9 md:justify-start md:gap-0 md:px-0 md:py-2';
   if (!enabled) {
     const span = (
       <span
-        className={`${row} text-text-muted cursor-not-allowed font-medium`}
+        className="text-text-muted text-nav flex shrink-0 cursor-not-allowed items-center justify-center gap-2.5 rounded-sm px-2 py-1.5 font-medium md:h-9 md:justify-start md:gap-2.75 md:px-2.5 md:py-2"
         aria-disabled="true"
       >
         {content}
@@ -549,13 +548,29 @@ export function SidebarNavItem({
   }
   return (
     <RailHint label={hint}>
-      <NavLink
-        to={to}
-        state={state}
-        className={`${row} group text-text-secondary font-medium transition-colors hover:bg-surface-raised focus-visible:relative focus-visible:z-10 focus-visible:ring-2 focus-visible:outline-none focus-visible:ring-accent-default aria-[current=page]:bg-accent-soft aria-[current=page]:text-accent-text aria-[current=page]:font-semibold`}
-      >
+      <SidebarLink to={to} state={state}>
         {content}
-      </NavLink>
+      </SidebarLink>
     </RailHint>
   );
 }
+
+// Keep NavLink's class callback inside the trigger. Radix Slot otherwise
+// merges it as a string and loses the route's active styling.
+const SidebarLink = forwardRef<HTMLAnchorElement, React.ComponentPropsWithoutRef<typeof NavLink>>(
+  function SidebarLink(props, ref) {
+    return (
+      <NavLink
+        {...props}
+        ref={ref}
+        className={({ isActive }) =>
+          `group text-nav flex shrink-0 items-center justify-center gap-2.5 rounded-sm px-2 py-1.5 transition-colors focus-visible:relative focus-visible:z-10 focus-visible:ring-2 focus-visible:outline-none focus-visible:ring-accent-default md:h-9 md:justify-start md:gap-2.75 md:px-2.5 md:py-2 ${
+            isActive
+              ? 'bg-accent-soft text-accent-text font-semibold'
+              : 'text-text-secondary font-medium hover:bg-surface-raised hover:text-text-primary'
+          }`
+        }
+      />
+    );
+  },
+);
