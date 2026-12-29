@@ -547,3 +547,217 @@ def test_legacy_diy_credential_unaffected(monkeypatch):
         allowed = adapter.handle_request(req, now).allowed
         assert allowed, "legacy credential must remain accepted through the gateway"
         assert not adapter.handle_request(replace(req, headers=()), now).allowed
+
+
+@pytest.mark.parametrize("case", ["selected", "all", "lost", "quiet", "read", "sealed", "opening", "failed"])
+def test_managed_sse_revocation_on_wire(monkeypatch: pytest.MonkeyPatch, case: str) -> None:
+    """Exercise the real reader, ingress worker and control acknowledgement together."""
+    from contextlib import ExitStack
+    import http.client
+    import select
+    import time
+
+    from runtime.remote_access import forwarding, helper_control, httpd, streams
+    from scripts.test_invite_control import DIGEST, serving_control
+
+    both = case in {"all", "lost", "failed"}
+    owners = {"a", "b"} if both else {"a"}
+    affected = owners | ({"late"} if case == "opening" else set())
+    workers = {}
+    upstream = {}
+    clients = {}
+    seals = {}
+    receipts = []
+    reading = {name: threading.Event() for name in ("a", "b")}
+    lines = dict.fromkeys(reading, 0)
+    held = threading.Event()
+    sealed = threading.Event()
+    returned = threading.Event()
+    released_after_return = []
+    parse = httpd.parse_request
+    readline = http.client.HTTPResponse.readline
+    receive = streams._TrackedStream.receive
+    close_inner = streams._TrackedStream._close_inner
+    send = helper_control._send
+
+    def observe_worker(handler: httpd.BaseConnectorHandler) -> RemoteRequest:
+        parsed = parse(handler)
+        if label := handler.headers.get("X-Case"):
+            workers[label] = threading.current_thread()
+        return parsed
+
+    def observe_line(response: http.client.HTTPResponse, limit: int = -1) -> bytes:
+        name = next((k for k, t in workers.items() if t is threading.current_thread()), None)
+        if name in reading:
+            lines[name] += 1
+            if lines[name] == 5:  # both two-line control events already read
+                reading[name].set()
+        return readline(response, limit)
+
+    def observe_read(handle: streams._TrackedStream) -> bytes | None:
+        data = receive(handle)
+        if case in {"read", "sealed"} and data == b"data: held\n":
+            held.set()
+            # Force the gap between a completed receive and the actual write.
+            # A correct acknowledgement waits for the pump, so bound this pause.
+            if case == "sealed":
+                sealed.wait(2)
+            else:
+                released_after_return.append(returned.wait(.35))
+        return data
+
+    def at_close(handle: streams._TrackedStream) -> None:
+        # Outside the lifecycle lock, after this exact wrapper's seal. Never
+        # wait for another device here: revoke-all processes them serially.
+        name = next((k for k, device in devices.items() if device == handle.device_id), None)
+        if name in owners and name not in seals:
+            state, generation = supervisor.state_store.snapshot()
+            seals[name] = (handle._sealed, state.devices[handle.device_id].revoked, generation)
+            if case == "sealed":
+                # Let the pump attempt delivery while *both* sockets are
+                # still intact. Shutdown alone cannot protect this interval.
+                sealed.set()
+                workers[name].join(.5)
+            elif case not in {"quiet", "read"}:
+                upstream[name].sendall(f"data: post-{name}\n\n".encode())
+        close_inner(handle)
+
+    def terminal(connection: socket.socket, value: dict) -> None:
+        if value.get("result") == "ok" or "error" in value:
+            peers = [side[k] for side in (clients, upstream) for k in affected]
+            ready = select.select(peers, [], [], 0)[0]
+            receipts.append((value.get("result", value.get("error")), supervisor.registry.open_count(),
+                             sorted(k for k in affected if workers[k].is_alive()), len(ready)))
+            if case == "lost" and value.get("result") == "ok":
+                connection.shutdown(socket.SHUT_RDWR)
+                return
+        send(connection, value)
+
+    def drain(peer: socket.socket) -> bytes:
+        data = bytearray()
+        try:
+            while part := peer.recv(4096):
+                data.extend(part)
+        except ConnectionResetError:
+            pass
+        return bytes(data)
+
+    def accept() -> socket.socket:
+        peer = stack.enter_context(listener.accept()[0])
+        peer.settimeout(3)
+        with peer.makefile("rb") as incoming:
+            line = incoming.readline()
+            assert line.startswith(b"GET ")
+            http.client.parse_headers(incoming)
+        return peer
+
+    def progress(name: str, marker: bytes) -> None:
+        upstream[name].sendall(marker)
+        received = bytearray()
+        while not received.endswith(marker):
+            chunk = clients[name].recv(4096)
+            assert chunk
+            received.extend(chunk)
+
+    with ExitStack() as stack:
+        listener = stack.enter_context(socket.socket())
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        listener.settimeout(3)
+        # Only the synthetic loopback target replaces the installed verifier.
+        forwarder = forwarding.HttpLoopbackForwarder(forwarding.LoopbackTarget(*listener.getsockname()))
+        monkeypatch.setattr(supervisor_module, "HttpLoopbackForwarder", lambda *a, **kw: forwarder)
+        monkeypatch.setattr(httpd, "parse_request", observe_worker)
+        monkeypatch.setattr(http.client.HTTPResponse, "readline", observe_line)
+        monkeypatch.setattr(streams._TrackedStream, "receive", observe_read)
+        control, supervisor, path = stack.enter_context(serving_control(monkeypatch))
+        listeners = (supervisor._control_listener._thread, supervisor._provider._thread)
+        devices, credentials = {}, {}
+        for name in ("a", "b"):
+            devices[name], credentials[name] = grant(supervisor, path, "node-" + name, "synthetic-" + name)
+            clients[name] = stack.enter_context(connect(path, "node-" + name, credentials[name], "sse", name))
+            upstream[name] = accept()
+            # Connection: close detaches HTTPConnection.sock during getresponse.
+            upstream[name].sendall(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n")
+            progress(name, b"data: start\n\n")
+            progress(name, b"data: progress\n\n")
+            assert reading[name].wait(2)
+        assert supervisor.registry.open_count() == 2
+        if both:
+            control.reserve_invite(control.status().generation, DIGEST, int(time.time()) + 240,
+                                   time.monotonic() + 5, lambda: None)
+            assert result(call(path, "node-c", "/pair/invite", body=b"synthetic-invite-secret"))[0] == 200
+        snapshot = control.status()
+        assert bool(snapshot.pending) == both
+        if case == "opening":
+            clients["late"] = stack.enter_context(connect(path, "node-a", credentials["a"], "sse", "late"))
+            upstream["late"] = accept()  # withhold headers indefinitely
+        if case in {"read", "sealed"}:
+            upstream["a"].sendall(b"data: held\n\n")
+            assert held.wait(2)
+        if case == "failed":
+            close = forwarding.HttpStreamHandle.close
+
+            def fail_close(handle: forwarding.HttpStreamHandle) -> None:
+                close(handle)
+                raise OSError("synthetic physical close failure")
+
+            monkeypatch.setattr(forwarding.HttpStreamHandle, "close", fail_close)
+        monkeypatch.setattr(streams._TrackedStream, "_close_inner", at_close)
+        monkeypatch.setattr(helper_control, "_send", terminal)
+        outcome = "ok"
+        start = time.monotonic()
+        try:
+            if both:
+                committed = control.revoke_all(snapshot.generation, start + 5, lambda: None)
+            else:
+                selected = next(d for d in snapshot.devices if d.record_id == devices["a"])
+                control.mutate("RevokeSelected", snapshot, selected, start + 5, lambda: None)
+        except helper_control.Refused as error:
+            outcome = error.category
+        finally:
+            elapsed = time.monotonic() - start
+            returned.set()
+        state, generation = supervisor.state_store.snapshot()
+        assert set(seals) == owners and all(closed and denied and snapshot.generation < at <= generation
+                                          for closed, denied, at in seals.values())
+        assert {k for k, device in devices.items() if state.devices[device].revoked} == owners
+        assert state.invite_record is state.pending_approval is state.delivery is None
+        # Observe both sockets through EOF/reset. Include bytes sent before the
+        # reply but still queued, and writes racing the return to the caller.
+        tails = {k: len(drain(clients[k])) for k in sorted(affected) if not workers[k].is_alive()
+                 or select.select([clients[k]], [], [], .5)[0]}
+        print(case, "seals", seals, "terminal", receipts, "return", outcome, round(elapsed, 3),
+              "generation", generation, "client tail bytes", tails, "held past return", released_after_return)
+        assert outcome == ("unavailable" if case in {"lost", "failed"} else "ok")
+        assert elapsed < 2
+        assert tails == dict.fromkeys(affected, 0)
+        if case == "read":
+            assert released_after_return == [False]
+        assert receipts == [("unavailable" if case == "failed" else "ok", 0 if both else 1, [], 2 * len(affected))]
+        for name in affected:
+            assert drain(upstream[name]) == b""
+            assert not workers[name].is_alive()
+        if case == "all":
+            assert committed == generation
+        if case == "failed":
+            with pytest.raises(RevocationIncomplete) as incomplete:
+                supervisor._reconcile_revocation()
+            assert len(set(incomplete.value.stream_ids)) == 2
+        for name in owners:
+            for route in (HTTP_PATH, STREAM_PATH):
+                headers = ("Accept: text/event-stream",) if route == STREAM_PATH else ()
+                assert result(call(path, "node-" + name, route, credential=credentials[name], headers=headers))[0] == 403
+        if not both:
+            progress("b", b"data: survivor\n\n")
+            with connect(path, "node-b", credentials["b"], "http", "fresh") as fresh:
+                accept().sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+                assert result(read_all(fresh)) == (200, b"ok")
+            upstream["b"].shutdown(socket.SHUT_WR)
+            assert drain(clients["b"]) == b""
+        for worker in workers.values():
+            worker.join(2)
+            assert not worker.is_alive()
+        assert supervisor.registry.open_count() == 0
+    assert not path.parent.exists()
+    assert not any(thread.is_alive() for thread in listeners)

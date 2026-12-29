@@ -2671,7 +2671,14 @@ can open new requests. Removal through the shipped CLI deletes the device row;
 reconciliation also closes attributed owners absent from the trust snapshot and
 fences their old epochs, including a delayed first registration. Stale admissions
 racing transport allocation fail at registration; later approved epochs remain
-eligible. Cleanup failures retain RevocationIncomplete rather than acknowledging
+eligible. For managed SSE the gateway registers the Unix request worker before
+dialing loopback. The registry owns the exchange through the final client write.
+Each nonblocking send checks the same seal under the membership lock. Reads,
+writability waits and shutdown run outside that lock. Revocation interrupts
+the client and the captured upstream socket, including a pending response head
+or a quiet, close-delimited body. It waits for the worker to exit and the reader
+to close before success. A line read before the seal cannot start a send after it.
+Cleanup failures retain RevocationIncomplete rather than acknowledging
 success. The serving loop reports that incomplete result and retries reconciliation
 on each pass while keeping unaffected devices serving. Other exceptions retain
 their existing handling. DIY/legacy reconciliation keeps its existing whole-registry
@@ -2679,7 +2686,10 @@ closure and rotation. Completed pinned grants survive connector restart;
 unfinished ceremonies still burn. Standalone verification:
 `PYTHONPATH=$PWD uv run --frozen pytest scripts/test_pinned_pairing.py scripts/test_identity_ingress.py scripts/test_managed_admission.py -v`.
 These tests use real temporary Unix sockets, synthetic protected state and
-controlled upstream handles. The WS attribution case supplies a synthetic
+controlled upstream handles. The SSE wire cases also use the loopback HTTP
+reader and private control listener, checking the receiving client through
+EOF/reset, worker exit and anchored denial even after a lost reply.
+The WS attribution case supplies a synthetic
 permitted template to reach registration, separately from the shipped policy's
 deny gate. Native WS protocol behavior, live Headscale,
 installation and service recovery remain separate acceptance work. The helper

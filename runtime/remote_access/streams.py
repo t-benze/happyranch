@@ -35,6 +35,8 @@ deadlock.
 """
 from __future__ import annotations
 
+import select
+import socket
 import threading
 from typing import TYPE_CHECKING, Protocol
 
@@ -139,7 +141,32 @@ class _TrackedStream:
     def receive(self) -> bytes | None:
         if self._sealed:
             raise StreamClosed(self.stream_id)
-        return self._inner.receive()
+        data = self._inner.receive()
+        if self._sealed and self.managed_sse:
+            raise StreamClosed(self.stream_id)
+        return data
+
+    @property
+    def managed_sse(self) -> bool:
+        return bool(getattr(self._inner, "managed_sse", False))
+
+    def write_sse(self, client: socket.socket, data: bytes) -> None:
+        """Serialize each nonblocking send with the seal, never the wait."""
+        remaining = memoryview(data)
+        while remaining:
+            try:
+                with self._registry._lock:
+                    if self._sealed:
+                        raise StreamClosed(self.stream_id)
+                    sent = client.send(remaining[:65536], socket.MSG_DONTWAIT)
+            except BlockingIOError:
+                poll = select.poll()
+                poll.register(client, select.POLLOUT)
+                poll.poll(100)
+                continue
+            if not sent:
+                raise StreamClosed(self.stream_id)
+            remaining = remaining[sent:]
 
     def send(self, payload: bytes) -> None:
         if self._sealed:

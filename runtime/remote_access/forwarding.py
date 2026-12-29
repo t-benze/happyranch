@@ -7,10 +7,12 @@ request carrying credential-shaped material is ever transmitted.
 """
 from __future__ import annotations
 
+import errno
 import http.client
 import logging
 import re
 import socket
+import threading
 
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Protocol
@@ -227,10 +229,12 @@ class _HarnessStreamHandle:
 class HttpStreamHandle:
     """A live loopback stream (HTTP/SSE/WebSocket) backed by http.client."""
 
-    def __init__(self, stream_id: str, response: http.client.HTTPResponse, connection: http.client.HTTPConnection) -> None:
+    def __init__(self, stream_id: str, response: http.client.HTTPResponse, connection: http.client.HTTPConnection,
+                 *, close_on_end: bool = True) -> None:
         self.stream_id = stream_id
         self._response = response
         self._connection = connection
+        self._close_on_end = close_on_end
         self._closed = False
 
     @property
@@ -247,10 +251,12 @@ class HttpStreamHandle:
         try:
             line = self._response.readline()
         except (OSError, http.client.HTTPException) as exc:
-            self.close()
+            if self._close_on_end:
+                self.close()
             raise StreamClosed(self.stream_id) from exc
         if not line:
-            self.close()
+            if self._close_on_end:
+                self.close()
             return None
         return line
 
@@ -266,6 +272,59 @@ class HttpStreamHandle:
     @property
     def closed(self) -> bool:
         return self._closed
+
+
+class ManagedSSE:
+    """One attributed Unix request worker, from before dial through delivery."""
+
+    managed_sse = True
+
+    def __init__(self, stream_id: str, client: socket.socket) -> None:
+        self.stream_id = stream_id
+        self._client = client
+        self._worker = threading.current_thread()
+        self._lock = threading.Lock()
+        self._transport: socket.socket | None = None
+        self.opening: http.client.HTTPConnection | None = None
+        self.reader: StreamHandle | None = None
+        self.closed = False
+
+    def attach(self, transport: socket.socket) -> None:
+        # Publish before request/getresponse. A close-delimited response can
+        # detach HTTPConnection.sock while its buffered file still owns it.
+        with self._lock:
+            if self.closed:
+                raise StreamClosed(self.stream_id)
+            self._transport = transport
+
+    def receive(self) -> bytes | None:
+        if self.closed or self.reader is None:
+            raise StreamClosed(self.stream_id)
+        return self.reader.receive()
+
+    def close(self) -> None:
+        # Called exactly once by the registry. The worker itself owns ordinary
+        # EOF/open failure. A competing seal owns interruption and must join
+        # that worker before closing its reader or acknowledging cleanup.
+        with self._lock:
+            self.closed = True
+            transport = self._transport
+        failure = None
+        if self._worker is not threading.current_thread():
+            for peer in (self._client, transport):
+                if peer is not None:
+                    try:
+                        peer.shutdown(socket.SHUT_RDWR)
+                    except OSError as exc:
+                        if peer.fileno() >= 0 and exc.errno != errno.ENOTCONN:
+                            failure = exc  # still settle the other end and report incomplete
+            self._worker.join()
+        if self.reader is not None:
+            self.reader.close()
+        elif self.opening is not None:
+            self.opening.close()
+        if failure is not None:
+            raise failure
 
 
 class HttpAttachmentHandle(HttpStreamHandle):
@@ -511,7 +570,7 @@ class HttpLoopbackForwarder:
         body: bytes | None,
         bearer: str,
         stream_id: str,
-        *, attachment: bool = False,
+        *, attachment: bool = False, sse: ManagedSSE | None = None,
     ) -> StreamHandle:
         assert_no_credential_leak(method, path, query, headers, body, bearer)
         target = path if query is None else f"{path}?{query}"
@@ -520,6 +579,14 @@ class HttpLoopbackForwarder:
             outbound += (Header("Connection", "close"),)
         conn = self._connect()
         try:
+            if sse is not None:
+                sse.opening = conn
+                if conn.sock is None:
+                    if self._verifier is not None:
+                        raise ConnectionError("confirmed connection lost")
+                    conn.connect()
+                conn.auto_open = 0
+                sse.attach(conn.sock)
             if attachment:
                 conn.response_class = _AttachmentResponse
             conn.request(method, target, body=body, headers={h.name: h.value for h in outbound})
@@ -527,8 +594,11 @@ class HttpLoopbackForwarder:
                 return HttpAttachmentHandle(stream_id, conn, conn.sock)
             response = conn.getresponse()
         except Exception:
-            # Deterministic cleanup: a partially connected socket is closed
-            # before the failure propagates to the gateway boundary.
-            conn.close()
+            # The registered SSE owner closes even a partial open on the
+            # acknowledgement barrier, retaining any physical close failure.
+            if sse is None:
+                conn.close()
             raise
-        return HttpStreamHandle(stream_id, response, conn)
+        # Managed SSE closes on the registry's acknowledgement barrier even
+        # on EOF, so a failing close cannot disappear inside the pump.
+        return HttpStreamHandle(stream_id, response, conn, close_on_end=sse is None)

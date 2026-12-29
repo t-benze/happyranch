@@ -26,6 +26,7 @@ if TYPE_CHECKING:
     from runtime.remote_access.pairing import PinnedPairingManager
 
 from runtime.remote_access.models import Decision, Header, RemoteRequest
+from runtime.remote_access.streams import StreamClosed
 from runtime.remote_access.attachment_reads import client_socket
 from runtime.remote_access.thread_uploads import PROOF_HEADER, UploadBody, upload_route
 from runtime.remote_access.normalization import NormalizationError, normalize_request
@@ -207,6 +208,21 @@ def serve_decision(handler: BaseHTTPRequestHandler, decision: Decision) -> None:
         handler.send_response(200)
         handler.send_header("Content-Type", "text/event-stream")
         handler.send_header("Connection", "close")
+        if getattr(decision.stream, "managed_sse", False):
+            handle = decision.stream
+            try:
+                # Keep standard header serialization but send through the same
+                # seal boundary as events, without a later buffered flush.
+                handler.connection.setblocking(False)
+                handle.write_sse(handler.connection, b"".join(handler._headers_buffer) + b"\r\n")
+                handler._headers_buffer.clear()
+                while (chunk := handle.receive()) is not None:
+                    handle.write_sse(handler.connection, chunk)
+            except (OSError, StreamClosed):
+                return
+            finally:
+                handle.close()
+            return
         handler.end_headers()
         handler.wfile.flush()
         handle = decision.stream
