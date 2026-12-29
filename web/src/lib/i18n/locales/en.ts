@@ -899,6 +899,8 @@ export const en = {
   'shell.nav.primary': 'Primary navigation',
   'shell.nav.primaryItems': 'Primary navigation items',
   'shell.orgSwitcher': 'Organization switcher',
+  'shell.collapseSidebar': 'Collapse sidebar',
+  'shell.expandSidebar': 'Expand sidebar',
   'shell.activeOrg': 'Active org',
   'shell.addOrgOption': 'New organization',
   'shell.noOrg': 'No org',

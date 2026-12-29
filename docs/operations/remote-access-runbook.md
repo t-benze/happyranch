@@ -644,6 +644,11 @@ protocol such as GRE also blocks both transitions. Preserve both rule
 files and ownership records for inspection.
 The inspector limits each native reply to 4 MiB and four seconds.
 Treat an incomplete result as unknown. Keep any interrupted intent intact.
+`source-intent` also covers private inert staging and its completed readback.
+Neither state proves that Home is serving or that pre-provision abandonment
+is safe. Preserve the source pair, pending entries and configuration directory
+for the owning administrator. Never copy, display or remove a token to
+reconcile a lost reply. No operator stage, retry or cleanup command exists.
 
 Inspect immediately before and after an authorized change. Never adopt a
 listener, assume a tagged allow belongs to this host, stop or purge release

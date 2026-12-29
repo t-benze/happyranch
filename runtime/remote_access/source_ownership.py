@@ -1,4 +1,4 @@
-"""Private pre-provision operation only. No service, credential or activation authority."""
+"""Private source claim and inert staging only. No service or activation authority."""
 from __future__ import annotations
 
 import os
@@ -8,7 +8,7 @@ from typing import Callable
 
 from . import source_inventory, source_record
 from .home_activation_txn import HomeActivationTransactionStore, TRANSACTION_PATH
-from .source_record import ANCHOR, NAME, STATE, Conflict, Intent
+from .source_record import ANCHOR, NAME, STATE, Conflict, Intent, Stage
 
 
 class _SourceStore(HomeActivationTransactionStore):
@@ -65,3 +65,17 @@ class _SourceStore(HomeActivationTransactionStore):
 
     def abandon(self, intent: Intent, verify: Callable[[], Intent]) -> None:
         self._transition(intent, verify, abandon=True)
+
+    def stage(self, intent: Intent, verify: Callable[[], Intent]) -> Stage:
+        """Only the trusted live owner may cross the irreversible staging boundary."""
+        from .source_provision import _provision
+
+        with self._exclusive() as parent:
+            return _provision(self._io, parent, intent, verify, observe=False)
+
+    def readback(self, intent: Intent, verify: Callable[[], Intent]) -> Stage:
+        """Fresh observation only. Never finish a partial publication."""
+        from .source_provision import _provision
+
+        with self._exclusive() as parent:
+            return _provision(self._io, parent, intent, verify, observe=True)

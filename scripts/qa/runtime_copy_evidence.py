@@ -44,7 +44,8 @@ OUTCOME = ('PASS', 'FAIL', 'NOT RUN', 'NOT EXERCISED')
 ERRORS = set("""JSONDecodeError OSError PermissionError FileNotFoundError ProcessLookupError TimeoutExpired
 TimeoutError ValueError RuntimeError KeyError TypeError OperationalError DatabaseError IntegrityError
 FileExistsError URLError ConnectionError UnicodeDecodeError other""".split())
-FAILURES = ERRORS | set("""synthetic_copy_failed venue_failed_before_observations runtime_tree_deletion_failed
+FAILURES = ERRORS | set("""integrity_companion_failed integrity_companion_cleanup_unresolved
+synthetic_copy_failed venue_failed_before_observations runtime_tree_deletion_failed
 active_not_registered adapter_artifact_hash_changed adapter_executable_not_absolute adapter_not_captured
 binary_registry_outside_copy_view capture_source_unreadable cleanup_spool_contains_database
 cleanup_spool_symlink cleanup_spool_unsupported_entry configuration_outside_copy_view
@@ -96,7 +97,7 @@ READER = {
     'error': {**fields('sqlite_code steps limit', int), **fields('deadline_reached interrupted original_meter'),
               'stage': ('wait', 'closed', 'resumed', 'receipt', 'reader'),
               'dimension': ('deadline', 'sql'), 'cause': ('exhaustion', 'absent', 'other')}}
-TRACE = {**fields('joined in_flight'), **fields('last refusal missing', STEPS),
+TRACE = {'ready_reason': ('key_locked', 'store_unavailable'), **fields('joined in_flight'), **fields('last refusal missing', STEPS),
          'steps': dict.fromkeys((*STEPS, 'receipt', 'publisher'), bool)}
 OBSERVATION = {
     **fields('session_present marker_present marker_valid task_match digest_match scope_flag claim_match timely '
@@ -173,7 +174,7 @@ def boot(local: bool) -> dict:
 def evidence(result: dict, *, local: bool) -> dict:
     schema = {
         **boot(local), 'unfinished_session_setup': boot(local), 'end_to_end': OUTCOME,
-        'phase': ('capacity_preflight','capture','adapter_capture','capture_path_validation','working_copy','private_venue'),
+        'phase': ('companion','capacity_preflight','capture','adapter_capture','capture_path_validation','working_copy','private_venue'),
         'safety': ('QUARANTINE-REQUIRED',), 'last_setup_checkpoint': ('inner_entered','controllers_enabled','copy_path_validated'),
         'controller_setup_phase': ('namespace_root_check','root_evacuation_readback','enable_owned_root_subtree_control',
                                    'subtree_control_readback','complete'),
@@ -187,7 +188,12 @@ def evidence(result: dict, *, local: bool) -> dict:
                  'daemon_exit_code copy_crash_exit_code system_systemctl_exit_code private_systemctl_exit_code '
                  'active_private_units_before_manager_exit runtime_tree_deletion_errno runtime_tree_bytes_before_delete '
                  'bytes_freed target_free_bytes_before target_free_bytes_after', int),
-        'integrity_lifecycle': {'status': OUTCOME, 'boots': [{'pending': int, 'attached': int, 'load_before_light_attach': bool}],
+        'integrity_lifecycle': {'status': OUTCOME,
+            **fields('copy shutdown copy_build_match tasks_idle helpers_idle jobs_idle'),
+            'boots': [{**fields('pending attached configured full deferred light registered matched mismatched suppressed', int),
+                       **fields('validation zero_proved load_before_light_attach')}],
+            'companion': {'status': OUTCOME, 'outcome': ('incomplete',), **fields('build_match reaped'),
+                          **fields('pages rows', int)},
             **fields('monitor_clear_close_before_shutdown_complete raw_log_exported'), 'error_class': ERRORS},
         'live_comparison': LIVE, 'capacity_preflight': CAPACITY,
         'preflight': {**fields('pid_private user_private cgroup_private ipc_private net_private uts_private '

@@ -31,8 +31,11 @@ import uuid
 import yaml
 
 if __package__:
+    from . import runtime_copy_companion as companion, runtime_copy_integrity as integrity
     from .runtime_copy_evidence import CAPACITY, OBSERVATION, TRACE, evidence as report, project
 else:
+    import runtime_copy_companion as companion
+    import runtime_copy_integrity as integrity
     from runtime_copy_evidence import CAPACITY, OBSERVATION, TRACE, evidence as report, project
 
 OWNED_CGROUP = None
@@ -589,7 +592,7 @@ def observe_integrity_lifecycle(path: Path) -> dict:
         if line.endswith('Application shutdown complete.'):
             shutdowns.append(index)
     summaries = [dict(pending=boot['pending'], attached=len(boot['attachments']),
-        load_before_light_attach=bool(boot['pending'] > 0
+        load_before_light_attach=bool(not premature_attach and boot['pending'] > 0
             and len(boot['attachments']) == boot['pending']
             and len({slug for _, slug in boot['attachments']}) == boot['pending']
             and all(at > boot['load'] for at, _ in boot['attachments']))) for boot in boots]
@@ -1035,7 +1038,10 @@ def inside() -> int:
             proof["native_backend"] = type(backend).__name__
             proof["native_capabilities"] = sorted(str(key) for key in probe.capabilities)
             print(json.dumps({"preflight": proof}), flush=True)
+            log_info = os.fstat(log.fileno())
+            proof = dict(log=[log_info.st_dev, log_info.st_ino], phases=[], challenge=manifest['challenge'])
             for phase in ("unfinished", "recovery"):
+                start = log.tell()
                 manifest["scenario_phase"] = phase
                 manifest["daemon_start_monotonic"] = time.monotonic()
                 write_json(run / "qualified.json", manifest)
@@ -1048,17 +1054,24 @@ def inside() -> int:
                 while daemon.poll() is None and time.monotonic() < deadline and not observations.exists():
                     time.sleep(0.2)
                 require(observations.is_file(), "daemon_observations_unavailable")
-                observed = json.loads(observations.read_text())
+                observed = json.loads(observations.read_text(), object_pairs_hook=companion.unique)
+                record = dict(start=start, pid=daemon.pid, facts=observed.pop('integrity_private', None))
+                proof['phases'].append(record)
                 if phase == "recovery":
-                    result.update(observed)
-                    result["max_loop_gap_seconds"] = max(observed.get("max_loop_gap_seconds") or 0,
-                        result["unfinished_session_setup"].get("max_loop_gap_seconds") or 0)
+                    setup = result["unfinished_session_setup"]
+                    result.update(observed, unfinished_session_setup=setup)
+                    setup_gap = project(setup.get("max_loop_gap_seconds"), float)
+                    recovery_gap = project(observed.get("max_loop_gap_seconds"), float)
+                    result["max_loop_gap_seconds"] = (
+                        max(setup_gap, recovery_gap) if setup_gap is not None and recovery_gap is not None else None
+                    )
                     break
                 result["unfinished_session_setup"] = observed
                 require(confirmed(observed), "unfinished_session_setup_failed")
                 manifest["unfinished_session"] = observed["unfinished_session"]
                 signal_owned(daemon, "kill")
                 daemon.wait(timeout=10)
+                record.update(end=log.tell(), exit=daemon.returncode)
                 result["copy_crash_exit_code"] = daemon.returncode
                 require(daemon.returncode == -9, "copy_crash_not_sigkill")
                 daemon = None
@@ -1070,6 +1083,11 @@ def inside() -> int:
                 observations.unlink()
             stop_owned(daemon)
             result["daemon_exit_code"] = daemon.returncode
+            log.flush()
+            record.update(end=log.tell(), exit=daemon.returncode)
+            if (run / 'shutdown.json').exists():
+                proof['final'] = companion.read_private(run / 'shutdown.json')
+            write_json(Path('/tmp/qa-results/integrity.private.json'), proof)
             daemon = None
             remaining = command(["systemctl", "--user", "list-units", "--all", "--no-legend", "--plain", "happyranch*"])
             result["active_private_units_before_manager_exit"] = len([line for line in remaining.stdout.splitlines()
@@ -1341,7 +1359,18 @@ def main() -> int:
     cgroup = None
     launched = False
     root_identity = None
+    parent_receipt = challenge = manifest = None
     try:
+        result["phase"] = "companion"
+        challenge = dict(build=companion.build(), attempt=uuid.uuid4().hex)
+        try:
+            parent_receipt = companion.run_companion(challenge)
+        except companion.CleanupUnresolved as error:
+            raise QaRefusal('integrity_companion_cleanup_unresolved') from error
+        except Exception as error:
+            raise QaRefusal('integrity_companion_failed') from error
+        require(companion.grade_companion(parent_receipt, challenge)['status'] == 'PASS'
+                and companion.build() == challenge['build'], 'integrity_companion_failed')
         result["phase"] = "capacity_preflight"
         result["target_free_bytes_before"] = target_free_bytes(target)
         result["capacity_preflight"] = capacity_preflight(live, target)
@@ -1393,10 +1422,10 @@ def main() -> int:
         raw = yaml.safe_load(org_config.read_text().split("---", 2)[1])
         require(raw.get("executor", "claude") in {"claude", "codex", "opencode", "pi"}, "smoke_requires_builtin_executor")
         require(not raw.get("repos"), "smoke_requires_agent_without_repos")
-        manifest = {"live": str(live), "copy": str(copy), "source": str(source), "unit": unit,
+        roster = integrity.configured(active_copy)
+        manifest = {"challenge": challenge, "roster": roster, "live": str(live), "copy": str(copy), "source": str(source), "unit": unit,
                     "results": str(results), "host_pid": before["pid"], "org": args.org, "agent": args.agent,
-                    "active_runtime": str(active), "configured_orgs": sum(1 for path in (active_copy / "orgs").iterdir()
-                                                                          if path.is_dir() and (path / "org").is_dir()),
+                    "active_runtime": str(active), "configured_orgs": len(roster),
                     "copy_identity": [copy.stat().st_dev, copy.stat().st_ino],
                     "home_mode": stat.S_IMODE(mode.st_mode),
                     "nonce": "runtime-copy-" + uuid.uuid4().hex, "user_home": str(Path.home()),
@@ -1416,7 +1445,10 @@ def main() -> int:
         cgroup = json.loads(manifest_path.read_text()).get("cgroup")
         observations = results / "observations.json"
         if observations.exists():
-            inner = report(json.loads(observations.read_text()), local=True)
+            inner = report(json.loads(observations.read_text(), object_pairs_hook=companion.unique), local=True)
+            # Inner observations cannot qualify the producers or prove either launcher's reap.
+            for key in ("integrity_lifecycle", "scope_child_reaped", "bwrap_reaped"):
+                inner.pop(key, None)
             result.update(inner)
         else:
             result["failure"] = "venue_failed_before_observations"
@@ -1481,12 +1513,12 @@ def main() -> int:
             result["namespace_processes_quiescent"] = bool(result["owned_scope_inactive"] and result["owned_cgroup_absent"])
             comparison = result["live_comparison"]
             if bwrap_receipt.exists():
-                receipt = json.loads(bwrap_receipt.read_text())
+                receipt = companion.read_private(bwrap_receipt)
                 result["outer_owned_signal_audit"] = receipt.get("owned_signal_audit", [])
                 result["bwrap_reaped"] = receipt.get("bwrap_reaped", False)
             scope_receipt = results / "launch.private.json"
             if scope_receipt.exists():
-                receipt = json.loads(scope_receipt.read_text())
+                receipt = companion.read_private(scope_receipt)
                 result["outer_owned_signal_audit"] = result.get("outer_owned_signal_audit", []) + receipt.get("owned_signal_audit", [])
                 result["scope_child_reaped"] = receipt.get("scope_child_reaped", False)
             result["no_outside_owned_scope_signal"] = bool(result.get("preflight", {}).get("delegated_cgroup_verified")
@@ -1502,12 +1534,26 @@ def main() -> int:
             result["teardown_observation_failure"] = type(error).__name__
             result["end_to_end"] = "FAIL"
         finally:
+            grade = result['integrity_lifecycle'] = dict(status='FAIL', copy=False, shutdown=False,
+                                                         copy_build_match=False)
             try:
-                result['integrity_lifecycle'] = observe_integrity_lifecycle(results / 'private.log')
-                if result['integrity_lifecycle']['status'] != 'PASS':
-                    result['end_to_end'] = 'FAIL'
+                grade['companion'] = companion.grade_companion(parent_receipt, challenge)
+                path = results / 'private.log'
+                order = observe_integrity_lifecycle(path)
+                grade.update({k: v for k, v in order.items() if k != 'status'})
+                if (manifest and all(result.get(key) is True for key in (
+                        'daemon_reaped', 'private_manager_reaped', 'private_bus_reaped',
+                        'bwrap_reaped', 'scope_child_reaped', 'namespace_processes_quiescent'))
+                        and result.get('daemon_exit_code') == 0
+                        and result.get('copy_crash_exit_code') == -9):
+                    proof = companion.read_private(results / 'integrity.private.json')
+                    integrity.grade_copy(grade, path, proof, manifest)
+                if (grade['copy'] and grade['shutdown'] and grade['companion']['status'] == 'PASS'
+                        and companion.build() == challenge['build']):
+                    grade['status'] = 'PASS'
             except Exception as error:
-                result['integrity_lifecycle'] = dict(status='FAIL', error_class=type(error).__name__)
+                grade['error_class'] = type(error).__name__
+            if grade['status'] != 'PASS':
                 result['end_to_end'] = 'FAIL'
             teardown_runtime_tree(target, root_identity, launched, args.retain_for_diagnosis, result)
         if args.evidence is not None:
